@@ -77,6 +77,39 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((m['house'], m['notes'], m['baseline']), ('House05', ['a note'], dict(tick=99, lot=5)))
 
 
+class TimedScenarioTest(unittest.TestCase):
+    def test_shots_snapshots_and_how_the_run_ended(self):
+        with tempfile.TemporaryDirectory(prefix='sims-manifest-test-') as d:
+            c = Path(d) / 'segment'
+            c.mkdir()
+            jsonl(c / 'updates.jsonl', [dict(update=1, advanced=1, tick=100)])
+            camera = dict(zoom=1, rotation=0, origin=[368, -130], level=1, walls_down=0, cutaway=1,
+                          wall_mode='cutaway')
+            jsonl(c / 'events.jsonl', [
+                dict(kind='from_stop', reply='T05', time=1),
+                dict(kind='baseline', tick=99, lot=93, time=2),
+                dict(kind='left_lot', reason='left', lot=5, updates=1, summary=dict(tick=7), pc=1, time=3)])
+            jsonl(c / 'input.jsonl', [
+                dict(kind='shot', name='arrival', file='input-shots/arrival.png', exact=True, dialog=None,
+                     before=dict(update=1, tick=100, camera=camera), after=dict(update=2, tick=100, camera=camera)),
+                dict(kind='userdata', name='after-trip', file='/x/userdata/after-trip.tar', folders=['UserData'],
+                     command_update=1, command_tick=100, files=[dict(name='UserData/a.bin', size=1, sha256='0' * 64)])])
+            m = manifest.build(c)
+        self.assertTrue(m['from_stop'])
+        self.assertEqual(m['ended_at'], dict(reason='left', lot=5, updates=1, summary=dict(tick=7)))
+        self.assertEqual([(s['name'], s['exact'], s['before']['camera']['wall_mode']) for s in m['shots']],
+                         [('arrival', True, 'cutaway')])
+        self.assertEqual([(u['name'], u['command_tick'], len(u['files'])) for u in m['userdata']],
+                         [('after-trip', 100, 1)])
+
+    def test_a_plain_capture_has_none(self):
+        with tempfile.TemporaryDirectory(prefix='sims-manifest-test-') as d:
+            c = Path(d) / 'plain'
+            c.mkdir()
+            m = manifest.build(c)
+        self.assertEqual((m['shots'], m['userdata'], m['from_stop'], m['ended_at']), ([], [], False, None))
+
+
 class QueuedTest(unittest.TestCase):
     def test_a_push_takes_its_result_by_push_id(self):
         rows = [dict(kind='queued', push=1, person=21, update=5), dict(kind='queued', push=2, person=21, update=5),

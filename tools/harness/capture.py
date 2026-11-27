@@ -104,6 +104,14 @@ logged (dialog_auto_answer, and input-log.txt), and a result cancels its own
 dialog's presses not yet made. dialog_result's result is the function's
 argument (the record's status at that stop is the old value).
 
+--end-on-leave ends the run at the first lot update entry on another lot
+after the baseline (a left_lot event), and --handoff-file F ends it at the
+next entry on the lot once F exists (a handoff event). Either way the run
+neither steps past that entry nor detaches, so the guest stays stopped there;
+a new run with --from-stop deals with that stop first, and takes its
+baseline there if it is on its lot. Chained this way, runs capture a trip
+from lot to lot and back with no update missed (see the README).
+
 --scenario FILE (with --guest-dir) drives the game through a scripted input
 scenario (input.py has the format) and logs it to input.jsonl. It adds a
 breakpoint at 0x48ddcb, where the pie menu pushes the chosen action on a
@@ -812,11 +820,22 @@ def main():
                     help='press Return when a dialog has had no result for this many seconds (needs --guest-dir)')
     ap.add_argument('--answer-from', type=int, default=3,
                     help='--answer-stuck answers only dialogs shown in this lot update or later')
+    ap.add_argument('--end-on-leave', action='store_true',
+                    help='end the run at the first lot update entry on another lot after the baseline, '
+                         'leaving the guest stopped there (not detached) for a run with --from-stop')
+    ap.add_argument('--handoff-file', type=Path,
+                    help='when this file appears, end the run at the next lot update entry on the lot, leaving '
+                         'the guest stopped there (not detached) for a run with --from-stop')
+    ap.add_argument('--from-stop', action='store_true',
+                    help='deal with the stop the guest is at first (a new run after one with --end-on-leave), '
+                         'so the entry it is at can be the baseline')
     ap.add_argument('--resume', action='store_true',
                     help='take over a guest that an earlier run left stopped and continue its output directory '
                          'and numbering')
     args = ap.parse_args()
     full_set = parse_set(args.full)
+    # The lot update's entry stays a breakpoint: the run may end at one (on another lot, or handed off).
+    always_entry = args.end_on_leave or args.handoff_file is not None
     dump_set = parse_set(args.dump)
     late_texts = [w.text for w in args.late_watch]
     if len(set(late_texts)) != len(late_texts):
@@ -830,6 +849,8 @@ def main():
         ap.error('--answer-stuck needs --guest-dir')
     if args.around < 0 or args.before_hour < 0 or args.answer_stuck < 0:
         ap.error('--around, --before-hour and --answer-stuck cannot be negative')
+    if args.from_stop and args.resume:
+        ap.error('--from-stop starts a new run; --resume takes over one')
     if args.scenario and args.resume:
         # A new runner would start the scenario again from its first step.
         ap.error('--scenario cannot be resumed')
@@ -905,7 +926,8 @@ def main():
     runner = None
     if steps is not None:
         agent = scenario_input.Agent(args.guest_dir / 'share', args.window)
-        runner = scenario_input.Runner(steps, agent, out / 'input.jsonl', shots_dir=out / 'input-shots')
+        runner = scenario_input.Runner(steps, agent, out / 'input.jsonl', shots_dir=out / 'input-shots',
+                                       userdata_dir=out / 'userdata')
         runner.write(kind='scenario', status='loaded', file=str(args.scenario), steps=len(steps),
                      agent_started=agent.start())
     answerer = None
@@ -1108,6 +1130,8 @@ def main():
     baseline = False
     updates = 0
     elsewhere = 0
+    left = None  # with --end-on-leave: the stop on another lot the run ended at
+    last_activity = 0  # the scenario's commands and pushes so far, at the last return
     around_until = 0  # with --around: save every update up to this one
     last_clock = None
     last_objects = None  # {pointer: id} of the registry at the last return (None: not known)
@@ -1181,7 +1205,7 @@ def main():
             # set false: it never could be set (its address never worked out, or every stop in its
             # updates was in another process), so writes in its updates were not seen.
             event(kind='watch_ended', name=w.name, expr=w.text, update=updates, set=w.set)
-        if ended and not (live_watches or pending or args.watch or runner or updates + 1 in dump_set):
+        if ended and not (live_watches or pending or args.watch or runner or always_entry or updates + 1 in dump_set):
             disarm(ENTRY)
         if foreign:
             return
@@ -1225,7 +1249,7 @@ def main():
                 late.remove(w)
                 if w.last is None or updates + 1 <= w.last:
                     pending.append(w)
-        if args.watch or pending or runner:
+        if args.watch or pending or runner or always_entry:
             arm(ENTRY)
             if args.resume:
                 # Whether the guest is inside a lot update is known again at its next entry or return.
@@ -1241,7 +1265,11 @@ def main():
             # logged (a run killed before then hands it on; one killed just after may log it twice).
             event(kind='unsettled_watch', reply=status['stepped_watch'], stepped_to=stepped_to)
             save_status(stepped_watch=None)
-        first = args.resume
+        first = args.resume or args.from_stop
+        if args.from_stop:
+            # The guest is stopped where a run with --end-on-leave left it (or anywhere): that stop is
+            # dealt with first, as a takeover's is, so the entry it is at can be this run's baseline.
+            event(kind='from_stop', reply=reply)
         while updates < args.updates:
             if args.stop_file and args.stop_file.exists():
                 event(kind='requested_stop', updates=updates)
@@ -1352,16 +1380,31 @@ def main():
                           packets=remote.packets, sim=regs['ecx'])
                     if 1 in dump_set:  # the baseline is the entry of lot update 1
                         save_dump(1, regs, raw)
-                    if not (live_watches or pending or args.watch or runner):
+                    if not (live_watches or pending or args.watch or runner or always_entry):
                         disarm(ENTRY)
                     arm(RETURN)
                     in_update = True
+                elif lot == args.lot and baseline and args.handoff_file and args.handoff_file.exists():
+                    # Handed off at this entry: the run ends without stepping past it or detaching, and
+                    # a run started with --from-stop takes its baseline here, so no update is missed.
+                    left = dict(reason='handoff', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'],
+                                summary=m.summary(regs['ecx'], fs_base))
+                    event(kind='handoff', **left)
+                    break
                 elif lot == args.lot and baseline:
                     in_update = True
                     if updates + 1 in dump_set:
                         save_dump(updates + 1, regs, raw)
-                    if not (live_watches or pending or args.watch or runner):
+                    if not (live_watches or pending or args.watch or runner or always_entry):
                         disarm(ENTRY)
+                elif args.end_on_leave and baseline:
+                    # The game left the lot (travel, or back to the neighborhood). The run ends here
+                    # without stepping past this entry or detaching, so the guest stays stopped at it,
+                    # and a run started with --from-stop takes its baseline here if it is that lot's.
+                    left = dict(reason='left', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'],
+                                summary=m.summary(regs['ecx'], fs_base))
+                    event(kind='left_lot', **left)
+                    break
                 else:
                     elsewhere += 1
                     if elsewhere in (1, 10, 100) or elsewhere % 1000 == 0:
@@ -1400,6 +1443,11 @@ def main():
                             triggers.append('hour')
                         if dialog_pending:
                             triggers.append('dialog')
+                        if runner and runner.activity != last_activity:
+                            # A scenario command was handed to the guest, or the pie menu pushed an
+                            # action, since the last return.
+                            last_activity = runner.activity
+                            triggers.append('input')
                         dialog_pending = False
                         last_objects, last_clock = now, row['clock']
                         if args.around and triggers:
@@ -1437,7 +1485,7 @@ def main():
                     else:
                         save_status(updates=updates, last=row)
                     if runner and baseline:
-                        runner.on_update(updates, m, sim)
+                        runner.on_update(updates, m, sim, tick=row['tick'])
                     if updates + 1 in dump_set:
                         arm(ENTRY)
             elif runner and pc == scenario_input.QUEUE_PUSH:
@@ -1525,8 +1573,8 @@ def main():
                 regs.update(fs_base=struct.unpack_from('<I', raw, 64)[0], cr3=step_cr3)
                 watch_hit(reply, regs, Memory(remote))
                 save_status(stepped_watch=None)
-        event(kind='complete', updates=updates)
-        save_status(state='complete')
+        event(kind='complete', updates=updates, left=left is not None)
+        save_status(state='left' if left else 'complete', left=left)
     except BaseException as e:
         event(kind='error', error=repr(e))
         save_status(state='error', error=repr(e))
@@ -1545,7 +1593,10 @@ def main():
                 remote.clear_watch(a, size)
         finally:
             try:
-                remote.detach()
+                if left is not None:
+                    remote.abandon()  # the guest stays stopped at the entry on the other lot
+                else:
+                    remote.detach()
             finally:
                 for f in (events, watch_log, updates_log):
                     if f:

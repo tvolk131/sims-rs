@@ -108,7 +108,11 @@ class FakeRemote:
         return reply
 
     def detach(self):
-        pass
+        self.ended = 'detached'
+
+    def abandon(self):
+        assert self.stopped
+        self.ended = 'abandoned'
 
     def interrupt(self):
         self.stopped = True
@@ -1665,6 +1669,85 @@ class SparseTest(CaptureTest):
         m = manifest.build(output)
         self.assertEqual(len(m['queued']), 1)
         self.assertNotIn('accepted', m['queued'][0])
+
+
+class HandoffTest(CaptureTest):
+    """--end-on-leave, --handoff-file and --from-stop: a capture that goes on across lots, run by run, with the
+    guest left stopped at the entry where one run ends and the next begins."""
+
+    def test_leaving_the_lot_ends_the_run_at_the_other_lots_entry(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+            dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+            dict(pc=capture.ENTRY, lot=93, ecx=0x21000)],
+            ['--updates', '9', '--end-on-leave'])
+        left = self.events(output, 'left_lot')
+        self.assertEqual([(e['reason'], e['lot'], e['updates'], e['sim']) for e in left], [('left', 93, 2, 0x21000)])
+        self.assertEqual(remote.ended, 'abandoned')
+        # The entry it ended at is not stepped past, and no breakpoint is left set there.
+        self.assertEqual(remote.step_calls[-1][0], capture.RETURN)
+        self.assertEqual(remote.armed, set())
+        status = json.loads((output / 'status.json').read_text())
+        self.assertEqual((status['state'], status['left']['lot']), ('left', 93))
+        self.assertEqual(self.events(output, 'complete')[0]['left'], True)
+        # The entry stayed a breakpoint at every resume, so the first entry elsewhere is seen.
+        self.assertTrue(all(capture.ENTRY in armed for armed in remote.resumed_armed))
+
+    def test_another_lot_before_the_baseline_does_not_end_the_run(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY, lot=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN)],
+            ['--updates', '1', '--end-on-leave'])
+        self.assertEqual(self.events(output, 'left_lot'), [])
+        self.assertEqual(len(self.events(output, 'entry_elsewhere')), 1)
+        self.assertEqual(remote.ended, 'detached')
+
+    def test_a_handoff_ends_at_the_next_entry_on_the_lot(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-handoff-test-')
+        self.addCleanup(temporary.cleanup)
+        handoff = Path(temporary.name) / 'handoff'
+        handoff.write_text('')
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.DIALOG_SHOW), dict(pc=capture.RETURN),
+            dict(pc=capture.ENTRY), dict(pc=capture.RETURN)],
+            ['--updates', '9', '--handoff-file', str(handoff)])
+        self.assertEqual(len(self.events(output, 'baseline')), 1)  # the first entry is still the baseline
+        handed = self.events(output, 'handoff')
+        self.assertEqual([(e['reason'], e['lot'], e['updates']) for e in handed], [('handoff', 5, 1)])
+        self.assertEqual(remote.ended, 'abandoned')
+        self.assertEqual(json.loads((output / 'status.json').read_text())['state'], 'left')
+
+    def test_a_run_from_a_stop_takes_its_baseline_at_that_entry(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=capture.ENTRY, lot=93), dict(pc=capture.RETURN, lot=93), dict(pc=capture.RETURN, lot=93)],
+            ['--updates', '2', '--lot', '93', '--from-stop'])
+        baseline = self.events(output, 'baseline')
+        self.assertEqual([e['lot'] for e in baseline], [93])
+        self.assertEqual(len(self.rows(output / 'updates.jsonl')), 2)
+        self.assertEqual(len(self.events(output, 'from_stop')), 1)
+        self.assertTrue((output / 'entry-0000').is_dir())
+        self.assertEqual(remote.step_calls[0], (capture.ENTRY, False))  # stepped past the stop it found
+
+    def test_from_stop_and_resume_are_refused_together(self):
+        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', io.StringIO()):
+            self.run_capture([dict(pc=0)], ['--from-stop', '--resume'])
+
+    def test_scenario_input_saves_the_updates_around_it(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 2\nmove 10 10\n')
+        stops = [dict(pc=0), dict(pc=capture.ENTRY)]
+        for _ in range(6):
+            stops += [dict(pc=capture.RETURN), dict(pc=capture.ENTRY)]
+        _, output, _ = self.run_capture(
+            stops, ['--updates', '6', '--around', '1', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                    '--window', '0xe00013'])
+        saved = {r['update']: r['saved_for'] for r in self.rows(output / 'updates.jsonl') if 'saved' in r}
+        # The move is handed to the guest at update 3's return (after the wait), and is seen as activity at
+        # the next return, which is saved with the one after it.
+        self.assertEqual(saved, {4: ['input'], 5: ['around']})
 
 
 class DialogAnswererTest(unittest.TestCase):
