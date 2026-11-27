@@ -79,6 +79,8 @@ class FakeRemote:
         if self.current.get('pending_traps'):
             return self.pending_trap()
         self.current = next(self.stops)
+        if self.current.get('before'):  # something done while the guest ran to this stop
+            self.current['before']()
         return self.current.get('reply', 'T05')
 
     def pending_trap(self):
@@ -1705,9 +1707,9 @@ class HandoffTest(CaptureTest):
         temporary = tempfile.TemporaryDirectory(prefix='sims-handoff-test-')
         self.addCleanup(temporary.cleanup)
         handoff = Path(temporary.name) / 'handoff'
-        handoff.write_text('')
         remote, output, _ = self.run_capture([
-            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.DIALOG_SHOW), dict(pc=capture.RETURN),
+            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.DIALOG_SHOW),
+            dict(pc=capture.RETURN, before=lambda: handoff.write_text('')),
             dict(pc=capture.ENTRY), dict(pc=capture.RETURN)],
             ['--updates', '9', '--handoff-file', str(handoff)])
         self.assertEqual(len(self.events(output, 'baseline')), 1)  # the first entry is still the baseline
@@ -1728,8 +1730,56 @@ class HandoffTest(CaptureTest):
         self.assertEqual(remote.step_calls[0], (capture.ENTRY, False))  # stepped past the stop it found
 
     def test_from_stop_and_resume_are_refused_together(self):
-        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', io.StringIO()):
-            self.run_capture([dict(pc=0)], ['--from-stop', '--resume'])
+        def baseline(output):  # a capture --resume could take over, so only the pairing is refused
+            (output / 'events.jsonl').write_text(json.dumps(dict(kind='baseline', tick=1, lot=5)) + '\n')
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', err):
+            self.run_capture([dict(pc=0)], ['--from-stop', '--resume'], prepare=baseline)
+        self.assertIn('--from-stop starts a new run', err.getvalue())
+
+    def test_a_handoff_file_there_at_the_start_is_refused(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-handoff-test-')
+        self.addCleanup(temporary.cleanup)
+        handoff = Path(temporary.name) / 'handoff'
+        handoff.write_text('')
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', err):
+            self.run_capture([dict(pc=0)], ['--handoff-file', str(handoff)])
+        self.assertIn('already exists', err.getvalue())
+        self.assertFalse(self.last_remote_class.called)  # refused before the guest is attached
+
+    def test_an_unreadable_state_at_the_stop_still_keeps_the_guest_there(self):
+        broken = []
+        real = FakeMemory.summary
+        def summary(m, *a):
+            if broken:
+                raise MemoryError('page gone')
+            return real(m, *a)
+        with patch.object(FakeMemory, 'summary', summary):
+            remote, output, _ = self.run_capture([
+                dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                dict(pc=capture.ENTRY, lot=93, before=lambda: broken.append(1))],
+                ['--updates', '9', '--end-on-leave'])
+        left = self.events(output, 'left_lot')[0]
+        self.assertIn('MemoryError', left['summary']['error'])
+        self.assertEqual(remote.ended, 'abandoned')
+
+    def test_a_failing_scenario_close_still_cleans_up_the_debugger(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 1\n')
+        with patch.object(capture.scenario_input.Runner, 'close', side_effect=OSError('disk full')):
+            remote, output, _ = self.run_capture(
+                [dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                 dict(pc=capture.ENTRY, lot=93)],
+                ['--updates', '9', '--end-on-leave', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                 '--window', '0xe00013'])
+        self.assertEqual(remote.armed, set())
+        self.assertEqual(remote.ended, 'abandoned')
+        self.assertIn('disk full', self.events(output, 'close_failed')[0]['error'])
 
     def test_scenario_input_saves_the_updates_around_it(self):
         temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')

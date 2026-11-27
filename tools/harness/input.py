@@ -31,8 +31,9 @@ A scenario is a text file, one step per line, words split as in a shell,
   shot NAME                    save the game window as <capture>/input-shots/NAME.png,
                                logging the camera and the tick before and after
   shot-dialog NAME [SECONDS]   wait for a dialog to show, then save the window
-                               SECONDS (default 15) later, while the dialog holds
-                               the update; not waited on, so answer-dialog can follow
+                               SECONDS (default 15, at most 60) later, while the
+                               dialog holds the update; not waited on, so
+                               answer-dialog can follow (it runs after the shot)
   snapshot-userdata NAME [FOLDER...]
                                copy the game's UserData folders (default UserData)
                                as they are on the guest's disk to
@@ -93,6 +94,7 @@ Ghidra on the decrypted image and checked in the running game):
 import json
 import re
 import shlex
+import shutil
 import struct
 import time
 from pathlib import Path
@@ -101,6 +103,7 @@ GAME = 0x6e48bc
 PEOPLE_PANEL = 0x6f3b2c
 VIEW_ZOOM, VIEW_X0, VIEW_Y0, VIEW_ROTATION = 0x6f00d8, 0x6f00d0, 0x6f00d4, 0x6f00dc
 VIEWER_LEVEL, VIEWER_WALLS_DOWN, VIEWER_CUTAWAY = 0x18, 0x48, 0x49
+SIM_TICK = 0x98  # the simulator's tick (capture.py's Memory.summary)
 GAME_DIR = '/root/installer-prefix/drive_c/Program Files/Maxis/The Sims'  # where launch.sh puts UserData
 USERDATA_FOLDERS = ('UserData',) + tuple(f'UserData{i}' for i in range(2, 9))
 QUEUE_PUSH = 0x48ddcb
@@ -181,8 +184,8 @@ def parse_scenario(text):
                 step['args'] = args_out + [within]
             elif op == 'shot-dialog':
                 delay = int(args[1]) if len(args) > 1 else 15
-                if not 0 <= delay <= 600:
-                    raise ScenarioError(f'line {n}: shot-dialog waits 0 to 600 seconds')
+                if not 0 <= delay <= 60:  # the dialog holds the capture (and later input) that long
+                    raise ScenarioError(f'line {n}: shot-dialog waits 0 to 60 seconds')
                 step['args'] = [args[0], delay]
             elif op == 'snapshot-userdata':
                 folders = list(dict.fromkeys(args[1:])) or ['UserData']
@@ -200,9 +203,10 @@ def parse_scenario(text):
             if not args[0].replace('-', '').replace('_', '').isalnum():
                 raise ScenarioError(f'line {n}: bad name {args[0]!r}')
             kind = 'snapshot' if op == 'snapshot-userdata' else 'shot'
-            if (kind, args[0]) in shots:
+            # Compared without case: the capture may be on a disk that does not tell `a` from `A`.
+            if (kind, args[0].lower()) in shots:
                 raise ScenarioError(f'line {n}: a {kind} named {args[0]!r} is taken already')
-            shots.add((kind, args[0]))
+            shots.add((kind, args[0].lower()))
         steps.append(step)
     return steps
 
@@ -249,26 +253,36 @@ def key_command(keysym):
 
 
 def shot_command(window, guest_path):
-    return f'xwd -id {window} -silent -out {guest_path}'
+    return f'xwd -id {window} -silent -out {shlex.quote(guest_path)}'
 
 
 def snapshot_command(folders, guest_path):
     """Copy UserData folders as they are on the guest's disk into one tar (written
     beside, then renamed, so the host never sees half of it)."""
-    names = ' '.join(folders)
-    return f"sync && tar -C '{GAME_DIR}' -cf {guest_path}.part {names} && mv {guest_path}.part {guest_path}"
+    names = ' '.join(shlex.quote(f) for f in folders)
+    part, path = shlex.quote(guest_path + '.part'), shlex.quote(guest_path)
+    return f'sync && tar -C {shlex.quote(GAME_DIR)} -cf {part} {names} && mv {part} {path}'
 
 
 def tar_digests(path):
-    """[{name, size, sha256}] of the regular files in a tar, in its order."""
+    """[{name, size, sha256}] of the regular files in a tar, in its order. A
+    file tar stored as a hard link to an earlier one gets that file's digest
+    and `link`, the name it links to."""
     import hashlib
     import tarfile
-    out = []
+    out, by_name = [], {}
     with tarfile.open(path) as tar:
         for member in tar:
             if member.isfile():
                 data = tar.extractfile(member).read()
-                out.append(dict(name=member.name, size=member.size, sha256=hashlib.sha256(data).hexdigest()))
+                row = dict(name=member.name, size=member.size, sha256=hashlib.sha256(data).hexdigest())
+            elif member.islnk() and member.linkname in by_name:
+                target = by_name[member.linkname]
+                row = dict(name=member.name, size=target['size'], sha256=target['sha256'], link=member.linkname)
+            else:
+                continue
+            by_name[member.name] = row
+            out.append(row)
     return out
 
 
@@ -331,6 +345,37 @@ def read_camera(m):
     walls_down, cutaway = m.byte(viewer + VIEWER_WALLS_DOWN), m.byte(viewer + VIEWER_CUTAWAY)
     return dict(out, level=signed(m.word(viewer + VIEWER_LEVEL)), walls_down=walls_down, cutaway=cutaway,
                 wall_mode=wall_mode(walls_down, cutaway))
+
+
+def camera_or_error(m):
+    if m is None:
+        return dict(error='no memory read yet')
+    try:
+        return read_camera(m)
+    except Exception as e:  # logging a shot's camera must never fail the step
+        return dict(error=f'{type(e).__name__}: {e}')
+
+
+def dialog_moment(m, sim, update):
+    """The tick and the camera at a dialog_show stop inside lot update `update`,
+    which the dialog holds (neither moves until it is answered). The tick is the
+    simulator's at the stop, which may already be one past the last return's."""
+    try:
+        tick = m.word(sim + SIM_TICK) if sim else None
+    except Exception:
+        tick = None
+    return dict(update=None, in_update=update, tick=tick, camera=camera_or_error(m))
+
+
+def shot_exact(before, after):
+    """True if the shot shows a known moment: the tick did not move and the
+    camera read the same at both ends; None if an end is not known (a dialog cut
+    the wait short, or it could not be read). Only the ends are compared."""
+    if after is None or before['tick'] is None or after['tick'] is None:
+        return None
+    if 'error' in before['camera'] or 'error' in after['camera']:
+        return None
+    return before['tick'] == after['tick'] and before['camera'] == after['camera']
 
 
 def picker(m):
@@ -533,6 +578,18 @@ class Agent:
         tmp.rename(self.dir / f'{self.n:05d}.cmd')
         return self.n
 
+    def withdraw(self, n):
+        """Take back command n if the agent has not claimed it: 'withdrawn' if it
+        will not run, 'running' if the agent claimed it, 'ended' if it ended. (The
+        agent claims a command by the same kind of rename, so only one wins.)"""
+        if self.result(n) is not None:
+            return 'ended'
+        try:
+            (self.dir / f'{n:05d}.cmd').rename(self.dir / f'{n:05d}.withdrawn')
+            return 'withdrawn'
+        except FileNotFoundError:
+            return 'ended' if self.result(n) is not None else 'running'
+
     def result(self, n):
         """None while command n runs, else its exit code."""
         done = self.dir / f'{n:05d}.done'
@@ -635,6 +692,8 @@ class Runner:
         self.userdata_dir = Path(userdata_dir) if userdata_dir else None
         self.activity = 0  # commands handed to the guest and pushes seen (capture.py's --around input)
         self.tick_now = None  # the tick at the last update return
+        self.submitted = []  # the ids of the commands handed to the guest and not yet seen to end
+        self.shown_moment = None  # the moment (see moment()) at the last dialog_show stop
         self.guest_share = guest_share
         self.index = 0
         self.gen = None
@@ -659,16 +718,31 @@ class Runner:
         # the objects removed since (so a pointer or ID used again is new).
         self.known = None
 
-    def close(self):
+    def close(self, handed_off=False):
+        """End the scenario with the capture. Commands the agent has not started are
+        taken back, so none runs after the capture (a run that hands off leaves the
+        guest stopped, and the next run's input would come after them)."""
+        withdrawn, running = [], []
+        for n in self.submitted:
+            if self.releasing and self.releasing[0] == n:
+                continue  # a release is owed whatever happens
+            state = self.agent.withdraw(n)
+            if state == 'withdrawn':
+                withdrawn.append(n)
+            elif state == 'running':
+                running.append(n)
         if self.held is None and self.releasing is not None:
             n, info = self.releasing
             if self.agent.result(n):
                 self.held = info
                 self.releasing = None
         self.let_go('capture ended')
+        if withdrawn or running:
+            self.write(kind='commands_withdrawn', withdrawn=withdrawn, running=running, handed_off=handed_off)
         if not self.finished:
             self.write(kind='scenario', status='unfinished', index=self.index,
-                       unchecked=[n for n, _ in self.unchecked])
+                       unchecked=[n for n, _ in self.unchecked if n not in withdrawn],
+                       withdrawn=withdrawn, handed_off=handed_off)
         self.log.close()
 
     def write(self, **row):
@@ -706,16 +780,20 @@ class Runner:
         self.write(kind='queue_result', push=push['push'], person=push['person'],
                    accepted=push['accepted'], uid=push['uid'], pushed_update=push['update'])
 
-    def on_dialog(self, kind, update):
+    def on_dialog(self, kind, update, m=None, sim=None, regs=None):
         """A dialog stop. A modal dialog holds the lot update it shows in, so
         no update returns until it is answered. So here a command's end is
         checked but no settling is counted, and a dialog that shows while a
         command settles ends the settling: if the command has not ended yet,
         its exit code is checked at a later stop (the agent runs commands in
         order, so a later press still comes after it; a shot's file is
-        converted then). Memory is not read here (see Fresh)."""
+        converted then). Memory is not read here (see Fresh), except at a show:
+        m (read at this stop) gives the tick and the camera a dialog shot is
+        logged with."""
         self.dialogs.append((kind, update))
         self.fresh = False
+        if kind == 'dialog_show' and m is not None:
+            self.shown_moment = dialog_moment(m, sim, update)
         if self.finished:
             return
         try:
@@ -753,6 +831,8 @@ class Runner:
 
     def ended(self, n, row):
         """Log command n's end; False (and the scenario failed) if it failed."""
+        if n in self.submitted:
+            self.submitted.remove(n)
         code = self.agent.result(n)
         self.write(kind='command_ended', id=n, code=code, what=row['what'])
         releasing = self.releasing
@@ -769,11 +849,14 @@ class Runner:
             from guest import xwd_to_png
             xwd_to_png(local, self.shots_dir / f'{row["name"]}.png')
             local.unlink()
+            if row.get('dialog'):  # logged only now, so no row names a picture that was not made
+                self.write(kind='shot', name=row['name'], file=f'input-shots/{row["name"]}.png',
+                           before=row['moment'], after=None, dialog=True, exact=None, command_update=row['update'])
         elif row['what'] == 'snapshot':
             local = self.agent.dir / f'userdata-{row["name"]}.tar'
             self.userdata_dir.mkdir(exist_ok=True)
             kept = self.userdata_dir / f'{row["name"]}.tar'
-            local.rename(kept)
+            shutil.move(local, kept)  # the capture may be on another volume than the share
             self.write(kind='userdata', name=row['name'], folders=row['folders'], file=str(kept),
                        command_update=row.get('update'), command_tick=row.get('tick'), files=tar_digests(kept))
         return True
@@ -850,6 +933,7 @@ class Runner:
                 return
             if isinstance(want, Job):
                 n = self.agent.submit(want.command)  # if it raises, the step fails (and let_go retries a release)
+                self.submitted.append(n)
                 self.activity += 1
                 if want.command == press_down_command():
                     self.held = want.info
@@ -1009,8 +1093,7 @@ class Runner:
         # up): `after` is then not known.
         after = self.moment() if self.fresh else None
         self.write(kind='shot', name=name, file=f'input-shots/{name}.png', before=before, after=after,
-                   exact=None if after is None else
-                   before['tick'] == after['tick'] and before['camera'] == after['camera'])
+                   exact=shot_exact(before, after))
 
     def step_shot_dialog(self, name, delay):
         """A shot of a modal dialog. No update returns while it is up, so the shot
@@ -1022,21 +1105,16 @@ class Runner:
         shows, results = self.count('dialog_show'), self.count('dialog_result')
         if shows <= results:
             yield Event('dialog_show', shows)
-        at = self.moment()
-        at['in_update'] = self.update + 1
+        at = self.shown_moment or dict(update=None, in_update=None, tick=None,
+                                       camera=dict(error='no dialog_show stop was read'))
         guest = f'{self.guest_share}/input/shot-{name}.xwd'
+        # The `shot` row is written when the PNG is made (Runner.ended), not here.
         yield Job('shot', f'sleep {delay} && ' + shot_command(self.agent.window, guest), wait=False, name=name,
-                  tick=at['tick'])
-        self.write(kind='shot', name=name, file=f'input-shots/{name}.png', before=at, after=None, dialog=True,
-                   exact=None)
+                  tick=at['tick'], dialog=True, moment=at)
 
     def moment(self):
         """The update, the tick and the camera at this update return."""
-        try:
-            camera = read_camera(self.m)
-        except MemoryError as e:
-            camera = dict(error=str(e))
-        return dict(update=self.update, tick=self.tick_now, camera=camera)
+        return dict(update=self.update, tick=self.tick_now, camera=camera_or_error(self.m))
 
     def step_snapshot_userdata(self, name, folders):
         if not self.userdata_dir:

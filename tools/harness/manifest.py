@@ -45,7 +45,7 @@ def queued_actions(input_rows):
 
 def shots(input_rows):
     """The scenario's screenshots: name, file, dialog, exact and the moments before and after."""
-    return [{k: r.get(k) for k in ('name', 'file', 'dialog', 'exact', 'before', 'after')}
+    return [{k: r.get(k) for k in ('name', 'file', 'dialog', 'exact', 'before', 'after', 'command_update')}
             for r in input_rows if r.get('kind') == 'shot']
 
 
@@ -162,7 +162,13 @@ def build(capture, notes=(), house=None):
              if e['kind'] == 'hour_turned']
     dialogs = dialog_rows(events)
     input_rows = rows(capture / 'input.jsonl')
-    ended = next((e for e in events if e['kind'] in ('left_lot', 'handoff')), None)
+    # The last run's ending: a capture taken over (--resume) after a handoff may end again later.
+    ended = None
+    for e in events:
+        if e['kind'] in ('left_lot', 'handoff'):
+            ended = e
+        elif e['kind'] == 'complete' and not e.get('left'):
+            ended = None
     manifest = dict(
         capture=capture.name,
         house=house,

@@ -457,9 +457,13 @@ python3 -B -m unittest discover -s tools/harness -p 'test_*.py'
   `shot-dialog NAME [SECONDS]` is for a modal dialog, which holds the update
   it shows in (no update returns until it is answered): it waits for the
   dialog to show and saves the window SECONDS later (default 15; the game
-  draws a dialog late), with the camera and tick read at the show's stop.
-  It is not waited on, so an `answer-dialog` can follow it; the agent runs
-  the press after the shot.
+  draws a dialog late; at most 60), with the camera and tick read at the
+  show's stop (the tick there may be one past the last return's). It is not
+  waited on, so an `answer-dialog` can follow it; the agent runs the press
+  after the shot, so the dialog (and the capture) waits that long. Its
+  `shot` row is written once the PNG is made, so a run that ends first logs
+  none. Don't use it with `--answer-stuck` shorter than SECONDS: that may
+  answer the dialog before the shot.
 - **UserData snapshots.** `snapshot-userdata NAME [FOLDER...]` tars the
   UserData folders (default `UserData`) as they are on the guest's disk
   into `userdata/NAME.tar`, and logs a `userdata` row with each file's size
@@ -493,9 +497,13 @@ of it with no update missed, chain runs, one per lot:
   its own lot, the same way (a `handoff` event), so that a new run with
   `--from-stop` and a new scenario goes on from the next update. Use it to
   change the scenario as the game goes (the IDs of objects that appeared,
-  the labels of a pie menu).
+  the labels of a pie menu). F must not exist when the run starts.
 
-A run's scenario ends with it (`scenario` `unfinished` if steps are left).
+If the state at the stop cannot be read, the run still ends there, with the
+error in the event's `summary`. A run's scenario ends with it (`scenario`
+`unfinished` if steps are left), and its commands the guest has not started
+are taken back (renamed `.withdrawn`; a `commands_withdrawn` row), so none
+runs after the capture, ahead of the next run's input.
 Start the next run right after one ends: the guest waits, stopped, with no
 time limit. Input that has to happen while no run is attached (a click on
 a neighborhood map) goes through `guest.py click` once the next run is

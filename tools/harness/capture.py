@@ -148,6 +148,15 @@ DIALOG_SHOW, DIALOG_RESULT, DIALOG_READ = 0x436da0, 0x4370be, 0x43718f
 OWNER, GLOBAL_RNG, ACTION_SERIAL, CRT_TLS_INDEX = 0x6e48bc, 0x6e54ac, 0x6e4904, 0x6db360
 
 
+def stop_summary(m, sim, teb):
+    """m.summary, or the error that kept it from being read: the stop a run ends at must
+    be kept (not detached) even when the game's state cannot be read there."""
+    try:
+        return m.summary(sim, teb)
+    except Exception as e:
+        return dict(error=f'{type(e).__name__}: {e}')
+
+
 class Memory:
     """Reads by 4 KiB page through the stub, each page once per stop."""
 
@@ -849,6 +858,11 @@ def main():
         ap.error('--answer-stuck needs --guest-dir')
     if args.around < 0 or args.before_hour < 0 or args.answer_stuck < 0:
         ap.error('--around, --before-hour and --answer-stuck cannot be negative')
+    if args.handoff_file and args.handoff_file.exists():
+        # A marker left from an earlier run would end this one at its first entry after the baseline,
+        # not at the entry after the marker is made.
+        ap.error(f'{args.handoff_file} already exists: --handoff-file ends the run at the entry after it '
+                 'appears, so start with no file there')
     if args.from_stop and args.resume:
         ap.error('--from-stop starts a new run; --resume takes over one')
     if args.scenario and args.resume:
@@ -1387,8 +1401,8 @@ def main():
                 elif lot == args.lot and baseline and args.handoff_file and args.handoff_file.exists():
                     # Handed off at this entry: the run ends without stepping past it or detaching, and
                     # a run started with --from-stop takes its baseline here, so no update is missed.
-                    left = dict(reason='handoff', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'],
-                                summary=m.summary(regs['ecx'], fs_base))
+                    left = dict(reason='handoff', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'])
+                    left['summary'] = stop_summary(m, regs['ecx'], fs_base)
                     event(kind='handoff', **left)
                     break
                 elif lot == args.lot and baseline:
@@ -1401,8 +1415,8 @@ def main():
                     # The game left the lot (travel, or back to the neighborhood). The run ends here
                     # without stepping past this entry or detaching, so the guest stays stopped at it,
                     # and a run started with --from-stop takes its baseline here if it is that lot's.
-                    left = dict(reason='left', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'],
-                                summary=m.summary(regs['ecx'], fs_base))
+                    left = dict(reason='left', lot=lot, updates=updates, pc=pc, cr3=cr3, sim=regs['ecx'])
+                    left['summary'] = stop_summary(m, regs['ecx'], fs_base)
                     event(kind='left_lot', **left)
                     break
                 else:
@@ -1518,7 +1532,7 @@ def main():
                     row['error'] = str(e)
                 event(**row)
                 if runner:
-                    runner.on_dialog(row['kind'], updates + 1)
+                    runner.on_dialog(row['kind'], updates + 1, m=m, sim=sim, regs=regs)
                 if pc == DIALOG_SHOW:
                     dialog_pending = True
                     if answerer and updates + 1 >= args.answer_from:
@@ -1580,10 +1594,19 @@ def main():
         save_status(state='error', error=repr(e))
         raise
     finally:
-        if answerer:
-            answerer.close()
-        if runner:
-            runner.close()
+        try:
+            # The debugger is cleaned up and let go of below even if these fail.
+            try:
+                if answerer:
+                    answerer.close()
+            finally:
+                if runner:
+                    runner.close(handed_off=left is not None)
+        except Exception as e:
+            try:
+                event(kind='close_failed', error=repr(e))
+            except Exception:
+                pass
         try:
             if not remote.stopped:
                 remote.interrupt()
