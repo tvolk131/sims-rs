@@ -106,15 +106,16 @@ class TimedScenarioTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='sims-manifest-test-') as d:
             c = Path(d) / 'resumed'
             c.mkdir()
-            ends = [dict(kind='handoff', reason='handoff', lot=5, updates=10, time=1),
-                    dict(kind='complete', updates=10, left=True, time=2),
+            ends = [dict(kind='attach', time=0), dict(kind='handoff', reason='handoff', lot=5, updates=10, time=1),
+                    dict(kind='complete', updates=10, left=True, time=2), dict(kind='attach', resume=True, time=2),
                     dict(kind='left_lot', reason='left', lot=93, updates=20, time=3),
                     dict(kind='complete', updates=20, left=True, time=4)]
             jsonl(c / 'events.jsonl', ends)
             self.assertEqual(manifest.build(c)['ended_at']['lot'], 93)
-            # Taken over again and run to its end: it did not end on a lot change.
-            jsonl(c / 'events.jsonl', ends + [dict(kind='complete', updates=30, left=False, time=5)])
-            self.assertIsNone(manifest.build(c)['ended_at'])
+            # Taken over again: run to its end, or failed, it did not end on a lot change.
+            for tail in ([dict(kind='complete', updates=30, left=False, time=6)], [dict(kind='error', time=6)]):
+                jsonl(c / 'events.jsonl', ends + [dict(kind='attach', resume=True, time=5)] + tail)
+                self.assertIsNone(manifest.build(c)['ended_at'])
 
     def test_a_plain_capture_has_none(self):
         with tempfile.TemporaryDirectory(prefix='sims-manifest-test-') as d:

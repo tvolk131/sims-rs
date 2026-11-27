@@ -500,7 +500,10 @@ of it with no update missed, chain runs, one per lot:
   the labels of a pie menu). F must not exist when the run starts.
 
 If the state at the stop cannot be read, the run still ends there, with the
-error in the event's `summary`. A run's scenario ends with it (`scenario`
+error in the event's `summary`; with `--end-on-leave`, an entry in the
+game's process whose lot cannot be read ends the run too (`lot` null).
+Presses `--answer-stuck` handed to the guest are cancelled when a run
+hands off (a run that may be taken over with `--resume` leaves them). A run's scenario ends with it (`scenario`
 `unfinished` if steps are left), and its commands the guest has not started
 are taken back (renamed `.withdrawn`; a `commands_withdrawn` row), so none
 runs after the capture, ahead of the next run's input.

@@ -1197,7 +1197,7 @@ class TimedScenarioTest(RunnerBase):
         self.assertEqual([s['args'] for s in steps],
                          [['box', 15], ['late', 40], ['before', ['UserData']], ['both', ['UserData', 'UserData7']],
                           ['cut']])
-        for bad in ('shot-dialog a 61', 'shot-dialog a b', 'shot a\nshot A', 'snapshot-userdata a Houses', 'snapshot-userdata a/b',
+        for bad in ('shot-dialog a 61', 'shot-dialog a b', 'shot a\nshot A', 'shot \u03c3', 'snapshot-userdata \u00e9', 'snapshot-userdata a Houses', 'snapshot-userdata a/b',
                     'shot a\nshot-dialog a', 'snapshot-userdata a\nsnapshot-userdata a', 'snapshot-userdata'):
             with self.assertRaises(inp.ScenarioError, msg=bad):
                 inp.parse_scenario(bad)
@@ -1254,6 +1254,8 @@ class TimedScenarioTest(RunnerBase):
         self.assertIsNone(inp.shot_exact(dict(tick=None, camera={}), dict(tick=None, camera={})))
         self.assertIsNone(inp.shot_exact(dict(tick=5, camera={}), None))
         self.assertTrue(inp.shot_exact(dict(tick=5, camera=dict(zoom=1)), dict(tick=5, camera=dict(zoom=1))))
+        no_view = dict(zoom=1, level=None, wall_mode=None)  # read with no view object: floor and walls unknown
+        self.assertIsNone(inp.shot_exact(dict(tick=5, camera=no_view), dict(tick=5, camera=no_view)))
         self.assertEqual(inp.camera_or_error(None), dict(error='no memory read yet'))
 
     def test_a_shot_at_a_standing_tick_is_exact(self):
@@ -1319,6 +1321,57 @@ class TimedScenarioTest(RunnerBase):
         self.assertEqual((row['withdrawn'], row['running'], row['handed_off']), ([1], [], True))
         self.assertEqual(self.rows('scenario')[-1]['unchecked'], [])
 
+    def test_close_keeps_what_ended_since_the_last_stop(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot-dialog box 0'), self.agent, self.log, shots_dir=shots)
+        r.on_dialog('dialog_show', 1, m=self.g.m, sim=self.g.sim)
+        self.fake_xwd(self.agent.dir / 'shot-box.xwd')
+        self.agent.finish_all()  # the guest made it after the last stop the runner saw
+        r.close(handed_off=True)
+        self.assertTrue((shots / 'box.png').exists())
+        self.assertEqual(self.rows('shot')[0]['name'], 'box')
+        self.assertEqual(self.rows('scenario')[-1]['unchecked'], [])
+
+    def test_a_failed_withdrawal_does_not_keep_the_others_or_the_release_back(self):
+        r = inp.Runner(inp.parse_scenario('move 1 2\nmove 3 4'), self.agent, self.log)
+        self.tick(r, 1, finish=False)
+        r.held = dict(x=1, y=2)
+        r.submitted[99] = dict(kind='command', id=99, what='move')
+        real = self.agent.withdraw
+        def withdraw(n):
+            if n == 1:
+                raise OSError('share gone')
+            return real(n)
+        self.agent.withdraw = withdraw
+        r.close()
+        self.assertEqual(self.rows('withdraw_failed')[0]['id'], 1)
+        self.assertEqual(self.agent.withdrawn, [99])
+        self.assertEqual(self.agent.commands[-1], inp.press_up_command())
+
+    def test_a_shot_cut_short_by_a_dialog_is_logged_when_made(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 1'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)  # the wait ends before the shot did
+        self.assertEqual(self.rows('shot'), [])
+        r.close(handed_off=True)  # taken back: no row names a picture that was never made
+        self.assertEqual(self.rows('shot'), [])
+        self.assertEqual(self.agent.withdrawn, [1])
+
+    def test_a_shot_cut_short_then_made_is_logged_without_after(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 1'), self.agent, self.log, shots_dir=shots)
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)
+        self.fake_xwd(self.agent.dir / 'shot-a.xwd')
+        self.agent.finish_all()
+        r.on_dialog('dialog_result', 2)
+        self.tick(r, 1)  # its end is checked at the next update return
+        shot = self.rows('shot')[0]
+        self.assertEqual((shot['after'], shot['exact'], shot['before']['tick']), (None, None, 1001))
+        self.assertTrue((shots / 'a.png').exists())
+
     def test_close_keeps_an_owed_release(self):
         r = inp.Runner(inp.parse_scenario('wait 1'), self.agent, self.log)
         r.held = dict(x=1, y=2)
@@ -1335,6 +1388,7 @@ class TimedScenarioTest(RunnerBase):
         (d / f'{three:05d}.cmd').rename(d / f'{three:05d}.run')
         (d / f'{three:05d}.done').write_text('0\n')
         self.assertEqual([agent.withdraw(n) for n in (one, two, three)], ['withdrawn', 'running', 'ended'])
+        self.assertEqual(agent.withdraw(one), 'withdrawn')  # asked again
         self.assertTrue((d / f'{one:05d}.withdrawn').exists())
 
     def test_a_userdata_snapshot_is_kept_with_its_digests(self):

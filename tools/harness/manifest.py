@@ -162,12 +162,13 @@ def build(capture, notes=(), house=None):
              if e['kind'] == 'hour_turned']
     dialogs = dialog_rows(events)
     input_rows = rows(capture / 'input.jsonl')
-    # The last run's ending: a capture taken over (--resume) after a handoff may end again later.
+    # The last run's ending: a capture taken over (--resume) after a handoff may end again later, or not
+    # at all (each run starts with an attach event).
     ended = None
     for e in events:
         if e['kind'] in ('left_lot', 'handoff'):
             ended = e
-        elif e['kind'] == 'complete' and not e.get('left'):
+        elif e['kind'] == 'attach':
             ended = None
     manifest = dict(
         capture=capture.name,

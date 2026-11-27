@@ -200,7 +200,7 @@ def parse_scenario(text):
                 raise
             raise ScenarioError(f'line {n}: {e}') from None
         if op in ('shot', 'shot-dialog', 'snapshot-userdata'):  # each has its own file in guest and capture
-            if not args[0].replace('-', '').replace('_', '').isalnum():
+            if not re.fullmatch(r'[A-Za-z0-9_-]+', args[0]):  # ASCII: file names on any disk
                 raise ScenarioError(f'line {n}: bad name {args[0]!r}')
             kind = 'snapshot' if op == 'snapshot-userdata' else 'shot'
             # Compared without case: the capture may be on a disk that does not tell `a` from `A`.
@@ -373,8 +373,8 @@ def shot_exact(before, after):
     the wait short, or it could not be read). Only the ends are compared."""
     if after is None or before['tick'] is None or after['tick'] is None:
         return None
-    if 'error' in before['camera'] or 'error' in after['camera']:
-        return None
+    if any('error' in c or None in c.values() for c in (before['camera'], after['camera'])):
+        return None  # unread, or read without the view (no floor or wall flags)
     return before['tick'] == after['tick'] and before['camera'] == after['camera']
 
 
@@ -588,7 +588,9 @@ class Agent:
             (self.dir / f'{n:05d}.cmd').rename(self.dir / f'{n:05d}.withdrawn')
             return 'withdrawn'
         except FileNotFoundError:
-            return 'ended' if self.result(n) is not None else 'running'
+            if self.result(n) is not None:
+                return 'ended'
+            return 'withdrawn' if (self.dir / f'{n:05d}.withdrawn').exists() else 'running'
 
     def result(self, n):
         """None while command n runs, else its exit code."""
@@ -692,8 +694,9 @@ class Runner:
         self.userdata_dir = Path(userdata_dir) if userdata_dir else None
         self.activity = 0  # commands handed to the guest and pushes seen (capture.py's --around input)
         self.tick_now = None  # the tick at the last update return
-        self.submitted = []  # the ids of the commands handed to the guest and not yet seen to end
+        self.submitted = {}  # id -> command row: the commands handed to the guest and not yet seen to end
         self.shown_moment = None  # the moment (see moment()) at the last dialog_show stop
+        self.last_job = None  # the row of the last command handed to the guest
         self.guest_share = guest_share
         self.index = 0
         self.gen = None
@@ -723,20 +726,28 @@ class Runner:
         taken back, so none runs after the capture (a run that hands off leaves the
         guest stopped, and the next run's input would come after them)."""
         withdrawn, running = [], []
-        for n in self.submitted:
-            if self.releasing and self.releasing[0] == n:
-                continue  # a release is owed whatever happens
-            state = self.agent.withdraw(n)
-            if state == 'withdrawn':
-                withdrawn.append(n)
-            elif state == 'running':
-                running.append(n)
-        if self.held is None and self.releasing is not None:
-            n, info = self.releasing
-            if self.agent.result(n):
-                self.held = info
-                self.releasing = None
-        self.let_go('capture ended')
+        try:
+            for n, row in list(self.submitted.items()):
+                if self.releasing and self.releasing[0] == n:
+                    continue  # a release is owed whatever happens
+                try:
+                    state = self.agent.withdraw(n)
+                    if state == 'withdrawn':
+                        withdrawn.append(n)
+                    elif state == 'running':
+                        running.append(n)
+                    else:  # ended since the last stop: keep its picture or archive
+                        self.unchecked = [u for u in self.unchecked if u[0] != n]
+                        self.ended(n, row)
+                except Exception as e:  # one command must not keep the others (or the release) back
+                    self.write(kind='withdraw_failed', id=n, error=f'{type(e).__name__}: {e}')
+        finally:
+            if self.held is None and self.releasing is not None:
+                n, info = self.releasing
+                if self.agent.result(n):
+                    self.held = info
+                    self.releasing = None
+            self.let_go('capture ended')
         if withdrawn or running:
             self.write(kind='commands_withdrawn', withdrawn=withdrawn, running=running, handed_off=handed_off)
         if not self.finished:
@@ -831,8 +842,7 @@ class Runner:
 
     def ended(self, n, row):
         """Log command n's end; False (and the scenario failed) if it failed."""
-        if n in self.submitted:
-            self.submitted.remove(n)
+        self.submitted.pop(n, None)
         code = self.agent.result(n)
         self.write(kind='command_ended', id=n, code=code, what=row['what'])
         releasing = self.releasing
@@ -849,9 +859,10 @@ class Runner:
             from guest import xwd_to_png
             xwd_to_png(local, self.shots_dir / f'{row["name"]}.png')
             local.unlink()
-            if row.get('dialog'):  # logged only now, so no row names a picture that was not made
+            if row.get('dialog') or row.get('row_owed'):  # logged only now: no row names a picture not made
                 self.write(kind='shot', name=row['name'], file=f'input-shots/{row["name"]}.png',
-                           before=row['moment'], after=None, dialog=True, exact=None, command_update=row['update'])
+                           before=row['moment'], after=None, dialog=row.get('dialog'), exact=None,
+                           command_update=row['update'])
         elif row['what'] == 'snapshot':
             local = self.agent.dir / f'userdata-{row["name"]}.tar'
             self.userdata_dir.mkdir(exist_ok=True)
@@ -933,7 +944,6 @@ class Runner:
                 return
             if isinstance(want, Job):
                 n = self.agent.submit(want.command)  # if it raises, the step fails (and let_go retries a release)
-                self.submitted.append(n)
                 self.activity += 1
                 if want.command == press_down_command():
                     self.held = want.info
@@ -943,6 +953,7 @@ class Runner:
                     self.held = None
                 row = dict(kind='command', id=n, update=self.update, what=want.kind, command=want.command,
                            **want.info)
+                self.submitted[n] = self.last_job = row
                 self.write(**row)
                 if want.wait:
                     self.waiting = ('job', n, want.settle, None, row)
@@ -1079,18 +1090,23 @@ class Runner:
     def step_shot(self, name):
         if not self.shots_dir:
             raise StepFailed('shot needs a capture directory')
-        if not name.replace('-', '').replace('_', '').isalnum():
+        if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
             raise StepFailed(f'bad shot name {name!r}')
         guest = f'{self.guest_share}/input/shot-{name}.xwd'
         yield Fresh()
         before = self.moment()
         # The PNG is made when the command is seen to end (Runner.ended).
         yield Job('shot', shot_command(self.agent.window, guest), settle=1, name=name,
-                  tick=before['tick'])
+                  tick=before['tick'], moment=before)
         # The window is read while the game runs between two stops: the picture is of a moment between
         # `before` and `after`. With the game paused (or in buy or build mode) the tick stands still. A
         # dialog that shows while the shot runs ends the wait at its stop (no update returns while it is
         # up): `after` is then not known.
+        if not self.fresh and self.last_job['id'] in self.submitted:
+            # A dialog ended the wait before the shot did: its row is written when the PNG is made
+            # (Runner.ended), so a shot the capture ends first (or takes back) names no picture.
+            self.last_job['row_owed'] = True
+            return
         after = self.moment() if self.fresh else None
         self.write(kind='shot', name=name, file=f'input-shots/{name}.png', before=before, after=after,
                    exact=shot_exact(before, after))

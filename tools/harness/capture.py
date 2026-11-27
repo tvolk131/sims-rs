@@ -525,10 +525,16 @@ class DialogAnswerer:
             if n < self.tries:
                 self._schedule(record, n + 1)
 
-    def close(self):
+    def close(self, cancel_jobs=False):
+        """Stop pressing. With cancel_jobs (a run that hands the guest on), the presses
+        already handed to the guest are cancelled too, so none lands in the next run; a
+        run that may be taken over (--resume) leaves them to the takeover."""
         with self.lock:
-            for entry in self.open.values():
-                if entry['timer']:
+            for record in list(self.open):
+                entry = self.open[record]
+                if cancel_jobs:
+                    self._end(record, 'capture ended')
+                elif entry['timer']:
                     entry['timer'].cancel()
             self.open.clear()
 
@@ -1368,8 +1374,12 @@ def main():
                 except MemoryError:
                     # A pending queue call's return in the known game process is still readable even
                     # if m.lot() fails; tend_watches below still reads m.lot() itself for watch handling.
+                    # An entry in the game's process whose lot cannot be read, after the baseline, is not
+                    # this lot's update as far as anyone can tell: --end-on-leave ends there (lot None)
+                    # rather than step past a stop the next run may need.
                     if not (runner and pc == scenario_input.QUEUE_RESULT
-                            and sims_cr3 is not None and regs['ebp'] in runner.pending_pushes):
+                            and sims_cr3 is not None and regs['ebp'] in runner.pending_pushes) and \
+                            not (pc == ENTRY and args.end_on_leave and baseline and sims_cr3 is not None):
                         foreign = True
             if foreign:
                 event(kind='foreign_stop', pc=pc, cr3=cr3)
@@ -1595,10 +1605,11 @@ def main():
         raise
     finally:
         try:
-            # The debugger is cleaned up and let go of below even if these fail.
+            # The input is ended first; the debugger is cleaned up and let go of whatever that raises
+            # (an interrupt too, which goes on up once the debugger is let go of).
             try:
                 if answerer:
-                    answerer.close()
+                    answerer.close(cancel_jobs=left is not None)
             finally:
                 if runner:
                     runner.close(handed_off=left is not None)
@@ -1607,23 +1618,24 @@ def main():
                 event(kind='close_failed', error=repr(e))
             except Exception:
                 pass
-        try:
-            if not remote.stopped:
-                remote.interrupt()
-            for a in list(breaks):
-                remote.clear_break(a)
-            for a, size in list(hardware):
-                remote.clear_watch(a, size)
         finally:
             try:
-                if left is not None:
-                    remote.abandon()  # the guest stays stopped at the entry on the other lot
-                else:
-                    remote.detach()
+                if not remote.stopped:
+                    remote.interrupt()
+                for a in list(breaks):
+                    remote.clear_break(a)
+                for a, size in list(hardware):
+                    remote.clear_watch(a, size)
             finally:
-                for f in (events, watch_log, updates_log):
-                    if f:
-                        f.close()
+                try:
+                    if left is not None:
+                        remote.abandon()  # the guest stays stopped at the entry on the other lot
+                    else:
+                        remote.detach()
+                finally:
+                    for f in (events, watch_log, updates_log):
+                        if f:
+                            f.close()
 
 
 if __name__ == '__main__':

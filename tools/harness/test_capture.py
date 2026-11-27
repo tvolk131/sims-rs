@@ -1764,6 +1764,39 @@ class HandoffTest(CaptureTest):
         self.assertIn('MemoryError', left['summary']['error'])
         self.assertEqual(remote.ended, 'abandoned')
 
+    def test_an_unreadable_lot_at_an_entry_after_the_baseline_ends_the_run_there(self):
+        broken = []
+        real = FakeMemory.lot
+        def lot(m, *a):
+            if broken:
+                raise MemoryError('page gone')
+            return real(m, *a)
+        with patch.object(FakeMemory, 'lot', lot):
+            remote, output, _ = self.run_capture([
+                dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                dict(pc=capture.ENTRY, lot=93, before=lambda: broken.append(1))],
+                ['--updates', '9', '--end-on-leave'])
+        self.assertEqual([e['lot'] for e in self.events(output, 'left_lot')], [None])
+        self.assertEqual(remote.ended, 'abandoned')
+
+    def test_an_interrupt_while_closing_still_leaves_the_guest_stopped(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 1\n')
+        remote = None
+        with patch.object(capture.scenario_input.Runner, 'close', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_capture(
+                [dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN), dict(pc=capture.ENTRY, lot=93)],
+                ['--updates', '9', '--end-on-leave', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                 '--window', '0xe00013'])
+        remote = self.last_remote_class.return_value
+        self.assertEqual(remote.armed, set())
+        self.assertEqual(remote.ended, 'abandoned')
+
     def test_a_failing_scenario_close_still_cleans_up_the_debugger(self):
         temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
         self.addCleanup(temporary.cleanup)
@@ -1828,6 +1861,25 @@ class DialogAnswererTest(unittest.TestCase):
         self.assertIn('key Return', jobs[0])
         self.assertIn('0xe00013', jobs[0])
         self.assertIn('dialog of update 901', log.read_text())
+
+    def test_closing_for_a_handoff_cancels_presses_handed_to_the_guest(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        deadline = time.time() + 5
+        while not jobs and time.time() < deadline:
+            time.sleep(0.01)
+        a.close(cancel_jobs=True)
+        self.assertTrue((a.share / 'cmd' / '00001.cancel').exists())
+        self.assertEqual(events[-1]['why'], 'capture ended')
+
+    def test_closing_for_a_takeover_leaves_presses_to_it(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        deadline = time.time() + 5
+        while not jobs and time.time() < deadline:
+            time.sleep(0.01)
+        a.close()
+        self.assertFalse((a.share / 'cmd' / '00001.cancel').exists())
 
     def test_an_answered_dialog_gets_nothing(self):
         a, events, jobs, _ = self.answerer(after=0.1)
