@@ -496,7 +496,10 @@ class DialogAnswerer:
         if entry['timer']:
             entry['timer'].cancel()
         for job in entry['jobs']:
-            (Path(self.share) / 'cmd' / f'{job:05d}.cancel').write_text(why + '\n')
+            try:
+                (Path(self.share) / 'cmd' / f'{job:05d}.cancel').write_text(why + '\n')
+            except OSError:  # the other presses are still cancelled
+                pass
         if entry['jobs']:
             self.log(kind='dialog_auto_answer_cancelled', update=entry['update'], record=record, jobs=entry['jobs'],
                      why=why)

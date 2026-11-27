@@ -114,6 +114,9 @@ class TimedScenarioTest(unittest.TestCase):
             self.assertEqual(manifest.build(c)['ended_at']['lot'], 93)
             # Taken over again: run to its end, or failed, it did not end on a lot change.
             for tail in ([dict(kind='complete', updates=30, left=False, time=6)], [dict(kind='error', time=6)]):
+                # (and one that failed before its attach event)
+                jsonl(c / 'events.jsonl', ends + tail)
+                self.assertIsNone(manifest.build(c)['ended_at'])
                 jsonl(c / 'events.jsonl', ends + [dict(kind='attach', resume=True, time=5)] + tail)
                 self.assertIsNone(manifest.build(c)['ended_at'])
 

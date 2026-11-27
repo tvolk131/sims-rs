@@ -168,8 +168,8 @@ def build(capture, notes=(), house=None):
     for e in events:
         if e['kind'] in ('left_lot', 'handoff'):
             ended = e
-        elif e['kind'] == 'attach':
-            ended = None
+        elif e['kind'] in ('attach', 'error') or e['kind'] == 'complete' and not e.get('left'):
+            ended = None  # a new run, one that failed (perhaps before attaching), or one that did not leave
     manifest = dict(
         capture=capture.name,
         house=house,

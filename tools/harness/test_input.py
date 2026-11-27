@@ -1372,6 +1372,38 @@ class TimedScenarioTest(RunnerBase):
         self.assertEqual((shot['after'], shot['exact'], shot['before']['tick']), (None, None, 1001))
         self.assertTrue((shots / 'a.png').exists())
 
+    def test_a_shot_ended_just_before_close_is_logged(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot final'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        self.fake_xwd(self.agent.dir / 'shot-final.xwd')
+        self.agent.finish_all()  # ended after the last stop; the run hands off before another
+        r.close(handed_off=True)
+        shot = self.rows('shot')[0]
+        self.assertEqual((shot['name'], shot['after'], shot['before']['tick']), ('final', None, 1001))
+        self.assertTrue((shots / 'final.png').exists())
+
+    def test_a_late_command_failure_names_its_own_step(self):
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 10'), self.agent, self.log, shots_dir=Path(tempfile.mkdtemp()))
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)  # the shot's wait is cut short: wait 10 runs
+        self.agent.codes = {1: 1}
+        self.agent.finish_all()
+        self.tick(r, 1)
+        failed = [x for x in self.rows('step') if x['status'] == 'failed']
+        self.assertEqual([x['index'] for x in failed], [0])
+
+    def test_a_failing_end_at_close_does_not_keep_the_rest_back(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot gone\nmove 1 2'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        self.agent.finish_all()  # ended, but its xwd never reached the share
+        r.held = dict(x=1, y=2)
+        r.close(handed_off=True)
+        self.assertEqual(self.rows('ended_at_close_failed')[0]['id'], 1)
+        self.assertEqual(self.agent.commands[-1], inp.press_up_command())
+
     def test_close_keeps_an_owed_release(self):
         r = inp.Runner(inp.parse_scenario('wait 1'), self.agent, self.log)
         r.held = dict(x=1, y=2)

@@ -732,22 +732,30 @@ class Runner:
                     continue  # a release is owed whatever happens
                 try:
                     state = self.agent.withdraw(n)
-                    if state == 'withdrawn':
-                        withdrawn.append(n)
-                    elif state == 'running':
-                        running.append(n)
-                    else:  # ended since the last stop: keep its picture or archive
-                        self.unchecked = [u for u in self.unchecked if u[0] != n]
-                        self.ended(n, row)
                 except Exception as e:  # one command must not keep the others (or the release) back
-                    self.write(kind='withdraw_failed', id=n, error=f'{type(e).__name__}: {e}')
+                    self.note(kind='withdraw_failed', id=n, error=f'{type(e).__name__}: {e}')
+                    continue
+                if state == 'withdrawn':
+                    withdrawn.append(n)
+                elif state == 'running':
+                    running.append(n)
+                else:  # ended since the last stop: keep its picture or archive
+                    self.unchecked = [u for u in self.unchecked if u[0] != n]
+                    if row.get('what') == 'shot':
+                        row['row_owed'] = True  # its step never goes on to write the row
+                    try:
+                        self.ended(n, row)
+                    except Exception as e:
+                        self.note(kind='ended_at_close_failed', id=n, error=f'{type(e).__name__}: {e}')
         finally:
-            if self.held is None and self.releasing is not None:
-                n, info = self.releasing
-                if self.agent.result(n):
-                    self.held = info
-                    self.releasing = None
-            self.let_go('capture ended')
+            try:
+                if self.held is None and self.releasing is not None:
+                    n, info = self.releasing
+                    if self.agent.result(n):
+                        self.held = info
+                        self.releasing = None
+            finally:
+                self.let_go('capture ended')
         if withdrawn or running:
             self.write(kind='commands_withdrawn', withdrawn=withdrawn, running=running, handed_off=handed_off)
         if not self.finished:
@@ -755,6 +763,13 @@ class Runner:
                        unchecked=[n for n, _ in self.unchecked if n not in withdrawn],
                        withdrawn=withdrawn, handed_off=handed_off)
         self.log.close()
+
+    def note(self, **row):
+        """write(), for a row that must not stop what is being cleaned up."""
+        try:
+            self.write(**row)
+        except Exception:
+            pass
 
     def write(self, **row):
         row.setdefault('update', self.update)
@@ -851,7 +866,9 @@ class Runner:
         if code:
             if releasing and releasing[0] == n:
                 self.held = releasing[1]
-            self.fail(f'guest command {n} ({row["what"]}) failed with {code}')
+            # The step that handed it over: a command checked late (a dialog cut its wait short) ends
+            # after its step did.
+            self.fail(f'guest command {n} ({row["what"]}) failed with {code}', index=row.get('step'))
             return False
         if row['what'] == 'shot':
             local = self.agent.dir / f'shot-{row["name"]}.xwd'
@@ -952,7 +969,7 @@ class Runner:
                     self.releasing = (n, want.info)
                     self.held = None
                 row = dict(kind='command', id=n, update=self.update, what=want.kind, command=want.command,
-                           **want.info)
+                           step=self.index, **want.info)
                 self.submitted[n] = self.last_job = row
                 self.write(**row)
                 if want.wait:
@@ -973,11 +990,12 @@ class Runner:
             else:
                 raise TypeError(want)
 
-    def fail(self, error):
+    def fail(self, error, index=None):
+        """End the scenario; index is the failed step's (default the current one)."""
         self.failed = error
         self.finished = True
         self.gen = None
-        self.write(kind='step', status='failed', index=self.index, error=error)
+        self.write(kind='step', status='failed', index=self.index if index is None else index, error=error)
         self.let_go('step failed')
 
     def let_go(self, reason):

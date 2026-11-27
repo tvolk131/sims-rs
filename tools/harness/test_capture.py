@@ -1872,6 +1872,17 @@ class DialogAnswererTest(unittest.TestCase):
         self.assertTrue((a.share / 'cmd' / '00001.cancel').exists())
         self.assertEqual(events[-1]['why'], 'capture ended')
 
+    def test_one_cancel_that_cannot_be_written_does_not_keep_the_others(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        a.shown(6, 0xb)
+        deadline = time.time() + 5
+        while len(jobs) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        (a.share / 'cmd' / '00001.cancel').mkdir()  # writing this one fails
+        a.close(cancel_jobs=True)
+        self.assertTrue((a.share / 'cmd' / '00002.cancel').is_file())
+
     def test_closing_for_a_takeover_leaves_presses_to_it(self):
         a, events, jobs, _ = self.answerer(after=0.05)
         a.shown(5, 0xa)
