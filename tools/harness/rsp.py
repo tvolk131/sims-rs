@@ -179,3 +179,11 @@ class Remote:
         finally:
             self.p.terminate()
             self.p.wait(timeout=10)
+
+    def abandon(self):
+        """Close the connection without detaching, so the guest stays stopped where
+        it is (QEMU resumes it only on a detach). The next client that attaches
+        finds it at the same stop. Only for a guest that is stopped."""
+        check(self.stopped, 'abandon needs a stopped guest')
+        self.p.terminate()
+        self.p.wait(timeout=10)

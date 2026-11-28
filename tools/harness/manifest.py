@@ -10,7 +10,11 @@ clock at the start and the end, how many ticks the game day took (between
 two turns of the same hour, when the capture holds them), the hours turned,
 the objects that appeared or left, the dialogs (when each was shown and
 answered, with its result and how many presses were made, paired by the
-dialog's record), the presses made, and the queued actions of a scenario. Nothing is read from the guest.
+dialog's record), the presses made, the queued actions of a scenario, its
+screenshots (each with the update, the tick and the camera before and after
+it), its UserData snapshots (each file's digest), and how the run began and
+ended (from a stop another run left, left for another lot, or handed off).
+Nothing is read from the guest.
 """
 import argparse
 import json
@@ -37,6 +41,18 @@ def queued_actions(input_rows):
         res = results.get(r.get('push'))
         out.append(dict(r, accepted=res['accepted'], uid=res['uid']) if res else r)
     return out
+
+
+def shots(input_rows):
+    """The scenario's screenshots: name, file, dialog, exact and the moments before and after."""
+    return [{k: r.get(k) for k in ('name', 'file', 'dialog', 'exact', 'before', 'after', 'command_update')}
+            for r in input_rows if r.get('kind') == 'shot']
+
+
+def userdata_snapshots(input_rows):
+    """The scenario's UserData snapshots, with the update and tick their command was handed over at."""
+    return [{k: r.get(k) for k in ('name', 'file', 'folders', 'command_update', 'command_tick', 'files')}
+            for r in input_rows if r.get('kind') == 'userdata']
 
 
 def ranges(numbers):
@@ -145,6 +161,15 @@ def build(capture, notes=(), house=None):
     hours = [dict(update=e['update'], tick=e['tick'], clock=e['clock'], date=e.get('date')) for e in events
              if e['kind'] == 'hour_turned']
     dialogs = dialog_rows(events)
+    input_rows = rows(capture / 'input.jsonl')
+    # The last run's ending: a capture taken over (--resume) after a handoff may end again later, or not
+    # at all (each run starts with an attach event).
+    ended = None
+    for e in events:
+        if e['kind'] in ('left_lot', 'handoff'):
+            ended = e
+        elif e['kind'] in ('attach', 'error') or e['kind'] == 'complete' and not e.get('left'):
+            ended = None  # a new run, one that failed (perhaps before attaching), or one that did not leave
     manifest = dict(
         capture=capture.name,
         house=house,
@@ -168,7 +193,11 @@ def build(capture, notes=(), house=None):
                          for e in events if e['kind'] == 'objects_changed'],
         dialogs=dialogs,
         presses=presses((capture / 'input-log.txt').read_text()) if (capture / 'input-log.txt').exists() else [],
-        queued=queued_actions(rows(capture / 'input.jsonl')),
+        queued=queued_actions(input_rows),
+        shots=shots(input_rows),
+        userdata=userdata_snapshots(input_rows),
+        from_stop=any(e['kind'] == 'from_stop' for e in events),
+        ended_at=None if ended is None else {k: ended.get(k) for k in ('reason', 'lot', 'updates', 'summary')},
         errors=[e for e in events if e['kind'] in ('error', 'unexpected_stop')],
         dumps=[e['update'] for e in events if e['kind'] == 'dump'],
     )

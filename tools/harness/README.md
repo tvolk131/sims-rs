@@ -303,6 +303,8 @@ click-object 173               # aim at object 173, click, keep the pie menu onl
 choose Sit                     # click the open pie menu's entry
 expect-queued 21 173 within 100  # fail unless the menu pushed an action on person 21 aimed at 173
 shot after                     # save the game window to input-shots/after.png (names are unique)
+shot-dialog box 15             # wait for a dialog, save the window 15 s later; not waited on
+snapshot-userdata before-trip  # tar the guest's UserData (or the folders named) into userdata/
 press 93 458                   # press a button of the game's panels (rest, move over it, press)
 expect-mode buy within 300     # fail unless the lot's mode becomes buy (2); also live (0), build (1), or a number
 expect-new-object within 600   # fail unless an object appears in the registry; logs it and the budget
@@ -441,6 +443,78 @@ object.
 python3 -B -m unittest discover -s tools/harness -p 'test_*.py'
 ```
 
+- **Shots and the camera.** `shot` reads the camera at the update return
+  before the window is saved and at the one after (`shot` rows in
+  `input.jsonl`, and `shots` in `manifest.json`): the update, the tick, the
+  zoom (0x6f00d8), the rotation (0x6f00dc), the screen position of tile
+  (0, 0) (`origin`, 0x6f00d0 and 0x6f00d4), the floor shown (the view
+  object's +0x18; the view object is the game object's +4) and the wall
+  flags (its +0x48, walls down, and +0x49, cutaway), with `wall_mode` worked
+  out from them. The window is read while the game runs between the two
+  stops, so a shot is `exact` only when neither the tick nor the camera
+  moved: pause the game, or shoot in buy or build mode, for a shot pinned to
+  a tick. A dialog that shows while the shot runs leaves `after` unknown.
+  `shot-dialog NAME [SECONDS]` is for a modal dialog, which holds the update
+  it shows in (no update returns until it is answered): it waits for the
+  dialog to show and saves the window SECONDS later (default 15; the game
+  draws a dialog late; at most 60), with the camera and tick read at the
+  show's stop (the tick there may be one past the last return's). It is not
+  waited on, so an `answer-dialog` can follow it; the agent runs the press
+  after the shot, so the dialog (and the capture) waits that long. Its
+  `shot` row is written once the PNG is made, so a run that ends first logs
+  none. Don't use it with `--answer-stuck` shorter than SECONDS: that may
+  answer the dialog before the shot.
+- **UserData snapshots.** `snapshot-userdata NAME [FOLDER...]` tars the
+  UserData folders (default `UserData`) as they are on the guest's disk
+  into `userdata/NAME.tar`, and logs a `userdata` row with each file's size
+  and SHA-256 and the update and tick its command was handed over at. Take
+  one before a trip, on the destination lot and back home, to see what the
+  game wrote.
+- **Dense saves around input.** With `--around N` and a scenario, an update
+  in which a scenario command was handed to the guest or the pie menu pushed
+  an action is saved too, with the N updates after it (`input`). Because the
+  runner hands a command over at a return, the activity is seen, and saved,
+  at the next return.
+
+## Across lots: chained runs
+
+A run captures one lot. A trip (a cab, a portal object) leaves the lot
+and loads another, and the trip home loads the first again. To capture all
+of it with no update missed, chain runs, one per lot:
+
+- `--end-on-leave` keeps the lot update's entry a breakpoint, and ends the
+  run at the first entry on another lot after the baseline (a `left_lot`
+  event with that lot, the simulator and its tick and streams; `status.json`
+  `state` `left`). It neither steps past that entry nor detaches: it clears
+  its breakpoints and closes the connection (`Remote.abandon`), and QEMU
+  keeps the guest stopped there.
+- `--from-stop` starts a new run that deals with the stop the guest is at
+  first, as a takeover does (a `from_stop` event). Started on the lot the
+  guest stopped at (`--lot`), its baseline (`entry-0000`) is that entry.
+  Started on another lot (the guest stopped on the neighborhood, lot 0),
+  it waits for that lot's first entry as usual.
+- `--handoff-file F`: when F appears, the run ends at the next entry on
+  its own lot, the same way (a `handoff` event), so that a new run with
+  `--from-stop` and a new scenario goes on from the next update. Use it to
+  change the scenario as the game goes (the IDs of objects that appeared,
+  the labels of a pie menu). F must not exist when the run starts.
+
+If the state at the stop cannot be read, the run still ends there, with the
+error in the event's `summary`; with `--end-on-leave`, an entry in the
+game's process whose lot cannot be read ends the run too (`lot` null).
+Presses `--answer-stuck` handed to the guest are cancelled when a run
+hands off (a run that may be taken over with `--resume` leaves them). A
+press the guest has already started (past its cancel check, before the key)
+when the guest stops can still land in the next run: don't hand off while
+an auto-answer is due. A run's scenario ends with it (`scenario`
+`unfinished` if steps are left), and its commands the guest has not started
+are taken back (renamed `.withdrawn`; a `commands_withdrawn` row), so none
+runs after the capture, ahead of the next run's input.
+Start the next run right after one ends: the guest waits, stopped, with no
+time limit. Input that has to happen while no run is attached (a click on
+a neighborhood map) goes through `guest.py click` once the next run is
+attached and the guest runs again.
+
 ## Output
 
 | Path | Contents |
@@ -457,5 +531,6 @@ python3 -B -m unittest discover -s tools/harness -p 'test_*.py'
 | `status.json` | Progress, and `game_identity`: the digests `launch.sh` verified, or null if the game was not started by it. |
 | `input-log.txt` | Every press made, with its time (written by `answer.sh`). |
 | `input.jsonl` | With `--scenario`: the steps, the guest commands, the pie menus and every action the pie menu queued, each with its lot update (see Scripted input). |
-| `input-shots/` | With `--scenario`: the `shot` steps' screenshots. |
+| `input-shots/` | With `--scenario`: the `shot` and `shot-dialog` steps' screenshots. |
+| `userdata/` | With `--scenario`: the `snapshot-userdata` steps' tars. |
 | `manifest.json` | Written by `manifest.py` (see above). |

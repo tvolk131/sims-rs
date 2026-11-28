@@ -79,6 +79,8 @@ class FakeRemote:
         if self.current.get('pending_traps'):
             return self.pending_trap()
         self.current = next(self.stops)
+        if self.current.get('before'):  # something done while the guest ran to this stop
+            self.current['before']()
         return self.current.get('reply', 'T05')
 
     def pending_trap(self):
@@ -108,7 +110,11 @@ class FakeRemote:
         return reply
 
     def detach(self):
-        pass
+        self.ended = 'detached'
+
+    def abandon(self):
+        assert self.stopped
+        self.ended = 'abandoned'
 
     def interrupt(self):
         self.stopped = True
@@ -1667,6 +1673,166 @@ class SparseTest(CaptureTest):
         self.assertNotIn('accepted', m['queued'][0])
 
 
+class HandoffTest(CaptureTest):
+    """--end-on-leave, --handoff-file and --from-stop: a capture that goes on across lots, run by run, with the
+    guest left stopped at the entry where one run ends and the next begins."""
+
+    def test_leaving_the_lot_ends_the_run_at_the_other_lots_entry(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+            dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+            dict(pc=capture.ENTRY, lot=93, ecx=0x21000)],
+            ['--updates', '9', '--end-on-leave'])
+        left = self.events(output, 'left_lot')
+        self.assertEqual([(e['reason'], e['lot'], e['updates'], e['sim']) for e in left], [('left', 93, 2, 0x21000)])
+        self.assertEqual(remote.ended, 'abandoned')
+        # The entry it ended at is not stepped past, and no breakpoint is left set there.
+        self.assertEqual(remote.step_calls[-1][0], capture.RETURN)
+        self.assertEqual(remote.armed, set())
+        status = json.loads((output / 'status.json').read_text())
+        self.assertEqual((status['state'], status['left']['lot']), ('left', 93))
+        self.assertEqual(self.events(output, 'complete')[0]['left'], True)
+        # The entry stayed a breakpoint at every resume, so the first entry elsewhere is seen.
+        self.assertTrue(all(capture.ENTRY in armed for armed in remote.resumed_armed))
+
+    def test_another_lot_before_the_baseline_does_not_end_the_run(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY, lot=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN)],
+            ['--updates', '1', '--end-on-leave'])
+        self.assertEqual(self.events(output, 'left_lot'), [])
+        self.assertEqual(len(self.events(output, 'entry_elsewhere')), 1)
+        self.assertEqual(remote.ended, 'detached')
+
+    def test_a_handoff_ends_at_the_next_entry_on_the_lot(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-handoff-test-')
+        self.addCleanup(temporary.cleanup)
+        handoff = Path(temporary.name) / 'handoff'
+        remote, output, _ = self.run_capture([
+            dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.DIALOG_SHOW),
+            dict(pc=capture.RETURN, before=lambda: handoff.write_text('')),
+            dict(pc=capture.ENTRY), dict(pc=capture.RETURN)],
+            ['--updates', '9', '--handoff-file', str(handoff)])
+        self.assertEqual(len(self.events(output, 'baseline')), 1)  # the first entry is still the baseline
+        handed = self.events(output, 'handoff')
+        self.assertEqual([(e['reason'], e['lot'], e['updates']) for e in handed], [('handoff', 5, 1)])
+        self.assertEqual(remote.ended, 'abandoned')
+        self.assertEqual(json.loads((output / 'status.json').read_text())['state'], 'left')
+
+    def test_a_run_from_a_stop_takes_its_baseline_at_that_entry(self):
+        remote, output, _ = self.run_capture([
+            dict(pc=capture.ENTRY, lot=93), dict(pc=capture.RETURN, lot=93), dict(pc=capture.RETURN, lot=93)],
+            ['--updates', '2', '--lot', '93', '--from-stop'])
+        baseline = self.events(output, 'baseline')
+        self.assertEqual([e['lot'] for e in baseline], [93])
+        self.assertEqual(len(self.rows(output / 'updates.jsonl')), 2)
+        self.assertEqual(len(self.events(output, 'from_stop')), 1)
+        self.assertTrue((output / 'entry-0000').is_dir())
+        self.assertEqual(remote.step_calls[0], (capture.ENTRY, False))  # stepped past the stop it found
+
+    def test_from_stop_and_resume_are_refused_together(self):
+        def baseline(output):  # a capture --resume could take over, so only the pairing is refused
+            (output / 'events.jsonl').write_text(json.dumps(dict(kind='baseline', tick=1, lot=5)) + '\n')
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', err):
+            self.run_capture([dict(pc=0)], ['--from-stop', '--resume'], prepare=baseline)
+        self.assertIn('--from-stop starts a new run', err.getvalue())
+
+    def test_a_handoff_file_there_at_the_start_is_refused(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-handoff-test-')
+        self.addCleanup(temporary.cleanup)
+        handoff = Path(temporary.name) / 'handoff'
+        handoff.write_text('')
+        err = io.StringIO()
+        with self.assertRaises(SystemExit), patch.object(sys, 'stderr', err):
+            self.run_capture([dict(pc=0)], ['--handoff-file', str(handoff)])
+        self.assertIn('already exists', err.getvalue())
+        self.assertFalse(self.last_remote_class.called)  # refused before the guest is attached
+
+    def test_an_unreadable_state_at_the_stop_still_keeps_the_guest_there(self):
+        broken = []
+        real = FakeMemory.summary
+        def summary(m, *a):
+            if broken:
+                raise MemoryError('page gone')
+            return real(m, *a)
+        with patch.object(FakeMemory, 'summary', summary):
+            remote, output, _ = self.run_capture([
+                dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                dict(pc=capture.ENTRY, lot=93, before=lambda: broken.append(1))],
+                ['--updates', '9', '--end-on-leave'])
+        left = self.events(output, 'left_lot')[0]
+        self.assertIn('MemoryError', left['summary']['error'])
+        self.assertEqual(remote.ended, 'abandoned')
+
+    def test_an_unreadable_lot_at_an_entry_after_the_baseline_ends_the_run_there(self):
+        broken = []
+        real = FakeMemory.lot
+        def lot(m, *a):
+            if broken:
+                raise MemoryError('page gone')
+            return real(m, *a)
+        with patch.object(FakeMemory, 'lot', lot):
+            remote, output, _ = self.run_capture([
+                dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                dict(pc=capture.ENTRY, lot=93, before=lambda: broken.append(1))],
+                ['--updates', '9', '--end-on-leave'])
+        self.assertEqual([e['lot'] for e in self.events(output, 'left_lot')], [None])
+        self.assertEqual(remote.ended, 'abandoned')
+
+    def test_an_interrupt_while_closing_still_leaves_the_guest_stopped(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 1\n')
+        remote = None
+        with patch.object(capture.scenario_input.Runner, 'close', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.run_capture(
+                [dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN), dict(pc=capture.ENTRY, lot=93)],
+                ['--updates', '9', '--end-on-leave', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                 '--window', '0xe00013'])
+        remote = self.last_remote_class.return_value
+        self.assertEqual(remote.armed, set())
+        self.assertEqual(remote.ended, 'abandoned')
+
+    def test_a_failing_scenario_close_still_cleans_up_the_debugger(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 1\n')
+        with patch.object(capture.scenario_input.Runner, 'close', side_effect=OSError('disk full')):
+            remote, output, _ = self.run_capture(
+                [dict(pc=0), dict(pc=capture.ENTRY), dict(pc=capture.RETURN),
+                 dict(pc=capture.ENTRY, lot=93)],
+                ['--updates', '9', '--end-on-leave', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                 '--window', '0xe00013'])
+        self.assertEqual(remote.armed, set())
+        self.assertEqual(remote.ended, 'abandoned')
+        self.assertIn('disk full', self.events(output, 'close_failed')[0]['error'])
+
+    def test_scenario_input_saves_the_updates_around_it(self):
+        temporary = tempfile.TemporaryDirectory(prefix='sims-scenario-test-')
+        self.addCleanup(temporary.cleanup)
+        guest_dir = Path(temporary.name) / 'guest'
+        (guest_dir / 'share' / 'cmd').mkdir(parents=True)
+        scenario = Path(temporary.name) / 's.txt'
+        scenario.write_text('wait 2\nmove 10 10\n')
+        stops = [dict(pc=0), dict(pc=capture.ENTRY)]
+        for _ in range(6):
+            stops += [dict(pc=capture.RETURN), dict(pc=capture.ENTRY)]
+        _, output, _ = self.run_capture(
+            stops, ['--updates', '6', '--around', '1', '--guest-dir', str(guest_dir), '--scenario', str(scenario),
+                    '--window', '0xe00013'])
+        saved = {r['update']: r['saved_for'] for r in self.rows(output / 'updates.jsonl') if 'saved' in r}
+        # The move is handed to the guest at update 3's return (after the wait), and is seen as activity at
+        # the next return, which is saved with the one after it.
+        self.assertEqual(saved, {4: ['input'], 5: ['around']})
+
+
 class DialogAnswererTest(unittest.TestCase):
     def answerer(self, after=0.05):
         temporary = tempfile.TemporaryDirectory(prefix='sims-answer-test-')
@@ -1695,6 +1861,36 @@ class DialogAnswererTest(unittest.TestCase):
         self.assertIn('key Return', jobs[0])
         self.assertIn('0xe00013', jobs[0])
         self.assertIn('dialog of update 901', log.read_text())
+
+    def test_closing_for_a_handoff_cancels_presses_handed_to_the_guest(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        deadline = time.time() + 5
+        while not jobs and time.time() < deadline:
+            time.sleep(0.01)
+        a.close(cancel_jobs=True)
+        self.assertTrue((a.share / 'cmd' / '00001.cancel').exists())
+        self.assertEqual(events[-1]['why'], 'capture ended')
+
+    def test_one_cancel_that_cannot_be_written_does_not_keep_the_others(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        a.shown(6, 0xb)
+        deadline = time.time() + 5
+        while len(jobs) < 2 and time.time() < deadline:
+            time.sleep(0.01)
+        (a.share / 'cmd' / '00001.cancel').mkdir()  # writing this one fails
+        a.close(cancel_jobs=True)
+        self.assertTrue((a.share / 'cmd' / '00002.cancel').is_file())
+
+    def test_closing_for_a_takeover_leaves_presses_to_it(self):
+        a, events, jobs, _ = self.answerer(after=0.05)
+        a.shown(5, 0xa)
+        deadline = time.time() + 5
+        while not jobs and time.time() < deadline:
+            time.sleep(0.01)
+        a.close()
+        self.assertFalse((a.share / 'cmd' / '00001.cancel').exists())
 
     def test_an_answered_dialog_gets_nothing(self):
         a, events, jobs, _ = self.answerer(after=0.1)

@@ -170,6 +170,14 @@ class FakeAgent:
     def result(self, n):
         return getattr(self, 'codes', {}).get(n, 0) if n in self.done else None
 
+    def withdraw(self, n):
+        if n in self.done:
+            return 'ended'
+        if n in getattr(self, 'claimed', ()):
+            return 'running'
+        self.withdrawn = getattr(self, 'withdrawn', []) + [n]
+        return 'withdrawn'
+
     def finish_all(self):
         self.done |= set(range(1, len(self.commands) + 1))
 
@@ -1158,6 +1166,305 @@ class ReviewFindingsTest(RunnerBase):
         self.assertTrue(r.finished)
         self.assertIsNone(r.failed)
         self.assertEqual(self.rows('mode')[0]['mode'], 1)
+
+
+class TimedScenarioTest(RunnerBase):
+    """The camera and tick logged with shots, dialog shots and UserData snapshots."""
+
+    def setUp(self):
+        super().setUp()
+        m = self.g.m
+        self.viewer = m.alloc(0x60)
+        m.put_words(m.word(inp.GAME) + 4, self.viewer)
+        m.put_words(inp.VIEW_ROTATION, 3)
+        m.put_words(self.viewer + inp.VIEWER_LEVEL, 2)
+        m.put(self.viewer + inp.VIEWER_WALLS_DOWN, bytes([0, 1]))  # walls down 0, cutaway 1
+
+    def tick(self, runner, n=1, finish=True):
+        for _ in range(n):
+            if finish:
+                self.agent.finish_all()
+            self.update += 1
+            runner.on_update(self.update, self.g.m, self.g.sim, tick=1000 + self.update)
+
+    def fake_xwd(self, path):
+        header = [100, 7, 2, 16, 2, 1] + [0] * 6 + [4] + [0] * 6 + [0] + [0] * 5
+        path.write_bytes(struct.pack('>25I', *header) + b'\x1f\x00\xe0\x07')
+
+    def test_parse(self):
+        steps = inp.parse_scenario('shot-dialog box\nshot-dialog late 40\nsnapshot-userdata before\n'
+                                   'snapshot-userdata both UserData UserData7 UserData\nshot cut')
+        self.assertEqual([s['args'] for s in steps],
+                         [['box', 15], ['late', 40], ['before', ['UserData']], ['both', ['UserData', 'UserData7']],
+                          ['cut']])
+        for bad in ('shot-dialog a 61', 'shot-dialog a b', 'shot a\nshot A', 'shot \u03c3', 'snapshot-userdata \u00e9', 'snapshot-userdata a Houses', 'snapshot-userdata a/b',
+                    'shot a\nshot-dialog a', 'snapshot-userdata a\nsnapshot-userdata a', 'snapshot-userdata'):
+            with self.assertRaises(inp.ScenarioError, msg=bad):
+                inp.parse_scenario(bad)
+        # A shot and a snapshot may share a name: they are different files.
+        inp.parse_scenario('shot a\nsnapshot-userdata a')
+
+    def test_read_camera(self):
+        self.assertEqual(inp.read_camera(self.g.m), dict(zoom=1, rotation=3, origin=[368, -130], level=2,
+                                                         walls_down=0, cutaway=1, wall_mode='cutaway'))
+        self.g.m.put(self.viewer + inp.VIEWER_WALLS_DOWN, bytes([1, 1]))
+        self.assertEqual(inp.read_camera(self.g.m)['wall_mode'], 'down')
+        self.g.m.put(self.viewer + inp.VIEWER_WALLS_DOWN, bytes([0, 0]))
+        self.assertEqual(inp.read_camera(self.g.m)['wall_mode'], 'up')
+        self.g.m.put_words(self.g.m.word(inp.GAME) + 4, 0)
+        self.assertIsNone(inp.read_camera(self.g.m)['level'])
+
+    def test_a_shot_logs_the_camera_and_the_ticks_around_it(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a\nshot b'), self.agent, self.log, shots_dir=shots)
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        self.fake_xwd(self.agent.dir / 'shot-a.xwd')
+        self.tick(r, 1)  # the shot ends at this return, and its one update of settling is counted
+        self.g.m.put_words(inp.VIEW_ZOOM, 2)  # zoomed in while the second shot is taken
+        self.fake_xwd(self.agent.dir / 'shot-b.xwd')
+        self.tick_until(r, lambda: r.finished)
+        a, b = self.rows('shot')
+        self.assertEqual(a['before']['update'], 1)
+        self.assertEqual(a['before']['tick'], 1001)
+        self.assertEqual(a['before']['camera']['level'], 2)
+        self.assertEqual(a['after']['update'], 2)
+        self.assertFalse(a['exact'])  # the tick moved between the two returns
+        self.assertNotEqual(b['before']['camera']['zoom'], b['after']['camera']['zoom'])
+        self.assertTrue((shots / 'a.png').exists() and (shots / 'b.png').exists())
+        command = self.rows('command')[0]
+        self.assertEqual(command['tick'], 1001)
+
+    def test_a_camera_move_at_a_standing_tick_is_not_exact(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a'), self.agent, self.log, shots_dir=shots)
+        self.runners.append(r)
+        self.agent.finish_all()
+        r.on_update(1, self.g.m, self.g.sim, tick=50)
+        self.fake_xwd(self.agent.dir / 'shot-a.xwd')
+        self.g.m.put_words(inp.VIEW_ROTATION, 1)
+        self.agent.finish_all()
+        r.on_update(2, self.g.m, self.g.sim, tick=50)
+        shot = self.rows('shot')[0]
+        self.assertEqual(shot['before']['tick'], shot['after']['tick'])
+        self.assertIs(shot['exact'], False)
+
+    def test_an_unread_camera_is_not_exact(self):
+        self.assertIsNone(inp.shot_exact(dict(tick=5, camera=dict(error='x')), dict(tick=5, camera=dict(error='x'))))
+        self.assertIsNone(inp.shot_exact(dict(tick=None, camera={}), dict(tick=None, camera={})))
+        self.assertIsNone(inp.shot_exact(dict(tick=5, camera={}), None))
+        self.assertTrue(inp.shot_exact(dict(tick=5, camera=dict(zoom=1)), dict(tick=5, camera=dict(zoom=1))))
+        no_view = dict(zoom=1, level=None, wall_mode=None)  # read with no view object: floor and walls unknown
+        self.assertIsNone(inp.shot_exact(dict(tick=5, camera=no_view), dict(tick=5, camera=no_view)))
+        self.assertEqual(inp.camera_or_error(None), dict(error='no memory read yet'))
+
+    def test_a_shot_at_a_standing_tick_is_exact(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a'), self.agent, self.log, shots_dir=shots)
+        self.runners.append(r)
+        self.agent.finish_all()
+        r.on_update(1, self.g.m, self.g.sim, tick=50)
+        self.fake_xwd(self.agent.dir / 'shot-a.xwd')
+        self.agent.finish_all()
+        r.on_update(2, self.g.m, self.g.sim, tick=50)  # paused: the update returns without a tick
+        self.assertTrue(self.rows('shot')[0]['exact'])
+
+    def test_a_dialog_shot_is_taken_late_and_not_waited_on(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot-dialog box 20\nanswer-dialog 400 378'), self.agent, self.log,
+                       shots_dir=shots)
+        self.runners.append(r)
+        self.tick(r, 2)
+        self.assertEqual(self.agent.commands, [])  # waits for the dialog
+        self.g.m.put_words(self.g.sim + inp.SIM_TICK, 1003)  # the update the dialog holds has ticked already
+        r.on_dialog('dialog_show', self.update + 1, m=self.g.m, sim=self.g.sim)
+        self.assertTrue(self.agent.commands[0].startswith('sleep 20 && xwd -id 0x1'))
+        self.assertIn('400 378', self.last_command())  # the press follows at once, after the shot in order
+        self.assertEqual(self.rows('shot'), [])  # logged once the picture is made
+        self.fake_xwd(self.agent.dir / 'shot-box.xwd')
+        self.agent.finish_all()
+        r.on_dialog('dialog_result', self.update + 1)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        self.assertTrue((shots / 'box.png').exists())
+        shot = self.rows('shot')[0]
+        self.assertTrue(shot['dialog'])
+        self.assertEqual((shot['before']['update'], shot['before']['in_update'], shot['before']['tick']),
+                         (None, 3, 1003))
+        self.assertEqual(shot['before']['camera']['level'], 2)
+
+    def test_a_dialog_shot_before_any_update_return_still_answers(self):
+        # The load's first dialog can show before the scenario has seen an update return.
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot-dialog box 0\nanswer-dialog 400 378'), self.agent, self.log,
+                       shots_dir=shots)
+        self.runners.append(r)
+        r.on_dialog('dialog_show', 1, m=self.g.m, sim=self.g.sim)
+        self.assertIsNone(r.failed)
+        self.assertEqual(len(self.agent.commands), 2)
+        self.assertIn('400 378', self.last_command())
+
+    def test_a_dialog_shot_never_made_logs_no_shot(self):
+        r = inp.Runner(inp.parse_scenario('shot-dialog box'), self.agent, self.log, shots_dir=Path(tempfile.mkdtemp()))
+        r.on_dialog('dialog_show', 1, m=self.g.m, sim=self.g.sim)
+        self.agent.claimed = {1}  # the agent is sleeping before the xwd when the capture ends
+        r.close(handed_off=True)
+        self.assertEqual(self.rows('shot'), [])
+        self.assertEqual(self.rows('commands_withdrawn')[0]['running'], [1])
+
+    def test_close_takes_back_commands_not_started(self):
+        r = inp.Runner(inp.parse_scenario('move 10 20\nmove 30 40'), self.agent, self.log)
+        self.tick(r, 1, finish=False)
+        r.close(handed_off=True)
+        self.assertEqual(self.agent.withdrawn, [1])
+        row = self.rows('commands_withdrawn')[0]
+        self.assertEqual((row['withdrawn'], row['running'], row['handed_off']), ([1], [], True))
+        self.assertEqual(self.rows('scenario')[-1]['unchecked'], [])
+
+    def test_close_keeps_what_ended_since_the_last_stop(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot-dialog box 0'), self.agent, self.log, shots_dir=shots)
+        r.on_dialog('dialog_show', 1, m=self.g.m, sim=self.g.sim)
+        self.fake_xwd(self.agent.dir / 'shot-box.xwd')
+        self.agent.finish_all()  # the guest made it after the last stop the runner saw
+        r.close(handed_off=True)
+        self.assertTrue((shots / 'box.png').exists())
+        self.assertEqual(self.rows('shot')[0]['name'], 'box')
+        self.assertEqual(self.rows('scenario')[-1]['unchecked'], [])
+
+    def test_a_failed_withdrawal_does_not_keep_the_others_or_the_release_back(self):
+        r = inp.Runner(inp.parse_scenario('move 1 2\nmove 3 4'), self.agent, self.log)
+        self.tick(r, 1, finish=False)
+        r.held = dict(x=1, y=2)
+        r.submitted[99] = dict(kind='command', id=99, what='move')
+        real = self.agent.withdraw
+        def withdraw(n):
+            if n == 1:
+                raise OSError('share gone')
+            return real(n)
+        self.agent.withdraw = withdraw
+        r.close()
+        self.assertEqual(self.rows('withdraw_failed')[0]['id'], 1)
+        self.assertEqual(self.agent.withdrawn, [99])
+        self.assertEqual(self.agent.commands[-1], inp.press_up_command())
+
+    def test_a_shot_cut_short_by_a_dialog_is_logged_when_made(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 1'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)  # the wait ends before the shot did
+        self.assertEqual(self.rows('shot'), [])
+        r.close(handed_off=True)  # taken back: no row names a picture that was never made
+        self.assertEqual(self.rows('shot'), [])
+        self.assertEqual(self.agent.withdrawn, [1])
+
+    def test_a_shot_cut_short_then_made_is_logged_without_after(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 1'), self.agent, self.log, shots_dir=shots)
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)
+        self.fake_xwd(self.agent.dir / 'shot-a.xwd')
+        self.agent.finish_all()
+        r.on_dialog('dialog_result', 2)
+        self.tick(r, 1)  # its end is checked at the next update return
+        shot = self.rows('shot')[0]
+        self.assertEqual((shot['after'], shot['exact'], shot['before']['tick']), (None, None, 1001))
+        self.assertTrue((shots / 'a.png').exists())
+
+    def test_a_shot_ended_just_before_close_is_logged(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot final'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        self.fake_xwd(self.agent.dir / 'shot-final.xwd')
+        self.agent.finish_all()  # ended after the last stop; the run hands off before another
+        r.close(handed_off=True)
+        shot = self.rows('shot')[0]
+        self.assertEqual((shot['name'], shot['after'], shot['before']['tick']), ('final', None, 1001))
+        self.assertTrue((shots / 'final.png').exists())
+
+    def test_a_late_command_failure_names_its_own_step(self):
+        r = inp.Runner(inp.parse_scenario('shot a\nwait 10'), self.agent, self.log, shots_dir=Path(tempfile.mkdtemp()))
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        r.on_dialog('dialog_show', 2, m=self.g.m, sim=self.g.sim)  # the shot's wait is cut short: wait 10 runs
+        self.agent.codes = {1: 1}
+        self.agent.finish_all()
+        self.tick(r, 1)
+        failed = [x for x in self.rows('step') if x['status'] == 'failed']
+        self.assertEqual([x['index'] for x in failed], [0])
+
+    def test_a_failing_end_at_close_does_not_keep_the_rest_back(self):
+        shots = Path(tempfile.mkdtemp())
+        r = inp.Runner(inp.parse_scenario('shot gone\nmove 1 2'), self.agent, self.log, shots_dir=shots)
+        self.tick(r, 1, finish=False)
+        self.agent.finish_all()  # ended, but its xwd never reached the share
+        r.held = dict(x=1, y=2)
+        r.close(handed_off=True)
+        self.assertEqual(self.rows('ended_at_close_failed')[0]['id'], 1)
+        self.assertEqual(self.agent.commands[-1], inp.press_up_command())
+
+    def test_close_keeps_an_owed_release(self):
+        r = inp.Runner(inp.parse_scenario('wait 1'), self.agent, self.log)
+        r.held = dict(x=1, y=2)
+        r.close()
+        self.assertEqual(self.agent.commands, [inp.press_up_command()])
+        self.assertFalse(getattr(self.agent, 'withdrawn', []))
+
+    def test_the_real_agent_withdraws_only_unclaimed_commands(self):
+        d = Path(tempfile.mkdtemp())
+        agent = inp.Agent.__new__(inp.Agent)
+        agent.dir, agent.n = d, 0
+        one, two, three = agent.submit('true'), agent.submit('true'), agent.submit('true')
+        (d / f'{two:05d}.cmd').rename(d / f'{two:05d}.run')  # claimed by the guest agent
+        (d / f'{three:05d}.cmd').rename(d / f'{three:05d}.run')
+        (d / f'{three:05d}.done').write_text('0\n')
+        self.assertEqual([agent.withdraw(n) for n in (one, two, three)], ['withdrawn', 'running', 'ended'])
+        self.assertEqual(agent.withdraw(one), 'withdrawn')  # asked again
+        self.assertTrue((d / f'{one:05d}.withdrawn').exists())
+
+    def test_a_userdata_snapshot_is_kept_with_its_digests(self):
+        import hashlib
+        import io
+        import tarfile
+        out = Path(tempfile.mkdtemp()) / 'userdata'
+        r = inp.Runner(inp.parse_scenario('snapshot-userdata before-trip UserData UserData2'), self.agent,
+                       self.log, userdata_dir=out)
+        self.runners.append(r)
+        self.tick(r, 1, finish=False)
+        command = self.last_command()
+        self.assertIn(f"tar -C '{inp.GAME_DIR}' -cf /research/input/userdata-before-trip.tar.part "
+                      'UserData UserData2', command)
+        self.assertTrue(command.endswith('mv /research/input/userdata-before-trip.tar.part '
+                                         '/research/input/userdata-before-trip.tar'))
+        with tarfile.open(self.agent.dir / 'userdata-before-trip.tar', 'w') as tar:
+            for name, data in (('UserData/a.bin', b'one'), ('UserData2/b.bin', b'two two')):
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+            link = tarfile.TarInfo('UserData2/c.bin')
+            link.type, link.linkname = tarfile.LNKTYPE, 'UserData/a.bin'
+            tar.addfile(link)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        row = self.rows('userdata')[0]
+        self.assertEqual(row['command_update'], 1)
+        self.assertEqual(row['command_tick'], 1001)
+        self.assertEqual([(f['name'], f['size'], f['sha256']) for f in row['files']],
+                         [('UserData/a.bin', 3, hashlib.sha256(b'one').hexdigest()),
+                          ('UserData2/b.bin', 7, hashlib.sha256(b'two two').hexdigest()),
+                          ('UserData2/c.bin', 3, hashlib.sha256(b'one').hexdigest())])
+        self.assertEqual(row['files'][2]['link'], 'UserData/a.bin')
+        self.assertTrue((out / 'before-trip.tar').exists())
+        self.assertFalse((self.agent.dir / 'userdata-before-trip.tar').exists())
+
+    def test_activity_counts_commands_and_pushes(self):
+        r = self.runner('move 10 20\nwait 1')
+        self.assertEqual(r.activity, 0)
+        self.tick(r, 1)
+        self.assertEqual(r.activity, 1)
+        self.push(r, 4100)
+        self.assertEqual(r.activity, 2)
 
 
 class AgentScriptTest(unittest.TestCase):
