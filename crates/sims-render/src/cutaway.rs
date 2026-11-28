@@ -20,6 +20,13 @@
 //! And if any of the rooms is outdoors, the pointer adds a 4 by 4 square
 //! of tiles around it (0x4abdda).
 //!
+//! Last, the tool in hand may change the mask (0x4abf79, the tool's
+//! +0x40): the wallpaper tool at the pointer's tile and a door being
+//! placed at its own ([`Tool`]). The tile is marked and the tiles behind
+//! its two far walls, where it has them, are cleared, so those walls
+//! stand (0x492c14). The wallpaper tool also moves the pointer down
+//! before any of this reads it (0x4abd55, its +0x44).
+//!
 //! When the pointer leaves the lot, the original empties the mask
 //! (0x4ac07b) but keeps the list: the pointer's rooms count again once it
 //! is back over the lot.
@@ -68,7 +75,35 @@ pub struct Focus {
     /// row down the screen just touches it at far zoom and overlaps it by 2
     /// pixels at medium and 6 at near.
     pub masks_built_at: Option<Zoom>,
+    /// The tool in hand, if it changes the mask.
+    pub tool: Option<Tool>,
 }
+
+/// A tool that changes the mask: one whose +0x28 flag is set, which its
+/// +0x40 tests first (0x492c21, 0x487fb7). The other tools leave it clear
+/// (0x492932) or have an empty +0x40.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// The wallpaper tool (vtable 0x667dfc; the flag is set at 0x489eb6).
+    /// It acts at the pointer's tile, the pointer moved down by
+    /// `100 >> (3 - zoom level)` pixels (0x48adc4).
+    Wallpaper,
+    /// The object tool (vtable 0x667cd0) holding a type whose definition
+    /// word at +0x8a is 1 (the list at 0x6e57a8, filled at 0x48595a; the
+    /// flag is set at 0x48796c and 0x487b4e): a door. The lot tile of
+    /// each of the held object's parts, in part order, as `[x, y, level]`
+    /// with level 1 the ground (0x48800c: the part's own tile and level if
+    /// the tile is an inner tile of the lot, else the tile at its +0x1b4
+    /// and +0x1b8 with the level of the object the part is at, +0x110).
+    /// Parts not on an inner tile count for nothing, and the door acts only
+    /// while the pointer is over the lot. The walls it stands are those of
+    /// the kept part's level (0x48810c, read at 0x492c7d), not the level
+    /// shown.
+    Door([Option<[i32; 3]>; DOOR_PARTS]),
+}
+
+/// The most parts of a held door [`Tool::Door`] takes.
+pub const DOOR_PARTS: usize = 4;
 
 /// Where the selected Sim is, as the simulation keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -585,9 +620,14 @@ impl Mask {
         }
         // The pointer's square starts at the tile four tiles' height below
         // it on screen and reaches four tiles back up, clipped to the lot.
-        if outdoors
+        let down = match focus.tool {
+            Some(Tool::Wallpaper) => 100 >> (3 - camera.zoom.level()),
+            _ => 0,
+        };
+        let mut pointed = None;
+        if (outdoors || focus.tool.is_some())
             && let Some(at) = focus.pointer.filter(|&at| near(camera, at))
-            && let Some(fine) = view.fine([at[0], at[1] + 4 * camera.zoom.tile_height()])
+            && let Some(fine) = view.fine([at[0], at[1] + down + 4 * camera.zoom.tile_height()])
         {
             let mut start = fine.map(|f| f >> 4);
             let mut end = [start[0] - 4, start[1] - 4];
@@ -598,8 +638,36 @@ impl Mask {
                 end = [end[0] + 1, end[1] + 1];
             }
             if view.inside(end) {
-                square(&view, &mut rows, start, end);
+                pointed = Some(end);
+                if outdoors {
+                    square(&view, &mut rows, start, end);
+                }
             }
+        }
+        // The tool is asked only with the pointer's tile on the lot
+        // (0x4abf83..0x4abf9d), whatever tile it then acts at.
+        match focus.tool.zip(pointed) {
+            Some((Tool::Wallpaper, tile)) => stand(&view, &mut rows, tile, view.storey()),
+            Some((Tool::Door(parts), _)) => {
+                // 0x4880f6: a part further on either axis than the last one
+                // kept takes its place whole, its level with it (0x48810c).
+                // The tile starts at 0, 0 on the level shown (0x487fcc).
+                let last = lot.size as i32 - 1;
+                let mut kept = [0, 0];
+                let mut level = view.storey();
+                for [x, y, part_level] in parts.into_iter().flatten() {
+                    if ![x, y].iter().all(|v| (1..last).contains(v)) {
+                        continue;
+                    }
+                    let tile = camera.rotate_tile([x, y]);
+                    if tile[0] > kept[0] || tile[1] > kept[1] {
+                        kept = tile;
+                        level = part_level;
+                    }
+                }
+                stand(&view, &mut rows, kept, level);
+            }
+            None => {}
         }
         Self { rows }
     }
@@ -682,6 +750,36 @@ fn square(view: &View<'_>, rows: &mut [u64; ARRAY_SIZE as usize], a: [i32; 2], b
             if view.inside([x, y]) {
                 mark(rows, [x, y]);
             }
+        }
+    }
+}
+
+/// Marks the inner view tile `tile` and clears the tile behind each of
+/// its two far walls, where it has one, so that they stand (0x492c14).
+/// Marks a view tile, and clears the tile behind each of its far walls on
+/// `level` (1 the ground) where it has one (0x492c14; the walls are read
+/// on the tile's own level at 0x492c7d, the marks are the view's).
+fn stand(view: &View<'_>, rows: &mut [u64; ARRAY_SIZE as usize], tile: [i32; 2], level: i32) {
+    if !view.interior(tile) {
+        return;
+    }
+    mark(rows, tile);
+    let [x, y] = view.camera.unrotate_tile(tile);
+    let segments = usize::try_from(level - 1)
+        .ok()
+        .and_then(|level| view.lot.levels.get(level))
+        .map_or(0, |l| l.walls[Lot::cell(x as usize, y as usize)].segments);
+    for behind in [[tile[0] - 1, tile[1]], [tile[0], tile[1] - 1]] {
+        // The lot side of the tile that faces `behind` in the view.
+        let [bx, by] = view.camera.unrotate_tile(behind);
+        let side = match [bx - x, by - y] {
+            [-1, 0] => lot::WEST,
+            [0, -1] => lot::NORTH,
+            [1, 0] => lot::EAST,
+            _ => lot::SOUTH,
+        };
+        if segments & side != 0 {
+            rows[behind[1] as usize] &= !(1 << behind[0]);
         }
     }
 }
@@ -1031,6 +1129,191 @@ mod tests {
         c.focus.forget();
         c.focus.selected = Some(outdoors);
         assert!(Mask::new(&lot, &c).contains([12, 12]));
+    }
+
+    /// The house with its walls on the cells outside them too, as a
+    /// house file keeps them.
+    fn house_walled_both_sides() -> Lot {
+        let mut lot = house();
+        for i in 8..12 {
+            let walls = &mut lot.levels[0].walls;
+            walls[Lot::cell(7, i)].segments |= lot::EAST;
+            walls[Lot::cell(11, i)].segments |= lot::EAST;
+            walls[Lot::cell(i, 7)].segments |= lot::SOUTH;
+            walls[Lot::cell(i, 11)].segments |= lot::SOUTH;
+        }
+        lot
+    }
+
+    /// A door part on lot tile `tile` and `level` (1 the ground).
+    fn on([x, y]: [i32; 2], level: i32) -> [i32; 3] {
+        [x, y, level]
+    }
+
+    #[test]
+    fn a_held_door_stands_the_walls_of_its_parts_level() {
+        // The walls are on the floor above only; the level shown is the
+        // ground.
+        let mut lot = house_walled_both_sides();
+        lot.levels[1].walls = std::mem::take(&mut lot.levels[0].walls);
+        lot.levels[0].walls = vec![lot::WallCell::default(); lot::FULL * lot::FULL];
+        for rotation in 0..4 {
+            let mut c = camera(rotation);
+            c.focus.visit(ROOM);
+            let plain = Mask::new(&lot, &c);
+            let corner = (0..4)
+                .map(|n| c.rotate_tile([[8, 8], [8, 11], [11, 8], [11, 11]][n]))
+                .max()
+                .unwrap();
+            let outside = [corner[0] + 1, corner[1]];
+            assert!(plain.contains(corner) && plain.contains(outside));
+            let part = c.unrotate_tile(outside);
+            let [x, y] = middle(&Camera { rotation: 0, ..c }, outside, 0);
+            c.focus.pointer = Some([x, y]);
+            c.focus.tool = Some(Tool::Door([Some(on(part, 1)), None, None, None]));
+            assert_eq!(Mask::new(&lot, &c), plain, "{rotation}");
+            c.focus.tool = Some(Tool::Door([Some(on(part, 2)), None, None, None]));
+            let mut expected = plain.clone();
+            expected.rows[corner[1] as usize] &= !(1 << corner[0]);
+            assert_eq!(Mask::new(&lot, &c), expected, "{rotation}");
+            // The level goes with the part kept: a nearer part on the
+            // ground first does not lend it its level.
+            let near = c.unrotate_tile([outside[0] - 3, outside[1] - 3]);
+            c.focus.tool = Some(Tool::Door([
+                Some(on(near, 1)),
+                Some(on(part, 2)),
+                None,
+                None,
+            ]));
+            assert_eq!(Mask::new(&lot, &c), expected, "{rotation}");
+            c.focus.tool = Some(Tool::Door([
+                Some(on(part, 1)),
+                Some(on(near, 2)),
+                None,
+                None,
+            ]));
+            assert_eq!(Mask::new(&lot, &c), plain, "{rotation}");
+            // A level the lot has not got has no walls.
+            c.focus.tool = Some(Tool::Door([Some(on(part, 3)), None, None, None]));
+            assert_eq!(Mask::new(&lot, &c), plain, "{rotation}");
+        }
+    }
+
+    #[test]
+    fn a_tool_stands_the_far_walls_of_its_tile() {
+        let lot = house_walled_both_sides();
+        for rotation in 0..4 {
+            let mut c = camera(rotation);
+            c.focus.visit(ROOM);
+            let plain = Mask::new(&lot, &c);
+            // The tiles just outside the room's corner nearest the camera:
+            // their far walls are the room's near ones, cut but for the
+            // tool. The room is on view tiles 8 to 11, or, turned, 52 to 55.
+            let corner = (0..4)
+                .map(|n| c.rotate_tile([[8, 8], [8, 11], [11, 8], [11, 11]][n]))
+                .max()
+                .unwrap();
+            let outside = [corner[0] + 1, corner[1]];
+            let wall = [corner, outside].map(|t| c.unrotate_tile(t));
+            assert!(
+                plain.contains(corner) && plain.contains(outside),
+                "{rotation}"
+            );
+            // The middle of view tile `outside`, whatever the rotation.
+            let [x, y] = middle(&Camera { rotation: 0, ..c }, outside, 0);
+            let down = 100 >> 2;
+            let tools = [
+                (Tool::Wallpaper, Some([x, y - down])),
+                (
+                    Tool::Door([Some(on(wall[1], 1)), None, None, None]),
+                    Some([x, y]),
+                ),
+            ];
+            for (tool, pointer) in tools {
+                c.focus.tool = Some(tool);
+                c.focus.pointer = pointer;
+                let mask = Mask::new(&lot, &c);
+                let mut expected = plain.clone();
+                expected.rows[corner[1] as usize] &= !(1 << corner[0]);
+                assert_eq!(mask, expected, "{rotation} {tool:?}");
+            }
+            // Where the tile has no far wall, it is marked and nothing is
+            // cleared.
+            let open = [corner[0] + 5, corner[1]];
+            assert!(!plain.contains(open));
+            let open_lot = c.unrotate_tile(open);
+            c.focus.tool = Some(Tool::Door([Some(on(open_lot, 1)), None, None, None]));
+            let mut expected = plain.clone();
+            mark(&mut expected.rows, open);
+            assert_eq!(Mask::new(&lot, &c), expected, "{rotation}");
+        }
+    }
+
+    #[test]
+    fn the_wallpaper_tool_moves_the_pointer_down_by_zoom() {
+        let lot = house();
+        for (zoom, down) in [(Zoom::Far, 25), (Zoom::Medium, 50), (Zoom::Near, 100)] {
+            let mut c = camera(0);
+            c.zoom = zoom;
+            let [x, y] = middle(&c, [14, 5], 0);
+            c.focus.pointer = Some([x, y - down]);
+            c.focus.tool = Some(Tool::Wallpaper);
+            let mut expected = Mask::new(&lot, &camera(0));
+            mark(&mut expected.rows, [14, 5]);
+            assert_eq!(Mask::new(&lot, &c), expected, "{zoom:?}");
+            // With a room outdoors, the pointer's square moves with it.
+            c.focus.visit(OUTSIDE);
+            let moved = Mask::new(&lot, &c);
+            assert!(moved.contains([14, 5]) && moved.contains([17, 8]));
+            assert!(!moved.contains([13, 4]) && !moved.contains([18, 9]));
+            // Without a pointer there is nothing to act at.
+            c.focus = Focus {
+                tool: Some(Tool::Wallpaper),
+                ..Focus::default()
+            };
+            assert_eq!(Mask::new(&lot, &c), Mask::new(&lot, &camera(0)));
+        }
+    }
+
+    #[test]
+    fn a_held_door_acts_at_the_last_part_further_on_either_axis() {
+        let lot = house();
+        let at = |parts: [Option<[i32; 2]>; DOOR_PARTS]| {
+            let mut c = camera(0);
+            c.focus.tool = Some(Tool::Door(parts.map(|p| p.map(|t| on(t, 1)))));
+            // Without a pointer on the lot, the tool is not asked.
+            assert_eq!(Mask::new(&lot, &c), Mask::new(&lot, &camera(0)));
+            c.focus.pointer = Some(middle(&c, [60, 60], 0));
+            assert_eq!(Mask::new(&lot, &c), Mask::new(&lot, &camera(0)));
+            c.focus.pointer = Some(middle(&c, [10, 10], 0));
+            Mask::new(&lot, &c)
+        };
+        let only = |tile: Option<[i32; 2]>| {
+            let mut mask = Mask::new(&lot, &camera(0));
+            tile.into_iter().for_each(|t| mark(&mut mask.rows, t));
+            mask
+        };
+        assert_eq!(
+            at([Some([3, 5]), Some([4, 5]), None, None]),
+            only(Some([4, 5]))
+        );
+        assert_eq!(
+            at([Some([4, 5]), Some([3, 5]), None, None]),
+            only(Some([4, 5]))
+        );
+        // Further on one axis is enough, though nearer on the other.
+        assert_eq!(
+            at([Some([4, 5]), Some([3, 6]), None, None]),
+            only(Some([3, 6]))
+        );
+        // The lot's outermost tiles and the tiles off it count for nothing.
+        let edge = SIZE as i32 - 1;
+        assert_eq!(
+            at([Some([3, 5]), Some([edge, 5]), Some([5, 0]), None]),
+            only(Some([3, 5]))
+        );
+        assert_eq!(at([Some([-1, 70]), None, None, None]), only(None));
+        assert_eq!(at([None; DOOR_PARTS]), only(None));
     }
 
     #[test]

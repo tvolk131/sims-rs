@@ -174,8 +174,9 @@ impl<'a> Player<'a> {
     /// phase: the posture's loop (sitting, standing) or the clip a script
     /// put there. A state kept before the simulation held it has none, and
     /// then the slot's clip repeats at the animator's clock instead: `base`
-    /// for the posture's clip, or the script's clip from when it started,
-    /// backward when it plays backward.
+    /// for the posture's clip (none when empty: a posture whose clip has
+    /// no name starts nothing, 0x5904af), or the script's clip from when it
+    /// started, backward when it plays backward.
     ///
     /// The layers go on in the order of their priorities (the base -10,
     /// the foreground 1 or 6, the carry 10), so a bone two clips move
@@ -241,18 +242,20 @@ impl<'a> Player<'a> {
                     } => (clip.as_str(), *reverse, *start),
                     _ => (base, false, 0),
                 };
-                let clip = self.clip(base)?;
-                let duration = f64::from(clip.animation.duration_ms);
-                let elapsed = f64::from(animator.clock) - f64::from(start);
-                let mut phase = if duration > 0.0 {
-                    (elapsed.rem_euclid(duration) / duration) as f32
-                } else {
-                    0.0
-                };
-                if reverse {
-                    phase = 1.0 - phase;
+                if !base.is_empty() {
+                    let clip = self.clip(base)?;
+                    let duration = f64::from(clip.animation.duration_ms);
+                    let elapsed = f64::from(animator.clock) - f64::from(start);
+                    let mut phase = if duration > 0.0 {
+                        (elapsed.rem_euclid(duration) / duration) as f32
+                    } else {
+                        0.0
+                    };
+                    if reverse {
+                        phase = 1.0 - phase;
+                    }
+                    clip.apply(skeleton, &mut pose, phase, true, 1.0);
                 }
-                clip.apply(skeleton, &mut pose, phase, true, 1.0);
             }
         }
         for layer in [&animator.foreground, &animator.carry]
@@ -386,6 +389,19 @@ pub(crate) mod tests {
         want.turn_head(&skeleton, animator.head.turn);
         assert_eq!(turned, want);
         assert_ne!(turned, still);
+    }
+
+    #[test]
+    fn a_posture_whose_clip_has_no_name_rests() {
+        let skeleton = crate::rig::tests::skeleton();
+        let (assets, library) = (Assets::default(), Library::default());
+        let mut player = Player::new(&assets, &library);
+        let mut animator = Animator::new(0);
+        animator.base = Base::Posture;
+        let pose = player.pose(&skeleton, &animator, None, "");
+        assert_eq!(pose, Ok(Pose::rest(&skeleton)));
+        // A name no file has is an error, not a rest.
+        assert!(player.pose(&skeleton, &animator, None, "none").is_err());
     }
 
     #[test]

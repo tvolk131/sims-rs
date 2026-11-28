@@ -75,3 +75,98 @@ fn pets_load_their_skeletons_and_bind_every_attach_point() {
     assert_eq!(bodies.len(), 2, "{bodies:?}");
     assert!(bodies.values().all(|&n| n > 0), "{bodies:?}");
 }
+
+/// A pet with no saved base animation stands in the clip its own type's
+/// table names (0x59db2f reads that table first): every pet type names
+/// one, its file is there, it is not the adult's standing loop (the
+/// fallback before), and its motions are for the pet skeleton's bones. A
+/// grown person's type takes the global table's clip, a child's the
+/// child's when that table names one.
+#[test]
+fn a_pet_with_no_saved_base_takes_its_own_types_posture_clip() {
+    let Some(root) = install() else { return };
+    let found = Install::detect(&root).unwrap();
+    if !found.expansions.contains(32) {
+        eprintln!("this install has no pets; skipping the pet test");
+        return;
+    }
+    let index = Index::build(&found).unwrap();
+    let catalog = Catalog::build(&index).unwrap();
+    let assets = Assets::scan(&root).unwrap();
+    let library = sims_people::Library::scan(&assets).unwrap();
+    let cast = Cast::open(&root, &root.join("UserData")).unwrap();
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut person = sims_people::residents(&root, &house).unwrap()[0]
+        .person
+        .clone();
+    let grown = sims_people::walk_clip("adult").replace("walking", "standing");
+    let saved = sims_people::base_clip(&person, "adult");
+    assert!(!saved.is_empty());
+    person.data[58] = 30;
+    person.data[64] = 0;
+    let (mut pets, mut adults) = (0, 0);
+    for object in catalog.objects.iter().filter(|o| o.kind == 2) {
+        let Ok(rows) = cast.body_strings(object.guid) else {
+            continue;
+        };
+        let Some(name) = rows.first() else {
+            continue;
+        };
+        let pet = !assets.contains(&format!("{name}-skeleton.cmx.bcf"))
+            && assets.contains(&format!("{name}_skeleton.cmx.bcf"));
+        if !pet && name != "adult" {
+            continue;
+        }
+        // A saved descriptor wins.
+        assert_eq!(
+            cast.base_clip(object.guid, &person, name, 0).as_deref(),
+            Some(saved.as_str())
+        );
+        let mut unsaved = person.clone();
+        unsaved.animations[2].clear();
+        let clip = cast
+            .base_clip(object.guid, &unsaved, name, 0)
+            .unwrap_or_else(|| panic!("type {:#010x} has no standing clip", object.guid));
+        if !pet {
+            assert_eq!(clip, grown, "type {:#010x}", object.guid);
+            // From a table, not the fallback; and a child's words pick
+            // another table than a grown person's.
+            let named = |age: i16, posture| {
+                let mut words = unsaved.data.clone();
+                words[58] = age;
+                cast.posture_clip(object.guid, &words, posture)
+            };
+            assert_eq!(named(30, 0).as_deref(), Some(grown.as_str()));
+            for posture in 0..3 {
+                assert!(named(30, posture).is_some(), "posture {posture}");
+            }
+            assert!(named(17, 0).is_some() && named(17, 0) != named(18, 0));
+            assert_eq!(named(30, 3), None);
+            adults += 1;
+            continue;
+        }
+        assert!(
+            !clip.eq_ignore_ascii_case(&grown),
+            "type {:#010x}",
+            object.guid
+        );
+        let skeleton = load_skeleton(&assets, name).unwrap();
+        let loaded = library
+            .load(&assets, &clip)
+            .unwrap_or_else(|e| panic!("type {:#010x}: {e}", object.guid));
+        let bound = loaded
+            .animation
+            .motions
+            .iter()
+            .filter(|m| {
+                skeleton
+                    .bones
+                    .iter()
+                    .any(|b| b.name.eq_ignore_ascii_case(&m.bone))
+            })
+            .count();
+        assert!(bound > 0, "type {:#010x}", object.guid);
+        pets += 1;
+    }
+    assert!(pets > 0 && adults > 0, "{pets} {adults}");
+}

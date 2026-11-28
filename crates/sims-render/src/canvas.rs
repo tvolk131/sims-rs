@@ -1673,6 +1673,21 @@ impl CanvasBand<'_> {
         }
     }
 
+    /// One wall pixel, against the depth as the wall blits test it.
+    pub(crate) fn plot_wall_pixel(&mut self, x: i32, y: i32, depth: i32, rgb: [u8; 3]) {
+        let (Ok(px), Ok(py)) = (usize::try_from(x), usize::try_from(y)) else {
+            return;
+        };
+        if px < self.width && py >= self.y0 && py < self.y1 {
+            let i = (py - self.y0) * self.width + px;
+            if depth <= i32::from(self.depth[i]) + 1 {
+                self.depth[i] = clamp_depth(depth);
+                self.ids[i] = ID_NONE;
+                self.color[i] = pack_rgb(rgb);
+            }
+        }
+    }
+
     #[inline]
     pub(crate) fn plot_grass_span(
         &mut self,
