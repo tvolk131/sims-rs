@@ -478,7 +478,7 @@ python3 -B -m unittest discover -s tools/harness -p 'test_*.py'
 
 ## Across lots: chained runs
 
-A run captures one lot. A trip (a cab, the Magic Town hole) leaves the lot
+A run captures one lot. A trip (a cab, a portal object) leaves the lot
 and loads another, and the trip home loads the first again. To capture all
 of it with no update missed, chain runs, one per lot:
 
