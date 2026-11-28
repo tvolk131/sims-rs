@@ -9,7 +9,7 @@ use sims_content::{
 use sims_formats::career::Career;
 use sims_formats::iff::Iff;
 use sims_formats::saved_objects::Person;
-use sims_formats::strings::StringTable;
+use sims_formats::strings::{StringTable, TextEntry};
 use sims_sim::World;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -39,6 +39,42 @@ pub struct PreloadedCast {
     pub unresolved: BTreeMap<u32, String>,
 }
 
+/// A string table, read as the original's string loader reads it
+/// (0x46feac), in its resource's byte order (`flags`), as the scripts'
+/// tables are. The plain reader is not tried first: a big-endian table can
+/// read as another, shorter, little-endian one.
+fn string_table(data: &[u8], flags: u16) -> Option<StringTable> {
+    StringTable::parse_chunk(data, flags).ok()
+}
+
+/// The first-language entries of a string table in the order the original's
+/// loader puts them in (0x46ffcc to 0x470069): it counts the entries of
+/// each run of one language from the start of the run (again at each change
+/// of language, 0x470002 to 0x47000b) and inserts each entry of the wanted
+/// language at that place, clamped to the entries so far (0x470482). A
+/// later run therefore goes in front of the earlier ones. The reader gives
+/// language 0 as 1 (0x46fffc). The same as `sims_vm`'s `loaded_order`.
+fn loaded_order(entries: Vec<TextEntry>) -> Vec<String> {
+    let mut loaded = Vec::new();
+    let mut run = None;
+    let mut place = 0;
+    for entry in entries {
+        if run != Some(entry.language) {
+            run = Some(entry.language);
+            place = 0;
+        }
+        if entry.language == 1 {
+            loaded.insert(place.min(loaded.len()), entry.text);
+            place += 1;
+        }
+    }
+    loaded
+}
+
+/// The string tables of clip names read so far, by resource and ID; None
+/// for one that is missing or cannot be read.
+type ClipNames = BTreeMap<(usize, u16), Option<Arc<Vec<String>>>>;
+
 /// The person types of an install and of one neighborhood's characters:
 /// what is needed to turn a person object into a [`Resident`].
 pub struct Cast {
@@ -56,6 +92,9 @@ pub struct Cast {
     body_strings_cache: Mutex<BTreeMap<u32, Vec<String>>>,
     /// Cached VitaboyFlags words (OBJD word 102) by GUID.
     vitaboy_flags_cache: Mutex<BTreeMap<u32, u16>>,
+    /// Cached tables of clip names, by resource and string table ID; None
+    /// for a table its file does not have.
+    clip_names_cache: Mutex<ClipNames>,
     /// The careers of `work.iff`, or None when the install has a
     /// `Careers.txt`, which the original reads in their place (not
     /// ported, as in `sims_vm::program::Program::careers`).
@@ -80,6 +119,62 @@ const BODY_STRINGS: usize = 19 * 2;
 /// The byte of a type's definition that holds its VitaboyFlags word (OBJD
 /// word 102; byte +0xcc of the raw words, tested at 0x4376f6).
 const VITABOY_FLAGS: usize = 102 * 2;
+
+/// The tables of clip names (STR# IDs): a person type's own and the
+/// global file's table for everyone (0x457b84, 0x59d8a7), the global
+/// child's and the adult's by sex (0x59d8b1 to 0x59d8e6), and the ones for
+/// a person in a pool, the adult's by sex, then the child's (0x59d974).
+const CLIP_NAMES: u16 = 150;
+const CHILD_CLIP_NAMES: u16 = 151;
+const ADULT_CLIP_NAMES: u16 = 152;
+const POOL_CLIP_NAMES: u16 = 158;
+const POOL_CHILD_CLIP_NAMES: u16 = 160;
+
+/// Person words: in a pool (+0x60c), age (+0x600) and kind (+0x60e).
+const IN_POOL: usize = 64;
+const AGE: usize = 58;
+const KIND: usize = 65;
+
+/// The clip of each posture's base layer among the posture's clips, for
+/// postures 0 to 2 (0x59048c to 0x5904a1).
+const BASE_CLIPS: [usize; 3] = [3, 1, 2];
+
+/// A table of clip names to read a posture's clip from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClipTable {
+    /// The person type's own.
+    Own,
+    /// The global file's table of this ID.
+    Global(u16),
+}
+
+/// The tables the original reads the name of a person's clip from, in
+/// order (0x59db2f), by the person's words: the type's own table (or, in
+/// a pool, the pool's for the age or sex in its place), the global one for
+/// the age (word 58 at most 17) or the sex (bit 0 of word 65), then the
+/// global one for everyone. The first that has a name which is not empty
+/// gives it.
+fn clip_tables(words: &[i16]) -> [ClipTable; 3] {
+    let word = |i: usize| words.get(i).copied().unwrap_or(0);
+    let child = word(AGE) <= 17;
+    let sex = word(KIND) as u16 & 1;
+    let by_age = |child_table: u16, adult_table: u16| {
+        ClipTable::Global(if child {
+            child_table
+        } else {
+            adult_table + sex
+        })
+    };
+    [
+        if word(IN_POOL) != 0 {
+            by_age(POOL_CHILD_CLIP_NAMES, POOL_CLIP_NAMES)
+        } else {
+            ClipTable::Own
+        },
+        by_age(CHILD_CLIP_NAMES, ADULT_CLIP_NAMES),
+        ClipTable::Global(CLIP_NAMES),
+    ]
+}
 
 impl Cast {
     /// The person types of the install at `root`, with the characters of
@@ -118,6 +213,7 @@ impl Cast {
             registry: Mutex::new(None),
             body_strings_cache: Mutex::new(BTreeMap::new()),
             vitaboy_flags_cache: Mutex::new(BTreeMap::new()),
+            clip_names_cache: Mutex::new(BTreeMap::new()),
             careers,
         })
     }
@@ -321,6 +417,84 @@ impl Cast {
         Ok(found)
     }
 
+    /// The name of clip `selection` (counting from 0) of a person of the
+    /// type `guid` with the person words `words`, as the original's
+    /// animator looks it up (0x592625, 0x59db2f; the order is
+    /// [`clip_tables`]'). A pet's type brings its own table, so a pet
+    /// takes its own kind's clips and not the adult's. None when no table
+    /// names it.
+    pub fn clip_name(&self, guid: u32, words: &[i16], selection: usize) -> Option<String> {
+        let own = self.catalog.object(guid)?.resource;
+        clip_tables(words).into_iter().find_map(|table| {
+            let (resource, id) = match table {
+                ClipTable::Own => (own, CLIP_NAMES),
+                ClipTable::Global(id) => (self.catalog.global, id),
+            };
+            self.clip_names(resource, id)?
+                .get(selection)
+                .filter(|name| !name.is_empty())
+                .cloned()
+        })
+    }
+
+    /// The clip the animator's base update starts for a person of the type
+    /// `guid` in `posture` (virtual function 0x58, 0x590430): clip 3, 1 or
+    /// 2 for postures 0 to 2. None for another posture, which has no base
+    /// layer, or when no table names the clip.
+    pub fn posture_clip(&self, guid: u32, words: &[i16], posture: i32) -> Option<String> {
+        let selection = *BASE_CLIPS.get(usize::try_from(posture).ok()?)?;
+        self.clip_name(guid, words, selection)
+    }
+
+    /// The clip to repeat in the base slot of `person`, of the type `guid`
+    /// with the skeleton `skeleton`, when the simulation has no playback
+    /// for it: the one the saved record's base descriptor names; without
+    /// one, the clip the original starts for `posture`
+    /// ([`Cast::posture_clip`]); and when no table names that either, the
+    /// standing loop of [`crate::base_clip`] for an adult or a child. None
+    /// for any other skeleton (a pet's), whose bones that loop is not
+    /// made for: the original starts nothing then (0x5904af).
+    pub fn base_clip(
+        &self,
+        guid: u32,
+        person: &Person,
+        skeleton: &str,
+        posture: i32,
+    ) -> Option<String> {
+        let saved = person.animations[2].split(';').next().unwrap_or("").trim();
+        if !saved.is_empty() {
+            return Some(saved.to_owned());
+        }
+        self.posture_clip(guid, &person.data, posture).or_else(|| {
+            ["adult", "child"]
+                .iter()
+                .any(|s| skeleton.eq_ignore_ascii_case(s))
+                .then(|| crate::base_clip(person, skeleton))
+        })
+    }
+
+    /// String table `id` of `resource` (language 1); None when the file
+    /// has none or it cannot be read.
+    fn clip_names(&self, resource: usize, id: u16) -> Option<Arc<Vec<String>>> {
+        if let Ok(cache) = self.clip_names_cache.lock()
+            && let Some(cached) = cache.get(&(resource, id))
+        {
+            return cached.clone();
+        }
+        let read = || {
+            let iff =
+                Iff::parse(self.index.resources[resource].read_with(&self.pool).ok()?).ok()?;
+            let chunk = iff.get(b"STR#", id)?;
+            let table = string_table(iff.data(chunk), iff.resource_flags(chunk))?;
+            Some(Arc::new(loaded_order(table.entries)))
+        };
+        let names = read();
+        if let Ok(mut cache) = self.clip_names_cache.lock() {
+            cache.insert((resource, id), names.clone());
+        }
+        names
+    }
+
     /// The body strings of the person type `guid`, in their order
     /// (language 1, the first a string table gives).
     pub fn body_strings(&self, guid: u32) -> Result<Vec<String>, String> {
@@ -441,6 +615,71 @@ pub fn residents_of(cast: &Cast, world: &World) -> Result<Vec<Resident>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_big_endian_table_is_read_in_its_order() {
+        // Version -1 with a big-endian count of 2, without flag 0x10.
+        let data = b"\xff\xff\x00\x02a\0b\0";
+        assert!(StringTable::parse(data).is_err());
+        assert_eq!(string_table(data, 0).unwrap().entries.len(), 2);
+        // Any other leading word is a count of length-prefixed strings; a
+        // version 0, which the plain reader takes, is not a layout the
+        // loader knows and reads as empty.
+        let counted = b"\x01\x00\x02hi";
+        assert_eq!(string_table(counted, 0x10).unwrap().entries.len(), 1);
+        let pascal = b"\x00\x00\x01\x00\x02hi";
+        assert!(string_table(pascal, 0x10).unwrap().entries.is_empty());
+        // One the plain reader takes for a little-endian count of 1 is a
+        // big-endian count of 256, too many for the bytes.
+        let shorter = b"\xff\xff\x01\x00a\0";
+        assert_eq!(
+            StringTable::parse(shorter).map(|t| t.entries.len()).ok(),
+            Some(1)
+        );
+        assert!(string_table(shorter, 0).is_none());
+    }
+
+    #[test]
+    fn a_tables_names_are_in_the_loaders_order() {
+        let entry = |language: u8, text: &str| TextEntry {
+            language,
+            text: text.to_owned(),
+            comment: String::new(),
+            raw_text: Vec::new(),
+            raw_comment: Vec::new(),
+        };
+        let entries = vec![
+            entry(1, "a"),
+            entry(1, "b"),
+            entry(2, "x"),
+            entry(1, "c"),
+            entry(1, "d"),
+            entry(1, "e"),
+        ];
+        assert_eq!(loaded_order(entries), ["c", "d", "e", "a", "b"]);
+        let entries = vec![entry(1, "a"), entry(2, "x"), entry(2, "y"), entry(1, "b")];
+        assert_eq!(loaded_order(entries), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_clips_name_is_read_from_the_tables_in_the_originals_order() {
+        use ClipTable::{Global, Own};
+        let words = |age: i16, kind: i16, pool: i16| {
+            let mut words = vec![0; 80];
+            (words[AGE], words[KIND], words[IN_POOL]) = (age, kind, pool);
+            clip_tables(&words)
+        };
+        assert_eq!(words(27, 0, 0), [Own, Global(152), Global(150)]);
+        assert_eq!(words(18, 1, 0), [Own, Global(153), Global(150)]);
+        assert_eq!(words(17, 1, 0), [Own, Global(151), Global(150)]);
+        // A pet's kind is above 1; only bit 0 is the sex.
+        assert_eq!(words(27, 2, 0), [Own, Global(152), Global(150)]);
+        assert_eq!(words(27, 3, 0), [Own, Global(153), Global(150)]);
+        // In a pool the pool's table takes the place of the type's own.
+        assert_eq!(words(27, 0, 1), [Global(158), Global(152), Global(150)]);
+        assert_eq!(words(27, 1, -1), [Global(159), Global(153), Global(150)]);
+        assert_eq!(words(9, 1, 1), [Global(160), Global(151), Global(150)]);
+    }
 
     /// A made type's rows are its template's with the rows Make New
     /// Character wrote put over them.

@@ -91,13 +91,13 @@
 //! `dvPosition` into view space (`M_view * [dvPosition, 1]`) and takes the
 //! parallel light direction from the view-space origin (the house camera's
 //! eye, [`View::eye`], `0x49b0de`) towards `dvPosition` ([`lamps`]). After
-//! dark the level is at most 0.8, as for everything drawn ([`level`]). The
-//! level's fade over 250 ms and the person's flag that draws them at full
-//! light are not ported (decisions entries "A person is lit by the
-//! original's standard light, at their room's level", "The standard light
-//! shines from the viewer's side, and lamps light people", and "Room lamps
-//! are Direct3D 6 parallel point lights and 5-6-5 skin texels expand by MSB
-//! bit-replication").
+//! dark the level is at most 0.8, as for everything drawn ([`level`]). A
+//! new level is reached over 250 ms ([`LevelFade`]), and the person under
+//! the pointer is drawn at full light ([`People::set_pointed`]). See the
+//! decisions entries "A person is lit by the original's standard light, at
+//! their room's level", "The standard light shines from the viewer's side,
+//! and lamps light people", and "Room lamps are Direct3D 6 parallel point
+//! lights and 5-6-5 skin texels expand by MSB bit-replication".
 
 use crate::animation::{Clip, Library};
 use crate::appearance::{Body, Outfit, Part};
@@ -106,7 +106,7 @@ use crate::attach::{self, Attach};
 use crate::bob::{self, Bob};
 use crate::house::Cast;
 use crate::math::{Transform, Vec3};
-use crate::person::{Player, UNITS_PER_TILE, base_clip, placement};
+use crate::person::{Player, UNITS_PER_TILE, placement};
 use crate::raster::{Lamp, Lighting, Shade, Target, draw_shaded_culled_scratch};
 use crate::rig;
 use crate::skin::{Skinned, skin_into};
@@ -347,6 +347,64 @@ pub fn level(world: &World, person: u16) -> f32 {
         .map_or(255, sims_render::lot::room_light);
     let brightest = sims_render::light::brightest(world.globals.get(4).copied().unwrap_or(0));
     (f32::from(byte) / 255.0).clamp(0.5, brightest)
+}
+
+/// How long a person's level takes to reach a new one, in milliseconds
+/// (0x592a5d).
+pub const LEVEL_FADE: u32 = 250;
+
+/// The level a person is drawn at as it follows the level they stand in
+/// (their graphic's +0xe0 and the ramp at +0xe4): a first level is taken
+/// at once, and a new one is reached over [`LEVEL_FADE`] from the level
+/// drawn at that moment (0x5929ff, read back by 0x586dce).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelFade {
+    /// The level it goes to (+0xe0).
+    to: f32,
+    /// The change per millisecond (the ramp's +8).
+    slope: f32,
+    /// When it gets there (the ramp's +0xc).
+    end: u32,
+}
+
+impl LevelFade {
+    /// A person first drawn at `level` (+0xe0 starts at -1, 0x584776).
+    pub fn at_once(level: f32) -> Self {
+        Self {
+            to: level,
+            slope: 0.0,
+            end: 0,
+        }
+    }
+
+    /// The level to draw at, at `now` milliseconds (0x586dce). A clock
+    /// from before the fade began ends it.
+    pub fn level(&self, now: u32) -> f32 {
+        if !self.fading(now) {
+            return self.to;
+        }
+        let left = self.end.wrapping_sub(now);
+        (self.to - left as f32 * self.slope).clamp(0.0, 1.0)
+    }
+
+    /// Whether the level is still on its way at `now`.
+    pub fn fading(&self, now: u32) -> bool {
+        self.slope != 0.0 && (1..=LEVEL_FADE).contains(&self.end.wrapping_sub(now))
+    }
+
+    /// Goes to `level` from `now` on, if it is more than 0.001 (0x671ec0)
+    /// from the level it goes to already (0x592a1a..0x592a78).
+    pub fn follow(&mut self, level: f32, now: u32) {
+        if f64::from((self.to - level).abs()) <= f64::from(0.001f32) {
+            return;
+        }
+        let from = self.level(now);
+        *self = Self {
+            to: level,
+            slope: (level - from) / LEVEL_FADE as f32,
+            end: now.wrapping_add(LEVEL_FADE),
+        };
+    }
 }
 
 /// The furthest a lamp's light reaches a person, squared, in model units
@@ -893,6 +951,38 @@ fn draw_lot_part<T: Target + ?Sized>(
     );
 }
 
+/// Object data word 34: nonzero, the object is hidden.
+const HIDDEN: usize = 34;
+
+/// Person word 40: nonzero, a person on the level above the top one shown
+/// is drawn all the same (0x4ab623).
+const SHOWN_FROM_BELOW: usize = 40;
+
+/// Whether the object `id` is hidden (object data word 34, +0x8e).
+fn hidden(world: &World, id: u16) -> bool {
+    world
+        .objects
+        .get(&id)
+        .and_then(|o| o.data.get(HIDDEN))
+        .is_some_and(|&w| w != 0)
+}
+
+/// Whether what has a 3D graphic is drawn on `tile` (x, y, level) of a lot
+/// `size` tiles across with `top` the top level shown (0x4ab5c0 to
+/// 0x4ab5f2): on no higher level, and not on the lot's outermost tiles.
+fn tile_shown(size: i32, tile: [i32; 3], top: i32) -> bool {
+    let inner = 1..size - 1;
+    tile[2] <= top && inner.contains(&tile[0]) && inner.contains(&tile[1])
+}
+
+/// [`tile_shown`] for a person, who is also drawn one level above the top
+/// one while person word 40 is set (0x4ab611 to 0x4ab62b).
+fn person_shown(size: i32, tile: [i32; 3], top: i32, person: &Person) -> bool {
+    tile_shown(size, tile, top)
+        || (tile[2].checked_sub(1) == Some(top)
+            && person.data.get(SHOWN_FROM_BELOW).is_some_and(|&w| w != 0))
+}
+
 /// `points` in the lot renderer's units ([`View::lot_point`]).
 fn person_attach(view: &View, points: &Attach) -> sims_render::PersonAttach {
     let at = |p: Option<Vec3>| p.map(|p| view.lot_point(p));
@@ -1138,13 +1228,14 @@ enum BasePoseKey {
         clock: i32,
     },
     FallbackPosture {
-        saved_base: String,
+        base: String,
         clock: i32,
     },
 }
 
 impl BasePoseKey {
-    fn from_state(animator: &Animator, layer: Option<&Layer>, person: &Person) -> Self {
+    /// `base` is the clip a filled slot with no playback repeats.
+    fn from_state(animator: &Animator, layer: Option<&Layer>, base: &str) -> Self {
         match (&animator.base, layer) {
             (Base::Empty, _) => Self::Empty,
             (_, Some(layer)) => Self::Layer(LayerKey::from_layer(layer)),
@@ -1162,13 +1253,13 @@ impl BasePoseKey {
                 clock: animator.clock,
             },
             (_, None) => Self::FallbackPosture {
-                saved_base: person.animations[2].clone(),
+                base: base.to_owned(),
                 clock: animator.clock,
             },
         }
     }
 
-    fn matches(&self, animator: &Animator, layer: Option<&Layer>, person: &Person) -> bool {
+    fn matches(&self, animator: &Animator, layer: Option<&Layer>, base_clip: &str) -> bool {
         match (self, &animator.base, layer) {
             (Self::Empty, Base::Empty, _) => true,
             (Self::Layer(k), base, Some(layer)) if !matches!(base, Base::Empty) => k.matches(layer),
@@ -1191,10 +1282,15 @@ impl BasePoseKey {
                     && *clock == animator.clock
                     && clip == a_clip
             }
-            (Self::FallbackPosture { saved_base, clock }, base, None)
-                if !matches!(base, Base::Empty | Base::Script { .. }) =>
-            {
-                *clock == animator.clock && saved_base == &person.animations[2]
+            (
+                Self::FallbackPosture {
+                    base: cached,
+                    clock,
+                },
+                base,
+                None,
+            ) if !matches!(base, Base::Empty | Base::Script { .. }) => {
+                *clock == animator.clock && cached == base_clip
             }
             _ => false,
         }
@@ -1216,13 +1312,13 @@ impl PoseCacheKey {
         animator: &Animator,
         ground_bits: u32,
         base_layer: Option<&Layer>,
-        person: &Person,
+        base: &str,
     ) -> Self {
         Self {
             position: animator.position,
             ground_bits,
             head_turn: animator.head.turn,
-            base: BasePoseKey::from_state(animator, base_layer, person),
+            base: BasePoseKey::from_state(animator, base_layer, base),
             foreground: animator.foreground.as_ref().map(LayerKey::from_layer),
             carry: animator.carry.as_ref().map(LayerKey::from_layer),
         }
@@ -1233,7 +1329,7 @@ impl PoseCacheKey {
         animator: &Animator,
         ground_bits: u32,
         base_layer: Option<&Layer>,
-        person: &Person,
+        base: &str,
     ) -> bool {
         let opt_matches = |cached: &Option<LayerKey>, live: &Option<Layer>| match (cached, live) {
             (None, None) => true,
@@ -1245,7 +1341,7 @@ impl PoseCacheKey {
             && self.head_turn == animator.head.turn
             && opt_matches(&self.foreground, &animator.foreground)
             && opt_matches(&self.carry, &animator.carry)
-            && self.base.matches(animator, base_layer, person)
+            && self.base.matches(animator, base_layer, base)
     }
 }
 
@@ -1321,8 +1417,15 @@ pub struct People {
     /// The bobs' suits, each loaded the first time a person holds an
     /// object that wears it.
     bobs: BTreeMap<String, Result<Bob, String>>,
-    /// The game's clock in milliseconds, which spins the plumb bob.
+    /// The game's clock in milliseconds, which spins the plumb bob and
+    /// fades the people's levels.
     clock: u32,
+    /// Each drawn person's level on its way ([`LevelFade`]).
+    levels: BTreeMap<u16, LevelFade>,
+    /// Whether the last draw drew a person on the way to a new level.
+    drew_fading: bool,
+    /// The person drawn at full light ([`People::set_pointed`]).
+    pointed: Option<u16>,
     /// Reusable per-frame scratch buffers for posing, lighting, and rasterization.
     scratch: PeopleScratch,
     /// Each person the last draw drew, with their attach points
@@ -1355,6 +1458,9 @@ impl People {
             wardrobe: None,
             bobs: BTreeMap::new(),
             clock: 0,
+            levels: BTreeMap::new(),
+            drew_fading: false,
+            pointed: None,
             scratch: PeopleScratch::default(),
             drawn_attach: BTreeMap::new(),
             censor_boxes: BTreeMap::new(),
@@ -1363,9 +1469,26 @@ impl People {
     }
 
     /// Sets the clock, in milliseconds, that spins the plumb bob (the
-    /// original's 0x6e54e0). It starts at 0, where the bob has not spun.
+    /// original's 0x6e54e0) and fades each person's level to a new one
+    /// ([`LevelFade`]). It starts at 0, where the bob has not spun; while
+    /// it is 0 (a still frame) a level is taken at once.
     pub fn set_clock(&mut self, milliseconds: u32) {
         self.clock = milliseconds;
+    }
+
+    /// Sets the person drawn at full light, whatever their room's: the one
+    /// under the pointer, or whose pie menu is open, when they have
+    /// something to pick (object +0x114 bit 0, set at 0x48c8cf and read at
+    /// 0x590de6). The level fades to and from it as to any other. None to
+    /// start with.
+    pub fn set_pointed(&mut self, person: Option<u16>) {
+        self.pointed = person;
+    }
+
+    /// Whether the last draw drew a person still fading to a new level, so
+    /// a later frame differs though nothing else moves.
+    pub fn level_fading(&self) -> bool {
+        self.drew_fading
     }
 
     /// Where each person the last draw drew draws what they hold, in the
@@ -1410,6 +1533,12 @@ impl People {
         let mut problems = Vec::new();
         self.people
             .retain(|id, _| world.objects.get(id).is_some_and(|o| o.person.is_some()));
+        // A level belongs to the person it faded on, not to their ID.
+        let people = &self.people;
+        self.levels.retain(|id, _| {
+            let guid = world.objects.get(id).map(|o| o.guid);
+            people.get(id).map(|l| l.key.guid) == guid
+        });
         for (&id, object) in &world.objects {
             let Some(person) = &object.person else {
                 continue;
@@ -1506,8 +1635,17 @@ impl People {
             let Some(person) = &object.person else {
                 continue;
             };
-            let [x, y, level] = World::tile(object.position).map(i32::from);
-            if !(0..size).contains(&x) || !(0..size).contains(&y) || level > top {
+            let tile = World::tile(object.position).map(i32::from);
+            let level = tile[2];
+            let [x, y, _] = tile;
+            // A draw leaves out what the original's lists do; a caller
+            // that only asks for poses gets everyone up to `top`.
+            let wanted = if skin_parts {
+                person_shown(size, tile, top, person)
+            } else {
+                level <= top
+            };
+            if !(0..size).contains(&x) || !(0..size).contains(&y) || !wanted {
                 continue;
             }
             let Some(mut root) = placement(animator) else {
@@ -1523,18 +1661,34 @@ impl People {
             root.translation.y = ground;
             let ground_bits = ground.to_bits();
             let base_layer = world.base_layers.get(&id);
+            // Only a filled slot the simulation keeps no playback for
+            // needs a clip chosen here: the posture's the base update
+            // noted, or, for a layer the load read, the person's own.
+            let base = match (&animator.base, base_layer) {
+                (Base::Posture | Base::Loaded, None) => {
+                    let posture = if animator.base == Base::Posture {
+                        animator.posture
+                    } else {
+                        person.data.first().copied().unwrap_or(0).into()
+                    };
+                    let definition = world.characters.definition(object.guid);
+                    self.cast
+                        .base_clip(definition, person, skeleton, posture)
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
+            };
 
             let pose_hit = loaded
                 .cached_pose
                 .as_ref()
-                .is_some_and(|c| c.key.matches(animator, ground_bits, base_layer, person));
+                .is_some_and(|c| c.key.matches(animator, ground_bits, base_layer, &base));
 
             if !pose_hit {
-                let base = base_clip(person, skeleton);
                 match player.pose(&body.skeleton, animator, base_layer, &base) {
                     Ok(pose) => {
                         let key =
-                            PoseCacheKey::from_state(animator, ground_bits, base_layer, person);
+                            PoseCacheKey::from_state(animator, ground_bits, base_layer, &base);
                         let bones = pose.world(&body.skeleton, root);
                         if let Some(cached) = &mut loaded.cached_pose {
                             cached.key = key;
@@ -1799,8 +1953,13 @@ impl People {
             censor_boxes: boxes,
             drawn_censor,
             bobs,
+            levels,
+            drew_fading,
             ..
         } = self;
+        let (clock, pointed) = (self.clock, self.pointed);
+        levels.retain(|id, _| world.animators.contains_key(id));
+        *drew_fading = false;
         drawn_attach.clear();
         drawn_censor.clear();
         // Far to near by the root's depth, then by ID, so nearer soft
@@ -1821,8 +1980,8 @@ impl People {
         if !scratch.draw_order.is_empty() {
             scratch.lit_lamps.populate(world);
         }
-        let drawn_count = scratch.draw_order.len();
-        for i in 0..drawn_count {
+        let mut drawn_count = scratch.draw_order.len();
+        for i in 0..scratch.draw_order.len() {
             let (person_id, person_level, _) = scratch.draw_order[i];
             let Some(loaded) = loaded_people.get(&person_id) else {
                 continue;
@@ -1833,14 +1992,24 @@ impl People {
             let Some(cached) = &loaded.cached_pose else {
                 continue;
             };
+            // A hidden person (object data word 34) is in no list the
+            // original draws from (0x4aad39), and its sprite draw, which
+            // draws what it holds, ends at once (0x459dc2): nothing of
+            // it shows but a standard bob, an object of its own.
+            let person_hidden = hidden(world, person_id);
+            if person_hidden {
+                drawn_count -= 1;
+                drawn_attach.insert(person_id, Attach::default());
+            }
             // Bound by the type's body strings (`0x5924a4`). A point they
             // leave unbound hides what its slot holds, so body strings we
             // could not read give no points at all (what the person holds
             // stays at its own position), not unbound ones.
-            if let Some(rows) = world
-                .objects
-                .get(&person_id)
-                .and_then(|o| cast.rows_of(world, o.guid).ok())
+            if !person_hidden
+                && let Some(rows) = world
+                    .objects
+                    .get(&person_id)
+                    .and_then(|o| cast.rows_of(world, o.guid).ok())
             {
                 let points = attach::attach(&body.skeleton, &cached.bones, &rows);
                 // What they hold goes first (`0x459e45`..`0x45a027`).
@@ -1848,23 +2017,41 @@ impl People {
                 held(person_id, &points, target);
                 drawn_attach.insert(person_id, points);
             }
-            if let Some(censored) = censored(
-                world,
-                assets,
-                boxes,
-                &view,
-                person_id,
-                person_level,
-                body,
-                cached,
-                &mut scratch.bob_skinned,
-            ) {
+            if !person_hidden
+                && let Some(censored) = censored(
+                    world,
+                    assets,
+                    boxes,
+                    &view,
+                    person_id,
+                    person_level,
+                    body,
+                    cached,
+                    &mut scratch.bob_skinned,
+                )
+            {
                 drawn_censor.push(censored);
             }
             let project = |p| project_lot_vertex(&view, p, person_level, &depth);
             // Each pixel the person draws names them, for a click.
             target.set_id(Some(person_id));
-            let lighting = Lighting::standard(light, level(world, person_id));
+            // The level they stand in, or full light under the pointer
+            // (0x590ddb..0x590df1), then as far as the fade has come.
+            let stands_in = if pointed == Some(person_id) {
+                1.0
+            } else {
+                level(world, person_id)
+            };
+            let fade = levels
+                .entry(person_id)
+                .or_insert(LevelFade::at_once(stands_in));
+            if clock == 0 {
+                *fade = LevelFade::at_once(stands_in);
+            } else {
+                fade.follow(stands_in, clock);
+            }
+            *drew_fading |= !person_hidden && fade.fading(clock);
+            let lighting = Lighting::standard(light, fade.level(clock));
             scratch.lit_lamps.lamps_for_into(
                 world,
                 person_level,
@@ -1877,6 +2064,7 @@ impl People {
                 .iter()
                 .filter(|p| p.censor == 0)
                 .zip(&cached.skinned_parts)
+                .filter(|_| !person_hidden)
             {
                 if part.texture_name.is_some() {
                     let mut packed = Packed565(target);
@@ -1923,8 +2111,24 @@ impl People {
             let Some(mode) = bob::Mode::of_suit(&suit) else {
                 continue;
             };
-            let Some(head) =
-                rig::bone(&body.skeleton, bob::HEAD_BONE).and_then(|i| cached.bones.get(i))
+            // The bob is an object in the 3D list itself: not when hidden
+            // (0x4aad39) or off the levels and tiles shown, by its own tile
+            // and level (0x4ab581 to 0x4ab5f2), not its holder's.
+            let shown = world.objects.get(&bob_id).is_some_and(|o| {
+                let tile = World::tile(o.position).map(i32::from);
+                tile_shown(i32::from(world.size), tile, camera.level)
+            });
+            if !shown || hidden(world, bob_id) || !bob::drawn_over(world, person_id, mode) {
+                continue;
+            }
+            // The head slot names the bone, the same for every person
+            // (0x459677), and its bytes must match (0x431726).
+            let Some(head) = body
+                .skeleton
+                .bones
+                .iter()
+                .position(|b| b.name == bob::HEAD_BONE)
+                .and_then(|i| cached.bones.get(i))
             else {
                 continue;
             };
@@ -1984,6 +2188,57 @@ mod tests {
     use super::*;
     use sims_render::{Walls, Zoom};
     use sims_sim::animator::Animator;
+
+    #[test]
+    fn a_3d_graphic_shows_on_the_inner_tiles_of_the_levels_shown() {
+        assert!(tile_shown(64, [1, 62, 1], 1));
+        assert!(tile_shown(64, [62, 1, 1], 2));
+        for tile in [[0, 5, 1], [5, 0, 1], [63, 5, 1], [5, 63, 1], [5, 5, 2]] {
+            assert!(!tile_shown(64, tile, 1), "{tile:?}");
+        }
+        let mut person = crate::person::tests::blank_person();
+        person.data = vec![0; 80];
+        assert!(person_shown(64, [5, 5, 1], 1, &person));
+        assert!(!person_shown(64, [5, 5, 2], 1, &person));
+        assert!(!person_shown(64, [0, 5, 1], 1, &person));
+        person.data[SHOWN_FROM_BELOW] = 1;
+        assert!(person_shown(64, [5, 5, 2], 1, &person));
+        // Whatever the tile, but only from the level right below.
+        assert!(person_shown(64, [0, 5, 2], 1, &person));
+        assert!(!person_shown(64, [5, 5, 3], 1, &person));
+        assert!(!person_shown(64, [0, 5, 1], 1, &person));
+    }
+
+    #[test]
+    fn a_level_fades_to_a_new_one_over_a_quarter_second() {
+        let mut fade = LevelFade::at_once(0.5);
+        assert_eq!(fade.level(7), 0.5);
+        assert!(!fade.fading(7));
+        // Too near to start a fade.
+        fade.follow(0.5009, 1000);
+        assert_eq!(fade.level(1000), 0.5);
+        fade.follow(1.0, 1000);
+        assert_eq!(fade.level(1000), 0.5);
+        assert!(fade.fading(1000));
+        assert!((fade.level(1125) - 0.75).abs() < 1e-6);
+        // The same level again does not start over.
+        fade.follow(1.0, 1125);
+        assert!((fade.level(1200) - 0.9).abs() < 1e-6);
+        // Turned back half way, it starts from where it is.
+        let mut back = fade;
+        back.follow(0.5, 1125);
+        assert!((back.level(1125) - 0.75).abs() < 1e-6);
+        assert!((back.level(1250) - 0.625).abs() < 1e-6);
+        assert_eq!(back.level(1375), 0.5);
+        assert!(fade.fading(1249) && !fade.fading(1250));
+        assert_eq!(fade.level(1250), 1.0);
+        assert_eq!(fade.level(9000), 1.0);
+        // A clock set back ends it; one that wraps does not.
+        assert_eq!(fade.level(10), 1.0);
+        let mut wrapping = LevelFade::at_once(0.5);
+        wrapping.follow(1.0, u32::MAX - 99);
+        assert!((wrapping.level(25) - 0.75).abs() < 1e-6);
+    }
 
     fn camera(zoom: Zoom, rotation: u8) -> Camera {
         Camera {

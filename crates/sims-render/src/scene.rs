@@ -13,6 +13,7 @@ use crate::light::Light;
 use crate::lot::{self, Lot, WallCell};
 use crate::pools::{self, Pools};
 use crate::shadows;
+use crate::wall_rows;
 use sims_sim::{CowMap, Object, World};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -368,6 +369,22 @@ impl PersonAttach {
 /// (`0x459dc0`..`0x45a070`: slots 0, 2, 3 and 4), whatever its points.
 fn draws_slot(slot: usize) -> bool {
     matches!(slot, 0 | 2 | 3 | 4)
+}
+
+/// [`PersonAttach::slot_point`] of `person`, whose points are in
+/// `attach`. A hidden person's draw ends before it draws a slot
+/// (`0x459dbb`, `0x459dc2`), whatever their points.
+fn person_point(
+    objects: &CowMap<u16, Object>,
+    attach: &BTreeMap<u16, PersonAttach>,
+    person: u16,
+    slot: usize,
+) -> Option<SlotPoint> {
+    let hidden = |o: &Object| o.data.get(HIDDEN).is_some_and(|&w| w != 0);
+    if objects.get(&person).is_some_and(hidden) {
+        return Some(SlotPoint::Skipped);
+    }
+    Some(attach.get(&person)?.slot_point(slot))
 }
 
 /// For each object a person's slot list names, that person and the slot
@@ -1149,6 +1166,55 @@ enum WallDepthMode {
     },
 }
 
+impl WallDepthMode {
+    /// The wall's depth at screen pixel (`sx`, `sy`).
+    fn at(&self, table: &Depth, sx: i32, sy: i32) -> i32 {
+        match *self {
+            WallDepthMode::Straight {
+                anchor,
+                first,
+                sprite_left,
+            } => table.wall(anchor, sy, first, sx.saturating_sub(sprite_left)),
+            WallDepthMode::Diagonal { anchor, edge_on } => table.diagonal(anchor, sy, edge_on),
+        }
+    }
+}
+
+/// A plainly lit wall blit, kept for the row buffer (see `wall_rows`).
+#[derive(Clone)]
+struct RowBlit {
+    pattern: SpriteRef,
+    mask: SpriteRef,
+    light: Light,
+    rows: std::ops::Range<usize>,
+}
+
+impl RowBlit {
+    fn resolve<'a>(&self, assets: &'a Assets) -> Option<wall_rows::Blit<'a>> {
+        let (pattern, pattern_spans) = self.pattern.resolve(assets)?;
+        let (_, mask_spans) = self.mask.resolve(assets)?;
+        Some(wall_rows::Blit {
+            pattern,
+            pattern_spans,
+            mask_spans,
+            light: self.light,
+            rows: self.rows.clone(),
+        })
+    }
+}
+
+/// What placing a wall face does with the row buffer (see `wall_rows`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowBuffer {
+    /// Nothing: the face is drawn out of the original's order.
+    Skip,
+    /// The face is drawn and passes through the buffer.
+    Draw,
+    /// The face only passes through the buffer; the rest of it is drawn
+    /// later.
+    Only,
+}
+
 #[derive(Clone, Copy)]
 enum SpriteShading {
     Flat(Light),
@@ -1216,6 +1282,11 @@ enum DrawCmdKind {
         at: [i32; 2],
         columns: Option<[i32; 2]>,
         light: WallLight,
+        depth: WallDepthMode,
+    },
+    /// Screen pixels a wall takes from the row buffer (see `wall_rows`).
+    WallLeftovers {
+        pixels: Vec<([i32; 2], [u8; 3])>,
         depth: WallDepthMode,
     },
     DepthSprite {
@@ -1293,6 +1364,10 @@ enum ResolvedCmdKind<'a> {
         at: [i32; 2],
         columns: Option<[i32; 2]>,
         light: ResolvedWallLight<'a>,
+        depth: WallDepthMode,
+    },
+    WallLeftovers {
+        pixels: Vec<([i32; 2], [u8; 3])>,
         depth: WallDepthMode,
     },
     DepthSprite {
@@ -1543,16 +1618,7 @@ fn rasterize_band(
                 light,
                 depth,
             } => {
-                let depth_fn = |sx: i32, sy: i32| match *depth {
-                    WallDepthMode::Straight {
-                        anchor,
-                        first,
-                        sprite_left,
-                    } => depth_table.wall(anchor, sy, first, sx.saturating_sub(sprite_left)),
-                    WallDepthMode::Diagonal { anchor, edge_on } => {
-                        depth_table.diagonal(anchor, sy, edge_on)
-                    }
-                };
+                let depth_fn = |sx: i32, sy: i32| depth.at(depth_table, sx, sy);
                 match *light {
                     ResolvedWallLight::Flat(plain) => {
                         band.draw_wall_masked_flat(
@@ -1584,6 +1650,11 @@ fn rasterize_band(
                             depth_fn,
                         );
                     }
+                }
+            }
+            ResolvedCmdKind::WallLeftovers { pixels, depth } => {
+                for &([sx, sy], rgb) in pixels {
+                    band.plot_wall_pixel(sx, sy, depth.at(depth_table, sx, sy), rgb);
                 }
             }
             ResolvedCmdKind::DepthSprite {
@@ -1651,6 +1722,11 @@ struct Painter<'a> {
     /// In the held pass, the person and slot whose slot list names each
     /// object ([`listed_in`]); empty in the other passes.
     listed: BTreeMap<u16, (u16, usize)>,
+    /// The plainly lit wall blits of the level's runs so far, in the
+    /// original's order, and what the next one does with them.
+    row_blits: Vec<RowBlit>,
+    row_colors: wall_rows::Colors,
+    row_buffer: RowBuffer,
 }
 
 impl<'a> Painter<'a> {
@@ -1689,6 +1765,9 @@ impl<'a> Painter<'a> {
             object_scratch: Vec::new(),
             person_attach: BTreeMap::new(),
             listed: BTreeMap::new(),
+            row_blits: Vec::new(),
+            row_colors: wall_rows::Colors::default(),
+            row_buffer: RowBuffer::Skip,
         }
     }
 
@@ -1853,6 +1932,9 @@ impl<'a> Painter<'a> {
                         light,
                         depth,
                     }
+                }
+                DrawCmdKind::WallLeftovers { pixels, depth } => {
+                    ResolvedCmdKind::WallLeftovers { pixels, depth }
                 }
                 DrawCmdKind::DepthSprite {
                     sprite,
@@ -2659,7 +2741,18 @@ impl<'a> Painter<'a> {
         // The original draws the walls run by run, in its wall graph's
         // order ([`wall_order`]).
         let ordered = wall_order(self.camera, self.lot, index);
+        // What the row buffer holds when a level's walls start is not
+        // modeled: it starts empty.
+        self.row_blits.clear();
+        self.row_colors = wall_rows::Colors::default();
+        let mut last: Option<([i32; 2], Segment)> = None;
         for (x, y, s) in ordered {
+            self.row_buffer = RowBuffer::Only;
+            if let Some((tile, before)) = last.take() {
+                self.mid_run_cap_rows(level, corners, (tile, &before), ([x, y], &s));
+            }
+            self.row_buffer = RowBuffer::Draw;
+            last = Some(([x, y], Segment { ..s }));
             let wall = self.lot.levels[index].walls[Lot::cell(x as usize, y as usize)];
             let style = if s.bit == lot::WEST {
                 wall.styles[0]
@@ -2789,6 +2882,86 @@ impl<'a> Painter<'a> {
             }
             self.stats.walls += 1;
         }
+        self.row_buffer = RowBuffer::Skip;
+    }
+
+    /// Passes the mid-run cap between two segments of a run through the row
+    /// buffer. The original draws it just before the second segment
+    /// (`0x53e3c0` to `0x53e770`); the rest of it is drawn with the trims.
+    fn mid_run_cap_rows(
+        &mut self,
+        level: i32,
+        corners: &Level,
+        (a_tile, a): ([i32; 2], &Segment),
+        (b_tile, b): ([i32; 2], &Segment),
+    ) {
+        let line = |s: &Segment| [s.to[0] - s.from[0], s.to[1] - s.from[1]];
+        let ([ax, ay], [bx, by]) = (line(a), line(b));
+        if ax * by != ay * bx {
+            return;
+        }
+        let Some(corner) = [a.from, a.to]
+            .into_iter()
+            .find(|c| [b.from, b.to].contains(c))
+        else {
+            return;
+        };
+        let Some(c) = corners.corners.corners.get(&corner).filter(|c| !c.record) else {
+            return;
+        };
+        let of_run = [(a_tile, a.bit), (b_tile, b.bit)].map(|face| corners.index.get(&face));
+        for &(cap, low, owner, light_wall) in &c.run_caps {
+            if of_run.contains(&Some(&owner)) {
+                self.cap(
+                    level,
+                    &corners.corners,
+                    &corners.faces,
+                    corner,
+                    c,
+                    cap,
+                    low,
+                    Some((owner, light_wall)),
+                );
+            }
+        }
+    }
+
+    /// Passes a wall blit through the row buffer: what the shape holds and
+    /// the pattern leaves empty takes what is left there (see `wall_rows`).
+    fn pass_row_buffer(
+        &mut self,
+        blit: RowBlit,
+        at: [i32; 2],
+        [x0, x1]: [usize; 2],
+        depth: WallDepthMode,
+    ) {
+        let assets: &Assets = self.assets;
+        if let Some(this) = blit.resolve(assets)
+            && this.reads_leftovers()
+        {
+            // What was drawn since the last wall that looked.
+            for earlier in self.row_blits.drain(..) {
+                if let Some(earlier) = earlier.resolve(assets) {
+                    self.row_colors.write(&earlier);
+                }
+            }
+            let pixels: Vec<_> = self
+                .row_colors
+                .leftovers(&this)
+                .into_iter()
+                .map(|(x, y, rgb)| ([at[0] + x as i32, at[1] + y as i32], rgb))
+                .filter(|&([x, _], _)| (x0 as i32..x1 as i32).contains(&x))
+                .collect();
+            let ys = pixels.iter().map(|&([_, y], _)| y as usize);
+            if let (Some(y0), Some(y1)) = (ys.clone().min(), ys.max()) {
+                self.commands.push(DrawCmd {
+                    y0,
+                    y1: y1 + 1,
+                    kind: DrawCmdKind::WallLeftovers { pixels, depth },
+                });
+            }
+        }
+        self.row_blits.push(blit);
     }
 
     /// Places a wall face from borrowed `(pattern, shape)` sprites in `assets`,
@@ -2897,18 +3070,33 @@ impl<'a> Painter<'a> {
                 edge_on: frame == 3,
             },
         };
-        self.commands.push(DrawCmd {
-            y0,
-            y1,
-            kind: DrawCmdKind::MaskedWall {
-                pattern: SpriteRef::Pattern(pattern, zoom, frame as u8),
+        let pattern = SpriteRef::Pattern(pattern, zoom, frame as u8);
+        if self.row_buffer != RowBuffer::Only {
+            self.commands.push(DrawCmd {
+                y0,
+                y1,
+                kind: DrawCmdKind::MaskedWall {
+                    pattern,
+                    mask: mask_ref,
+                    at,
+                    columns,
+                    light: wall_light,
+                    depth: depth_mode,
+                },
+            });
+        }
+        if let WallLight::Flat(light) = wall_light
+            && self.row_buffer != RowBuffer::Skip
+        {
+            let rows = self.decoded_rows(at[1], [y0, y1]);
+            let blit = RowBlit {
+                pattern,
                 mask: mask_ref,
-                at,
-                columns,
-                light: wall_light,
-                depth: depth_mode,
-            },
-        });
+                light,
+                rows,
+            };
+            self.pass_row_buffer(blit, at, [x0, x1], depth_mode);
+        }
         true
     }
 
@@ -2960,21 +3148,42 @@ impl<'a> Painter<'a> {
             return;
         }
         let light = Light::from_fraction(outdoor_light, self.lot.brightest());
+        let pattern = SpriteRef::Pattern(252, zoom, 3);
+        let mask = SpriteRef::Shape(9, false, zoom, 3);
+        let depth = WallDepthMode::Diagonal {
+            anchor,
+            edge_on: true,
+        };
         self.commands.push(DrawCmd {
             y0,
             y1,
             kind: DrawCmdKind::MaskedWall {
-                pattern: SpriteRef::Pattern(252, zoom, 3),
-                mask: SpriteRef::Shape(9, false, zoom, 3),
+                pattern,
+                mask,
                 at,
                 columns: None,
                 light: WallLight::Flat(light),
-                depth: WallDepthMode::Diagonal {
-                    anchor,
-                    edge_on: true,
-                },
+                depth,
             },
         });
+        if self.row_buffer != RowBuffer::Skip {
+            let rows = self.decoded_rows(at[1], [y0, y1]);
+            let blit = RowBlit {
+                pattern,
+                mask,
+                light,
+                rows,
+            };
+            self.pass_row_buffer(blit, at, [x0, x1], depth);
+        }
+    }
+
+    /// The sprite rows of a wall at screen row `top` that the original
+    /// decodes: those in the view, of the canvas rows `y0..y1` it covers.
+    fn decoded_rows(&self, top: i32, [y0, y1]: [usize; 2]) -> std::ops::Range<usize> {
+        let row = |y: i64| usize::try_from(y - i64::from(top)).unwrap_or(0);
+        let end = (y1 as i64).min(i64::from(self.clip_bottom));
+        row(y0 as i64)..row(end.max(y0 as i64))
     }
 
     /// A level's walls as the original's corner pass sees them (see
@@ -3339,7 +3548,8 @@ impl<'a> Painter<'a> {
             let assets = &mut *self.assets;
             let slot = |guid, i: usize| assets.definition_ref(guid)?.slots.get(i).copied();
             let person_attach = &self.person_attach;
-            let attach = |person: u16, i: usize| Some(person_attach.get(&person)?.slot_point(i));
+            let objects = &self.world.objects;
+            let attach = |person: u16, i: usize| person_point(objects, person_attach, person, i);
             let listed = |id: u16| self.listed.get(&id).copied();
             // The object's base altitude comes from `0x478dfe` (`0x4b9613`),
             // and its base screen position and depth anchor from `0x4b97ea`
@@ -3383,8 +3593,19 @@ impl<'a> Painter<'a> {
             };
             list.push((anchor, screen, id, o, pose, [x, y], preview_at.is_some()));
         }
+        let moving = moving_roots(&self.world.objects, |guid| {
+            self.assets.definition_ref(guid).is_some_and(|d| d.animated)
+        });
+        let places = TilePlaces::new(&self.world.objects);
         object_order(&mut list, &self.world.objects, |item| {
-            (item.2, item.3, (std::cmp::Reverse(item.0.depth), item.2))
+            let key = draw_key(
+                moving.contains(&item.2),
+                self.camera.rotate_tile([item.5[0] >> 4, item.5[1] >> 4]),
+                places.of(item.2),
+                item.0.depth,
+                item.2,
+            );
+            (item.2, item.3, key)
         });
         for &(base_anchor, base_screen, id, o, pose, pos, blocked_preview) in &list {
             let Some(definition) = self.assets.definition_ref(o.guid) else {
@@ -3658,6 +3879,8 @@ const WINDOW: i16 = 8;
 /// its slots it is in.
 const CONTAINER: usize = 2;
 const CONTAINER_SLOT: usize = 3;
+/// The object linked before this one: on its tile, or its holder.
+const LINKED_AFTER: usize = 26;
 
 /// The data words that link an object into the lot (the simulation's
 /// placement): its slot in its holder, counted from 1 (-1 for none, 0 for
@@ -3744,6 +3967,11 @@ fn held(
         };
         let in_slot = usize::try_from(cursor.data.get(CONTAINER_SLOT).copied().unwrap_or(-1)).ok();
         if holder.person.is_some() {
+            // A hidden person's draw ends before it reaches anything it
+            // holds (0x459dbb), whatever its slots say.
+            if holder.data.get(HIDDEN).is_some_and(|&w| w != 0) {
+                return None;
+            }
             // The person's draw picks its point by the entry of its slot
             // list that names the object (entry `n + 1` is scripts' slot
             // `n`, `0x459dc0`), not by the object's own slot word; the
@@ -4355,10 +4583,142 @@ fn wall_corner(m: u8) -> (bool, bool) {
     (valid && junction, valid && m.count_ones() == 1)
 }
 
+/// Whether `o` is in a slot: its container word names an object there is
+/// (0x4325b5, which stops at a holder 0x432719 does not find). One whose
+/// holder is gone stands on its own.
+fn in_slot(objects: &CowMap<u16, Object>, o: &Object) -> bool {
+    id_word(o, CONTAINER).is_some_and(|holder| objects.contains_key(&holder))
+}
+
+/// The object ID in data word `i` of `o`, if it holds one.
+fn id_word(o: &Object, i: usize) -> Option<u16> {
+    u16::try_from(o.data.get(i).copied().unwrap_or(0))
+        .ok()
+        .filter(|&id| id != 0)
+}
+
+/// The objects in no slot that the original's presenter draws with what
+/// moves, after the kept picture of everything that stands still
+/// (`0x4aacb9`): those whose definition says so (`animated`, by GUID), and
+/// those whose slot list names such an object (`0x4aad93`..`0x4aae01`;
+/// what that one holds is not looked at, nor its own words). An object in
+/// a slot is drawn by its holder, whatever its definition says
+/// (`0x4aae39`, `0x4aae51`).
+///
+/// Not modeled: an object also moves for a second of real time after any
+/// change to it or to what it holds (`0x434101`, `0x4aaedd`), and for as
+/// long as it holds a person. The lot's own words do not keep that.
+pub(crate) fn moving_roots(
+    objects: &CowMap<u16, Object>,
+    mut animated: impl FnMut(u32) -> bool,
+) -> BTreeSet<u16> {
+    let mut roots = BTreeSet::new();
+    for o in objects.values() {
+        if o.person.is_some() || in_slot(objects, o) {
+            continue;
+        }
+        // The list's first entry is the object's own place, not a slot.
+        let holds = o.slots.iter().skip(1).any(|s| {
+            u16::try_from(s.object)
+                .ok()
+                .and_then(|id| objects.get(&id))
+                .is_some_and(|held| animated(held.guid))
+        });
+        if holds || animated(o.guid) {
+            roots.insert(o.id);
+        }
+    }
+    roots
+}
+
+/// For each object, by ID, how many objects other than people come before
+/// it on its tile, in the order the lot links them (each object's word 26
+/// names the one before). 0 for what is in a slot: its holder's draw
+/// places it. Links that go round in a circle are cut where the walk from
+/// the circle's lowest ID comes back.
+pub(crate) struct TilePlaces(Vec<(u16, u16)>);
+
+impl TilePlaces {
+    pub(crate) fn new(objects: &CowMap<u16, Object>) -> Self {
+        let all: Vec<&Object> = objects.values().collect();
+        let index = |id: u16| all.binary_search_by_key(&id, |o| o.id).ok();
+        const UNKNOWN: u32 = u32::MAX;
+        const WALKING: u32 = u32::MAX - 1;
+        // How many come before each, in a slot or not.
+        let mut before = vec![UNKNOWN; all.len()];
+        let mut walk = Vec::new();
+        for start in 0..all.len() {
+            let mut at = Some(start);
+            while let Some(i) = at.filter(|&i| before[i] == UNKNOWN) {
+                before[i] = WALKING;
+                walk.push(i);
+                at = id_word(all[i], LINKED_AFTER).and_then(index);
+            }
+            // What the walk ended at: nothing, a link back into it, or an
+            // object already counted.
+            let mut count = match at.filter(|&i| before[i] != WALKING) {
+                Some(i) => before[i] + u32::from(all[i].person.is_none()),
+                None => 0,
+            };
+            for i in walk.drain(..).rev() {
+                before[i] = count;
+                count += u32::from(all[i].person.is_none());
+            }
+        }
+        Self(
+            all.iter()
+                .zip(before)
+                .map(|(o, n)| {
+                    let place = if in_slot(objects, o) { 0 } else { n };
+                    (o.id, u16::try_from(place).unwrap_or(u16::MAX))
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn of(&self, id: u16) -> u16 {
+        self.0
+            .binary_search_by_key(&id, |&(id, _)| id)
+            .map_or(0, |i| self.0[i].1)
+    }
+}
+
+/// The people data word 34 hides, who show nothing of what they hold
+/// ([`person_point`]).
+pub(crate) fn hidden_people(objects: &CowMap<u16, Object>) -> impl Iterator<Item = u16> + '_ {
+    objects
+        .values()
+        .filter(|o| o.person.is_some() && o.data.get(HIDDEN).is_some_and(|&w| w != 0))
+        .map(|o| o.id)
+}
+
+/// What [`object_order`] sorts a level's objects in no slot by: whether
+/// it moves ([`moving_roots`]), its tile in the view, its place on the
+/// tile ([`TilePlaces`]), then, for what those leave equal, the farther
+/// depth and the lower ID.
+fn draw_key(
+    moving: bool,
+    [x, y]: [i32; 2],
+    place: u16,
+    depth: i32,
+    id: u16,
+) -> (bool, i32, i32, u16, std::cmp::Reverse<i32>, u16) {
+    (moving, x + y, x - y, place, std::cmp::Reverse(depth), id)
+}
+
 /// Puts a level's objects in drawing order: the objects in no slot by
-/// `of`'s key (the caller's: far to near by depth anchor, then ID), each
-/// followed by what its slots hold, slot by slot and at every depth, as
-/// the holder's draw walks them (`0x437c56`).
+/// `of`'s key, each followed by what its slots hold, slot by slot and at
+/// every depth, as the holder's draw walks them (`0x437c56`).
+///
+/// The caller's key ([`draw_key`]) is what stands still before what moves
+/// (see [`moving_roots`]), then the view's tiles row by row from the far
+/// corner, each row from the left, then the tile's own order
+/// ([`TilePlaces`]). What stands still is drawn by the walk of the tiles
+/// (`0x4ad4bd`: rows from view tiles (0, i), then (i, size - 1), each
+/// stepping (1, -1); `0x4ae9fe`..`0x4aebe8`: the tile's objects by their
+/// links, `0x432656`). What moves is drawn from the presenter's list
+/// (`0x4aa1d7`), sorted by the same tile key (`0x44054c`); its order on
+/// one tile is that sort's and is not modeled.
 ///
 /// A holder outside `list` still takes its place in the walk. A hidden
 /// one goes under its own holder (in `objects`) at its slot. A person
@@ -4366,13 +4726,6 @@ fn wall_corner(m: u8) -> (bool, bool) {
 /// `0x459e25`..`0x45a027`), or one held by nothing, is a root at its first
 /// object's key. Holders that hold each other, which no root reaches, are
 /// cut at the lowest-keyed holder on their loop, which joins the roots.
-///
-/// The original's presenter sorts by each object's view tile key,
-/// `(x + y, x - y)`, with its own sort (legacy `rebuild_order`). That
-/// order, from object ID order or from depth order, draws 6 pixels of the
-/// screenshot ratchet's 0816 scenes unlike the original, where the depth
-/// order draws all of them alike. So the presenter's tile (or its key) is
-/// not yet understood, and the depth order stays.
 fn object_order<T: Copy, K: Ord>(
     list: &mut Vec<T>,
     objects: &CowMap<u16, Object>,
@@ -5145,6 +5498,17 @@ mod tests {
             held_drawn(&objects, slot, follow, 2, base),
             (true, [140.0, 190.0, 8.0])
         );
+        // Hidden, the Sim draws no slot, with points or without.
+        for points in [BTreeMap::from([(1, hands)]), BTreeMap::new()] {
+            let at = |hidden: i16| {
+                let mut objects = objects.clone();
+                objects.get_mut(&1).unwrap().data[HIDDEN] = hidden;
+                let attach = |person: u16, i: usize| person_point(&objects, &points, person, i);
+                [2, 3].map(|id| held(&objects, slot, attach, no_list, id, base))
+            };
+            assert_eq!(at(1), [None, None]);
+            assert!(at(0).iter().all(Option::is_some));
+        }
         // Slot 2 draws at the pelvis. Slot 1 (the "HEAD" record) and the
         // slots past 4 are not drawn by the person's draw, nor by the slot
         // walk, which skips people: the plate and the food on it are not
@@ -6177,6 +6541,115 @@ mod tests {
         });
         let ids: Vec<u16> = list.iter().map(|o| o.id).collect();
         assert_eq!(ids, vec![4, 5, 1, 3, 2]);
+    }
+
+    #[test]
+    fn what_moves_is_a_root_that_is_or_directly_holds_an_animated_object() {
+        // GUID 7 is animated. A fountain (1) stands alone; a table (2)
+        // lists one in a slot; a table (4) lists a tray (5) that lists one
+        // (6); a plain lamp (8) stands alone; 9 was in the slot of 10,
+        // which is gone, so stands on its own. The table 11 lists 12,
+        // whose own slot word does not say so, and the table 13 does not
+        // list 14, whose words do. 15's own entry, the list's first, is
+        // not a slot.
+        let listing = |mut o: Object, held: &[i16]| {
+            o.slots = held
+                .iter()
+                .map(|&object| sims_formats::saved_objects::Slot { unknown: 0, object })
+                .collect();
+            o
+        };
+        let objects = [
+            object(1, 7, [0, 0, 1], &[]),
+            listing(object(2, 1, [0, 0, 1], &[]), &[0, 0, 3]),
+            object(3, 7, [0, 0, 1], &[(CONTAINER, 2), (CONTAINER_SLOT, 1)]),
+            listing(object(4, 1, [0, 0, 1], &[]), &[0, 5]),
+            listing(
+                object(5, 1, [0, 0, 1], &[(CONTAINER, 4), (CONTAINER_SLOT, 0)]),
+                &[0, 6],
+            ),
+            object(6, 7, [0, 0, 1], &[(CONTAINER, 5), (CONTAINER_SLOT, 0)]),
+            object(8, 1, [0, 0, 1], &[]),
+            object(9, 7, [0, 0, 1], &[(CONTAINER, 10), (CONTAINER_SLOT, 0)]),
+            listing(object(11, 1, [0, 0, 1], &[]), &[0, 12]),
+            object(12, 7, [0, 0, 1], &[(CONTAINER, 11), (CONTAINER_SLOT, 3)]),
+            listing(object(13, 1, [0, 0, 1], &[]), &[0, 0]),
+            object(14, 7, [0, 0, 1], &[(CONTAINER, 13), (CONTAINER_SLOT, 0)]),
+            listing(object(15, 1, [0, 0, 1], &[]), &[3, 0]),
+        ];
+        let all: CowMap<u16, Object> = objects.iter().map(|o| (o.id, o.clone())).collect();
+        let moving = moving_roots(&all, |guid| guid == 7);
+        assert_eq!(moving.into_iter().collect::<Vec<_>>(), vec![1, 2, 9, 11]);
+    }
+
+    #[test]
+    fn a_place_on_a_tile_counts_the_objects_linked_before_but_not_people() {
+        // On one tile: a rug (9), a person (3), a chair (2), a table (5)
+        // holding a cup (6). 7 and 8 are linked in a loop; 4 follows an
+        // object that is gone; 10, after 4, was held by one that is gone.
+        let objects = [
+            object(9, 1, [0, 0, 1], &[]),
+            object(2, 1, [0, 0, 1], &[(LINKED_AFTER, 3)]),
+            object(5, 1, [0, 0, 1], &[(LINKED_AFTER, 2)]),
+            object(6, 1, [0, 0, 1], &[(CONTAINER, 5), (LINKED_AFTER, 5)]),
+            object(7, 1, [0, 0, 1], &[(LINKED_AFTER, 8)]),
+            object(8, 1, [0, 0, 1], &[(LINKED_AFTER, 7)]),
+            object(4, 1, [0, 0, 1], &[(LINKED_AFTER, 40)]),
+            object(10, 1, [0, 0, 1], &[(CONTAINER, 41), (LINKED_AFTER, 4)]),
+        ];
+        let mut person = person_object(3, [0, 0, 1]);
+        person.data[LINKED_AFTER] = 9;
+        let all: CowMap<u16, Object> = objects
+            .iter()
+            .cloned()
+            .chain([person])
+            .map(|o| (o.id, o))
+            .collect();
+        let places = TilePlaces::new(&all);
+        assert_eq!(
+            [9, 2, 5, 6, 4, 10].map(|id| places.of(id)),
+            [0, 1, 2, 0, 0, 1]
+        );
+        // The loop is cut where the walk from 7 comes back to it.
+        assert_eq!([7, 8].map(|id| places.of(id)), [1, 0]);
+        assert_eq!(places.of(40), 0);
+    }
+
+    #[test]
+    fn a_long_tile_is_walked_once() {
+        // Each object is linked after the next higher ID, so a walk from
+        // every object on its own would take half a billion steps.
+        let last = 32_000u16;
+        let all: CowMap<u16, Object> = (1..=last)
+            .map(|id| {
+                let before = if id == last { 0 } else { id as i16 + 1 };
+                (id, object(id, 1, [0, 0, 1], &[(LINKED_AFTER, before)]))
+            })
+            .collect();
+        let places = TilePlaces::new(&all);
+        assert_eq!(
+            [1, 2, last].map(|id| places.of(id)),
+            [last - 1, last - 2, 0]
+        );
+    }
+
+    #[test]
+    fn what_stands_still_is_drawn_first_then_by_tile_and_place() {
+        let in_order = [
+            // Still: rows from the far corner, each from the left.
+            draw_key(false, [0, 2], 0, 5, 9),
+            draw_key(false, [1, 1], 0, 5, 8),
+            // One tile: the place, whatever the depth.
+            draw_key(false, [2, 1], 0, 1, 7),
+            draw_key(false, [2, 1], 1, 9, 6),
+            // One place: the farther, then the lower ID.
+            draw_key(false, [2, 1], 1, 4, 2),
+            draw_key(false, [2, 1], 1, 4, 5),
+            // What moves, however far.
+            draw_key(true, [0, 0], 0, 9, 1),
+            draw_key(true, [3, 3], 0, 1, 3),
+        ];
+        assert!(in_order.is_sorted_by(|a, b| a < b));
     }
 
     #[test]

@@ -65,9 +65,12 @@
 //! **Not ported.** A suit that names none of the three modes leaves the
 //! graphic's bob flag (+0xf8) clear, and the graphic then draws as an
 //! ordinary posed model; no object in the install does that, and we do
-//! not draw one. Which bone the head slot names (the slot's +0x20) is
-//! not read; `HEAD` is assumed, and puts the bob where the screenshot
-//! has it. The date and star bobs were not compared with a capture.
+//! not draw one. A person whose skeleton has no bone `HEAD` would have the
+//! bob at the world's origin (the matrix stays the identity, 0x58f9f6);
+//! we draw none. The tints the holder's words give the bob's material
+//! (person word 68 bit 0 and word 74 bits 0 and 1, 0x5a1a8f), which a
+//! person's own draw takes too, are not ported. The date and star bobs
+//! were not compared with a capture.
 
 use crate::appearance::{Part, load_appearance, load_mesh};
 use crate::assets::Assets;
@@ -96,7 +99,12 @@ pub const STAR_SUIT: &str = "head-star";
 /// (the container entry at begin + 0x48, 0x58dae5).
 pub const HEAD_SLOT: usize = 2;
 
-/// The bone whose position the head slot follows.
+/// The bone whose position the head slot follows: the name its entry
+/// holds at +0x20, the string at 0x6c4528, which every person's
+/// constructor puts there, a pet's too (0x459677; no other writer was found, and the slots' save and load,
+/// 0x4344e0 to 0x434582, leave it alone).
+/// The tick finds the bone by the name's bytes (0x58f930, 0x5990e0,
+/// 0x431726).
 pub const HEAD_BONE: &str = "HEAD";
 
 /// How far above the head bone the root bone sits, in units (0x586231).
@@ -171,6 +179,26 @@ pub fn in_head_slot(world: &sims_sim::World, person: u16) -> Option<u16> {
     let slot = world.objects.get(&person)?.slots.get(HEAD_SLOT)?;
     let id = u16::try_from(slot.object).ok().filter(|&id| id != 0)?;
     world.objects.contains_key(&id).then_some(id)
+}
+
+/// Whether the bob in `mode` in `holder`'s head slot is drawn, by the
+/// holder (0x5862b2 to 0x58630c, tested at 0x586418): the standard bob
+/// always is; the date and star bobs are not while the holder is hidden
+/// (object data word 34, +0x8e) or has bit 0 of person word 74 (+0x620).
+pub fn drawn_over(world: &sims_sim::World, holder: u16, mode: Mode) -> bool {
+    if mode == Mode::Arrow {
+        return true;
+    }
+    let Some(object) = world.objects.get(&holder) else {
+        return true;
+    };
+    let hidden = object.data.get(34).is_some_and(|&w| w != 0);
+    let flagged = object
+        .person
+        .as_ref()
+        .and_then(|p| p.data.get(74))
+        .is_some_and(|&w| w & 1 != 0);
+    !hidden && !flagged
 }
 
 /// The suit an [`ANIMATED`] type's graphic wears: its body strings'

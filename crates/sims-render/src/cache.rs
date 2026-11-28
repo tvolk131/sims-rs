@@ -25,8 +25,8 @@ use crate::cutaway::{Focus, Mask};
 use crate::grass::Grass;
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
-    Edge, RenderOptions, Stats, background, holds_person, paint_lot_from_env,
-    paint_lot_with_env_hook, shadow_of_chain, wall_objects_on_level,
+    Edge, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person, moving_roots,
+    paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain, wall_objects_on_level,
 };
 use sims_sim::{Object, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,6 +118,23 @@ impl GrassKey {
     }
 }
 
+/// What the drawing order reads of the objects together.
+struct Order {
+    places: TilePlaces,
+    moving: BTreeSet<u16>,
+}
+
+impl Order {
+    fn new(world: &World, assets: &mut Assets) -> Self {
+        Self {
+            places: TilePlaces::new(&world.objects),
+            moving: moving_roots(&world.objects, |guid| {
+                assets.definition_ref(guid).is_some_and(|d| d.animated)
+            }),
+        }
+    }
+}
+
 /// Render-relevant snapshot of one object read by `Pass::Lot`.
 #[derive(Clone, PartialEq, Eq)]
 struct ObjectVisual {
@@ -130,6 +147,11 @@ struct ObjectVisual {
     words: [i16; 9],
     dynamic_sprites: Vec<i16>,
     multipart: Option<(i16, [i32; 3])>,
+    /// Its place among the objects of its tile ([`TilePlaces`]) and
+    /// whether it is drawn with what moves ([`moving_roots`]), which its
+    /// own words alone do not give.
+    tile_place: u16,
+    moving: bool,
 }
 
 impl ObjectVisual {
@@ -154,7 +176,7 @@ impl ObjectVisual {
         o.multipart.as_ref().map(|m| (m.parent, m.offset))
     }
 
-    fn from_object(id: u16, o: &Object) -> Self {
+    fn from_object(id: u16, o: &Object, order: &Order) -> Self {
         Self {
             id,
             guid: o.guid,
@@ -163,11 +185,13 @@ impl ObjectVisual {
             words: Self::words_of(o),
             dynamic_sprites: o.dynamic_sprites.clone(),
             multipart: Self::multipart_of(o),
+            tile_place: order.places.of(id),
+            moving: order.moving.contains(&id),
         }
     }
 
     #[inline]
-    fn matches(&self, id: u16, o: &Object) -> bool {
+    fn matches(&self, id: u16, o: &Object, order: &Order) -> bool {
         self.id == id
             && self.guid == o.guid
             && self.is_person == o.person.is_some()
@@ -175,6 +199,8 @@ impl ObjectVisual {
             && self.words == Self::words_of(o)
             && self.dynamic_sprites == o.dynamic_sprites
             && self.multipart == Self::multipart_of(o)
+            && self.tile_place == order.places.of(id)
+            && self.moving == order.moving.contains(&id)
     }
 }
 
@@ -227,6 +253,9 @@ struct LotKey {
     /// spurious cache misses while any actual shadow-caster change invalidates.
     shadows: [Vec<(u16, u8, i16)>; 2],
     objects: Vec<ObjectVisual>,
+    /// The people hidden, whose own state is not in `objects`: what names
+    /// one as its holder is not drawn.
+    hidden_people: Vec<u16>,
 }
 
 /// Whether `o` must be tracked in `LotKey::objects`.
@@ -322,6 +351,7 @@ fn objects_match(
     assets: &mut Assets,
     preview: Option<(u16, u16)>,
 ) -> bool {
+    let order = Order::new(world, assets);
     let mut cursor = 0usize;
     for (&id, o) in &world.objects {
         if !object_included(id, o, assets, preview) {
@@ -330,7 +360,7 @@ fn objects_match(
         let Some(prev) = cached.get(cursor) else {
             return false;
         };
-        if !prev.matches(id, o) {
+        if !prev.matches(id, o, &order) {
             return false;
         }
         cursor += 1;
@@ -343,10 +373,11 @@ fn collect_objects(
     assets: &mut Assets,
     preview: Option<(u16, u16)>,
 ) -> Vec<ObjectVisual> {
+    let order = Order::new(world, assets);
     let mut out = Vec::with_capacity(world.objects.len());
     for (&id, o) in &world.objects {
         if object_included(id, o, assets, preview) {
-            out.push(ObjectVisual::from_object(id, o));
+            out.push(ObjectVisual::from_object(id, o, &order));
         }
     }
     out
@@ -485,7 +516,13 @@ impl LotCache {
                     same
                 };
 
-                if mask_match && objects_match(&k.objects, world, assets, preview) {
+                if mask_match
+                    && k.hidden_people
+                        .iter()
+                        .copied()
+                        .eq(hidden_people(&world.objects))
+                    && objects_match(&k.objects, world, assets, preview)
+                {
                     let mut shadows_ok = true;
                     if options.shadows {
                         for level_index in 0..top {
@@ -616,6 +653,7 @@ impl LotCache {
                         held,
                         shadows,
                         objects: collect_objects(world, assets, preview),
+                        hidden_people: hidden_people(&world.objects).collect(),
                     };
                     store_entry(&mut self.entry, key, canvas, stats);
                     self.last_hit = CacheHit::Environment;
@@ -743,6 +781,7 @@ impl LotCache {
             held,
             shadows: [shadows0, shadows1],
             objects: collect_objects(world, assets, preview),
+            hidden_people: hidden_people(&world.objects).collect(),
         };
         store_entry(&mut self.entry, key, canvas, stats);
         self.entry_is_current = true;

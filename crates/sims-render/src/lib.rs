@@ -27,13 +27,14 @@ pub mod png;
 pub mod pools;
 pub mod scene;
 pub mod shadows;
+mod wall_rows;
 
 pub use assets::{Assets, BaseAssets};
 pub use cache::{CacheHit, LotCache};
 pub use camera::{Camera, Walls, Zoom};
 pub use canvas::{Canvas, EMPTY_DEPTH, ID_NONE, Ids, Image, clamp_depth, pack_rgb, unpack_rgb};
 pub use censor::{Censored, draw_censor};
-pub use cutaway::{Focus, Selected, screen_centre_pick, unproject_terrain};
+pub use cutaway::{Focus, Selected, Tool, screen_centre_pick, unproject_terrain};
 pub use light::Light;
 pub use lot::Lot;
 pub use open::{Opened, open_house};

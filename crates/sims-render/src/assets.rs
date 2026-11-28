@@ -91,6 +91,10 @@ pub struct Definition {
     /// lit tile at its brightest (0x437adb; [`Definition::lit_at_brightest`]).
     /// 0 if the group has no master.
     pub master_word_69: i16,
+    /// Whether the original's presenter always draws the object with what
+    /// moves, over the kept picture of what stands still (OBJD word 101,
+    /// byte 0xca, bit 0: 0x4aae0b, and 0x4aade2 for what a slot holds).
+    pub animated: bool,
 }
 
 impl Definition {
@@ -791,6 +795,7 @@ impl Assets {
             shadow,
             shadow_strength: word(SHADOW_STRENGTH),
             master_word_69,
+            animated: word(ANIMATED) & 1 != 0,
         })
     }
 
@@ -1019,6 +1024,8 @@ const SHADOW_STRENGTH: usize = 0x9e / 2;
 /// The master's word that, at 7, lights the object at the brightest
 /// (byte 0x8a, 0x437adb).
 const LIT_AT_BRIGHTEST: usize = 0x8a / 2;
+/// The word whose bit 0 has an object drawn with what moves (byte 0xca).
+const ANIMATED: usize = 0xca / 2;
 
 /// Word `n` of the master of the definition whose words `word` gives
 /// (0x45728d): the definition itself unless it is a tile of a group (its
