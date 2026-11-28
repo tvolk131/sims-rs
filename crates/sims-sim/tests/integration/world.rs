@@ -1649,6 +1649,35 @@ fn the_house_model_gives_the_usage_counts() {
             routing: 11
         }
     );
+    // The accessors give the same pairs in the file's order, and their sums.
+    let history = world.routing_history();
+    assert_eq!(history.days().map(|u| [u.routing, u.total]), model.pairs);
+    assert_eq!(
+        history.totals(),
+        Usage {
+            total: 42,
+            routing: 36
+        }
+    );
+}
+
+#[test]
+fn the_routing_historys_sums_wrap() {
+    // `add eax, [edx - 4]` and `add ecx, [edx]` (0x4166f8, 0x4166fb).
+    let mut usage = HouseUsage::default();
+    usage.history[4] = Usage {
+        total: i32::MAX,
+        routing: i32::MAX,
+    };
+    usage.sample(true);
+    usage.sample(false);
+    assert_eq!(
+        usage.totals(),
+        Usage {
+            total: i32::MIN + 1,
+            routing: i32::MIN
+        }
+    );
 }
 
 #[test]

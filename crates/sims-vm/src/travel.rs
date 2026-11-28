@@ -208,6 +208,7 @@ const PERSON_HAND_RIGHT: usize = 23;
 const PERSON_NEIGHBOR: usize = 31;
 const PERSON_VISITOR: usize = 32;
 const PERSON_AGE: usize = 58;
+const PERSON_FAMILY: usize = 61;
 const PERSON_KIND: usize = 65;
 const PERSON_HOME: usize = 67;
 const PERSON_DATE: usize = 77;
@@ -2390,6 +2391,10 @@ fn depart(
     );
 
     let mut staged_stored = dest_snapshot.neighborhood.clone();
+    // The lot's load deleted a family none of whose members had a record,
+    // then made records for those whose definitions are registered. So this
+    // asks before the write-back, and again after it for the rest.
+    staged_stored.remove_families_without_records();
     staged_stored.write_back_world(
         &frozen_home.world,
         home_house,
@@ -2398,6 +2403,7 @@ fn depart(
         Some(family_flags),
         tuning.friendship_threshold,
     );
+    staged_stored.remove_families_without_records();
     // Mark `secondary_house = destination_house` (`0x425d95`, FAMI `+0x13c`)
     // while the household is away on the destination lot.
     if let Some(fam) = staged_stored.families.get_mut(&home_family) {
@@ -2433,6 +2439,7 @@ fn depart(
         &outfit_rows::Loaded {
             program: &home_lot.program,
             world: &frozen_home.world,
+            committed: &home_lot.committed_outfits,
         },
     );
     for snap in &mut snapshots {
@@ -2956,10 +2963,13 @@ fn abort_active_trip_in(
         &outfit_rows::Loaded {
             program: &resumed_home.program,
             world: &home_saved_after.world,
+            committed: &resumed_home.committed_outfits,
         },
     );
     outfits.strip(&mut home_saved_after);
     let home_lot_bytes = home_saved_after.encode();
+    // The resumed lot was linked before these rows went into the files.
+    outfits.rebase(&mut resumed_home.committed_outfits);
 
     let (final_instance, final_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -3281,6 +3291,9 @@ fn merge_destination_into_latest_neighborhood(
     };
 
     let mut merged = latest.clone();
+    // Before the visit's records go in: its load may have made one for a
+    // member of a family it deleted for having none.
+    merged.remove_families_without_records();
     let prev_last_lot = merged.data[2];
     merged.data[2] = i16::try_from(session.home_house).unwrap_or(prev_last_lot);
 
@@ -3300,18 +3313,9 @@ fn merge_destination_into_latest_neighborhood(
             .unwrap_or_default(),
     )
     .filter(|members| *members != baseline.home_family_members);
-    // Every member left the family on the lot. The native lot load then
-    // clears the empty family's house and removes the family (0x428071 →
-    // 0x425efb), which the port does not do; a housed family with no
-    // members would stop every later lot load, so the trip is refused
-    // before anything is written.
-    if visited_members.as_ref().is_some_and(Vec::is_empty) {
-        return Err(TravelError::InvalidParty(format!(
-            "every member left household {} on the visited lot; the empty family's removal \
-             (0x428071) is not ported",
-            session.home_family
-        )));
-    }
+    // When every member left, the roster is empty and
+    // [`drop_members_who_left`] deletes the family below, as the next house
+    // load does (0x428071 → 0x425efb).
 
     if latest.revision == baseline.revision {
         merged.neighbors = dest_written.neighbors;
@@ -3333,6 +3337,14 @@ fn merge_destination_into_latest_neighborhood(
                 }
             }
         }
+        drop_members_who_left(
+            &mut merged,
+            baseline,
+            dest_world,
+            session.home_family,
+            false,
+        )
+        .map_err(|()| conflict())?;
         return Ok(merged);
     }
 
@@ -3577,7 +3589,87 @@ fn merge_destination_into_latest_neighborhood(
         }
     }
 
+    drop_members_who_left(&mut merged, baseline, dest_world, session.home_family, true)
+        .map_err(|()| conflict())?;
     Ok(merged)
+}
+
+/// The rest of what the visited lot did to the families, on the `merged`
+/// neighborhood:
+///
+/// - A member of another family who left it on the lot (routine 6,
+///   0x42601e, as one who moves in with a household does before joining
+///   it, 0x450fe8) leaves its roster: the native trip saves every live
+///   family (0x428843 → 0x4286a0). The lot's load gave each listed member
+///   its family word from the roster, whatever the record said, so a
+///   member the lot's family no longer lists and whose word now names
+///   another family left there. When another writer changed the
+///   neighborhood during the trip (`concurrent`), the roster may be that
+///   writer's: then only a member whose record said it was of that family
+///   when the trip began goes, so a roster changed meanwhile keeps that
+///   change. One who joined the household on the trip leaves every other
+///   roster either way, as nobody is of two families.
+/// - Each family other than family 0 left with no members is deleted, the
+///   household included, as the next house load does right after its
+///   reload (0x428071 to 0x4280b1 → 0x425efb): its lot is vacant, its
+///   money is gone, and its former members' records stay. So is one none
+///   of whose members has a record.
+///
+/// An error when this would delete a family that is on a trip of its own
+/// (its record names a lot it visits, +0x13c), whose return still needs
+/// it, or one another writer moved during the trip: the visited lot's
+/// family lives in another house than the record, or is missing.
+fn drop_members_who_left(
+    merged: &mut StoredNeighborhood,
+    baseline: &DepartureBaseline,
+    dest_world: &World,
+    home_family: u16,
+    concurrent: bool,
+) -> Result<(), ()> {
+    let joined: Vec<u32> = merged
+        .families
+        .get(&home_family)
+        .map(|family| family.members.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .filter(|guid| !baseline.home_family_members.contains(guid))
+        .collect();
+    for (&id, family) in &mut merged.families {
+        if id == 0 || id == home_family || family.members.is_empty() {
+            continue;
+        }
+        let live = dest_world
+            .families
+            .iter()
+            .find(|live| live.id == i32::from(id));
+        family.members.retain(|&guid| {
+            if joined.contains(&guid) {
+                return false;
+            }
+            let was_member = !concurrent
+                || baseline
+                    .neighbors
+                    .iter()
+                    .flatten()
+                    .find(|record| record.guid == guid)
+                    .and_then(|record| record.person_data.get(PERSON_FAMILY))
+                    .is_some_and(|&word| word as u16 == id);
+            let left = dest_world
+                .neighbors
+                .first_of(guid)
+                .and_then(|record| record.data.get(PERSON_FAMILY))
+                .is_some_and(|&word| word as u16 != id)
+                && live.is_none_or(|live| !live.members.contains(&guid));
+            !(was_member && left)
+        });
+        let moved = concurrent && live.is_none_or(|live| live.house != family.house);
+        if family.members.is_empty() && (moved || family.secondary_house() != 0) {
+            return Err(());
+        }
+    }
+    merged.remove_families_without_records();
+    Ok(())
 }
 
 /// Returns the traveling party from `destination_lot` back to the frozen home
@@ -4164,8 +4256,19 @@ fn return_home(
     //     again for the next arrival marker.
     //     A traveler a hop leaves on the lot keeps what its inventory
     //     holds: nothing reads or erases it as the next lot loads.
+    //     So do those of a trip home whose caller has no person on the
+    //     home lot to run that tail.
+    let caller_comes_home = homebound.is_none_or(|(_, _, caller_guid)| {
+        dest_saved
+            .world
+            .families
+            .iter()
+            .find(|family| family.id == i32::from(auth_session.home_family))
+            .is_some_and(|family| family.members.contains(&caller_guid))
+    });
     let rewritten: &[i16] = match leg {
         Leg::OnTo(trip, _) => &trip.saved,
+        Leg::Home(Some(trip)) if !caller_comes_home => &trip.saved,
         Leg::Home(_) => &[],
     };
     let stays = |neighbor: i16| {
@@ -4190,8 +4293,13 @@ fn return_home(
     // the travelers: the home lot's routine 20 finds it, or makes it, and
     // routine 21 restores it from its own saved-state tokens, which stay
     // for that ([`bring_companion_home`]).
+    //
+    // That tail is the caller's on the home lot. A caller who is not a
+    // member of the household (one who left it on the lot, or a date's
+    // companion) has no person there, so no tail runs: every token
+    // routine 17 wrote stays, as does the kind-3 token.
     let mut companion_at_home = None;
-    if let Some((trip, caller_neighbor, caller_guid)) = homebound {
+    if let Some((trip, caller_neighbor, caller_guid)) = homebound.filter(|_| caller_comes_home) {
         let token = dest_saved
             .world
             .neighbors
@@ -4321,15 +4429,16 @@ fn return_home(
     }
 
     let funds_at_return = dest_saved.world.budget.funds;
-    let family_members = home_snapshot
+    if !home_snapshot
         .neighborhood
         .families
-        .get(&auth_session.home_family)
-        .map(|f| f.members.clone())
-        .ok_or_else(|| TravelError::FamilyNotFound {
+        .contains_key(&auth_session.home_family)
+    {
+        return Err(TravelError::FamilyNotFound {
             neighborhood: auth_session.neighborhood_id.clone(),
             family: auth_session.home_family,
-        })?;
+        });
+    }
 
     // 4. Three-way reconcile destination neighborhood-wide updates against
     //    `persisted.baseline` onto `home_snapshot.neighborhood`, preserving
@@ -4355,13 +4464,13 @@ fn return_home(
     )?;
     // The household as the visit left it: a member who left the family
     // there (routine 6) is none, and one who joined is one. The coins it
-    // holds and who comes home or goes on as a member follow it.
+    // holds and who comes home or goes on as a member follow it. A
+    // household every member left is gone (0x428071), and has none.
     let family_members = updated_stored
         .families
         .get(&auth_session.home_family)
         .map(|family| family.members.clone())
-        .unwrap_or(family_members);
-    let magic_coins_at_return = family_magic_coins(&dest_saved.world, &family_members);
+        .unwrap_or_default();
 
     if let (Some((request, going)), Leg::OnTo(trip, _)) = (&onward, leg) {
         if let Some(missing) = (0..auth_session.travelers.len())
@@ -4484,6 +4593,7 @@ fn return_home(
         &outfit_rows::Loaded {
             program: &destination_lot.program,
             world: &dest_saved.world,
+            committed: &destination_lot.committed_outfits,
         },
     );
     for state in &mut returning_states {
@@ -4491,11 +4601,14 @@ fn return_home(
     }
     let home_files = away.staged(&home_snapshot.character_files);
     let home_runtime = StoreRuntime::load(base, updated_stored.clone(), &home_files)?;
+    // The visited lot's rows are newer than the same rows the home lot
+    // saved before the trip: those are read from the files. A row of the
+    // same person the visited lot did not hold stays the home lot's.
     let (mut resumed_home, returning_travelers) = reconcile_frozen_home_lot(
         home_runtime,
         store.store_id(),
         auth_session,
-        frozen_home_bytes,
+        &without_persisted_rows(frozen_home_bytes, &away)?,
         funds_at_return,
         &returning_states,
         answers,
@@ -4519,12 +4632,13 @@ fn return_home(
         }
     }
 
-    // The visited lot's rows are newer than any the home lot saved before
-    // the trip: those people read their files.
-    resumed_home
-        .world
-        .made_outfits
-        .retain(|guid, _| !away.persisted.contains(guid));
+    // The coins the household holds now, counted over the inventories the
+    // home lot read from the merged neighborhood (and routine 20's tail
+    // changed): a token another writer gave a member during the trip
+    // counts, as it will on the lot.
+    let magic_coins_at_return = family_magic_coins(&resumed_home.world, &family_members);
+
+    away.drop_superseded(&mut resumed_home.world.made_outfits);
 
     // Snapshot reconciled home lot so REDB holds the post-return home state too.
     let mut home_saved_after = resumed_home
@@ -4539,25 +4653,42 @@ fn return_home(
         &outfit_rows::Loaded {
             program: &resumed_home.program,
             world: &home_saved_after.world,
+            committed: &resumed_home.committed_outfits,
         },
     );
     home.strip(&mut home_saved_after);
+    let home_fence = (
+        home_snapshot.neighborhood.instance_id,
+        home_snapshot.neighborhood.revision,
+    );
+    let visited = visited_lot_without_rows(
+        store,
+        &auth_session.neighborhood_id,
+        auth_session.destination_house,
+        home_fence,
+        &away,
+    )?;
+    // The home lot was linked from the files with the visit's rows in and
+    // its own not yet.
+    home.rebase(&mut resumed_home.committed_outfits);
     let outfits = away.then(home);
     let home_lot_bytes = home_saved_after.encode();
+    let mut lots = vec![(auth_session.home_house, &home_lot_bytes[..])];
+    lots.extend(
+        visited
+            .iter()
+            .map(|bytes| (auth_session.destination_house, &bytes[..])),
+    );
 
     // 6. Commit the reconciled home lot + updated neighborhood in a SINGLE
     //    atomic checked REDB transaction fenced on the latest home snapshot
     //    revision (so unrelated writes before return succeed, while any
     //    concurrent write racing with this return fails cleanly via CAS).
     let (final_instance, final_revision) = match store
-        .save_lot_neighborhood_and_characters_checked(
+        .save_lots_neighborhood_and_characters_checked(
             &auth_session.neighborhood_id,
-            auth_session.home_house,
-            Some((
-                home_snapshot.neighborhood.instance_id,
-                home_snapshot.neighborhood.revision,
-            )),
-            &home_lot_bytes,
+            &lots,
+            Some(home_fence),
             &updated_stored,
             &[],
             &outfits.files,
@@ -4635,10 +4766,12 @@ fn return_home(
 }
 
 /// The [`TravelRequest`] for a trip on from `session`'s destination lot
-/// (`world`) that routine 17 asked for: its party, read as a departure's
-/// is ([`travel_request_for_trip`]), must be the trip's travelers, all of
-/// them, and its house another destination than the trip's home and the
-/// lot it is on. The shell's `departure` gives the transport, answers,
+/// (`world`) that routine 17 asked for, and who goes: its party, read as a
+/// departure's is ([`travel_request_for_trip`]), led by a traveler who is
+/// a member of the household as the lot has it. Its house is another
+/// destination than the trip's home and the lot it is on. A leader of no
+/// family arrives alone with family 0 natively (0x4f1c87); the port
+/// refuses it, as the trip lives with the household's home lot. The shell's `departure` gives the transport, answers,
 /// frames and camera.
 fn onward_request(
     world: &World,
@@ -4840,10 +4973,10 @@ fn joining_snapshots(
     Ok(out)
 }
 
-/// The frozen home lot `bytes` without rows for the people whose files
-/// `outfits` writes. An envelope from before the rows went into the files
-/// can hold some, for a person the trip leaves behind, whom no snapshot
-/// clears at the return; the files' rows are newer.
+/// The saved lot `bytes` without the rows `outfits` supersedes. An
+/// envelope's frozen home lot from before the rows went into the files can hold some, for a
+/// person the trip leaves behind, whom no snapshot clears at the return;
+/// the files' rows are newer. The person's other rows stay.
 fn without_persisted_rows(
     bytes: &[u8],
     outfits: &outfit_rows::OutfitWrites,
@@ -4851,17 +4984,204 @@ fn without_persisted_rows(
     if outfits.persisted.is_empty() {
         return Ok(bytes.to_vec());
     }
-    let mut home = Saved::decode(bytes)
+    Saved::decode(bytes)
         .map_err(|e| TravelError::Lot(format!("decoding the frozen home lot: {e}")))?;
-    if !home
-        .made_outfits()
-        .keys()
-        .any(|guid| outfits.persisted.contains(guid))
-    {
-        return Ok(bytes.to_vec());
+    Ok(outfits.cleaned_lot(bytes).unwrap_or_else(|| bytes.to_vec()))
+}
+
+/// The last save of `house`, the lot a trip visits, without the rows
+/// `outfits` (the visit's) supersedes, when it holds one: the visit saves
+/// nothing over it, so its next load would read the older row over the
+/// file's. `fence` is the neighborhood's instance and revision the commit
+/// expects.
+fn visited_lot_without_rows(
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    fence: (u128, u64),
+    outfits: &outfit_rows::OutfitWrites,
+) -> Result<Option<Vec<u8>>, TravelError> {
+    if outfits.persisted.is_empty() {
+        return Ok(None);
     }
-    home.retain_made_outfits(|guid, _| !outfits.persisted.contains(&guid));
-    Ok(home.encode())
+    let snapshot = store
+        .load_lot_snapshot(neighborhood_id, house)?
+        .ok_or_else(|| TravelError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
+    if (
+        snapshot.neighborhood.instance_id,
+        snapshot.neighborhood.revision,
+    ) != fence
+    {
+        return Err(TravelError::StaleNeighborhood {
+            neighborhood: neighborhood_id.to_owned(),
+            expected_revision: fence.1,
+            current_revision: snapshot.neighborhood.revision,
+        });
+    }
+    Ok(snapshot
+        .saved_lot
+        .as_deref()
+        .and_then(|bytes| outfits.cleaned_lot(bytes)))
+}
+
+/// [`commit_outfit_edits`](crate::lifecycle::commit_outfit_edits) for the
+/// lot a trip visits: writes the outfit rows `destination_lot` changed
+/// into the character files of `session`'s neighborhood now, as the
+/// original does at the edit, instead of when the trip next commits. The
+/// visit itself stays uncommitted: an abort, or a restart that resumes the
+/// trip, finds the rows in the files and nothing else changed.
+///
+/// The commit advances the neighborhood's revision, as every change of a
+/// character file does. The trip's envelope is written again with it, so
+/// a trip nothing else wrote beside still returns as one. A character
+/// deleted from the neighborhood is passed over: its GUID may be another
+/// character's by now. The rows written also go out of the frozen home
+/// lot, the travelers' departure states and the visited lot's last save,
+/// where one from before rows went into the files holds an older one.
+///
+/// Writes nothing and returns [`TravelError::StaleNeighborhood`] when a
+/// file holds another row than the visit loaded or last wrote: another
+/// writer changed it during the trip. Returns how many files it wrote.
+pub fn commit_visit_outfit_edits(
+    store: &NeighborhoodStore,
+    session: &TravelSession,
+    destination_lot: &mut Lot,
+) -> Result<usize, TravelError> {
+    let bound = session.trip_id != 0
+        && session.store_id == store.store_id()
+        && destination_lot.load.house == session.destination_house
+        && destination_lot.loaded == trip_binding_tag(store.store_id(), session.trip_id);
+    if !bound {
+        return Err(TravelError::SessionMismatch(format!(
+            "destination lot is not bound to session trip {:032x} of this store",
+            session.trip_id
+        )));
+    }
+    if !crate::lifecycle::has_uncommitted_outfit_edits(destination_lot) {
+        return Ok(0);
+    }
+    let home = store
+        .load_lot_snapshot(&session.neighborhood_id, session.home_house)?
+        .ok_or_else(|| TravelError::NeighborhoodNotFound(session.neighborhood_id.clone()))?;
+    let Some(envelope_bytes) = home.saved_lot.as_deref() else {
+        return Err(TravelError::SessionMismatch(format!(
+            "active trip envelope for home lot {} is missing from REDB",
+            session.home_house
+        )));
+    };
+    let mut persisted = decode_travel_envelope(envelope_bytes)?;
+    verify_persisted_trip_against_snapshot(
+        store.store_id(),
+        &session.neighborhood_id,
+        session.home_house,
+        &home.neighborhood,
+        &persisted,
+        false,
+    )?;
+    if persisted.trip_id != session.trip_id
+        || persisted.session.destination_house != session.destination_house
+    {
+        return Err(TravelError::SessionMismatch(format!(
+            "stale or mismatched travel session (trip {:032x} vs active trip {:032x})",
+            session.trip_id, persisted.trip_id
+        )));
+    }
+    let stored = &home.neighborhood;
+    // The next revision starts a new instance, which the trip is not of;
+    // the rows go in when the trip commits.
+    let Some(next_revision) = stored.revision.checked_add(1) else {
+        return Ok(0);
+    };
+    let lives = |guid: &u32| {
+        !stored.deleted_characters.contains(guid) && !stored.deleted_at_epoch.contains_key(guid)
+    };
+    let mut rows = destination_lot.world.made_outfits.clone();
+    rows.retain(|guid, _| lives(guid));
+    destination_lot
+        .committed_outfits
+        .retain(|guid, _| lives(guid));
+    let writes = outfit_rows::outfit_writes(
+        &home.character_files,
+        &rows,
+        &outfit_rows::Loaded {
+            program: &destination_lot.program,
+            world: &destination_lot.world,
+            committed: &destination_lot.committed_outfits,
+        },
+    );
+    if !writes.conflicts.is_empty() {
+        return Err(TravelError::StaleNeighborhood {
+            neighborhood: session.neighborhood_id.clone(),
+            expected_revision: persisted.baseline.revision,
+            current_revision: stored.revision,
+        });
+    }
+    let fence = (stored.instance_id, stored.revision);
+    let visited = visited_lot_without_rows(
+        store,
+        &session.neighborhood_id,
+        session.destination_house,
+        fence,
+        &writes,
+    )?;
+    let frozen_home_bytes = without_persisted_rows(&persisted.frozen_home_bytes, &writes)?;
+    let carries_older = persisted.departure_snapshots.iter().any(|state| {
+        state.made_outfits.as_ref().is_some_and(|rows| {
+            writes.supersedes_any(&BTreeMap::from([(state.guid, rows.clone())]))
+        })
+    });
+    if writes.files.is_empty()
+        && visited.is_none()
+        && !carries_older
+        && frozen_home_bytes == persisted.frozen_home_bytes
+    {
+        // The files already hold whatever they can hold.
+        writes.rebase(&mut destination_lot.committed_outfits);
+        return Ok(0);
+    }
+    persisted.frozen_home_bytes = frozen_home_bytes;
+    for state in &mut persisted.departure_snapshots {
+        if let Some(rows) = &mut state.made_outfits {
+            let mut held = BTreeMap::from([(state.guid, std::mem::take(rows))]);
+            writes.drop_superseded(&mut held);
+            *rows = held.remove(&state.guid).unwrap_or_default();
+        }
+    }
+    if persisted.baseline.revision == stored.revision {
+        persisted.baseline.revision = next_revision;
+    }
+    let envelope = encode_travel_envelope(&persisted)?;
+    let mut lots = vec![(session.home_house, &envelope[..])];
+    lots.extend(
+        visited
+            .iter()
+            .map(|bytes| (session.destination_house, &bytes[..])),
+    );
+    match store.save_lots_neighborhood_and_characters_checked(
+        &session.neighborhood_id,
+        &lots,
+        Some(fence),
+        stored,
+        &[],
+        &writes.files,
+    )? {
+        Ok(_) => {}
+        Err(CheckedCommitError::InstanceMismatch { expected, current }) => {
+            return Err(TravelError::NeighborhoodMismatch {
+                expected: format!("{}#{expected:032x}", session.neighborhood_id),
+                actual: format!("{}#{current:032x}", session.neighborhood_id),
+            });
+        }
+        Err(CheckedCommitError::RevisionMismatch { expected, current }) => {
+            return Err(TravelError::StaleNeighborhood {
+                neighborhood: session.neighborhood_id.clone(),
+                expected_revision: expected,
+                current_revision: current,
+            });
+        }
+    }
+    writes.rebase(&mut destination_lot.committed_outfits);
+    Ok(writes.files.len())
 }
 
 /// The rest of [`travel_on_from_request`], once the destination lot is
@@ -4990,6 +5310,7 @@ fn travel_on(
         &outfit_rows::Loaded {
             program: &destination_lot.program,
             world: &destination_lot.world,
+            committed: &destination_lot.committed_outfits,
         },
     );
     for state in &mut states {
@@ -5055,12 +5376,24 @@ fn travel_on(
         arrival: Some(arrival),
         departure_tokens: saved.to_vec(),
     })?;
+    let visited = visited_lot_without_rows(
+        store,
+        neighborhood_id,
+        session.destination_house,
+        fence,
+        &outfits,
+    )?;
+    let mut lots = vec![(session.home_house, &envelope_bytes[..])];
+    lots.extend(
+        visited
+            .iter()
+            .map(|bytes| (session.destination_house, &bytes[..])),
+    );
     let (committed_instance, committed_revision) = match store
-        .save_lot_neighborhood_and_characters_checked(
+        .save_lots_neighborhood_and_characters_checked(
             neighborhood_id,
-            session.home_house,
+            &lots,
             Some(fence),
-            &envelope_bytes,
             &stored,
             &[],
             &outfits.files,
@@ -5419,6 +5752,7 @@ fn boot_destination_for_edit(
             instance_id: origin_instance_id,
             revision: origin_revision,
         }),
+        committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
     })
@@ -5480,6 +5814,7 @@ fn load_destination_world(
         world
             .read_neighbors(&content_nh, &reg)
             .map_err(|e| TravelError::Lot(e.to_string()))?;
+        world.delete_empty_families();
         world.type_attributes = program
             .type_attributes(catalog)
             .map_err(|e| TravelError::Lot(e.to_string()))?;
@@ -5624,9 +5959,7 @@ fn load_destination_world(
     world
         .read_neighbors(&content_nh, &reg)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
-    world
-        .drop_empty_families()
-        .map_err(|e| TravelError::Lot(e.to_string()))?;
+    world.delete_empty_families();
     world.type_attributes = program
         .type_attributes(catalog)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
@@ -6376,6 +6709,7 @@ fn boot_destination_lot(
         redo_order: Vec::new(),
         active_wall_cursor: None,
         neighborhood_origin: None,
+        committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
     };
@@ -6474,6 +6808,15 @@ fn reconcile_frozen_home_lot(
         .transpose()
         .map_err(|e| TravelError::Lot(e.to_string()))?
         .flatten();
+    // A household every member left on the trip is gone (0x428071 →
+    // 0x425efb), so nobody lives in the house (0x425d95) and the house
+    // load selects family 0, with no funds (0x428328..0x42833b): the home
+    // lot opens vacant (0x4f1ba3).
+    let home_family = if stored.families.contains_key(&session.home_family) {
+        session.home_family
+    } else {
+        0
+    };
 
     let mut world = saved.world;
     // The household as the home lot froze it, before the neighborhood's
@@ -6504,6 +6847,7 @@ fn reconcile_frozen_home_lot(
     world
         .read_neighbors(&content_nh, &reg)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
+    world.delete_empty_families();
     world.type_attributes = program
         .type_attributes(&catalog)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
@@ -6515,9 +6859,11 @@ fn reconcile_frozen_home_lot(
     if let Some(slot) = world.globals.get_mut(GLOBAL_BUDGET_MODE) {
         *slot = 0;
     }
+    // 0x42821a notes the residents before the family is selected.
+    let residents_before = world.residents();
     world
         .select_family(
-            i16::try_from(session.home_family).map_err(|e| TravelError::Lot(e.to_string()))?,
+            i16::try_from(home_family).map_err(|e| TravelError::Lot(e.to_string()))?,
             i16::try_from(session.home_house).map_err(|e| TravelError::Lot(e.to_string()))?,
             final_funds,
             family_magic,
@@ -6744,6 +7090,7 @@ fn reconcile_frozen_home_lot(
                 })?;
 
             // Re-apply returning live motives, skills, fame, outfits, and home flags.
+            let home_rows = world.made_outfits.get(&snap.guid).cloned();
             apply_traveler_live_state(
                 &mut world,
                 person_id,
@@ -6753,6 +7100,12 @@ fn reconcile_frozen_home_lot(
                 Some(home_i16),
                 false,
             );
+            // Its outfit rows go over the home lot's row by row: a row the
+            // traveler brings none of stays the home lot's.
+            if let (Some(mut rows), Some(brought)) = (home_rows, &snap.made_outfits) {
+                rows.extend(brought.clone());
+                world.made_outfits.insert(snap.guid, rows);
+            }
             if snap.guid == session.leader_guid {
                 leader_home_id = Some(person_id);
             }
@@ -6794,7 +7147,20 @@ fn reconcile_frozen_home_lot(
         }
 
         // With no member coming home, a member of the household is
-        // selected, never a visitor.
+        // selected, never a visitor. A vacant lot selects nobody; its load
+        // ends as any vacant lot's does (0x4283cf..0x4285f9).
+        if home_family == 0 {
+            crate::lifecycle::finish_vacant_selection(
+                &interpreter,
+                &mut world,
+                session.home_house,
+                &residents_before,
+            )
+            .map_err(|e| TravelError::Lot(e.to_string()))?;
+            let _ = interpreter
+                .ensure_indicators(&mut world)
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
+        }
         let target_sim = leader_home_id
             .or_else(|| reconciled_pairs.first().map(|&(_, id)| id))
             .or_else(|| {
@@ -6805,21 +7171,24 @@ fn reconcile_frozen_home_lot(
                         .is_some_and(|o| o.person.is_some() && family_members.contains(&o.guid))
                 })
             })
-            .or_else(|| world.people.first().copied());
+            .or_else(|| world.people.first().copied())
+            .filter(|_| home_family != 0);
         if let Some(sim) = target_sim {
             select_sim_in_world(&interpreter, &mut world, sim)?;
         }
-        interpreter
-            .go_live(&mut world)
-            .map_err(|e| TravelError::Lot(e.to_string()))?;
-        let _ = interpreter
-            .before_frame(&mut world)
-            .map_err(|e| TravelError::Lot(e.to_string()))?;
+        if home_family != 0 {
+            interpreter
+                .go_live(&mut world)
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
+            let _ = interpreter
+                .before_frame(&mut world)
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
+        }
         (reconciled_pairs, target_sim)
     };
 
     let mut load = LoadReport {
-        family: session.home_family,
+        family: home_family,
         house: session.home_house,
         finished: Some(Finished {
             indicators_made: false,
@@ -6887,6 +7256,7 @@ fn reconcile_frozen_home_lot(
             instance_id: origin_instance_id,
             revision: origin_revision,
         }),
+        committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
     };
@@ -10950,33 +11320,1003 @@ mod tests {
         assert!(members[1..].contains(&home.world.objects[&selected].guid));
     }
 
-    /// When every member leaves the family on the lot, the native lot
-    /// load removes the empty family (0x428071), which the port does not:
-    /// the trip home is refused before anything is written.
+    /// What a trip home leaves once every member of `first`'s household
+    /// left the family on the visited lot: the house load deleted the
+    /// family (0x428071 → 0x425efb), and the home lot is vacant.
+    fn assert_household_gone(
+        root: &Path,
+        store: &NeighborhoodStore,
+        first: &TravelSession,
+        members: &[u32],
+        home: &Lot,
+        report: &ReturnReport,
+    ) {
+        // The household record.
+        let stored = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(!stored.families.contains_key(&first.home_family));
+        assert!(!stored.family_surnames.contains_key(&first.home_family));
+        assert!(stored.family_in(first.home_house).is_none());
+        // The former members' records stay, with no family.
+        for &guid in members {
+            let record = stored
+                .neighbors
+                .iter()
+                .flatten()
+                .find(|record| record.guid == guid)
+                .expect("the record stays");
+            assert_eq!(record.person_data[PERSON_FAMILY], 0);
+            assert!(!stored.deleted_characters.contains(&guid));
+            assert!(stored.families.values().all(|f| !f.members.contains(&guid)));
+        }
+        // The lot: nobody lives there and nobody is selected.
+        assert_eq!(home.load.family, 0);
+        assert_eq!(home.world.globals[9], 0);
+        assert_eq!(
+            i64::from(home.world.globals[10]),
+            i64::from(first.home_house)
+        );
+        assert_eq!(home.world.budget.funds, 0);
+        assert_eq!(selected(&home.world), None);
+        assert!(home.world.residents().is_empty());
+        for &guid in members {
+            assert_eq!(person_with_guid(&home.world, guid), None);
+        }
+        assert!(
+            home.world
+                .families
+                .iter()
+                .all(|f| f.id != i32::from(first.home_family))
+        );
+        assert!(report.returning_travelers.is_empty());
+        assert_eq!(report.magic_coins_at_return, 0);
+        // The trip is over: the saved lot is a lot again, and opens vacant.
+        let snapshot = store
+            .load_lot_snapshot("UserData", first.home_house)
+            .unwrap()
+            .unwrap();
+        assert!(!is_travel_envelope(snapshot.saved_lot.as_deref().unwrap()));
+        let again = crate::lifecycle::enter_lot(
+            root,
+            store,
+            "UserData",
+            first.home_house,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        assert_eq!(again.load.family, 0);
+        assert!(again.world.residents().is_empty());
+    }
+
+    /// When every member leaves the family on the lot, the next house load
+    /// deletes the empty family (0x428071 → 0x425efb): the trip home opens
+    /// a vacant lot, which another family can move into.
     #[test]
-    fn a_trip_home_with_no_member_left_is_refused() {
+    fn a_trip_home_with_no_member_left_deletes_the_family() {
         let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
             return;
         };
         let (store, _guard, mut lot, first, members) =
             goth_family_on_lot_93(&root, "travel-no-member-left");
-        let revision = store
-            .load_neighborhood("UserData")
-            .unwrap()
-            .unwrap()
-            .revision;
+        let before = store.load_neighborhood("UserData").unwrap().unwrap();
         for &guid in &members {
             leave_family_on(&mut lot, guid);
         }
-        let refused =
-            return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default());
-        assert!(
-            matches!(refused, Err(TravelError::InvalidParty(_))),
-            "{refused:?}"
+        let returned =
+            return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default())
+                .unwrap();
+        assert_household_gone(
+            &root,
+            &store,
+            &first,
+            &members,
+            &returned.home_lot,
+            &returned.report,
         );
-        let stored = store.load_neighborhood("UserData").unwrap().unwrap();
-        assert_eq!(stored.revision, revision, "nothing was written");
-        assert_eq!(stored.families[&first.home_family].members, members);
+        // Every other family is as it was.
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        let others = |stored: &StoredNeighborhood| -> Vec<(u16, i32, Vec<u32>, i32)> {
+            stored
+                .families
+                .iter()
+                .filter(|&(&id, _)| id != first.home_family)
+                .map(|(&id, f)| (id, f.house, f.members.clone(), f.budget))
+                .collect()
+        };
+        assert_eq!(others(&after), others(&before));
+
+        // The vacant lot takes another family.
+        let (mover, _) = after.family_in(7).unwrap();
+        crate::lifecycle::evict(&root, &store, "UserData", 7).unwrap();
+        let mut rich = store.load_neighborhood("UserData").unwrap().unwrap();
+        rich.families.get_mut(&mover).unwrap().budget = 1_000_000;
+        store.save_neighborhood("UserData", &rich).unwrap();
+        crate::lifecycle::move_in(&root, &store, "UserData", mover, first.home_house).unwrap();
+        let moved = crate::lifecycle::enter_lot(
+            &root,
+            &store,
+            "UserData",
+            first.home_house,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        assert_eq!(moved.load.family, mover);
+    }
+
+    /// The same when another writer changed the neighborhood during the
+    /// trip, and when a former member asked for the trip home (routine
+    /// 17): it has no person at home to run the tail, so its tokens stay.
+    #[test]
+    fn a_former_member_can_ask_for_the_trip_home_of_a_family_with_no_member_left() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard, mut lot, first, members) =
+            goth_family_on_lot_93(&root, "travel-no-member-left-asked");
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        let leader_nid = lot.world.neighbors.first_of(members[0]).unwrap().id;
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 0);
+        set_neighbor_token_count(
+            &mut lot.world,
+            leader_nid,
+            trip::HOMEBOUND_COMPANION_KIND,
+            members[1],
+            1,
+        );
+        for &guid in &members {
+            leave_family_on(&mut lot, guid);
+        }
+        let saved_state = tokens_of(&lot.world, leader_nid, trip::SAVED_STATE_KIND);
+        assert!(!saved_state.is_empty());
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (other, _) = nh.family_in(7).unwrap();
+        nh.families.get_mut(&other).unwrap().budget += 5;
+        store.save_neighborhood("UserData", &nh).unwrap();
+        let returned =
+            return_from_request(&root, &store, &first, &mut lot, &[3], Frames::default()).unwrap();
+        assert_household_gone(
+            &root,
+            &store,
+            &first,
+            &members,
+            &returned.home_lot,
+            &returned.report,
+        );
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert_eq!(after.families[&other].budget, nh.families[&other].budget);
+        assert_eq!(
+            stored_tokens(&after, leader_nid, trip::SAVED_STATE_KIND),
+            saved_state
+        );
+        assert_eq!(
+            stored_tokens(&after, leader_nid, trip::HOMEBOUND_COMPANION_KIND),
+            [(members[1], 1)]
+        );
+    }
+
+    /// A former member who asked for the trip home does not come home, so
+    /// routine 20's tail does not run for its kind-3 token, and the
+    /// members who remain do come home.
+    #[test]
+    fn a_trip_home_a_former_member_asked_for_brings_the_members_home() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard, mut lot, first, members) =
+            goth_family_on_lot_93(&root, "travel-leaver-asked");
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        let leader_nid = lot.world.neighbors.first_of(members[0]).unwrap().id;
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 0);
+        set_neighbor_token_count(
+            &mut lot.world,
+            leader_nid,
+            trip::HOMEBOUND_COMPANION_KIND,
+            members[0],
+            1,
+        );
+        leave_family_on(&mut lot, members[0]);
+        let returned =
+            return_from_request(&root, &store, &first, &mut lot, &[3], Frames::default()).unwrap();
+        let world = &returned.home_lot.world;
+        assert_eq!(person_with_guid(world, members[0]), None);
+        for &guid in &members[1..] {
+            assert!(person_with_guid(world, guid).is_some());
+        }
+        assert_eq!(
+            tokens_of(world, leader_nid, trip::HOMEBOUND_COMPANION_KIND),
+            [(members[0], 1)]
+        );
+    }
+
+    /// The last members of another family who leave it on the visited lot
+    /// (as those who move in with a household do) leave its roster, and
+    /// the empty family goes with its house.
+    #[test]
+    fn another_family_left_empty_on_a_trip_is_deleted_too() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard, mut lot, first, members) =
+            goth_family_on_lot_93(&root, "travel-other-family-left");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (other, family) = nh.family_in(7).unwrap();
+        for &guid in &family.members {
+            // One who visits the lot has a person there too.
+            if person_with_guid(&lot.world, guid).is_some() {
+                leave_family_on(&mut lot, guid);
+                continue;
+            }
+            let record = lot
+                .world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|record| record.guid == guid)
+                .unwrap();
+            record.data[PERSON_FAMILY] = 0;
+            lot.world
+                .families
+                .iter_mut()
+                .find(|f| f.id == i32::from(other))
+                .unwrap()
+                .members
+                .retain(|&member| member != guid);
+        }
+        return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default()).unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(!after.families.contains_key(&other));
+        assert!(after.family_in(7).is_none());
+        assert_eq!(after.families[&first.home_family].members, members);
+        let vacant =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 7, &[3], Frames::default())
+                .unwrap();
+        assert_eq!(vacant.load.family, 0);
+        assert!(vacant.world.residents().is_empty());
+    }
+
+    /// The return reports the MagiCoins of the merged neighborhood: coins
+    /// another writer gave a member who stayed home count, with those the
+    /// visit gave the traveler.
+    #[test]
+    fn the_return_counts_magicoins_written_during_the_trip() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-concurrent-coins");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, members[0]),
+        )
+        .unwrap();
+        let mut lot = departed.destination_lot;
+        let nids: Vec<i16> = members
+            .iter()
+            .map(|&guid| lot.world.neighbors.first_of(guid).unwrap().id)
+            .collect();
+        assert_eq!(family_magic_coins(&lot.world, &members), 0);
+        set_neighbor_token_count(
+            &mut lot.world,
+            nids[0],
+            MAGICOIN_TOKEN_KIND,
+            MAGICOIN_TOKEN_GUID,
+            4,
+        );
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let coins = sims_formats::neighborhood::InventoryItem {
+            kind: MAGICOIN_TOKEN_KIND,
+            guid: MAGICOIN_TOKEN_GUID,
+            count: 9,
+        };
+        match nh
+            .inventories
+            .iter_mut()
+            .flatten()
+            .find(|i| i.neighbor == nids[2])
+        {
+            Some(inventory) => inventory.items.push(coins),
+            None => nh
+                .inventories
+                .push(Some(sims_formats::neighborhood::Inventory {
+                    neighbor: nids[2],
+                    items: vec![coins],
+                })),
+        }
+        store.save_neighborhood("UserData", &nh).unwrap();
+        let returned = return_from_destination(
+            &root,
+            &store,
+            &departed.session,
+            &mut lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        let household = departed.session.home_family;
+        assert_eq!(crate::lifecycle::family_magic_coins(&after, household), 13);
+        assert_eq!(returned.report.magic_coins_at_return, 13);
+        assert_eq!(returned.report.magic_coins_delta, 13);
+    }
+
+    /// An outfit edit on the visited lot can go into the character file at
+    /// once: an abort then keeps it, and the trip home still returns as a
+    /// trip nothing else wrote beside.
+    #[test]
+    fn a_visits_outfit_edits_can_be_committed_before_the_trip_is() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        for abort in [true, false] {
+            let (store, _guard, mut lot, first, members) = goth_family_on_lot_93(
+                &root,
+                if abort {
+                    "travel-visit-outfit-abort"
+                } else {
+                    "travel-visit-outfit"
+                },
+            );
+            let row = || {
+                let files = store.load_character_files("UserData").unwrap();
+                outfit_rows::stored_row(&files, members[0], 31).unwrap()
+            };
+            let edited = format!("{};edited", row());
+            assert_eq!(
+                commit_visit_outfit_edits(&store, &first, &mut lot).unwrap(),
+                0
+            );
+            lot.world
+                .made_outfits
+                .entry(members[0])
+                .or_default()
+                .insert(31, edited.clone());
+            assert_eq!(
+                commit_visit_outfit_edits(&store, &first, &mut lot).unwrap(),
+                1
+            );
+            assert_eq!(row(), edited);
+            assert_eq!(
+                commit_visit_outfit_edits(&store, &first, &mut lot).unwrap(),
+                0
+            );
+            let home = store
+                .load_lot_snapshot("UserData", first.home_house)
+                .unwrap()
+                .unwrap();
+            let envelope = decode_travel_envelope(home.saved_lot.as_deref().unwrap()).unwrap();
+            assert_eq!(envelope.baseline.revision, home.neighborhood.revision);
+            let home = if abort {
+                drop(lot);
+                abort_active_trip(
+                    &root,
+                    &store,
+                    "UserData",
+                    first.home_house,
+                    &[3],
+                    Frames::default(),
+                )
+                .unwrap()
+                .home_lot
+            } else {
+                return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default())
+                    .unwrap()
+                    .home_lot
+            };
+            assert_eq!(row(), edited);
+            let profile =
+                crate::people::profile(&home.program.people, &home.world, members[0]).unwrap();
+            assert_eq!(
+                crate::outfits::read_character_row(&home.world, members[0], Some(&profile), 31),
+                Some(edited)
+            );
+        }
+    }
+
+    /// A home lot frozen before the rows went into the files can hold
+    /// rows of a person who stayed home. The visited lot's write of one
+    /// row replaces that row alone, on a trip home and on a trip on.
+    #[test]
+    fn a_frozen_home_lots_old_rows_yield_row_by_row() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        for hop in [false, true] {
+            let (store, _guard) = live_store(
+                &root,
+                if hop {
+                    "travel-legacy-rows-hop"
+                } else {
+                    "travel-legacy-rows"
+                },
+            );
+            let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+            let members = nh.family_in(5).unwrap().1.members.clone();
+            let stayed = members[2];
+            let mut home =
+                crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                    .unwrap();
+            let departed = depart_to_destination(
+                &root,
+                &store,
+                "UserData",
+                &mut home,
+                &TravelRequest::downtown(21, members[0]),
+            )
+            .unwrap();
+            let mut lot = departed.destination_lot;
+            let mut session = departed.session;
+
+            // The envelope as an older build left it.
+            let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+            let mut envelope =
+                decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            frozen.change_made_outfits(|rows| {
+                rows.insert(
+                    stayed,
+                    BTreeMap::from([(31, "home 31".to_owned()), (33, "home 33".to_owned())]),
+                );
+            });
+            envelope.frozen_home_bytes = frozen.encode();
+            envelope.baseline.revision = snapshot.neighborhood.revision + 1;
+            store
+                .save_lot_neighborhood_and_characters_checked(
+                    "UserData",
+                    5,
+                    Some((
+                        snapshot.neighborhood.instance_id,
+                        snapshot.neighborhood.revision,
+                    )),
+                    &encode_travel_envelope(&envelope).unwrap(),
+                    &snapshot.neighborhood,
+                    &[],
+                    &[],
+                )
+                .unwrap()
+                .unwrap();
+
+            lot.world
+                .made_outfits
+                .entry(stayed)
+                .or_default()
+                .insert(31, "visit 31".to_owned());
+            if hop {
+                let leader = person_with_guid(&lot.world, members[0]).unwrap();
+                ask_for_trip(&mut lot, leader, 22, 0, 30, 0);
+                let on = travel_on_from_request(
+                    &root,
+                    &store,
+                    &session,
+                    &mut lot,
+                    &TripDeparture {
+                        answers: vec![3],
+                        ..TripDeparture::default()
+                    },
+                )
+                .unwrap();
+                lot = on.destination_lot;
+                session = on.session;
+            }
+            let home =
+                return_from_destination(&root, &store, &session, &mut lot, &[3], Frames::default())
+                    .unwrap()
+                    .home_lot;
+            let files = store.load_character_files("UserData").unwrap();
+            let profile =
+                crate::people::profile(&home.program.people, &home.world, stayed).unwrap();
+            for (idx, text) in [(31, "visit 31"), (33, "home 33")] {
+                assert_eq!(
+                    outfit_rows::stored_row(&files, stayed, idx).as_deref(),
+                    Some(text),
+                    "hop {hop}"
+                );
+                assert_eq!(
+                    crate::outfits::read_character_row(&home.world, stayed, Some(&profile), idx)
+                        .as_deref(),
+                    Some(text),
+                    "hop {hop}"
+                );
+            }
+        }
+    }
+
+    /// Writes the trip's envelope again as `change` leaves it, as an older
+    /// build may have written it.
+    fn rewrite_envelope(
+        store: &NeighborhoodStore,
+        house: u32,
+        change: impl FnOnce(&mut PersistedTravelRecord),
+    ) {
+        let snapshot = store.load_lot_snapshot("UserData", house).unwrap().unwrap();
+        let mut envelope = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
+        let followed = envelope.baseline.revision == snapshot.neighborhood.revision;
+        change(&mut envelope);
+        if followed {
+            envelope.baseline.revision = snapshot.neighborhood.revision + 1;
+        }
+        store
+            .save_lot_neighborhood_and_characters_checked(
+                "UserData",
+                house,
+                Some((
+                    snapshot.neighborhood.instance_id,
+                    snapshot.neighborhood.revision,
+                )),
+                &encode_travel_envelope(&envelope).unwrap(),
+                &snapshot.neighborhood,
+                &[],
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+    }
+
+    fn freeze_rows(envelope: &mut PersistedTravelRecord, guid: u32, rows: &[(usize, &str)]) {
+        let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+        frozen.change_made_outfits(|made| {
+            made.insert(
+                guid,
+                rows.iter()
+                    .map(|&(idx, row)| (idx, row.to_owned()))
+                    .collect(),
+            );
+        });
+        envelope.frozen_home_bytes = frozen.encode();
+    }
+
+    /// A row another writer changed during the trip is not overwritten by
+    /// the visit's commit at the edit, which writes nothing.
+    #[test]
+    fn a_visits_outfit_commit_refuses_a_row_another_writer_changed() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard, mut lot, first, members) =
+            goth_family_on_lot_93(&root, "travel-visit-outfit-stale");
+        let row = |guid: u32, idx: usize| {
+            let files = store.load_character_files("UserData").unwrap();
+            outfit_rows::stored_row(&files, guid, idx).unwrap()
+        };
+        let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+        let (name, bytes) =
+            outfit_rows::with_stored_row(&snapshot.character_files, members[0], 31, "newer");
+        store
+            .save_characters_and_neighborhood_checked(
+                "UserData",
+                snapshot.neighborhood.instance_id,
+                snapshot.neighborhood.revision,
+                [(name.as_str(), bytes.as_slice())],
+                &snapshot.neighborhood,
+            )
+            .unwrap()
+            .unwrap();
+        let untouched = row(members[1], 31);
+        for &guid in &members[..2] {
+            lot.world
+                .made_outfits
+                .entry(guid)
+                .or_default()
+                .insert(31, "visit".to_owned());
+        }
+        assert!(matches!(
+            commit_visit_outfit_edits(&store, &first, &mut lot),
+            Err(TravelError::StaleNeighborhood { .. })
+        ));
+        assert_eq!(row(members[0], 31), "newer");
+        assert_eq!(row(members[1], 31), untouched);
+        // The person no one else wrote still can be, and another row of
+        // the one someone did.
+        let rows = lot.world.made_outfits.get_mut(&members[0]).unwrap();
+        rows.remove(&31);
+        rows.insert(32, "visit".to_owned());
+        assert_eq!(
+            commit_visit_outfit_edits(&store, &first, &mut lot).unwrap(),
+            2
+        );
+        assert_eq!(row(members[0], 31), "newer");
+        assert_eq!(row(members[0], 32), "visit");
+        assert_eq!(row(members[1], 31), "visit");
+    }
+
+    /// Rows saved before they went into the files (in the frozen home lot,
+    /// a traveler's departure state and the visited lot's last save) do
+    /// not come back over a row the visit committed; the others stay.
+    #[test]
+    fn rows_saved_earlier_do_not_undo_a_visits_committed_edit() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-visit-outfit-legacy");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let (traveler, stayed) = (members[0], members[2]);
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, traveler),
+        )
+        .unwrap();
+        let mut lot = departed.destination_lot;
+        let older = [(31, "older 31"), (33, "older 33")];
+        rewrite_envelope(&store, 5, |envelope| {
+            freeze_rows(envelope, stayed, &older);
+            freeze_rows(envelope, traveler, &older);
+            let state = envelope
+                .departure_snapshots
+                .iter_mut()
+                .find(|state| state.guid == traveler)
+                .unwrap();
+            state.made_outfits = Some(
+                older
+                    .iter()
+                    .map(|&(idx, row)| (idx, row.to_owned()))
+                    .collect(),
+            );
+        });
+        // The visited lot's last save, with a row of its own.
+        let mut visited = lot.save().unwrap();
+        visited.change_made_outfits(|made| {
+            made.insert(stayed, BTreeMap::from([(31, "older 31".to_owned())]));
+        });
+        let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+        let version = (
+            snapshot.neighborhood.instance_id,
+            snapshot.neighborhood.revision,
+        );
+        store
+            .save_lot_neighborhood_and_characters_checked(
+                "UserData",
+                21,
+                Some(version),
+                &visited.encode(),
+                &snapshot.neighborhood,
+                &[],
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+
+        for guid in [traveler, stayed] {
+            lot.world
+                .made_outfits
+                .entry(guid)
+                .or_default()
+                .insert(31, "visit 31".to_owned());
+        }
+        assert_eq!(
+            commit_visit_outfit_edits(&store, &departed.session, &mut lot).unwrap(),
+            2
+        );
+        let saved = store.load_lot_snapshot("UserData", 21).unwrap().unwrap();
+        let saved = Saved::decode(saved.saved_lot.as_deref().unwrap()).unwrap();
+        assert_eq!(saved.made_outfits().get(&stayed), None);
+        drop(lot);
+        let home = abort_active_trip(&root, &store, "UserData", 5, &[3], Frames::default())
+            .unwrap()
+            .home_lot;
+        let files = store.load_character_files("UserData").unwrap();
+        for guid in [traveler, stayed] {
+            let profile = crate::people::profile(&home.program.people, &home.world, guid).unwrap();
+            for (idx, text) in [(31, "visit 31"), (33, "older 33")] {
+                assert_eq!(
+                    outfit_rows::stored_row(&files, guid, idx).as_deref(),
+                    Some(text)
+                );
+                assert_eq!(
+                    crate::outfits::read_character_row(&home.world, guid, Some(&profile), idx)
+                        .as_deref(),
+                    Some(text)
+                );
+            }
+        }
+    }
+
+    /// A traveler's rows go over the frozen home lot's row by row: one the
+    /// visit held none of stays the home lot's.
+    #[test]
+    fn a_returning_traveler_keeps_the_home_lots_other_rows() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-traveler-legacy-rows");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let traveler = nh.family_in(5).unwrap().1.members[0];
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, traveler),
+        )
+        .unwrap();
+        let mut lot = departed.destination_lot;
+        rewrite_envelope(&store, 5, |envelope| {
+            freeze_rows(envelope, traveler, &[(31, "home 31"), (33, "home 33")]);
+        });
+        lot.world
+            .made_outfits
+            .entry(traveler)
+            .or_default()
+            .insert(31, "visit 31".to_owned());
+        let home = return_from_destination(
+            &root,
+            &store,
+            &departed.session,
+            &mut lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap()
+        .home_lot;
+        let files = store.load_character_files("UserData").unwrap();
+        let profile = crate::people::profile(&home.program.people, &home.world, traveler).unwrap();
+        for (idx, text) in [(31, "visit 31"), (33, "home 33")] {
+            assert_eq!(
+                outfit_rows::stored_row(&files, traveler, idx).as_deref(),
+                Some(text)
+            );
+            assert_eq!(
+                crate::outfits::read_character_row(&home.world, traveler, Some(&profile), idx)
+                    .as_deref(),
+                Some(text)
+            );
+        }
+    }
+
+    /// A row the frozen home lot still held goes into the file when the
+    /// trip ends, and an edit back to what the file held before is an
+    /// edit for the resumed lot.
+    #[test]
+    fn a_resumed_home_lot_knows_the_rows_the_trips_end_wrote() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        for abort in [false, true] {
+            let label = if abort {
+                "travel-resumed-rows-abort"
+            } else {
+                "travel-resumed-rows-return"
+            };
+            let (store, _guard) = live_store(&root, label);
+            let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+            let members = nh.family_in(5).unwrap().1.members.clone();
+            let (traveler, stayed) = (members[0], members[2]);
+            let row = || {
+                let files = store.load_character_files("UserData").unwrap();
+                outfit_rows::stored_row(&files, stayed, 31).unwrap()
+            };
+            let first = row();
+            let mut home =
+                crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                    .unwrap();
+            let departed = depart_to_destination(
+                &root,
+                &store,
+                "UserData",
+                &mut home,
+                &TravelRequest::downtown(21, traveler),
+            )
+            .unwrap();
+            let mut lot = departed.destination_lot;
+            rewrite_envelope(&store, 5, |envelope| {
+                freeze_rows(envelope, stayed, &[(31, "home 31")]);
+            });
+            let mut home = if abort {
+                abort_active_trip(&root, &store, "UserData", 5, &[3], Frames::default())
+            } else {
+                return_from_destination(
+                    &root,
+                    &store,
+                    &departed.session,
+                    &mut lot,
+                    &[3],
+                    Frames::default(),
+                )
+            }
+            .unwrap()
+            .home_lot;
+            assert_eq!(row(), "home 31");
+            assert!(!crate::lifecycle::has_uncommitted_outfit_edits(&home));
+            home.world
+                .made_outfits
+                .entry(stayed)
+                .or_default()
+                .insert(31, first.clone());
+            assert!(crate::lifecycle::has_uncommitted_outfit_edits(&home));
+            crate::lifecycle::commit_outfit_edits(&store, "UserData", &mut home).unwrap();
+            assert_eq!(row(), first, "abort: {abort}");
+        }
+    }
+
+    /// A family none of whose members has a record is deleted by the lot's
+    /// load, which then makes records for them. Neither the departure's
+    /// commit nor the return's brings the family back.
+    #[test]
+    fn a_family_without_records_does_not_come_back_with_a_trip() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        for during in [false, true] {
+            let label = if during {
+                "travel-no-records-during"
+            } else {
+                "travel-no-records-before"
+            };
+            let (store, _guard) = live_store(&root, label);
+            let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+            let traveler = nh.family_in(5).unwrap().1.members[0];
+            let (other, family) = nh.family_in(7).unwrap();
+            let members = family.members.clone();
+            let drop_records = || {
+                let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+                for slot in &mut nh.neighbors {
+                    if slot.as_ref().is_some_and(|r| members.contains(&r.guid)) {
+                        *slot = None;
+                    }
+                }
+                store.save_neighborhood("UserData", &nh).unwrap();
+            };
+            let listed = || {
+                let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+                nh.families.contains_key(&other)
+            };
+            if !during {
+                drop_records();
+            }
+            let mut home =
+                crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                    .unwrap();
+            let departed = depart_to_destination(
+                &root,
+                &store,
+                "UserData",
+                &mut home,
+                &TravelRequest::downtown(21, traveler),
+            )
+            .unwrap();
+            assert_eq!(listed(), during);
+            if during {
+                // The trip's own revision, so the visit's records replace
+                // the neighborhood's.
+                drop_records();
+                let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+                rewrite_envelope(&store, 5, |envelope| {
+                    envelope.baseline.revision = nh.revision + 1;
+                });
+            }
+            let mut lot = departed.destination_lot;
+            return_from_destination(
+                &root,
+                &store,
+                &departed.session,
+                &mut lot,
+                &[3],
+                Frames::default(),
+            )
+            .unwrap();
+            assert!(!listed());
+        }
+    }
+
+    /// Takes every member of the family in `house` out of it on the
+    /// visited lot; returns the family.
+    fn empty_family_in(store: &NeighborhoodStore, lot: &mut Lot, house: u32) -> u16 {
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (other, family) = nh.family_in(house).unwrap();
+        for &guid in &family.members {
+            if person_with_guid(&lot.world, guid).is_some() {
+                leave_family_on(lot, guid);
+                continue;
+            }
+            let record = lot
+                .world
+                .neighbors
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|record| record.guid == guid)
+                .unwrap();
+            record.data[PERSON_FAMILY] = 0;
+            lot.world
+                .families
+                .iter_mut()
+                .find(|f| f.id == i32::from(other))
+                .unwrap()
+                .members
+                .retain(|&member| member != guid);
+        }
+        other
+    }
+
+    /// A member whose record did not name its family when the trip began
+    /// (the lot's load gives the word from the roster, 0x425244) still
+    /// leaves it on the trip.
+    #[test]
+    fn a_member_whose_record_named_no_family_leaves_it_on_a_trip() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard, mut lot, first, _) =
+            goth_family_on_lot_93(&root, "travel-unnamed-family-left");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let others = nh.family_in(7).unwrap().1.members.clone();
+        rewrite_envelope(&store, 5, |envelope| {
+            for record in envelope.baseline.neighbors.iter_mut().flatten() {
+                if others.contains(&record.guid) {
+                    record.person_data[PERSON_FAMILY] = 0;
+                }
+            }
+        });
+        let other = empty_family_in(&store, &mut lot, 7);
+        return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default()).unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(!after.families.contains_key(&other));
+    }
+
+    /// A family the visit leaves empty goes although another writer
+    /// changed something else meanwhile; one that writer moved to another
+    /// house, or sent on a trip of its own, is a conflict, and nothing is
+    /// written.
+    #[test]
+    fn a_family_moved_during_a_trip_is_not_deleted_by_its_return() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        for case in [
+            "travel-family-not-moved",
+            "travel-family-moved",
+            "travel-family-away",
+        ] {
+            let moved = case != "travel-family-not-moved";
+            let (store, _guard, mut lot, first, _) = goth_family_on_lot_93(&root, case);
+            let other = empty_family_in(&store, &mut lot, 7);
+            let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+            let family = nh.families.get_mut(&other).unwrap();
+            match case {
+                "travel-family-moved" => {
+                    family.house = 0;
+                    family.budget += 1000;
+                }
+                "travel-family-away" => {
+                    family.upgrade_to_v9();
+                    assert!(family.set_secondary_house(21));
+                }
+                _ => nh.set_family_surname(first.home_family, "Renamed"),
+            }
+            store.save_neighborhood("UserData", &nh).unwrap();
+            let before = store.load_neighborhood("UserData").unwrap().unwrap();
+            let returned =
+                return_from_destination(&root, &store, &first, &mut lot, &[3], Frames::default());
+            let after = store.load_neighborhood("UserData").unwrap().unwrap();
+            if moved {
+                assert!(matches!(
+                    returned,
+                    Err(TravelError::StaleNeighborhood { .. })
+                ));
+                assert_eq!(after.revision, before.revision);
+                assert_eq!(after.families[&other], before.families[&other]);
+            } else {
+                returned.unwrap();
+                assert!(!after.families.contains_key(&other));
+            }
+        }
     }
 
     /// A joiner whose record was deleted from the neighborhood while the

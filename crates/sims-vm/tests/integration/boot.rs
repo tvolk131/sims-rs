@@ -5,12 +5,15 @@
 use sims_core::CrtRng;
 use sims_formats::behavior::ObjectDefinition;
 use sims_formats::iff::Iff;
+use sims_formats::neighborhood_file::NeighborhoodFile;
 use sims_sim::neighborhood_save::SaveInputs;
 use sims_sim::{Headline, NeighborhoodStore, World};
 use sims_vm::Answer;
 use sims_vm::boot::{Frames, Handoff, Lot, StepError};
-use sims_vm::neighborhood_open::{LotTransition, PoolInput, PoolPerson, open_neighborhood};
-use std::collections::BTreeMap;
+use sims_vm::neighborhood_open::{
+    LotTransition, PoolInput, PoolPerson, open_neighborhood, open_neighborhood_naming_tourists,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// `sims boot <install> UserData/Houses/House05.iff --ticks 33 --answers 3`
@@ -270,6 +273,17 @@ fn the_goth_house_steps_to_tick_33() {
     assert_eq!((goths.friends, goths.stale), (0, false));
     // No headline shows.
     assert!(lot.world().headlines.is_empty());
+    // The routing history: the five earlier days are the save's, and
+    // today's went up by a sample for each of the three members at each
+    // of the three tenth ticks.
+    let (before, after) = (loaded.routing_history(), lot.routing_history());
+    assert_eq!(after.history, before.history);
+    let sampled = after.today.total - before.today.total;
+    assert_eq!(
+        (sampled, after.today.routing - before.today.routing),
+        (9, 0)
+    );
+    assert_eq!(after.totals().total, before.totals().total + sampled);
     assert_eq!(lot.world().hash_hex(), TICK_33);
     assert_eq!(digest(&format_31_bytes(lot.world())), TICK_33_31);
     assert_eq!(digest(&format_30_bytes(lot.world())), TICK_33_30);
@@ -649,11 +663,22 @@ fn an_opened_neighborhood_matches_the_originals_import() {
         std::fs::remove_dir_all(&output).unwrap();
     }
     copy_directory(&root.join("UserData2"), &output);
+    let source_file = std::fs::read(root.join("UserData2/Neighborhood.iff")).unwrap();
+    let source_patches = patch_count(&root.join("UserData2"));
 
     // The GUIDs the original drew, in file order: each made type's file
     // number follows its draw.
     let theirs: Vec<(u32, PathBuf)> = user_files(&after.join("Characters"));
     let original = sims_content::Neighborhood::open(&after).unwrap();
+    // The surnames its pool RNG picked for the tourist families, which
+    // only its saved file holds.
+    let recorded = std::fs::read(after.join("Neighborhood.iff")).unwrap();
+    let tourist_names: BTreeMap<u16, String> = SaveInputs::from_saved(&recorded)
+        .unwrap()
+        .family_names
+        .into_iter()
+        .filter(|(id, _)| (3000..3010).contains(id))
+        .collect();
     let pools = recorded_pools(&original, &theirs);
     let mut guids = theirs
         .iter()
@@ -663,13 +688,14 @@ fn an_opened_neighborhood_matches_the_originals_import() {
     for _ in 0..OPEN_DRAWS {
         crt.next_u15();
     }
-    let (neighborhood, opened) = open_neighborhood(
+    let (neighborhood, opened) = open_neighborhood_naming_tourists(
         &root,
         &root.join("UserData2"),
         &output,
         &mut || guids.next().expect("the original drew no more GUIDs"),
         &|house| std::fs::read(after.join(format!("Houses/House{house:02}.iff"))).ok(),
         &pools,
+        &tourist_names,
         &mut crt,
     )
     .unwrap();
@@ -695,12 +721,7 @@ fn an_opened_neighborhood_matches_the_originals_import() {
     // Each imported family file is used up: the housed ones became their
     // house files and the houseless one was deleted, so the copy's `Patch`
     // folder is empty, as the original left it.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "only counted, so order is irrelevant"
-    )]
-    let left = std::fs::read_dir(output.join("Patch")).unwrap().count();
-    assert_eq!(left, 0);
+    assert_eq!(patch_count(&output), 0);
     assert!(opened.patch_left.is_empty(), "{:?}", opened.patch_left);
     // The inventories the view's set-up and each housed import made, which
     // the pools leave alone.
@@ -727,6 +748,23 @@ fn an_opened_neighborhood_matches_the_originals_import() {
         assert_eq!(ours, theirs, "pool record {}", 322 + slot);
     }
     famh_of_the_save_after_the_import(&opened.save_inputs, &after, &output);
+    let written = opened.neighborhood_file.as_ref().unwrap();
+    assert_eq!(written, &output.join("Neighborhood.iff"));
+    // The open's `Neighborhood.iff` is the recorded one, byte for byte,
+    // given the bytes the original left uninitialized.
+    let saved = std::fs::read(written).unwrap();
+    let (file, _) = NeighborhoodFile::parse(&saved).unwrap();
+    let theirs_uninitialized = SaveInputs::from_saved(&recorded).unwrap().uninitialized;
+    assert!(
+        file.to_bytes(&theirs_uninitialized).unwrap() == recorded,
+        "Neighborhood.iff differs"
+    );
+    // The install's own folder is only read.
+    assert!(
+        std::fs::read(root.join("UserData2/Neighborhood.iff")).unwrap() == source_file,
+        "the install's Neighborhood.iff changed"
+    );
+    assert_eq!(patch_count(&root.join("UserData2")), source_patches);
 
     let house = output.join("Houses/House69.iff");
     let frames = Frames::parse(RECORDED_FRAMES).unwrap();
@@ -743,6 +781,7 @@ fn an_opened_neighborhood_matches_the_originals_import() {
     assert_eq!(lot.world().hash_hex(), IMPORTED_69);
     assert_eq!(digest(&format_31_bytes(lot.world())), IMPORTED_69_31);
     assert_eq!(digest(&format_30_bytes(lot.world())), IMPORTED_69_30);
+    the_opened_copy_opens_again_without_importing(&root, &output, &saved);
     std::fs::remove_dir_all(&output).unwrap();
 
     // Run 2's pools found `adult` and `child` loaded. Loaded on first use
@@ -763,19 +802,122 @@ fn an_opened_neighborhood_matches_the_originals_import() {
     for _ in 0..OPEN_DRAWS {
         crt.next_u15();
     }
-    let error = open_neighborhood(
+    let error = open_neighborhood_naming_tourists(
         &root,
         &root.join("UserData2"),
         &lazy,
         &mut || guids.next().expect("the original drew no more GUIDs"),
         &|house| std::fs::read(after.join(format!("Houses/House{house:02}.iff"))).ok(),
         &pools,
+        &tourist_names,
         &mut crt,
     )
     .unwrap_err()
     .to_string();
     assert!(error.starts_with("0x4725ff: User00031 "), "{error}");
     std::fs::remove_dir_all(&lazy).unwrap();
+}
+
+fn patch_count(neighborhood: &Path) -> usize {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "only counted, so order is irrelevant"
+    )]
+    let entries = std::fs::read_dir(neighborhood.join("Patch")).unwrap();
+    entries.count()
+}
+
+/// The folder an open wrote holds the import: opened again, it imports
+/// and fills nothing, so nothing is saved. The tourist worker, which
+/// saves whether or not it made anyone (0x42b841), writes the same file
+/// again. Neither writes the folder that is opened.
+fn the_opened_copy_opens_again_without_importing(root: &Path, opened: &Path, saved: &[u8]) {
+    let again = opened.with_extension("again");
+    if again.exists() {
+        std::fs::remove_dir_all(&again).unwrap();
+    }
+    copy_directory(opened, &again);
+    let file = again.join("Neighborhood.iff");
+    std::fs::write(&file, b"untouched").unwrap();
+    let open = |output: &Path, pools: &PoolInput| {
+        open_neighborhood(
+            root,
+            opened,
+            output,
+            &mut || panic!("nothing is imported again"),
+            &|_| None,
+            pools,
+            &mut CrtRng::from_state(1),
+        )
+    };
+    let (neighborhood, report) = open(&again, &PoolInput::default()).unwrap();
+    assert!(report.patch.imports.is_empty() && report.neighborhood_file.is_none());
+    assert_eq!(neighborhood.families.len(), 22);
+    assert_eq!(std::fs::read(&file).unwrap(), b"untouched");
+
+    let transition = PoolInput {
+        transition: Some(LotTransition::default()),
+        ..PoolInput::default()
+    };
+    let (_, report) = open(&again, &transition).unwrap();
+    assert_eq!(report.neighborhood_file.as_ref(), Some(&file));
+    // The reload writes each family's ID into word 61 of its members
+    // (0x424e89 → 0x425244). The Townies (family 2000) and the tourists
+    // (3000 on) were made after the first open's reload and saved with 0.
+    // Nothing else changes, and the next save is equal.
+    let second = std::fs::read(&file).unwrap();
+    assert_eq!(second.len(), saved.len());
+    let records = |bytes: &[u8]| NeighborhoodFile::parse(bytes).unwrap().0.neighbors.entries;
+    let mut joined = BTreeSet::new();
+    let mut words = 0;
+    for (after, before) in records(&second).iter().zip(records(saved)) {
+        let (Some(after), Some(before)) = (after, before) else {
+            continue;
+        };
+        for (word, (new, old)) in after.person_data.iter().zip(before.person_data).enumerate() {
+            if *new != old {
+                assert_eq!((word, old), (61, 0));
+                let family = &neighborhood.families[&u16::try_from(*new).unwrap()];
+                assert!(family.members.contains(&after.guid));
+                joined.insert(*new);
+                words += 1;
+            }
+        }
+    }
+    let expected = std::iter::once(2000).chain(3000..3010);
+    assert_eq!(
+        joined.into_iter().collect::<Vec<_>>(),
+        expected.collect::<Vec<_>>()
+    );
+    let changed = second.iter().zip(saved).filter(|(a, b)| a != b).count();
+    assert_eq!((words, changed), (63, 2 * 63));
+    let third = opened.with_extension("third");
+    if third.exists() {
+        std::fs::remove_dir_all(&third).unwrap();
+    }
+    copy_directory(&again, &third);
+    open_neighborhood(
+        root,
+        &again,
+        &third,
+        &mut || panic!("nothing is imported again"),
+        &|_| None,
+        &transition,
+        &mut CrtRng::from_state(1),
+    )
+    .unwrap();
+    assert!(
+        std::fs::read(third.join("Neighborhood.iff")).unwrap() == second,
+        "the third save differs"
+    );
+    std::fs::remove_dir_all(&third).unwrap();
+    assert!(!again.join("NTemp.iff").exists());
+
+    // The folder itself is not a copy to write into.
+    let error = open(opened, &transition).unwrap_err().to_string();
+    assert!(error.ends_with("not a copy"), "{error}");
+    assert!(std::fs::read(opened.join("Neighborhood.iff")).unwrap() == saved);
+    std::fs::remove_dir_all(&again).unwrap();
 }
 
 /// The save after the import (0x4252cc) writes each imported family's

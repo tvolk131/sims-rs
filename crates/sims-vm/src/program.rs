@@ -171,7 +171,7 @@ pub const TREE_NAMES: u16 = 303;
 const ROOM_TUNING: u16 = 3;
 
 /// The global file's tuning table with Find Best Interaction's constants.
-const AUTONOMY_TUNING: u16 = 2;
+pub(crate) const AUTONOMY_TUNING: u16 = 2;
 
 /// The global file's tuning tables with the motive decay rates of the
 /// three kinds of person, in kind order.
@@ -1221,21 +1221,7 @@ impl Program {
             let words = self
                 .definition(object.resource, object.chunk)
                 .ok_or(Error::MissingDefinition(object.guid))?;
-            let count = words[90];
-            if count == 0 {
-                continue;
-            }
-            if words[91] & 2 != 0 {
-                return Err(Error::Unsupported(format!(
-                    "GUID 0x{:08X} resets its type attributes for each lot",
-                    object.guid
-                )));
-            }
-            let count = usize::try_from(count).ok().filter(|&n| n < 32000);
-            records.push(TypeAttributes {
-                guid: object.guid,
-                values: vec![0; count.unwrap_or(0)],
-            });
+            records.extend(type_attribute_record(object.guid, words)?);
         }
         Ok(records)
     }
@@ -1799,6 +1785,28 @@ fn resource_set(directory: &Path, stem: &str) -> Result<Option<Vec<String>>> {
         }
     }
     Ok(Some(set))
+}
+
+/// The type attribute record registering a definition makes, if any
+/// ([`Program::type_attributes`]).
+pub(crate) fn type_attribute_record(
+    guid: u32,
+    words: &[i16; DEFINITION_WORDS],
+) -> Result<Option<TypeAttributes>> {
+    let count = words[90];
+    if count == 0 {
+        return Ok(None);
+    }
+    if words[91] & 2 != 0 {
+        return Err(Error::Unsupported(format!(
+            "GUID 0x{guid:08X} resets its type attributes for each lot"
+        )));
+    }
+    let count = usize::try_from(count).ok().filter(|&n| n < 32000);
+    Ok(Some(TypeAttributes {
+        guid,
+        values: vec![0; count.unwrap_or(0)],
+    }))
 }
 
 /// An OBJD's words as the original holds them. Registration (0x43ba52)

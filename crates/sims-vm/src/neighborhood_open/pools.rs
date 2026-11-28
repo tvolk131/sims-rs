@@ -37,6 +37,25 @@ pub struct PoolInput {
     pub loaded_skeletons: Vec<String>,
 }
 
+/// The string tables the pools name their new families from.
+#[derive(Debug, Default)]
+pub(super) struct FamilyTexts {
+    /// `UIText.iff` STR# 211 #1 (0x42aa9d, 0x42ab19), or `Townie` without
+    /// the table (0x42ab12).
+    pub townies: String,
+    /// `UIText.iff` STR# 271 #1 (0x42c2e3, 0x42c360).
+    pub celebrities: String,
+    /// `UIText.iff` STR# 271 #10 (0x42d28c, 0x42d309).
+    pub fans: String,
+    /// `UIText.iff` STR# 272 #10 (0x42d6eb, 0x42d761).
+    pub magic_town: String,
+    /// `Live.iff` STR# 160 (0x42b1e7).
+    pub tourists: Vec<String>,
+    /// The string of `tourists` each missing tourist family's pool RNG
+    /// draw picked, as the caller recorded it (0x42b4a0 to 0x42b4d1).
+    pub tourist_names: BTreeMap<u16, String>,
+}
+
 #[derive(Debug)]
 pub struct PoolPerson {
     /// The captured person's file, carried through to the output. Its
@@ -63,7 +82,7 @@ pub struct LotTransition {
     pub crt_draws: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct OpenedPools {
     pub update_draws: u32,
     pub townie_draws: u32,
@@ -82,6 +101,12 @@ pub struct OpenedPools {
     /// family keeps its file and record in memory, so its save inputs go
     /// with it ([`sims_sim::neighborhood_save::SaveInputs::renumber_family`]).
     pub renumbered: Vec<(u16, u16)>,
+    /// The name of each family the pools made.
+    pub family_names: BTreeMap<u16, String>,
+    /// Whether a wrapper or a worker saved the neighborhood (0x4252cc): a
+    /// wrapper that converts saves at its end, a worker once it has made
+    /// its people, and the tourist worker always (0x42b841).
+    pub saved: bool,
 }
 
 const CELEBRITY_WORDS: &[usize] = &[10, 11, 12, 15, 17, 18, 80, 81, 82];
@@ -185,6 +210,7 @@ pub(super) fn fill<'a>(
     imported: &patch_import::Opened,
     input: &'a PoolInput,
     skeletons: &Skeletons,
+    texts: FamilyTexts,
     crt: &mut CrtRng,
 ) -> Result<FilledPools<'a>, BootError> {
     let mut files = context.character_files.clone();
@@ -209,6 +235,9 @@ pub(super) fn fill<'a>(
         files,
         made: Vec::new(),
         renumbered: Vec::new(),
+        texts,
+        family_names: BTreeMap::new(),
+        saved: false,
     };
     // What earlier work loaded registers the same way, without draws
     // here: they were made before the pool boundary `crt` starts at.
@@ -249,6 +278,8 @@ pub(super) fn fill<'a>(
         loaded_skeletons: fills.lazy.loaded,
         skeleton_files: fills.lazy.files,
         renumbered: fills.renumbered,
+        family_names: fills.family_names,
+        saved: fills.saved,
     };
     Ok(FilledPools {
         report,
@@ -267,6 +298,9 @@ struct Fills<'a, 'b> {
     files: BTreeSet<i32>,
     made: Vec<(i32, &'a Iff)>,
     renumbered: Vec<(u16, u16)>,
+    texts: FamilyTexts,
+    family_names: BTreeMap<u16, String>,
+    saved: bool,
 }
 
 impl<'a, 'b> Fills<'a, 'b> {
@@ -301,7 +335,33 @@ impl<'a, 'b> Fills<'a, 'b> {
             options[pending] = false;
             options[pool.done] = true;
         }
+        self.saved |= converting || pool.target.is_none();
         Ok(())
+    }
+
+    /// The name `pool`'s new family `id` takes (+4, 0x410831 or 0x41083d).
+    fn family_name(&mut self, pool: &Pool, id: u16) -> Result<String, BootError> {
+        let texts = &mut self.texts;
+        Ok(match pool.done {
+            done if done == TOWNIES.done => texts.townies.clone(),
+            done if done == CELEBRITIES.done => texts.celebrities.clone(),
+            done if done == FANS.done => texts.fans.clone(),
+            done if done == MAGIC_TOWN.done => texts.magic_town.clone(),
+            _ => {
+                let name = texts
+                    .tourist_names
+                    .get(&id)
+                    .ok_or_else(|| format!("0x42b4a0: missing recorded name for family {id}"))?;
+                let place = texts
+                    .tourists
+                    .iter()
+                    .position(|text| text == name)
+                    .ok_or_else(|| {
+                        format!("0x42b4c8: family {id}'s recorded name is not left in STR# 160")
+                    })?;
+                texts.tourists.remove(place)
+            }
+        })
     }
 
     fn free_reserved_ids(&mut self, pool: &Pool) -> Result<(), BootError> {
@@ -329,6 +389,7 @@ impl<'a, 'b> Fills<'a, 'b> {
             ).into()),
         }
         let existing = family.map_or(0, |family| family.members.len());
+        let new_family = family.is_none();
         // The Townie worker's specialty templates: every registered
         // definition of kind 0x400, in the registry's order, duplicates
         // included (0x42a9e8 to 0x42aa2f). A new family takes them first
@@ -341,7 +402,7 @@ impl<'a, 'b> Fills<'a, 'b> {
                 .filter(|entry| entry.kind == 0x400)
                 .map(|entry| entry.guid)
                 .collect(),
-            new_family: family.is_none(),
+            new_family,
         });
         let mut members = Vec::with_capacity(people.len());
         let mut adults = Vec::new();
@@ -365,6 +426,11 @@ impl<'a, 'b> Fills<'a, 'b> {
         {
             return Err(format!("0x42b4fe / 0x42b53c: invalid composition in family {id}").into());
         }
+        if new_family {
+            let name = self.family_name(pool, id)?;
+            self.family_names.insert(id, name);
+        }
+        self.saved = true;
         // 0x41003c, 0x410696, 0x410849: saved fields of a new family and
         // appended GUIDs. Existing families keep their fields.
         self.neighborhood

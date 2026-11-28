@@ -21,6 +21,11 @@
 //! lot, so that lot reads them from the file too, and its travelers carry
 //! an empty set for each person written (see [`OutfitWrites::carried`]).
 //!
+//! The original's write reaches the file at the edit (0x419fb9 writes the
+//! resource and flushes, 0x41317c). A shell can do the same between those
+//! commits with [`commit_outfit_edits`](super::commit_outfit_edits) and
+//! [`commit_visit_outfit_edits`](crate::travel::commit_visit_outfit_edits).
+//!
 //! A person whose type has no character file of its own in the store (one
 //! the install defines, a type made on a lot, a file kept in a FAR
 //! archive, or a table two people share) keeps its rows in the lot as
@@ -46,7 +51,7 @@ const CONVERTED: u16 = 0x10;
 /// alignment bytes, a split free block's header), which nothing reads.
 static ZEROS: [u8; 64] = [0; 64];
 
-type Rows = BTreeMap<usize, String>;
+pub(crate) type Rows = BTreeMap<usize, String>;
 /// A resource as the read-back guard compares it: id, flags, resource
 /// flags, label and data.
 type Resource = (u16, u16, u16, Vec<u8>, Vec<u8>);
@@ -79,47 +84,74 @@ pub(crate) fn drop_deleted_rows(
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutfitWrites {
     pub files: Vec<(String, Vec<u8>)>,
-    pub persisted: BTreeSet<u32>,
+    /// Each person whose file now holds its rows, with the rows the lot
+    /// held for it.
+    pub persisted: BTreeMap<u32, Rows>,
+    /// The rows the lot changed whose file holds neither what the lot
+    /// loaded nor what it changed them to: another lot wrote them since.
+    pub conflicts: Vec<(u32, usize)>,
 }
 
 impl OutfitWrites {
     /// Drops the rows of the people whose files hold them from `saved`,
     /// and any empty set of rows, so the lot reads them from the file.
     pub(crate) fn strip(&self, saved: &mut Saved) {
-        saved.retain_made_outfits(|guid, rows| !rows.is_empty() && !self.persisted.contains(&guid));
+        saved.retain_made_outfits(|guid, rows| {
+            !rows.is_empty() && !self.persisted.contains_key(&guid)
+        });
     }
 
-    /// Makes the rows of the people whose files now hold them the rows
-    /// `program` loaded, for a lot that stays live after the commit. The
-    /// original's table is the file's, so a later save compares against
-    /// what this one wrote, and an edit back to an earlier row is still an
-    /// edit.
-    pub(crate) fn rebase(&self, program: &mut Program, made_outfits: &BTreeMap<u32, Rows>) {
-        for guid in &self.persisted {
-            let (Some(rows), Some(profile)) = (
-                made_outfits.get(guid),
-                program.people.profiles.get_mut(guid),
-            ) else {
-                continue;
-            };
-            for (&idx, row) in rows {
-                let value = (!row.is_empty()).then(|| row.clone());
-                match idx {
-                    1 => profile.body = value,
-                    2 => profile.head = value,
-                    12 => profile.gender = value,
-                    13 => profile.age = value,
-                    14 => profile.skin = value,
-                    n => match value {
-                        Some(row) => {
-                            profile.suit_rows.insert(n, row);
-                        }
-                        None => {
-                            profile.suit_rows.remove(&n);
-                        }
-                    },
-                }
-            }
+    /// Whether the lot held row `idx` of `guid` and its file now does, so
+    /// the row of a lot saved earlier is older.
+    fn supersedes(&self, guid: u32, idx: usize) -> bool {
+        self.persisted
+            .get(&guid)
+            .is_some_and(|rows| rows.contains_key(&idx))
+    }
+
+    /// Whether `earlier`, the rows of a lot saved earlier, holds a row
+    /// these writes supersede.
+    pub(crate) fn supersedes_any(&self, earlier: &BTreeMap<u32, Rows>) -> bool {
+        earlier
+            .iter()
+            .any(|(&guid, rows)| rows.keys().any(|&idx| self.supersedes(guid, idx)))
+    }
+
+    /// Drops from `earlier`, the rows of a lot saved earlier, each row
+    /// these writes supersede. The other rows of the same person stay: the
+    /// lot that wrote held none of them, so nothing newer replaces them.
+    pub(crate) fn drop_superseded(&self, earlier: &mut BTreeMap<u32, Rows>) {
+        for (&guid, rows) in earlier.iter_mut() {
+            rows.retain(|&idx, _| !self.supersedes(guid, idx));
+        }
+        earlier.retain(|guid, rows| !rows.is_empty() || !self.persisted.contains_key(guid));
+    }
+
+    /// The saved lot `bytes` without the rows these writes supersede, when
+    /// it holds one: a lot saved before the rows went into the files can.
+    /// `None` when it holds none, or is no saved lot (a trip's envelope).
+    pub(crate) fn cleaned_lot(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        if self.persisted.is_empty() {
+            return None;
+        }
+        let mut saved = Saved::decode(bytes).ok()?;
+        if !self.supersedes_any(saved.made_outfits()) {
+            return None;
+        }
+        saved.change_made_outfits(|rows| self.drop_superseded(rows));
+        Some(saved.encode())
+    }
+
+    /// Notes in `committed`, for a lot that stays live after the commit,
+    /// the rows of the people whose files now hold them
+    /// ([`Loaded::committed`]). The original's table is the file's, so a
+    /// later save compares against what this one wrote, and an edit back
+    /// to an earlier row is still an edit. The lot's linked code and its
+    /// world keep the rows they hold: what the lot's scripts read does not
+    /// depend on when a commit ran.
+    pub(crate) fn rebase(&self, committed: &mut BTreeMap<u32, Rows>) {
+        for (&guid, rows) in &self.persisted {
+            committed.entry(guid).or_default().extend(rows.clone());
         }
     }
 
@@ -135,7 +167,7 @@ impl OutfitWrites {
     /// than missing, so it replaces whatever rows the lot it arrives on
     /// held from before, and the person reads the file.
     pub(crate) fn carried(&self, guid: u32, rows: Option<Rows>) -> Option<Rows> {
-        if self.persisted.contains(&guid) {
+        if self.persisted.contains_key(&guid) {
             Some(Rows::new())
         } else {
             rows
@@ -151,7 +183,10 @@ impl OutfitWrites {
                 None => self.files.push((name, bytes)),
             }
         }
-        self.persisted.extend(later.persisted);
+        for (guid, rows) in later.persisted {
+            self.persisted.entry(guid).or_default().extend(rows);
+        }
+        self.conflicts.extend(later.conflicts);
         self
     }
 }
@@ -166,6 +201,10 @@ pub(crate) struct Loaded<'a> {
     /// The lot's world: a type it made (`characters.made`) reads its own
     /// strings first and is left out.
     pub world: &'a sims_sim::World,
+    /// The rows the lot's own commits wrote into the files since it
+    /// loaded ([`OutfitWrites::rebase`]), which those profiles do not
+    /// hold.
+    pub committed: &'a BTreeMap<u32, Rows>,
 }
 
 impl Loaded<'_> {
@@ -173,9 +212,35 @@ impl Loaded<'_> {
         self.program.characters.contains(&guid) && self.world.characters.made.get(&guid).is_none()
     }
 
+    /// Row `idx` of `guid` as the file held it when the lot last read or
+    /// wrote it; empty where it has none.
+    fn row(&self, guid: u32, idx: usize) -> &str {
+        match self.committed.get(&guid).and_then(|rows| rows.get(&idx)) {
+            Some(row) => row,
+            None => self.profile_row(guid, idx),
+        }
+    }
+
+    /// The rows the lot holds: `made_outfits`, and for a row a commit
+    /// wrote that the lot no longer holds (it went back to an earlier
+    /// save, [`Lot::restore`](crate::boot::Lot::restore)) the one its
+    /// people now read, the profile's.
+    fn held(&self, made_outfits: &BTreeMap<u32, Rows>) -> BTreeMap<u32, Rows> {
+        let mut held = made_outfits.clone();
+        for (&guid, rows) in self.committed {
+            for &idx in rows.keys() {
+                if held.get(&guid).is_none_or(|have| !have.contains_key(&idx)) {
+                    let row = self.profile_row(guid, idx).to_owned();
+                    held.entry(guid).or_default().insert(idx, row);
+                }
+            }
+        }
+        held
+    }
+
     /// Row `idx` of `guid` as the lot loaded it, as `read_character_row`
     /// reads a profile; empty where it has none.
-    fn row(&self, guid: u32, idx: usize) -> &str {
+    fn profile_row(&self, guid: u32, idx: usize) -> &str {
         let Some(profile) = self.program.people.profiles.get(&guid) else {
             return "";
         };
@@ -190,7 +255,7 @@ impl Loaded<'_> {
         row.map_or("", String::as_str)
     }
 
-    /// The rows of `guid` in `rows` the lot changed from what it loaded.
+    /// The rows of `guid` in `rows` the lot changed from what the file held.
     fn edits(&self, guid: u32, rows: &Rows) -> Rows {
         rows.iter()
             .filter(|&(&idx, row)| row != self.row(guid, idx))
@@ -226,6 +291,7 @@ pub(crate) fn outfit_writes(
     loaded: &Loaded<'_>,
 ) -> OutfitWrites {
     let mut out = OutfitWrites::default();
+    let made_outfits = &loaded.held(made_outfits);
     let wanted = |guid: u32| {
         made_outfits.get(&guid).is_some_and(|rows| !rows.is_empty()) && loaded.writable(guid)
     };
@@ -271,22 +337,25 @@ pub(crate) fn outfit_writes(
         let mut bytes = character_files[name].clone();
         let mut changed = false;
         for guid in guids {
-            let edits = loaded.edits(guid, &made_outfits[&guid]);
+            let rows = &made_outfits[&guid];
+            let held = rows.clone();
+            let edits = loaded.edits(guid, rows);
             if edits.is_empty() {
-                out.persisted.insert(guid);
+                out.persisted.insert(guid, held);
                 continue;
             }
-            match with_rows(&bytes, guid, &edits, name) {
-                Some(Some(next)) => {
-                    bytes = next;
-                    changed = true;
-                    out.persisted.insert(guid);
-                }
-                Some(None) => {
-                    out.persisted.insert(guid);
-                }
-                None => {}
+            let Some((before, next)) = with_rows(&bytes, guid, &edits, name) else {
+                continue;
+            };
+            out.conflicts.extend(edits.iter().filter_map(|(&idx, row)| {
+                let file = before.get(idx).map_or("", String::as_str);
+                (file != row && file != loaded.row(guid, idx)).then_some((guid, idx))
+            }));
+            if let Some(next) = next {
+                bytes = next;
+                changed = true;
             }
+            out.persisted.insert(guid, held);
         }
         if changed {
             out.files.push((name.to_owned(), bytes));
@@ -295,8 +364,19 @@ pub(crate) fn outfit_writes(
     out
 }
 
-/// The GUIDs of the person definitions (default variant) in `iff`, with
-/// their body strings table.
+/// Whether `made_outfits` holds a row its lot changed from what it loaded,
+/// of a person a store file may hold ([`outfit_writes`] says whether one
+/// does).
+pub(crate) fn has_edits(made_outfits: &BTreeMap<u32, Rows>, loaded: &Loaded<'_>) -> bool {
+    if made_outfits.is_empty() && loaded.committed.is_empty() {
+        return false;
+    }
+    loaded
+        .held(made_outfits)
+        .iter()
+        .any(|(&guid, rows)| loaded.writable(guid) && !loaded.edits(guid, rows).is_empty())
+}
+
 /// The GUIDs of the person definitions in the members of the FAR archive
 /// `bytes`; none when it is not one.
 fn archived_people(bytes: &[u8]) -> Vec<u32> {
@@ -323,6 +403,8 @@ fn archived_people(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+/// The GUIDs of the person definitions (default variant) in `iff`, with
+/// their body strings table.
 fn person_tables(iff: &Iff) -> Vec<(u32, u16)> {
     iff.all(b"OBJD")
         .filter(|chunk| chunk.flags >> 8 == 0)
@@ -337,12 +419,17 @@ fn person_tables(iff: &Iff) -> Vec<(u32, u16)> {
         .collect()
 }
 
-/// `bytes` with `rows` set in the body strings of the person `guid`:
-/// `Some(Some(file))` when that changes the table, `Some(None)` when the
-/// table already holds them, and `None` when the table cannot be read or
-/// written, or the file written would read back anything else
-/// differently.
-fn with_rows(bytes: &[u8], guid: u32, rows: &Rows, name: &str) -> Option<Option<Vec<u8>>> {
+/// `bytes` with `rows` set in the body strings of the person `guid`: the
+/// table's rows as they were, and the file written when that changes the
+/// table (`None` when it already holds them). `None` in all when the
+/// table cannot be read or written, or the file written would read back
+/// anything else differently.
+fn with_rows(
+    bytes: &[u8],
+    guid: u32,
+    rows: &Rows,
+    name: &str,
+) -> Option<(Vec<String>, Option<Vec<u8>>)> {
     let iff = Iff::parse(bytes.to_vec()).ok()?;
     if iff.map_error().is_some() {
         return None;
@@ -363,7 +450,7 @@ fn with_rows(bytes: &[u8], guid: u32, rows: &Rows, name: &str) -> Option<Option<
         loaded[idx].clone_from(value);
     }
     if loaded == before {
-        return Some(None);
+        return Some((before, None));
     }
     let payload = string_set(&loaded)?;
     let label_bytes = iff.label_bytes(strings).to_vec();
@@ -407,7 +494,7 @@ fn with_rows(bytes: &[u8], guid: u32, rows: &Rows, name: &str) -> Option<Option<
         .get(b"STR#", table)
         .is_some_and(|chunk| after.data(chunk) == payload);
     (after.map_error().is_none() && table_reads && tags.iter().all(reads_back))
-        .then_some(Some(written))
+        .then_some((before, Some(written)))
 }
 
 /// A string set as the native writer writes it (0x46fd8b, as the
@@ -455,6 +542,22 @@ pub(crate) fn stored_row(
         sims_content::decode_body_strings(iff.data(strings), iff.resource_flags(strings), name)
             .ok()?;
     rows.get(idx).cloned()
+}
+
+/// The file of `character_files` that defines `guid` with row `idx` of its
+/// body strings set, as another writer would leave it, for tests.
+#[cfg(test)]
+pub(crate) fn with_stored_row(
+    character_files: &BTreeMap<String, Vec<u8>>,
+    guid: u32,
+    idx: usize,
+    value: &str,
+) -> (String, Vec<u8>) {
+    let rows = Rows::from([(idx, value.to_owned())]);
+    character_files
+        .iter()
+        .find_map(|(name, bytes)| Some((name.clone(), with_rows(bytes, guid, &rows, name)?.1?)))
+        .expect("a file the row changes")
 }
 
 #[cfg(test)]
@@ -535,6 +638,7 @@ mod tests {
             &Loaded {
                 program,
                 world: &world,
+                committed: &BTreeMap::new(),
             },
         )
     }
@@ -586,7 +690,7 @@ mod tests {
             ("b.iff".to_owned(), character(GUID_B, PERSON)),
         ]);
         let writes = writes(&files, &made(GUID_A, &[(30, "formal"), (1, "body")]));
-        assert_eq!(writes.persisted, BTreeSet::from([GUID_A]));
+        assert!(writes.persisted.keys().eq([&GUID_A]));
         let [(name, file)] = &writes.files[..] else {
             panic!("{:?}", writes.files.len());
         };
@@ -620,13 +724,13 @@ mod tests {
         let files = BTreeMap::from([("a.iff".to_owned(), character(GUID_A, PERSON))]);
         let equal = writes(&files, &made(GUID_A, &[(30, "row 30")]));
         assert!(equal.files.is_empty());
-        assert_eq!(equal.persisted, BTreeSet::from([GUID_A]));
+        assert!(equal.persisted.keys().eq([&GUID_A]));
         // A second save of written rows changes nothing.
         let first = writes(&files, &made(GUID_A, &[(30, "formal")]));
         let files = BTreeMap::from([("a.iff".to_owned(), first.files[0].1.clone())]);
         let second = writes(&files, &made(GUID_A, &[(30, "formal")]));
         assert!(second.files.is_empty());
-        assert_eq!(second.persisted, BTreeSet::from([GUID_A]));
+        assert!(second.persisted.keys().eq([&GUID_A]));
     }
 
     #[test]
@@ -704,6 +808,7 @@ mod tests {
             &Loaded {
                 program: &program(&[GUID_A]),
                 world: &world,
+                committed: &BTreeMap::new(),
             },
         );
         assert_eq!(made_type, OutfitWrites::default());
@@ -724,7 +829,7 @@ mod tests {
         let same = made(GUID_A, &[(1, "loaded body"), (30, "loaded formal")]);
         let unchanged = writes_with(&files, &same, &program);
         assert!(unchanged.files.is_empty());
-        assert_eq!(unchanged.persisted, BTreeSet::from([GUID_A]));
+        assert!(unchanged.persisted.keys().eq([&GUID_A]));
         // Only the changed row goes in; the others keep the file's.
         let mut edited = same.clone();
         edited
@@ -735,6 +840,82 @@ mod tests {
         let written = rows(&one.files[0].1);
         assert_eq!(written[31], "swim");
         assert_eq!((&written[1][..], &written[30][..]), ("row 1", "row 30"));
+    }
+
+    #[test]
+    fn a_commit_moves_the_baseline_and_not_the_rows_the_lot_loaded() {
+        let files = BTreeMap::from([("a.iff".to_owned(), character(GUID_A, PERSON))]);
+        let program = program(&[GUID_A]);
+        let world = sims_sim::World::empty();
+        let mut committed = BTreeMap::new();
+        let first = writes(&files, &made(GUID_A, &[(30, "formal")]));
+        first.rebase(&mut committed);
+        assert_eq!(committed, made(GUID_A, &[(30, "formal")]));
+        let files = first.staged(&files);
+        let loaded = Loaded {
+            program: &program,
+            world: &world,
+            committed: &committed,
+        };
+        // What the commit wrote is no edit any more; another row is, and
+        // the file holding the commit's own row is no conflict.
+        assert!(!has_edits(&made(GUID_A, &[(30, "formal")]), &loaded));
+        let again = outfit_writes(&files, &made(GUID_A, &[(30, "gala")]), &loaded);
+        assert_eq!(rows(&again.files[0].1)[30], "gala");
+        assert_eq!(again.conflicts, []);
+        // A lot that went back to a save without the row reads the row it
+        // loaded (none), which is an edit back.
+        assert!(has_edits(&BTreeMap::new(), &loaded));
+        let back = outfit_writes(&files, &BTreeMap::new(), &loaded);
+        assert_eq!(rows(&back.files[0].1)[30], "");
+        assert_eq!(back.persisted, made(GUID_A, &[(30, "")]));
+    }
+
+    #[test]
+    fn a_row_another_lot_wrote_since_is_a_conflict() {
+        let files = BTreeMap::from([("a.iff".to_owned(), character(GUID_A, PERSON))]);
+        let mut program = program(&[GUID_A]);
+        let profile = sims_content::Profile {
+            suit_rows: BTreeMap::from([
+                (30, "row 30".to_owned()),
+                (31, "row 31".to_owned()),
+                (32, "older 32".to_owned()),
+                (33, "older 33".to_owned()),
+            ]),
+            ..Default::default()
+        };
+        program.people.profiles.insert(GUID_A, profile);
+        // Row 30 is the file's as loaded, row 33 already what the lot
+        // changed it to, and row 31 unchanged; row 32 is neither.
+        let held = made(
+            GUID_A,
+            &[
+                (30, "formal"),
+                (31, "row 31"),
+                (32, "pajamas"),
+                (33, "row 33"),
+            ],
+        );
+        let writes = writes_with(&files, &held, &program);
+        assert_eq!(writes.conflicts, [(GUID_A, 32)]);
+    }
+
+    #[test]
+    fn only_the_rows_a_later_lot_held_supersede_an_earlier_lots() {
+        let files = BTreeMap::from([("a.iff".to_owned(), character(GUID_A, PERSON))]);
+        let later = writes(&files, &made(GUID_A, &[(30, "formal")]));
+        let mut earlier = made(GUID_A, &[(30, "old formal"), (33, "old fashion")]);
+        earlier.extend(made(GUID_B, &[(30, "other")]));
+        assert!(later.supersedes_any(&earlier));
+        later.drop_superseded(&mut earlier);
+        let mut left = made(GUID_A, &[(33, "old fashion")]);
+        left.extend(made(GUID_B, &[(30, "other")]));
+        assert_eq!(earlier, left);
+        assert!(!later.supersedes_any(&earlier));
+        // A person left with no row is not kept as an empty set.
+        let mut only = made(GUID_A, &[(30, "old formal")]);
+        later.drop_superseded(&mut only);
+        assert!(only.is_empty());
     }
 
     #[test]

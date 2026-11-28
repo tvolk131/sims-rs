@@ -17,11 +17,22 @@
 //! deleted), and a houseless family's is deleted. So the output's
 //! `Patch` folder loses every file the open imported.
 //!
-//! **Not ported:**
-//! - the save of `Neighborhood.iff` (0x4252cc), so the opened neighborhood
-//!   is returned in memory, for [`crate::boot::Lot::load_in`], with the
-//!   save inputs that save would write ([`Opened::save_inputs`]);
-//! - the portraits (BMP_ 2002 to 2007, 0x4e8c5d).
+//! **`Neighborhood.iff`.** The original saves the neighborhood (0x4252cc)
+//! after each import (0x429a92), at the end of the scan (0x42c1cd) and
+//! after each pool wrapper and worker that changed it. Each save replaces
+//! the file, so only the last one's is left, and the open writes that one
+//! into `output` ([`Opened::neighborhood_file`]). An open that imports and
+//! fills nothing saves nothing. The opened neighborhood is also returned
+//! in memory, for [`crate::boot::Lot::load_in`], with the save inputs the
+//! file was written with ([`Opened::save_inputs`]).
+//!
+//! The original uses up a family file just before the save that records
+//! its import (0x429a82, 0x429a92). Here the file is written first, so a
+//! failure between the two cannot lose a family: the copy then has the
+//! import recorded and the `*.FAM` files left over, which no later open
+//! reads.
+//!
+//! **Not ported:** the portraits (BMP_ 2002 to 2007, 0x4e8c5d).
 
 mod pools;
 
@@ -37,9 +48,15 @@ use sims_core::CrtRng;
 use sims_formats::family_file::FamilyFile;
 use sims_formats::iff::{Iff, write};
 use sims_formats::iff_write::{ChunkWrite, write_chunk_with_residue};
-use sims_sim::neighborhood_save::SaveInputs;
-use sims_sim::neighbors::registry;
+use sims_formats::strings::StringTable;
+use sims_sim::load::read_type_attributes;
+use sims_sim::neighborhood_save::{
+    SaveInputs, opened_neighborhood_iff, saved_type_attributes, write_neighborhood_iff,
+};
+use sims_sim::neighborhood_store::read_family_surnames;
+use sims_sim::neighbors::{registry, registry_objects};
 use sims_sim::patch_import::{self, Context, Patch, open, pending};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -63,7 +80,8 @@ pub struct Opened {
     pub pools: OpenedPools,
     /// The imported `Patch` files the open could not use up, each with
     /// why. The original does not check the deletion (0x429a87), so this
-    /// does not fail the open.
+    /// does not fail the open. A replaced file's backup (`*.replaced`) that
+    /// could not be removed is listed too.
     pub patch_left: Vec<(PathBuf, String)>,
     /// What the save after the import (0x4252cc) writes beyond the
     /// neighborhood ([`sims_sim::neighborhood_store::StoredNeighborhood::save_neighborhood_iff`]):
@@ -76,18 +94,30 @@ pub struct Opened {
     /// reserved ID has none. Entries of families the opened neighborhood
     /// lacks are dropped.
     pub save_inputs: SaveInputs,
+    /// Each family's name (+4) as the save wrote it: those
+    /// `Neighborhood.iff` held, trimmed (a name read with spaces round it
+    /// is written as read, from the save inputs), each imported family's
+    /// own (0x4291bd) and the pools' ([`OpenedPools::family_names`]).
+    pub family_names: BTreeMap<u16, String>,
+    /// The `Neighborhood.iff` the open wrote into the output, when the
+    /// original saves one.
+    pub neighborhood_file: Option<PathBuf>,
 }
 
 /// Opens the neighborhood at `directory` of the install at `root`, as the
 /// original does before its view first shows and, if `pools.transition`
 /// is supplied, before entering a lot. Writes new characters and houses
-/// into `output` (its `Characters` and `Houses` folders must exist), and
-/// removes the imported files from its `Patch` folder.
+/// into `output` (its `Characters` and `Houses` folders must exist),
+/// saves its `Neighborhood.iff`, and removes the imported files from its
+/// `Patch` folder. `output` must be another folder than `directory` and
+/// outside `root`, which are only read: an open that would save is
+/// refused otherwise.
 /// `new_guid` supplies the Patch import's GUIDs in draw order (0x4725ff).
 /// `crt` starts at the first pool boundary, after any draws made by the
 /// original's startup, navigation and Patch import. The open advances
 /// it through the pools. The caller supplies their recorded inputs
-/// explicitly, including which files to write.
+/// explicitly, including which files to write. An open that makes a
+/// tourist family needs its name: [`open_neighborhood_naming_tourists`].
 ///
 /// The in-place write of a house's GUID table leaves some bytes as the
 /// original's heap held them ([`sims_formats::iff_write`]). `captured`
@@ -102,12 +132,35 @@ pub fn open_neighborhood(
     pools: &PoolInput,
     crt: &mut CrtRng,
 ) -> Result<(Neighborhood, Opened), BootError> {
+    let names = BTreeMap::new();
+    open_neighborhood_naming_tourists(
+        root, directory, output, new_guid, captured, pools, &names, crt,
+    )
+}
+
+/// [`open_neighborhood`], with the name each missing tourist family
+/// takes: the string of `Live.iff` STR# 160 its pool RNG draw picked
+/// (0x42b4a0 to 0x42b4d1). A string is removed once picked (0x42b4df).
+/// Only `Neighborhood.iff` (FAMs) holds it, so an open that makes a
+/// tourist family without one fails.
+#[allow(clippy::too_many_arguments)]
+pub fn open_neighborhood_naming_tourists(
+    root: &Path,
+    directory: &Path,
+    output: &Path,
+    new_guid: &mut dyn FnMut() -> u32,
+    captured: &dyn Fn(u32) -> Option<Vec<u8>>,
+    pools: &PoolInput,
+    tourist_names: &BTreeMap<u16, String>,
+    crt: &mut CrtRng,
+) -> Result<(Neighborhood, Opened), BootError> {
     let install = Install::detect(root)?;
     let (mut neighborhood, file) = Neighborhood::open_with_file(directory)?;
     // From the same read of `Neighborhood.iff` as the neighborhood, as the
     // store's import keeps them.
     let mut save_inputs = SaveInputs::from_file(&file)?;
     save_inputs.retain_families(|family| neighborhood.families.contains_key(&family));
+    let mut family_names = read_family_surnames(&file, &neighborhood.families);
     let mut index = Index::build(&install)?;
     let characters = neighborhood.characters()?;
     if let Some(characters) = &characters {
@@ -141,7 +194,8 @@ pub fn open_neighborhood(
     // The scan reads the files only when an import is pending (0x42c1d5).
     let mut patches = Vec::new();
     let mut patch_files = Vec::new();
-    let scanned = if pending(&neighborhood, install.expansions.0)? {
+    let importing = pending(&neighborhood, install.expansions.0)?;
+    let scanned = if importing {
         neighborhood.patches()?
     } else {
         Vec::new()
@@ -172,50 +226,68 @@ pub fn open_neighborhood(
     let patch = open(&mut neighborhood, &patches, &context, new_guid)?;
     patch.update_save_inputs(&mut save_inputs);
     let mut pool_crt = *crt;
-    let skeletons = if pools.people.is_empty() {
-        pools::Skeletons::default()
+    let (skeletons, mut texts) = if pools.people.is_empty() {
+        Default::default()
     } else {
-        pool_skeletons(&install, &index, &catalog, &registry)?
+        (
+            pool_skeletons(&install, &index, &catalog, &registry)?,
+            family_texts(&install)?,
+        )
     };
+    texts.tourist_names = tourist_names.clone();
     let filled = pools::fill(
         &mut neighborhood,
         &context,
         &patch,
         pools,
         &skeletons,
+        texts,
         &mut pool_crt,
     )?;
-    // Before anything is written, so that removing them can fail only on
-    // an I/O error.
-    let (used_up, canonical_output) = imported_copies(&patch, &patches, &patch_files, output)?;
-    write_imports(
-        &install, &index, &catalog, &patches, &patch, output, captured,
-    )?;
-    // The pool people's files. If one fails, the ones this open wrote
-    // are removed again, so the same inputs can be retried.
-    let mut written = Vec::new();
-    for (number, iff) in filled.files {
-        let path = output.join(format!("Characters/User{number:05}.iff"));
-        let result = std::fs::File::create_new(&path).and_then(|mut file| {
-            written.push(path.clone());
-            file.write_all(&iff.bytes)
-        });
-        if let Err(error) = result {
-            let mut message = format!("0x4722b8: {}: {error}", path.display());
-            for path in &written {
-                if let Err(error) = std::fs::remove_file(path) {
-                    message += &format!("; and removing {} failed: {error}", path.display());
-                }
-            }
-            return Err(message.into());
-        }
-    }
-    // Last, once every file is written, so a failure above leaves the
-    // copy's `Patch` folder as it was.
-    let patch_left = use_up_imported(&used_up, &canonical_output);
     carry_save_inputs(&mut save_inputs, &filled.report.renumbered, |family| {
         neighborhood.families.contains_key(&family)
     });
+    carry_family_names(&mut family_names, &patch, &filled.report, |family| {
+        neighborhood.families.contains_key(&family)
+    });
+    // Before anything is written, so that removing them can fail only on
+    // an I/O error.
+    let (used_up, canonical_output) = imported_copies(&patch, &patches, &patch_files, output)?;
+    // And what the last save writes, so that it too can fail only so.
+    let saved = if importing || filled.report.saved {
+        check_output(root, directory, &canonical_output)?;
+        let mut records = type_attribute_records(&index, &catalog)?;
+        // The reload reads the file's rows into the records (0x424b31).
+        // A record without a row keeps what the running game had: 0 for
+        // the game's first neighborhood, as here.
+        if let Some(read) = &neighborhood.type_attributes {
+            read_type_attributes(&mut records, read);
+        }
+        let mut file = neighborhood.clone();
+        file.type_attributes = Some(saved_type_attributes(&records));
+        name_made_records(&mut file, &patch, &index, &catalog);
+        Some(opened_neighborhood_iff(
+            &file,
+            &family_names,
+            &save_inputs,
+            friendship_threshold(&index, &catalog)?,
+        )?)
+    } else {
+        None
+    };
+    let mut files = import_files(&install, &index, &catalog, &patches, &patch, captured)?;
+    files.extend(filled.files.into_iter().map(|(number, iff)| OutputFile {
+        folder: "Characters",
+        name: format!("User{number:05}.iff"),
+        bytes: iff.bytes.clone(),
+        new: true,
+    }));
+    let (written, backups_left) = publish(&canonical_output, &files, saved.as_deref())?;
+    let neighborhood_file = written.and_then(|path| path.file_name().map(|name| output.join(name)));
+    // Last, once every file is written, so a failure above leaves the
+    // copy's `Patch` folder as it was.
+    let mut patch_left = use_up_imported(&used_up, &canonical_output);
+    patch_left.extend(backups_left);
     neighborhood.directory = output.to_path_buf();
     *crt = pool_crt;
     Ok((
@@ -225,6 +297,8 @@ pub fn open_neighborhood(
             patch,
             pools: filled.report,
             save_inputs,
+            family_names,
+            neighborhood_file,
         },
     ))
 }
@@ -243,17 +317,325 @@ fn carry_save_inputs(
     inputs.retain_families(kept);
 }
 
-fn write_imports(
+/// Refuses to save into the opened neighborhood itself or anywhere in the
+/// install, which are only read. `output` is canonical.
+fn check_output(root: &Path, directory: &Path, output: &Path) -> Result<(), String> {
+    let canonical = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let refuse = |why: &str| Err(format!("0x4252cc: {}: {why}", output.display()));
+    if canonical(directory)? == output {
+        return refuse("the output is the opened neighborhood itself, not a copy");
+    }
+    if output.starts_with(canonical(root)?) {
+        return refuse("the output is inside the install, not a copy");
+    }
+    Ok(())
+}
+
+/// Carries the family names through the import and the pools, in the
+/// order [`SaveInputs`] is carried: a renumbered family keeps its name,
+/// and an imported or made family takes its own.
+fn carry_family_names(
+    names: &mut BTreeMap<u16, String>,
+    patch: &patch_import::Opened,
+    pools: &OpenedPools,
+    mut kept: impl FnMut(u16) -> bool,
+) {
+    let renumber = |names: &mut BTreeMap<u16, String>, from: u16, to: u16| {
+        match names.remove(&from) {
+            Some(name) => names.insert(to, name),
+            None => names.remove(&to),
+        };
+    };
+    names.retain(|family, _| !patch.removed_families.contains(family));
+    if let Some((from, to)) = patch.renumbered {
+        renumber(names, from, to);
+    }
+    for (_, import) in &patch.imports {
+        names.insert(import.family_id, import.family_name.clone());
+    }
+    for &(from, to) in &pools.renumbered {
+        renumber(names, from, to);
+    }
+    names.extend(
+        pools
+            .family_names
+            .iter()
+            .map(|(&id, name)| (id, name.clone())),
+    );
+    names.retain(|&family, _| kept(family));
+}
+
+/// Names the records the reload made as their constructor does (+0x28,
+/// 0x423807 → 0x457e0e): the definition's file name without its
+/// extension, at most 63 bytes (the buffer's 0x40, 0x4237cf). The names
+/// are lowercase in every recorded file; where the original lowers them
+/// is not traced.
+fn name_made_records(
+    neighborhood: &mut Neighborhood,
+    patch: &patch_import::Opened,
+    index: &Index,
+    catalog: &Catalog,
+) {
+    let definitions = registry_objects(index, catalog);
+    for (&id, &place) in patch.made_records.iter().zip(&patch.made_from) {
+        let record = neighborhood
+            .neighbors
+            .iter_mut()
+            .flatten()
+            .find(|record| record.id == id && record.name.is_empty());
+        let (Some(record), Some(object)) = (record, definitions.get(place)) else {
+            continue;
+        };
+        let file = index.resources[object.resource].name();
+        let stem = file
+            .rsplit_once('.')
+            .map_or(file.as_str(), |(stem, _)| stem);
+        record.name = stem.to_ascii_lowercase().chars().take(0x3f).collect();
+    }
+}
+
+/// The type attribute records the game's registered definitions make, all
+/// zero ([`crate::program::Program::type_attributes`]). The people the
+/// open makes add none: no person definition asks for words.
+fn type_attribute_records(
+    index: &Index,
+    catalog: &Catalog,
+) -> Result<Vec<sims_sim::TypeAttributes>, BootError> {
+    let mut files = BTreeMap::new();
+    let mut records = Vec::new();
+    for object in &catalog.objects {
+        let iff = match files.entry(object.resource) {
+            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(Iff::parse(index.resources[object.resource].read()?)?)
+            }
+        };
+        let chunk = iff
+            .get(b"OBJD", object.chunk)
+            .ok_or_else(|| format!("GUID {:#010x} has no definition", object.guid))?;
+        let words = crate::program::definition_words(iff.data(chunk))?;
+        records.extend(crate::program::type_attribute_record(object.guid, &words)?);
+    }
+    Ok(records)
+}
+
+/// The friendship threshold (0x6c4398) of the global file's autonomy
+/// tuning, as [`crate::program::Program::autonomy_constants`] reads it.
+fn friendship_threshold(index: &Index, catalog: &Catalog) -> Result<i32, BootError> {
+    let iff = Iff::parse(index.resources[catalog.global].read()?)?;
+    let table = iff
+        .get(b"FCNS", crate::program::AUTONOMY_TUNING)
+        .map(|chunk| sims_formats::tuning::Constants::parse(iff.data(chunk)))
+        .transpose()?;
+    let value = table
+        .iter()
+        .flat_map(|table| &table.entries)
+        .find(|entry| entry.name.eq_ignore_ascii_case("friendship threshold"))
+        .map_or(25.0, |entry| entry.value);
+    Ok(sims_core::Ext::from_f32(sims_core::F32::from_f32(value)).to_i32_truncate())
+}
+
+/// The string tables the pools name their families from (0x4fff1b), in
+/// English. A table that does not load is empty: the family's name is
+/// then empty, except the Townies' (0x42ab12).
+fn family_texts(install: &Install) -> Result<pools::FamilyTexts, BootError> {
+    let tables = |file: &str, id: u16| -> Result<Option<Vec<String>>, BootError> {
+        let Ok(path) = install.file(file) else {
+            return Ok(None);
+        };
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let iff = Iff::parse(bytes)?;
+        let Some(chunk) = iff.get(b"STR#", id) else {
+            return Ok(None);
+        };
+        let table = StringTable::parse_chunk(iff.data(chunk), iff.resource_flags(chunk))?;
+        Ok(Some(
+            table
+                .entries
+                .iter()
+                .filter(|entry| entry.language == LANGUAGE)
+                .map(|entry| entry.text.clone())
+                .collect(),
+        ))
+    };
+    // 0x4704fa: the entry numbered from 1, or none.
+    let entry = |table: &Option<Vec<String>>, number: usize| {
+        table
+            .as_ref()
+            .and_then(|table| table.get(number - 1).cloned())
+            .unwrap_or_default()
+    };
+    const UI_TEXT: &str = "GameData/UIText.iff";
+    let townies = tables(UI_TEXT, 0xd3)?;
+    let studio = tables(UI_TEXT, 0x10f)?;
+    let magic = tables(UI_TEXT, 0x110)?;
+    Ok(pools::FamilyTexts {
+        townies: match townies {
+            None => "Townie".to_owned(),
+            table => entry(&table, 1),
+        },
+        celebrities: entry(&studio, 1),
+        fans: entry(&studio, 10),
+        magic_town: entry(&magic, 10),
+        tourists: tables("GameData/Live.iff", 0xa0)?.unwrap_or_default(),
+        tourist_names: BTreeMap::new(),
+    })
+}
+
+/// A file the open writes into a folder of its output.
+struct OutputFile {
+    folder: &'static str,
+    name: String,
+    bytes: Vec<u8>,
+    /// Whether the output must not have the file yet (0x4722b8).
+    new: bool,
+}
+
+/// Writes `files` and then `neighborhood` (as `Neighborhood.iff`) into
+/// `output`, which is canonical, all or none: each file is written beside
+/// its place first (`*.opening`), then put there, the file it replaces
+/// kept as `*.replaced` until the end. On a failure every file goes back.
+/// A file that already has either name is refused before anything is
+/// written, and is left alone.
+/// A file is never written through a link: a folder must be a real folder
+/// of `output`, a file that is there must be a plain file, and it is
+/// replaced, not written into, so another hard link of it keeps its bytes.
+/// Returns the path of `Neighborhood.iff`, and the backups that could not
+/// be removed.
+///
+/// This does not guard against another process changing `output`
+/// meanwhile.
+#[allow(clippy::type_complexity)]
+fn publish(
+    output: &Path,
+    files: &[OutputFile],
+    neighborhood: Option<&[u8]>,
+) -> Result<(Option<PathBuf>, Vec<(PathBuf, String)>), BootError> {
+    let beside = |path: &Path, suffix: &str| {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(suffix);
+        path.with_file_name(name)
+    };
+    let absent = |path: &Path| match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+        Ok(_) => Ok(false),
+    };
+    // (the file's place, whether a file is replaced there)
+    let mut places: Vec<(PathBuf, bool)> = Vec::new();
+    for file in files {
+        let folder = output.join(file.folder);
+        let real = std::fs::symlink_metadata(&folder)
+            .map_err(|error| format!("{}: {error}", folder.display()))?
+            .file_type()
+            .is_dir();
+        if !real {
+            return Err(format!("{}: not a folder of the output", folder.display()).into());
+        }
+        let path = folder.join(&file.name);
+        let replaces = !absent(&path)?;
+        if replaces && file.new {
+            return Err(format!("0x4722b8: {}: the file exists", path.display()).into());
+        }
+        if replaces
+            && !std::fs::symlink_metadata(&path)
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .file_type()
+                .is_file()
+        {
+            return Err(format!("{}: not a plain file", path.display()).into());
+        }
+        for suffix in [".replaced", ".opening"] {
+            if !absent(&beside(&path, suffix))? {
+                return Err(format!(
+                    "{}: a file an earlier open left is in the way",
+                    beside(&path, suffix).display()
+                )
+                .into());
+            }
+        }
+        if places.iter().any(|(have, _)| *have == path) {
+            return Err(format!("{}: written twice", path.display()).into());
+        }
+        places.push((path, replaces));
+    }
+
+    let mut staged = 0;
+    let mut published = 0;
+    let mut backed_up = 0;
+    let result = (|| -> Result<Option<PathBuf>, String> {
+        for (file, (path, _)) in files.iter().zip(&places) {
+            let temporary = beside(path, ".opening");
+            let at = |error: std::io::Error| format!("{}: {error}", temporary.display());
+            let mut out = std::fs::File::create_new(&temporary).map_err(at)?;
+            staged += 1;
+            out.write_all(&file.bytes)
+                .and_then(|()| out.sync_all())
+                .map_err(at)?;
+        }
+        for (path, replaces) in &places {
+            let at = |error: std::io::Error| format!("{}: {error}", path.display());
+            if *replaces {
+                std::fs::rename(path, beside(path, ".replaced")).map_err(at)?;
+            }
+            backed_up += 1;
+            std::fs::rename(beside(path, ".opening"), path).map_err(at)?;
+            published += 1;
+        }
+        neighborhood
+            .map(|bytes| {
+                write_neighborhood_iff(output, bytes).map_err(|error| format!("0x4252cc: {error}"))
+            })
+            .transpose()
+    })();
+    match result {
+        Ok(path) => {
+            let mut left = Vec::new();
+            for (path, _) in places.iter().filter(|(_, replaces)| *replaces) {
+                let backup = beside(path, ".replaced");
+                if let Err(error) = std::fs::remove_file(&backup) {
+                    left.push((backup, error.to_string()));
+                }
+            }
+            Ok((path, left))
+        }
+        Err(mut message) => {
+            let mut undo = |what: &Path, result: std::io::Result<()>| {
+                if let Err(error) = result {
+                    message += &format!("; and undoing {} failed: {error}", what.display());
+                }
+            };
+            for (place, (path, replaces)) in places.iter().enumerate().rev() {
+                if place < backed_up && *replaces {
+                    undo(path, std::fs::rename(beside(path, ".replaced"), path));
+                } else if place < published {
+                    undo(path, std::fs::remove_file(path));
+                }
+                if (published..staged).contains(&place) {
+                    let temporary = beside(path, ".opening");
+                    undo(&temporary, std::fs::remove_file(&temporary));
+                }
+            }
+            Err(message.into())
+        }
+    }
+}
+
+/// The files the imports write: each made character's and each imported
+/// house's.
+fn import_files(
     install: &Install,
     index: &Index,
     catalog: &Catalog,
     patches: &[Patch],
     opened: &patch_import::Opened,
-    output: &Path,
     captured: &dyn Fn(u32) -> Option<Vec<u8>>,
-) -> Result<(), BootError> {
+) -> Result<Vec<OutputFile>, BootError> {
+    let mut files = Vec::new();
     if opened.imports.is_empty() {
-        return Ok(());
+        return Ok(files);
     }
     let wardrobe = ImportWardrobe::load(install)?;
     for (name, import) in &opened.imports {
@@ -268,9 +650,12 @@ fn write_imports(
             let template = Iff::parse(index.resources[definition.resource].read()?)?;
             let mut resources = clone_character(&template, character, guid, &patch.file)?;
             refresh_outfits(&mut resources, &wardrobe)?;
-            let path = output.join(format!("Characters/User{:05}.iff", character.file));
-            std::fs::write(&path, write(&resources)?)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
+            files.push(OutputFile {
+                folder: "Characters",
+                name: format!("User{:05}.iff", character.file),
+                bytes: write(&resources)?,
+                new: false,
+            });
         }
         if let Some(lot) = &import.lot {
             let table = lot
@@ -297,11 +682,15 @@ fn write_imports(
                     None => ZEROS.get(..range.len()),
                 },
             )?;
-            let path = output.join(format!("Houses/House{:02}.iff", lot.house));
-            std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+            files.push(OutputFile {
+                folder: "Houses",
+                name: format!("House{:02}.iff", lot.house),
+                bytes,
+                new: false,
+            });
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// A scanned `Patch` file: where the output copy has it, where it was
@@ -366,7 +755,7 @@ fn check_copy(file: &PatchFile, output: &Path) -> Result<Option<PathBuf>, String
 
 /// Uses up each imported `*.FAM` file in the output copy (0x429947 to
 /// 0x429a82), as [`imported_copies`] listed them. A housed family's file
-/// was moved onto its house file, which [`write_imports`] has written in
+/// was moved onto its house file, which the open has written in
 /// its place; a houseless family's was deleted (0x429a75 → 0x5b98d5).
 /// Either way the file is gone from `Patch`.
 ///
@@ -486,6 +875,158 @@ mod tests {
             inputs.uninitialized.family_names,
             BTreeMap::from([(4002, 7)])
         );
+    }
+
+    #[test]
+    fn family_names_follow_the_imports_and_the_pools() {
+        let name = |text: &str| text.to_owned();
+        let mut names = BTreeMap::from([
+            (5, name("Five")),
+            (9, name("Gone")),
+            (2000, name("Moved")),
+            (4000, name("Strays")),
+            // Deleted, and its ID made again by a pool with no name.
+            (3000, name("Deleted")),
+        ]);
+        let patch = patch_import::Opened {
+            removed_families: vec![9, 3000],
+            renumbered: Some((4000, 4001)),
+            ..Default::default()
+        };
+        let pools = OpenedPools {
+            renumbered: vec![(2000, 4002)],
+            family_names: BTreeMap::from([(2000, name("Pool"))]),
+            ..OpenedPools::default()
+        };
+        let kept = [5, 2000, 3000, 4001, 4002];
+        carry_family_names(&mut names, &patch, &pools, |family| kept.contains(&family));
+        assert_eq!(
+            names,
+            BTreeMap::from([
+                (5, name("Five")),
+                (2000, name("Pool")),
+                (4001, name("Strays")),
+                (4002, name("Moved")),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_save_goes_only_into_a_copy_outside_the_install() {
+        let top = std::env::temp_dir().join(format!("sims-open-output-{}", std::process::id()));
+        let (root, copy) = (top.join("install"), top.join("copy"));
+        let (source, other) = (root.join("UserData2"), root.join("UserData3"));
+        let outside = top.join("neighborhood");
+        for directory in [&source, &other, &copy, &outside] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let check = |directory: &Path, output: &Path| {
+            check_output(&root, directory, &std::fs::canonicalize(output).unwrap())
+        };
+        assert_eq!(check(&source, &copy), Ok(()));
+        assert_eq!(check(&outside, &copy), Ok(()));
+        for directory in [&source, &outside] {
+            assert!(check(directory, directory).unwrap_err().contains("itself"));
+        }
+        assert!(check(&source, &other).unwrap_err().contains("inside"));
+        assert!(check(&outside, &root).unwrap_err().contains("inside"));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the paths go into a sorted map")]
+    fn the_files_of_an_open_go_out_together_or_not_at_all() {
+        let top = std::env::temp_dir().join(format!("sims-open-publish-{}", std::process::id()));
+        let (output, elsewhere) = (top.join("output"), top.join("elsewhere"));
+        for directory in [
+            &output.join("Houses"),
+            &output.join("Characters"),
+            &elsewhere,
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+        }
+        let file = |folder: &'static str, name: &str, new: bool| OutputFile {
+            folder,
+            name: name.to_owned(),
+            bytes: b"after".to_vec(),
+            new,
+        };
+        let listing = || {
+            let mut found = BTreeMap::new();
+            for folder in ["", "Houses", "Characters"] {
+                for entry in std::fs::read_dir(output.join(folder)).unwrap() {
+                    let path = entry.unwrap().path();
+                    if path.is_file() {
+                        found.insert(path.clone(), std::fs::read(&path).unwrap());
+                    }
+                }
+            }
+            found
+        };
+        // House05 is another name of a file elsewhere.
+        let house = output.join("Houses/House05.iff");
+        std::fs::write(elsewhere.join("House05.iff"), b"before").unwrap();
+        std::fs::hard_link(elsewhere.join("House05.iff"), &house).unwrap();
+        std::fs::write(output.join("Neighborhood.iff"), b"before").unwrap();
+        let files = [
+            file("Characters", "User00001.iff", true),
+            file("Houses", "House05.iff", false),
+        ];
+
+        // The neighborhood's save fails last: every file goes back.
+        std::fs::create_dir(output.join("NTemp.iff")).unwrap();
+        let before = listing();
+        assert!(publish(&output, &files, Some(b"after")).is_err());
+        assert_eq!(listing(), before);
+        std::fs::remove_dir(output.join("NTemp.iff")).unwrap();
+
+        // A new file never replaces one.
+        std::fs::write(output.join("Characters/User00002.iff"), b"before").unwrap();
+        let before = listing();
+        let taken = [
+            file("Houses", "House05.iff", false),
+            file("Characters", "User00002.iff", true),
+        ];
+        assert!(publish(&output, &taken, Some(b"after")).is_err());
+        assert_eq!(listing(), before);
+
+        // A file that has one of the names used on the way is left alone.
+        for name in [
+            "Houses/House05.iff.opening",
+            "Characters/User00001.iff.replaced",
+        ] {
+            std::fs::write(output.join(name), b"someone's").unwrap();
+            let before = listing();
+            assert!(publish(&output, &files, Some(b"after")).is_err());
+            assert_eq!(listing(), before);
+            std::fs::remove_file(output.join(name)).unwrap();
+        }
+
+        // A replaced file's other name keeps its bytes.
+        let (saved, left) = publish(&output, &files, Some(b"after")).unwrap();
+        assert_eq!(saved, Some(output.join("Neighborhood.iff")));
+        assert!(left.is_empty());
+        assert_eq!(std::fs::read(&house).unwrap(), b"after");
+        assert_eq!(
+            std::fs::read(elsewhere.join("House05.iff")).unwrap(),
+            b"before"
+        );
+        assert_eq!(listing().len(), 4);
+
+        // A folder that is a link is not written through.
+        #[cfg(unix)]
+        {
+            let linked = top.join("linked");
+            std::fs::create_dir_all(linked.join("Characters")).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, linked.join("Houses")).unwrap();
+            assert!(publish(&linked, &files, None).is_err());
+            assert_eq!(
+                std::fs::read(elsewhere.join("House05.iff")).unwrap(),
+                b"before"
+            );
+            assert!(!linked.join("Characters/User00001.iff").exists());
+        }
+        std::fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]
