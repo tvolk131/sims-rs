@@ -1,8 +1,10 @@
 //! The screenshot ratchet: the frames this game draws of the Goth house,
-//! compared pixel for pixel with frozen screenshots of the original.
+//! and of the lots its family travels to, compared pixel for pixel with
+//! frozen screenshots of the original.
 //!
 //! The scenes are in `ratchet.txt` beside this file. Each gives the tick
-//! and camera, whether the game is paused (plus optional `paused_ticks`,
+//! and camera, the trip it is reached by if it is not on the Goth house
+//! (below), whether the game is paused (plus optional `paused_ticks`,
 //! partial scheduler passes run while paused before drawing the frame) and
 //! whether the panel's strip is open, the original's screenshot and its
 //! SHA-256, the SHA-256 of our frame, the regions left out (each with its
@@ -91,16 +93,27 @@
 //! A pixel matches when both colours are the same in 16-bit colour (5, 6
 //! and 5 bits), which is what the original draws in.
 //!
+//! A scene with `trip` is on another lot. The Goth house opens in a
+//! neighborhood whose saves go to a new folder under the system's
+//! temporary folder (removed after the run), runs to the trip's home
+//! tick, and sends one of its people away by the trip's transport; the
+//! destination's clock is then set to the trip's hour, the original's at
+//! its arrival, and the scene's `tick` counts the destination's ticks
+//! from its load. The scenes of one trip share its lot, in tick order,
+//! after every Goth house scene.
+//!
 //! The test has its own harness (`harness = false`), so the skip and the
 //! table of shares are printed even when it passes.
 
 use sha2::{Digest, Sha256};
 use sims_game::game::goth_house;
+use sims_game::neighborhood::NeighborhoodShell;
 use sims_game::{Game, Options};
 use sims_render::{Camera, Canvas, Walls, Zoom};
 use sims_ui::command::Command;
 use sims_ui::hud::Kind;
 use sims_vm::boot::Frames;
+use sims_vm::travel::{TravelParty, TravelRequest, TravelTransport};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -112,7 +125,7 @@ const HEIGHT: usize = 600;
 const CLASSES: [&str; 5] = ["frame", "surface", "objects", "people", "panel"];
 /// The scenes the manifest must keep: removing one is not a way to pass.
 /// A PR that adds a scene adds its name here.
-const BASELINE: [&str; 8] = [
+const BASELINE: [&str; 11] = [
     "near-r2-0712-bench",
     "near-r2-0805",
     "far-r0-cut-0816",
@@ -121,6 +134,9 @@ const BASELINE: [&str; 8] = [
     "near-r3-down-0816",
     "near-r0-up-0816",
     "night-far-r0-cut-2153",
+    "lot96-fair-1016",
+    "lot96-vendor-1031",
+    "lot96-vendor-1046",
 ];
 
 fn manifest_path() -> PathBuf {
@@ -698,13 +714,210 @@ fn self_check() -> Result<(), String> {
             ));
         }
     }
+    let want = Trip {
+        house: 96,
+        person: 18,
+        home_tick: 30,
+        hour: 10,
+    };
+    for (trip, paused_ticks, want_trip, want_err) in [
+        (None, None, None, None),
+        (Some("magic-hole 96 18 30 10"), None, Some(want), None),
+        (Some("magic-hole  96 18 30 10"), None, Some(want), None),
+        (
+            Some("magic-hole 96 18 30 23"),
+            None,
+            Some(Trip { hour: 23, ..want }),
+            None,
+        ),
+        (
+            Some("magic-hole 96 18 30 24"),
+            None,
+            None,
+            Some("`trip` hour"),
+        ),
+        (
+            Some("magic-hole 96 18 30 -1"),
+            None,
+            None,
+            Some("`trip` hour"),
+        ),
+        (
+            Some("magic-hole 96 18 30"),
+            None,
+            None,
+            Some("a transport, a house"),
+        ),
+        (
+            Some("magic-hole 96 18 30 10 1"),
+            None,
+            None,
+            Some("a transport, a house"),
+        ),
+        (
+            Some("downtown-cab 96 18 30 10"),
+            None,
+            None,
+            Some("only magic-hole"),
+        ),
+        (
+            Some("magic-hole 96 65536 30 10"),
+            None,
+            None,
+            Some("`trip` person"),
+        ),
+        (
+            Some("magic-hole 4294967296 18 30 10"),
+            None,
+            None,
+            Some("`trip` house"),
+        ),
+        (
+            Some("magic-hole 96 18 x 10"),
+            None,
+            None,
+            Some("`trip` home tick"),
+        ),
+        (
+            Some("magic-hole 96 18 30 10"),
+            Some("1"),
+            None,
+            Some("not run on a trip"),
+        ),
+        (Some("magic-hole 96 18 30 10"), Some("0"), Some(want), None),
+    ] {
+        let mut fields = vec![
+            (0, "tick", "1"),
+            (1, "zoom", "far"),
+            (2, "rotation", "0"),
+            (3, "level", "1"),
+            (4, "origin", "0 0"),
+            (5, "walls", "up"),
+            (6, "paused", "yes"),
+            (7, "strip", "no"),
+            (8, "original", original.as_str()),
+            (9, "ours", hash.as_str()),
+            (10, "floors", "frame 1.00"),
+        ];
+        if let Some(value) = trip {
+            fields.push((11, "trip", value));
+        }
+        if let Some(value) = paused_ticks {
+            fields.push((12, "paused_ticks", value));
+        }
+        match (scene("a", &fields), want_err) {
+            (Ok(s), None) if s.trip == want_trip => {}
+            (Err(e), Some(want)) if e.contains(want) => {}
+            (got, _) => {
+                return Err(format!(
+                    "scene with trip={trip:?}, paused_ticks={paused_ticks:?} gives {:?}, want \
+                     trip={want_trip:?} err={want_err:?}",
+                    got.map(|s| s.trip)
+                ));
+            }
+        }
+    }
+    let at_zero = [
+        (0, "trip", "magic-hole 96 18 30 10"),
+        (1, "tick", "0"),
+        (2, "zoom", "far"),
+        (3, "rotation", "0"),
+        (4, "level", "1"),
+        (5, "origin", "0 0"),
+        (6, "walls", "up"),
+        (7, "paused", "yes"),
+        (8, "strip", "no"),
+        (9, "original", original.as_str()),
+        (10, "ours", hash.as_str()),
+        (11, "floors", "frame 1.00"),
+    ];
+    match scene("a", &at_zero) {
+        Err(e) if e.contains("at least one tick") => {}
+        other => {
+            return Err(format!(
+                "trip scene at tick 0 gives {:?}, want `at least one tick`",
+                other.map(|s| s.trip)
+            ));
+        }
+    }
+    let twice = [
+        (0, "trip", "magic-hole 96 18 30 10"),
+        (1, "trip", "magic-hole 96 18 30 10"),
+        (2, "tick", "1"),
+        (3, "zoom", "far"),
+        (4, "rotation", "0"),
+        (5, "level", "1"),
+        (6, "origin", "0 0"),
+        (7, "walls", "up"),
+        (8, "paused", "yes"),
+        (9, "strip", "no"),
+        (10, "original", original.as_str()),
+        (11, "ours", hash.as_str()),
+        (12, "floors", "frame 1.00"),
+    ];
+    match scene("a", &twice) {
+        Err(e) if e.contains("given twice") => {}
+        other => {
+            return Err(format!(
+                "scene with two trips gives {:?}, want `given twice`",
+                other.map(|s| s.trip)
+            ));
+        }
+    }
     Ok(())
+}
+
+/// How a scene off the Goth house is reached: `trip = magic-hole <house>
+/// <person> <home tick> <hour>`. The Goth house runs to `home_tick`, its
+/// object `person` leaves alone through the Magic Town hole for
+/// `house`, and the destination's clock is set to `hour`:00.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Trip {
+    house: u32,
+    person: u16,
+    home_tick: u32,
+    hour: u8,
+}
+
+impl Trip {
+    fn parse(name: &str, value: &str) -> Result<Trip, String> {
+        let words: Vec<&str> = value.split_whitespace().collect();
+        let [transport, house, person, home_tick, hour] = words[..] else {
+            return Err(format!(
+                "{name}: `trip` is a transport, a house, a person, a home tick and an hour"
+            ));
+        };
+        if transport != "magic-hole" {
+            return Err(format!(
+                "{name}: `trip` transport {transport:?}: only magic-hole is known"
+            ));
+        }
+        let number = |what: &str, word: &str| -> Result<u64, String> {
+            word.parse()
+                .map_err(|_| format!("{name}: `trip` {what}: {word:?}"))
+        };
+        let hour = u8::try_from(number("hour", hour)?)
+            .ok()
+            .filter(|h| *h < 24)
+            .ok_or(format!("{name}: `trip` hour {hour:?} is not 0 to 23"))?;
+        Ok(Trip {
+            house: u32::try_from(number("house", house)?)
+                .map_err(|e| format!("{name}: `trip` house: {e}"))?,
+            person: u16::try_from(number("person", person)?)
+                .map_err(|e| format!("{name}: `trip` person: {e}"))?,
+            home_tick: u32::try_from(number("home tick", home_tick)?)
+                .map_err(|e| format!("{name}: `trip` home tick: {e}"))?,
+            hour,
+        })
+    }
 }
 
 /// One scene of the manifest.
 #[derive(Debug)]
 struct Scene {
     name: String,
+    /// The trip to the scene's lot; none for the Goth house.
+    trip: Option<Trip>,
     tick: u32,
     paused_ticks: u32,
     camera: Camera,
@@ -813,8 +1026,9 @@ fn hundredths(word: &str) -> Option<u32> {
 }
 
 fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
-    const KEYS: [&str; 14] = [
+    const KEYS: [&str; 15] = [
         "about",
+        "trip",
         "tick",
         "paused_ticks",
         "zoom",
@@ -963,9 +1177,26 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         }
         None => 0,
     };
+    let trip = match fields.iter().find(|f| f.1 == "trip") {
+        Some((_, _, value)) => Some(Trip::parse(name, value)?),
+        None => None,
+    };
+    if trip.is_some() && paused_ticks != 0 {
+        return Err(format!("{name}: `paused_ticks` is not run on a trip"));
+    }
+    let tick =
+        u32::try_from(number("tick", get("tick")?.1)?).map_err(|e| format!("{name}: {e}"))?;
+    // Setting the hour changes the time of day, and the drawn lot takes it
+    // up on the next tick the game runs.
+    if trip.is_some() && tick == 0 {
+        return Err(format!(
+            "{name}: a trip scene runs at least one tick (`tick` 0)"
+        ));
+    }
     Ok(Scene {
         name: name.to_string(),
-        tick: u32::try_from(number("tick", get("tick")?.1)?).map_err(|e| format!("{name}: {e}"))?,
+        trip,
+        tick,
         paused_ticks,
         camera,
         paused,
@@ -1129,6 +1360,95 @@ fn open_goth(install: &Path) -> Result<Game, String> {
     game.resize([WIDTH as i32, HEIGHT as i32]);
     Ok(game)
 }
+
+/// A trip's destination, open in a neighborhood whose saves are in a
+/// folder of its own, removed when it is dropped.
+struct TripLot {
+    trip: Trip,
+    // Declared before the folder, so the shell (and its save store) is
+    // dropped first.
+    shell: NeighborhoodShell,
+    _dir: TempDir,
+}
+
+/// A folder removed when this is dropped, on an error or a panic too.
+struct TempDir(PathBuf);
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl TripLot {
+    /// Opens the Goth house in a new neighborhood, runs it to the trip's
+    /// home tick and travels.
+    fn open(install: &Path, trip: Trip) -> Result<TripLot, String> {
+        let mut n = 0;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("ratchet-trip-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TempDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
+                Err(e) => return Err(format!("{dir:?}: {e}")),
+            }
+        };
+        let shell = NeighborhoodShell::open(
+            install.to_path_buf(),
+            dir.0.join("saves.redb"),
+            1,
+            // Play mode, as the player's game runs: a destination's
+            // people reach scripts that are not ported, and play mode
+            // resets the thread where the strict run would stop the lot.
+            true,
+            vec![3],
+            Frames::default(),
+        );
+        let mut lot = TripLot {
+            trip,
+            shell: shell.map_err(|e| format!("the neighborhood does not open: {e}"))?,
+            _dir: dir,
+        };
+        let shell = &mut lot.shell;
+        shell.resize([WIDTH as i32, HEIGHT as i32]);
+        shell
+            .enter_lot(GOTH_HOUSE)
+            .map_err(|e| format!("the Goth house does not open: {e}"))?;
+        let home = shell.game_mut().ok_or("no home lot is open")?;
+        run_to(home, trip.home_tick)?;
+        let guid = home
+            .lot()
+            .world()
+            .objects
+            .get(&trip.person)
+            .filter(|o| o.person.is_some())
+            .ok_or(format!("the Goth house has no person {}", trip.person))?
+            .guid;
+        let request = TravelRequest::magic_town(
+            trip.house,
+            TravelParty::Single { sim_guid: guid },
+            TravelTransport::MagicHole,
+        );
+        shell
+            .depart_to_destination(request)
+            .map_err(|e| format!("the trip to house {} fails: {e}", trip.house))?;
+        if shell.active_lot_house() != Some(trip.house) {
+            return Err(format!("the trip did not reach house {}", trip.house));
+        }
+        let game = shell.game_mut().ok_or("no destination lot is open")?;
+        game.lot_mut()
+            .set_hour(trip.hour)
+            .map_err(|e| format!("the destination's clock does not set: {e:?}"))?;
+        Ok(lot)
+    }
+
+    fn game(&mut self) -> &mut Game {
+        self.shell.game_mut().expect("the trip's lot stays open")
+    }
+}
+
+/// The Goth house's number in the neighborhood.
+const GOTH_HOUSE: u32 = 5;
 
 /// Runs the lot on to `tick`, answering each dialog with its first
 /// button.
@@ -1339,7 +1659,9 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
 
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut order: Vec<usize> = (0..scenes.len()).collect();
-    order.sort_by_key(|&i| (scenes[i].tick, scenes[i].paused_ticks));
+    // The Goth house's scenes first, then each trip's, in tick order.
+    order.sort_by_key(|&i| (scenes[i].trip, scenes[i].tick, scenes[i].paused_ticks));
+    let mut trip_lot: Option<TripLot> = None;
     let mut failures = Vec::new();
     println!(
         "ratchet: {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}",
@@ -1349,7 +1671,34 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
         let scene = &scenes[i];
         let name = &scene.name;
         let starting = config.new.contains(name);
-        let (active_game, canvas) = if scene.paused_ticks == 0 {
+        let (active_game, canvas) = if let Some(trip) = scene.trip {
+            if trip_lot.as_ref().is_none_or(|t| t.trip != trip) {
+                // The last trip's folder goes before the next is made.
+                drop(trip_lot.take());
+                trip_lot =
+                    Some(TripLot::open(install, trip).map_err(|e| fail(format!("{name}: {e}")))?);
+            }
+            let game = trip_lot.as_mut().expect("the trip's lot").game();
+            run_to(game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
+            // The camera and the strip move the view's rotation and centre,
+            // which the simulation reads. Put them back after the frame, so
+            // the trip's later scenes run the same whatever this one looked
+            // at.
+            let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
+            game.view.camera = scene.camera;
+            set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
+            if scene.paused {
+                game.toggle_pause();
+            }
+            game.render();
+            let canvas = game.canvas().clone();
+            if scene.paused {
+                game.toggle_pause();
+            }
+            game.lot_mut().set_view_rotation(rotation);
+            game.lot_mut().set_view_centre(centre);
+            (&*game, canvas)
+        } else if scene.paused_ticks == 0 {
             if matches!(paused_branch, Some((tick, _, _)) if tick != scene.tick) {
                 paused_branch = None;
             }
