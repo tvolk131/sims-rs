@@ -816,9 +816,12 @@ impl Advertisement {
 /// of the object the application's first field points to, today's at
 /// +0x60. Every tenth tick, each awake member of the household who is not
 /// hidden adds a sample (0x4165e3, from the person's tick). The day's
-/// rollover moves today into the history (0x41637f), which is not ported.
+/// rollover moves today into the history (signal 0xdc at 0x41637f, the
+/// case at 0x416453; `sims-vm`'s `daily`), and a move-in, an eviction and
+/// a bulldoze fill the five earlier days and clear today (0x4165f3).
 ///
-/// Nothing that is ported reads them.
+/// The House panel's Layout rating reads the sums over the six pairs
+/// (0x4166ee..0x41674f; [`HouseUsage::totals`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HouseUsage {
     /// The five earlier days, the most recent first.
@@ -844,6 +847,24 @@ impl HouseUsage {
             self.today.routing = self.today.routing.wrapping_add(1);
         }
         self.today.total = self.today.total.wrapping_add(1);
+    }
+
+    /// The six pairs in the original's order in memory: the five earlier
+    /// days (+0x38..+0x5c), the most recent first, then today (+0x60, +0x64).
+    pub fn days(&self) -> [Usage; 6] {
+        let [a, b, c, d, e] = self.history;
+        [a, b, c, d, e, self.today]
+    }
+
+    /// The sums of the six pairs, as the Layout rating adds them
+    /// (0x4166ee..0x416706): both wrap at 32 bits.
+    pub fn totals(&self) -> Usage {
+        self.days()
+            .into_iter()
+            .fold(Usage::default(), |sum, day| Usage {
+                total: sum.total.wrapping_add(day.total),
+                routing: sum.routing.wrapping_add(day.routing),
+            })
     }
 }
 
@@ -1223,6 +1244,13 @@ impl World {
     pub fn seed_from_host_clock(&mut self, readings: [u32; 2]) {
         self.lot_rng = GameRng::from_state(readings[0]);
         self.global_rng = GameRng::from_state(readings[1]);
+    }
+
+    /// The lot's routing history (+0x38..+0x64 of the object the
+    /// application's first field points to), which the House panel's
+    /// Layout rating reads. It is [`World::usage`], read only.
+    pub fn routing_history(&self) -> &HouseUsage {
+        &self.usage
     }
 
     /// Reads a house's usage counts from its house model (HOUS 1;

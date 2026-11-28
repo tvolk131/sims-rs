@@ -1318,6 +1318,45 @@ impl StoredNeighborhood {
             .collect()
     }
 
+    /// Deletes each family other than family 0 that has no members, as the
+    /// native house load does right after its reload (0x428071 to
+    /// 0x4280b1: the family is taken out of its house, then 0x425efb
+    /// deletes it). Its lot is vacant afterwards and its money is gone; the
+    /// members' records are left alone. Returns the IDs deleted.
+    pub fn remove_empty_families(&mut self) -> Vec<u16> {
+        let removed: Vec<u16> = self
+            .families
+            .iter()
+            .filter(|&(&id, family)| id != 0 && family.members.is_empty())
+            .map(|(&id, _)| id)
+            .collect();
+        self.families
+            .retain(|&id, family| id == 0 || !family.members.is_empty());
+        self.family_surnames
+            .retain(|id, _| self.families.contains_key(id));
+        removed
+    }
+
+    /// [`Self::remove_empty_families`], also deleting a family none of
+    /// whose members has a record: the reload takes a member without one
+    /// out of its family (0x424806) before the house load looks for
+    /// families with no members (0x428071).
+    pub fn remove_families_without_records(&mut self) -> Vec<u16> {
+        let recorded: BTreeSet<u32> = self.neighbors.iter().flatten().map(|r| r.guid).collect();
+        let removed: Vec<u16> = self
+            .families
+            .iter()
+            .filter(|&(&id, family)| {
+                id != 0 && !family.members.iter().any(|guid| recorded.contains(guid))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        self.families.retain(|id, _| !removed.contains(id));
+        self.family_surnames
+            .retain(|id, _| self.families.contains_key(id));
+        removed
+    }
+
     /// Returns the persisted household surname for `family_id`, if any.
     #[must_use]
     pub fn family_surname(&self, family_id: u16) -> Option<&str> {
@@ -1561,10 +1600,7 @@ impl StoredNeighborhood {
         // Drop any non-zero family that now has zero members (matching
         // `0x425efb` when the last member dies or moves out via Generic Sims
         // Call 6) so empty households never persist or block other lot loads.
-        self.families
-            .retain(|&id, family| id == 0 || !family.members.is_empty());
-        self.family_surnames
-            .retain(|id, _| self.families.contains_key(id));
+        self.remove_empty_families();
 
         // 4. TATT (0x425455 → 0x43e0be): merge updated world type attributes.
         if !world.type_attributes.is_empty() {
@@ -1641,7 +1677,10 @@ pub(crate) fn neighborhood_iff_path(directory: &Path) -> Option<PathBuf> {
 /// every family present in `families`. Missing or unreadable `FAMs` chunks are
 /// skipped non-fatally so synthetic or minimal neighborhood fixtures still
 /// import cleanly.
-fn read_family_surnames(file: &[u8], families: &BTreeMap<u16, Family>) -> BTreeMap<u16, String> {
+pub fn read_family_surnames(
+    file: &[u8],
+    families: &BTreeMap<u16, Family>,
+) -> BTreeMap<u16, String> {
     let mut surnames = BTreeMap::new();
     let Ok(iff) = Iff::parse(file.to_vec()) else {
         return surnames;
@@ -3089,6 +3128,27 @@ impl NeighborhoodStore {
         remove_character_files: &[String],
         character_files: &[(String, Vec<u8>)],
     ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
+        self.save_lots_neighborhood_and_characters_checked(
+            id,
+            &[(house, lot_bytes)],
+            expected,
+            state,
+            remove_character_files,
+            character_files,
+        )
+    }
+
+    /// [`Self::save_lot_neighborhood_and_characters_checked`] for any
+    /// number of saved lots (house, bytes), all in the one transaction.
+    pub fn save_lots_neighborhood_and_characters_checked(
+        &self,
+        id: &str,
+        lots: &[(u32, &[u8])],
+        expected: Option<(u128, u64)>,
+        state: &StoredNeighborhood,
+        remove_character_files: &[String],
+        character_files: &[(String, Vec<u8>)],
+    ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
         let mut seen_names: BTreeSet<&str> = BTreeSet::new();
         for (filename, _) in character_files {
             if filename.is_empty() {
@@ -3168,7 +3228,9 @@ impl NeighborhoodStore {
             }
             let encoded = committed.encode();
             let mut lot_table = txn.open_table(NEIGHBORHOOD_LOTS).map_err(store)?;
-            lot_table.insert((id, house), lot_bytes).map_err(store)?;
+            for &(house, lot_bytes) in lots {
+                lot_table.insert((id, house), lot_bytes).map_err(store)?;
+            }
             nh_table.insert(id, encoded.as_slice()).map_err(store)?;
             if !remove_character_files.is_empty() || !character_files.is_empty() {
                 let mut char_table = txn.open_table(NEIGHBORHOOD_CHARACTERS).map_err(store)?;

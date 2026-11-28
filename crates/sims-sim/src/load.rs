@@ -5,12 +5,28 @@
 //! lists every step of the original's lot load in order; the ones that run
 //! scripts live in `sims-vm`.
 
-use crate::{FULL_SIZE, MagicHistory, Object, World};
+use crate::{FULL_SIZE, MagicHistory, Object, TypeAttributes, World};
 use serde::{Deserialize, Serialize};
 use sims_content::{SurfaceCatalog, Surfaces};
 use sims_formats::lot::{Array, SurfaceMapping};
 use sims_formats::tatt::Tatt;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Reads saved type attributes into `records` (0x43e0f0), as
+/// [`World::read_type_attributes`] says.
+pub fn read_type_attributes(records: &mut [TypeAttributes], saved: &Tatt) {
+    for row in &saved.entries {
+        let record = records.iter_mut().find(|r| r.guid == row.guid);
+        let capacity = record.as_ref().map_or(128, |r| r.values.len());
+        if row.values.len() > capacity {
+            return;
+        }
+        if let Some(record) = record {
+            record.values[..row.values.len()].copy_from_slice(&row.values);
+            record.values[row.values.len()..].fill(0);
+        }
+    }
+}
 
 /// What the running game, rather than the house file, supplies to a lot
 /// load.
@@ -546,17 +562,7 @@ impl World {
     /// Ported from the old prototype's `State::load`
     /// (legacy/crates/sims-vm/src/resource_storage.rs).
     pub fn read_type_attributes(&mut self, saved: &Tatt) {
-        for row in &saved.entries {
-            let record = self.type_attributes.iter_mut().find(|r| r.guid == row.guid);
-            let capacity = record.as_ref().map_or(128, |r| r.values.len());
-            if row.values.len() > capacity {
-                return;
-            }
-            if let Some(record) = record {
-                record.values[..row.values.len()].copy_from_slice(&row.values);
-                record.values[row.values.len()..].fill(0);
-            }
-        }
+        read_type_attributes(&mut self.type_attributes, saved);
     }
 
     /// Reads a house's lot arrays onto the lot (0x478599): each array in

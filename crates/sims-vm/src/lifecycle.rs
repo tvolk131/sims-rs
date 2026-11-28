@@ -945,6 +945,27 @@ fn finish_selection_for_lifecycle(
     Ok(())
 }
 
+/// The end of the household selection for a vacant lot
+/// ([`finish_selection_for_lifecycle`] with family 0 and no members), for
+/// the trip home of a household every member left.
+pub(crate) fn finish_vacant_selection(
+    interpreter: &Interpreter<'_>,
+    world: &mut World,
+    house: u32,
+    residents_before: &BTreeSet<u16>,
+) -> Result<(), LifecycleError> {
+    finish_selection_for_lifecycle(
+        interpreter,
+        world,
+        house,
+        0,
+        0,
+        &[],
+        residents_before,
+        NeighborhoodTuning::default(),
+    )
+}
+
 /// Safely saves a person to its neighbor record, clears any lingering route /
 /// selection / object-use state that could block deletion, and removes it via
 /// `remove_now` (`0x44123f`).
@@ -1656,16 +1677,26 @@ fn move_in_inner(
     if family_id == 0 {
         return Err(LifecycleError::FamilyEmpty { family: family_id });
     }
-    let family = stored
+    if stored
         .families
         .get(&family_id)
         .ok_or_else(|| LifecycleError::FamilyNotFound {
             neighborhood: neighborhood_id.to_owned(),
             family: family_id,
-        })?;
-    if family.members.is_empty() {
+        })?
+        .members
+        .is_empty()
+    {
         return Err(LifecycleError::FamilyEmpty { family: family_id });
     }
+    // The house load that moves a family in reloads first, which takes a
+    // member without a record out of its family (0x424806), and deletes
+    // each family with no members (0x428071), before the move-in
+    // (0x42731e). So such a family neither occupies the house nor moves in.
+    stored.remove_families_without_records();
+    let Some(family) = stored.families.get(&family_id) else {
+        return Err(LifecycleError::FamilyEmpty { family: family_id });
+    };
     if family.house != 0 || family.secondary_house() != 0 {
         let occupied = if family.house != 0 {
             family.house
@@ -2708,11 +2739,14 @@ fn boot_from_saved_lot(
         surfaces,
         tuning,
         default_character_name,
-        stored,
+        mut stored,
         ..
     } = runtime;
     let origin_instance_id = stored.instance_id;
     let origin_revision = stored.revision;
+    // 0x428071: a family with no members is deleted before the house's
+    // family is looked up (0x425d95).
+    stored.remove_empty_families();
 
     let mut world = saved.world;
     let reg = neighborhood_registry(
@@ -2725,6 +2759,12 @@ fn boot_from_saved_lot(
     world
         .read_neighbors(&content_nh, &reg)
         .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+    // A family whose members all lost their records goes the same way.
+    for id in world.delete_empty_families() {
+        stored
+            .families
+            .retain(|&stored_id, _| i32::from(stored_id) != id);
+    }
     world.type_attributes = program
         .type_attributes(&catalog)
         .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -3017,6 +3057,7 @@ fn boot_from_saved_lot(
             instance_id: origin_instance_id,
             revision: origin_revision,
         }),
+        committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
     })
@@ -3046,11 +3087,14 @@ fn boot_from_base_house(
         surfaces,
         tuning,
         default_character_name,
-        stored,
+        mut stored,
         ..
     } = runtime;
     let origin_instance_id = stored.instance_id;
     let origin_revision = stored.revision;
+    // 0x428071: a family with no members is deleted before the house's
+    // family is looked up (0x425d95).
+    stored.remove_empty_families();
 
     let virtual_path = PathBuf::from(format!("{neighborhood_id}/Houses/House{house:02}.iff"));
     // Include any GUID ever deleted via Bulldoze (`deleted_characters` union
@@ -3090,9 +3134,12 @@ fn boot_from_base_house(
         world
             .read_neighbors(&content_nh, &reg)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        world
-            .drop_empty_families()
-            .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        // A family whose members all lost their records goes the same way.
+        for id in world.delete_empty_families() {
+            stored
+                .families
+                .retain(|&stored_id, _| i32::from(stored_id) != id);
+        }
         world.type_attributes = program
             .type_attributes(&catalog)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -3448,6 +3495,7 @@ fn boot_from_base_house(
             instance_id: origin_instance_id,
             revision: origin_revision,
         }),
+        committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
     })
@@ -3472,6 +3520,121 @@ pub fn save_and_leave_lot(
     lot: &mut Lot,
 ) -> Result<SaveReport, LifecycleError> {
     save_and_leave_lot_inner(install_root, store, neighborhood_id, lot, None)
+}
+
+/// Whether `lot` changed an outfit row that is not in a character file
+/// yet, of a person whose definition is a store file: when to call
+/// [`commit_outfit_edits`]. Reads nothing from the store.
+#[must_use]
+pub fn has_uncommitted_outfit_edits(lot: &Lot) -> bool {
+    outfit_rows::has_edits(
+        &lot.world.made_outfits,
+        &outfit_rows::Loaded {
+            program: &lot.program,
+            world: &lot.world,
+            committed: &lot.committed_outfits,
+        },
+    )
+}
+
+/// Writes the outfit rows `lot` changed into the neighborhood's character
+/// files now, without saving the lot.
+///
+/// The original's outfit editor writes the person's file at the edit
+/// (0x409315 and 0x409492(1) → 0x587bbd → 0x46fd8b), and the write
+/// reaches the file there: 0x419fb9 writes the resource and flushes it
+/// (0x41317c). So the edit outlives a crash, and a lot left without
+/// saving. The port otherwise writes the rows when the lot is saved; a
+/// shell that calls this after a tick that edited one gets the original's
+/// timing.
+///
+/// One transaction writes the files and advances the neighborhood's
+/// revision, which the lot follows, so a later save goes on as before. It
+/// also takes the rows written out of the lot's last save, where a save
+/// from before rows went into the files holds older ones.
+/// Refuses the lots [`save_and_leave_lot`] refuses. Returns how many files
+/// it wrote; the world is not changed. For the lot a trip visits, see
+/// [`commit_visit_outfit_edits`](crate::travel::commit_visit_outfit_edits).
+pub fn commit_outfit_edits(
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    lot: &mut Lot,
+) -> Result<usize, LifecycleError> {
+    let Some(origin) = lot.neighborhood_origin.clone() else {
+        return Err(LifecycleError::Lot(
+            "lot was not opened from a NeighborhoodStore (or was replaced via restore)".into(),
+        ));
+    };
+    if origin.store_id != store.store_id() || origin.neighborhood_id != neighborhood_id {
+        return Err(LifecycleError::NeighborhoodMismatch {
+            expected: format!("{}@store:{:032x}", origin.neighborhood_id, origin.store_id),
+            actual: format!("{neighborhood_id}@store:{:032x}", store.store_id()),
+        });
+    }
+    if !has_uncommitted_outfit_edits(lot) {
+        return Ok(0);
+    }
+    let house = lot.load.house;
+    let snapshot = store
+        .load_lot_snapshot(neighborhood_id, house)?
+        .ok_or_else(|| LifecycleError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
+    let instance_mismatch = |current: u128| LifecycleError::NeighborhoodMismatch {
+        expected: format!("{neighborhood_id}#{:032x}", origin.instance_id),
+        actual: format!("{neighborhood_id}#{current:032x}"),
+    };
+    let stale = |current: u64| LifecycleError::StaleNeighborhood {
+        neighborhood: neighborhood_id.to_owned(),
+        expected_revision: origin.revision,
+        current_revision: current,
+    };
+    if snapshot.neighborhood.instance_id != origin.instance_id {
+        return Err(instance_mismatch(snapshot.neighborhood.instance_id));
+    }
+    if snapshot.neighborhood.revision != origin.revision {
+        return Err(stale(snapshot.neighborhood.revision));
+    }
+    let writes = outfit_rows::outfit_writes(
+        &snapshot.character_files,
+        &lot.world.made_outfits,
+        &outfit_rows::Loaded {
+            program: &lot.program,
+            world: &lot.world,
+            committed: &lot.committed_outfits,
+        },
+    );
+    // A save of this lot from before the rows went into the files can hold
+    // an older one, which its next load would read over the file's.
+    let cleaned = snapshot
+        .saved_lot
+        .as_deref()
+        .and_then(|bytes| writes.cleaned_lot(bytes));
+    if writes.files.is_empty() && cleaned.is_none() {
+        // The files already hold whatever they can hold.
+        writes.rebase(&mut lot.committed_outfits);
+        return Ok(0);
+    }
+    let lots: Vec<(u32, &[u8])> = cleaned.iter().map(|bytes| (house, &bytes[..])).collect();
+    let (instance_id, revision) = match store.save_lots_neighborhood_and_characters_checked(
+        neighborhood_id,
+        &lots,
+        Some((origin.instance_id, origin.revision)),
+        &snapshot.neighborhood,
+        &[],
+        &writes.files,
+    )? {
+        Ok(version) => version,
+        Err(CheckedCommitError::InstanceMismatch { current, .. }) => {
+            return Err(instance_mismatch(current));
+        }
+        Err(CheckedCommitError::RevisionMismatch { current, .. }) => return Err(stale(current)),
+    };
+    writes.rebase(&mut lot.committed_outfits);
+    lot.neighborhood_origin = Some(NeighborhoodOrigin {
+        instance_id,
+        revision,
+        ..origin
+    });
+    Ok(writes.files.len())
 }
 
 /// Like [`save_and_leave_lot`], stripping an active unpaid Buy Mode preview
@@ -3569,6 +3732,10 @@ fn save_and_leave_lot_inner(
 
     // 3. Write back neighborhood state (0x428687 → 0x4252cc) and commit atomically
     // with an in-transaction revision check.
+    // The lot's load deleted a family none of whose members had a record,
+    // then made records for those whose definitions are registered. So this
+    // asks before the write-back, and again after it for the rest.
+    stored.remove_families_without_records();
     stored.write_back_world(
         &saved.world,
         house,
@@ -3577,6 +3744,7 @@ fn save_and_leave_lot_inner(
         Some(family_flags),
         tuning.friendship_threshold,
     );
+    stored.remove_families_without_records();
     saved.deletion_epoch = stored.deletion_epoch;
     saved.family_flags = Some(saved.world.family_flags.clone());
     // 4. The outfit rows the lot wrote go into the people's character
@@ -3588,6 +3756,7 @@ fn save_and_leave_lot_inner(
         &outfit_rows::Loaded {
             program: &lot.program,
             world: &saved.world,
+            committed: &lot.committed_outfits,
         },
     );
     outfits.strip(&mut saved);
@@ -3619,7 +3788,7 @@ fn save_and_leave_lot_inner(
     };
     lot.world.family_flags = saved.world.family_flags;
     // The lot stays live: what the files now hold is what it loaded.
-    outfits.rebase(&mut lot.program, &lot.world.made_outfits);
+    outfits.rebase(&mut lot.committed_outfits);
     lot.neighborhood_origin = Some(NeighborhoodOrigin {
         store_id: store.store_id(),
         neighborhood_id: neighborhood_id.to_owned(),
@@ -4024,7 +4193,12 @@ fn evict_or_bulldoze(
 
     // Write back updated NBRS / NGBH / TATT / FAMI, delete removed tombstone
     // character files, and save the cleared lot atomically into REDB.
+    // The lot's load deleted a family none of whose members had a record,
+    // then made records for those whose definitions are registered. So this
+    // asks before the write-back, and again after it for the rest.
+    stored.remove_families_without_records();
     stored.write_back_world(&lot.world, house, 0, 0, None, tuning.friendship_threshold);
+    stored.remove_families_without_records();
     let mut saved = lot
         .save()
         .map_err(|e| LifecycleError::Lot(format!("saving cleared lot {house}: {e}")))?;
@@ -4550,6 +4724,294 @@ mod tests {
                 .all(|o| o.id != lead_id && o.id != non_lead_id && o.guid != lead_guid),
             "multi-tile group whose non-lead tile qualifies must be removed on bulldoze"
         );
+    }
+
+    #[test]
+    fn outfit_edits_can_be_committed_without_saving_the_lot() {
+        // The original writes the character file at the edit (0x587bbd,
+        // flushed at 0x41317c), so the edit outlives a lot that is never
+        // saved.
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("outfit-rows-at-edit");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let no_frames = Frames::parse("none").unwrap();
+        let guid = store
+            .load_neighborhood("UserData")
+            .unwrap()
+            .unwrap()
+            .family_in(5)
+            .unwrap()
+            .1
+            .members[0];
+        let row = || {
+            let files = store.load_character_files("UserData").unwrap();
+            outfit_rows::stored_row(&files, guid, 31).expect("a character file row")
+        };
+        let revision = || {
+            store
+                .load_neighborhood("UserData")
+                .unwrap()
+                .unwrap()
+                .revision
+        };
+        let before = row();
+        let edited = format!("{before};edited");
+
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        // With no edit, nothing is written.
+        let at_entry = revision();
+        assert!(!has_uncommitted_outfit_edits(&lot));
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            0
+        );
+        assert_eq!(revision(), at_entry);
+
+        lot.world
+            .made_outfits
+            .entry(guid)
+            .or_default()
+            .insert(31, edited.clone());
+        assert!(has_uncommitted_outfit_edits(&lot));
+        let world = lot.world.hash();
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            1
+        );
+        assert_eq!(lot.world.hash(), world, "the world is not changed");
+        assert_eq!(row(), edited);
+        assert!(!has_uncommitted_outfit_edits(&lot));
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            0
+        );
+        assert!(
+            store
+                .load_lot_snapshot("UserData", 5)
+                .unwrap()
+                .unwrap()
+                .saved_lot
+                .is_none(),
+            "the lot is not saved"
+        );
+
+        // The lot lost here (a crash, or left without saving): the next
+        // one reads the edit.
+        let again = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        let profile = crate::people::profile(&again.program.people, &again.world, guid).unwrap();
+        assert_eq!(
+            crate::outfits::read_character_row(&again.world, guid, Some(&profile), 31),
+            Some(edited)
+        );
+
+        // The live lot followed the revision: an edit back is an edit, and
+        // the lot still saves.
+        lot.world
+            .made_outfits
+            .get_mut(&guid)
+            .unwrap()
+            .insert(31, before.clone());
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            1
+        );
+        assert_eq!(row(), before);
+        save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        assert_eq!(row(), before);
+
+        // A lot another writer passed is refused, and writes nothing.
+        let mut stale = again;
+        stale
+            .world
+            .made_outfits
+            .entry(guid)
+            .or_default()
+            .insert(31, "stale".to_owned());
+        assert!(matches!(
+            commit_outfit_edits(&store, "UserData", &mut stale),
+            Err(LifecycleError::StaleNeighborhood { .. })
+        ));
+        assert_eq!(row(), before);
+    }
+
+    #[test]
+    fn an_outfit_commit_leaves_what_the_lot_reads_after_a_restore() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("outfit-rows-restore");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let guid = nh.family_in(5).unwrap().1.members[0];
+        let no_frames = Frames::parse("none").unwrap();
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        let read = |lot: &Lot| {
+            let profile = crate::people::profile(&lot.program.people, &lot.world, guid).unwrap();
+            crate::outfits::read_character_row(&lot.world, guid, Some(&profile), 31)
+        };
+        let (earlier, before) = (lot.save().unwrap(), read(&lot));
+        lot.world
+            .made_outfits
+            .entry(guid)
+            .or_default()
+            .insert(31, "edited".to_owned());
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            1
+        );
+        assert_eq!(read(&lot).as_deref(), Some("edited"));
+        lot.restore(earlier).unwrap();
+        assert_eq!(read(&lot), before);
+    }
+
+    #[test]
+    fn a_row_saved_earlier_does_not_undo_a_committed_edit() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("outfit-rows-legacy-save");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let guid = nh.family_in(5).unwrap().1.members[0];
+        let no_frames = Frames::parse("none").unwrap();
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        // The save as a build from before rows went into the files left it.
+        let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+        let mut saved = Saved::decode(snapshot.saved_lot.as_deref().unwrap()).unwrap();
+        saved.change_made_outfits(|made| {
+            made.insert(guid, BTreeMap::from([(31, "older 31".to_owned())]));
+        });
+        let version = (
+            snapshot.neighborhood.instance_id,
+            snapshot.neighborhood.revision,
+        );
+        store
+            .save_lot_neighborhood_and_characters_checked(
+                "UserData",
+                5,
+                Some(version),
+                &saved.encode(),
+                &snapshot.neighborhood,
+                &[],
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        let read = |lot: &Lot| {
+            let profile = crate::people::profile(&lot.program.people, &lot.world, guid).unwrap();
+            crate::outfits::read_character_row(&lot.world, guid, Some(&profile), 31)
+        };
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        assert_eq!(read(&lot).as_deref(), Some("older 31"));
+        lot.world
+            .made_outfits
+            .get_mut(&guid)
+            .unwrap()
+            .insert(31, "edited".to_owned());
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot).unwrap(),
+            1
+        );
+        // The lot is lost without another save.
+        let again = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        assert_eq!(read(&again).as_deref(), Some("edited"));
+    }
+
+    #[test]
+    fn a_family_whose_members_have_no_record_neither_moves_in_nor_outlives_a_save() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("family-without-records");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let mut ghost = nh.family_in(5).unwrap().1.clone();
+        ghost.house = 0;
+        ghost.budget = 1_000_000;
+        ghost.members = vec![0x7fff_fff1];
+        assert!(nh.neighbors.iter().flatten().all(|r| r.guid != 0x7fff_fff1));
+        assert!(!nh.families.contains_key(&900));
+        nh.families.insert(900, ghost);
+        store.save_neighborhood("UserData", &nh).unwrap();
+        let before = store.load_neighborhood("UserData").unwrap().unwrap();
+        let vacant = (1..=10)
+            .find(|&house| before.family_in(house).is_none())
+            .unwrap();
+        assert!(matches!(
+            move_in(&root, &store, "UserData", 900, vacant),
+            Err(LifecycleError::FamilyEmpty { family: 900 })
+        ));
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert_eq!(after.revision, before.revision);
+        let no_frames = Frames::parse("none").unwrap();
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        assert!(lot.world.families.iter().all(|family| family.id != 900));
+        save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(!after.families.contains_key(&900));
+        assert_eq!(after.families.len(), before.families.len() - 1);
+
+        // The load makes a record for a member whose definition is
+        // registered, after it deleted the family for having none.
+        let mut nh = after;
+        let (other, family) = nh.family_in(7).unwrap();
+        let listed = family.clone();
+        let members = family.members.clone();
+        for slot in &mut nh.neighbors {
+            if slot.as_ref().is_some_and(|r| members.contains(&r.guid)) {
+                *slot = None;
+            }
+        }
+        store.save_neighborhood("UserData", &nh).unwrap();
+        let no_frames = Frames::parse("none").unwrap();
+        let mut lot = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        assert!(lot.world.families.iter().all(|f| f.id != i32::from(other)));
+        assert!(lot.world.neighbors.first_of(members[0]).is_some());
+        save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            after
+                .neighbors
+                .iter()
+                .flatten()
+                .any(|r| r.guid == members[0])
+        );
+        assert!(!after.families.contains_key(&other));
+
+        // So does an eviction's load.
+        let mut nh = after;
+        nh.families.insert(other, listed);
+        for slot in &mut nh.neighbors {
+            if slot.as_ref().is_some_and(|r| members.contains(&r.guid)) {
+                *slot = None;
+            }
+        }
+        store.save_neighborhood("UserData", &nh).unwrap();
+        evict(&root, &store, "UserData", 5).unwrap();
+        let after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            after
+                .neighbors
+                .iter()
+                .flatten()
+                .any(|r| r.guid == members[0])
+        );
+        assert!(!after.families.contains_key(&other));
     }
 
     #[test]

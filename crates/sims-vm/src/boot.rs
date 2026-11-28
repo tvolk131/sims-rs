@@ -421,6 +421,11 @@ pub struct Lot {
     /// cross-neighborhood saves, re-imported same-ID overwrites, and
     /// stale-revision overwrites. Cleared by [`Lot::restore`].
     pub(crate) neighborhood_origin: Option<NeighborhoodOrigin>,
+    /// The outfit rows this lot's commits wrote into character files since
+    /// it loaded: what the files hold where [`Self::program`]'s profiles
+    /// hold what they held at the load. No script reads it and no save
+    /// holds it.
+    pub(crate) committed_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
     /// Optional co-op multiplayer VM context (`crate::coop`). `None` in
     /// single-player, preserving 100% bit-for-bit identical behavior.
     pub(crate) coop: Option<crate::coop::CoopVmContext>,
@@ -1331,7 +1336,7 @@ impl Lot {
                 neighborhood,
                 &sims_sim::neighbors::registry(index, &catalog),
             )?;
-            world.drop_empty_families()?;
+            let removed_families = world.delete_empty_families();
             world.type_attributes = program.type_attributes(&catalog)?;
             if let Some(saved) = &neighborhood.type_attributes {
                 world.read_type_attributes(saved);
@@ -1494,7 +1499,9 @@ impl Lot {
                 .find(|(_, path)| path.file_name() == house.file_name())
                 .map(|(number, _)| number)
                 .ok_or("the house file's name does not give a house number")?;
-            let occupied = neighborhood.family_in(number);
+            let occupied = neighborhood
+                .family_in(number)
+                .filter(|&(id, _)| !removed_families.contains(&i32::from(id)));
             let (family, budget, flags, members, magic_history) = match occupied {
                 Some((family, record)) => (
                     family,
@@ -1613,6 +1620,7 @@ impl Lot {
             redo_order: Vec::new(),
             active_wall_cursor: None,
             neighborhood_origin: None,
+            committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
         })
@@ -3880,6 +3888,12 @@ impl Lot {
         &self.world
     }
 
+    /// The lot's routing history, which the House panel's Layout rating
+    /// reads ([`World::routing_history`]).
+    pub fn routing_history(&self) -> &sims_sim::HouseUsage {
+        self.world.routing_history()
+    }
+
     /// The floor and wall catalogs the lot's patterns are keyed by: the
     /// ones the load built, so a reader prices or draws the patterns the
     /// load gave the keys to.
@@ -4151,6 +4165,7 @@ mod tests {
             redo_order: Vec::new(),
             active_wall_cursor: None,
             neighborhood_origin: None,
+            committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
         }

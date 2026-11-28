@@ -220,6 +220,23 @@ pub struct Registered {
     pub resolves: bool,
 }
 
+/// The catalog's definitions in the order of [`registry`], one for each of
+/// its entries.
+pub fn registry_objects<'c>(
+    index: &sims_content::Index,
+    catalog: &'c sims_content::Catalog,
+) -> Vec<&'c sims_content::Object> {
+    let character = |object: &&sims_content::Object| {
+        index.mounts[index.resources[object.resource].mount].path == "Characters"
+    };
+    catalog
+        .objects
+        .iter()
+        .filter(|o| !character(o))
+        .chain(catalog.objects.iter().filter(|o| character(o)))
+        .collect()
+}
+
 /// The registry as the reload sees it, from the catalog built from
 /// `index`.
 ///
@@ -237,15 +254,7 @@ pub struct Registered {
 /// [`RECORDED_KINDS`] come in the same order. Its whole vector differs
 /// from the catalog's in other places, which this does not use.
 pub fn registry(index: &sims_content::Index, catalog: &sims_content::Catalog) -> Vec<Registered> {
-    let character = |object: &&sims_content::Object| {
-        index.mounts[index.resources[object.resource].mount].path == "Characters"
-    };
-    let ordered: Vec<&sims_content::Object> = catalog
-        .objects
-        .iter()
-        .filter(|o| !character(o))
-        .chain(catalog.objects.iter().filter(|o| character(o)))
-        .collect();
+    let ordered = registry_objects(index, catalog);
     let mut last = BTreeMap::new();
     for (place, object) in ordered.iter().enumerate() {
         last.insert(object.guid, place);
@@ -441,8 +450,29 @@ impl World {
 
     /// What the house load (0x428041) does to the families right after
     /// the reload (0x428071 to 0x4280b1): each family other than family 0
-    /// that has no members is taken out of its house and deleted
-    /// (0x425efb). That is **not ported**: such a family is an error here.
+    /// that has no members (0x41024e) is taken out of its house (+0x110)
+    /// and deleted (0x425efb, which deletes only a family with an ID and
+    /// no house). Its money, its flags and its magic history go with it.
+    /// The records are left alone. Returns the IDs deleted, in the
+    /// families' order.
+    pub fn delete_empty_families(&mut self) -> Vec<i32> {
+        let removed: Vec<i32> = self
+            .families
+            .iter()
+            .filter(|family| family.id != 0 && family.members.is_empty())
+            .map(|family| family.id)
+            .collect();
+        self.families
+            .retain(|family| family.id == 0 || !family.members.is_empty());
+        for id in &removed {
+            self.family_flags.remove(id);
+        }
+        removed
+    }
+
+    /// Fails when a family other than family 0 has no members, for a
+    /// caller that cannot have one deleted
+    /// ([`World::delete_empty_families`] does what the house load does).
     pub fn drop_empty_families(&self) -> Result<(), LoadError> {
         match self
             .families
@@ -450,8 +480,7 @@ impl World {
             .find(|f| f.id != 0 && f.members.is_empty())
         {
             Some(family) => Err(LoadError::Neighborhood(format!(
-                "family {} has no members; the house load deletes it (0x425efb), which is not \
-                 ported",
+                "family {} has no members; the house load deletes it (0x425efb)",
                 family.id
             ))),
             None => Ok(()),

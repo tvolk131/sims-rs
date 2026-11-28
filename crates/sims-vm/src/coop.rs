@@ -4061,6 +4061,7 @@ mod tests {
             redo_order: Vec::new(),
             active_wall_cursor: None,
             neighborhood_origin: None,
+            committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
         }

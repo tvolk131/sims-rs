@@ -18,10 +18,11 @@
 //! read from the imported folder's `Neighborhood.iff`.
 
 use crate::neighborhood_store::{StoredNeighborhood, neighborhood_iff_path};
+use crate::neighbors::{FAMILY, KIND};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sims_formats::iff::Iff;
-use sims_formats::neighborhood::{Neighborhood, Neighbors};
+use sims_formats::neighborhood::{Neighbor, Neighborhood, Neighbors};
 use sims_formats::neighborhood_file::{
     FamilyRecord, NeighborhoodFile, Uninitialized, parse_family_name,
 };
@@ -309,34 +310,151 @@ impl StoredNeighborhood {
     /// Like the original, one save at a time writes a folder: two at once
     /// share `NTemp.iff`.
     pub fn save_neighborhood_iff(&self, directory: &Path, inputs: &SaveInputs) -> Result<PathBuf> {
-        let bytes = self.neighborhood_iff(inputs)?;
-        let temporary = directory.join(TEMPORARY_FILE);
-        let target =
-            neighborhood_iff_path(directory).unwrap_or_else(|| directory.join("Neighborhood.iff"));
-        match std::fs::remove_file(&temporary) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Error::Store(format!("{}: {error}", temporary.display())));
-            }
-        }
-        let saved = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .and_then(|mut file| {
-                std::io::Write::write_all(&mut file, &bytes)?;
-                file.sync_all()
-            })
-            .map_err(|error| format!("{}: {error}", temporary.display()))
-            .and_then(|()| {
-                std::fs::rename(&temporary, &target)
-                    .map_err(|error| format!("{}: {error}", target.display()))
-            });
-        if let Err(error) = saved {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(Error::Store(error));
-        }
-        Ok(target)
+        write_neighborhood_iff(directory, &self.neighborhood_iff(inputs)?)
     }
+
+    /// The neighborhood a folder's files hold, for a save: what
+    /// [`StoredNeighborhood::neighborhood_iff`] writes, and nothing else.
+    fn for_save(
+        neighborhood: &sims_content::Neighborhood,
+        family_names: &BTreeMap<u16, String>,
+    ) -> Self {
+        Self {
+            name: String::new(),
+            families: neighborhood.families.clone(),
+            family_surnames: family_names.clone(),
+            neighbors: neighborhood.neighbors.clone(),
+            inventories: neighborhood.inventories.clone(),
+            data: neighborhood.data,
+            options: neighborhood.options,
+            type_attributes: neighborhood.type_attributes.clone(),
+            zoning: BTreeMap::new(),
+            lot_rows: Vec::new(),
+            made_characters: crate::characters::Characters::default(),
+            deleted_characters: std::collections::BTreeSet::new(),
+            deletion_epoch: 0,
+            deleted_at_epoch: BTreeMap::new(),
+            instance_id: 0,
+            revision: 0,
+        }
+    }
+}
+
+/// Writes `bytes` as `directory`'s `Neighborhood.iff`, as
+/// [`StoredNeighborhood::save_neighborhood_iff`] says, and returns the
+/// file's path.
+pub fn write_neighborhood_iff(directory: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let temporary = directory.join(TEMPORARY_FILE);
+    let target =
+        neighborhood_iff_path(directory).unwrap_or_else(|| directory.join("Neighborhood.iff"));
+    match std::fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(Error::Store(format!("{}: {error}", temporary.display())));
+        }
+    }
+    let saved = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes)?;
+            file.sync_all()
+        })
+        .map_err(|error| format!("{}: {error}", temporary.display()))
+        .and_then(|()| {
+            std::fs::rename(&temporary, &target)
+                .map_err(|error| format!("{}: {error}", target.display()))
+        });
+    if let Err(error) = saved {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(Error::Store(error));
+    }
+    Ok(target)
+}
+
+/// The bytes of `Neighborhood.iff` as the save (0x4252cc) writes them for
+/// a neighborhood just read from its folder, as the neighborhood open
+/// holds it. `family_names` gives each family's name (+4); a family
+/// without one is written with an empty name.
+///
+/// Every family's friend count is out of date after a reload (0x41003c
+/// sets +0x124), so the save counts each again (0x42542e, 0x427bd7) with
+/// `friendship_threshold` (0x6c4398). `neighborhood` itself is unchanged.
+pub fn opened_neighborhood_iff(
+    neighborhood: &sims_content::Neighborhood,
+    family_names: &BTreeMap<u16, String>,
+    inputs: &SaveInputs,
+    friendship_threshold: i32,
+) -> Result<Vec<u8>> {
+    let mut saved = StoredNeighborhood::for_save(neighborhood, family_names);
+    for family in saved.families.values_mut() {
+        family.friends =
+            count_family_friends(&saved.neighbors, &family.members, friendship_threshold);
+    }
+    saved.neighborhood_iff(inputs)
+}
+
+/// TATT #1 as the save writes the game's type attribute records
+/// (0x43e0be → 0x43e0f0): packed, version 0, one row for each record in
+/// order, whatever its words. A row's words are those of the first record
+/// with its GUID (0x43e169 to 0x43e187).
+#[must_use]
+pub fn saved_type_attributes(records: &[crate::TypeAttributes]) -> Tatt {
+    let entries = records
+        .iter()
+        .map(|record| sims_formats::tatt::Entry {
+            guid: record.guid,
+            values: records
+                .iter()
+                .find(|first| first.guid == record.guid)
+                .unwrap_or(record)
+                .values
+                .clone(),
+            count_end: 0,
+            end: 0,
+        })
+        .collect();
+    Tatt {
+        version: 0,
+        packed: true,
+        entries,
+        count_end: 0,
+        consumed: 0,
+    }
+}
+
+/// A family's friend count (0x427bd7) over saved records, as
+/// [`crate::World::count_family_friends`] counts it over a world's. A
+/// record saved without person words has them all 0.
+fn count_family_friends(neighbors: &[Option<Neighbor>], members: &[u32], threshold: i32) -> i32 {
+    let word = |record: &Neighbor, word: usize| record.person_data.get(word).copied().unwrap_or(0);
+    let first = |from: &Neighbor, to: &Neighbor| {
+        from.relationships
+            .iter()
+            .find(|row| row.target == i32::from(to.id))
+            .and_then(|row| row.values.first().copied())
+            .is_some_and(|value| value >= threshold)
+    };
+    let mut count = 0i32;
+    for candidate in neighbors.iter().flatten() {
+        if members.contains(&candidate.guid)
+            || word(candidate, FAMILY) == 0
+            || word(candidate, KIND) > 1
+        {
+            continue;
+        }
+        // The member's record (0x42571f): the first of its GUID, and none
+        // for GUID 0.
+        let friend = members.iter().filter(|&&guid| guid != 0).any(|&guid| {
+            neighbors
+                .iter()
+                .flatten()
+                .find(|record| record.guid == guid)
+                .is_some_and(|member| first(candidate, member) && first(member, candidate))
+        });
+        count = count.wrapping_add(i32::from(friend));
+    }
+    count
 }

@@ -75,6 +75,12 @@ pub struct Context<'a> {
 pub struct Opened {
     /// The IDs of the records house 0's reload made, in the order made.
     pub made_records: Vec<i16>,
+    /// For each of them, the place in the registry of the definition it
+    /// was made for.
+    pub made_from: Vec<usize>,
+    /// The families house 0's load deleted because no member of theirs
+    /// has a record (0x428071 to 0x4280b1, 0x425efb).
+    pub removed_families: Vec<u16>,
     /// The family the pre-step renumbered: its old and new ID.
     pub renumbered: Option<(u16, u16)>,
     /// Each file's import, in scan order.
@@ -89,8 +95,10 @@ impl Opened {
     /// its entries under its new ID ([`SaveInputs::renumber_family`]),
     /// and each imported family takes its file's FAMh
     /// ([`SaveInputs::move_in_family`]), in scan order. A displaced
-    /// family keeps its own.
+    /// family keeps its own. A family the house load deleted takes its
+    /// entries with it, so a later family of its ID has none of them.
     pub fn update_save_inputs(&self, inputs: &mut SaveInputs) {
+        inputs.retain_families(|family| !self.removed_families.contains(&family));
         if let Some((from, to)) = self.renumbered {
             inputs.renumber_family(from, to);
         }
@@ -99,6 +107,10 @@ impl Opened {
         }
     }
 }
+
+/// A record the reload made: its ID, and the place in the registry of the
+/// definition it was made for.
+type MadeRecord = (i16, usize);
 
 /// Opens `neighborhood`: house 0's reload as far as the import reads it,
 /// then, when one is pending, the import of `patches` in their order.
@@ -114,8 +126,12 @@ pub fn open(
     context: &Context<'_>,
     new_guid: &mut dyn FnMut() -> u32,
 ) -> Result<Opened, LoadError> {
+    let (made, removed_families) = reload(neighborhood, context.registry)?;
+    let (made_records, made_from) = made.into_iter().unzip();
     let mut opened = Opened {
-        made_records: reload(neighborhood, context.registry)?,
+        made_records,
+        made_from,
+        removed_families,
         ..Opened::default()
     };
     rebuild_family_words(neighborhood)?;
@@ -365,13 +381,18 @@ fn second_house(family: &Family) -> Result<Option<i32>, LoadError> {
 /// - A family whose ID is negative as a signed word fails: the reader
 ///   skips ID 0xffff (0x424bb6) and keeps the others negative in +0x10c,
 ///   which the pre-step's signed max then passes over; neither is ported.
-/// - A family other than family 0 left with no members fails: the house
-///   load deletes it (0x428071 to 0x4280b1, 0x425efb), which is not
-///   ported.
+/// - A family other than family 0 left with no members is deleted, as the
+///   house load does right after the reload (0x428071 to 0x4280b1,
+///   0x425efb).
 ///
 /// The families' order (0x425209) is not kept: [`rebuild_family_words`]
-/// fails when it would matter. Returns the IDs of the records made.
-fn reload(neighborhood: &mut Neighborhood, registry: &[Registered]) -> Result<Vec<i16>, LoadError> {
+/// fails when it would matter. Returns the records made (each one's ID and
+/// the place in `registry` of the definition it was made for) and the IDs
+/// of the families deleted.
+fn reload(
+    neighborhood: &mut Neighborhood,
+    registry: &[Registered],
+) -> Result<(Vec<MadeRecord>, Vec<u16>), LoadError> {
     let registered: BTreeSet<u32> = registry.iter().map(|d| d.guid).collect();
     let mut first = BTreeMap::new();
     for (place, record) in neighborhood.neighbors.iter().enumerate() {
@@ -402,19 +423,17 @@ fn reload(neighborhood: &mut Neighborhood, registry: &[Registered]) -> Result<Ve
     for family in neighborhood.families.values_mut() {
         family.members.retain(|guid| first.contains_key(guid));
     }
-    if let Some(id) = neighborhood
+    let removed: Vec<u16> = neighborhood
         .families
         .iter()
-        .find(|(id, family)| **id != 0 && family.members.is_empty())
-        .map(|(id, _)| *id)
-    {
-        return Err(LoadError::Neighborhood(format!(
-            "family {id} has no member with a record; the house load deletes it (0x428071, \
-             0x425efb), which is not ported"
-        )));
+        .filter(|(id, family)| **id != 0 && family.members.is_empty())
+        .map(|(&id, _)| id)
+        .collect();
+    for id in &removed {
+        neighborhood.families.remove(id);
     }
     let mut made = Vec::new();
-    for definition in registry {
+    for (place, definition) in registry.iter().enumerate() {
         let linked = definition.resolves && first.contains_key(&definition.guid);
         if RECORDED_KINDS.contains(&definition.kind) && !linked {
             let record = Neighbor {
@@ -429,10 +448,10 @@ fn reload(neighborhood: &mut Neighborhood, registry: &[Registered]) -> Result<Ve
                 unknown_negative: -1,
                 relationships: Vec::new(),
             };
-            made.push(allocate_record(&mut neighborhood.neighbors, record)?);
+            made.push((allocate_record(&mut neighborhood.neighbors, record)?, place));
         }
     }
-    Ok(made)
+    Ok((made, removed))
 }
 
 /// Person data word 61 rebuilt (0x425244), as after the reload and after

@@ -554,13 +554,6 @@ fn what_the_import_path_does_not_port_fails_loudly() {
         },
         "0x424bb6",
     );
-    // The pet has no record, so its family is left empty.
-    fails(
-        &|n| {
-            n.families.insert(9, family(3, &[PET]));
-        },
-        "0x425efb",
-    );
     fails(
         &|n| {
             n.families.insert(9, family(3, &[ANNE]));
@@ -571,6 +564,56 @@ fn what_the_import_path_does_not_port_fails_loudly() {
         &|n| n.neighbors[0].as_mut().unwrap().person_data.clear(),
         "0x425244",
     );
+}
+
+/// House 0's load deletes a family none of whose members has a record
+/// (0x428071, 0x425efb), and its lot is free again.
+#[test]
+fn the_reload_deletes_a_family_left_with_no_members() {
+    let catalog = catalog();
+    let registry = [registered(ANNE, 2), registered(BOB, 2), registered(PET, 2)];
+    let context = small_context(&catalog, &registry, PETS);
+    let mut neighborhood = small();
+    neighborhood.options.as_mut().unwrap()[PENDING_IMPORT] = false;
+    let before: Vec<u16> = neighborhood.families.keys().copied().collect();
+    // The pet has no record, so its family is left empty.
+    neighborhood.families.insert(9, family(3, &[PET]));
+    let opened = open(&mut neighborhood, &[], &context, &mut no_draws).unwrap();
+    assert_eq!(opened.removed_families, [9]);
+    assert_eq!(
+        neighborhood.families.keys().copied().collect::<Vec<_>>(),
+        before
+    );
+    // Its history and name go with it: a later family 9 has neither.
+    let mut inputs = SaveInputs::default();
+    for family in [7, 9] {
+        inputs.histories.insert(family, vec![1]);
+        inputs.family_names.insert(family, "Name".to_owned());
+    }
+    opened.update_save_inputs(&mut inputs);
+    assert!(inputs.histories.keys().eq([&7]));
+    assert!(inputs.family_names.keys().eq([&7]));
+}
+
+/// Two definitions of one GUID with no record each get one, and each
+/// record tells which definition it was made for.
+#[test]
+fn a_made_record_names_the_definition_it_was_made_for() {
+    let catalog = catalog();
+    let registry = [
+        registered(ANNE, 2),
+        Registered {
+            resolves: false,
+            ..registered(PET, 2)
+        },
+        registered(BOB, 2),
+        registered(PET, 2),
+    ];
+    let mut neighborhood = small();
+    let context = small_context(&catalog, &registry, 0);
+    let opened = open(&mut neighborhood, &[], &context, &mut no_draws).unwrap();
+    assert_eq!(opened.made_records, [2, 4]);
+    assert_eq!(opened.made_from, [1, 3]);
 }
 
 /// A `Patch` file of a houseless family `id` whose `FAMI` lists `members`

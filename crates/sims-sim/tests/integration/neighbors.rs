@@ -309,22 +309,23 @@ fn a_record_whose_type_is_not_registered_is_not_ported() {
 }
 
 #[test]
-fn a_family_without_members_is_not_ported() {
+fn the_house_load_deletes_a_family_without_members() {
     let mut file = neighborhood();
     // Family 2's only member has no record, so the reload drops him.
     file.families = BTreeMap::from([(1, family(1, &[ANNE])), (2, family(2, &[0x99]))]);
-    let world = read(&file, &everyone()).unwrap();
-    let Err(LoadError::Neighborhood(text)) = world.drop_empty_families() else {
-        panic!("expected a neighborhood error");
-    };
-    assert!(
-        text.contains("family 2") && text.contains("0x425efb"),
-        "{text}"
-    );
-    // Family 0, which the reload adds empty, stays.
-    file.families.remove(&2);
-    let world = read(&file, &everyone()).unwrap();
-    assert!(world.drop_empty_families().is_ok());
+    let mut world = read(&file, &everyone()).unwrap();
+    let records = world.neighbors.clone();
+    assert!(world.family_flags.contains_key(&2));
+    assert!(world.drop_empty_families().is_err());
+    assert_eq!(world.delete_empty_families(), [2]);
+    // Family 0, which the reload adds empty, stays, and so does family 1.
+    let mut left: Vec<i32> = world.families.iter().map(|family| family.id).collect();
+    left.sort_unstable();
+    assert_eq!(left, [0, 1]);
+    assert!(!world.family_flags.contains_key(&2));
+    assert!(world.neighbors == records, "the records are left alone");
+    assert!(world.delete_empty_families().is_empty());
+    world.drop_empty_families().unwrap();
 }
 
 #[test]

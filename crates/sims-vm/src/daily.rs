@@ -695,6 +695,28 @@ mod tests {
     use sims_sim::load::{FLOORS, WALLS};
     use std::path::PathBuf;
 
+    /// 0x416453..0x41647b copies forward in place, so the most recent
+    /// earlier day fills the four older ones.
+    #[test]
+    fn the_day_turn_shifts_the_routing_history() {
+        let usage = |total, routing| sims_sim::Usage { total, routing };
+        let mut world = sims_sim::World::empty();
+        world.usage.history = [
+            usage(1, 10),
+            usage(2, 20),
+            usage(3, 30),
+            usage(4, 40),
+            usage(5, 50),
+        ];
+        world.usage.today = usage(6, 60);
+        super::shift_usage(&mut world);
+        let recent = usage(1, 10);
+        assert_eq!(
+            world.routing_history().days(),
+            [usage(6, 60), recent, recent, recent, recent, usage(0, 0)]
+        );
+    }
+
     /// The lot's pool array (0x47b1a8 reads it on level 1), and a byte
     /// above 0x10, which neither counts nor is priced.
     const POOL: u16 = 9;

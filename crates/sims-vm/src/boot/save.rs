@@ -691,6 +691,16 @@ impl Saved {
             .retain(|&guid, rows| keep(guid, rows));
     }
 
+    /// Runs `change` on the outfit rows in the save and on those in its
+    /// world.
+    pub(crate) fn change_made_outfits(
+        &mut self,
+        change: impl Fn(&mut BTreeMap<u32, BTreeMap<usize, String>>),
+    ) {
+        change(&mut self.made_outfits);
+        change(&mut self.world.made_outfits);
+    }
+
     fn hydrate_world_aux(&mut self) {
         self.world.generated_portrait_2002 = self.generated_portrait_2002.clone();
         self.world.made_portrait_head = self.made_portrait_head.clone();

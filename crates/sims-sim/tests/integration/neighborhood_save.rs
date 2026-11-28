@@ -11,8 +11,10 @@ use sims_formats::neighborhood::{Family, Inventory, InventoryItem, Neighbor, Rel
 use sims_formats::neighborhood_file::{NeighborhoodFile, parse_family_name};
 use sims_formats::tatt::{Entry, Tatt};
 use sims_sim::characters::Characters;
-use sims_sim::neighborhood_save::{SAVE_INPUTS_FORMAT, SaveInputs, TEMPORARY_FILE};
-use sims_sim::{NeighborhoodStore, StoredNeighborhood};
+use sims_sim::neighborhood_save::{
+    SAVE_INPUTS_FORMAT, SaveInputs, TEMPORARY_FILE, opened_neighborhood_iff, saved_type_attributes,
+};
+use sims_sim::{NeighborhoodStore, StoredNeighborhood, TypeAttributes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -654,4 +656,99 @@ fn renumbering_and_moving_in_change_only_the_families_named() {
     assert_eq!(inputs.histories[&2], [0x20, 0x21]);
     assert_eq!(inputs.histories.get(&6), None);
     assert_eq!(inputs.family_names.get(&6), None);
+}
+
+#[test]
+fn an_opened_neighborhood_is_saved_with_its_friends_counted_again() {
+    // 0x42542e: every family is stale after a reload. Family 1's member
+    // (record 1) and record 2, of family 2, like each other at the
+    // threshold; record 3 is a visitor of kind 2, which does not count.
+    let person = |id: i16, guid: u32, family: i16, kind: i16, likes: &[(i32, i32)]| {
+        let mut record = neighbor(id, "person", guid);
+        record.person_data = vec![0; 256];
+        record.person_data[61] = family;
+        record.person_data[65] = kind;
+        record.relationships = likes
+            .iter()
+            .map(|&(target, value)| Relationship {
+                target,
+                values: vec![value],
+            })
+            .collect();
+        Some(record)
+    };
+    let stored = sample();
+    let neighborhood = sims_content::Neighborhood {
+        directory: PathBuf::new(),
+        families: BTreeMap::from([
+            (1, family(5, 1, vec![0x2000_0001])),
+            (2, family(0, 1, vec![0x2000_0002])),
+            (3, family(0, 2, vec![0x2000_0003])),
+        ]),
+        type_attributes: stored.type_attributes.clone(),
+        neighbors: vec![
+            None,
+            person(1, 0x2000_0001, 1, 0, &[(2, 50), (3, 90)]),
+            person(2, 0x2000_0002, 2, 0, &[(1, 50), (3, 90)]),
+            person(3, 0x2000_0003, 3, 2, &[(1, 90), (2, 49)]),
+        ],
+        inventories: stored.inventories.clone(),
+        data: stored.data,
+        options: stored.options,
+    };
+    let names = BTreeMap::from([(1, "Alpha".to_owned())]);
+    let friends = |threshold: i32| {
+        let bytes =
+            opened_neighborhood_iff(&neighborhood, &names, &SaveInputs::default(), threshold)
+                .unwrap();
+        let (file, _) = NeighborhoodFile::parse(&bytes).unwrap();
+        let mut families: Vec<_> = file
+            .families
+            .iter()
+            .map(|record| (record.id, record.name.clone(), record.family.friends))
+            .collect();
+        families.sort();
+        families
+    };
+    let expected = |counts: [i32; 3]| {
+        let [one, two, three] = counts;
+        vec![
+            (1, "Alpha".to_owned(), one),
+            (2, String::new(), two),
+            (3, String::new(), three),
+        ]
+    };
+    assert_eq!(friends(50), expected([1, 1, 1]));
+    assert_eq!(friends(51), expected([0, 0, 1]));
+    assert_eq!(friends(49), expected([1, 1, 2]));
+    assert!(neighborhood.families.values().all(|f| f.friends == 0));
+}
+
+#[test]
+fn type_attributes_are_saved_a_row_for_each_record() {
+    // 0x43e0f0: every record has a row, zeros too, and a GUID's later
+    // records repeat the first's words.
+    let record = |guid: u32, values: &[i16]| TypeAttributes {
+        guid,
+        values: values.to_vec(),
+    };
+    let saved = saved_type_attributes(&[
+        record(0x4000_0002, &[0, 0]),
+        record(0x4000_0001, &[7]),
+        record(0x4000_0002, &[5, 5]),
+    ]);
+    assert_eq!((saved.version, saved.packed), (0, true));
+    let rows: Vec<_> = saved
+        .entries
+        .iter()
+        .map(|entry| (entry.guid, entry.values.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (0x4000_0002, vec![0, 0]),
+            (0x4000_0001, vec![7]),
+            (0x4000_0002, vec![0, 0]),
+        ]
+    );
 }

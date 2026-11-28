@@ -99,6 +99,29 @@ fn synthetic_family(house: i32, budget: i32, arch: i32, members: Vec<u32>, flags
     }
 }
 
+/// A record for each of `guids`: a family whose members have none is
+/// deleted by the house load that would move it in (0x424806, 0x428071).
+fn synthetic_records(guids: &[u32]) -> Vec<Option<sims_formats::neighborhood::Neighbor>> {
+    guids
+        .iter()
+        .zip(1..)
+        .map(|(&guid, id)| {
+            Some(sims_formats::neighborhood::Neighbor {
+                version: 4,
+                version_extra: None,
+                name: String::new(),
+                unknown_zero: 0,
+                person_mode: 0,
+                person_data: Vec::new(),
+                id,
+                guid,
+                unknown_negative: -1,
+                relationships: Vec::new(),
+            })
+        })
+        .collect()
+}
+
 #[test]
 fn move_in_unit_validation_and_accounting() {
     let db = TempDb::new("movein-unit");
@@ -121,7 +144,7 @@ fn move_in_unit_validation_and_accounting() {
         name: "TestNH".into(),
         families,
         family_surnames: BTreeMap::new(),
-        neighbors: Vec::new(),
+        neighbors: synthetic_records(&[0xAAA1, 0xBBB1]),
         inventories: Vec::new(),
         data: [0; 16],
         options: None,
@@ -666,7 +689,7 @@ fn concurrent_move_in_only_allows_one_winner() {
         name: "Race".into(),
         families,
         family_surnames: BTreeMap::new(),
-        neighbors: Vec::new(),
+        neighbors: synthetic_records(&[0xAAA1, 0xBBB1]),
         inventories: Vec::new(),
         data: [0; 16],
         options: None,
