@@ -159,7 +159,7 @@ object "Fable Calculator" {
         "globals::pick_a_dial_306()",
         "globals::global_307()",
         "return compute(2, 0, 0, 0);",
-        "if !call 4300(temps) { return false; }",
+        "return compute(temps);",
     ] {
         assert!(lifted.contains(spelling), "missing {spelling}\n{lifted}");
     }

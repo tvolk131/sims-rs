@@ -6993,6 +6993,29 @@ fn compare_op_of(code: u8) -> Option<CompareOp> {
     .find(|op| op.code() == code)
 }
 
+/// The name `.air` gives `create_object` mode `mode` (the parser's `parse_create_mode`; #541
+/// added the container slots 10 to 14). Mode 2 reaches `my_slot`'s place with other bytes and
+/// keeps its number.
+fn create_mode_name(mode: u8) -> Option<&'static str> {
+    Some(match mode {
+        0 => "ahead",
+        1 => "my_slot",
+        3 => "stack_ahead",
+        4 => "stack_slot",
+        5 => "here",
+        6 => "off_lot",
+        7 => "param_pos",
+        8 => "local_pos",
+        9 => "turned",
+        10 => "my_slot_2",
+        11 => "my_slot_3",
+        12 => "stack_slot_2",
+        13 => "stack_slot_3",
+        14 => "stack_slot_4",
+        _ => return None,
+    })
+}
+
 fn call_params(arity: usize) -> impl Iterator<Item = String> {
     (0..arity).map(|i| format!("arg_{i}: i16"))
 }
@@ -10544,6 +10567,9 @@ impl Translator<'_> {
             // Either context calls an inherit tree; an inherit tree, lowered in both, calls
             // no other context's tree.
             let context_ok = callee_inherit || (!self.inherit && callee_sim == self.sim);
+            if callee.omitted.is_none() && !standalone && pass_temps {
+                return self.lifecycle_call(callee);
+            }
             if callee.omitted.is_some() || !standalone || !context_ok {
                 return None;
             }
@@ -10565,9 +10591,18 @@ impl Translator<'_> {
             format!("{module}::{ident}")
         };
         if pass_temps {
-            // In behavioral mode a callee with arguments takes the temps by name: v2 copies
-            // them through locals into the same temps (frame storage is not compared there).
-            if let Some(&arity) = self.model.literal_calls.get(&id)
+            // A callee with arguments takes the caller's temps through as they are:
+            // `f(temps)` is the native `call ID(temps)`. The lift declares every parameter
+            // `i16` (and `std::globals` declares only `i16`s), which takes any word, so only a
+            // frame reading past the 8 temps refuses it.
+            if self.model.literal_calls.contains_key(&id)
+                && self.temps_frame_fits(id)
+                && self.extra()
+            {
+                params.push("temps".to_owned());
+            } else if let Some(&arity) = self.model.literal_calls.get(&id)
+                // In behavioral mode a wider callee takes the temps by name: v2 copies them
+                // through locals into the same temps (frame storage is not compared there).
                 && self.model.behavioral
                 && !self.dropped(DROP_TEMPS)
                 && self.wave2()
@@ -10586,6 +10621,27 @@ impl Translator<'_> {
             params.extend(args.iter().map(i16::to_string));
         }
         Some(format!("{name}({})", params.join(", ")))
+    }
+
+    /// Whether tree `id`'s frame reads at most the 8 temps, which `f(temps)` needs (v2 refuses a
+    /// wider one: reading past the temps is a native fault). A library tree with a literal call
+    /// is declared with its four or fewer `i16` parameters and no other width. Today a private
+    /// tree is a literal-call callee only with 1 to 4 arguments, so this holds for every one;
+    /// it guards the spelling should that rule widen.
+    fn temps_frame_fits(&self, id: u16) -> bool {
+        !PRIVATE_TREES.contains(&id) || self.model.tree(id).is_some_and(|t| t.original.args <= 8)
+    }
+
+    /// `init()` / `main()`: a temps call of the object's own lifecycle block, which v2 writes
+    /// as a block (with its own ID). It is an object-tree call, so a Sim or inherit tree does
+    /// not make it. v2 refuses a kind-4 block (entered at the node `temp[0]` names) and a frame
+    /// reading past the 8 temps. No tree takes the name first: the lift names every tree with
+    /// its ID (`init_4301`), and library trees only by path.
+    fn lifecycle_call(&self, callee: &TreeModel) -> Option<String> {
+        let name = callee.lifecycle?.keyword();
+        let b = &callee.original;
+        (!self.sim && !self.inherit && b.kind != 4 && b.args <= 8 && self.extra())
+            .then(|| format!("{name}()"))
     }
 
     fn cond(&self, c: &Condition) -> Option<String> {
@@ -10636,6 +10692,11 @@ impl Translator<'_> {
                         } else {
                             "dec_gt"
                         };
+                        // v2 refuses `&mut stack_obj.type_attr[N]`: the word belongs to
+                        // whatever `stack_obj` holds when it is used (#541).
+                        if matches!(lhs, OperandRef::Direct(Operand { scope: 37, .. })) {
+                            return None;
+                        }
                         let (place, bound) = (self.lvalue(lhs)?, self.rvalue(rhs)?);
                         return self
                             .extra()
@@ -10698,8 +10759,8 @@ impl Translator<'_> {
         match p {
             PrimitiveCall::TestObjectType { guid, object } => {
                 let obj = self.rvalue(object)?;
-                // `local[N]` is a plain word, never a handle.
-                if obj.starts_with("local[") {
+                // `local[N]` and a type attribute (scope 37) are plain words, never handles.
+                if obj.starts_with("local[") || obj.contains(".type_attr[") {
                     return None;
                 }
                 let receiver = if self.sim && obj == "stack_obj" && !self.stack_moves {
@@ -10991,6 +11052,7 @@ impl Translator<'_> {
                     (_, 0) => String::new(),
                     _ => return None,
                 };
+                let mode = create_mode_name(*mode).map_or_else(|| mode.to_string(), str::to_owned);
                 format!(
                     "create_object({}, mode: {mode}, flags: {flags}{local}, dest: stack_obj)",
                     self.guid(*guid)
@@ -11533,6 +11595,7 @@ impl Translator<'_> {
                 19 if i == 65 => return Some(format!("{c}.kind")),
                 19 if i == FAME && self.wave3() => return Some(format!("{c}.fame")),
                 31 if i < 8 && self.wave3() => return Some(format!("{c}.person[temp[{i}]]")),
+                37 if self.wave3() => return Some(format!("{c}.type_attr[{i}]")),
                 19 => {
                     return self
                         .personality(c, i)
@@ -11654,6 +11717,10 @@ impl Translator<'_> {
                 format!("stack_obj.attr[param[{i}]]")
             }
             (36, _) if self.wave3() => format!("me.type_attr[{i}]"),
+            // #541's twin: the stack object's type attribute `i` (37), in place.
+            (37, _) if self.stack_handle().is_some() && self.wave3() => {
+                format!("stack_obj.type_attr[{i}]")
+            }
             // The running object's person words and motives, in a lifecycle or self tree
             // (#532: they lower to the scope-18 and scope-14 cells in every tree context).
             (18, false) if i <= 255 && self.wave3() => format!("me.person[{i}]"),
