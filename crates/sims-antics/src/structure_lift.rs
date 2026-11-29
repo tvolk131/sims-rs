@@ -1876,19 +1876,30 @@ pub fn lift_bhav_structured_copying_tails(
     lift_structured(chunk, opts, callee_arities, None, node_order, false)
 }
 
-fn lift_structured(
+/// Every reachable instruction of `chunk` lifted, with its successors, after the header
+/// checks, for the structurers ([`lift_structured`], [`lift_labelled`]).
+struct LiftedNodes {
+    header: String,
+    n: usize,
+    reachable: Vec<bool>,
+    lifted: Vec<Option<LiftedIns>>,
+    succs: Vec<Vec<usize>>,
+    has_terminal_edge: Vec<bool>,
+}
+
+/// The tree's lifted nodes, or the outcome to return at once (an unsupported header, or the
+/// empty tree).
+fn lift_nodes(
     chunk: &BhavChunk,
     opts: LiftOptions,
     callee_arities: Option<&BTreeMap<u16, usize>>,
     symbols: Option<&LiftSymbols>,
-    node_order: bool,
-    joins: bool,
-) -> StructuredLiftOutcome {
+) -> std::result::Result<LiftedNodes, StructuredLiftOutcome> {
     let scoped = symbols.map(|s| s.for_caller(chunk.id));
     let symbols = scoped.as_deref();
     let precheck = match structured_lift_precheck(chunk, callee_arities) {
         Ok(p) => p,
-        Err(_) => return StructuredLiftOutcome::UnsupportedHeaderOrTarget,
+        Err(_) => return Err(StructuredLiftOutcome::UnsupportedHeaderOrTarget),
     };
     let Precheck {
         max_args,
@@ -1911,7 +1922,7 @@ fn lift_structured(
     );
 
     if n == 0 {
-        return StructuredLiftOutcome::Lifted(format!("{header}}}\n"));
+        return Err(StructuredLiftOutcome::Lifted(format!("{header}}}\n")));
     }
 
     // 2. Lift every reachable instruction (using inline `op 0xNNNN (...)` per instruction
@@ -1957,6 +1968,36 @@ fn lift_structured(
         succs[idx] = edges;
         lifted[idx] = Some(li);
     }
+
+    Ok(LiftedNodes {
+        header,
+        n,
+        reachable,
+        lifted,
+        succs,
+        has_terminal_edge,
+    })
+}
+
+fn lift_structured(
+    chunk: &BhavChunk,
+    opts: LiftOptions,
+    callee_arities: Option<&BTreeMap<u16, usize>>,
+    symbols: Option<&LiftSymbols>,
+    node_order: bool,
+    joins: bool,
+) -> StructuredLiftOutcome {
+    let LiftedNodes {
+        header,
+        n,
+        reachable,
+        lifted,
+        succs,
+        has_terminal_edge,
+    } = match lift_nodes(chunk, opts, callee_arities, symbols) {
+        Ok(nodes) => nodes,
+        Err(outcome) => return outcome,
+    };
 
     // 3. Compute dominators (to detect natural loops) and post-dominators (for if/else merges).
     let dom = compute_dominators(n, &reachable, &succs);
@@ -2044,6 +2085,943 @@ fn lift_structured(
     };
     out.push_str("}\n");
     StructuredLiftOutcome::Lifted(out)
+}
+
+/// Most nodes a labelled lift may write, node copies included: the clean structurer's
+/// budget, safely under the 251 nodes a tree may hold.
+const LABELLED_MAX_NODES: usize = 245;
+
+/// Deepest nesting a labelled lift may write. `.air` and v2 take 300 levels of blocks; the
+/// conditions and the v2 spelling around them need a margin.
+const LABELLED_MAX_DEPTH: usize = 150;
+
+/// [`lift_bhav_structured_in_node_order`]'s statements for a tree whose control flow that
+/// structurer gives up on, written with labelled loops and blocks (`.air`'s `'l: while true`,
+/// `'b: { }`, `break 'b;` and `continue 'l;`, which add no nodes).
+///
+/// The structuring is Ramsey's (*Beyond Relooper*, 2022) over the dominator tree:
+///
+/// - a node targeted by a back edge heads a `'l: while true { }`, and a back edge to it is
+///   `continue 'l;`;
+/// - a node with more than one forward predecessor ends a `'b: { }` that its dominator opens,
+///   and a forward edge to it is `break 'b;`;
+/// - every other node is written inline, in its predecessor's arm.
+///
+/// An irreducible graph is first made reducible by T1/T2 node splitting, copying the region
+/// of the node with the fewest copies to make; the split graph may not pass
+/// [`LABELLED_MAX_NODES`]. A jump that falls through anyway is dropped, a block nothing
+/// leaves is unwrapped, and only a construct that a jump names gets a label: a `continue`
+/// to the innermost loop with no block in between is written bare. Comments are not written.
+#[must_use]
+pub fn lift_bhav_structured_labelled(
+    chunk: &BhavChunk,
+    opts: LiftOptions,
+    callee_arities: Option<&BTreeMap<u16, usize>>,
+) -> StructuredLiftOutcome {
+    let nodes = match lift_nodes(chunk, opts, callee_arities, None) {
+        Ok(nodes) => nodes,
+        Err(outcome) => return outcome,
+    };
+    match lift_labelled(&nodes.lifted) {
+        Some(body) => StructuredLiftOutcome::Lifted(format!("{}{body}}}\n", nodes.header)),
+        None => StructuredLiftOutcome::Unstructured,
+    }
+}
+
+/// An edge of the split graph: to a node (an original instruction or a copy of one), or out
+/// of the tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LEdge {
+    Node(usize),
+    Exit(u8),
+}
+
+/// The tree's control flow graph, with the node copies T1/T2 splitting makes. Node 0 is the
+/// entry.
+struct SplitGraph {
+    /// The original instruction each node is (a copy shares its instruction).
+    orig: Vec<usize>,
+    /// Each node's edges: `[next]` for a statement, `[true, false]` for a condition.
+    succ: Vec<Vec<LEdge>>,
+}
+
+impl SplitGraph {
+    /// The distinct nodes `u` has an edge to.
+    fn nodes_after(&self, u: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        for e in &self.succ[u] {
+            if let LEdge::Node(v) = *e
+                && !out.contains(&v)
+            {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// The nodes reachable from the entry, in reverse postorder.
+    fn rpo(&self) -> Vec<usize> {
+        let mut seen = vec![false; self.orig.len()];
+        let mut post = Vec::new();
+        let mut stack = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some(&mut (u, ref mut i)) = stack.last_mut() {
+            let after = self.nodes_after(u);
+            if let Some(&v) = after.get(*i) {
+                *i += 1;
+                if !seen[v] {
+                    seen[v] = true;
+                    stack.push((v, 0));
+                }
+            } else {
+                post.push(u);
+                stack.pop();
+            }
+        }
+        post.reverse();
+        post
+    }
+
+    /// Each reachable node's dominators (itself included); empty for the others.
+    fn dominators(&self, rpo: &[usize]) -> Vec<BTreeSet<usize>> {
+        let n = self.orig.len();
+        let all: BTreeSet<usize> = rpo.iter().copied().collect();
+        let mut preds = vec![Vec::new(); n];
+        for &u in rpo {
+            for v in self.nodes_after(u) {
+                preds[v].push(u);
+            }
+        }
+        let mut dom: Vec<BTreeSet<usize>> = (0..n)
+            .map(|u| match u {
+                0 => BTreeSet::from([0]),
+                u if all.contains(&u) => all.clone(),
+                _ => BTreeSet::new(),
+            })
+            .collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &u in rpo.iter().skip(1) {
+                let mut ps = preds[u].iter();
+                let Some(&first) = ps.next() else {
+                    continue;
+                };
+                let mut d = dom[first].clone();
+                for &p in ps {
+                    d.retain(|x| dom[p].contains(x));
+                }
+                d.insert(u);
+                if d != dom[u] {
+                    dom[u] = d;
+                    changed = true;
+                }
+            }
+        }
+        dom
+    }
+
+    /// Whether every retreating edge (in reverse postorder) goes to a node dominating its
+    /// source, so every loop has a single entry.
+    fn reducible(&self, rpo: &[usize], dom: &[BTreeSet<usize>]) -> bool {
+        let mut pos = vec![usize::MAX; self.orig.len()];
+        for (i, &u) in rpo.iter().enumerate() {
+            pos[u] = i;
+        }
+        rpo.iter().all(|&u| {
+            self.nodes_after(u)
+                .into_iter()
+                .all(|v| pos[v] > pos[u] || dom[u].contains(&v))
+        })
+    }
+
+    /// Splits nodes until the graph is reducible (T1/T2 node splitting). `None` when the
+    /// copies pass `cap` nodes.
+    fn make_reducible(&mut self, cap: usize) -> Option<()> {
+        loop {
+            let rpo = self.rpo();
+            if rpo.len() > cap {
+                return None;
+            }
+            let dom = self.dominators(&rpo);
+            if self.reducible(&rpo, &dom) {
+                return Some(());
+            }
+            // T1/T2 reduction: each region (a representative and the nodes it absorbed) has
+            // one entry, its representative.
+            let mut region: BTreeMap<usize, BTreeSet<usize>> =
+                rpo.iter().map(|&u| (u, BTreeSet::from([u]))).collect();
+            let mut edges: BTreeMap<usize, BTreeSet<usize>> = rpo
+                .iter()
+                .map(|&u| (u, self.nodes_after(u).into_iter().collect()))
+                .collect();
+            let preds_of = |edges: &BTreeMap<usize, BTreeSet<usize>>| {
+                let mut preds: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+                for (&a, after) in edges {
+                    for &b in after {
+                        preds.entry(b).or_default().insert(a);
+                    }
+                }
+                preds
+            };
+            loop {
+                for (u, after) in &mut edges {
+                    after.remove(u);
+                }
+                let preds = preds_of(&edges);
+                let Some(u) = edges
+                    .keys()
+                    .copied()
+                    .find(|&u| u != 0 && preds.get(&u).is_some_and(|p| p.len() == 1))
+                else {
+                    break;
+                };
+                let a = *preds[&u].iter().next()?;
+                let after = edges.remove(&u)?;
+                let absorbed = region.remove(&u)?;
+                let into = edges.get_mut(&a)?;
+                into.extend(after);
+                into.remove(&u);
+                region.get_mut(&a)?.extend(absorbed);
+            }
+            if edges.len() == 1 {
+                return None;
+            }
+            let preds = preds_of(&edges);
+            // The region to copy: the one with the fewest nodes to make, the lowest on a tie.
+            let cand = edges
+                .keys()
+                .copied()
+                .filter(|&u| u != 0 && preds.get(&u).is_some_and(|p| p.len() > 1))
+                .min_by_key(|u| (preds[u].len() - 1) * region[u].len())?;
+            let copied = region[&cand].clone();
+            for a in preds[&cand].iter().skip(1) {
+                let base = self.orig.len();
+                let map: BTreeMap<usize, usize> = copied
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| (x, base + i))
+                    .collect();
+                for &x in &copied {
+                    self.orig.push(self.orig[x]);
+                    let succ = self.succ[x]
+                        .iter()
+                        .map(|e| match *e {
+                            LEdge::Node(v) => LEdge::Node(map.get(&v).copied().unwrap_or(v)),
+                            exit => exit,
+                        })
+                        .collect();
+                    self.succ.push(succ);
+                }
+                for &x in &region[a] {
+                    for e in &mut self.succ[x] {
+                        if *e == LEdge::Node(cand) {
+                            *e = LEdge::Node(map[&cand]);
+                        }
+                    }
+                }
+            }
+            if self.orig.len() > cap * 4 {
+                return None;
+            }
+        }
+    }
+}
+
+/// A loop or block a jump names: `(true, x)` is the loop node `x` heads, `(false, y)` the
+/// block node `y` follows.
+type Construct = (bool, usize);
+
+/// A statement of a labelled lift, before the jumps that fall through are dropped and the
+/// labels are named. Loops and blocks are keyed by the node they are for.
+#[derive(Debug, PartialEq, Eq)]
+enum LStmt {
+    Text(String),
+    If {
+        cond: String,
+        /// Written `!cond`.
+        negated: bool,
+        then: Vec<LStmt>,
+        els: Vec<LStmt>,
+    },
+    /// The loop node `.0` heads.
+    Loop(usize, Vec<LStmt>),
+    /// A loop whose body starts by leaving it unless `cond` holds, as `while cond { body }`.
+    While {
+        head: usize,
+        cond: String,
+        negated: bool,
+        body: Vec<LStmt>,
+    },
+    /// The block node `.0` follows.
+    Block(usize, Vec<LStmt>),
+    /// Out of a loop or block.
+    Break(Construct),
+    /// To loop `.0`'s head.
+    Continue(usize),
+    Return(u8),
+}
+
+/// The statements to run inside a block, for [`Labeller::blocks_then`].
+type Inner<'f, 'a> = dyn FnMut(&mut Labeller<'a>, &mut Vec<LStmt>) -> Option<()> + 'f;
+
+struct Labeller<'a> {
+    g: &'a SplitGraph,
+    lifted: &'a [Option<LiftedIns>],
+    /// Reverse-postorder position of each node.
+    pos: Vec<usize>,
+    /// Each node's children in the dominator tree.
+    kids: Vec<Vec<usize>>,
+    /// Nodes a `break` reaches: those with more than one forward predecessor (a block
+    /// ends before each), and those a loop leaves to (a block around the loop ends before
+    /// each).
+    target: Vec<bool>,
+    /// Each loop header's natural loop: the nodes that reach a back edge to it.
+    loops: BTreeMap<usize, BTreeSet<usize>>,
+    /// The loops and blocks being written, innermost last.
+    ctx: Vec<Construct>,
+    depth: usize,
+}
+
+impl<'a> Labeller<'a> {
+    /// The jump that takes edge `e` out of node `src`, if `e` is not written inline.
+    fn jump(&self, src: usize, e: LEdge) -> Option<LStmt> {
+        match e {
+            LEdge::Exit(target) => Some(LStmt::Return(target)),
+            LEdge::Node(v) if self.pos[v] <= self.pos[src] => {
+                self.ctx.contains(&(true, v)).then_some(LStmt::Continue(v))
+            }
+            LEdge::Node(v) if self.target[v] => self
+                .ctx
+                .contains(&(false, v))
+                .then_some(LStmt::Break((false, v))),
+            LEdge::Node(_) => None,
+        }
+    }
+
+    fn branch(&mut self, src: usize, e: LEdge, out: &mut Vec<LStmt>) -> Option<()> {
+        if let Some(j) = self.jump(src, e) {
+            out.push(j);
+            return Some(());
+        }
+        match e {
+            LEdge::Node(v) if self.pos[v] > self.pos[src] && !self.target[v] => self.tree(v, out),
+            _ => None,
+        }
+    }
+
+    /// Runs `f` one level deeper, refusing past [`LABELLED_MAX_DEPTH`].
+    fn nested(
+        &mut self,
+        f: impl FnOnce(&mut Self, &mut Vec<LStmt>) -> Option<()>,
+    ) -> Option<Vec<LStmt>> {
+        self.depth += 1;
+        if self.depth > LABELLED_MAX_DEPTH {
+            return None;
+        }
+        let mut body = Vec::new();
+        let done = f(self, &mut body);
+        self.depth -= 1;
+        done.map(|()| body)
+    }
+
+    /// `inner` inside a block for each of `ys` (the first outermost), each block followed by
+    /// its node's tree.
+    fn blocks_then(
+        &mut self,
+        ys: &[usize],
+        out: &mut Vec<LStmt>,
+        inner: &mut Inner<'_, 'a>,
+    ) -> Option<()> {
+        let Some((&y, rest)) = ys.split_first() else {
+            return inner(self, out);
+        };
+        self.ctx.push((false, y));
+        let body = self.nested(|me, body| me.blocks_then(rest, body, inner));
+        self.ctx.pop();
+        out.push(LStmt::Block(y, body?));
+        self.tree(y, out)
+    }
+
+    /// Node `x` and the nodes it dominates. A loop holds the nodes of its natural loop; the
+    /// ones it leaves to follow it.
+    fn tree(&mut self, x: usize, out: &mut Vec<LStmt>) -> Option<()> {
+        let body = self.loops.get(&x).cloned();
+        let inside = |k: &usize| body.as_ref().is_none_or(|b| b.contains(k));
+        // The last in reverse postorder outermost.
+        let mut merges: Vec<usize> = self.kids[x]
+            .iter()
+            .copied()
+            .filter(|k| self.target[*k] && inside(k))
+            .collect();
+        merges.sort_by_key(|&k| std::cmp::Reverse(self.pos[k]));
+        if body.is_none() {
+            return self.blocks_then(&merges, out, &mut |me, out| me.node(x, out));
+        }
+        let mut exits: Vec<usize> = self.kids[x]
+            .iter()
+            .copied()
+            .filter(|k| !inside(k))
+            .collect();
+        exits.sort_by_key(|&k| std::cmp::Reverse(self.pos[k]));
+        self.blocks_then(&exits, out, &mut |me, out| {
+            me.ctx.push((true, x));
+            let body =
+                me.nested(|me, body| me.blocks_then(&merges, body, &mut |me, out| me.node(x, out)));
+            me.ctx.pop();
+            out.push(LStmt::Loop(x, body?));
+            Some(())
+        })
+    }
+
+    /// Node `x`'s own statement and its branches.
+    fn node(&mut self, x: usize, out: &mut Vec<LStmt>) -> Option<()> {
+        let lifted = self.lifted.get(self.g.orig[x])?.as_ref()?;
+        let succ = &self.g.succ[x];
+        match lifted {
+            LiftedIns::Stmt { text, .. } => {
+                out.push(LStmt::Text(text.clone()));
+                self.branch(x, *succ.first()?, out)
+            }
+            LiftedIns::Cond {
+                text,
+                stmt_form,
+                is_call,
+                ..
+            } => {
+                let (t, f) = (*succ.first()?, *succ.get(1)?);
+                // As the clean structurer writes them: a primitive with both branches the
+                // same, and a call whose false branch returns false, are statements.
+                if let Some(stmt) = stmt_form
+                    && ((t == f && !*is_call) || (*is_call && f == LEdge::Exit(TARGET_FALSE)))
+                {
+                    out.push(LStmt::Text(stmt.clone()));
+                    return self.branch(x, t, out);
+                }
+                let cond = |negated, then, els| LStmt::If {
+                    cond: text.clone(),
+                    negated,
+                    then,
+                    els,
+                };
+                // Both arms jumps: `if c { return true; } else { return false; }` is how the
+                // v2 lift finds `return c;`.
+                match (self.jump(x, t), self.jump(x, f)) {
+                    (Some(jt), Some(jf)) => {
+                        out.push(cond(false, vec![jt], vec![jf]));
+                        Some(())
+                    }
+                    (None, Some(jf)) => {
+                        out.push(cond(true, vec![jf], Vec::new()));
+                        self.branch(x, t, out)
+                    }
+                    (Some(jt), None) => {
+                        out.push(cond(false, vec![jt], Vec::new()));
+                        self.branch(x, f, out)
+                    }
+                    (None, None) => {
+                        let then = self.nested(|me, body| me.branch(x, t, body))?;
+                        let els = self.nested(|me, body| me.branch(x, f, body))?;
+                        out.push(cond(false, then, els));
+                        Some(())
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Drops a last statement that jumps where falling off the end goes anyway (through the arms
+/// of a last `if`).
+fn drop_tail_jump(body: &mut Vec<LStmt>, jump: &LStmt) {
+    match body.last_mut() {
+        Some(last) if last == jump => {
+            body.pop();
+        }
+        Some(LStmt::If { then, els, .. }) => {
+            drop_tail_jump(then, jump);
+            drop_tail_jump(els, jump);
+        }
+        _ => {}
+    }
+}
+
+/// Drops the jumps that fall through, innermost first.
+fn drop_tail_jumps(body: &mut [LStmt]) {
+    for s in body {
+        match s {
+            LStmt::If { then, els, .. } => {
+                drop_tail_jumps(then);
+                drop_tail_jumps(els);
+            }
+            LStmt::Loop(x, inner) => {
+                drop_tail_jumps(inner);
+                drop_tail_jump(inner, &LStmt::Continue(*x));
+            }
+            LStmt::Block(y, inner) => {
+                drop_tail_jumps(inner);
+                drop_tail_jump(inner, &LStmt::Break((false, *y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The `break`s to each block.
+fn count_breaks(body: &[LStmt], uses: &mut BTreeMap<usize, usize>) {
+    for s in body {
+        match s {
+            LStmt::If { then, els, .. } => {
+                count_breaks(then, uses);
+                count_breaks(els, uses);
+            }
+            LStmt::Loop(_, inner) | LStmt::Block(_, inner) | LStmt::While { body: inner, .. } => {
+                count_breaks(inner, uses);
+            }
+            LStmt::Break((false, y)) => *uses.entry(*y).or_default() += 1,
+            _ => {}
+        }
+    }
+}
+
+/// Unwraps the blocks no `break` leaves, and turns a block whose only `break` is a
+/// statement of its own, `'b: { a; if c { break 'b; } b }`, into `a; if !c { b }`.
+fn unwrap_blocks(body: Vec<LStmt>, uses: &BTreeMap<usize, usize>) -> Vec<LStmt> {
+    let mut out = Vec::with_capacity(body.len());
+    for s in body {
+        match s {
+            LStmt::If {
+                cond,
+                negated,
+                then,
+                els,
+            } => out.push(LStmt::If {
+                cond,
+                negated,
+                then: unwrap_blocks(then, uses),
+                els: unwrap_blocks(els, uses),
+            }),
+            LStmt::Loop(x, inner) => out.push(LStmt::Loop(x, unwrap_blocks(inner, uses))),
+            LStmt::Block(y, inner) if !uses.contains_key(&y) => {
+                out.extend(unwrap_blocks(inner, uses));
+            }
+            LStmt::Block(y, mut inner) => {
+                let exit = [LStmt::Break((false, y))];
+                let at = inner.iter().position(
+                    |s| matches!(s, LStmt::If { then, els, .. } if *then == exit && els.is_empty()),
+                );
+                match at {
+                    Some(at) if uses.get(&y) == Some(&1) => {
+                        let rest = inner.split_off(at + 1);
+                        let Some(LStmt::If { cond, negated, .. }) = inner.pop() else {
+                            unreachable!("position found an `if`");
+                        };
+                        out.extend(unwrap_blocks(inner, uses));
+                        out.push(LStmt::If {
+                            cond,
+                            negated: !negated,
+                            then: unwrap_blocks(rest, uses),
+                            els: Vec::new(),
+                        });
+                    }
+                    _ => out.push(LStmt::Block(y, unwrap_blocks(inner, uses))),
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    out
+}
+
+/// Rewrites each `break` to block `from` as one to `to`.
+fn retarget_breaks(body: &mut [LStmt], from: Construct, to: Construct) {
+    for s in body {
+        match s {
+            LStmt::If { then, els, .. } => {
+                retarget_breaks(then, from, to);
+                retarget_breaks(els, from, to);
+            }
+            LStmt::Loop(_, inner) | LStmt::Block(_, inner) | LStmt::While { body: inner, .. } => {
+                retarget_breaks(inner, from, to);
+            }
+            LStmt::Break(c) if *c == from => *c = to,
+            _ => {}
+        }
+    }
+}
+
+/// Turns a block that ends with a loop, when its `break`s are all in that loop, into its
+/// statements (the `break`s leave the loop), and a loop whose body starts with
+/// `if c { break; }` into `while !c { .. }`.
+fn loop_forms(body: Vec<LStmt>) -> Vec<LStmt> {
+    let mut out = Vec::with_capacity(body.len());
+    for s in body {
+        match s {
+            LStmt::If {
+                cond,
+                negated,
+                then,
+                els,
+            } => out.push(LStmt::If {
+                cond,
+                negated,
+                then: loop_forms(then),
+                els: loop_forms(els),
+            }),
+            LStmt::Block(y, inner) => {
+                let mut inner = loop_forms(inner);
+                if tail_loops_only(&inner, y) {
+                    retarget_tail(&mut inner, y);
+                    out.extend(inner);
+                } else {
+                    out.push(LStmt::Block(y, inner));
+                }
+            }
+            LStmt::Loop(x, inner) => out.push(while_form(LStmt::Loop(x, loop_forms(inner)))),
+            s => out.push(s),
+        }
+    }
+    out
+}
+
+/// Whether every `break` to block `y` in `body` is in a loop it ends with (through the
+/// arms of a last `if`), so the `break` can leave that loop instead.
+fn tail_loops_only(body: &[LStmt], y: usize) -> bool {
+    let Some((last, rest)) = body.split_last() else {
+        return true;
+    };
+    let mut uses = BTreeMap::new();
+    count_breaks(rest, &mut uses);
+    if uses.contains_key(&y) {
+        return false;
+    }
+    match last {
+        LStmt::Loop(..) => true,
+        LStmt::If { then, els, .. } => tail_loops_only(then, y) && tail_loops_only(els, y),
+        _ => {
+            count_breaks(std::slice::from_ref(last), &mut uses);
+            !uses.contains_key(&y)
+        }
+    }
+}
+
+/// Makes each `break` to block `y` leave the loop `body` ends with ([`tail_loops_only`]).
+fn retarget_tail(body: &mut Vec<LStmt>, y: usize) {
+    match body.last_mut() {
+        Some(LStmt::Loop(x, inner)) => {
+            let x = *x;
+            retarget_breaks(inner, (false, y), (true, x));
+            if let Some(last) = body.pop() {
+                body.push(while_form(last));
+            }
+        }
+        Some(LStmt::If { then, els, .. }) => {
+            retarget_tail(then, y);
+            retarget_tail(els, y);
+        }
+        _ => {}
+    }
+}
+
+/// `loop { if c { break; } .. }` as `while !c { .. }`.
+fn while_form(s: LStmt) -> LStmt {
+    let LStmt::Loop(x, mut body) = s else {
+        return s;
+    };
+    let exit = [LStmt::Break((true, x))];
+    if !matches!(body.first(), Some(LStmt::If { then, els, .. }) if *then == exit && els.is_empty())
+    {
+        return LStmt::Loop(x, body);
+    }
+    let LStmt::If { cond, negated, .. } = body.remove(0) else {
+        unreachable!("matched an `if`");
+    };
+    LStmt::While {
+        head: x,
+        cond,
+        negated: !negated,
+        body,
+    }
+}
+
+/// Writes labelled statements as `.air`.
+struct LabelPrinter {
+    /// The loops and blocks being written, innermost last.
+    stack: Vec<Construct>,
+    /// The constructs a jump names.
+    named: BTreeSet<Construct>,
+    /// Each named construct's label.
+    labels: BTreeMap<Construct, String>,
+    loops: usize,
+    blocks: usize,
+    out: String,
+}
+
+impl LabelPrinter {
+    /// Whether a jump to `c` is written bare: `c` is the innermost loop, with no block in
+    /// between (v2 refuses a bare jump directly in a labelled block).
+    fn bare(&self, c: Construct) -> bool {
+        c.0 && self.stack.last() == Some(&c)
+    }
+
+    fn find_named(&mut self, body: &[LStmt]) {
+        for s in body {
+            match s {
+                LStmt::If { then, els, .. } => {
+                    self.find_named(then);
+                    self.find_named(els);
+                }
+                LStmt::Loop(x, inner)
+                | LStmt::While {
+                    head: x,
+                    body: inner,
+                    ..
+                } => {
+                    self.stack.push((true, *x));
+                    self.find_named(inner);
+                    self.stack.pop();
+                }
+                LStmt::Block(y, inner) => {
+                    self.stack.push((false, *y));
+                    self.find_named(inner);
+                    self.stack.pop();
+                }
+                LStmt::Break(c) if !self.bare(*c) => {
+                    self.named.insert(*c);
+                }
+                LStmt::Continue(x) if !self.bare((true, *x)) => {
+                    self.named.insert((true, *x));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn line(&mut self, depth: usize, text: &str) {
+        for _ in 0..depth {
+            self.out.push_str("    ");
+        }
+        self.out.push_str(text);
+        self.out.push('\n');
+    }
+
+    /// `c`'s label and `: `, when a jump names it.
+    fn label(&mut self, c: Construct) -> String {
+        if !self.named.contains(&c) {
+            return String::new();
+        }
+        let label = if c.0 {
+            self.loops += 1;
+            format!("'l{}", self.loops)
+        } else {
+            self.blocks += 1;
+            format!("'b{}", self.blocks)
+        };
+        self.labels.insert(c, label.clone());
+        format!("{label}: ")
+    }
+
+    fn jump(&mut self, depth: usize, keyword: &str, c: Construct) {
+        if self.bare(c) {
+            self.line(depth, &format!("{keyword};"));
+        } else {
+            let label = self.labels.get(&c).cloned().unwrap_or_default();
+            self.line(depth, &format!("{keyword} {label};"));
+        }
+    }
+
+    fn print(&mut self, body: &[LStmt], depth: usize) {
+        for s in body {
+            match s {
+                LStmt::Text(text) => self.line(depth, text),
+                LStmt::If {
+                    cond,
+                    negated,
+                    then,
+                    els,
+                } => {
+                    // An arm emptied by a dropped jump goes second.
+                    let (negated, then, els) = if then.is_empty() && !els.is_empty() {
+                        (!*negated, els, then)
+                    } else {
+                        (*negated, then, els)
+                    };
+                    let not = if negated { "!" } else { "" };
+                    self.line(depth, &format!("if {not}{cond} {{"));
+                    self.print(then, depth + 1);
+                    if !els.is_empty() {
+                        self.line(depth, "} else {");
+                        self.print(els, depth + 1);
+                    }
+                    self.line(depth, "}");
+                }
+                LStmt::Loop(x, inner) => {
+                    let label = self.label((true, *x));
+                    self.line(depth, &format!("{label}while true {{"));
+                    self.stack.push((true, *x));
+                    self.print(inner, depth + 1);
+                    self.stack.pop();
+                    self.line(depth, "}");
+                }
+                LStmt::While {
+                    head,
+                    cond,
+                    negated,
+                    body: inner,
+                } => {
+                    let label = self.label((true, *head));
+                    let not = if *negated { "!" } else { "" };
+                    self.line(depth, &format!("{label}while {not}{cond} {{"));
+                    self.stack.push((true, *head));
+                    self.print(inner, depth + 1);
+                    self.stack.pop();
+                    self.line(depth, "}");
+                }
+                LStmt::Block(y, inner) => {
+                    let label = self.label((false, *y));
+                    self.line(depth, &format!("{label}{{"));
+                    self.stack.push((false, *y));
+                    self.print(inner, depth + 1);
+                    self.stack.pop();
+                    self.line(depth, "}");
+                }
+                LStmt::Break(c) => self.jump(depth, "break", *c),
+                LStmt::Continue(x) => self.jump(depth, "continue", (true, *x)),
+                LStmt::Return(target) => self.line(
+                    depth,
+                    match *target {
+                        TARGET_TRUE => "return true;",
+                        TARGET_FALSE => "return false;",
+                        _ => "return error;",
+                    },
+                ),
+            }
+        }
+    }
+}
+
+/// The labelled lift's body (see [`lift_bhav_structured_labelled`]), or `None`.
+fn lift_labelled(lifted: &[Option<LiftedIns>]) -> Option<String> {
+    let edge = |t: u8| {
+        if matches!(t, TARGET_ERROR..=TARGET_FALSE) {
+            LEdge::Exit(t)
+        } else {
+            LEdge::Node(usize::from(t))
+        }
+    };
+    let mut g = SplitGraph {
+        orig: (0..lifted.len()).collect(),
+        succ: lifted
+            .iter()
+            .map(|l| match l {
+                Some(LiftedIns::Stmt { next, .. }) => vec![edge(*next)],
+                Some(LiftedIns::Cond {
+                    on_true, on_false, ..
+                }) => vec![edge(*on_true), edge(*on_false)],
+                None => Vec::new(),
+            })
+            .collect(),
+    };
+    if lifted.first()?.is_none() {
+        return None;
+    }
+    g.make_reducible(LABELLED_MAX_NODES)?;
+    let rpo = g.rpo();
+    let dom = g.dominators(&rpo);
+    let m = g.orig.len();
+    let mut pos = vec![usize::MAX; m];
+    for (i, &u) in rpo.iter().enumerate() {
+        pos[u] = i;
+    }
+    // Each node's immediate dominator is its strict dominator with the most dominators.
+    let mut kids = vec![Vec::new(); m];
+    for &u in rpo.iter().skip(1) {
+        let idom = dom[u]
+            .iter()
+            .copied()
+            .filter(|&x| x != u)
+            .max_by_key(|&x| dom[x].len())?;
+        kids[idom].push(u);
+    }
+    let mut preds = vec![Vec::new(); m];
+    let mut forward = vec![0usize; m];
+    let mut back: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &u in &rpo {
+        for v in g.nodes_after(u) {
+            preds[v].push(u);
+        }
+        for e in &g.succ[u] {
+            if let LEdge::Node(v) = *e {
+                if pos[v] <= pos[u] {
+                    back.entry(v).or_default().push(u);
+                } else {
+                    forward[v] += 1;
+                }
+            }
+        }
+    }
+    // A primitive written as a statement (both branches the same) is one way in.
+    for &u in &rpo {
+        if let [LEdge::Node(v), LEdge::Node(w)] = g.succ[u][..]
+            && v == w
+            && pos[v] > pos[u]
+            && matches!(
+                lifted[g.orig[u]],
+                Some(LiftedIns::Cond {
+                    is_call: false,
+                    stmt_form: Some(_),
+                    ..
+                })
+            )
+        {
+            forward[v] -= 1;
+        }
+    }
+    let mut target: Vec<bool> = forward.iter().map(|&c| c > 1).collect();
+    // Each loop's natural loop: back from the sources of its back edges to the header.
+    let mut loops = BTreeMap::new();
+    for (&x, sources) in &back {
+        let mut body = BTreeSet::from([x]);
+        let mut stack = sources.clone();
+        while let Some(u) = stack.pop() {
+            if body.insert(u) {
+                stack.extend(preds[u].iter().copied());
+            }
+        }
+        for &k in &kids[x] {
+            if !body.contains(&k) {
+                target[k] = true;
+            }
+        }
+        loops.insert(x, body);
+    }
+    let mut labeller = Labeller {
+        g: &g,
+        lifted,
+        pos,
+        kids,
+        target,
+        loops,
+        ctx: Vec::new(),
+        depth: 0,
+    };
+    let mut body = Vec::new();
+    labeller.tree(0, &mut body)?;
+    drop_tail_jumps(&mut body);
+    let mut uses = BTreeMap::new();
+    count_breaks(&body, &mut uses);
+    let body = loop_forms(unwrap_blocks(body, &uses));
+    let mut printer = LabelPrinter {
+        stack: Vec::new(),
+        named: BTreeSet::new(),
+        labels: BTreeMap::new(),
+        loops: 0,
+        blocks: 0,
+        out: String::new(),
+    };
+    printer.find_named(&body);
+    printer.print(&body, 1);
+    Some(printer.out)
 }
 
 fn compute_dominators(n: usize, reachable: &[bool], succs: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
