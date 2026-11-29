@@ -85,6 +85,10 @@ pub(crate) mod word {
     pub const DATA_58: usize = 49;
     pub const ATTRIBUTES: usize = 58;
     pub const DYNAMIC_SPRITES: usize = 65;
+    /// What an arrival on a visited lot does with the object (OBJD byte
+    /// 0xc4, read by 0x445dc1): 1 resets it, 2 removes it
+    /// ([`crate::Interpreter::clear_for_arrival`]).
+    pub const ON_ARRIVAL: usize = 98;
     /// Bit 0: the object has graphics of its own (OBJD byte 0xcc).
     pub const GRAPHICS: usize = 102;
 }

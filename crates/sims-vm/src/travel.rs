@@ -440,6 +440,22 @@ fn has_native_arrival(
     !(destination == TravelDestination::MagicTown && house < 93 && !community)
 }
 
+/// Whether the arrival on `house` runs the visited lot's clean-up
+/// ([`Interpreter::clear_for_arrival`], 0x445cd7) before it makes the
+/// travelers: 0x4f1ae9 sends Downtown 21–30 (0x4f1c32) and Studio Town
+/// 81–89 (0x4f1dbd) their own ways, which do not, and runs it at 0x4f1ff2
+/// for Vacation 40–49, a lot zoned 2 and Magic Town 93–99 (0x4f1f82..
+/// 0x4f1fac), whichever family the trip brings.
+fn arrival_clears_lot(house: u32, zoning: &BTreeMap<i16, i32>) -> bool {
+    let community = i16::try_from(house)
+        .ok()
+        .and_then(|lot| zoning.get(&lot))
+        .is_some_and(|&zone| zone == 2);
+    !(21..=30).contains(&house)
+        && !(81..=89).contains(&house)
+        && ((40..=49).contains(&house) || community || (93..=99).contains(&house))
+}
+
 impl ArrivalFamily {
     /// The arrival family of a departure of `party` to `house` of
     /// `destination`, with the neighborhood's lot `zoning`.
@@ -2475,6 +2491,8 @@ fn depart(
         true,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
+        home_lot.host_clock,
+        Some(GameThread::of(&home_lot.world)),
     )?;
 
     let mut session = TravelSession {
@@ -2554,6 +2572,7 @@ fn depart(
         let _ = home_lot.world.set_funds(funds_at_arrival);
     }
     home_lot.neighborhood_origin = None;
+    home_lot.host_clock = None;
     session.instance_id = committed_instance;
     dest_lot.neighborhood_origin = None;
     dest_lot.loaded = trip_binding_tag(store.store_id(), trip_id);
@@ -2760,6 +2779,8 @@ fn resume_active_trip_in(
         persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
+        None,
+        None,
     )?;
 
     persisted.trip_id = new_trip_id;
@@ -2949,6 +2970,7 @@ fn abort_active_trip_in(
         &persisted.frozen_home_bytes,
         auth_session.funds_at_arrival,
         &persisted.departure_snapshots,
+        None,
         answers,
         frames,
     )?;
@@ -4611,10 +4633,10 @@ fn return_home(
         &without_persisted_rows(frozen_home_bytes, &away)?,
         funds_at_return,
         &returning_states,
+        Some(GameThread::of(&destination_lot.world)),
         answers,
         frames,
     )?;
-
     if let Some(caller_guid) = companion_at_home {
         let caller = returning_travelers
             .iter()
@@ -5342,6 +5364,8 @@ fn travel_on(
         true,
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
+        destination_lot.host_clock,
+        Some(GameThread::of(&destination_lot.world)),
     )?;
 
     // The MagiCoins the next lot holds, from the merged neighborhood the
@@ -5415,6 +5439,7 @@ fn travel_on(
     };
 
     destination_lot.neighborhood_origin = None;
+    destination_lot.host_clock = None;
     destination_lot.loaded = [0u8; 32];
     onward.instance_id = committed_instance;
     dest_lot.neighborhood_origin = None;
@@ -5677,6 +5702,8 @@ fn boot_destination_for_edit(
         None,
         saved_lot,
         base_house,
+        None,
+        None,
     )?;
     if let Some(slot) = world.globals.get_mut(GLOBAL_BUDGET_MODE) {
         *slot = 1;
@@ -5746,6 +5773,7 @@ fn boot_destination_for_edit(
         undo_order: Vec::new(),
         redo_order: Vec::new(),
         active_wall_cursor: None,
+        host_clock: None,
         neighborhood_origin: Some(NeighborhoodOrigin {
             store_id,
             neighborhood_id: neighborhood_id.to_owned(),
@@ -5756,6 +5784,25 @@ fn boot_destination_for_edit(
         coop: None,
         move_objects: false,
     })
+}
+
+/// What a trip carries from the lot it leaves into the next lot's load:
+/// the game thread's state, not the lot's. The C runtime's random stream
+/// goes on, and the skeleton and appearance files read stay read
+/// (`World::skeleton_files`).
+#[derive(Clone, Copy)]
+pub(crate) struct GameThread<'a> {
+    pub(crate) crt: CrtRng,
+    pub(crate) skeleton_files: &'a BTreeSet<String>,
+}
+
+impl<'a> GameThread<'a> {
+    pub(crate) fn of(world: &'a World) -> Self {
+        Self {
+            crt: world.crt_rng,
+            skeleton_files: &world.skeleton_files,
+        }
+    }
 }
 
 /// Shared destination world loader used by both [`boot_destination_lot`] (live
@@ -5777,6 +5824,8 @@ fn load_destination_world(
     requested_view_centre: Option<[i8; 2]>,
     saved_lot: Option<&[u8]>,
     base_house: Option<Vec<u8>>,
+    host_clock: Option<u32>,
+    game: Option<GameThread<'_>>,
 ) -> Result<
     (
         World,
@@ -5822,6 +5871,29 @@ fn load_destination_world(
             world.read_type_attributes(saved_tatt);
         }
         world.characters = stored.made_characters.clone();
+        // A trip's arrival reads the lot's file in the running game, as for
+        // a lot never edited: the C runtime's stream goes on from the lot
+        // left behind, and a lot that is not residential takes its streams
+        // from the host clock when a reading is given. Opened for an edit
+        // or a resume, the snapshot keeps its own.
+        if let Some(game) = &game {
+            // The read draws as the home lot's reread does
+            // (`crate::objects::crt_after_rereading`): the snapshot keeps
+            // the indicator pair, so nothing else draws for it.
+            world
+                .skeleton_files
+                .extend(game.skeleton_files.iter().cloned());
+            world.crt_rng =
+                crate::objects::crt_after_rereading(&program.people, &world, game.crt, &[])
+                    .map_err(|trap| {
+                        TravelError::Lot(format!("reading the destination's people: {trap}"))
+                    })?;
+        }
+        if let Some(clock) = host_clock
+            && !crate::boot::residential(&world, program)
+        {
+            world.seed_from_host_clock([clock, clock]);
+        }
 
         let view_centre = requested_view_centre.or(saved.view_centre);
         let active = (!family_members.is_empty()).then_some(family_members);
@@ -5936,7 +6008,10 @@ fn load_destination_world(
         ..Context::COMPLETE_COLLECTION
     };
     let mut world = World::empty();
-    world.crt_rng = CrtRng::from_state(1);
+    // The C runtime's generator is the game thread's, not the lot's: the
+    // load goes on from where the lot left behind left it. Without one
+    // (a resumed trip, an edit), the port starts it afresh.
+    world.crt_rng = game.as_ref().map_or(CrtRng::from_state(1), |game| game.crt);
     let mut load = LoadReport::default();
 
     let active = (!family_members.is_empty()).then_some(family_members);
@@ -5949,6 +6024,12 @@ fn load_destination_world(
     world
         .skeleton_files
         .extend(crate::objects::read_before_the_first_load(&program.people));
+    // The files the game has read stay read (`World::skeleton_files`).
+    if let Some(game) = &game {
+        world
+            .skeleton_files
+            .extend(game.skeleton_files.iter().cloned());
+    }
     let content_nh = stored.to_content_neighborhood();
     let reg = neighborhood_registry(
         index,
@@ -5970,7 +6051,7 @@ fn load_destination_world(
     interpreter
         .create_indicators(&mut world)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
-    crate::boot::read_simulator(&mut world, &file.simulator, program);
+    crate::boot::read_simulator(&mut world, &file.simulator, program, host_clock);
     world.read_house_model(
         file.model
             .as_ref()
@@ -6224,6 +6305,8 @@ fn boot_destination_lot(
     companion_from_token: bool,
     saved_lot: Option<&[u8]>,
     base_house: Option<Vec<u8>>,
+    host_clock: Option<u32>,
+    game: Option<GameThread<'_>>,
 ) -> Result<(Lot, Vec<TravelerRecord>), TravelError> {
     let StoreRuntime {
         install,
@@ -6281,7 +6364,20 @@ fn boot_destination_lot(
         requested_view_centre,
         saved_lot,
         base_house,
+        host_clock,
+        game,
     )?;
+    if arrival_clears_lot(dest_house, &stored.zoning) {
+        let interpreter = Interpreter {
+            view_rotation,
+            view_centre: effective_view_centre,
+            active_family: (!loaded_members.is_empty()).then_some(&loaded_members[..]),
+            ..Interpreter::new(&program, &catalog, Stream::Global)
+        };
+        interpreter
+            .clear_for_arrival(&mut world)
+            .map_err(|f| TravelError::Lot(f.to_string()))?;
+    }
     let family_members = match arrival {
         ArrivalFamily::Solo => {
             hold_family_zero(&mut world, leader_guid, arrival_funds)?;
@@ -6576,6 +6672,7 @@ fn boot_destination_lot(
                         saved_fame,
                         None,
                         keep_motives,
+                        reused,
                     );
                     TravelerRecord {
                         guid,
@@ -6708,6 +6805,7 @@ fn boot_destination_lot(
         undo_order: Vec::new(),
         redo_order: Vec::new(),
         active_wall_cursor: None,
+        host_clock: None,
         neighborhood_origin: None,
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
@@ -6770,6 +6868,7 @@ fn reconcile_frozen_home_lot(
     frozen_home_bytes: &[u8],
     final_funds: i32,
     returning_states: &[LiveTravelerSnapshot],
+    game: Option<GameThread<'_>>,
     answers: &[u8],
     frames: Frames,
 ) -> Result<(Lot, Vec<(u32, u16)>), TravelError> {
@@ -6945,6 +7044,27 @@ fn reconcile_frozen_home_lot(
             &stored.deleted_at_epoch,
             lot_epoch,
         );
+        // The C runtime's stream and the files read are the game's: the
+        // original reads the saved home back from where the visited lot
+        // left the stream, and the read draws from it
+        // (`crate::objects::crt_after_rereading`), with the records and
+        // made characters as the trip left them. A character deleted since
+        // draws nothing, as a load strips it before the read; what its
+        // strip below draws, and a member who joined while away, come
+        // after. A trip that never left (`game` None) keeps the frozen
+        // lot's stream.
+        if let Some(game) = &game {
+            world
+                .skeleton_files
+                .extend(game.skeleton_files.iter().cloned());
+            world.crt_rng = crate::objects::crt_after_rereading(
+                &program.people,
+                &world,
+                game.crt,
+                &orphaned_home,
+            )
+            .map_err(|trap| TravelError::Lot(format!("rereading the home lot's people: {trap}")))?;
+        }
         let mut home_people_to_reset = BTreeSet::new();
         let mut home_objects_to_reset = BTreeSet::new();
         for pid in orphaned_home {
@@ -7099,6 +7219,7 @@ fn reconcile_frozen_home_lot(
                 saved_fame,
                 Some(home_i16),
                 false,
+                true,
             );
             // Its outfit rows go over the home lot's row by row: a row the
             // traveler brings none of stays the home lot's.
@@ -7250,6 +7371,7 @@ fn reconcile_frozen_home_lot(
         undo_order: Vec::new(),
         redo_order: Vec::new(),
         active_wall_cursor: None,
+        host_clock: None,
         neighborhood_origin: Some(NeighborhoodOrigin {
             store_id,
             neighborhood_id: session.neighborhood_id.clone(),
@@ -7294,8 +7416,17 @@ fn ensure_today_budget_slot(world: &mut World) {
     }
 }
 
-/// Overlays a traveler's live motives, persistent & outfit person-data words,
-/// outfits, and visitor/home flags onto `person_id`.
+/// Overlays a traveler's live motives, outfit person-data words, outfits,
+/// and visitor/home flags onto `person_id`, and its persistent words when
+/// `persistent` is set.
+///
+/// A traveler the person factory made has its persistent words from its
+/// record already, which the departure saved it to (0x425a69): the
+/// factory attached it (0x425930) and, when the record's interests 46 to
+/// 53 are all 10 or less, made default interests and personality over
+/// them (0x459a9c). The original writes nothing over them after, so such
+/// a traveler takes `persistent: false`.
+#[allow(clippy::too_many_arguments)]
 fn apply_traveler_live_state(
     world: &mut World,
     person_id: u16,
@@ -7304,6 +7435,7 @@ fn apply_traveler_live_state(
     fame_level: i16,
     home_house_override: Option<i16>,
     keep_motives: bool,
+    persistent: bool,
 ) {
     if let Some(obj) = world.objects.get_mut(&person_id)
         && let Some(person) = obj.person.as_mut()
@@ -7312,8 +7444,14 @@ fn apply_traveler_live_state(
             person.motives = snap.motives;
             person.previous_motives = snap.previous_motives;
         }
-        // Copy persistent fields + outfit words (8, 21, 22, 23).
-        for word in people::persistent_fields(10).into_iter().chain([
+        // Copy the persistent fields when asked, and the outfit words (8,
+        // 21, 22, 23).
+        let persistent = if persistent {
+            people::persistent_fields(10)
+        } else {
+            Vec::new()
+        };
+        for word in persistent.into_iter().chain([
             PERSON_BODY_SUIT,
             PERSON_VARIANT,
             PERSON_HAND_LEFT,
@@ -8208,6 +8346,28 @@ mod tests {
     use sims_formats::saved_objects::{Interaction, Person};
     use sims_sim::characters::Characters;
     use sims_sim::neighbors::{Neighbor, PERSON_WORDS};
+
+    /// The arrival's clean-up (0x445cd7) runs on Vacation 40–49, a lot
+    /// zoned 2 and Magic Town 93–99, and never on Downtown 21–30 or
+    /// Studio Town 81–89, whatever their zoning (0x4f1ae9).
+    #[test]
+    fn the_arrival_clears_vacation_community_and_magic_town_lots() {
+        let zoned = |lots: &[i16]| lots.iter().map(|&lot| (lot, 2)).collect();
+        let none = BTreeMap::new();
+        for house in [40, 49, 93, 96, 99] {
+            assert!(arrival_clears_lot(house, &none), "{house}");
+        }
+        for house in [5, 21, 30, 39, 50, 81, 89, 92, 100] {
+            assert!(!arrival_clears_lot(house, &none), "{house}");
+        }
+        // Zoning 2 brings an Old Town lot in, but not a lot the Downtown
+        // or Studio Town branches take first.
+        let community = zoned(&[69, 25, 85]);
+        assert!(arrival_clears_lot(69, &community));
+        assert!(!arrival_clears_lot(25, &community));
+        assert!(!arrival_clears_lot(85, &community));
+        assert!(!arrival_clears_lot(69, &zoned(&[70])));
+    }
 
     /// A trip's baseline keeps its made types in the order made (envelope
     /// version 3 on); an envelope of an older version reads them in GUID

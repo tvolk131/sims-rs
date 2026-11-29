@@ -3051,6 +3051,7 @@ fn boot_from_saved_lot(
         undo_order: Vec::new(),
         redo_order: Vec::new(),
         active_wall_cursor: None,
+        host_clock: None,
         neighborhood_origin: Some(NeighborhoodOrigin {
             store_id,
             neighborhood_id: neighborhood_id.to_owned(),
@@ -3150,7 +3151,7 @@ fn boot_from_base_house(
         interpreter
             .create_indicators(&mut world)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        crate::boot::read_simulator(&mut world, &file.simulator, &program);
+        crate::boot::read_simulator(&mut world, &file.simulator, &program, None);
         world.read_house_model(
             file.model
                 .as_ref()
@@ -3489,6 +3490,7 @@ fn boot_from_base_house(
         undo_order: Vec::new(),
         redo_order: Vec::new(),
         active_wall_cursor: None,
+        host_clock: None,
         neighborhood_origin: Some(NeighborhoodOrigin {
             store_id,
             neighborhood_id: neighborhood_id.to_owned(),

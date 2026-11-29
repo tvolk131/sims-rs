@@ -190,6 +190,43 @@ fn with_ascii_lowercase<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
+/// The expansion directories of the animation library's search path, in
+/// the order 0x583800 adds them after the base game's (path IDs 0x45,
+/// 0x46, 0x48, 0x49, 0x52, 0x44, 0x5d, 0x5f, 0x5c, 0x3f, 0x41, 0x3e,
+/// 0x39, 0x3b, 0x38, 0x33, 0x35, 0x32, 0x2d, 0x2f, 0x2c, 0x27, 0x29,
+/// 0x26, 0x21, 0x23, 0x20, 0x1b and 0x1d, named by 0x415336).
+const SEARCH_PATH: [&str; 29] = [
+    "ExpansionShared/Skins",
+    "ExpansionShared/SkinsBuy",
+    "ExpansionShared/Animations",
+    "ExpansionShared/Skeletons",
+    "TemplateNPCs",
+    "ExpansionShared/Accessories",
+    "ExpansionPack7/Skins",
+    "ExpansionPack7/Animations",
+    "ExpansionPack7/Accessories",
+    "ExpansionPack6/Skins",
+    "ExpansionPack6/Animations",
+    "ExpansionPack6/Accessories",
+    "ExpansionPack5/Skins",
+    "ExpansionPack5/Animations",
+    "ExpansionPack5/Accessories",
+    "Deluxe/Skins",
+    "Deluxe/Animations",
+    "Deluxe/Accessories",
+    "ExpansionPack4/Skins",
+    "ExpansionPack4/Animations",
+    "ExpansionPack4/Accessories",
+    "ExpansionPack3/Skins",
+    "ExpansionPack3/Animations",
+    "ExpansionPack3/Accessories",
+    "ExpansionPack2/Skins",
+    "ExpansionPack2/Animations",
+    "ExpansionPack2/Accessories",
+    "ExpansionPack",
+    "ExpansionPack/ExpansionPackAssets",
+];
+
 impl Animations {
     /// Reads every animation file (`.bcf` members whose skeleton and
     /// appearance counts are 0) of the archives in `GameData/Animation`
@@ -445,6 +482,85 @@ impl Animations {
         self.clips.is_empty()
     }
 
+    /// The definition the original's library keeps of a clip several
+    /// files define (None for no definition), or two files it cannot
+    /// choose between.
+    ///
+    /// The library keeps the first definition it reads: a clip read under
+    /// a name it already holds is destroyed (0x59e8c0..0x59e8da), unless
+    /// the entry there is a placeholder with no clip yet (entry byte
+    /// +0x2c clear, 0x5a2207), and every entry a file's clip makes has it
+    /// set (0x5a2171). It reads the directories in the order of the
+    /// search path 0x583800 builds ([`SEARCH_PATH`]), so of two
+    /// directories that define a clip differently, the one earlier on
+    /// that path wins. A recording agrees: lot 96 of Magic Town plays
+    /// "a2o-golf-putt-place", which ExpansionPack4 and ExpansionPack7
+    /// define, and object 76 there holds 302 in a local, an event only
+    /// ExpansionPack7's definition has.
+    ///
+    /// Definitions that differ where one is outside the checked part of
+    /// the path (the base game's directories, which come first, and any
+    /// directory not on it), or two that differ in one directory, are
+    /// still refused.
+    fn first_on_search_path(
+        definitions: &BTreeMap<String, Clip>,
+    ) -> std::result::Result<Option<&Clip>, (&String, &String)> {
+        let Some(first) = definitions.iter().next() else {
+            return Ok(None);
+        };
+        let Some(other) = definitions.iter().find(|(_, clip)| *clip != first.1) else {
+            return Ok(Some(first.1));
+        };
+        let ranked: Option<Vec<(usize, (&String, &Clip))>> = definitions
+            .iter()
+            .map(|entry| Self::search_path_rank(entry.0).map(|rank| (rank, entry)))
+            .collect();
+        let Some(ranked) = ranked else {
+            return Err((first.0, other.0));
+        };
+        let best = ranked.iter().map(|(rank, _)| *rank).min().unwrap_or(0);
+        let mut chosen = ranked
+            .iter()
+            .filter(|(rank, _)| *rank == best)
+            .map(|(_, e)| *e);
+        let Some(winner) = chosen.next() else {
+            return Err((first.0, other.0));
+        };
+        if let Some(rival) = chosen.find(|(_, clip)| *clip != winner.1) {
+            return Err((winner.0, rival.0));
+        }
+        Ok(Some(winner.1))
+    }
+
+    /// Where a file's directory stands on the library's search path
+    /// ([`SEARCH_PATH`]), or None for a directory not on the checked part
+    /// of it. An archive is read as part of the directory it is in, so a
+    /// member's directory is the archive's directory followed by the
+    /// directory in the member's name: "ExpansionPack7.far" in
+    /// "ExpansionPack7" holds "Animations\…", which is
+    /// "ExpansionPack7/Animations".
+    fn search_path_rank(file: &str) -> Option<usize> {
+        let mut parts: Vec<&str> = file.split(['/', '\\']).collect();
+        parts.pop();
+        let directory: Vec<&str> = parts
+            .into_iter()
+            .filter(|part| {
+                !part.is_empty()
+                    && !part
+                        .rsplit_once('.')
+                        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("far"))
+            })
+            .collect();
+        SEARCH_PATH.iter().position(|entry| {
+            let entry: Vec<&str> = entry.split('/').collect();
+            entry.len() == directory.len()
+                && entry
+                    .iter()
+                    .zip(&directory)
+                    .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        })
+    }
+
     /// The clip named `name`, or why it cannot be told.
     ///
     /// A name no file spells exactly is looked up without regard to ASCII
@@ -458,10 +574,12 @@ impl Animations {
     /// this rule is taken from what the original did, and a name that
     /// matches two names that differ only in case is refused.
     ///
+    /// Of two files that define the name differently, the one the
+    /// library reads first is kept ([`Self::first_on_search_path`]).
+    ///
     /// Also fails when no file defines the name; when two files define it
-    /// differently (which one the library keeps depends on its load
-    /// order, which is not ported); and when the clip's sample file is
-    /// missing.
+    /// differently and the reading order between them is not known; and
+    /// when the clip's sample file is missing.
     pub fn clip(&self, name: &str) -> std::result::Result<&Clip, Error> {
         let unsupported = |message: String| Err(Error::Unsupported(message));
         let definitions = match self.clips.get(name) {
@@ -492,18 +610,18 @@ impl Animations {
                 }
             },
         };
-        let mut clips = definitions.iter();
-        let Some((file, clip)) = clips.next() else {
-            return unsupported(format!("no animation file defines the clip {name:?}"));
+        let clip = match Self::first_on_search_path(definitions) {
+            Ok(Some(clip)) => clip,
+            Ok(None) => {
+                return unsupported(format!("no animation file defines the clip {name:?}"));
+            }
+            Err((file, other)) => {
+                return unsupported(format!(
+                    "the clip {name:?} is defined differently by {file} and by {other}; choosing \
+                     between them needs the original's animation library, which is not ported"
+                ));
+            }
         };
-        if definitions.len() > 1
-            && let Some((other, _)) = clips.find(|(_, other)| *other != clip)
-        {
-            return unsupported(format!(
-                "the clip {name:?} is defined differently by {file} and by {other}; choosing \
-                 between them needs the original's animation library, which is not ported"
-            ));
-        }
         if !with_ascii_lowercase(&clip.skill, |lower| self.samples.contains_key(lower)) {
             return unsupported(format!(
                 "the samples of the clip {name:?} ({}.cfp) are missing",
@@ -511,5 +629,88 @@ impl Animations {
             ));
         }
         Ok(clip)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Animations, Clip, Error};
+
+    fn clip(duration: u32) -> Clip {
+        Clip {
+            name: "a2o-clip".into(),
+            skill: "xskill-a2o-clip".into(),
+            duration,
+            distance: 0,
+            moving: false,
+            frames: 4,
+            motions: 0,
+            tracks: Vec::new(),
+            channels: Vec::new(),
+            samples: [0, 0],
+        }
+    }
+
+    fn library(files: &[(&str, u32)]) -> Animations {
+        let mut animations = Animations::default();
+        animations.insert_samples("xskill-a2o-clip");
+        for &(file, duration) in files {
+            animations.insert(file, clip(duration));
+        }
+        animations
+    }
+
+    fn duration(animations: &Animations) -> Result<u32, String> {
+        match animations.clip("a2o-clip") {
+            Ok(clip) => Ok(clip.duration),
+            Err(Error::Unsupported(message)) => Err(message),
+            Err(other) => Err(other.to_string()),
+        }
+    }
+
+    #[test]
+    fn the_pack_earlier_on_the_search_path_wins() {
+        let pack4 = "ExpansionPack4/ExpansionPack4.far/Animations\\a2o-clip.cmx.bcf";
+        let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(pack4, 1), (pack7, 7)])), Ok(7));
+        assert_eq!(duration(&library(&[(pack7, 7), (pack4, 1)])), Ok(7));
+        let shared = "ExpansionShared/ExpansionShared.far/Animations\\a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(pack7, 7), (shared, 9)])), Ok(9));
+        let deluxe = "Deluxe/Deluxe.far/Animations\\a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(deluxe, 3), (pack4, 1)])), Ok(3));
+        let first = "expansionpack/ExpansionPack.far/ExpansionPackAssets\\a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(first, 2), (pack4, 1)])), Ok(1));
+        // A pack's directories in its own order: Skins, Animations,
+        // Accessories.
+        let skins7 = "ExpansionPack7/ExpansionPack7.far/Skins\\a2o-clip.cmx.bcf";
+        assert_eq!(duration(&library(&[(pack7, 7), (skins7, 5)])), Ok(5));
+    }
+
+    #[test]
+    fn differing_definitions_off_the_checked_path_are_refused() {
+        let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
+        let base = "GameData/Animation/animation.far/a2o-clip.cmx.bcf";
+        let refused = duration(&library(&[(base, 1), (pack7, 7)])).unwrap_err();
+        assert!(refused.contains("defined differently"), "{refused}");
+        // The same definition in both is no choice to make.
+        assert_eq!(duration(&library(&[(base, 7), (pack7, 7)])), Ok(7));
+        // A directory of the pack that is not on the path is not ranked
+        // with the pack: an archive at the pack's top, an object folder.
+        for off_path in [
+            "ExpansionPack7/Other.far/a2o-clip.cmx.bcf",
+            "ExpansionPack7/Objects/a2o-clip.cmx.bcf",
+            "ExpansionPack7/ExpansionPack7.far/Objects\\a2o-clip.cmx.bcf",
+        ] {
+            let pack4 = "ExpansionPack4/ExpansionPack4.far/Animations\\a2o-clip.cmx.bcf";
+            let refused = duration(&library(&[(off_path, 1), (pack4, 4)])).unwrap_err();
+            assert!(
+                refused.contains("defined differently"),
+                "{off_path}: {refused}"
+            );
+        }
+        // Two files of one directory that differ cannot be ordered either.
+        let twin = "ExpansionPack7/Animations/a2o-clip.cmx.bcf";
+        let refused = duration(&library(&[(twin, 1), (pack7, 7)])).unwrap_err();
+        assert!(refused.contains("defined differently"), "{refused}");
     }
 }

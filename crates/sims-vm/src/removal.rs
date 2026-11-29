@@ -197,6 +197,69 @@ impl Interpreter<'_> {
         self.remove_now_inner(world, id, true)
     }
 
+    /// The clean-up an arrival on a visited lot runs once the lot is
+    /// loaded and before the travelers are made (0x445cd7, from 0x4f1ae9
+    /// at 0x4f1ff2 and 0x4f1c18). It walks the registry's table of objects
+    /// by ID (registry +0x18, slot `id - 1`), from the lowest, skipping
+    /// free slots and reading the table's length again at each step, and
+    /// does to each object:
+    ///
+    /// - a person (definition type 2): removes it at once
+    ///   ([`Self::remove_now`], 0x44123f);
+    /// - anything else, by its definition's word 98
+    ///   ([`crate::factory::word::ON_ARRIVAL`]):
+    ///   - 1: resets it with no first turn (virtual function 0x40 with 0,
+    ///     0x431be1; [`Interpreter::rebuild_with`]): where it is is noted
+    ///     and it is taken off (0x432844, 0x4328d5), its storage is reset
+    ///     and its thread restarts at Main, it is put back in its slot or
+    ///     on its tiles (0x43272a), and its Init runs and its scheduler
+    ///     flags are refreshed. The countdown stays -1, so Main first runs
+    ///     in the lot's first update. A tile of a multi-tile object resets
+    ///     its whole group (vtable 0x666c20's function 0x40, 0x423175);
+    ///   - 2: queues it for removal with its mark not to reset what
+    ///     depends on it (0x442d70 with 0, object flag 0x1000);
+    ///   - anything else: nothing.
+    ///
+    /// Before the walk the original posts two interface messages
+    /// (0x445e2e), which are not simulation state.
+    pub(crate) fn clear_for_arrival(&self, world: &mut World) -> Result<(), Fault> {
+        use crate::factory::word::{ON_ARRIVAL, TYPE};
+        let mut id: u16 = 1;
+        while world
+            .objects
+            .last_key_value()
+            .is_some_and(|(&last, _)| id <= last)
+        {
+            let fail = |trap| Fault {
+                object: id,
+                at: None,
+                trap,
+            };
+            let Some(guid) = world.objects.get(&id).map(|o| o.guid) else {
+                id += 1;
+                continue;
+            };
+            let words = self
+                .machine(world, id, 0, false)
+                .definition_words(guid)
+                .map_err(fail)?;
+            if words[TYPE] == 2 {
+                self.remove_now(world, id)?;
+            } else {
+                match words[ON_ARRIVAL] {
+                    1 => self.rebuild_with(world, id, false)?,
+                    2 => self
+                        .machine(world, id, 0, false)
+                        .queue_removal(id, 2)
+                        .map_err(fail)?,
+                    _ => {}
+                }
+            }
+            id += 1;
+        }
+        Ok(())
+    }
+
     /// Shared implementation of `0x44123f`. When `interface_enabled` is true
     /// (every live removal outside `clear()`), runs the `0x447d8b -> 0x448097`
     /// indicator unregistration prelude BEFORE physical removal and callbacks,
