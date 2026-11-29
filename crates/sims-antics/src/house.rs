@@ -853,6 +853,8 @@ pub fn build_starter_house_iff(
 ) -> Result<Vec<u8>> {
     const SIZE: usize = 64;
     const HOUSE_VERSION: u32 = 0x49;
+    /// Registry word: scheduler flag READY (1) in the high half, countdown 0.
+    const REGISTRY_READY: i32 = 1 << 16;
 
     // 1. Build 64x64 ground floor & wall arrays (column-major: (x * 64 + y) * stride).
     let mut ground_floors = vec![0u8; SIZE * SIZE * 2];
@@ -1221,7 +1223,14 @@ pub fn build_starter_house_iff(
             fw.i32(0); // object_uses count
             fw.i32(0); // motive_deltas count
         }
-        fw.i32(0); // registry_word
+        // The scheduler's registry word: flags in the high half, the
+        // countdown in the low. Every object a saved house holds is
+        // READY (flag 1; the Goth and Newbie houses save all of theirs
+        // so), or the scheduler's pass (0x46d553) never runs it. The
+        // countdown 0 runs it on the first tick. A word of 0 is also too
+        // short a field for the reader, which then takes the registration
+        // default (no flags, countdown -1).
+        fw.i32(REGISTRY_READY);
         let record = fw.finish();
         let end = (objm.len() + 4 + record.len() - 12) as u32;
         objm.extend_from_slice(&end.to_le_bytes());

@@ -42,12 +42,12 @@
 //! drift detection (the co-op hash, which covers more than the world)
 //! also watches every batch. Nothing is left out of any comparison.
 //!
-//! The open pack runs without an install (CI). Its house leaves every
-//! object unscheduled ([`wake`]), so the soak wakes them before hosting:
-//! otherwise no frame on that lot ever runs, and no order or dialog would
-//! happen. The same soak on the Goth house runs when `SIMS_INSTALL` names
-//! one. [`the_soak_catches_a_peer_that_diverges`] checks the soak fails on
-//! a peer whose world takes an order outside lockstep.
+//! The open pack runs without an install (CI). Its house saves every
+//! object READY, as the original's houses do, so its Sims take orders and
+//! the phone shows its dialogs from the first tick. The same soak on the
+//! Goth house runs when `SIMS_INSTALL` names one.
+//! [`the_soak_catches_a_peer_that_diverges`] checks the soak fails on a
+//! peer whose world takes an order outside lockstep.
 //!
 //! [`Lot::coop_world_hash`]: sims_vm::boot::Lot::coop_world_hash
 
@@ -766,28 +766,6 @@ fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
         .expect("restore");
 }
 
-/// The scheduler flags that let the scheduler's pass tick an object
-/// (`READY | IN_PARTIAL`, `sims_vm` `tick.rs`).
-const SCHEDULED: u16 = 1 | 2;
-
-/// Wakes every object on the lot: sets its scheduler flags and zeroes its
-/// countdown, so the scheduler's pass (`0x46d553`) ticks it.
-///
-/// The open pack's house leaves every object's registry word at flags 0,
-/// countdown -1, so no frame on that lot ever runs, in single-player or
-/// co-op: a queued order is never started and nothing shows a dialog.
-/// Woken, its Sims take orders (their `Main` is `idle_for_input` with
-/// operand word 1) and the phone's interactions show their dialogs. Done
-/// on the host before hosting, so the peer gets it in the snapshot.
-fn wake(game: &mut Game) {
-    patch(game, |world| {
-        for object in world.objects.values_mut() {
-            object.set_flags(SCHEDULED, true);
-            object.set_countdown(0);
-        }
-    });
-}
-
 /// Puts a new Yes/No non-modal record from `caller` in the world, its
 /// text the caller's own string 2, as the caller's `Dialog` with operand 7
 /// bit 7 set leaves it; the next tick shows it.
@@ -901,7 +879,6 @@ fn soak(open: impl Fn() -> Game, plan: &Plan) -> Tally {
     let peer = open();
     let phone = object(&host, PHONE);
     if let Some(phone) = phone {
-        wake(&mut host);
         add_non_modal(&mut host, phone);
     }
 
@@ -1070,10 +1047,9 @@ fn install_goth_two_peer_soak_stays_byte_identical() {
 /// pass, so the failure is the order's.
 #[test]
 fn the_soak_catches_a_peer_that_diverges() {
-    let mut host = open_pack_game();
+    let host = open_pack_game();
     let peer = open_pack_game();
     let phone = object(&host, PHONE).expect("the phone");
-    wake(&mut host);
     let mut s = Soak::start(host, peer, 5, Some(phone));
     s.play(30, 10, "warm-up");
     let sim = s.peer.local_selected_sim().expect("the peer's Sim");

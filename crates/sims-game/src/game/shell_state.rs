@@ -440,8 +440,15 @@ impl Game {
     }
 
     /// Mutable access to the active [`Lot`] (used by travel departure/return).
+    ///
+    /// The caller may restore or rebuild the lot through it, and the IDs
+    /// may name other objects then, so nothing moves for the interface
+    /// afterwards and the next frame takes the objects' looks afresh. What
+    /// is pointed is kept; if anything was moving, a frame is due to draw
+    /// it still ([`Game::moving_due`]).
     pub fn lot_mut(&mut self) -> &mut Lot {
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+        self.highlights.forget();
         &mut self.lot
     }
 

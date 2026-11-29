@@ -468,9 +468,38 @@ pub fn draw_held_except(
     drawn: &BTreeSet<u16>,
     canvas: &mut Canvas,
 ) -> Stats {
+    draw_held_except_highlighted(
+        world,
+        lot,
+        assets,
+        camera,
+        options,
+        attach,
+        drawn,
+        &NO_HIGHLIGHTS,
+        canvas,
+    )
+}
+
+/// [`draw_held_except`] with the interface's [`Highlights`]: a pointed
+/// bench a Sim sits on draws through the pointer's palette.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_held_except_highlighted(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    options: RenderOptions,
+    attach: &BTreeMap<u16, PersonAttach>,
+    drawn: &BTreeSet<u16>,
+    highlights: &Highlights,
+    canvas: &mut Canvas,
+) -> Stats {
     let mut held = holds_person(world);
     held.retain(|id| !drawn.contains(id));
-    draw_set(world, lot, assets, camera, options, attach, held, canvas)
+    draw_set(
+        world, lot, assets, camera, options, attach, held, highlights, canvas,
+    )
 }
 
 /// What `person` holds, as the person's own draw draws it (`0x459dc0`):
@@ -540,6 +569,35 @@ pub fn draw_held_by(
     drawn: &BTreeSet<u16>,
     canvas: &mut Canvas,
 ) -> BTreeSet<u16> {
+    draw_held_by_highlighted(
+        world,
+        lot,
+        assets,
+        camera,
+        options,
+        person,
+        attach,
+        drawn,
+        &NO_HIGHLIGHTS,
+        canvas,
+    )
+}
+
+/// [`draw_held_by`] with the interface's [`Highlights`]: a pointed object
+/// a Sim carries draws through the pointer's palette.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_held_by_highlighted(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    options: RenderOptions,
+    person: u16,
+    attach: PersonAttach,
+    drawn: &BTreeSet<u16>,
+    highlights: &Highlights,
+    canvas: &mut Canvas,
+) -> BTreeSet<u16> {
     let mut held = held_by(world, person);
     held.retain(|id| !drawn.contains(id));
     if !held.is_empty() {
@@ -552,6 +610,7 @@ pub fn draw_held_by(
             options,
             &attach,
             held.clone(),
+            highlights,
             canvas,
         );
     }
@@ -568,6 +627,7 @@ fn draw_set(
     options: RenderOptions,
     attach: &BTreeMap<u16, PersonAttach>,
     held: BTreeSet<u16>,
+    highlights: &Highlights,
     canvas: &mut Canvas,
 ) -> Stats {
     if held.is_empty() {
@@ -590,6 +650,7 @@ fn draw_set(
     );
     painter.listed = listed_in(world, attach);
     painter.person_attach = attach.clone();
+    painter.highlights = highlights;
     let top = camera.level.clamp(1, 2);
     for level in 1..=top {
         let cut = cut(lot, camera, level, top, None);
@@ -691,6 +752,7 @@ pub(crate) fn paint_lot_with_env_hook(
     held: BTreeSet<u16>,
     cut_mask: Option<&Mask>,
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
+    highlights: &Highlights,
     after_level1_env: impl FnMut(&Canvas, Stats),
 ) -> Stats {
     paint_with_precomputed(
@@ -709,7 +771,7 @@ pub(crate) fn paint_lot_with_env_hook(
         level1_openings,
         None,
         true,
-        &NO_HIGHLIGHTS,
+        highlights,
         after_level1_env,
     )
 }
@@ -731,6 +793,7 @@ pub(crate) fn paint_lot_from_env(
     held: BTreeSet<u16>,
     cut_mask: Option<&Mask>,
     env_stats: Stats,
+    highlights: &Highlights,
 ) -> Stats {
     let mut painter = Painter::new(
         world,
@@ -747,6 +810,7 @@ pub(crate) fn paint_lot_from_env(
         None,
     );
     painter.stats = env_stats;
+    painter.highlights = highlights;
     let top = camera.level.clamp(1, 2);
     let cut1 = cut(lot, camera, 1, top, cut_mask);
     painter.objects(1, &cut1);
@@ -1115,6 +1179,35 @@ impl TransientMoving {
     /// The moving objects, for [`Highlights::moving`].
     pub fn ids(&self) -> BTreeSet<u16> {
         self.objects.keys().copied().collect()
+    }
+
+    /// How many milliseconds after `now_ms` the next [`Self::expire`]
+    /// would stop something: the soonest time-out of a drawn root in no
+    /// slot whose tree holds no person (0 if one is already due). None
+    /// when nothing would stop, however long the frame waits, until the
+    /// world or a draw changes.
+    pub fn next_expiry_ms(&self, world: &World, now_ms: u32) -> Option<u32> {
+        self.next_expiry_in(&world.objects, now_ms)
+    }
+
+    fn next_expiry_in(&self, objects: &CowMap<u16, Object>, now_ms: u32) -> Option<u32> {
+        self.objects
+            .iter()
+            .filter(|&(&id, &(_, drawn))| {
+                drawn && objects.contains_key(&id) && outermost_holder(objects, id) == id
+            })
+            .filter(|&(&id, _)| {
+                !tree_of(objects, id)
+                    .iter()
+                    .any(|t| objects.get(t).is_some_and(|o| o.person.is_some()))
+            })
+            .map(|(_, &(changed, _))| {
+                // `expire_in`'s signed age, widened so that no age
+                // overflows: due once it is past the time-out.
+                let age = i64::from(now_ms.wrapping_sub(changed) as i32);
+                (i64::from(Self::TIME_OUT_MS) + 1 - age).max(0) as u32
+            })
+            .min()
     }
 }
 
@@ -6940,6 +7033,40 @@ mod tests {
         });
         let ids: Vec<u16> = list.iter().map(|o| o.id).collect();
         assert_eq!(ids, vec![4, 5, 1, 3, 2]);
+    }
+
+    #[test]
+    fn the_next_expiry_is_when_expire_would_stop_something() {
+        let mut objects: CowMap<u16, Object> = CowMap::new();
+        objects.insert(1, object(1, 1, [0, 0, 1], &[(LINK_SLOT, -1)]));
+        let mut moving = TransientMoving::new();
+        assert_eq!(moving.next_expiry_in(&objects, 0), None);
+        moving.changed_in(&objects, 1, 5_000, 1);
+        // Not drawn since its change: no time-out to wait for.
+        assert_eq!(moving.next_expiry_in(&objects, 5_000), None);
+        moving.drawn([1]);
+        assert_eq!(moving.next_expiry_in(&objects, 5_000), Some(1001));
+        assert_eq!(moving.next_expiry_in(&objects, 6_000), Some(1));
+        assert_eq!(moving.next_expiry_in(&objects, 6_001), Some(0));
+        // At every due time, expire stops it; one millisecond short, not.
+        let mut early = moving.clone();
+        early.expire_in(&objects, 6_000, 1);
+        assert!(early.contains(1));
+        // The signed age at its far end neither overflows nor reports due
+        // what expire keeps: 2^31 ms on, the age is i32::MIN.
+        let far = 5_000u32.wrapping_add(1 << 31);
+        let wait = moving.next_expiry_in(&objects, far).unwrap();
+        assert!(wait > 1001);
+        let mut kept = moving.clone();
+        kept.expire_in(&objects, far, 1);
+        assert!(kept.contains(1));
+        assert_eq!(
+            moving.next_expiry_in(&objects, far.wrapping_add(wait)),
+            Some(0)
+        );
+        moving.expire_in(&objects, 6_001, 1);
+        assert_eq!(moving.ids(), BTreeSet::new());
+        assert_eq!(moving.next_expiry_in(&objects, 6_001), None);
     }
 
     #[test]

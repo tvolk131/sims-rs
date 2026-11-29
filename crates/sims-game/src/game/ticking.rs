@@ -308,6 +308,13 @@ impl Game {
             if let Some(us) = self.coop_lobby.next_blink_us(self.clock_us) {
                 consider(us);
             }
+            // An object moving for the interface stops at its time-out,
+            // which only a drawn frame notices.
+            if let Some(us) = self.moving_expiry_us()
+                && (us > 0 || !frame_dirty)
+            {
+                consider(us.max(1_000));
+            }
             if let Some(elapsed) = self.marker_elapsed_us() {
                 consider(sims_ui::tutorial::next_cell_us(elapsed));
             }

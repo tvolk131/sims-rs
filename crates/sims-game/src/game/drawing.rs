@@ -39,9 +39,9 @@ impl Game {
     /// the view did), its pie menu is listed, as when the pointer moves
     /// onto it, and the frame drawn again if the listing changed the lot.
     pub fn render(&mut self) -> &Canvas {
-        let pointed_before = self.pointed_person();
+        let pointed_before = self.pointed();
         self.draw();
-        if self.follow() || self.pointed_person() != pointed_before {
+        if self.follow() || self.pointed() != pointed_before {
             self.prev_steady_key = None;
             self.present_damage = None;
             self.draw();
@@ -62,6 +62,9 @@ impl Game {
         self.lot_cache.clear();
         self.prev_steady_key = None;
         self.present_damage = None;
+        // A lot restored or rebuilt starts with nothing moving for the
+        // interface, and its IDs may name other objects now.
+        self.highlights.forget();
     }
 
     /// Read-only view of the lot depth buffer for the frame last drawn
@@ -129,6 +132,7 @@ impl Game {
             self.view.camera.focus.pointer = self.pointer.filter(|&point| !self.over_panel(point));
         }
         self.people.set_pointed(self.pointed_person());
+        let highlights = self.frame_highlights();
         let world = self.lot.world();
         // The cutaway also opens the room the local player's selected Sim is in.
         self.view.camera.focus.selected = if self.coop.is_active() {
@@ -155,7 +159,7 @@ impl Game {
         // (a bench a Sim sits on), as the original's frame does.
         let preview = self.buy_cursor.as_ref().map(|c| (c.cursor, c.held));
         let draw_shape = self.build_preview_shape.as_ref().unwrap_or(&self.lot_shape);
-        self.lot_cache.draw_lot_with_preview_and_options(
+        self.lot_cache.draw_lot_with_preview_options_and_highlights(
             world,
             draw_shape,
             &mut self.assets,
@@ -163,6 +167,7 @@ impl Game {
             viewport,
             preview,
             render_options,
+            &highlights,
             &mut self.canvas,
         );
         let lot_hit = self.lot_cache.last_hit();
@@ -250,7 +255,7 @@ impl Game {
                             scratch,
                         );
                     }
-                    let drawn = sims_render::draw_held_by(
+                    let drawn = sims_render::draw_held_by_highlighted(
                         world,
                         draw_shape,
                         assets,
@@ -259,6 +264,7 @@ impl Game {
                         person,
                         attach,
                         &held_by_people,
+                        &highlights,
                         canvas,
                     );
                     held_by_people.extend(drawn);
@@ -300,7 +306,7 @@ impl Game {
         // what the people's draws left: what a Sim without attach points
         // holds stays at its own position.
         let attach = self.held_attach();
-        sims_render::draw_held_except(
+        sims_render::draw_held_except_highlighted(
             world,
             draw_shape,
             &mut self.assets,
@@ -308,8 +314,10 @@ impl Game {
             render_options,
             &attach,
             &held_by_people,
+            &highlights,
             &mut self.canvas,
         );
+        self.highlights.drawn(&self.canvas, self.clock_us);
         let mut cur_dynamic_rects = self.people_rects.clone();
         cur_dynamic_rects.extend_from_slice(&censor_rects);
         for id in sims_render::holds_person(world) {

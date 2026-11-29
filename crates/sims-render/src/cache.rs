@@ -25,8 +25,9 @@ use crate::cutaway::{Focus, Mask};
 use crate::grass::Grass;
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
-    Edge, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person, moving_roots,
-    paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain, wall_objects_on_level,
+    Edge, Highlights, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person,
+    moving_roots, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
+    wall_objects_on_level,
 };
 use sims_sim::{Object, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -259,6 +260,9 @@ struct LotKey {
     /// The people hidden, whose own state is not in `objects`: what names
     /// one as its holder is not drawn.
     hidden_people: Vec<u16>,
+    /// The interface's pointed and moving objects, which change how the
+    /// object pass draws and orders them.
+    highlights: Highlights,
 }
 
 /// Whether `o` must be tracked in `LotKey::objects`.
@@ -463,6 +467,36 @@ impl LotCache {
         options: RenderOptions,
         canvas: &mut Canvas,
     ) -> Stats {
+        self.draw_lot_with_preview_options_and_highlights(
+            world,
+            lot,
+            assets,
+            camera,
+            viewport,
+            preview,
+            options,
+            &Highlights::default(),
+            canvas,
+        )
+    }
+
+    /// Like [`LotCache::draw_lot_with_preview_and_options`], with the
+    /// interface's [`Highlights`] ([`crate::draw_lot_with_preview_and_highlights`]).
+    /// They are part of the cached surface's key; the level-1 environment
+    /// (Tier 1) is drawn before any object, so it never depends on them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lot_with_preview_options_and_highlights(
+        &mut self,
+        world: &World,
+        lot: &Lot,
+        assets: &mut Assets,
+        camera: &Camera,
+        viewport: (u32, u32),
+        preview: Option<(u16, u16)>,
+        options: RenderOptions,
+        highlights: &Highlights,
+        canvas: &mut Canvas,
+    ) -> Stats {
         let assets_id = assets.instance_id();
         let width = canvas.width;
         let height = canvas.height;
@@ -506,6 +540,7 @@ impl LotCache {
                 && k.show_grid == show_grid
                 && (!show_grid || k.grid_flags.as_deref() == grid_slice)
                 && k.held == held
+                && k.highlights == *highlights
                 && k.lot.exact_eq(lot);
 
             if base_match {
@@ -626,6 +661,7 @@ impl LotCache {
                         held.clone(),
                         cut_mask.as_ref(),
                         env.stats,
+                        highlights,
                     );
                     let shadows = if options.shadows {
                         [
@@ -657,6 +693,7 @@ impl LotCache {
                         shadows,
                         objects: collect_objects(world, assets, preview),
                         hidden_people: hidden_people(&world.objects).collect(),
+                        highlights: highlights.clone(),
                     };
                     store_entry(&mut self.entry, key, canvas, stats);
                     self.last_hit = CacheHit::Environment;
@@ -700,6 +737,7 @@ impl LotCache {
             held.clone(),
             cut_mask.as_ref(),
             wall_openings0.as_ref(),
+            highlights,
             |env_src, stats_so_far| {
                 if can_cache {
                     let target =
@@ -785,6 +823,7 @@ impl LotCache {
             shadows: [shadows0, shadows1],
             objects: collect_objects(world, assets, preview),
             hidden_people: hidden_people(&world.objects).collect(),
+            highlights: highlights.clone(),
         };
         store_entry(&mut self.entry, key, canvas, stats);
         self.entry_is_current = true;

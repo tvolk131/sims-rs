@@ -582,6 +582,9 @@ pub struct Game {
     edge_scroll_rem: [i128; 2],
     canvas: Canvas,
     lot_cache: sims_render::LotCache,
+    /// The pointed object and what moves for now, kept from frame to
+    /// frame ([`highlights::FrameHighlights`]).
+    highlights: highlights::FrameHighlights,
     /// The camera the frame last drawn was drawn through, the depth its
     /// lot left before anything else was drawn, and its IDs once its
     /// people were drawn, before the objects holding them: what the
@@ -892,6 +895,7 @@ mod commands;
 mod coop_shell;
 mod dialogs;
 mod drawing;
+mod highlights;
 mod opening;
 mod pointer;
 mod shell_state;

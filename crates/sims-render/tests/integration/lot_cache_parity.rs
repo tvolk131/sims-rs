@@ -4,8 +4,9 @@
 use sims_formats::lot::Array;
 use sims_render::lot::{FULL, Lamps, NORTH, WEST};
 use sims_render::{
-    CacheHit, Camera, Canvas, Focus, Lot, LotCache, RenderOptions, Selected, Walls, Zoom,
-    draw_lot_with_preview, draw_lot_with_preview_and_options, open_house,
+    CacheHit, Camera, Canvas, Focus, Highlights, Lot, LotCache, RenderOptions, Selected, Walls,
+    Zoom, draw_lot_with_preview, draw_lot_with_preview_and_highlights,
+    draw_lot_with_preview_and_options, open_house,
 };
 use sims_sim::World;
 use std::path::PathBuf;
@@ -1903,4 +1904,86 @@ fn lot_cache_follows_hidden_people_and_slot_lists() {
     world.objects.get_mut(&plain[1]).unwrap().slots[1].object = mover as i16;
     drawn(&world, CacheHit::Environment, "slot entry");
     drawn(&world, CacheHit::Full, "steady");
+}
+
+/// The interface's [`Highlights`] are part of the cached surface: a
+/// pointed or moving object repaints the objects over the cached level-1
+/// environment, exactly as the uncached draw paints them, and the same
+/// highlights again restore the whole surface.
+#[test]
+fn lot_cache_follows_highlights() {
+    let Some(root) = install() else {
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut opened = open_house(&root, &house).expect("open House05");
+    let world = opened.world;
+    let lot = Lot::from_world(&world)
+        .expect("Lot::from_world")
+        .with_floor_rotation(opened.rotation);
+    let assets = &mut opened.assets;
+    let mut cache = LotCache::new();
+    let size = [800, 600];
+    let mut camera = Camera {
+        zoom: Zoom::Medium,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Down,
+        focus: Focus::default(),
+    };
+    let p = camera.project_fine(camera.rotate_fine(lot.built_center()), 1, 0);
+    camera.origin = [400 - p[0], 300 - p[1]];
+    let options = RenderOptions::default();
+    let mut drawn = |highlights: &Highlights, hit, label| {
+        let mut cached = Canvas::new(size[0], size[1], [0xaa, 0xbb, 0xcc]);
+        let mut uncached = Canvas::new(size[0], size[1], [0xaa, 0xbb, 0xcc]);
+        let stats_cached = cache.draw_lot_with_preview_options_and_highlights(
+            &world,
+            &lot,
+            assets,
+            &camera,
+            (800, 600),
+            None,
+            options,
+            highlights,
+            &mut cached,
+        );
+        assert_eq!(cache.last_hit(), hit, "cache hit tier at {label}");
+        let stats_uncached = draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            assets,
+            &camera,
+            (800, 600),
+            None,
+            options,
+            highlights,
+            &mut uncached,
+        );
+        assert_eq!(stats_cached, stats_uncached, "stats at {label}");
+        assert_eq!(cached, uncached, "canvas at {label}");
+        cached
+    };
+    let none = Highlights::default();
+    let cold = drawn(&none, CacheHit::Miss, "cold");
+    // An object that shows, not a person.
+    let shown = (0..800 * 600)
+        .filter_map(|i| cold.id_at(i % 800, i / 800))
+        .find(|id| world.objects[id].person.is_none())
+        .expect("an object shows");
+    let mut pointed = Highlights::default();
+    pointed.point(&world, shown, false);
+    let lit = drawn(&pointed, CacheHit::Environment, "pointed");
+    assert_ne!(lit.color, cold.color, "the pointed object lights");
+    drawn(&pointed, CacheHit::Full, "pointed again");
+    let mut moving = Highlights::default();
+    moving.moving.insert(shown);
+    drawn(&moving, CacheHit::Environment, "moving");
+    drawn(&moving, CacheHit::Full, "moving again");
+    let back = drawn(&none, CacheHit::Environment, "none again");
+    assert_eq!(
+        back, cold,
+        "clearing the highlights draws the lot as before"
+    );
 }

@@ -255,6 +255,13 @@ pub trait Target {
     /// notes it; by default nothing does.
     fn set_id(&mut self, _id: Option<u16>) {}
 
+    /// The colour already on pixel (`x`, `y`), for a blended mesh
+    /// ([`crate::tint::Blended`]); None where the target cannot say, and
+    /// then the mesh draws unblended.
+    fn read(&self, _x: u32, _y: u32) -> Option<[u8; 3]> {
+        None
+    }
+
     /// Precomputes the linear row base index for scanline `y` (used by
     /// [`Target::passes_at`], [`Target::write_passed_at`], and
     /// [`Target::write_coloured_passed_at`]).
@@ -295,6 +302,15 @@ pub trait Target {
 impl Target for Canvas {
     fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    fn read(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let i = (y as usize * self.width as usize + x as usize) * 4;
+        let rgb = self.rgba.get(i..i + 3)?;
+        Some([rgb[0], rgb[1], rgb[2]])
     }
 
     fn passes(&self, x: u32, y: u32, z: f32) -> bool {
@@ -378,7 +394,7 @@ pub enum Shade {
 }
 
 impl Shade {
-    fn channels(self) -> [f32; 3] {
+    pub(crate) fn channels(self) -> [f32; 3] {
         match self {
             Shade::Grey(s) => [s; 3],
             Shade::Colour(c) => c,

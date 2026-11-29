@@ -20,6 +20,7 @@ mod perf_part4;
 mod phone_go_downtown;
 mod playtest_regressions;
 mod polish_tryon_books_nb_and_fast_saves;
+mod render_wire_528;
 mod save;
 mod sound;
 mod special_panels_camera_animations;

@@ -45,12 +45,13 @@
 //! `1 + ambient + diffuse·cos`, held to 1: the green channel of `a` and
 //! `c` is always full, and red stays dark.
 //!
-//! **Not ported here:** the raster's blend. [`blend`] gives the colour a
-//! pixel takes; the person and bob draws do not call it yet, as no
-//! scene the ratchet compares has a person with these words set.
+//! **Drawn.** The person's draw on the lot lights each vertex of a tinted
+//! person with [`Tint::lit`] (the person's light and lamps, unheld) and
+//! the bob's with its own light; a blending one draws through
+//! [`Blended`], which reads what is on the target ([`Target::read`]).
 
 use crate::math::Vec3;
-use crate::raster::Lighting;
+use crate::raster::{Lighting, Target};
 
 /// The colour a tinted material takes (`0x5a1cd6` to `0x5a1d41`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -154,6 +155,107 @@ impl Tint {
         let light = lighting.ambient + lighting.diffuse * normal.dot(towards).max(0.0);
         let [r, g, b, _] = self.colour();
         [r, g, b].map(|m| (m + m * light).clamp(0.0, 1.0))
+    }
+}
+
+impl Tint {
+    /// A tinted vertex's colour from the light it takes with the white
+    /// material, channel by channel and not held to 1 (the ambient light
+    /// plus the light times the cosine, lamps included): the emissive
+    /// colour plus the material times that light, held to 0..1. None for
+    /// the white material, whose vertex keeps the light as it is.
+    pub fn lit(self, light: [f32; 3]) -> Option<[f32; 3]> {
+        if self.colour_of() == Colour::White {
+            return None;
+        }
+        let [r, g, b, _] = self.colour();
+        let mut out = [r, g, b];
+        for (m, l) in out.iter_mut().zip(light) {
+            *m = (*m + *m * l).clamp(0.0, 1.0);
+        }
+        Some(out)
+    }
+}
+
+/// A target that blends what a mesh draws over what is there, as a mesh
+/// with `+0xc4` bit 1 draws ([`blend`]): each pixel that passes takes
+/// [`blend`] of the texel lit by its shade and the colour the target
+/// [reads](Target::read) there, and writes its depth. Where the target
+/// cannot read, the pixel draws unblended.
+pub struct Blended<'a, T: ?Sized>(pub &'a mut T);
+
+impl<T: Target + ?Sized> Blended<'_, T> {
+    /// The pixel `texel` lit by `shade` blended over `under`, in 8 bits
+    /// rounded half up, opaque.
+    fn over(texel: [u8; 4], shade: [f32; 3], under: [u8; 3]) -> [u8; 4] {
+        let unit = |c: u8| f32::from(c) / 255.0;
+        let source = std::array::from_fn(|k| unit(texel[k]) * shade[k]);
+        let out = blend(source, under.map(unit));
+        let byte = |v: f32| (v * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        [byte(out[0]), byte(out[1]), byte(out[2]), 255]
+    }
+}
+
+impl<T: Target + ?Sized> Target for Blended<'_, T> {
+    fn size(&self) -> (u32, u32) {
+        self.0.size()
+    }
+
+    fn passes(&self, x: u32, y: u32, z: f32) -> bool {
+        self.0.passes(x, y, z)
+    }
+
+    fn write(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
+        self.write_coloured(x, y, z, texel, [shade; 3]);
+    }
+
+    fn write_coloured(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], shade: [f32; 3]) {
+        match self.0.read(x, y) {
+            Some(under) => self.0.write(x, y, z, Self::over(texel, shade, under), 1.0),
+            None => self.0.write_coloured(x, y, z, texel, shade),
+        }
+    }
+
+    fn set_id(&mut self, id: Option<u16>) {
+        self.0.set_id(id);
+    }
+
+    fn read(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        self.0.read(x, y)
+    }
+
+    #[inline]
+    fn row_index(&self, y: u32) -> usize {
+        self.0.row_index(y)
+    }
+
+    #[inline]
+    fn passes_at(&self, row: usize, x: u32, y: u32, z: f32) -> bool {
+        self.0.passes_at(row, x, y, z)
+    }
+
+    #[inline]
+    fn write_passed_at(&mut self, row: usize, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
+        self.write_coloured_passed_at(row, x, y, z, texel, [shade; 3]);
+    }
+
+    #[inline]
+    fn write_coloured_passed_at(
+        &mut self,
+        row: usize,
+        x: u32,
+        y: u32,
+        z: f32,
+        texel: [u8; 4],
+        shade: [f32; 3],
+    ) {
+        match self.0.read(x, y) {
+            Some(under) => {
+                let pixel = Self::over(texel, shade, under);
+                self.0.write_passed_at(row, x, y, z, pixel, 1.0);
+            }
+            None => self.0.write_coloured_passed_at(row, x, y, z, texel, shade),
+        }
     }
 }
 
@@ -272,6 +374,54 @@ mod tests {
         let down = Vec3::new(0.0, 0.0, -1.0);
         let [r, ..] = Tint::of_flags(true, false, false).vertex(&lighting, down);
         assert_eq!(r, 17.0 / 255.0 + 17.0 / 255.0 * (128.0 / 255.0));
+    }
+
+    #[test]
+    fn a_tinted_vertex_is_the_material_plus_the_material_times_the_light() {
+        assert_eq!(Tint::default().lit([0.5; 3]), None);
+        let c = Tint::of_flags(false, false, true);
+        let [r, g, b] = c.lit([0.5, 0.5, 0.5]).unwrap();
+        assert_eq!(r, 17.0 / 255.0 * 1.5);
+        assert_eq!(g, 1.0, "held to 1");
+        assert_eq!(b, (128.0 / 255.0 * 1.5f32).min(1.0));
+        // No light: the emissive colour alone.
+        assert_eq!(c.lit([0.0; 3]).unwrap(), [17.0 / 255.0, 1.0, 128.0 / 255.0]);
+    }
+
+    #[test]
+    fn a_blended_target_writes_source_squared_over_what_is_there() {
+        use crate::raster::Canvas;
+        let mut canvas = Canvas::new(2, 1, [200, 100, 0, 255]);
+        let mut blended = Blended(&mut canvas);
+        // Texel white lit (1, 0, 0.5) over (200, 100, 0): red 1·1 + d·0,
+        // green 0 + d·1, blue 0.25 + 0.
+        blended.write_coloured(0, 0, 0.5, [255, 255, 255, 255], [1.0, 0.0, 0.5]);
+        assert_eq!(&canvas.rgba[0..4], &[255, 100, 64, 255]);
+        // It writes its depth: a farther pixel no longer passes.
+        assert!(!canvas.passes(0, 0, 0.75));
+        assert_eq!(&canvas.rgba[4..8], &[200, 100, 0, 255]);
+    }
+
+    #[test]
+    fn a_blended_part_transparent_texel_is_written_opaque_once() {
+        use crate::raster::Canvas;
+        let mut canvas = Canvas::new(1, 1, [0, 0, 0, 255]);
+        Blended(&mut canvas).write_coloured(0, 0, 0.5, [255, 0, 0, 128], [1.0; 3]);
+        // The blend is the whole of it: the canvas does not blend again by
+        // the texel's alpha, and the depth is written.
+        assert_eq!(&canvas.rgba[0..4], &[255, 0, 0, 255]);
+        assert!(!canvas.passes(0, 0, 0.75));
+    }
+
+    #[test]
+    fn a_canvas_reads_nothing_outside_itself() {
+        use crate::raster::{Canvas, Target};
+        let mut canvas = Canvas::new(2, 2, [0, 0, 0, 255]);
+        canvas.rgba[8..11].copy_from_slice(&[9, 9, 9]);
+        assert_eq!(Target::read(&canvas, 0, 1), Some([9, 9, 9]));
+        assert_eq!(Target::read(&canvas, 2, 0), None);
+        assert_eq!(Target::read(&canvas, 0, 2), None);
+        assert_eq!(Target::read(&canvas, 0, 1 << 31), None);
     }
 
     #[test]

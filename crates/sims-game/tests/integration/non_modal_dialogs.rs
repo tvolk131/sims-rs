@@ -6,12 +6,14 @@
 //! No lot shows one while it idles, so each test puts the record in the
 //! world as a caller's `Dialog` leaves it (save → patch → restore): a new
 //! record, which the next tick shows (`0x436da0`), or a shown one made new
-//! again, as its caller's next `Dialog` does (`0x437058`). The callers are
-//! the open pack's idle objects, whose frames do not run in these ticks;
-//! a caller's text comes from the file of its frame's code owner, so a
-//! test points that at the phone's file (its strings), at another file
-//! (other text for the same operands, as other `$Local` values give), or
-//! at a type the lot does not have (a record that cannot be read).
+//! again, as its caller's next `Dialog` does (`0x437058`). A caller's text
+//! comes from the file of its frame's code owner, so a test points that at
+//! the phone's file (its strings), at another file (other text for the
+//! same operands, as other `$Local` values give), or at a type the lot
+//! does not have (a record that cannot be read). The open pack's house
+//! schedules its objects, so a caller pointed so is taken off the
+//! scheduler ([`set_owner`]): its frame, as set, is the one its record
+//! reads in the ticks after.
 //!
 //! The tests compare the text shown between records, never with words:
 //! they are the open pack's own.
@@ -97,10 +99,17 @@ fn patch(game: &mut Game, edit: impl FnOnce(&mut World)) {
         .expect("restore");
 }
 
+/// The scheduler flag that lets the scheduler's pass (`0x46d553`) tick an
+/// object (`READY`, `sims_vm` `tick.rs`).
+const READY: u16 = 1;
+
 /// Points `caller`'s frame at the code of type `owner`: its dialogs read
-/// that file's strings.
+/// that file's strings. The caller leaves the scheduler, so no tick runs
+/// its frame on to other code.
 fn set_owner(world: &mut World, caller: u16, owner: i16) {
-    world.objects.get_mut(&caller).unwrap().stack[0].code_owner_type = owner;
+    let object = world.objects.get_mut(&caller).unwrap();
+    object.stack[0].code_owner_type = owner;
+    object.set_flags(READY, false);
 }
 
 /// The status of `caller`'s record.
