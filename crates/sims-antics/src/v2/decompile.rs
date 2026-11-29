@@ -12557,8 +12557,10 @@ object "Fable Lamp" {
     }
 }"#,
         );
-        has(&lifted, &["stack_obj.data[25] = 100;"]);
+        // The lint names cell 25 (`in_use`, #541) on `stack_obj`.
+        has(&lifted, &["stack_obj.in_use = 100;"]);
         assert!(!lifted.contains("self.data[25]"), "{lifted}");
+        assert!(!lifted.contains("self.in_use"), "{lifted}");
     }
 
     #[test]
@@ -12611,7 +12613,7 @@ object "Fable Lamp" {
         has(
             &lifted,
             &[
-                "stack_obj.data[25] = 100;",
+                "stack_obj.in_use = 100;",
                 "stack_obj.support_strength = 100;",
             ],
         );
