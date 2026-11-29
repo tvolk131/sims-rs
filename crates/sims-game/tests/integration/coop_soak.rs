@@ -134,8 +134,9 @@ struct Tally {
     /// Batches whose two worlds were compared.
     watched: u32,
     /// Batches the peer ran between two compared ones, which only the
-    /// fingerprints and the checkpoints' drift counts cover: the host's
-    /// timer phase runs several in one call ([`Game::advance`]).
+    /// fingerprints and the checkpoints' drift counts would cover. Past the
+    /// join (whose snapshot carries the host's prime batch), the soak steps
+    /// every batch through [`Soak::pump`], so there are none.
     skipped: u32,
     orders: u32,
     cancels: u32,
@@ -187,10 +188,6 @@ const HISTORY: usize = 16;
 
 /// What a difference the per-batch comparison finds is labelled.
 const BATCH_WATCH: &str = "per-batch watch";
-
-/// The most batches the per-batch comparison may miss in a soak: those
-/// the host's timer phase runs in its one `advance` call.
-const MAX_SKIPPED: u32 = 8;
 
 /// The last lockstep batch `game` ran.
 fn lockstep_tick(game: &Game) -> Option<u64> {
@@ -985,9 +982,20 @@ fn soak(open: impl Fn() -> Game, plan: &Plan) -> Tally {
             s.pump(true);
         }
         assert!(s.host.auto_answer_running(), "the host's timer runs");
-        let ticks = s.host.lot().ticks();
-        s.host.advance(40_000_001);
-        assert!(s.host.lot().ticks() > ticks, "advance ran host ticks");
+        // The 40 s pass on the presentation clock alone, and no batch runs
+        // in the call: its owed ticks would depend on the host's pacing,
+        // which follows the wall-clock time batches take to step
+        // (`compute_host_pacing_ms`), and the batches would run outside
+        // the per-batch comparison. The timer's answer is a command, which
+        // the pumps after it carry to both sides.
+        let before = (s.host.lot().ticks(), lockstep_tick(&s.host));
+        let (ran, _) = s.host.advance_while(40_000_001, 0, |_| false);
+        assert_eq!(
+            (ran, (s.host.lot().ticks(), lockstep_tick(&s.host))),
+            (0, before),
+            "the timer's call runs no batch, even a paused one"
+        );
+        assert!(!s.host.auto_answer_running(), "the host's timer answered");
         s.await_non_modal_answered(phone);
     }
     s.play(plan.stretch, plan.every, "session 2");
@@ -1011,7 +1019,7 @@ fn assert_covered(tally: &Tally, plan: &Plan, open_pack: bool) {
         tally.watched >= tally.ticks,
         "every played batch is compared: {tally:?}"
     );
-    assert!(tally.skipped <= MAX_SKIPPED, "skipped batches: {tally:?}");
+    assert_eq!(tally.skipped, 0, "every batch is compared: {tally:?}");
     if open_pack {
         assert!(tally.modal_shown >= 3, "modal dialogs: {tally:?}");
         assert!(tally.modal_answers >= 3, "modal answers: {tally:?}");
