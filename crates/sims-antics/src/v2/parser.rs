@@ -20,7 +20,7 @@ use crate::v2::lexer::{Token, TokenKind, tokenize};
 use crate::v2::specialize::{self, Arm, BlockItem, ConstBinding, Selector};
 use std::collections::BTreeSet;
 
-const MAX_NESTING_DEPTH: usize = 64;
+const MAX_NESTING_DEPTH: usize = 300;
 
 /// Highest explicit `#[slot(N)] state name` attribute index accepted by the parser.
 pub(crate) const MAX_STATE_SLOT: u16 = 255;
@@ -67,6 +67,10 @@ pub(crate) fn parse_v2_std_file(source: &str) -> Result<V2File> {
 }
 
 fn parse_v2_source(source: &str, std_module: bool) -> Result<V2File> {
+    crate::deep_stack::run(|| parse_v2_source_on_stack(source, std_module))
+}
+
+fn parse_v2_source_on_stack(source: &str, std_module: bool) -> Result<V2File> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
@@ -3132,7 +3136,10 @@ impl Parser {
             let starts_stmt = matches!(
                 &self.peek().kind,
                 TokenKind::Ident(k) if matches!(k.as_str(), "break" | "continue" | "return" | "let" | "if" | "match" | "while" | "loop" | "for" | "repeat" | "with" | "defer" | "animate")
-            ) || matches!(self.peek().kind, TokenKind::RawBlock(_));
+            ) || matches!(
+                self.peek().kind,
+                TokenKind::RawBlock(_) | TokenKind::Label(_)
+            );
             if !starts_stmt
                 && let Ok(value) = self.parse_expr()
                 && self.eat(&TokenKind::RBrace)
@@ -3170,6 +3177,9 @@ impl Parser {
         if self.peek().kind == TokenKind::HashBracket {
             return self.parse_attr_stmt(span);
         }
+        if matches!(self.peek().kind, TokenKind::Label(_)) {
+            return self.parse_labelled_stmt(span);
+        }
         if let Some(stmt) = self.parse_panic_macro()? {
             // `panic!();`, or `{ .. panic!() }` as a block's last statement (Rust's tail form),
             // which a tree's `dead_nodes { .. }` footer may follow.
@@ -3190,14 +3200,7 @@ impl Parser {
                 "repeat" => return self.parse_repeat_stmt(span),
                 "while" => return self.parse_while_stmt(span),
                 "loop" if self.peek_at(1).kind == TokenKind::LBrace => {
-                    self.bump();
-                    let body = self.parse_block()?;
-                    return Ok(V2Stmt::While {
-                        span,
-                        cond: V2Expr::Bool(span, true),
-                        cancel_on_abort: false,
-                        body,
-                    });
+                    return self.parse_loop_stmt(span);
                 }
                 "animate" if self.peek_at(1).kind == TokenKind::LParen => {
                     return self.parse_animate_stmt(span);
@@ -3207,13 +3210,15 @@ impl Parser {
                 "match" => return self.parse_match_stmt(span),
                 "break" => {
                     self.bump();
+                    let label = self.parse_jump_label();
                     self.expect(&TokenKind::Semicolon, "';'")?;
-                    return Ok(V2Stmt::Break { span });
+                    return Ok(V2Stmt::Break { span, label });
                 }
                 "continue" => {
                     self.bump();
+                    let label = self.parse_jump_label();
                     self.expect(&TokenKind::Semicolon, "';'")?;
-                    return Ok(V2Stmt::Continue { span });
+                    return Ok(V2Stmt::Continue { span, label });
                 }
                 "return" => {
                     self.bump();
@@ -3433,14 +3438,21 @@ impl Parser {
                     "'#[slot]' and '#[temp]' cannot be combined",
                 ));
             }
-            if !matches!(&self.peek().kind, TokenKind::Ident(kw) if kw == "for") {
+            // `#[temp(N)] 'label: for ..` names the loop too.
+            let labelled = matches!(self.peek().kind, TokenKind::Label(_));
+            let for_at = if labelled { 2 } else { 0 };
+            if !matches!(&self.peek_at(for_at).kind, TokenKind::Ident(kw) if kw == "for") {
                 return Err(Error::at(
                     self.span(),
                     "'#[temp(N)]' must be followed by a range loop ('for i in a..b { .. }')",
                 ));
             }
             let for_span = self.span();
-            let mut stmt = self.parse_for_stmt(for_span)?;
+            let mut stmt = if labelled {
+                self.parse_labelled_stmt(for_span)?
+            } else {
+                self.parse_for_stmt(for_span)?
+            };
             let V2Stmt::ForEach {
                 iter: ForEachIter::Range { temp, .. },
                 ..
@@ -3518,6 +3530,72 @@ impl Parser {
         })
     }
 
+    /// `loop { .. }`: `while true` without a condition node.
+    fn parse_loop_stmt(&mut self, span: Span) -> Result<V2Stmt> {
+        self.bump(); // 'loop'
+        let body = self.parse_block()?;
+        Ok(V2Stmt::While {
+            span,
+            cond: V2Expr::Bool(span, true),
+            cancel_on_abort: false,
+            body,
+            label: None,
+        })
+    }
+
+    /// The optional `'label` after `break` / `continue`.
+    fn parse_jump_label(&mut self) -> Option<String> {
+        let TokenKind::Label(name) = &self.peek().kind else {
+            return None;
+        };
+        let name = name.clone();
+        self.bump();
+        Some(name)
+    }
+
+    /// `'label: loop / while / for / repeat ..` (the loop keeps its keyword's span) or
+    /// `'label: { .. }` (a block `break 'label;` leaves).
+    fn parse_labelled_stmt(&mut self, span: Span) -> Result<V2Stmt> {
+        let TokenKind::Label(name) = self.peek().kind.clone() else {
+            return Err(Error::at(span, "expected a label ('name:')"));
+        };
+        self.bump();
+        self.expect(&TokenKind::Colon, "':' after the label")?;
+        if self.peek().kind == TokenKind::LBrace {
+            let body = self.parse_block()?;
+            return Ok(V2Stmt::Block {
+                span,
+                label: name,
+                body,
+            });
+        }
+        let kw_span = self.span();
+        let mut stmt = match &self.peek().kind {
+            TokenKind::Ident(k) if k == "loop" && self.peek_at(1).kind == TokenKind::LBrace => {
+                self.parse_loop_stmt(kw_span)?
+            }
+            TokenKind::Ident(k) if k == "while" => self.parse_while_stmt(kw_span)?,
+            TokenKind::Ident(k) if k == "for" => self.parse_for_stmt(kw_span)?,
+            TokenKind::Ident(k) if k == "repeat" => self.parse_repeat_stmt(kw_span)?,
+            _ => {
+                return Err(Error::at(
+                    kw_span,
+                    format!(
+                        "the label '{name} goes on a loop ('loop', 'while', 'for', 'repeat') or a \
+                         block ('{{ .. }}')"
+                    ),
+                ));
+            }
+        };
+        match &mut stmt {
+            V2Stmt::Repeat { label, .. }
+            | V2Stmt::While { label, .. }
+            | V2Stmt::ForEach { label, .. } => *label = Some(name),
+            _ => return Err(Error::at(kw_span, "expected a loop after the label")),
+        }
+        Ok(stmt)
+    }
+
     fn parse_repeat_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         self.bump(); // 'repeat'
         let count = self.parse_expr()?;
@@ -3528,6 +3606,7 @@ impl Parser {
             count,
             cancel_on_abort,
             body,
+            label: None,
         })
     }
 
@@ -3541,6 +3620,7 @@ impl Parser {
             cond,
             cancel_on_abort,
             body,
+            label: None,
         })
     }
 
@@ -3565,6 +3645,7 @@ impl Parser {
                 iter,
                 body,
                 else_body: None,
+                label: None,
             });
         }
         let (src, _) = self
@@ -3640,6 +3721,7 @@ impl Parser {
             iter,
             body,
             else_body,
+            label: None,
         })
     }
 
@@ -4051,7 +4133,7 @@ impl Parser {
                 || (!alone && matches!(k.as_str(), "let" | "while" | "loop" | "for"))
         ) || matches!(
             self.peek().kind,
-            TokenKind::RawBlock(_) | TokenKind::HashBracket
+            TokenKind::RawBlock(_) | TokenKind::HashBracket | TokenKind::Label(_)
         );
         if !starts_stmt {
             match self.parse_expr() {
@@ -4121,9 +4203,15 @@ impl Parser {
             return Ok(Some(stmt));
         }
         Ok(Some(if self.eat_ident("break") {
-            V2Stmt::Break { span }
+            V2Stmt::Break {
+                span,
+                label: self.parse_jump_label(),
+            }
         } else if self.eat_ident("continue") {
-            V2Stmt::Continue { span }
+            V2Stmt::Continue {
+                span,
+                label: self.parse_jump_label(),
+            }
         } else if self.eat_ident("return") {
             if matches!(self.peek().kind, TokenKind::Comma | TokenKind::RBrace) {
                 V2Stmt::Return {
@@ -4890,7 +4978,8 @@ fn tail_to_return(stmt: &mut V2Stmt) {
     let V2Stmt::Expr { span, .. } = *stmt else {
         return;
     };
-    if let V2Stmt::Expr { expr, .. } = std::mem::replace(stmt, V2Stmt::Break { span }) {
+    if let V2Stmt::Expr { expr, .. } = std::mem::replace(stmt, V2Stmt::Break { span, label: None })
+    {
         *stmt = V2Stmt::Return {
             span,
             value: Some(expr),

@@ -56,6 +56,10 @@ fn bcon_id_to_table(id: u16) -> Option<u16> {
 /// [`BconChunk`], and [`StringTableChunk`] outputs with full jump target and
 /// frame-dimension validation.
 pub fn lower_module(module: &Module) -> Result<LoweredModule> {
+    crate::deep_stack::run(|| lower_module_on_stack(module))
+}
+
+fn lower_module_on_stack(module: &Module) -> Result<LoweredModule> {
     let mut symbols = ModuleSymbols {
         tree_ids_by_name: BTreeMap::new(),
         ambiguous_tree_names: BTreeSet::new(),
@@ -547,7 +551,7 @@ fn scan_stmts(stmts: &[Stmt], usage: &mut TreeUsage) {
                 scan_condition(cond, usage);
                 scan_stmts(body, usage);
             }
-            Stmt::Loop { body, .. } => {
+            Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
                 usage.is_verbatim_explicit = false;
                 scan_stmts(body, usage);
             }
@@ -558,12 +562,22 @@ fn scan_stmts(stmts: &[Stmt], usage: &mut TreeUsage) {
     }
 }
 
+/// A loop or labelled block that `break` / `continue` may target.
+struct JumpScope {
+    label: Option<String>,
+    /// Where `continue` goes; `None` for a labelled block.
+    cont: Option<PendingTarget>,
+    /// Where `break` goes: the statement after the loop or block.
+    brk: PendingTarget,
+}
+
 struct TreeBuilder<'a> {
     symbols: &'a ModuleSymbols,
     named_locals: BTreeMap<String, u8>,
     nodes: Vec<PendingNode>,
     labels: BTreeMap<String, usize>,
-    loop_stack: Vec<(PendingTarget, PendingTarget)>,
+    /// The loops and labelled blocks around the statement being lowered, innermost last.
+    loop_stack: Vec<JumpScope>,
     next_sentinel_id: u32,
     max_local_needed: usize,
     max_param_needed: usize,
@@ -1440,19 +1454,54 @@ impl<'a> TreeBuilder<'a> {
     fn resolve_jump_stmt(&self, stmt: &Stmt) -> Result<Option<PendingTarget>> {
         match stmt {
             Stmt::Return { span, target } => Ok(Some(self.target_from_ast(target, *span))),
-            Stmt::Break { span } => self
-                .loop_stack
-                .last()
-                .map(|(_, brk)| Some(brk.clone()))
-                .ok_or_else(|| Error::at(*span, "'break' cannot be used outside a 'while' loop")),
-            Stmt::Continue { span } => self
-                .loop_stack
-                .last()
-                .map(|(cont, _)| Some(cont.clone()))
-                .ok_or_else(|| {
-                    Error::at(*span, "'continue' cannot be used outside a 'while' loop")
-                }),
+            Stmt::Break { span, label } => self
+                .jump_scope(*span, label.as_deref(), "break")
+                .map(|s| Some(s.brk.clone())),
+            Stmt::Continue { span, label } => {
+                let scope = self.jump_scope(*span, label.as_deref(), "continue")?;
+                match &scope.cont {
+                    Some(cont) => Ok(Some(cont.clone())),
+                    None => Err(Error::at(
+                        *span,
+                        format!(
+                            "'continue '{}' names a labelled block, not a loop",
+                            label.as_deref().unwrap_or_default()
+                        ),
+                    )),
+                }
+            }
             _ => Ok(None),
+        }
+    }
+
+    /// The loop or block a `break` / `continue` (`what`) leaves: the innermost one with
+    /// `label`, or with none the innermost loop: an unlabelled jump passes labelled blocks by
+    /// (v2 refuses one there, as Rust does, before it reaches `.air`).
+    fn jump_scope(&self, span: Span, label: Option<&str>, what: &str) -> Result<&JumpScope> {
+        match label {
+            Some(l) => self
+                .loop_stack
+                .iter()
+                .rev()
+                .find(|s| s.label.as_deref() == Some(l))
+                .ok_or_else(|| {
+                    Error::at(
+                        span,
+                        format!("'{what} '{l}' names no enclosing loop or block"),
+                    )
+                }),
+            // A labelled block passes an unlabelled jump on to the innermost loop.
+            None => self
+                .loop_stack
+                .iter()
+                .rev()
+                .find(|s| s.cont.is_some())
+                .ok_or_else(|| {
+                    Error::at(
+                        span,
+                        format!("'{what}' cannot be used outside a 'while' loop"),
+                    )
+                }),
         }
     }
 
@@ -1540,7 +1589,7 @@ impl<'a> TreeBuilder<'a> {
                     let ret = self.target_from_ast(target, *span);
                     self.emit_return_node(*span, ret)?;
                 }
-                Stmt::Break { span } | Stmt::Continue { span } => {
+                Stmt::Break { span, .. } | Stmt::Continue { span, .. } => {
                     let target = self.resolve_jump_stmt(stmt)?.expect("jump stmt");
                     self.emit_return_node(*span, target)?;
                 }
@@ -1883,7 +1932,22 @@ impl<'a> TreeBuilder<'a> {
                     span: *span,
                 })
             }
-            Stmt::While { span, cond, body } => {
+            Stmt::Block { body, label, .. } => {
+                self.loop_stack.push(JumpScope {
+                    label: Some(label.clone()),
+                    cont: None,
+                    brk: next_target.clone(),
+                });
+                let body_result = self.lower_structured_slice(body, next_target);
+                self.loop_stack.pop();
+                body_result
+            }
+            Stmt::While {
+                span,
+                cond,
+                body,
+                label,
+            } => {
                 let cond_idx = self.emit_condition(
                     cond,
                     PendingTarget::Resolved(TARGET_TRUE),
@@ -1893,8 +1957,11 @@ impl<'a> TreeBuilder<'a> {
                     index: cond_idx,
                     span: *span,
                 };
-                self.loop_stack
-                    .push((loop_back.clone(), next_target.clone()));
+                self.loop_stack.push(JumpScope {
+                    label: label.clone(),
+                    cont: Some(loop_back.clone()),
+                    brk: next_target.clone(),
+                });
                 let body_result = self.lower_structured_slice(body, loop_back);
                 self.loop_stack.pop();
                 let body_target = body_result?;
@@ -1911,12 +1978,15 @@ impl<'a> TreeBuilder<'a> {
                     span: *span,
                 })
             }
-            Stmt::Loop { span, body } => {
+            Stmt::Loop { span, body, label } => {
                 let header_sid = self.alloc_sentinel();
                 let loop_back = PendingTarget::Sentinel(header_sid);
                 let before = self.nodes.len();
-                self.loop_stack
-                    .push((loop_back.clone(), next_target.clone()));
+                self.loop_stack.push(JumpScope {
+                    label: label.clone(),
+                    cont: Some(loop_back.clone()),
+                    brk: next_target.clone(),
+                });
                 let body_result = self.lower_structured_slice(body, loop_back);
                 self.loop_stack.pop();
                 let body_target = body_result?;

@@ -525,6 +525,41 @@ impl<'a> TreeLowerer<'a> {
             .filter(|k| (0..8).contains(k))
     }
 
+    /// `h.definition` (the base of `h.definition[N]`, scope 21): the handle `h` whose definition
+    /// words it reads through the stack object, unless `h` has a state of that name.
+    pub(super) fn definition_words_handle<'e>(&self, base: &'e V2Expr) -> Option<&'e str> {
+        let V2Expr::Field {
+            base: root, field, ..
+        } = base
+        else {
+            return None;
+        };
+        let V2Expr::Ident(_, h) = root.as_ref() else {
+            return None;
+        };
+        (field == "definition" && !self.handle_has_state(h, field)).then_some(h.as_str())
+    }
+
+    /// Whether `base` is `neighborhood.data` (the base of `neighborhood.data[N]`, scope 34) with
+    /// `neighborhood` naming no binding.
+    pub(super) fn is_neighborhood_data(&self, base: &V2Expr) -> bool {
+        matches!(base, V2Expr::Field { base: root, field, .. }
+            if field == "data"
+                && matches!(root.as_ref(), V2Expr::Ident(_, r)
+                    if r == "neighborhood" && self.lookup_var(r).is_none()))
+    }
+
+    /// Whether `base[index]` is `stack_obj.attr[param[N]]` (scope 22) with a constant `N` and
+    /// `param` naming no binding.
+    pub(super) fn is_param_attr_place(&self, base: &V2Expr, index: &V2Expr) -> bool {
+        matches!(base, V2Expr::Field { base: root, field, .. }
+            if field == "attr" && matches!(root.as_ref(), V2Expr::Ident(_, r) if r == "stack_obj"))
+            && matches!(index, V2Expr::Index { base: p, index: n, .. }
+                if matches!(p.as_ref(), V2Expr::Ident(_, p) if p == "param")
+                    && self.lookup_var("param").is_none()
+                    && self.eval_const_i16(n).is_ok())
+    }
+
     /// `obj.sprite_flags[i]`: scope 27 reads the stack object's dynamic-sprite flag whose index
     /// is in the temp the operand names. Returns the setup line, if any, and the cell:
     /// `sprite_flags[temp[k]]` is `scope(27, k)` with no setup; any other index is set into

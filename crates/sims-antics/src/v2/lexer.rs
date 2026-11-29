@@ -20,6 +20,8 @@ pub enum TokenKind {
     Color([u8; 3]),
     /// Verbatim `.air` body scanned from `raw { ... }` using `.air` comment/string rules.
     RawBlock(String),
+    /// `'name`: a loop or block label (`'outer: loop { .. }`, `break 'outer;`).
+    Label(String),
     // Delimiters
     LBrace,
     RBrace,
@@ -290,6 +292,16 @@ pub fn tokenize(source: &str) -> Result<Vec<Token>> {
             }
             b'#' => TokenKind::Color(lexer.lex_color(span)?),
             b'0'..=b'9' => lexer.lex_number(span)?,
+            b'\'' => {
+                lexer.bump();
+                if !lexer
+                    .peek()
+                    .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                {
+                    return Err(Error::at(span, "expected a label name after '\''"));
+                }
+                TokenKind::Label(lexer.lex_ident())
+            }
             b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 let ident = lexer.lex_ident();
                 let at_stmt_start = matches!(

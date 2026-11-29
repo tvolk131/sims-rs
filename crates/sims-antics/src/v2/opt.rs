@@ -88,7 +88,7 @@ pub(crate) fn optimize_tree_body(
 fn drop_unreachable(nodes: &mut Vec<Stmt>) {
     for_each_block(nodes, &mut |block| {
         let Some(cut) = block.iter().position(|n| {
-            matches!(n, Stmt::Inst(l) if matches!(classify(l), InstKind::Return | InstKind::Break | InstKind::Continue))
+            matches!(n, Stmt::Inst(l) if matches!(classify(l), InstKind::Return | InstKind::Break(_) | InstKind::Continue(_)))
         }) else {
             return;
         };
@@ -195,7 +195,7 @@ fn stack_obj_fate(nodes: &[Stmt], keep_exit: bool) -> StackObjFate {
                         return StackObjFate::Dead;
                     }
                     InstKind::Return => return StackObjFate::Live,
-                    InstKind::Break | InstKind::Continue => return StackObjFate::Live,
+                    InstKind::Break(_) | InstKind::Continue(_) => return StackObjFate::Live,
                     _ if may_read_stack_obj(l) => return StackObjFate::Live,
                     _ => {}
                 }
@@ -223,7 +223,7 @@ fn stack_obj_fate(nodes: &[Stmt], keep_exit: bool) -> StackObjFate {
                     return StackObjFate::Dead;
                 }
             }
-            Stmt::While { .. } => return StackObjFate::Live,
+            Stmt::While { .. } | Stmt::Block { .. } => return StackObjFate::Live,
         }
     }
     StackObjFate::Through
@@ -258,7 +258,9 @@ fn drop_stack_obj_stores_before_exit(nodes: &mut Vec<Stmt>, tail_returns: bool) 
                     }
                 }
             }
-            Stmt::While { body, .. } => drop_stack_obj_stores_before_exit(body, false),
+            Stmt::While { body, .. } | Stmt::Block { body, .. } => {
+                drop_stack_obj_stores_before_exit(body, false);
+            }
             Stmt::Inst(_) => {}
         }
     }
@@ -280,8 +282,12 @@ fn unwrap_single_pass_loops(nodes: &mut Vec<Stmt>) {
         let mut i = 0;
         while i < block.len() {
             let unwrap = match &block[i] {
-                Stmt::While { cond: None, body } => {
-                    matches!(body.last(), Some(Stmt::Inst(l)) if classify(l) == InstKind::Break)
+                Stmt::While {
+                    label: None,
+                    cond: None,
+                    body,
+                } => {
+                    matches!(body.last(), Some(Stmt::Inst(l)) if classify(l) == InstKind::Break(None))
                         && !has_loop_exit(&body[..body.len() - 1])
                 }
                 _ => false,
@@ -320,7 +326,7 @@ fn drop_dead_local_stores(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: boo
         dead_defs: BTreeMap::new(),
         live_out: BTreeMap::new(),
     };
-    lv.block(nodes, Set::new(), &Set::new(), &Set::new());
+    lv.body(nodes);
     let dead: BTreeSet<*const Stmt> = lv
         .dead_defs
         .into_iter()
@@ -380,7 +386,7 @@ fn forward_copies(nodes: &mut Vec<Stmt>, text_reads: bool, out_defs: bool) {
         dead_defs: BTreeMap::new(),
         live_out: BTreeMap::new(),
     };
-    lv.block(nodes, Set::new(), &Set::new(), &Set::new());
+    lv.body(nodes);
     let live_out = lv.live_out;
     for_each_block(nodes, &mut |block| {
         // Back to front, so the addresses of the nodes not yet visited stay put. A forwarded
@@ -581,7 +587,7 @@ fn coalesce_locals(
         dead_defs: BTreeMap::new(),
         live_out: BTreeMap::new(),
     };
-    let entry_live = lv.block(nodes, Set::new(), &Set::new(), &Set::new());
+    let entry_live = lv.body(nodes);
     // A tree that may read global 34 (`out_defs` off) or fixes its frame size shares
     // out-operand locals as main does.
     let mut out_written = BTreeSet::new();
@@ -680,12 +686,13 @@ fn collect_out_written(nodes: &[Stmt], locals: &BTreeSet<String>, out: &mut BTre
                     collect_out_written(body, locals, out);
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 if let Some(c) = cond {
                     note(c, locals, out);
                 }
                 collect_out_written(body, locals, out);
             }
+            Stmt::Block { body, .. } => collect_out_written(body, locals, out),
         }
     }
 }

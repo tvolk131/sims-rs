@@ -8760,8 +8760,9 @@ fn stmt_span(s: &V2Stmt) -> Span {
             | V2Stmt::ForEach { span, .. }
             | V2Stmt::If { span, .. }
             | V2Stmt::Match { span, .. }
-            | V2Stmt::Break { span }
-            | V2Stmt::Continue { span }
+            | V2Stmt::Block { span, .. }
+            | V2Stmt::Break { span, .. }
+            | V2Stmt::Continue { span, .. }
             | V2Stmt::Return { span, .. }
             | V2Stmt::ReturnError { span, .. }
             | V2Stmt::Expr { span, .. }

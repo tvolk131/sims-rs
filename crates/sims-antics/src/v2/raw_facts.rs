@@ -25,6 +25,9 @@ pub(crate) struct RawFacts {
     /// A `continue` outside every loop of the block, which jumps to the head of the loop the
     /// block sits in.
     pub continues_enclosing_loop: bool,
+    /// A `break 'l` / `continue 'l` whose label no loop or block of the block carries: it
+    /// jumps to a loop or block around the raw code, past whatever that code's exits must run.
+    pub jumps_to_outer_label: bool,
     /// It runs a primitive that formats text.
     pub formats_text: bool,
 }
@@ -32,13 +35,16 @@ pub(crate) struct RawFacts {
 impl RawFacts {
     /// A `break` or `continue` that exits the loop the block sits in.
     pub fn exits_enclosing_loop(&self) -> bool {
-        self.breaks_enclosing_loop || self.continues_enclosing_loop
+        self.breaks_enclosing_loop || self.continues_enclosing_loop || self.jumps_to_outer_label
     }
 
     /// A jump that may leave the code around the block: a `break` of the enclosing loop, or
     /// a branch to a label or a node number.
     pub fn may_jump_out(&self) -> bool {
-        self.breaks_enclosing_loop || self.label_target || self.positional_target
+        self.breaks_enclosing_loop
+            || self.jumps_to_outer_label
+            || self.label_target
+            || self.positional_target
     }
 
     fn all() -> Self {
@@ -49,6 +55,7 @@ impl RawFacts {
             label_target: true,
             breaks_enclosing_loop: true,
             continues_enclosing_loop: true,
+            jumps_to_outer_label: true,
             formats_text: true,
         }
     }
@@ -71,7 +78,7 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
     match parsed.and_then(|m| m.items.into_iter().next()) {
         Some(Item::Tree(t)) => {
             let mut facts = RawFacts::default();
-            scan(&t.body, 0, &mut facts);
+            scan(&t.body, 0, &mut Vec::new(), &mut facts);
             facts.formats_text |= !exact && opcode_by_name(prelude.unwrap_or(""), code);
             facts
         }
@@ -81,7 +88,12 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
             // node by number) the block cannot leave the loop it sits in. A shape-only parse
             // fails on a constant in a named position (`refresh(target: K)`), so this keeps such
             // a block usable in a `for ... else`.
-            let mut facts = RawFacts::all();
+            // Code that does not lex names no label: that fact is the only one left unset (the
+            // refusal it drives would otherwise fire on every such block).
+            let mut facts = RawFacts {
+                jumps_to_outer_label: false,
+                ..RawFacts::all()
+            };
             if let Ok(tokens) = crate::lexer::tokenize(code) {
                 use crate::lexer::TokenKind as T;
                 let has = |pred: &dyn Fn(&T) -> bool| tokens.iter().any(|t| pred(&t.kind));
@@ -89,6 +101,18 @@ pub(crate) fn raw_facts(code: &str, prelude: Option<&str>) -> RawFacts {
                     has(&|k| matches!(k, T::Ident(w) if w == "break") || *k == T::Arrow);
                 facts.continues_enclosing_loop =
                     has(&|k| matches!(k, T::Ident(w) if w == "continue") || *k == T::Arrow);
+                // A label the code jumps to (`break 'l`) that it does not define (`'l:`).
+                let defined: Vec<&str> = tokens
+                    .windows(2)
+                    .filter_map(|w| match (&w[0].kind, &w[1].kind) {
+                        (T::LoopLabel(l), T::Colon) => Some(l.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                facts.jumps_to_outer_label = tokens.windows(2).any(|w| {
+                    matches!(&w[0].kind, T::Ident(k) if k == "break" || k == "continue")
+                        && matches!(&w[1].kind, T::LoopLabel(l) if !defined.contains(&l.as_str()))
+                });
             }
             facts
         }
@@ -117,7 +141,8 @@ fn opcode_by_name(prelude: &str, code: &str) -> bool {
     })
 }
 
-fn scan(stmts: &[Stmt], loops: usize, facts: &mut RawFacts) {
+/// `labels`: the labels of the loops and blocks of the raw code around `stmts`.
+fn scan<'a>(stmts: &'a [Stmt], loops: usize, labels: &mut Vec<&'a str>, facts: &mut RawFacts) {
     for s in stmts {
         match s {
             Stmt::Label { .. } => facts.defines_label = true,
@@ -150,16 +175,32 @@ fn scan(stmts: &[Stmt], loops: usize, facts: &mut RawFacts) {
                 ..
             } => {
                 note_cond(cond, facts);
-                scan(then_body, loops, facts);
-                scan(else_body, loops, facts);
+                scan(then_body, loops, labels, facts);
+                scan(else_body, loops, labels, facts);
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While {
+                cond, body, label, ..
+            } => {
                 note_cond(cond, facts);
-                scan(body, loops + 1, facts);
+                labels.extend(label.as_deref());
+                scan(body, loops + 1, labels, facts);
+                labels.truncate(labels.len() - usize::from(label.is_some()));
             }
-            Stmt::Loop { body, .. } => scan(body, loops + 1, facts),
-            Stmt::Break { .. } => facts.breaks_enclosing_loop |= loops == 0,
-            Stmt::Continue { .. } => facts.continues_enclosing_loop |= loops == 0,
+            Stmt::Loop { body, label, .. } => {
+                labels.extend(label.as_deref());
+                scan(body, loops + 1, labels, facts);
+                labels.truncate(labels.len() - usize::from(label.is_some()));
+            }
+            Stmt::Block { body, label, .. } => {
+                labels.push(label);
+                scan(body, loops, labels, facts);
+                labels.pop();
+            }
+            Stmt::Break { label: None, .. } => facts.breaks_enclosing_loop |= loops == 0,
+            Stmt::Continue { label: None, .. } => facts.continues_enclosing_loop |= loops == 0,
+            Stmt::Break { label: Some(l), .. } | Stmt::Continue { label: Some(l), .. } => {
+                facts.jumps_to_outer_label |= !labels.contains(&l.as_str());
+            }
             Stmt::Assign { .. } | Stmt::Idle { .. } => {}
         }
     }

@@ -826,8 +826,8 @@ fn flag_lists_share_the_nesting_limit() {
             &format!("self.flags.set_all([{flags}]);"),
         )
     };
-    let _ = iff("ok.antics", &list(64));
-    expect_err("long.antics", &list(65), "lists more than 64 flags");
+    let _ = iff("ok.antics", &list(300));
+    expect_err("long.antics", &list(301), "lists more than 300 flags");
 }
 
 #[test]

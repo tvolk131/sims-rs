@@ -101,7 +101,7 @@ pub(crate) fn unknown_function_kind(name: &str) -> String {
 }
 
 /// Maximum structural nesting depth for blocks and control flow in `.antics`.
-const MAX_NESTING_DEPTH: usize = 64;
+const MAX_NESTING_DEPTH: usize = 300;
 
 /// Parses a `.antics` source string into a [`Module`] AST.
 pub fn parse_module(source: &str) -> Result<Module> {
@@ -116,6 +116,10 @@ pub fn parse_module_lenient(source: &str) -> Result<Module> {
 }
 
 fn parse_module_with(source: &str, lenient: bool) -> Result<Module> {
+    crate::deep_stack::run(|| parse_module_on_stack(source, lenient))
+}
+
+fn parse_module_on_stack(source: &str, lenient: bool) -> Result<Module> {
     let tokens = tokenize(source)?;
     let mut parser = Parser {
         tokens,
@@ -663,6 +667,28 @@ impl Parser {
     fn parse_stmt(&mut self) -> Result<Stmt> {
         let tok = self.peek().clone();
         match &tok.kind {
+            TokenKind::LoopLabel(name) => {
+                let label = name.clone();
+                self.bump();
+                self.expect(&TokenKind::Colon, "':' after a loop label")?;
+                match &self.peek().kind {
+                    TokenKind::Ident(kw) if kw == "while" => self.parse_while(Some(label)),
+                    TokenKind::LBrace => {
+                        let body = self.parse_block()?;
+                        Ok(Stmt::Block {
+                            span: tok.span,
+                            label,
+                            body,
+                        })
+                    }
+                    _ => Err(Error::at(
+                        self.span(),
+                        format!(
+                            "a label '{label}: goes only on a 'while' loop or a '{{ .. }}' block"
+                        ),
+                    )),
+                }
+            }
             TokenKind::Label(name) => {
                 let name = name.clone();
                 let span = tok.span;
@@ -684,16 +710,24 @@ impl Parser {
                     "let" => self.parse_let_stmt(),
                     "local" if self.peek_at(1).kind != TokenKind::LBracket => self.parse_let_stmt(),
                     "if" => self.parse_if(),
-                    "while" => self.parse_while(),
+                    "while" => self.parse_while(None),
                     "break" => {
                         self.bump();
+                        let label = self.parse_jump_label();
                         self.expect(&TokenKind::Semicolon, "';'")?;
-                        Ok(Stmt::Break { span: tok.span })
+                        Ok(Stmt::Break {
+                            span: tok.span,
+                            label,
+                        })
                     }
                     "continue" => {
                         self.bump();
+                        let label = self.parse_jump_label();
                         self.expect(&TokenKind::Semicolon, "';'")?;
-                        Ok(Stmt::Continue { span: tok.span })
+                        Ok(Stmt::Continue {
+                            span: tok.span,
+                            label,
+                        })
                     }
                     "return" => self.parse_return(),
                     "idle" => self.parse_idle(),
@@ -937,62 +971,68 @@ impl Parser {
         }
     }
 
+    /// An `if`: its blocks count one nesting level each (as every `{ .. }` does), and so does
+    /// each `else if`, which nests the parser one level deeper without a block of its own.
     fn parse_if(&mut self) -> Result<Stmt> {
         let (_, span) = self.expect_ident("'if'")?;
-        if self.depth >= MAX_NESTING_DEPTH {
-            return Err(Error::at(
-                span,
-                format!("conditional nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"),
-            ));
-        }
-        self.depth += 1;
-        let result = (|| {
-            let cond = self.parse_condition()?;
-            let then_body = self.parse_block()?;
-            let else_body = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "else") {
-                self.bump();
-                if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "if") {
-                    vec![self.parse_if()?]
-                } else {
-                    self.parse_block()?
+        let cond = self.parse_condition()?;
+        let then_body = self.parse_block()?;
+        let else_body = if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "else") {
+            self.bump();
+            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "if") {
+                if self.depth >= MAX_NESTING_DEPTH {
+                    return Err(Error::at(
+                        self.span(),
+                        format!("conditional nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"),
+                    ));
                 }
+                self.depth += 1;
+                let chained = self.parse_if();
+                self.depth -= 1;
+                vec![chained?]
             } else {
-                Vec::new()
-            };
-            Ok(Stmt::If {
-                span,
-                cond,
-                then_body,
-                else_body,
-            })
-        })();
-        self.depth -= 1;
-        result
+                self.parse_block()?
+            }
+        } else {
+            Vec::new()
+        };
+        Ok(Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        })
     }
 
-    fn parse_while(&mut self) -> Result<Stmt> {
-        let (_, span) = self.expect_ident("'while'")?;
-        if self.depth >= MAX_NESTING_DEPTH {
-            return Err(Error::at(
-                span,
-                format!("loop nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"),
-            ));
+    /// The optional `'label` of a `break` / `continue`.
+    fn parse_jump_label(&mut self) -> Option<String> {
+        if let TokenKind::LoopLabel(name) = &self.peek().kind {
+            let name = name.clone();
+            self.bump();
+            Some(name)
+        } else {
+            None
         }
-        self.depth += 1;
-        let result = (|| {
-            if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "true")
-                && self.peek_at(1).kind == TokenKind::LBrace
-            {
-                self.bump();
-                let body = self.parse_block()?;
-                return Ok(Stmt::Loop { span, body });
-            }
-            let cond = self.parse_condition()?;
+    }
+
+    /// A `while`: its body block counts the nesting level.
+    fn parse_while(&mut self, label: Option<String>) -> Result<Stmt> {
+        let (_, span) = self.expect_ident("'while'")?;
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "true")
+            && self.peek_at(1).kind == TokenKind::LBrace
+        {
+            self.bump();
             let body = self.parse_block()?;
-            Ok(Stmt::While { span, cond, body })
-        })();
-        self.depth -= 1;
-        result
+            return Ok(Stmt::Loop { span, body, label });
+        }
+        let cond = self.parse_condition()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::While {
+            span,
+            cond,
+            body,
+            label,
+        })
     }
 
     fn parse_return(&mut self) -> Result<Stmt> {

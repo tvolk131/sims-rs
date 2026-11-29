@@ -13,11 +13,45 @@ pub(crate) enum Stmt {
         arms: Vec<(String, Vec<Stmt>)>,
         else_body: Option<Vec<Stmt>>,
     },
-    /// `while cond { }`, or `while true { }` (no condition node) when `cond` is `None`.
+    /// `while cond { }`, or `while true { }` (no condition node) when `cond` is `None`;
+    /// `'label: while ..` when `label` is set, which a `break 'label;` / `continue 'label;`
+    /// inside may name.
     While {
+        label: Option<String>,
         cond: Option<String>,
         body: Vec<Stmt>,
     },
+    /// `'label: { .. }`: a block (no node of its own) that `break 'label;` inside leaves.
+    Block { label: String, body: Vec<Stmt> },
+}
+
+/// A loop or labelled block a `break` / `continue` inside may leave, as the flow analyses track
+/// them: `brk` is the state a `break` carries to after it, `cont` a `continue`'s (unused for a
+/// block, which `continue` cannot name).
+pub(crate) struct Target<T> {
+    pub(crate) label: Option<String>,
+    pub(crate) is_loop: bool,
+    pub(crate) brk: T,
+    pub(crate) cont: T,
+}
+
+/// The index in `targets` (innermost last) of the loop or block a jump leaves: the innermost
+/// one carrying `label`, or with no label the innermost loop (as `.air` resolves them: a
+/// labelled block passes an unlabelled jump on). `None` when the jump names nothing in
+/// `targets` (a label outside the analysed body, or `continue` to a block): callers then
+/// assume the worst.
+pub(crate) fn jump_target<T>(
+    targets: &[Target<T>],
+    label: Option<&str>,
+    is_continue: bool,
+) -> Option<usize> {
+    let i = match label {
+        Some(l) => targets
+            .iter()
+            .rposition(|t| t.label.as_deref() == Some(l))?,
+        None => targets.iter().rposition(|t| t.is_loop)?,
+    };
+    (!is_continue || targets[i].is_loop).then_some(i)
 }
 
 /// Whether running `next` first cannot observe the previous node's result: assignments and
@@ -43,7 +77,7 @@ pub(crate) fn for_each_block(nodes: &mut Vec<Stmt>, f: &mut impl FnMut(&mut Vec<
                     for_each_block(body, f);
                 }
             }
-            Stmt::While { body, .. } => for_each_block(body, f),
+            Stmt::While { body, .. } | Stmt::Block { body, .. } => for_each_block(body, f),
         }
     }
     f(nodes);
@@ -65,7 +99,7 @@ pub(crate) fn collect_lets(nodes: &[Stmt], out: &mut Vec<String>) {
                     collect_lets(body, out);
                 }
             }
-            Stmt::While { body, .. } => collect_lets(body, out),
+            Stmt::While { body, .. } | Stmt::Block { body, .. } => collect_lets(body, out),
         }
     }
 }
@@ -79,7 +113,10 @@ pub(crate) fn mentions(nodes: &[Stmt], name: &str) -> bool {
             arms.iter().any(|(c, b)| named(c) || mentions(b, name))
                 || else_body.as_deref().is_some_and(|b| mentions(b, name))
         }
-        Stmt::While { cond, body } => cond.as_deref().is_some_and(named) || mentions(body, name),
+        Stmt::While { cond, body, .. } => {
+            cond.as_deref().is_some_and(named) || mentions(body, name)
+        }
+        Stmt::Block { body, .. } => mentions(body, name),
     })
 }
 
@@ -117,25 +154,35 @@ pub(crate) fn mention_counts<'a>(
                     mention_counts(body, counts);
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 if let Some(c) = cond {
                     add_text(c, counts);
                 }
                 mention_counts(body, counts);
             }
+            Stmt::Block { body, .. } => mention_counts(body, counts),
         }
     }
 }
 
-/// Whether a block can leave an enclosing loop other than by falling off its end: a `break` or
-/// `continue` at this loop level (nested loops own theirs).
+/// Whether a block can leave an enclosing unlabelled loop other than by falling off its end: an
+/// unlabelled `break` or `continue` at this loop level (nested loops own theirs; a labelled
+/// block passes them through). A labelled jump names some other loop or block, so it leaves
+/// the same way with or without this loop around it.
 pub(crate) fn has_loop_exit(nodes: &[Stmt]) -> bool {
-    nodes.iter().any(|n| match n {
-        Stmt::Inst(l) => matches!(classify(l), InstKind::Break | InstKind::Continue),
-        Stmt::If { arms, else_body } => {
-            arms.iter().any(|(_, b)| has_loop_exit(b))
-                || else_body.as_deref().is_some_and(has_loop_exit)
-        }
-        Stmt::While { .. } => false,
-    })
+    fn walk(nodes: &[Stmt], nested: bool) -> bool {
+        nodes.iter().any(|n| match n {
+            Stmt::Inst(l) => match classify(l) {
+                InstKind::Break(label) | InstKind::Continue(label) => label.is_none() && !nested,
+                _ => false,
+            },
+            Stmt::If { arms, else_body } => {
+                arms.iter().any(|(_, b)| walk(b, nested))
+                    || else_body.as_deref().is_some_and(|b| walk(b, nested))
+            }
+            Stmt::Block { body, .. } => walk(body, nested),
+            Stmt::While { body, .. } => walk(body, true),
+        })
+    }
+    walk(nodes, false)
 }

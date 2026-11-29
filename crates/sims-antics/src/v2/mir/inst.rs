@@ -33,18 +33,30 @@ pub(crate) enum InstKind<'a> {
         rhs: &'a str,
     },
     Return,
-    Break,
-    Continue,
+    /// `break;`, or `break 'label;` with the label's name.
+    Break(Option<&'a str>),
+    /// `continue;`, or `continue 'label;` with the label's name.
+    Continue(Option<&'a str>),
     Other,
+}
+
+/// `kw` alone, or `kw 'label` (the label's name).
+fn jump_label<'a>(body: &'a str, kw: &str) -> Option<Option<&'a str>> {
+    let rest = body.strip_prefix(kw)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    let label = rest.strip_prefix(' ')?.trim().strip_prefix('\'')?;
+    is_ident(label).then_some(Some(label))
 }
 
 pub(crate) fn classify(line: &str) -> InstKind<'_> {
     let body = line.strip_suffix(';').unwrap_or(line).trim();
-    if body == "break" {
-        return InstKind::Break;
+    if let Some(label) = jump_label(body, "break") {
+        return InstKind::Break(label);
     }
-    if body == "continue" {
-        return InstKind::Continue;
+    if let Some(label) = jump_label(body, "continue") {
+        return InstKind::Continue(label);
     }
     if body == "return" || body.starts_with("return ") {
         return InstKind::Return;
@@ -100,9 +112,9 @@ pub(crate) fn idents(text: &str) -> Vec<&str> {
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
-            // A field after `.` is not a variable. Same byte offsets in the original: stripping
-            // only blanks string contents.
-            if !follows_dot(bytes, start) {
+            // A field after `.` is not a variable, nor is a label (`'name`). Same byte offsets
+            // in the original: stripping only blanks string contents.
+            if !follows_dot(bytes, start) && !(start > 0 && bytes[start - 1] == b'\'') {
                 out.push(&text[start..i]);
             }
         } else if c.is_ascii_digit() {
@@ -193,7 +205,9 @@ pub(crate) fn rename_idents(text: &str, map: &BTreeMap<String, String>) -> Strin
             while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
+            // A label (`'name`) is no variable, as in [`idents`].
             if !follows_dot(bytes, start)
+                && !(start > 0 && bytes[start - 1] == b'\'')
                 && let Some(to) = map.get(&text[start..i])
             {
                 out.push_str(&text[last..start]);
@@ -288,8 +302,9 @@ pub(crate) fn nodes_format_text(nodes: &[Stmt]) -> bool {
                 .any(|(c, body)| formats_text(c) || nodes_format_text(body))
                 || else_body.as_deref().is_some_and(nodes_format_text)
         }
-        Stmt::While { cond, body } => {
+        Stmt::While { cond, body, .. } => {
             cond.as_deref().is_some_and(formats_text) || nodes_format_text(body)
         }
+        Stmt::Block { body, .. } => nodes_format_text(body),
     })
 }

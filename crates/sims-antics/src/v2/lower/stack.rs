@@ -259,7 +259,7 @@ impl<'a> TreeLowerer<'a> {
                     }
                     V2Expr::Field {
                         base: root, field, ..
-                    } if field == "has_function" => {
+                    } if field == "has_function" || field == "definition" => {
                         matches!(root.as_ref(), V2Expr::Ident(_, r) if r == cursor)
                     }
                     V2Expr::Field {
@@ -293,7 +293,9 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Binary { lhs, rhs, .. } => {
                 self.cursor_expr_ok(lhs, cursor) && self.cursor_expr_ok(rhs, cursor)
             }
-            V2Expr::Field { .. } if self.bcon_field_ref(expr).is_some() => true,
+            V2Expr::Field { .. } | V2Expr::Index { .. } if self.bcon_field_ref(expr).is_some() => {
+                true
+            }
             V2Expr::Field { .. } | V2Expr::Index { .. } => self.cursor_place_ok(expr, cursor),
             // A flag test on a cell (`o.flags2.contains(F)`), as `flag_test` / `&` on it.
             V2Expr::MethodCall {

@@ -63,6 +63,7 @@ use self::object::*;
 use self::prim_table::*;
 use self::raw::*;
 use self::schema::*;
+use self::scope::air_label_prefix;
 use self::tree::{
     definition_field, neighbor_cell, neighbor_indexed_scope, object_data_word, sim_person_word,
 };
@@ -102,6 +103,10 @@ pub struct VariantSpec {
 
 /// Lowers every concrete `object` in a [`ResolvedModule`] into `.air` + [`ObjectManifest`].
 pub fn lower_resolved_module(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
+    crate::deep_stack::run(|| lower_resolved_module_on_stack(resolved))
+}
+
+fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
     if resolved.objects.is_empty() {
         return Err(Error::new(format!(
             "module '{}' declares no 'object' items",
@@ -574,7 +579,8 @@ fn reads_temp0(air: &str) -> bool {
 }
 
 /// Whether a single operand reads a cell of the current stack object: `stack_obj` itself, a
-/// `stack.` cell, its definition (`scope(21, ..)`, `scope(35, ..)`), its sprite flags or
+/// `stack.` cell, its definition (`scope(21, ..)`, `scope(35, ..)`), its attribute a parameter
+/// numbers (`scope(22, ..)`), its sprite flags or
 /// temp-indexed person data (`scope(27, ..)`, `scope(31, ..)`), or the neighbor record it names
 /// (`scope(24, ..)`, `scope(32, ..)`; `sims-vm` `memory.rs`).
 /// Code that moves the cursor before reading such an operand copies it first.
@@ -583,6 +589,7 @@ fn reads_stack_obj(air: &str) -> bool {
         || air.starts_with("stack.")
         || [
             "scope(21,",
+            "scope(22,",
             "scope(24,",
             "scope(27,",
             "scope(31,",
@@ -738,6 +745,24 @@ struct ScopeFrame {
     restore_stack_on_break: bool,
     /// What `continue` must do before jumping back to the loop head.
     continue_step: Option<ContinueStep>,
+    /// The source label of this loop body or labelled block (`'outer: loop { .. }`).
+    jump: Option<JumpLabel>,
+    /// A labelled block (`'b: { .. }`): `break 'b;` leaves it, `continue` cannot name it, and
+    /// an unlabelled `break` / `continue` may not pass through it (as in Rust).
+    is_label_block: bool,
+    /// An `animate(..) |event| { .. }` handler body, which a labelled jump may not leave.
+    is_handler: bool,
+    /// An object `for` loop whose exits put the entry stack object back: a labelled jump that
+    /// leaves it from inside does too.
+    exit_restores_stack: bool,
+}
+
+/// A loop's or block's label: the source name, and the `.air` label its `while` / block
+/// carries when some `break` / `continue` names it.
+#[derive(Debug, Clone)]
+struct JumpLabel {
+    name: String,
+    air: Option<String>,
 }
 
 /// Work a `continue` emits before it jumps back to the loop head.
@@ -764,6 +789,10 @@ impl ScopeFrame {
             cancel_flag: None,
             restore_stack_on_break: false,
             continue_step: None,
+            jump: None,
+            is_label_block: false,
+            is_handler: false,
+            exit_restores_stack: false,
         }
     }
 }

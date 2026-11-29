@@ -82,6 +82,11 @@ impl<'a> TreeLowerer<'a> {
                 }
                 _ => false,
             },
+            V2Expr::Index { .. } if self.bcon_field_ref(expr).is_some() => {
+                matches!(self.bcon_field_ref(expr), Some(Ok(_)))
+            }
+            // `stack_obj.attr[param[N]]` is the one operand `scope(22, N)`.
+            V2Expr::Index { base, index, .. } if self.is_param_attr_place(base, index) => true,
             V2Expr::Index { base, index, .. } => {
                 if self.eval_const_i16(index).is_err() {
                     return false;
@@ -96,6 +101,10 @@ impl<'a> TreeLowerer<'a> {
                     } if field == "has_function" => {
                         matches!(root.as_ref(), V2Expr::Ident(_, r) if self.definition_cell_in_place(r))
                     }
+                    _ if let Some(r) = self.definition_words_handle(base) => {
+                        self.definition_cell_in_place(r)
+                    }
+                    _ if self.is_neighborhood_data(base) => true,
                     V2Expr::Field {
                         base: mid, field, ..
                     } if neighbor_indexed_scope(field).is_some()

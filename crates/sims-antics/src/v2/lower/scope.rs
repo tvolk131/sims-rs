@@ -117,10 +117,24 @@ impl<'a> TreeLowerer<'a> {
                 },
             ));
         }
+        // As in Rust, an unlabelled `break` / `continue` does not pass through a labelled block
+        // (the `.air` it lowers to would: a bare jump there skips blocks).
+        if self.cleanup_scopes[loop_idx + 1..]
+            .iter()
+            .any(|f| f.is_label_block)
+        {
+            let what = if is_continue { "continue" } else { "break" };
+            return Err(Error::at(
+                span,
+                format!(
+                    "an unlabelled '{what}' inside a labelled block cannot leave the enclosing loop: label the loop and write '{what} 'label;'"
+                ),
+            ));
+        }
         self.emit_cleanups_down_to(loop_idx)?;
         if is_continue {
             if let Some(step) = self.cleanup_scopes[loop_idx].continue_step.clone() {
-                self.emit_continue_step(&step);
+                self.emit_continue_step(&step, None);
             }
         } else if self.cleanup_scopes[loop_idx].restore_stack_on_break {
             self.emit_entry_stack_restore();
@@ -128,13 +142,137 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
-    pub(super) fn emit_continue_step(&mut self, step: &ContinueStep) {
+    /// The label a loop or labelled block carries: `None` without one. Its `.air` label is set
+    /// only when some `break` / `continue` in `body` names it, so an unnamed one leaves the
+    /// `.air` exactly as without the label. A label already carried by an enclosing loop or
+    /// block of the same function is refused (Rust only warns; here it would be ambiguous to
+    /// read).
+    pub(super) fn loop_label(
+        &mut self,
+        span: Span,
+        label: Option<&str>,
+        body: &[V2Stmt],
+    ) -> Result<Option<JumpLabel>> {
+        let Some(name) = label else {
+            return Ok(None);
+        };
+        let floor = self.fn_scope_floor();
+        // A `defer` body is lowered where its scope closes, inside whatever loops are open
+        // there; it cannot jump to them, so their labels do not clash with its own.
+        if self.cleanup_scopes[floor..].iter().any(|f| {
+            f.owner_defer_id == self.current_defer_id
+                && f.jump.as_ref().is_some_and(|j| j.name == name)
+        }) {
+            return Err(Error::at(
+                span,
+                format!("the label '{name} shadows a label already in scope"),
+            ));
+        }
+        let air = stmts_jump_to_label(body, name).then(|| self.fresh(&format!("l_{name}")));
+        Ok(Some(JumpLabel {
+            name: name.to_owned(),
+            air,
+        }))
+    }
+
+    /// `break 'label;` (or `continue 'label;` when `is_continue`): runs the cleanups of every
+    /// scope down to the target's, puts the entry stack object back when it leaves an object
+    /// `for` (whose exits do), runs the target loop's `continue` step, then jumps.
+    pub(super) fn emit_labelled_jump(
+        &mut self,
+        span: Span,
+        label: &str,
+        is_continue: bool,
+    ) -> Result<()> {
+        let what = if is_continue { "continue" } else { "break" };
+        let floor = self.fn_scope_floor();
+        let Some(target) = self.cleanup_scopes[floor..]
+            .iter()
+            .rposition(|f| f.jump.as_ref().is_some_and(|j| j.name == label))
+            .map(|rel| floor + rel)
+        else {
+            return Err(Error::at(
+                span,
+                if self.in_defer() {
+                    format!("'{what}' cannot exit out of a 'defer' block")
+                } else if self.active_inline_fn.is_some() || floor > 0 {
+                    format!(
+                        "use of undeclared label '{label} ('{what}' cannot leave a helper function)"
+                    )
+                } else {
+                    format!("use of undeclared label '{label}")
+                },
+            ));
+        };
+        let frame = &self.cleanup_scopes[target];
+        if is_continue && !frame.is_loop_body {
+            return Err(Error::at(
+                span,
+                format!("'continue '{label};' names a block: 'continue' needs a loop label"),
+            ));
+        }
+        if frame.owner_defer_id != self.current_defer_id {
+            return Err(Error::at(
+                span,
+                format!("'{what}' cannot exit out of a 'defer' block"),
+            ));
+        }
+        if self.cleanup_scopes[target + 1..]
+            .iter()
+            .any(|f| f.is_handler)
+        {
+            return Err(Error::at(
+                span,
+                format!("'{what} '{label};' cannot leave an 'animate' event handler"),
+            ));
+        }
+        let air = frame
+            .jump
+            .as_ref()
+            .and_then(|j| j.air.clone())
+            .expect("a named label has an .air label (prescan)");
+        // Innermost first, as the scopes would close: each crossed object `for` restores the
+        // entry stack object right after its body's cleanups, before the enclosing scopes'.
+        let saved = self.cleanup_scopes.split_off(target);
+        let saved_locks = self.held_locks.clone();
+        let mut res = Ok(());
+        for (i, f) in saved.iter().enumerate().rev() {
+            if let Err(e) = self.run_frame_cleanups(f) {
+                res = Err(e);
+                break;
+            }
+            if i > 0 && f.exit_restores_stack {
+                self.emit_restore_stack_obj(None);
+            }
+        }
+        self.held_locks = saved_locks;
+        self.cleanup_scopes.extend(saved);
+        res?;
+        let frame = &self.cleanup_scopes[target];
+        if is_continue {
+            if let Some(step) = frame.continue_step.clone() {
+                self.emit_continue_step(&step, Some(&air));
+            }
+        } else if frame.restore_stack_on_break {
+            self.emit_entry_stack_restore();
+        }
+        self.line(format!("{what} '{air};"));
+        Ok(())
+    }
+
+    /// A `continue`'s step: a `repeat` counter's increment, or a range's edge test and step.
+    /// The edge test's `break` leaves the range loop: `brk_label` names it when the `continue`
+    /// sits in an inner loop.
+    pub(super) fn emit_continue_step(&mut self, step: &ContinueStep, brk_label: Option<&str>) {
         match step {
             ContinueStep::Counter(counter) => self.line(format!("{counter} += 1;")),
             ContinueStep::Range { var, last, step } => {
                 self.line(format!("if {var} == {last} {{"));
                 self.em.indent();
-                self.line("break;".to_owned());
+                match brk_label {
+                    Some(l) => self.line(format!("break '{l};")),
+                    None => self.line("break;".to_owned()),
+                }
                 self.em.dedent();
                 self.line("}".to_owned());
                 // A `#[temp(N)]` counter steps as `scope(8, N)`: the same operand, in a spelling
@@ -204,5 +342,25 @@ impl<'a> TreeLowerer<'a> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a `break` / `continue` in `stmts` (at any depth) names `label`.
+pub(super) fn stmts_jump_to_label(stmts: &[V2Stmt], label: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
+            l == label
+        }
+        _ => super::specialize::stmt_bodies(s)
+            .into_iter()
+            .any(|b| stmts_jump_to_label(b, label)),
+    })
+}
+
+/// The `'air: ` prefix of a labelled loop's `while` line, empty when nothing names the label.
+pub(super) fn air_label_prefix(jump: Option<&JumpLabel>) -> String {
+    match jump.and_then(|j| j.air.as_deref()) {
+        Some(air) => format!("'{air}: "),
+        None => String::new(),
     }
 }

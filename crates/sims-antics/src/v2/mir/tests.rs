@@ -86,8 +86,13 @@ fn instructions_have_a_typed_view() {
         }
     );
     assert_eq!(classify("return false;"), InstKind::Return);
-    assert_eq!(classify("break;"), InstKind::Break);
-    assert_eq!(classify("continue;"), InstKind::Continue);
+    assert_eq!(classify("break;"), InstKind::Break(None));
+    assert_eq!(classify("break 'outer;"), InstKind::Break(Some("outer")));
+    assert_eq!(classify("continue;"), InstKind::Continue(None));
+    assert_eq!(
+        classify("continue 'outer;"),
+        InstKind::Continue(Some("outer"))
+    );
     assert_eq!(classify("dialog(\"x := 1\");"), InstKind::Other);
     assert_eq!(
         stack_obj_store("stack_obj := __saved_stack_obj;"),
@@ -162,4 +167,16 @@ fn pipeline_applies_frame_facts() {
         ..facts
     };
     assert_eq!(finish_body(body.to_owned(), &facts), body);
+}
+
+/// Renaming a variable leaves a label of the same spelling alone, as `idents` skips it.
+#[test]
+fn rename_skips_labels() {
+    let mut map = BTreeMap::new();
+    map.insert("__l_o_2".to_owned(), "x".to_owned());
+    assert_eq!(
+        rename_idents("__l_o_2 := 1; break '__l_o_2;", &map),
+        "x := 1; break '__l_o_2;"
+    );
+    assert_eq!(idents("break '__l_o_2;"), ["break"]);
 }

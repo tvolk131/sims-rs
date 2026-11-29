@@ -729,12 +729,16 @@ pub enum V2Stmt {
         count: V2Expr,
         cancel_on_abort: bool,
         body: Vec<V2Stmt>,
+        /// `'label: repeat ..`: the name `break 'label;` / `continue 'label;` use.
+        label: Option<String>,
     },
     While {
         span: Span,
         cond: V2Expr,
         cancel_on_abort: bool,
         body: Vec<V2Stmt>,
+        /// `'label: while ..` / `'label: loop ..`.
+        label: Option<String>,
     },
     ForEach {
         span: Span,
@@ -743,6 +747,14 @@ pub enum V2Stmt {
         body: Vec<V2Stmt>,
         /// Runs on iterator exhaustion, outside the scope of the loop binding.
         else_body: Option<Vec<V2Stmt>>,
+        /// `'label: for ..`.
+        label: Option<String>,
+    },
+    /// `'label: { .. }`: a block that `break 'label;` inside leaves (it emits no node).
+    Block {
+        span: Span,
+        label: String,
+        body: Vec<V2Stmt>,
     },
     If {
         span: Span,
@@ -755,11 +767,15 @@ pub enum V2Stmt {
         scrutinee: V2Expr,
         arms: Vec<MatchArm>,
     },
+    /// `break;`, or `break 'label;` to leave the loop or block carrying that label.
     Break {
         span: Span,
+        label: Option<String>,
     },
+    /// `continue;`, or `continue 'label;` to start the next pass of that loop.
     Continue {
         span: Span,
+        label: Option<String>,
     },
     Return {
         span: Span,

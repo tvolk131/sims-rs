@@ -145,6 +145,8 @@ enum Class {
     Color,
     Raw,
     Punct,
+    /// A loop or block label, `'name`.
+    Label,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +193,13 @@ fn scan(source: &str) -> Result<Scanned> {
             b'"' => (Class::Str, scan_string_end(bytes, pos)?),
             b'#' if bytes.get(pos + 1) == Some(&b'[') => (Class::Punct, pos + 2),
             b'#' => (Class::Color, scan_ident_end(bytes, pos + 1)),
+            b'\''
+                if bytes
+                    .get(pos + 1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_') =>
+            {
+                (Class::Label, scan_ident_end(bytes, pos + 1))
+            }
             _ => (Class::Punct, pos + punct_len(bytes, pos)?),
         };
         let mut tok = Tok {
@@ -836,7 +845,8 @@ fn analyze(toks: &[Tok]) -> Analysis {
             match p.class {
                 Class::Ident => !is_space_keyword(&p.text),
                 Class::Number | Class::Str | Class::Color => true,
-                Class::Raw => false,
+                // `break 'l -x` cannot parse; a label ends no operand.
+                Class::Raw | Class::Label => false,
                 Class::Punct => matches!(p.text.as_str(), ")" | "]" | "?") || generic_close[i - 1],
             }
         };

@@ -1016,6 +1016,7 @@ impl<'a> TreeLowerer<'a> {
                     cancel_flag: None,
                     restore_stack_on_break: false,
                     continue_step: None,
+                    ..ScopeFrame::block()
                 });
                 let r = c.lower_stmts(prefix).and_then(|()| {
                     if let Some(text) = c.try_lower_simple_air_cond(tail)? {

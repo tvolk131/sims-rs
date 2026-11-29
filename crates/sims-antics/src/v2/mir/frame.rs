@@ -282,7 +282,7 @@ pub(crate) fn check_pins(nodes: &[Stmt], copied: &mut BTreeSet<String>, ok: &mut
                     check_pins(body, copied, ok);
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 if cond
                     .as_deref()
                     .is_some_and(|c| strip_strings(c).contains("local["))
@@ -291,6 +291,7 @@ pub(crate) fn check_pins(nodes: &[Stmt], copied: &mut BTreeSet<String>, ok: &mut
                 }
                 check_pins(body, copied, ok);
             }
+            Stmt::Block { body, .. } => check_pins(body, copied, ok),
         }
     }
 }
@@ -305,9 +306,7 @@ pub(crate) fn defined_before_reads(
     defined: &mut bool,
     ranges: DrawRanges,
 ) -> bool {
-    // A `break` outside any loop has no loop exit to reach; the parser never produces one.
-    let mut breaks = None;
-    flow_defined(nodes, name, defined, &mut breaks, ranges)
+    flow_defined(nodes, name, defined, &mut Vec::new(), ranges)
 }
 
 /// The `&&` of two path states where either may be absent (no path reaches the join that way).
@@ -319,17 +318,19 @@ pub(crate) fn meet(a: Option<bool>, b: Option<bool>) -> Option<bool> {
     }
 }
 
-/// [`defined_before_reads`] inside the innermost loop: `breaks` collects the state on every
-/// `break` (the loop exit's state, with the condition's false exit), `None` until one is seen.
+/// [`defined_before_reads`] inside the enclosing loops and labelled blocks (`breaks`, innermost
+/// last): each target's `brk` collects the state on every `break` that leaves it (the exit's
+/// state, with a loop condition's false exit), `None` until one is seen. A `break` naming a
+/// label outside the analysed body proves nothing.
 ///
 /// After `return`, `break` or `continue` nothing in the block runs, so the state that falls
-/// through is vacuous (`true`, the identity of the join). `continue` returns to the loop head,
+/// through is vacuous (`true`, the identity of the join). `continue` returns to a loop head,
 /// whose state is the one on entry: a back edge only carries more writes.
 pub(crate) fn flow_defined(
     nodes: &[Stmt],
     name: &str,
     defined: &mut bool,
-    breaks: &mut Option<bool>,
+    breaks: &mut Vec<Target<Option<bool>>>,
     ranges: DrawRanges,
 ) -> bool {
     let reads = |text: &str| idents(text).contains(&name);
@@ -350,12 +351,23 @@ pub(crate) fn flow_defined(
                     }
                     *defined = true;
                 }
-                kind @ (InstKind::Return | InstKind::Break | InstKind::Continue) => {
+                kind @ (InstKind::Return | InstKind::Break(_) | InstKind::Continue(_)) => {
                     if !*defined && reads(l) {
                         return false;
                     }
-                    if matches!(kind, InstKind::Break) {
-                        *breaks = meet(*breaks, Some(*defined));
+                    match kind {
+                        InstKind::Break(label) => match jump_target(breaks, label, false) {
+                            Some(i) => breaks[i].brk = meet(breaks[i].brk, Some(*defined)),
+                            // An unlabelled `break` outside any loop never compiles.
+                            None if label.is_none() => {}
+                            None => return false,
+                        },
+                        InstKind::Continue(label)
+                            if label.is_some() && jump_target(breaks, label, true).is_none() =>
+                        {
+                            return false;
+                        }
+                        _ => {}
                     }
                     *defined = true;
                 }
@@ -380,7 +392,7 @@ pub(crate) fn flow_defined(
                     return false;
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { label, cond, body } => {
                 let (mut d, exit) = match cond {
                     Some(c) => match cond_defines(c, name, *defined, ranges) {
                         Some((on_true, on_false)) => (on_true, Some(on_false)),
@@ -388,12 +400,34 @@ pub(crate) fn flow_defined(
                     },
                     None => (*defined, None),
                 };
-                let mut inner = None;
-                if !flow_defined(body, name, &mut d, &mut inner, ranges) {
+                breaks.push(Target {
+                    label: label.clone(),
+                    is_loop: true,
+                    brk: None,
+                    cont: None,
+                });
+                let ok = flow_defined(body, name, &mut d, breaks, ranges);
+                let inner = breaks.pop().expect("pushed above").brk;
+                if !ok {
                     return false;
                 }
                 // A loop nothing leaves never falls through.
                 *defined = meet(exit, inner).unwrap_or(true);
+            }
+            Stmt::Block { label, body } => {
+                breaks.push(Target {
+                    label: Some(label.clone()),
+                    is_loop: false,
+                    brk: None,
+                    cont: None,
+                });
+                let ok = flow_defined(body, name, defined, breaks, ranges);
+                let exits = breaks.pop().expect("pushed above").brk;
+                if !ok {
+                    return false;
+                }
+                // Falling off the end (vacuously `true` when nothing does) or a `break`.
+                *defined = meet(Some(*defined), exits).unwrap_or(true);
             }
         }
     }
@@ -407,7 +441,7 @@ pub(crate) fn if_chain_defined(
     else_body: Option<&[Stmt]>,
     name: &str,
     defined: &mut bool,
-    breaks: &mut Option<bool>,
+    breaks: &mut Vec<Target<Option<bool>>>,
     ranges: DrawRanges,
 ) -> bool {
     let Some(((cond, body), rest)) = arms.split_first() else {
@@ -777,7 +811,7 @@ pub(crate) fn drop_pins(nodes: &mut Vec<Stmt>) {
                     drop_pins(body);
                 }
             }
-            Stmt::While { body, .. } => drop_pins(body),
+            Stmt::While { body, .. } | Stmt::Block { body, .. } => drop_pins(body),
         }
     }
 }
@@ -840,12 +874,21 @@ pub(crate) fn rewrite(nodes: &mut Vec<Stmt>, rename: &BTreeMap<String, String>) 
                 }
                 out.push(Stmt::If { arms, else_body });
             }
-            Stmt::While { cond, mut body } => {
+            Stmt::While {
+                label,
+                cond,
+                mut body,
+            } => {
                 rewrite(&mut body, rename);
                 out.push(Stmt::While {
+                    label,
                     cond: cond.map(|c| rename_idents(&c, rename)),
                     body,
                 });
+            }
+            Stmt::Block { label, mut body } => {
+                rewrite(&mut body, rename);
+                out.push(Stmt::Block { label, body });
             }
         }
     }

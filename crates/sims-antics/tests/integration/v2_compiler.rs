@@ -2609,8 +2609,8 @@ object "Raw Comments" {
     // P2-8: deeply nested expression rejected cleanly without stack overflow
     let deep_parens = format!(
         "object \"Deep\" {{ guid: 0x7F31_000B; interaction \"G\" {{ run(sim) {{ let x = {}1{}; return true; }} }} }}",
-        "(".repeat(120),
-        ")".repeat(120)
+        "(".repeat(320),
+        ")".repeat(320)
     );
     let err = compile_v2_source("deep.antics", &deep_parens, &empty_cfg)
         .expect_err("excessive nesting must fail cleanly");
@@ -2922,7 +2922,7 @@ object "Same Mod Non Recursive" {
     // R2 P2-1: unbounded postfix chain rejected cleanly!
     let deep_postfix = format!(
         "object \"Deep Postfix\" {{ guid: 0x7F32_0007; interaction \"G\" {{ run(sim) {{ let x = self{}; return true; }} }} }}",
-        ".a".repeat(120)
+        ".a".repeat(320)
     );
     let err = compile_v2_source("deep_postfix.antics", &deep_postfix, &empty_cfg)
         .expect_err("deep postfix chain must be rejected");

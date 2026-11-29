@@ -17,6 +17,7 @@ pub mod art;
 pub mod ast;
 pub mod audio;
 pub mod compile;
+mod deep_stack;
 pub mod encode;
 pub mod error;
 pub mod house;

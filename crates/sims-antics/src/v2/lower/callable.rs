@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// The highest packed BCON address `bcon[A]` names: global table 191, entry 127.
+const MAX_BCON_ADDRESS: i64 = (191 << 7) | 127;
+
 impl<'a> TreeLowerer<'a> {
     /// Whether a user `fn`, `#[bhav] fn`, or `extern` answers to `callee` (it then wins over a builtin
     /// of the same name).
@@ -635,8 +638,28 @@ impl<'a> TreeLowerer<'a> {
     /// Resolves `Table.entry` (or the path form `Table::entry`) to its `bcon[addr]` operand (and
     /// compile-time value for private tables). `None` if `expr` is not a BCON table entry reference.
     /// An enum or bitflags type of the same name wins the path form.
+    ///
+    /// `bcon[A]` (an unshadowed `bcon` that names no table) is the numbered form: the packed
+    /// address `A = (table << 7) | entry` (owner tables 0–63, semi-global 64–127, global
+    /// 128–191), read at runtime like an `extern bcon` entry (no compile-time value, so it keeps
+    /// its scope-26 read and the fault on a missing chunk or entry).
     pub(super) fn bcon_field_ref(&self, expr: &V2Expr) -> Option<Result<(String, Option<i16>)>> {
         let (span, bname, field) = match expr {
+            V2Expr::Index { base, index, .. } => {
+                let V2Expr::Ident(_, bname) = base.as_ref() else {
+                    return None;
+                };
+                if bname != "bcon"
+                    || self.lookup_var(bname).is_some()
+                    || self.is_bcon_table_ref(bname)
+                {
+                    return None;
+                }
+                return Some(
+                    self.eval_builtin_int(index, "BCON address", 0, MAX_BCON_ADDRESS)
+                        .map(|a| (format!("bcon[{a}]"), None)),
+                );
+            }
             V2Expr::Field { span, base, field } => {
                 let V2Expr::Ident(_, bname) = base.as_ref() else {
                     return None;

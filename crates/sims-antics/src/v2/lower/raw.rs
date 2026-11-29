@@ -120,7 +120,7 @@ pub(super) fn raw_air_stmts_clobber_stack_obj(stmts: &[crate::ast::Stmt]) -> boo
         Stmt::While { cond, body, .. } => {
             raw_condition_clobbers_stack_obj(cond) || raw_air_stmts_clobber_stack_obj(body)
         }
-        Stmt::Loop { body, .. } => raw_air_stmts_clobber_stack_obj(body),
+        Stmt::Loop { body, .. } | Stmt::Block { body, .. } => raw_air_stmts_clobber_stack_obj(body),
         Stmt::Label { .. }
         | Stmt::Let { .. }
         | Stmt::Call { .. }
@@ -180,7 +180,9 @@ pub(super) fn collect_raw_air_labels<'a>(
                 collect_raw_air_labels(then_body, labels);
                 collect_raw_air_labels(else_body, labels);
             }
-            crate::ast::Stmt::While { body, .. } | crate::ast::Stmt::Loop { body, .. } => {
+            crate::ast::Stmt::While { body, .. }
+            | crate::ast::Stmt::Loop { body, .. }
+            | crate::ast::Stmt::Block { body, .. } => {
                 collect_raw_air_labels(body, labels);
             }
             _ => {}
@@ -218,7 +220,12 @@ pub(super) fn validate_raw_air_stmts(
                     "'raw { ... }' cannot contain 'return' while cleanups, inline helpers, or cancel_on_abort loops are active",
                 ));
             }
-            crate::ast::Stmt::Break { .. } | crate::ast::Stmt::Continue { .. } if !in_raw_loop => {
+            // A labelled jump out of the block is refused for every raw block
+            // (`RawFacts::jumps_to_outer_label`); one to a label inside it stays inside.
+            crate::ast::Stmt::Break { label: None, .. }
+            | crate::ast::Stmt::Continue { label: None, .. }
+                if !in_raw_loop =>
+            {
                 return Err(Error::at(
                     span,
                     "'raw { ... }' cannot break/continue out of its block while cleanups, inline helpers, or cancel_on_abort loops are active",
@@ -258,6 +265,9 @@ pub(super) fn validate_raw_air_stmts(
             }
             crate::ast::Stmt::While { body, .. } | crate::ast::Stmt::Loop { body, .. } => {
                 validate_raw_air_stmts(body, true, defined_labels, span)?;
+            }
+            crate::ast::Stmt::Block { body, .. } => {
+                validate_raw_air_stmts(body, in_raw_loop, defined_labels, span)?;
             }
             _ => {}
         }
@@ -406,7 +416,7 @@ fn raw_arms_end_alike(code: &str) -> bool {
     fn any_alike(nodes: &[mir::Stmt]) -> bool {
         nodes.iter().any(|n| match n {
             mir::Stmt::Inst(_) => false,
-            mir::Stmt::While { body, .. } => any_alike(body),
+            mir::Stmt::While { body, .. } | mir::Stmt::Block { body, .. } => any_alike(body),
             mir::Stmt::If { arms, else_body } => {
                 // Other passes run first and may reshape an arm's end (a single-pass loop is
                 // unwrapped, a nested `if` folded), so only arms that all end with an

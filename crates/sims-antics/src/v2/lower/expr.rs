@@ -19,6 +19,8 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Unary { inner, .. }
             | V2Expr::Deref { inner, .. }
             | V2Expr::MutRef { inner, .. } => self.expr_may_trap_arith(inner),
+            // A numbered `bcon[A]` is read at runtime, like an `extern bcon` entry.
+            V2Expr::Index { .. } if self.bcon_field_ref(expr).is_some() => true,
             V2Expr::Index { base, index, .. } => {
                 self.expr_may_trap_arith(base) || self.expr_may_trap_arith(index)
             }
@@ -824,6 +826,32 @@ impl<'a> TreeLowerer<'a> {
                     )),
                 }
             }
+            // `h.definition[N]`: word N of the object's definition (`sims-vm` `memory.rs` scope
+            // 21, 108 words), read through the stack object like a named definition field.
+            V2Expr::Index { span, base, index } if self.definition_words_handle(base).is_some() => {
+                let rname = self.definition_words_handle(base).expect("matched above");
+                let n = self.eval_builtin_int(index, "definition index", 0, 107)?;
+                match self.read_stack_object_cell(
+                    rname,
+                    *span,
+                    &format!("scope(21, {n})"),
+                    ValueType::I16,
+                )? {
+                    Some(read) => Ok(read),
+                    None => Err(Error::at(
+                        *span,
+                        format!(
+                            "'{rname}.definition[..]' needs an object handle ('self', 'stack_obj', or an object variable)"
+                        ),
+                    )),
+                }
+            }
+            // `neighborhood.data[N]`: word N of the neighborhood's sixteen (scope 34; 1 to 15,
+            // a value with no word behind it).
+            V2Expr::Index { base, index, .. } if self.is_neighborhood_data(base) => {
+                let n = self.eval_builtin_int(index, "neighborhood.data index", 1, 15)?;
+                Ok((format!("scope(34, {n})"), ValueType::I16))
+            }
             // `h.neighbor.field[i]` and `h.neighbor.person[i]`.
             V2Expr::Index { span, base, index }
                 if matches!(base.as_ref(), V2Expr::Field { base: mid, field, .. }
@@ -858,6 +886,9 @@ impl<'a> TreeLowerer<'a> {
                     && self.lookup_var("local").is_none() =>
             {
                 self.read_frame_local_slot(*span, index)
+            }
+            V2Expr::Index { .. } if let Some(r) = self.bcon_field_ref(expr) => {
+                Ok((r?.0, ValueType::I16))
             }
             V2Expr::Index { .. } => {
                 let lval = self.resolve_lvalue(expr)?;
