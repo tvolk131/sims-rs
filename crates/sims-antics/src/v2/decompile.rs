@@ -342,7 +342,8 @@ pub fn decompile_iff_to_v2_report(
                 }
                 if !changed {
                     for &id in &unproven {
-                        changed |= plan.pin_nodes(&model, id, &generated, &recompiled)
+                        changed |= plan.keep_save(id, &generated)
+                            || plan.pin_nodes(&model, id, &generated, &recompiled)
                             || plan.keep_layout(&model, id, &generated)
                             || plan.unname_lifecycle_locals(&model, id, &generated)
                             || plan.keep_temps_raw(id, &generated)
@@ -354,6 +355,7 @@ pub fn decompile_iff_to_v2_report(
                             || plan.drop_inherit(&model, id)
                             || plan.drop_extras(id, &generated)
                             || plan.unname_locals(id, &generated)
+                            || plan.keep_literal_compares(id, &generated)
                             || plan.other_order(&mut model, id)
                             || plan.copy_tails(&mut model, id)
                             || plan.lower_tree(&model, id)
@@ -3790,16 +3792,6 @@ impl Model {
         if let Some(gap) = header_gap(&t.original, b) {
             return TreeCheck::Inconclusive(gap);
         }
-        // The checker does not model sounds: a tree that plays one whose event the
-        // decompiled object names differently cannot be proven.
-        if let Some(gap) = self.sound_gap(&t.original, recompiled) {
-            return TreeCheck::Inconclusive(gap);
-        }
-        // Nor does it read string tables: a tree that shows one the decompiled object
-        // does not reproduce byte for byte is not proven by its code alone.
-        if let Some(gap) = self.string_gap(&t.original, recompiled) {
-            return TreeCheck::Inconclusive(gap);
-        }
         // Byte comparisons prove nothing when the tree runs against different constants
         // or callees; the checker takes both contexts into account.
         let same_context = self.same_context_for(&t.original, recompiled);
@@ -3847,13 +3839,26 @@ impl Model {
             let mut check = self.check_tree(t, recompiled, cache);
             if !matches!(check, TreeCheck::Identical | TreeCheck::Equivalent) {
                 unproven.push(t.id);
-            } else if let Some(gap) = self.object_gap(t, recompiled) {
-                // Settled: no other spelling of the tree closes it.
+            } else if let Some(gap) = self.settled_gap(t, recompiled) {
                 check = TreeCheck::Inconclusive(gap);
             }
             checks.insert(t.id, check);
         }
         (checks, unproven)
+    }
+
+    /// Why tree `t`, whose code is proven, is still not proven as a whole: what it reads
+    /// that the rebuilt object does not reproduce. Settled: each is a member of the object
+    /// (its FWAV events, `STR#` tables, data and callees), which no other spelling of the
+    /// tree changes, so the tree keeps its spelling and its check says why.
+    /// - The checker does not model sounds: a tree that plays one whose event the
+    ///   decompiled object names differently is not proven.
+    /// - Nor does it read string tables: a tree that shows one the decompiled object does
+    ///   not reproduce byte for byte is not proven by its code alone.
+    fn settled_gap(&self, t: &TreeModel, recompiled: &RecompiledFile) -> Option<String> {
+        self.sound_gap(&t.original, recompiled)
+            .or_else(|| self.string_gap(&t.original, recompiled))
+            .or_else(|| self.object_gap(t, recompiled))
     }
 
     /// The final `text` with engine cells that have a typed name written by it (lint
@@ -5925,11 +5930,12 @@ fn for_each_core<'a>(
     }
     // The body must not name either local: v2 gives the loop its own slots. A
     // `stack_obj` cursor must not be written by a plain store either.
+    // A primitive names locals in its other fields as well ([`stmt_frame_locals`]).
     let mut names_local = false;
     walk_stmts(body, &mut |s| {
-        names_local |= stmt_operands(s)
-            .iter()
-            .any(|r| local(r).is_some_and(|l| Some(l) == var || Some(l) == saved));
+        let named = |l: i16| Some(l) == var || Some(l) == saved;
+        names_local |= stmt_operands(s).iter().any(|r| local(r).is_some_and(named))
+            || stmt_frame_locals(s).is_none_or(|ls| ls.into_iter().any(named));
         if var.is_none()
             && let Stmt::Assign { lhs, .. } = s
         {
@@ -5945,7 +5951,7 @@ fn for_each_core<'a>(
 ///
 /// The `.air` text is searched for the local as well, so a use the statement walker does
 /// not see (a primitive operand, a raw op) keeps the save.
-fn hoisted_self_save(body: &[Stmt], lifted: &[String]) -> Option<i16> {
+fn hoisted_self_save(body: &[Stmt], lifted: &[String]) -> Option<(i16, usize)> {
     let saved = self_save_local(body.first()?)?;
     fn count(block: &[Stmt], saved: i16, n: &mut usize) {
         for (i, s) in block.iter().enumerate() {
@@ -5972,7 +5978,7 @@ fn hoisted_self_save(body: &[Stmt], lifted: &[String]) -> Option<i16> {
     count(&body[1..], saved, &mut loops);
     let needle = format!("local[{saved}]");
     let mentions: usize = lifted.iter().map(|l| l.matches(&needle).count()).sum();
-    (loops > 0 && mentions == 1 + loops).then_some(saved)
+    (loops > 0 && mentions == 1 + loops).then_some((saved, loops))
 }
 
 /// The value of `s` when it is `scope(scope, index) := value`.
@@ -6074,6 +6080,115 @@ fn stmt_operands(s: &Stmt) -> Vec<&OperandRef> {
         _ => {}
     }
     out
+}
+
+/// The locals statement `s` itself may read or write, beyond the operands
+/// [`stmt_operands`] lists: every operand field of its primitive, the `local:` fields, and
+/// the numbers a primitive's flags make a local (Special Effect's duration, Push
+/// Interaction's object), whether or not its mode reads them (an over-approximation, after
+/// `verify.rs`'s `primitive_frame_uses`). `None` when it may read any local: a dialog's or
+/// action string's `$Local` tokens, or an op the lift does not model.
+fn stmt_frame_locals(s: &Stmt) -> Option<Vec<i16>> {
+    fn prim(p: &PrimitiveCall, out: &mut Vec<i16>) -> Option<()> {
+        let mut operand = |r: &OperandRef| out.extend(direct_local(r));
+        match p {
+            PrimitiveCall::Dialog { .. } | PrimitiveCall::ActionString { .. } => return None,
+            PrimitiveCall::GetDistanceTo { from, .. }
+            | PrimitiveCall::FindBestObject { origin: from, .. }
+            | PrimitiveCall::UiEffect { target: from, .. }
+            | PrimitiveCall::TestSimInteractingWith { person: from }
+            | PrimitiveCall::SetToNext { dest: from, .. } => from.iter().for_each(operand),
+            PrimitiveCall::GetDirectionTo { dst, from, .. } => {
+                operand(dst);
+                from.iter().for_each(operand);
+            }
+            PrimitiveCall::Relationship { value, .. } => operand(value),
+            PrimitiveCall::SetMotiveChange {
+                delta_per_hour,
+                stop_at,
+                ..
+            } => {
+                operand(delta_per_hour);
+                operand(stop_at);
+            }
+            _ => {}
+        }
+        let mut local = |r: &LocalRef| {
+            if let LocalRef::Index(i) = r {
+                out.push(i16::from(*i));
+            }
+        };
+        match p {
+            PrimitiveCall::PushInteraction {
+                icon_local,
+                object_slot,
+                flags,
+                ..
+            } => {
+                if flags & 1 != 0 {
+                    local(icon_local);
+                }
+                if flags & 2 != 0 {
+                    out.push(i16::from(*object_slot));
+                }
+            }
+            // A `local:` field the mode does not read parses as local 0, which is where a
+            // hoisted save usually lives: each is gated as the verifier's
+            // `primitive_frame_uses` (and `lower.rs`'s usage scan) gates it.
+            PrimitiveCall::FindLocation {
+                local: l, flags, ..
+            } if flags & 1 != 0 => local(l),
+            PrimitiveCall::Relationship {
+                local: l,
+                direction: 2 | 3,
+                ..
+            } => local(l),
+            PrimitiveCall::SetToNext { local: l, mode, .. } if mode & 0x7F == 9 => local(l),
+            PrimitiveCall::SetHeadline {
+                local: l,
+                kind: 7,
+                index: 2,
+                ..
+            } => local(l),
+            PrimitiveCall::CreateObject {
+                local: l,
+                mode: 8 | 9,
+                ..
+            } => local(l),
+            PrimitiveCall::Animate {
+                local_index: l,
+                flags,
+                ..
+            } if flags & 0x20 != 0 => local(l),
+            PrimitiveCall::MakeNewCharacter { skin, age, sex, .. } => {
+                local(skin);
+                local(age);
+                local(sex);
+            }
+            PrimitiveCall::SpecialEffect {
+                duration, flags, ..
+            } if flags & 0x20 != 0 => out.push(*duration),
+            PrimitiveCall::Padded { call, .. } => prim(call, out)?,
+            _ => {}
+        }
+        Some(())
+    }
+    fn cond(c: &Condition, out: &mut Vec<i16>) -> Option<()> {
+        match c {
+            Condition::Primitive { prim: p, .. } => prim(p, out),
+            Condition::Not(inner) => cond(inner, out),
+            Condition::RawOp { .. } => None,
+            Condition::Compare { .. } | Condition::Call { .. } => Some(()),
+        }
+    }
+    let mut out = Vec::new();
+    match s {
+        Stmt::Primitive { prim: p, .. } => prim(p, &mut out)?,
+        Stmt::If { cond: c, .. } | Stmt::While { cond: c, .. } => cond(c, &mut out)?,
+        Stmt::RawOp { .. } | Stmt::InlineRawOp { .. } => return None,
+        _ => {}
+    }
+    Some(out)
 }
 
 fn prim_guids(p: &PrimitiveCall, out: &mut Vec<u32>) {
@@ -6511,6 +6626,12 @@ struct Plan {
     /// [`Plan::grow_locals`]) was not proven: a dialog's `$Local` tokens read the frame, so
     /// the idiom that needed the words goes raw instead.
     fixed_locals: BTreeSet<u16>,
+    /// Trees that write their first statement's `stack_obj` save, after a round left it to
+    /// v2 while a loop restoring from it was not a `for` loop (see [`Plan::keep_save`]).
+    saves_kept: BTreeSet<u16>,
+    /// Trees whose comparisons of two literals stay raw, after a round that wrote one was
+    /// not proven (see [`Plan::keep_literal_compares`]).
+    literal_compares_raw: BTreeSet<u16>,
     /// Tree ID -> the text of the tree (written without a pin) that a node pin was worked
     /// out for, whether that round wrote it with `keep_layout` (which changes the nodes the
     /// pin is predicted from), and the pin: `None` once it was tried and none is kept (see
@@ -6636,6 +6757,8 @@ impl Plan {
             pre_wave2: BTreeSet::new(),
             pre_wave3: BTreeSet::new(),
             fixed_locals: BTreeSet::new(),
+            saves_kept: BTreeSet::new(),
+            literal_compares_raw: BTreeSet::new(),
             pins: BTreeMap::new(),
             layouts: BTreeMap::new(),
             layout_tried: BTreeSet::new(),
@@ -6909,6 +7032,22 @@ impl Plan {
             self.locals.remove(&id);
         }
         changed
+    }
+
+    /// Writes tree `id`'s first statement, its `stack_obj` save, from now on, when the last
+    /// round left it to v2's hoisted save although a loop restoring from it was not written
+    /// as a `for` loop (a raw loop, or one the plain level does not spell): that loop's
+    /// restore reads the local, and nothing would have saved it. `false` when it did not.
+    fn keep_save(&mut self, id: u16, generated: &Generated) -> bool {
+        generated.saves_dropped.contains(&id) && self.saves_kept.insert(id)
+    }
+
+    /// Writes tree `id`'s comparisons of two literals raw from now on, when the last round
+    /// wrote one: v2 folds a constant comparison away, while the original's Expression node
+    /// still runs (it sets the branch result and the temps a later node may read). `false`
+    /// when it did not.
+    fn keep_literal_compares(&mut self, id: u16, generated: &Generated) -> bool {
+        generated.literal_compares.contains(&id) && self.literal_compares_raw.insert(id)
     }
 
     /// Writes tree `id` without the wave 2 spellings from now on, with the original's
@@ -7238,6 +7377,11 @@ struct Generated {
     layout_kept: BTreeSet<u16>,
     /// Lifecycle blocks and trees without the extra idioms that named their locals.
     named_plain: BTreeSet<u16>,
+    /// Trees whose hoisted `stack_obj` save was left to v2 although a loop restoring from it
+    /// was not written as a `for` loop (see [`Plan::keep_save`]).
+    saves_dropped: BTreeSet<u16>,
+    /// Trees that wrote a comparison of two literals (see [`Plan::keep_literal_compares`]).
+    literal_compares: BTreeSet<u16>,
     /// 0-based lines holding the `variant` members.
     variant_lines: std::ops::Range<usize>,
     /// 0-based lines holding the `strings` members.
@@ -7317,6 +7461,8 @@ impl Model {
         let mut pinned = BTreeSet::new();
         let mut layout_kept = BTreeSet::new();
         let mut named_plain = BTreeSet::new();
+        let mut saves_dropped = BTreeSet::new();
+        let mut literal_compares = BTreeSet::new();
         out.line("// Decompiled by `sims-antics lift --v2`.");
         if self.behavioral {
             for line in BEHAVIORAL_HEADER {
@@ -7632,7 +7778,10 @@ impl Model {
                         ranges: &mut stmt_ranges,
                         loop_depth: 0,
                         in_handler: false,
-                        hoisted_save: hoisted_self_save(body, &t.lifted),
+                        hoisted_save: hoisted_self_save(body, &t.lifted)
+                            .filter(|_| !plan.saves_kept.contains(&t.id)),
+                        hoisted_used: 0,
+                        literal_compare: std::cell::Cell::new(false),
                         sims_loop: None,
                         cursor: None,
                         named_locals,
@@ -7653,16 +7802,31 @@ impl Model {
                             out.line(format!("#[slot({i})] let slot_{i}: i16;"));
                         }
                     }
-                    let body = match tr.hoisted_save {
-                        Some(_) => {
+                    let body = match (tr.hoisted_save, body.split_first()) {
+                        (Some(_), _) => {
                             tr.next_id += 1;
                             &body[1..]
                         }
-                        None => &body[..],
+                        // A kept save is its own statement: a `for` that took it as its
+                        // save would leave the later loops' restores without one.
+                        (None, Some((save, rest))) if plan.saves_kept.contains(&t.id) => {
+                            tr.stmt(save, &mut out);
+                            rest
+                        }
+                        (None, _) => &body[..],
                     };
                     tr.block(body, &mut out);
                     tr.flush_raw(&mut out);
                     raw_count = tr.raw_count;
+                    if tr
+                        .hoisted_save
+                        .is_some_and(|(_, loops)| tr.hoisted_used != loops)
+                    {
+                        saves_dropped.insert(t.id);
+                    }
+                    if tr.literal_compare.get() {
+                        literal_compares.insert(t.id);
+                    }
                     if tr.extras.get() {
                         extras.insert(t.id);
                     }
@@ -7816,6 +7980,8 @@ impl Model {
             pinned,
             layout_kept,
             named_plain,
+            saves_dropped,
+            literal_compares,
             variant_lines,
             strings_lines,
         }
@@ -8059,8 +8225,13 @@ struct Translator<'a> {
     /// Inside an `animate(...) |event| { ... }` handler, where `param[0]` is `event`.
     in_handler: bool,
     /// The local the tree's first statement saves `stack_obj` into, when that save exists
-    /// only for `for` loops to restore from (v2 writes its own save for them).
-    hoisted_save: Option<i16>,
+    /// only for `for` loops to restore from (v2 writes its own save for them), and how many
+    /// loops restore from it.
+    hoisted_save: Option<(i16, usize)>,
+    /// How many of those loops were written as `for` loops (each consumes its restore).
+    hoisted_used: usize,
+    /// Whether a comparison of two literals was written (see [`Plan::keep_literal_compares`]).
+    literal_compare: std::cell::Cell<bool>,
     /// The binding of the innermost `for p in lot.sims()` (`None` outside one, or inside
     /// a `lot.objects()` loop nested in it).
     sims_loop: Option<String>,
@@ -8976,6 +9147,16 @@ impl Translator<'_> {
         if !self.extra() {
             return false;
         }
+        // A literal scrutinee compares two literals, which v2 folds as it does in `cond`.
+        if matches!(
+            scrutinee,
+            Some(OperandRef::Direct(Operand { scope: 7, .. }))
+        ) {
+            if self.plan.literal_compares_raw.contains(&self.tree.id) {
+                return false;
+            }
+            self.literal_compare.set(true);
+        }
         self.flush_raw(out);
         let start = out.lines.len();
         out.line(format!("match {x} {{"));
@@ -9327,7 +9508,7 @@ impl Translator<'_> {
         };
         let hoisted = |init, w, restore| {
             let p = for_each_parts(init, w, restore)?;
-            (self.hoisted_save == Some(p.saved)).then_some((
+            (self.hoisted_save.map(|(saved, _)| saved) == Some(p.saved)).then_some((
                 2,
                 true,
                 p.mode,
@@ -9391,6 +9572,9 @@ impl Translator<'_> {
         out.line("}");
         if restores {
             self.next_id += 1;
+        }
+        if head == 2 && restores {
+            self.hoisted_used += 1;
         }
         self.record(id, start, out);
         Some(used)
@@ -9600,6 +9784,17 @@ impl Translator<'_> {
                     let not = if *op == CompareOp::Eq { "!" } else { "" };
                     let handle = self.definition_handle()?;
                     return Some(format!("{not}{handle}.has_function[{index}]"));
+                }
+                // v2 folds a comparison of two literals away, and the original's node runs
+                // (see [`Plan::keep_literal_compares`]).
+                if let (OperandRef::Direct(l), OperandRef::Direct(r)) = (lhs, rhs)
+                    && l.scope == 7
+                    && r.scope == 7
+                {
+                    if self.plan.literal_compares_raw.contains(&self.tree.id) {
+                        return None;
+                    }
+                    self.literal_compare.set(true);
                 }
                 let op = match op {
                     CompareOp::Gt => ">",
@@ -11944,5 +12139,171 @@ object "Fable Lamp" {
         assert_eq!(air_tree_at_line(air, 1), None);
         assert_eq!(air_tree_at_line(air, 3), Some(4096));
         assert_eq!(air_tree_at_line(air, 6), Some(4200));
+    }
+
+    /// Tree 4200's lines in `generated`.
+    fn tree_text(generated: &Generated) -> String {
+        let (_, first, last) = generated
+            .tree_ranges
+            .iter()
+            .find(|r| r.0 == 4200)
+            .copied()
+            .expect("tree 4200");
+        generated.text.lines().collect::<Vec<_>>()[first..=last].join("\n")
+    }
+
+    #[test]
+    fn a_save_left_to_v2_is_written_once_a_loop_restoring_from_it_is_not_a_for() {
+        // The zero-local `for` is an extra idiom: written without the extras, the loop
+        // stays a `while`, and its restore reads the save v2 was to write.
+        let iff = compile_source(
+            "object \"V2.7 Hoisted Save\" {
+    guid: 0x7E00_0274;
+    #[bhav(id = 4200, locals = 1)] fn t(sim: Sim) {
+        raw {
+            local[0] := stack_obj;
+            stack_obj := 0;
+            while set_to_next(1, guid: 0x00000000, dest: stack_obj) {
+                stack.data[0] := 1;
+            }
+            stack_obj := local[0];
+        }
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        let generated = model.generate(&plan);
+        assert!(!generated.saves_dropped.contains(&4200));
+        let text = tree_text(&generated);
+        assert!(text.contains("for p in lot.sims()"), "{text}");
+        assert!(!plan.keep_save(4200, &generated));
+
+        plan.plain.insert(4200);
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(generated.saves_dropped.contains(&4200), "{text}");
+        assert!(!text.contains("stack_obj;"), "{text}");
+        assert!(plan.keep_save(4200, &generated));
+        assert!(!plan.keep_save(4200, &generated), "tried once");
+
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(!generated.saves_dropped.contains(&4200), "{text}");
+        assert!(text.contains("slot_0 = stack_obj;"), "{text}");
+    }
+
+    #[test]
+    fn a_kept_save_is_its_own_statement_when_loops_share_it() {
+        // Both loops restore from local 0. Once the save is kept, the first loop, whose
+        // cursor is a numbered local, would take it as its own `for` save, and the second
+        // loop's restore would read a word nothing wrote (Sol review round 1).
+        let iff = compile_source(
+            "object \"V2.7 Shared Save\" {
+    guid: 0x7E00_0279;
+    #[bhav(id = 4201)] fn h(sim: Sim) {
+        temp[3] = 1;
+    }
+    #[bhav(id = 4200)] fn t(sim: Sim) {
+        for p in lot.sims() {
+            h(sim);
+        }
+        temp[1] = stack_obj;
+        for p in lot.sims() {
+            p.data[1] = 1;
+        }
+        temp[0] = stack_obj;
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        plan.plain.insert(4200);
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(generated.saves_dropped.contains(&4200), "{text}");
+        assert!(plan.keep_save(4200, &generated));
+
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(!generated.saves_dropped.contains(&4200), "{text}");
+        let save = text
+            .find("slot_0 = stack_obj;")
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(text[save..].contains("for p in lot.sims()"), "{text}");
+        assert_eq!(text.matches("stack_obj = slot_0;").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn literal_comparisons_go_raw_once_a_round_writing_one_is_not_proven() {
+        // v2 folds `1 < 2` away; the original's Expression node runs.
+        let iff = compile_source(
+            "object \"V2.7 Literal Compare\" {
+    guid: 0x7E00_0275;
+    state n: i16;
+    #[bhav(id = 4200)] fn t(sim: Sim) {
+        raw {
+            if 1 < 2 {
+                temp[1] := 3;
+            }
+        }
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(generated.literal_compares.contains(&4200), "{text}");
+        assert!(text.contains("(1 < 2)"), "{text}");
+        assert!(!text.contains("raw {"), "{text}");
+        assert!(plan.keep_literal_compares(4200, &generated));
+
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(!generated.literal_compares.contains(&4200), "{text}");
+        assert!(text.contains("raw {"), "{text}");
+        assert!(!plan.keep_literal_compares(4200, &generated));
+    }
+
+    #[test]
+    fn a_match_on_a_literal_goes_raw_with_the_other_literal_comparisons() {
+        // `match 3` compares literals in each arm's test, which v2 folds as it does `1 < 2`
+        // (review round 2).
+        let iff = compile_source(
+            "object \"V2.7 Literal Match\" {
+    guid: 0x7E00_027D;
+    state n: i16;
+    #[bhav(id = 4200)] fn t(sim: Sim) {
+        raw {
+            if 3 == 1 {
+                temp[0] := 1;
+            } else {
+                if 3 == 2 {
+                    temp[0] := 2;
+                } else {
+                    if 3 == 4 {
+                        temp[0] := 5;
+                    } else {
+                        temp[0] := 4;
+                    }
+                }
+            }
+        }
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(text.contains("match 3 {"), "{text}");
+        assert!(generated.literal_compares.contains(&4200), "{text}");
+        assert!(plan.keep_literal_compares(4200, &generated));
+
+        let generated = model.generate(&plan);
+        let text = tree_text(&generated);
+        assert!(!text.contains("match 3 {"), "{text}");
+        assert!(!generated.literal_compares.contains(&4200), "{text}");
     }
 }

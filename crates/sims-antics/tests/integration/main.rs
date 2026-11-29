@@ -46,6 +46,7 @@ mod v2_5_lint;
 mod v2_6_compiler;
 mod v2_6_lift_finale;
 mod v2_6_lint;
+mod v2_7_lift_step1;
 mod v2_7_lint_prep;
 mod v2_compiler;
 mod v2_fmt_and_decompile;
