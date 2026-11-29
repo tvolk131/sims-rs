@@ -926,20 +926,29 @@ mod tests {
     fn the_panel_samples_each_period_and_shows_the_selected_trend() {
         let mut trend = NeedsTrend::default();
         let start = people([50.0, 20.0]);
-        // The first frame: the pacer's first period, the forced update.
-        assert!(trend.update(&panel(10, &start, Some(1))));
+        // A fresh panel can take its first sample at clock zero. A single
+        // sample establishes the baseline and does not light any arrows.
+        assert!(trend.update(&panel(0, &start, Some(1))));
         assert_eq!(trend.histories().len(), 2);
         assert_eq!(trend.histories()[1][0].samples(), [20]);
-        assert!(!trend.update(&panel(1009, &start, Some(1))), "not yet");
+        assert_eq!(trend.draw(0), [None; 8]);
+        assert!(!trend.update(&panel(999, &start, Some(1))), "not yet");
         let hungrier = people([39.6, 20.0]);
-        assert!(trend.update(&panel(1010, &hungrier, Some(1))));
+        assert!(trend.update(&panel(1000, &hungrier, Some(1))));
         assert_eq!(trend.histories()[0][0].samples(), [50, 40]);
         // Means 50 then 45: a trend of -5.
         let bars = trend.bars();
         assert_eq!(bars[0].trend(), -5);
         assert!(bars[0].drawing());
         assert!(bars[1..].iter().all(|b| !b.drawing()));
-        let arrows = trend.draw(1510);
+        assert_eq!(
+            trend.draw(1000)[0],
+            Some(Arrows {
+                falling: true,
+                colours: [BLUE; SLOTS]
+            })
+        );
+        let arrows = trend.draw(1500);
         assert_eq!(
             arrows[0],
             Some(Arrows {
@@ -950,7 +959,7 @@ mod tests {
         assert!(arrows[1..].iter().all(Option::is_none));
 
         // A long frame samples once per whole period.
-        assert!(trend.update(&panel(4010, &hungrier, Some(1))));
+        assert!(trend.update(&panel(4000, &hungrier, Some(1))));
         assert_eq!(trend.histories()[0][0].samples(), [50, 40, 40, 40, 40]);
 
         // A new selection samples first, then points the bars at the new
