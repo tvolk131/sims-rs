@@ -309,13 +309,25 @@ impl<'a> ObjectEnv<'a> {
     /// consulted, while one with no library might describe this tree and must agree. `false`
     /// for an object with no link.
     pub(super) fn frame_is_narrow(&self, id: u16) -> bool {
-        let link = if id >= 8192 {
-            match &self.semi_global {
-                Some(link) => Some(link.clone()),
-                None => return false,
-            }
+        let (frames, settled) = self.declared_frames(id);
+        settled && !frames.is_empty() && frames.iter().all(|n| n.is_some_and(|n| n <= 4))
+    }
+
+    /// The widest frame any declaration of tree `id` that may describe it gives it (`None` when
+    /// none states a width). Unlike [`Self::frame_is_narrow`], a semi-global ID no library
+    /// block settles still counts its untagged declarations: each may describe the tree.
+    pub(super) fn widest_declared_frame(&self, id: u16) -> Option<usize> {
+        self.declared_frames(id).0.into_iter().flatten().max()
+    }
+
+    /// The frame widths the declarations of tree `id` that may describe it give it (see
+    /// [`Self::frame_is_narrow`]), and whether they settle it: `false` for a semi-global ID
+    /// with no link, or whose library declares nothing for it.
+    fn declared_frames(&self, id: u16) -> (Vec<Option<usize>>, bool) {
+        let (link, linked) = if id >= 8192 {
+            (self.semi_global.clone(), self.semi_global.is_some())
         } else {
-            None
+            (None, true)
         };
         let mut frames = self
             .trees
@@ -339,9 +351,7 @@ impl<'a> ObjectEnv<'a> {
             }
             frames.extend(declares.map(crate::v2::ast::ExternFnDecl::frame_args));
         }
-        if link.is_some() && !library_declares {
-            return false;
-        }
+        let settled = linked && (link.is_none() || library_declares);
         if (256..=4095).contains(&id) {
             frames.extend(
                 std_global_fns()
@@ -350,7 +360,7 @@ impl<'a> ObjectEnv<'a> {
                     .map(crate::v2::ast::ExternFnDecl::frame_args),
             );
         }
-        !frames.is_empty() && frames.iter().all(|n| n.is_some_and(|n| n <= 4))
+        (frames, settled)
     }
 
     /// Whether a block of the object's library (`extern "Lib" mod`, `Lib` its link) declares

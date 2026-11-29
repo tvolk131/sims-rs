@@ -442,6 +442,10 @@ struct ObjectEnv<'a> {
     bcon_tables: BTreeMap<String, ResolvedBconTable>,
     /// Standalone sibling `tree` call signatures by call identifier.
     trees: BTreeMap<String, CallableSig>,
+    /// The object's own `init` / `main` trees, callable as `init()` / `main()` where the object
+    /// declares the block and no tree or helper of that name is in scope; `Err` holds why a
+    /// declared block cannot be called that way.
+    lifecycle_trees: BTreeMap<&'static str, std::result::Result<CallableSig, String>>,
 }
 
 /// How a primitive builtin argument is checked and spelled in `.air`.
@@ -581,8 +585,9 @@ fn reads_temp0(air: &str) -> bool {
 /// Whether a single operand reads a cell of the current stack object: `stack_obj` itself, a
 /// `stack.` cell, its definition (`scope(21, ..)`, `scope(35, ..)`), its attribute a parameter
 /// numbers (`scope(22, ..)`), its sprite flags or
-/// temp-indexed person data (`scope(27, ..)`, `scope(31, ..)`), or the neighbor record it names
-/// (`scope(24, ..)`, `scope(32, ..)`; `sims-vm` `memory.rs`).
+/// temp-indexed person data (`scope(27, ..)`, `scope(31, ..)`), its type's attributes
+/// (`scope(37, ..)`), or the neighbor record it names (`scope(24, ..)`, `scope(32, ..)`;
+/// `sims-vm` `memory.rs`).
 /// Code that moves the cursor before reading such an operand copies it first.
 fn reads_stack_obj(air: &str) -> bool {
     air == "stack_obj"
@@ -595,6 +600,7 @@ fn reads_stack_obj(air: &str) -> bool {
             "scope(31,",
             "scope(32,",
             "scope(35,",
+            "scope(37,",
         ]
         .iter()
         .any(|s| air.starts_with(s))

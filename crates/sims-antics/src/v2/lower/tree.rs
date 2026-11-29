@@ -798,8 +798,11 @@ const PERSON_KIND_KEY: &str = "enum::std::engine::PersonKind";
 
 /// Object-data words every object (Sims included) exposes by name: `self.broken` is
 /// `self.data[15]`, read and written exactly like it. The indices and meanings are the
-/// engine's (sims-vm `placement.rs`, `placement/find.rs`, `buy.rs`, `daily.rs`).
+/// engine's (sims-vm `placement.rs`, `placement/find.rs`, `buy.rs`, `daily.rs`, `animator.rs`,
+/// `tick.rs`, `primitives/find_best_object.rs`).
 const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
+    // The offset into the object's draw group (`self.graphic` named it first).
+    ("graphic", word(0, EngineWordTy::I16)),
     // Facing, 0..7 in eighths of a turn clockwise from north.
     ("facing", word(1, EngineWordTy::Enum(DIRECTION_KEY))),
     // The object whose slot holds this one (read-only).
@@ -838,6 +841,11 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     ),
     // Broken (a broken object sells for half).
     ("broken", word(15, EngineWordTy::I16)),
+    // A walk's pace: 0 walks, 1 runs (sims-vm `animator.rs` `PACE`: the walk's state and speed
+    // run only at 1, its look-ahead at any nonzero value).
+    ("pace", word(17, EngineWordTy::I16)),
+    // The lockout countdown (sims-vm `memory.rs` `LOCKOUT`, `autonomy.rs` `IN_USE`).
+    ("in_use", word(25, EngineWordTy::I16)),
     // How a light source lights the lot: 1 casts a local light, which the room count marks on
     // the tiles around the object (its floor pools) and turns into a light that falls on the
     // people in its room; picking the object up clears those marks. The original's light
@@ -849,6 +857,18 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // Weight, and the weight a container may hold.
     ("weight", word(27, EngineWordTy::I16)),
     ("support_strength", word(28, EngineWordTy::I16)),
+    // The scores Find Best Object gives the object for each function (sims-vm
+    // `primitives/find_best_object.rs`, the table at 0x44f641), by `.air`'s function names.
+    ("prep_score", word(31, EngineWordTy::I16)),
+    ("cook_score", word(32, EngineWordTy::I16)),
+    ("surface_score", word(33, EngineWordTy::I16)),
+    // Nonzero hides the object: a hidden person's motives do not decay (sims-vm `tick.rs`
+    // `HIDDEN`).
+    ("hidden", word(34, EngineWordTy::I16)),
+    ("dispose_score", word(36, EngineWordTy::I16)),
+    ("wash_dish_score", word(37, EngineWordTy::I16)),
+    ("eating_surface_score", word(38, EngineWordTy::I16)),
+    ("clean_score", word(39, EngineWordTy::I16)),
     // The second flags word.
     (
         "flags2",
@@ -872,13 +892,32 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
     // sims-render `lot.rs` `gives_light`).
     ("light", word(51, EngineWordTy::I16)),
     ("category", word(59, EngineWordTy::I16)),
+    ("serving_surface_score", word(61, EngineWordTy::I16)),
+    // How many people are using the object; buy mode sells only an unused one (sims-vm
+    // `buy.rs` `DATA_USE_COUNT`, `lifecycle.rs`).
+    ("use_count", word(62, EngineWordTy::I16)),
+    ("gardening_score", word(64, EngineWordTy::I16)),
+    ("wash_hands_score", word(65, EngineWordTy::I16)),
 ];
 
 /// Person-data words a Sim exposes by name: `sim.job_level` is `sim.person[57]`, read and
 /// written exactly like it. The indices are the engine's (sims-vm `outfits.rs`, `caf.rs`,
-/// `autonomy.rs`, `animate.rs`, `people.rs`, `travel.rs`).
+/// `autonomy.rs`, `animate.rs`, `people.rs`, `travel.rs`, `tick.rs`, `primitives/idle.rs`).
 const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("posture", word(0, EngineWordTy::I16)),
+    // Something for the interface to show over the Sim; the Sim's tick hands it over and
+    // clears it (sims-vm `tick.rs` `REQUEST`).
+    ("show_request", word(1, EngineWordTy::I16)),
+    // The body suit (sims-vm `outfits.rs` `BODY_SUIT`).
+    ("suit", word(8, EngineWordTy::I16)),
+    // Counted up every tick (sims-vm `tick.rs` `TICKS`).
+    ("tick_count", word(27, EngineWordTy::I16)),
+    // Nonzero stops the motives decaying (sims-vm `tick.rs` `NO_DECAY`).
+    ("no_motive_decay", word(29, EngineWordTy::I16)),
+    // The Sim's neighborhood record ID (sims-vm `autonomy.rs` `NEIGHBOR`, `travel.rs`).
+    ("neighbor_id", word(31, EngineWordTy::I16)),
+    // 0 for a member of the household that lives on the lot (sims-vm `tick.rs` `VISITOR`).
+    ("visitor_kind", word(32, EngineWordTy::I16)),
     ("pets_outside", word(34, EngineWordTy::I16)),
     ("job_type", word(56, EngineWordTy::I16)),
     // A child's school grade.
@@ -886,6 +925,9 @@ const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("family", word(61, EngineWordTy::I16)),
     // Sex and species.
     ("gender_kind", word(65, EngineWordTy::Enum(PERSON_KIND_KEY))),
+    // Nonzero: nothing interrupts the Sim's idle (sims-vm `primitives/idle.rs`, the interrupt
+    // test gives false at once).
+    ("no_idle_interrupt", word(71, EngineWordTy::I16)),
     // A date's link: the companion's word names the leader, the leader's names the companion
     // negated, 0 none. A store queues the date indicator.
     ("date_partner", word(77, EngineWordTy::I16)),

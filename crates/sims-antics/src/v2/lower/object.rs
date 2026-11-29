@@ -1035,6 +1035,7 @@ fn lower_object_with(
         local_consts,
         bcon_tables,
         trees: BTreeMap::new(),
+        lifecycle_trees: BTreeMap::new(),
     };
     let env = {
         let mut env = env;
@@ -1136,6 +1137,38 @@ fn lower_object_with(
         let mut env = env;
         for (ident, sig) in &mut env.trees {
             sig.id = tree_ids[ident];
+        }
+        // `init()` / `main()` call the object's own block, an object tree with no parameters
+        // (argless, so `call ID(temps)`). A block the call cannot enter at its start, or whose
+        // frame reads more argument words than the 8 temps, is refused at the call.
+        for (name, label, id, declared) in [
+            ("init", "Init", init_id, !init_blocks.is_empty()),
+            ("main", "Main", main_id, main_block.is_some()),
+        ] {
+            if !declared {
+                continue;
+            }
+            let frame = lifecycle_frames.get(label);
+            let args = frame.and_then(|f| f.args).map_or(0, usize::from);
+            let entry = if frame.and_then(|f| f.kind) == Some(4) {
+                Err(format!(
+                    "'{name}()' cannot call the object's '{name}' block: its frame is kind 4, so a call enters it at the node 'temp[0]' names, not at its start"
+                ))
+            } else if args > 8 {
+                Err(format!(
+                    "'{name}()' passes the 8 temps, and the object's '{name}' block reads {args} argument words ('#[frame(args = {args})]')"
+                ))
+            } else {
+                Ok(CallableSig {
+                    display: format!("the object's '{name}' block"),
+                    id,
+                    context: CallContext::ObjectSelf,
+                    params: Vec::new(),
+                    ret: ResolvedReturnAbi::Bool,
+                    frame_args: Some(args),
+                })
+            };
+            env.lifecycle_trees.insert(name, entry);
         }
         env
     };

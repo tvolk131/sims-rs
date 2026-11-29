@@ -62,6 +62,16 @@ impl<'a> TreeLowerer<'a> {
         let outer = std::mem::replace(&mut self.borrowing_place, true);
         let lval = self.resolve_lvalue(expr);
         self.borrowing_place = outer;
+        // `stack_obj.type_attr[N]` names the type of whatever `stack_obj` holds when the word is
+        // used, and a helper, another argument or a primitive may move `stack_obj` first.
+        if let Ok(LValue::Direct { air, .. }) = &lval
+            && air.starts_with("scope(37,")
+        {
+            return Err(Error::at(
+                expr.span(),
+                "'stack_obj.type_attr[..]' cannot be borrowed: it names the type of whatever 'stack_obj' holds when it is used (copy it into a local, or borrow it through a handle: 'let h = stack_obj; &mut h.type_attr[..]')",
+            ));
+        }
         lval
     }
 
@@ -459,6 +469,24 @@ impl<'a> TreeLowerer<'a> {
                 let idx = self.eval_builtin_int(index, "type_attr index", 0, 32767)?;
                 Ok(LValue::Direct {
                     air: format!("scope(36, {idx})"),
+                    ty: ValueType::I16,
+                })
+            }
+            // `stack_obj.type_attr[N]`, `h.type_attr[N]`: scope 37, the same word of the stack
+            // object's type. A stack-object cell, so a borrow names the object chosen at the call.
+            V2Expr::Index { base, index, .. }
+                if let V2Expr::Field {
+                    base: root, field, ..
+                } = base.as_ref()
+                    && field == "type_attr"
+                    && let V2Expr::Ident(_, r) = root.as_ref()
+                    && let Some((obj_air, _)) = self.object_handle_air(r) =>
+            {
+                let idx = self.eval_builtin_int(index, "type_attr index", 0, 32767)?;
+                Ok(LValue::ForeignCell {
+                    obj_air,
+                    cell: format!("scope(37, {idx})"),
+                    setup: None,
                     ty: ValueType::I16,
                 })
             }
