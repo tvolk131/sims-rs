@@ -2571,6 +2571,13 @@ Progress:
     - #528 adds the pointer palette, the `TransientMoving` expiry and the
       person tints as APIs that nothing calls yet; the ratchet is
       unchanged (12 of 12 scenes).
+  - Batch 29:
+    - #537 raises the three lot 96 scenes' frame and panel floors (frame
+      to 99.77%, 99.50% and 99.32%; panel to 99.71%, 99.45% and 99.23%).
+      All 12 scenes are now at 99.32%–99.99% frame and 99.19%–99.99%
+      panel.
+    - #538 wires #528's APIs into the game. Still frames track no moving
+      state, so the ratchet is unchanged.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5004,6 +5011,95 @@ through their public interfaces only; the simulation never depends on it.
       inside labelled code are applied (1,323 behavioral and 945 strict
       findings).
     - The rest are listed under Next.
+- **Done (Batch 29 — the game parity wave, #537–#539):**
+  - **Community visits, pie labels and need trends (#537,
+    `docs/decisions/20261129-community-hud-pie-shadow-and-trends.md`):**
+    - During a community visit, the HUD's Buy and Build buttons use their
+      disabled art cell. They still take pointer hits, but send no mode
+      command and play no refusal sound. A community lot opened for
+      editing keeps both buttons.
+    - Pie labels get a one-pixel dark-blue drop shadow, one pixel right
+      and down, in the family-bin shadow colour. It is the same for
+      normal, hovered and pressed entries and for submenu titles, and the
+      label measurement and hit rectangles are unchanged.
+    - The need bars are now tested at clock zero and through the first
+      fade.
+    - **Ratchet:** six floors rose and none was lowered. All 12 scenes are
+      now at 99.32%–99.99% frame and 99.19%–99.99% panel:
+
+      | scene | frame | panel |
+      |---|---:|---:|
+      | `lot96-fair-1016` | 99.37% → 99.77% | 97.88% → 99.71% |
+      | `lot96-vendor-1031` | 99.12% → 99.50% | 97.65% → 99.45% |
+      | `lot96-vendor-1046` | 98.94% → 99.32% | 97.43% → 99.23% |
+  - **#528 wired into the game, and the open-pack house scheduled (#538,
+    `docs/decisions/20261129-wire-528-render-and-open-pack-scheduling.md`):**
+    - **Pointing** (object `+0x114` bit 0):
+      - in Live mode, the listed pie-menu object lights if its listing has
+        entries (`0x48c834`); otherwise the open menu's object lights;
+      - in Buy mode, and in Build mode with a catalog object in hand, the
+        object in hand lights while over the house (`0x485cbd`); otherwise
+        the object under the pointer (`0x485aee`);
+      - a multi-tile group lights as a whole, unless it is dynamic.
+    - **Moving:** an object whose look changed, and each tile marked or
+      cleared, moves for 1 s on the presentation clock. The window wakes
+      for the next expiry (`Game::moving_due`,
+      `TransientMoving::next_expiry_ms`). A restore drops the moving state
+      and the marks. Still frames track nothing, so the ratchet is
+      unchanged.
+    - **The highlights are part of `LotKey`**, so a change repaints over
+      the cached environment. The held passes take them too.
+    - **Person and bob tints:** lit as `m + m·L` (`Tint::lit`), and
+      blended parts as `s·s + d·(1 − s)` (`Blended`). A white material
+      draws bit for bit as before.
+    - **The open-pack house builder saves every object READY**, as the
+      real houses do. Before, no open-pack object ran, its Sims took no
+      orders and its phone showed no dialogs.
+      - `coop_soak` drops its `wake()` workaround and still has
+        `skipped == 0`.
+      - Old open-pack saves are refused with `SaveError::OtherLoad`.
+  - **Travel and co-op robustness (#539,
+    `docs/decisions/20261129-travel-path-a-and-coop-modal-robustness.md`):**
+    - **Path A** (`0x4f1ba3..0x4f1c2d`, `lifecycle::apply_vacant_zoned_load`):
+      - a vacant zoned lot's load sets normal speed, the edit budget, the
+        clean-up and the 10:00 clock, and clears family 0's funds;
+      - it runs on the file load, a lot's first entry and reopening, a
+        zoned arrival with no family, and a trip home to a vacant home;
+      - this is the 10:00 that #523 traced to another route.
+    - **`Saved` format 12** keeps a pending trip request and its
+      `TripTail` across a save and reload; format 11 migrates with none.
+      - Saves that carry out the trip drop them.
+      - A trip declined in co-op is marked on the `Lot`
+        (`Lot::set_declined_trip`), and every save to keep leaves it out
+        with its tokens. The co-op snapshot keeps it.
+    - **A `TripTail` ends when its frame leaves the stack**
+      (`World::forget_trip_tail_below`): on a pop, a clear, the removals,
+      the visitor clear and the orphan purges.
+    - **Travel envelope v7:** a resumed trip replays the departure's
+      arrival inputs (host clock, C runtime state, skeleton files) while
+      the neighborhood is still at the leg's revision. After any other
+      commit it starts the game thread afresh.
+    - **Scenario 1's family recheck after the trip home:**
+      - `data[2]` (the tutorial's lot) is left as the trip found it;
+      - every live family's friend count is carried, or recounted after a
+        concurrent commit;
+      - family 0's stored funds clear on a vacant trip home;
+      - the pin masks family flag bit 3, which only the unported web page
+        export sets and nothing reads. That explains 25 against 17.
+    - **Co-op protocol 5:**
+      - `NonModalPrompts`: monotonic prompt ids and
+        `Command::AnswerNonModalPrompt` (tag 15), synced after every tick,
+        at attach and after a batch with no tick, so a paused game can
+        answer;
+      - the host's 40 s timer for blocking and non-modal dialogs, made when
+        the dialog opens, and run again after a refused send or a snapshot
+        restore; a restore rereads the non-modal text with the restored
+        names;
+      - the co-op placement marker's door parts
+        (`Game::coop_marker_part_tiles`).
+    - Every strict pin, the Scenario 1 pins, `coop_soak` (`skipped == 0`)
+      and the 12 ratchet scenes are unchanged.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5021,33 +5117,28 @@ through their public interfaces only; the simulation never depends on it.
         family natively, and to the household in the port;
       - a trip on led by a Sim of no family arrives alone with family 0
         natively (`0x4f1c87`); the port refuses it;
-      - a vacant trip home keeps the frozen lot's clock and global 32, not
-        the vacant entry's 10:00 and edit mode (`0x4f1ba3`);
       - the open's portraits (`0x4e8c5d`);
       - a return or a trip on writes the visit's outfit rows over rows
         that another writer changed during the trip;
       - with another writer beside a trip, a member whose record named no
         family at the departure stays listed in a family it left on the
         visited lot.
-    - From #523, #526 and #529:
-      - Path A, a zoned lot's load outside a trip (clean-up, clock
-        10:00), is not ported;
-      - the family flags after the trip home (17, not 25), family 0's
-        friends and Neighborhood data[2] were not rechecked after the
-        return model changed (#526, #529);
-      - `TripTail` matches the asking frame by depth and tree only, so a
-        tree that asks, returns and runs again at the same depth before
-        the departure is taken for the asking one; a tail held by a frame
-        outside the asking one does not count, and that return still
-        emulates (#529);
-      - a request a host replays from a recorded tree must say so
-        (`set_trip_request_from_tree`); the record is not in the house
-        file, so a save and reload between the request and the departure
-        loses it (#529);
+    - From #523, #529 and #539:
+      - a tail held by a frame outside the asking one does not count, and
+        that return still emulates (#529);
+      - the return to an empty family follows the disassembly; no native
+        capture shows it (#539);
+      - family 0's funds are not in `Saved`, so a lot restored from its
+        bytes alone loses a cleared value never written to the
+        neighborhood; the vacated lot's drop of a pending request is
+        untested (#539);
+      - a person's animator refresh on leaving the lot (`0x58da12`) is
+        unported; a visitor leaving lot 22 after a trip on reaches it
+        (#539);
+      - the web page export, which sets family flag bit 3, is not ported
+        (nothing in the simulation reads the bit) (#539);
       - the visit's reset still uses its first port, not the raw
         `0x431be1` form;
-      - a resumed trip rebuilds its arrival without the departure's
-        inputs (needs a travel-envelope field);
       - the grown-type registration flag (`0x44010d`), which needs a Downtown
         recording.
   - **Outfit rows:** written at the edit in `sims-vm` (#519) and committed
@@ -5063,19 +5154,28 @@ through their public interfaces only; the simulation never depends on it.
       not traced).
     - Walkers' walk-cycle frames on lot 96 differ from the original's
       (likely real-time animation phase between updates).
-    - Ratchet (#528): the grass dither rows 304–326, hover bit 3 (the 0.8
-      light) and `+0x188`. The pointer and moving triggers need a
-      recording that notes the pointer, and the person tints need person
-      words 68, 74 and 84; until then nothing calls the new APIs.
-    - `sims-ui`: Buy and Build greyed on a community lot, and the pie
-      labels' drop shadow.
-    - The need bars' trend arrows in the lot 96 shots: #437 draws them, but
-      not at presentation clock zero, which the ratchet's still frames use.
-  - **Co-op (#529):**
-    - open-pack house objects are built with registry flags 0, so the
-      scheduler runs none of them, in single-player too; the soak sets
-      them ready itself until the open-pack house builder does;
-    - the co-op placement marker supplies no held door parts.
+    - Ratchet (#528, #538): the grass dither rows 304–326 and `+0x188`.
+      #538 wired the pointer, moving and tint APIs into the game. Still
+      not covered: the bit-3 (0.8) light for objects with no
+      interactions, the shift-pick, co-op previews, and persons in Buy
+      mode. Checking them in a ratchet scene needs a recording that notes
+      the pointer, and checking the tints' pixels needs a capture with
+      person words 68, 74 or 84 set.
+    - The need bars' trend arrows in the still frames (#537): the ratchet
+      draws still frames with no presentation clock, earlier HUD samples
+      or fade phase, so the arrows differ (62, 18 and 62 pixels on the lot
+      96 frames, 45 on the return-home frame). Revisit if a replay can
+      supply the presentation times, selections and motive samples.
+    - Community visits (#537): the HUD's Buy and Build buttons are
+      disabled, but the keyboard mode shortcuts are not gated yet. The
+      Build rectangle keeps five corner pixels different on the last
+      community frame.
+  - **Co-op (#539):**
+    - a host press and the host's timer in the same frame can send a
+      second answer, which is ignored as already answered;
+    - an object deleted and its id reused, whose new object shows the same
+      operands before the next sync, can keep the old prompt id, so an
+      answer to the old prompt reaches it (the same on every peer).
   - **Drawing what a Sim holds (#502, #506):**
     - captures of the date and star bobs and of a pet carrying something;
     - the damage rectangles compared with the pixels directly, and a test
@@ -5084,12 +5184,8 @@ through their public interfaces only; the simulation never depends on it.
       the install). (Batch 27, #520: slot 1's bone is verified as `HEAD`,
       and pets' posture clips come from the type's own table or the global
       ones, `0x590430` and `0x59db2f`.)
-  - **Dialogs (#511):**
-    - a modal (blocking) co-op dialog runs no 40 s timer;
-    - a co-op answer is matched by caller and operands, so a late answer
-      can answer an identical prompt asked again in between (the same on
-      every peer); telling them apart needs a prompt identity in the co-op
-      snapshot;
+  - **Dialogs (#511; the co-op timer and prompt identity are done in
+    #539):**
     - a test with a real non-modal dialog from an install (#511's
       Game-level tests use patched open-pack records);
     - kind-3 answers share one text global (`last_dialog_text`); keeping
