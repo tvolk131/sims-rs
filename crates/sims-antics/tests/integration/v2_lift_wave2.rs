@@ -1,8 +1,8 @@
 //! `lift --v2` wave 2 spellings: `f()?;`, `if a || b`, shared arm tails, `x.remove()`,
 //! `set_to_next(.., dest: x)` into locals, parameters and temps, `find_best_object(kind)` as a
 //! condition, the definition and job cells (`x.object_type`, `x.sub_index`,
-//! `x.has_function[N]`, `job_field(F)`), and, in behavioral mode, temps calls to trees with
-//! arguments. Each is lifted in strict and in behavioral mode. Every object is synthetic
+//! `x.has_function[N]`, `job_field(F)`), and temps calls to trees with arguments
+//! (`f(temps)`). Each is lifted in strict and in behavioral mode. Every object is synthetic
 //! (GUIDs in the clean-room 0x7E00_xxxx range).
 
 use sims_antics::compile_v2_source;
@@ -232,7 +232,7 @@ fn definition_and_job_cells_lift_by_name() {
 }
 
 #[test]
-fn temps_calls_to_trees_with_arguments_lift_in_behavioral_mode() {
+fn temps_calls_to_trees_with_arguments_pass_the_temps() {
     let source = r#"object "Fable Kettle" {
     guid: 0x7E00_0156;
     #[bhav(id = 4300, locals = 0)]
@@ -251,15 +251,14 @@ fn temps_calls_to_trees_with_arguments_lift_in_behavioral_mode() {
         }
     }
 }"#;
-    // Strict mode keeps the temps call raw: v2's copies of the temps are other nodes.
-    let strict = lift(source, false);
-    has(tree(&strict, 4301), &["call 4300(temps)"]);
-    // Behavioral mode names the callee. Its arguments are already in their temps, so the
-    // call stages nothing and the frame gains no local.
-    let lifted = lift(source, true);
-    let heat = tree(&lifted, 4301);
-    has(heat, &["(temp[0], temp[1])", "args = 4, locals = 0,"]);
-    lacks(heat, &["call 4300(temps)", "raw"]);
+    // Both modes pass the temps through (`f(temps)`, v2.8): the native call, which stages
+    // nothing and gives the frame no local.
+    for behavioral in [false, true] {
+        let lifted = lift(source, behavioral);
+        let heat = tree(&lifted, 4301);
+        has(heat, &["boil(temps)", "args = 4, locals = 0,"]);
+        lacks(heat, &["call 4300(temps)", "raw", "temp[0], temp[1]"]);
+    }
 }
 
 #[test]

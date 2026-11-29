@@ -54,6 +54,7 @@ mod v2_7_step3;
 mod v2_8_compiler;
 mod v2_8_lift_step1;
 mod v2_8_lint;
+mod v2_8_step2_finale;
 mod v2_compiler;
 mod v2_fmt_and_decompile;
 mod v2_lift_panic_and_discard;

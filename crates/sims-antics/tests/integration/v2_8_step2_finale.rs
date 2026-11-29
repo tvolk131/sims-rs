@@ -1,0 +1,315 @@
+//! `lift --v2` (v2.8 Step 2 finale): the lift writes #541's spellings. Every object is
+//! synthetic (GUIDs in the clean-room 0x7E00_xxxx range).
+
+use sims_antics::compile_v2_source;
+use sims_antics::v2::{
+    DecompileV2Options, DecompileV2Report, PackResolverConfig, TreeCheck, TreeStyle,
+    decompile_iff_to_v2_report, lint_v2_source,
+};
+use sims_formats::iff::Iff;
+
+fn build(source: &str) -> Iff {
+    let object = compile_v2_source("finale.antics", source, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("{e}\n{source}"));
+    Iff::parse(object.iff_bytes).expect("parse IFF")
+}
+
+fn lift(iff: &Iff, behavioral: bool) -> DecompileV2Report {
+    let options = DecompileV2Options {
+        behavioral,
+        ..DecompileV2Options::default()
+    };
+    let report = decompile_iff_to_v2_report(iff, &options).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    let lints = lint_v2_source(&report.source, "lifted.antics").expect("lint");
+    assert!(lints.is_empty(), "{lints:?}\n{}", report.source);
+    report
+}
+
+fn check(report: &DecompileV2Report, id: u16) -> &TreeCheck {
+    let t = report
+        .trees
+        .iter()
+        .find(|t| t.id == id)
+        .unwrap_or_else(|| panic!("no tree {id}: {:?}", report.trees));
+    assert_eq!(t.style, TreeStyle::Idiomatic, "{}", report.source);
+    &t.check
+}
+
+/// Lifts `source` in both modes; strict mode must rebuild tree `id` byte for byte.
+fn both(source: &str, id: u16) -> [DecompileV2Report; 2] {
+    let iff = build(source);
+    let strict = lift(&iff, false);
+    assert!(
+        matches!(check(&strict, id), TreeCheck::Identical),
+        "{}",
+        strict.source
+    );
+    let behavioral = lift(&iff, true);
+    assert!(
+        matches!(
+            check(&behavioral, id),
+            TreeCheck::Identical | TreeCheck::Equivalent
+        ),
+        "{}",
+        behavioral.source
+    );
+    [strict, behavioral]
+}
+
+/// The text of the function named `name` in `source`, up to its closing brace.
+fn function<'a>(source: &'a str, name: &str) -> &'a str {
+    let start = source
+        .find(&format!("fn {name}("))
+        .unwrap_or_else(|| panic!("no fn {name}\n{source}"));
+    let rest = &source[start..];
+    &rest[..rest.find("\n    }\n").map_or(rest.len(), |e| e + 6)]
+}
+
+/// A temps call of a tree with parameters (one some other call passes literals to) is
+/// `f(temps)`: the native `call ID(temps)`, byte for byte, in every call position.
+#[test]
+fn a_temps_call_passes_the_temps_through() {
+    let source = r#"object "V2.8 Finale Temps" {
+    guid: 0x7E00_0420;
+    state n: i16;
+    #[bhav(id = 4300)] fn add(a: i16, b: i16) { self.n = a + b; }
+    #[bhav(id = 4301)] fn caller() {
+        temp[0] = 3;
+        temp[1] = 4;
+        add(temps)?;
+        if add(temps) { self.n += 1; }
+        add(1, 2)?;
+    }
+}"#;
+    for report in both(source, 4301) {
+        let caller = function(&report.source, "caller");
+        assert_eq!(caller.matches("add(temps)").count(), 2, "{caller}");
+        assert!(!caller.contains("call 4300"), "{caller}");
+        assert!(!caller.contains("add(temp[0]"), "{caller}");
+    }
+}
+
+/// A Sim tree names the Sim first: `f(sim, temps)`.
+#[test]
+fn a_sim_tree_passes_the_sim_and_the_temps() {
+    let source = r#"object "V2.8 Finale Sim Temps" {
+    guid: 0x7E00_0421;
+    state n: i16;
+    #[bhav(id = 4300)] fn helper(sim: Sim, a: i16) { sim.person[40] = a; }
+    #[bhav(id = 4301)] fn caller(sim: Sim) {
+        sim.person[41] = 2;
+        helper(sim, temps)?;
+        helper(sim, 5)?;
+    }
+}"#;
+    for report in both(source, 4301) {
+        let caller = function(&report.source, "caller");
+        assert!(caller.contains("helper(sim, temps)?;"), "{caller}");
+    }
+}
+
+/// A callee whose frame reads past the 8 temps cannot take them through (v2 refuses it). Its
+/// frame is too wide for a literal call too, so the lift never declares it with parameters:
+/// its temps call is the plain `wide()`, never `wide(temps)`.
+#[test]
+fn a_wide_callee_never_takes_the_temps_by_name() {
+    let source = r#"object "V2.8 Finale Wide" {
+    guid: 0x7E00_0422;
+    state n: i16;
+    #[bhav(id = 4300, args = 9)] fn wide(a: i16) { self.n = a; }
+    #[bhav(id = 4302)] fn literal() { wide(5)?; }
+    #[bhav(id = 4301)] fn caller() {
+        temp[0] = 1;
+        raw { if !call 4300(temps) { return error; } }
+        self.n += 1;
+    }
+}"#;
+    for report in both(source, 4301) {
+        assert!(report.source.contains("fn wide()"), "{}", report.source);
+        let caller = function(&report.source, "caller");
+        assert!(caller.contains("wide()?;"), "{caller}");
+        assert!(!caller.contains("wide(temps)"), "{caller}");
+    }
+}
+
+const LIFECYCLE: &str = r#"object "V2.8 Finale Init" {
+    guid: 0x7E00_0423;
+    state n: i16;
+    #[bhav(id = 4103, args = 0, locals = 0, format = 0x8002, revision = 0KIND)]
+    init { self.n = 1; }
+    #[bhav(id = 4300)] fn again() {
+        raw { if !call 4103(temps) { return error; } }
+        self.n += 2;
+    }
+}"#;
+
+/// A temps call of the object's own `init` block is `init()`.
+#[test]
+fn a_call_of_the_init_block_is_init() {
+    let source = LIFECYCLE.replace("KIND", "");
+    for report in both(&source, 4300) {
+        let again = function(&report.source, "again");
+        assert!(again.contains("init()"), "{again}");
+        assert!(!again.contains("call 4103"), "{again}");
+    }
+}
+
+/// A kind-4 block is entered at the node `temp[0]` names, so v2 refuses `init()` for it.
+#[test]
+fn a_kind_4_init_block_keeps_its_call() {
+    let source = LIFECYCLE.replace("KIND", ", kind = 4");
+    let iff = build(&source);
+    for behavioral in [false, true] {
+        let report = lift(&iff, behavioral);
+        assert!(
+            !function(&report.source, "again").contains("init()"),
+            "{}",
+            report.source
+        );
+    }
+}
+
+/// A tree labelled `init` is named apart from the block (`init_4301`), so the block's call is
+/// still `init()`.
+#[test]
+fn a_tree_labelled_init_leaves_the_block_its_name() {
+    let source = LIFECYCLE.replace("KIND", "").replace(
+        "#[bhav(id = 4300)] fn again() {",
+        "#[bhav(id = 4301, label = \"init\")] fn other() { self.n = 4; }\n    #[bhav(id = 4300)] fn again() {",
+    );
+    for report in both(&source, 4300) {
+        assert!(!report.source.contains("fn init("), "{}", report.source);
+        assert!(
+            function(&report.source, "again").contains("init()"),
+            "{}",
+            report.source
+        );
+    }
+}
+
+/// `init()` is an object-tree call: a Sim tree keeps its temps call of the block numbered.
+#[test]
+fn a_sim_tree_keeps_its_init_call() {
+    let source = LIFECYCLE.replace("KIND", "").replace(
+        "#[bhav(id = 4300)] fn again() {\n        raw {",
+        "#[bhav(id = 4300)] fn again(sim: Sim) {\n        sim.person[40] = 1;\n        raw {",
+    );
+    assert!(source.contains("again(sim: Sim)"));
+    let iff = build(&source);
+    for behavioral in [false, true] {
+        let report = lift(&iff, behavioral);
+        let again = function(&report.source, "again");
+        assert!(again.contains("(sim: Sim)"), "{again}");
+        assert!(!again.contains("init()"), "{again}");
+    }
+}
+
+/// The stack object's type attributes (scope 37), through `stack_obj` and a loop cursor.
+#[test]
+fn stack_object_type_attributes() {
+    let source = r#"object "V2.8 Finale Cells" {
+    guid: 0x7E00_0424;
+    state n: i16;
+    #[bhav(id = 4300)] fn cells() {
+        stack_obj.type_attr[2] += 3;
+        if stack_obj.type_attr[7] == 1 { self.n = 1; }
+        stack_obj.type_attr[4] = self.n;
+    }
+    #[bhav(id = 4301)] fn scan() {
+        for o in lot.objects() {
+            if o.type_attr[1] == 2 { self.n += 1; }
+        }
+    }
+}"#;
+    for report in both(source, 4300) {
+        let cells = function(&report.source, "cells");
+        for text in [
+            "stack_obj.type_attr[2] += 3;",
+            "stack_obj.type_attr[7] == 1",
+            "stack_obj.type_attr[4] = self.attr_0;",
+        ] {
+            assert!(cells.contains(text), "{text}\n{cells}");
+        }
+        assert!(!cells.contains("scope("), "{cells}");
+        let scan = function(&report.source, "scan");
+        assert!(scan.contains(".type_attr[1] == 2"), "{scan}");
+        assert!(!scan.contains("scope("), "{scan}");
+    }
+}
+
+/// v2 refuses `&mut stack_obj.type_attr[N]`, so `inc_lt` on one stays raw.
+#[test]
+fn a_type_attribute_is_never_borrowed() {
+    let source = r#"object "V2.8 Finale Borrow" {
+    guid: 0x7E00_0425;
+    state n: i16;
+    #[bhav(id = 4300)] fn bump() {
+        raw { if scope(37, 1) inc_lt 5 { my.attr[0] := 1; } }
+    }
+}"#;
+    let iff = build(source);
+    for behavioral in [false, true] {
+        let report = lift(&iff, behavioral);
+        assert!(
+            !report.source.contains("&mut stack_obj.type_attr"),
+            "{}",
+            report.source
+        );
+    }
+}
+
+/// A type attribute is a word, not a handle: `test_object_type` on one stays raw (v2's
+/// `.is_type` needs an object handle).
+#[test]
+fn a_type_attribute_is_never_an_is_type_receiver() {
+    let source = r#"object "V2.8 Finale Is Type" {
+    guid: 0x7E00_0427;
+    state n: i16;
+    #[bhav(id = 4300)] fn probe() {
+        stack_obj.type_attr[1] = 2;
+        raw { if test_object_type(0x7E00_0499, scope(37, 0)) { my.attr[0] := 1; } }
+    }
+}"#;
+    let iff = build(source);
+    for behavioral in [false, true] {
+        // Unchecked, so the spelling itself must compile: no rebuild check falls back.
+        let options = DecompileV2Options {
+            behavioral,
+            validate: false,
+            ..DecompileV2Options::default()
+        };
+        let report = decompile_iff_to_v2_report(&iff, &options).expect("lift");
+        // No polish runs unchecked, so the tree keeps its ID suffix.
+        let probe = function(&report.source, "probe_4300");
+        assert!(!probe.contains(".is_type("), "{probe}");
+        assert!(probe.contains("stack_obj.type_attr[1] = 2;"), "{probe}");
+        compile_v2_source(
+            "unchecked.antics",
+            &report.source,
+            &PackResolverConfig::default(),
+        )
+        .unwrap_or_else(|e| panic!("{e}\n{}", report.source));
+    }
+    both(source, 4300);
+}
+
+/// `create_object` modes by name, slots 10 to 14 included; mode 2 keeps its number.
+#[test]
+fn create_object_modes_by_name() {
+    let source = r#"object "V2.8 Finale Create" {
+    guid: 0x7E00_0426;
+    #[bhav(id = 4300)] fn make() {
+        create_object(0x7E00_0499, mode: stack_slot_2, flags: 0, dest: stack_obj);
+        create_object(0x7E00_0499, mode: my_slot_3, flags: 0, dest: stack_obj);
+        create_object(0x7E00_0499, mode: here, flags: 0, dest: stack_obj);
+        create_object(0x7E00_0499, mode: 2, flags: 0, dest: stack_obj);
+    }
+}"#;
+    for report in both(source, 4300) {
+        let make = function(&report.source, "make");
+        for mode in ["stack_slot_2", "my_slot_3", "here", "2"] {
+            assert!(make.contains(&format!("mode: {mode},")), "{mode}\n{make}");
+        }
+    }
+}
