@@ -103,7 +103,10 @@ events, and what it asks for after them) come first.
    recorded updates, and the return matches the recording's end: tick
    94439, both streams, C runtime state 968249527, budget 2537. The test
    `sims-vm/tests/integration/scenario1.rs` is gated on
-   `SIMS_SCENARIO1_CAPTURE` and `SIMS_INSTALL`.
+   `SIMS_SCENARIO1_CAPTURE` and `SIMS_INSTALL`. Batch 28 (#526, #529):
+   the test goes on past the return through home-lot update 408 (tick
+   94811, both streams, C runtime state 968249527, 341 objects), and the
+   traveler's motives match bit for bit over all 196 captured states.
 5. **All 52/52 primitives (0..=51) ported (#340, #366).** Make New Character
    (19) covers all remaining executable-defined modes (#243, #308: negative
    age, zero-count cleanup, and pet modes); Manage Inventory (51) covers
@@ -2561,6 +2564,13 @@ Progress:
     - #524 leaves the 8 Goth scenes unchanged.
     - Open: walkers' walk-cycle frames on lot 96 differ, which looks like
       the original's real-time animation phase between updates.
+  - Batch 28:
+    - #527 locks `home-1002-after-portal` to the recording's streams and
+      re-pins it (frame 99.45%, people 82.84%). Every recording scene now
+      gives `streams`, and `matches_through` is gone.
+    - #528 adds the pointer palette, the `TransientMoving` expiry and the
+      person tints as APIs that nothing calls yet; the ratchet is
+      unchanged (12 of 12 scenes).
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -4851,6 +4861,149 @@ through their public interfaces only; the simulation never depends on it.
       - the need bars' trend arrows in the lot 96 shots: #437 draws them,
         but the HUD neither samples nor draws trends at presentation clock
         zero, which is what the ratchet's still frames use.
+- **Done (Batch 28 — `.antics` v2.7 and the Scenario 1 home-lot wave,
+  #526–#535):**
+  - **Scenario 1, the home lot after the return (#526,
+    `docs/decisions/20261128-magic-town-portal-capture-parity.md`, "The
+    home lot after the return"):**
+    - **The premise was wrong.** Both builds ask the same help prompt at
+      update 3. The first real difference was the return model: the
+      port reset the traveler's stack, so it drew the lot stream from an
+      idle tree.
+    - **A traveler the frozen lot holds stays as frozen** (stack, position,
+      uses, date word 77, home word 67). Only a member the frozen lot lacks
+      is made and placed at the curb.
+    - **Selection is the house load's** (the end of `0x4f1ae9`):
+      `announce_house`, then `select_resident`.
+    - **Generic Sims Call 42 (`0x4513a0`)** selects through the portrait
+      (`select_first_of_type`, shared with `select_resident`).
+    - `scenario1.rs` matches every update summary through seg1s update 408
+      (tick 94811, streams `2695357782 3202590978 968249527`, 341
+      objects), with the six recorded dialogs answered as recorded.
+  - **Ratchet, the home leg locked to the recording (#527, ADR Decision
+    5 of `docs/decisions/20261128-magic-town-visual-ratchet.md`):**
+    - The home leg answers its six recorded dialogs itself
+      (`replay_dialogs(&[])`, with update and caller checked).
+    - Every recording scene gives `streams`, and `matches_through` is
+      gone.
+    - `home-1002-after-portal` is stream-locked and re-pinned: frame
+      99.15% → 99.45%, people 0 → 82.84%. 12 of 12 scenes pass, and no
+      floor was lowered.
+  - **Ratchet presentation layers (#528,
+    `docs/decisions/20261129-ratchet-hover-moving-and-tints.md`):**
+    - The pointer palette at `+0x620` (`canvas::tint_pointed`,
+      `Highlights::pointed`), with multi-tile and dynamic groups.
+    - `TransientMoving` expires 1000 ms after it is drawn, per root. A
+      tree that holds a person never expires (floor guard `0x434702`).
+    - `sims_people::tint`: the raw a/b/c flags with precedence a > c > b,
+      the D3D vertex light and the SRCCOLOR blend.
+    - These are additive APIs that nothing calls yet. The ratchet is
+      unchanged (12 of 12).
+  - **Trip provenance, a co-op soak and the `sims-game` wiring (#529,
+    `docs/decisions/20261129-motive-provenance-and-coop-soak.md`):**
+    - `World::trip_request_tail` (`TripTail`: depth and tree) is recorded
+      by Generic Sims Call 17, and the travel envelope is v6
+      (`departure_tail`; v1 to v5 still decode).
+    - When the same person asked for both the departure and the return,
+      the port no longer emulates the asking tree's tail: the frozen tail
+      reads the saved-state tokens back and restores the traveler's
+      motives itself. This closes #526's motive residual and its
+      second-companion case.
+      Motives match bit for bit over all 196 captured states.
+    - A two-peer soak (`coop_soak.rs`) ran about 40,000 ticks with
+      fingerprints every batch, saves, a rejoin and a re-host, and found
+      no desync.
+    - `sims-game` now makes the #519 and #520 calls:
+      - `commit_outfit_edits` or `commit_visit_outfit_edits` after a tick
+        that leaves edits uncommitted (`Game::bind_outfit_store`);
+      - `People::set_pointed`, and a redraw while `level_fading`;
+      - `Focus::tool` in cutaway;
+      - `masks_built_at = None` on a terrain edit, undo and redo.
+  - **The co-op soak's CI flake (#535, test only):** the timer phase
+    called `advance` on the co-op host, which paces ticks by wall clock,
+    so on a slow runner it ran batches the soak did not compare (10 over
+    a limit of 8). That phase now runs no batch
+    (`advance_while(40_000_001, 0, |_| false)`), and the soak asserts that
+    every batch is compared (`skipped == 0`).
+  - **`.antics` v2.7 (#530–#534):**
+    - **Lint prep (Track 7, #530,
+      `docs/decisions/20261129-antics-v2-7-lint-prep.md`):**
+      - local-block advice names GUID constants;
+      - more cells: `global[N]` → `world.<name>`, `my.attr` and `my.data`,
+        `stack.<field>`;
+      - joint rounds of one block per object;
+      - byte-identical on the v2.6 corpus (strict 0 → 261 findings,
+        behavioral 0 → 53).
+    - **Lift step 1 (Track 9, #531,
+      `docs/decisions/20261129-antics-v2-7-lift-step1.md`):**
+      - sound and `STR#` gaps settle after the code proof;
+      - kept `stack_obj` saves;
+      - literal compares go raw;
+      - `for` loops that read the cursor through frame locals are refused;
+      - the #515 lint filter is gone;
+      - raw trees fell from 612 to 562 behavioral and from 1,744 to 1,694
+        strict.
+    - **Compiler (Track 8, #532,
+      `docs/decisions/20261129-antics-v2-7-compiler.md`):**
+      - labelled loops and blocks, with `break 'l` and `continue 'l`,
+        cleanups that cross frames, and refusals (E0695);
+      - nesting raised from 64 to 300 (`deep_stack`);
+      - native spellings for lifted raw code: `breakpoint` pads,
+        `push_interaction` from locals, `bcon[A]`, and scopes 21, 22, 34
+        and 36.
+    - **Label lint (Track 7, #533,
+      `docs/decisions/20261129-antics-v2-7-label-lint.md`):**
+      - the linter follows labelled blocks, `break` and `continue`;
+      - a new `unused_label` rule;
+      - three older false positives fixed: `with lock` treated as a read,
+        `while true cancel_on_abort`, and the clobber rule in trees that
+        keep their entry object.
+    - **Lift finale (Track 9, #534,
+      `docs/decisions/20261129-antics-v2-7-step3-finale.md`):**
+      - a labelled dominator-tree structurer with node splitting (a
+        245-node budget);
+      - #532's spellings;
+      - idioms given back statement by statement (`restore_idioms`);
+      - results, with 0 DIFFERENT, 0 errors, 0 fmt-dirty files and no
+        regressions in either mode:
+
+        | | idiomatic | raw-fallback trees | inline raw statements |
+        |---|---:|---:|---:|
+        | behavioral | 26,201 (99.98%) | 612 → 4 | 10,397 → 4,616 |
+        | strict | 25,039 (95.55%) | 1,744 → 1,166 | 31,575 → 29,308 |
+    - **Final corpus lint (Step 4B):** release `lint` on `aa6dd2acb` over
+      the 1,191 final lifted files of each mode:
+      - 0 errors, and `fmt --check` is clean in both modes;
+      - #533 ends all 62 behavioral and 6 strict
+        `unbounded_loop_without_yield` false positives;
+      - 0 findings of `unused_label`, `unused_decl`,
+        `uninitialized_local_read`, `stack_obj_clobber_after_self`,
+        `unreachable_code` and `stale_lint_allow`.
+
+      | rule | behavioral (pre-#533 → now) | strict (pre-#533 → now) |
+      |---|---:|---:|
+      | `untyped_engine_field` | 0 → 810 | 0 → 597 |
+      | `untyped_engine_constant` | 0 → 365 | 0 → 258 |
+      | `prefer_method_syntax` | 0 → 148 | 0 → 89 |
+      | `manual_raw_has_builtin` | 24 → 24 | 283 → 283 |
+      | `collapsible_if_chain` | 1 → 1 | 0 → 0 |
+      | `prefer_question_mark` | 0 → 0 | 0 → 1 |
+      | `unbounded_loop_without_yield` | 62 → 0 | 6 → 0 |
+      | **total** | **87 → 1,348** | **289 → 1,228** |
+
+      Every new finding is inside a labelled block or loop that the
+      pre-#533 linter did not walk, and each is kept only because its
+      suggestion builds the same nodes. They are suggestions the lift
+      could not see when it ran, not false positives.
+    - open-pack: `lint --deny-warnings` and `fmt --check` are clean, the
+      build is byte-identical to the pre-#533 build, and the spec runner
+      passes 161 of 161 (156 in `open-pack/tests` and 5 in the runner's
+      own probe, which explains #534's count).
+  - **Follow-ups:**
+    - Track 9: lift again with #533's linter so the byte-gated suggestions
+      inside labelled code are applied (1,323 behavioral and 945 strict
+      findings).
+    - The rest are listed under Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -4876,41 +5029,53 @@ through their public interfaces only; the simulation never depends on it.
       - with another writer beside a trip, a member whose record named no
         family at the departure stays listed in a family it left on the
         visited lot.
-    - From #523:
+    - From #523, #526 and #529:
       - Path A, a zoned lot's load outside a trip (clean-up, clock
         10:00), is not ported;
-      - the return places travelers from live state, where the original
-        reloads the frozen house with the traveler's stack, the kind-2
-        tokens and family flag 0x08 (the clock, streams, budget and
-        roster already match);
+      - the family flags after the trip home (17, not 25), family 0's
+        friends and Neighborhood data[2] were not rechecked after the
+        return model changed (#526, #529);
+      - `TripTail` matches the asking frame by depth and tree only, so a
+        tree that asks, returns and runs again at the same depth before
+        the departure is taken for the asking one; a tail held by a frame
+        outside the asking one does not count, and that return still
+        emulates (#529);
+      - a request a host replays from a recorded tree must say so
+        (`set_trip_request_from_tree`); the record is not in the house
+        file, so a save and reload between the request and the departure
+        loses it (#529);
       - the visit's reset still uses its first port, not the raw
         `0x431be1` form;
       - a resumed trip rebuilds its arrival without the departure's
         inputs (needs a travel-envelope field);
       - the grown-type registration flag (`0x44010d`), which needs a Downtown
         recording.
-  - **Outfit rows:** written at the edit and yielding row by row in
-    `sims-vm` since #519. `sims-game` must call `commit_outfit_edits` or
-    `commit_visit_outfit_edits` after a tick that leaves
-    `has_uncommitted_outfit_edits` true; until it does, a crash before the
-    next store commit loses the edit. Legacy rows in other saved lots can
-    still shadow a newer character file until those lots are saved once
-    (the one-time migration).
-  - **Scenario 1 follow-ups (#523, #524):**
-    - `sims-vm`: the home lot asks no Help System question at update 3
-      after the return. Once it does, add the answer (caller, status 3)
-      to the home leg's answer table, extend the leg's verified window
-      past update 2, and give `home-1002-after-portal` the recording's
-      streams.
+  - **Outfit rows:** written at the edit in `sims-vm` (#519) and committed
+    by `sims-game` after each tick (#529). A Save Manager recovery or an
+    in-place restore still persists them at save time. Legacy rows in
+    other saved lots can still shadow a newer character file until those
+    lots are saved once (the one-time migration).
+  - **Scenario 1 follow-ups (#523–#529):**
+    - Through seg1s update 408, the full-state comparison still differs
+      in: global 18 at updates 28 to 31 (host timing, which no state
+      records); motive 13 at update 1 for three people (the u1 room
+      score); and person 29's word 45 from update 380 (a head countdown,
+      not traced).
     - Walkers' walk-cycle frames on lot 96 differ from the original's
       (likely real-time animation phase between updates).
+    - Ratchet (#528): the grass dither rows 304–326, hover bit 3 (the 0.8
+      light) and `+0x188`. The pointer and moving triggers need a
+      recording that notes the pointer, and the person tints need person
+      words 68, 74 and 84; until then nothing calls the new APIs.
     - `sims-ui`: Buy and Build greyed on a community lot, and the pie
       labels' drop shadow.
     - The need bars' trend arrows in the lot 96 shots: #437 draws them, but
       not at presentation clock zero, which the ratchet's still frames use.
-  - **`sims-game` wiring (#520):** `People::set_pointed` and a redraw
-    while `People::level_fading()`; `Focus::tool` from the Build tool in
-    hand; `masks_built_at = None` on a terrain edit, undo and redo.
+  - **Co-op (#529):**
+    - open-pack house objects are built with registry flags 0, so the
+      scheduler runs none of them, in single-player too; the soak sets
+      them ready itself until the open-pack house builder does;
+    - the co-op placement marker supplies no held door parts.
   - **Drawing what a Sim holds (#502, #506):**
     - captures of the date and star bobs and of a pet carrying something;
     - the damage rectangles compared with the pixels directly, and a test
@@ -4950,22 +5115,35 @@ through their public interfaces only; the simulation never depends on it.
   - **Goth day early-day audit (#513):** the state differences that move
     no stream (see Progress).
   - **The `.antics` v2 toolchain:**
-    - v2.6 is done (#512, #515, #517): strict lift at 93.3% idiomatic
-      (1,744 raw-fallback trees), behavioral at 97.7%, lint at 1 strict
-      (`frame_headroom`) and 1 behavioral (`collapsible_if_chain`)
-      finding, 0 DIFFERENT.
-    - The strict gap: the 1,744 remaining raw-fallback trees fail on raw
-      statements the translator cannot spell or on pins the proof refuses
-      (#517). From #505's census, still open: a partial-sharing mode,
-      since the original shares only some tails (1,128 trees then; not
-      re-counted since v2.6), and a per-node dead-false marker for the
-      105 mixed trees, not needed yet.
-    - Track 9 (#517): `set_to_next(.., dest: local[N])` in trees written
-      without their extra idioms (101 strict and 81 behavioral still raw);
+    - v2.7 is done (#530–#534): behavioral lift at 99.98% idiomatic (4
+      raw-fallback trees), strict at 95.55% (1,166), 0 DIFFERENT. Lint on
+      the final corpus is in Batch 28.
+    - Track 9 (#534): lift again with #533's linter, so the byte-gated
+      suggestions inside labelled code are applied (1,323 behavioral and
+      945 strict findings, all `untyped_engine_field`,
+      `untyped_engine_constant`, `prefer_method_syntax` and
+      `prefer_question_mark`).
+    - The strict gap (#534): the 1,166 strict raw-fallback trees are the
+      node-layout gap. Of the 1,021 the census parsed, 979 lift cleanly
+      in behavioral mode, so strict pins cannot match their layout. From
+      #505's census, still open: a partial-sharing mode, and a per-node
+      dead-false marker for mixed trees.
+    - Track 9 (#534): `restore_idioms` stops at 24 builds, so objects with
+      many dropped trees may have more to give back.
+    - Track 9 (#517, not re-counted since #534): `set_to_next(.., dest:
+      local[N])` in trees written without their extra idioms, and
       translator spellings for pinned trees whose other statements stay
-      raw (`my.data[11]` reads, inherit spellings), where most remaining
-      raw local writes are; then drop the local-findings filter in
-      `v2_5_lift_locals.rs`.
+      raw (`my.data[11]` reads, inherit spellings). The local-findings
+      filter is gone (#531).
+    - The 4 behavioral raw-fallback trees (#534): a kind-4 tree (needs
+      Track 8's kind-4 form, also for one without a trailing return), two
+      trees that read Global 34 (the verifier does not model the scratch
+      pointer, deferred in #532), and a 193-node irreducible tree whose
+      splitting passes the 245-node budget.
+    - Track 8 (#532, #534): make `has_function[N] as i16` compile or
+      correct #532 Decision 3 (scope 35 stays raw); a callable name for
+      lifecycle blocks (about 200 behavioral statements stay raw);
+      `expr(cmp, padN:)`; and unwrapping labelled loops in a single pass.
     - Option bindings still keep their copies under a kept layout and
       beside frame-word (`$Local:N`) text; in #503's probe, raw blocks
       kept the layout in 46 behavioral and 58 strict trees.
@@ -4979,14 +5157,12 @@ through their public interfaces only; the simulation never depends on it.
     - `std::globals`: #512's 19 clean-room renames and the 4 it deferred
       (#517) are done. Lifted files that call the four renamed in #517 by
       their old names must be lifted again.
-    - Lint (#507, #515, #517): the advice for a raw
-      `set_to_next(.., guid: G, dest: local[N])` block spells the GUID
-      literal, which then draws `magic_guid_literal`; it could name the
-      constant. Also a joint trial per file for local blocks past the
-      budget of 8; local lines that use `my.attr[N]`, `global[N]` or
-      `stack.<field>`; exact rewrites for `set_to_next`, `reach` and
-      `find_best_object` as a test; and a joint trial if a tree ever has
-      more than one anchor.
+    - Lint (#507, #530): the GUID-constant advice, the extra cells and
+      joint rounds are done (#530). Still open: a file is capped at 16
+      checked local blocks, because batching blocks of one object needs
+      lowering to expose its facts; exact rewrites for `set_to_next`,
+      `reach` and `find_best_object` as a test; and a joint trial if a
+      tree ever has more than one anchor.
   - **Legacy mining backlog:** see
     `docs/legacy-mining-audit.md#porting-backlog`.
     - Ported in Batch 25: the dialogs' 40-second auto-answer timer (legacy
