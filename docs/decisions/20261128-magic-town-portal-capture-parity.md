@@ -224,11 +224,14 @@ thread, and selected the leader. Now:
   frozen lot lacks is made and placed at the curb. The leftover
   deselect-and-unlink step went with that.
 - **Selection is the house load's** (the end of 0x4f1ae9, as the saved
-  lot's boot does it): `announce_house`, then `select_resident`. A
-  selected household Sim stays selected; otherwise the family's first
-  member is selected. The announce's indicator refresh gives a famous
-  follower its star. Fame the trip changed queues that refresh, as a
-  script's write of word 81 does (0x45391a → 0x444962).
+  lot's boot does it). A house keeps global 3 but not the selected mark,
+  so the marks go. Then `announce_house` clears global 3 and refreshes
+  the indicators, and `select_resident` selects the family's first
+  member. A vacant lot selects nobody. The announce's refresh gives a
+  famous follower its star. Fame the trip changed queues that refresh,
+  as a script's write of word 81 does (0x45391a → 0x444962).
+- **A frozen traveler keeps its date** (word 77, which its record does
+  not give back, 0x423827). Only a member made anew starts with none.
 - **`PERSON_HOME` (word 67) is written only for a member made anew.**
   The frozen person keeps its own, as the reload does.
 - **Generic Sims Call 42 (0x4513a0) is ported.** It selects the person
@@ -293,7 +296,8 @@ these differ:
   which `sims-game` builds too, and a travel-envelope field and version
   bump). Until then the frozen tail runs after the emulation: it restores
   nothing, and its routine 20 takes a second kind-3 token where the
-  caller held more than one (the emulation took the first). The family flags (17, not 25), family 0's
+  caller held more than one (the emulation took the first), which can
+  bring home a second companion. The family flags (17, not 25), family 0's
   friends and Neighborhood data[2] were not rechecked here.
 - **Object state the summary does not cover.**
   - The traveler's CHECKED word (object data 50) and last result differ

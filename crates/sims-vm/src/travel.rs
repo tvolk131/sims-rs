@@ -7174,17 +7174,16 @@ fn reconcile_frozen_home_lot(
             {
                 *f = saved_fame;
             }
-            // The date is cleared. Written over a frozen person's date, that
-            // queues the date indicator's refresh as a script's write of
-            // word 77 does (0x4448a6), so the marker leaves the other Sim.
-            let date = world
-                .objects
-                .get_mut(&person_id)
-                .and_then(|o| o.person.as_mut())
-                .and_then(|p| p.data.get_mut(PERSON_DATE))
-                .map(|d| std::mem::replace(d, 0));
-            if let Some(date) = date.filter(|&d| d != 0 && frozen.is_some()) {
-                world.indicator_queues.queue_date(person_id, date);
+            // A member made anew has no date. A frozen one keeps its own:
+            // word 77 is not a field its record gives back (0x423827).
+            if frozen.is_none()
+                && let Some(d) = world
+                    .objects
+                    .get_mut(&person_id)
+                    .and_then(|o| o.person.as_mut())
+                    .and_then(|p| p.data.get_mut(PERSON_DATE))
+            {
+                *d = 0;
             }
 
             if frozen.is_none() {
@@ -7278,25 +7277,20 @@ fn reconcile_frozen_home_lot(
                 &residents_before,
             )
             .map_err(|e| TravelError::Lot(e.to_string()))?;
-            // A house keeps global 3 but not the mark (see
-            // [`Interpreter::announce_house`]): a visitor the frozen lot
-            // had selected is not selected after the load.
-            interpreter
-                .select(&mut world, None)
-                .map_err(|e| TravelError::Lot(e.to_string()))?;
-            let _ = interpreter
-                .ensure_indicators(&mut world)
-                .map_err(|e| TravelError::Lot(e.to_string()))?;
         }
-        // The end of the house load (0x4f1ae9), as a saved lot's boot
-        // does it: the house is announced, which refreshes the indicators
-        // (a star for fame the trip brought), and a household Sim the
-        // frozen lot has selected stays selected; otherwise the family's
-        // first member is.
+        // The end of the house load (0x4f1ae9). A house keeps global 3 but
+        // not the selected mark (see [`Interpreter::announce_house`]), so
+        // nobody is selected as it loads: the announce asks for the
+        // indicators, clears global 3 and refreshes the indicators (a star
+        // for fame the trip brought). Then the family's first member is
+        // selected; a vacant lot selects nobody.
+        for object in world.objects.values_mut() {
+            object.selected = false;
+        }
+        let _ = interpreter
+            .announce_house(&mut world)
+            .map_err(|e| TravelError::Lot(e.to_string()))?;
         let target_sim = if home_family != 0 {
-            let _ = interpreter
-                .announce_house(&mut world)
-                .map_err(|e| TravelError::Lot(e.to_string()))?;
             let funds = world.budget.funds;
             interpreter
                 .select_resident(&mut world, funds, &family_members)
