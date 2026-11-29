@@ -1714,8 +1714,8 @@ fn round2_host_without_hint_delay_cap_split_brain_and_peer_ack_backpressure() {
 /// both versions.
 #[test]
 fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
-    assert_eq!(sims_net::PROTOCOL_VERSION, 4);
-    let manifest = sample_manifest(b"protocol-v4");
+    assert_eq!(sims_net::PROTOCOL_VERSION, 5);
+    let manifest = sample_manifest(b"protocol-v5");
     /// `WireMessage::Hello` as protocol 2 wrote it.
     #[derive(Serialize)]
     enum Protocol2 {
@@ -1746,17 +1746,20 @@ fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
     );
     // A Hello of this version with bytes over, or anything else that does
     // not decode, is still refused.
-    // Protocol 3's Hello has this one's shape (4 only added a command), so
-    // it reads whole and the version check refuses it.
-    let v3 = WireMessage::Hello {
-        protocol_version: 3,
-        player_name: "Older".to_string(),
-        manifest,
-        endpoint_hint: None,
-        build: BUILD_ID,
-    };
-    let bytes = sims_net::encode_payload(&v3).unwrap();
-    assert_eq!(sims_net::decode_payload(&bytes).unwrap(), v3);
+    // The Hellos of protocols 3 and 4 have this one's shape (4 added a
+    // command; 5 a command and the lot's save format), so they read whole
+    // and the version check refuses them.
+    for version in [3, 4] {
+        let older = WireMessage::Hello {
+            protocol_version: version,
+            player_name: "Older".to_string(),
+            manifest,
+            endpoint_hint: None,
+            build: BUILD_ID,
+        };
+        let bytes = sims_net::encode_payload(&older).unwrap();
+        assert_eq!(sims_net::decode_payload(&bytes).unwrap(), older);
+    }
     let mut current = sims_net::encode_payload(&WireMessage::Hello {
         protocol_version: sims_net::PROTOCOL_VERSION,
         player_name: "New".to_string(),
@@ -1797,7 +1800,7 @@ fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
         replies,
         [WireMessage::Reject {
             reason: RejectReason::ProtocolVersionMismatch {
-                expected: 4,
+                expected: 5,
                 actual: 2
             }
         }],
@@ -1805,10 +1808,45 @@ fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
     );
     assert_eq!(host.session().players.len(), 1, "nobody joined");
     assert_eq!(
-        sims_net::protocol_mismatch_message(4, 2),
-        "Join rejected: the host runs a different sims-rs build (co-op protocol v4, \
+        sims_net::protocol_mismatch_message(5, 2),
+        "Join rejected: the host runs a different sims-rs build (co-op protocol v5, \
          this build v2). Both players need the same version."
     );
+}
+
+/// Protocol 5 appends `Command::AnswerNonModalPrompt` after every earlier
+/// variant, so their postcard tags (and bytes) are unchanged, and the new
+/// command, carrying its prompt identity, survives the wire.
+#[test]
+fn the_prompt_answer_is_appended_and_round_trips() {
+    let answer = DialogAnswer {
+        status: 3,
+        bitmap_id: None,
+        text: Some("typed".to_string()),
+    };
+    let older = Command::AnswerNonModalDialog {
+        caller: 7,
+        operands: [1, 2, 3, 4, 5, 6, 7, 0x80],
+        answer: answer.clone(),
+    };
+    // `AnswerNonModalDialog` keeps tag 14, the last before protocol 5.
+    assert_eq!(postcard::to_allocvec(&older).unwrap()[0], 14);
+    let prompt = Command::AnswerNonModalPrompt {
+        prompt: 300,
+        caller: 7,
+        operands: [1, 2, 3, 4, 5, 6, 7, 0x80],
+        answer,
+    };
+    let bytes = postcard::to_allocvec(&prompt).unwrap();
+    assert_eq!(bytes[0], 15, "appended after every earlier variant");
+    assert_eq!(postcard::from_bytes::<Command>(&bytes).unwrap(), prompt);
+    let message = WireMessage::SubmitCommand {
+        epoch: Epoch(1),
+        seq: sims_net::CommandSeq(9),
+        command: prompt,
+    };
+    let wire = sims_net::encode_payload(&message).unwrap();
+    assert_eq!(sims_net::decode_payload(&wire).unwrap(), message);
 }
 
 /// Two builds that speak the same protocol but run different simulation

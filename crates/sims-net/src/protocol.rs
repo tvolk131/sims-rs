@@ -32,8 +32,10 @@ use std::fmt;
 ///
 /// History: 2 for `Saved` format 11 and the indicator refresh queues in
 /// the fingerprint; 3 for the build identity in `Hello`; 4 for
-/// [`Command::AnswerNonModalDialog`].
-pub const PROTOCOL_VERSION: u32 = 4;
+/// [`Command::AnswerNonModalDialog`]; 5 for `Saved` format 12 (a pending
+/// trip request and its asking frame), [`Command::AnswerNonModalPrompt`]
+/// and the non-modal prompt table in the fingerprint.
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.
@@ -616,6 +618,22 @@ pub enum Command {
     /// other operands, is ignored. `answer.text` is a kind-3 field's
     /// text; `answer.bitmap_id` is not used.
     AnswerNonModalDialog {
+        caller: u16,
+        operands: [u8; 8],
+        answer: DialogAnswer,
+    },
+    /// [`Command::AnswerNonModalDialog`] for one prompt: it answers
+    /// `caller`'s record only while that record is still the prompt
+    /// `prompt` names, the identity every peer gives a prompt when the
+    /// simulation shows it (`sims_vm::coop::NonModalPrompts`). A reshow of
+    /// an unanswered prompt keeps its identity; a prompt asked again after
+    /// an answer gets a new one. So a late answer to a prompt already
+    /// answered cannot answer an identical one asked since: it is ignored.
+    ///
+    /// A blocking modal dialog needs no such field: its [`DialogId`] is
+    /// already one per prompt ([`Command::AnswerBlockingDialog`]).
+    AnswerNonModalPrompt {
+        prompt: u64,
         caller: u16,
         operands: [u8; 8],
         answer: DialogAnswer,

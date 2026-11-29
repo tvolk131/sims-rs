@@ -1271,6 +1271,8 @@ impl<'a> Machine<'a, '_> {
         self.sync_top_frame()?;
         let me = self.me;
         self.me_mut()?.stack.pop();
+        let depth = self.me()?.stack.len();
+        self.world.forget_trip_tail_below(me, depth);
         if let Some(storage) = self.world.frame_storage.get_mut(&me) {
             storage.offsets.pop();
             let depth = storage.offsets.len() as u32;
@@ -1303,6 +1305,7 @@ impl<'a> Machine<'a, '_> {
             self.world.dirty_frames.as_mut().remove(&me);
         }
         self.me_mut()?.stack.clear();
+        self.world.forget_trip_tail_below(me, 0);
         let storage = self.world.frame_storage.entry(me).or_default();
         storage.offsets.clear();
         storage.unknown.clear();
@@ -1836,6 +1839,38 @@ pub(crate) fn word(operands: &[u8; 8], offset: usize) -> i16 {
     i16::from_le_bytes([operands[offset], operands[offset + 1]])
 }
 
+/// A program with one empty library and a catalog with no objects, for
+/// tests that run no code of their own.
+#[cfg(test)]
+pub(crate) fn bare_program_and_catalog() -> (Program, Catalog) {
+    use std::collections::BTreeMap;
+    let program = Program {
+        global: 0,
+        libraries: BTreeMap::from([(0, Library::default())]),
+        semi_globals: BTreeMap::new(),
+        careers: None,
+        career_texts_end: false,
+        labels_hold_no_token: false,
+        zoning: BTreeMap::new(),
+        animations: Default::default(),
+        people: Default::default(),
+        icon_frames: None,
+        wardrobe: None,
+        ordered_wardrobe: None,
+        character_files: Default::default(),
+        expansions: 0,
+        characters: Default::default(),
+    };
+    let catalog = Catalog {
+        global: 0,
+        objects: Vec::new(),
+        by_guid: BTreeMap::new(),
+        semi_globals: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    };
+    (program, catalog)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1957,6 +1992,93 @@ mod tests {
             m.pop_frame().unwrap();
         }
         assert_matches_full(&world);
+    }
+
+    /// The frame that asked for a trip has no identity of its own, so the
+    /// tail is forgotten the moment the caller's stack loses it: a tree
+    /// that returns and runs again at the same depth is not the asker.
+    #[test]
+    fn a_trip_tail_is_forgotten_when_its_frame_leaves_the_stack() {
+        let (program, catalog) = bare_program_and_catalog();
+        let mut world = World::empty();
+        world.objects.insert(
+            1,
+            sims_sim::Object {
+                id: 1,
+                guid: 1,
+                footprint: [0; 4],
+                position: [0; 3],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 64],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: vec![frame(0x1000, 0, 0, vec![], vec![])],
+                relationship_flag: 0,
+                relationships: Vec::new(),
+                slots: Vec::new(),
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            },
+        );
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Lot);
+        let push = |world: &mut World, tree: u16| {
+            interpreter
+                .machine(world, 1, 0, false)
+                .push_frame(frame(tree, 0, 0, vec![], vec![]), false)
+                .unwrap();
+        };
+        let pop = |world: &mut World| interpreter.machine(world, 1, 0, false).pop_frame().unwrap();
+
+        push(&mut world, 0x1001);
+        let asking = sims_sim::TripTail::running(&world.objects[&1]).unwrap();
+        assert_eq!(
+            asking,
+            sims_sim::TripTail {
+                depth: 2,
+                tree: 0x1001
+            }
+        );
+        world.trip_request = Some(sims_sim::TripRequest {
+            house: 21,
+            leader_guid: 1,
+            family: 0,
+            caller: 1,
+            saved: Vec::new(),
+        });
+        world.trip_request_tail = Some(asking);
+
+        // A call it makes and returns from leaves it on the stack.
+        push(&mut world, 0x1002);
+        pop(&mut world);
+        assert_eq!(world.trip_request_tail, Some(asking));
+        // Another object's stack is not the caller's.
+        world.forget_trip_tail_below(2, 0);
+        assert_eq!(world.trip_request_tail, Some(asking));
+
+        // It returns: the tail goes, and the same tree run again at the same
+        // depth is not taken for it, though `held_by` would match.
+        pop(&mut world);
+        assert_eq!(world.trip_request_tail, None);
+        push(&mut world, 0x1001);
+        assert!(asking.held_by(&world.objects[&1]));
+        assert_eq!(world.trip_request_tail, None);
+        assert!(world.trip_request.is_some(), "the request itself stands");
+
+        // Dropping every frame forgets it too.
+        world.trip_request_tail = sims_sim::TripTail::running(&world.objects[&1]);
+        interpreter
+            .machine(&mut world, 1, 0, false)
+            .clear_frames()
+            .unwrap();
+        assert_eq!(world.trip_request_tail, None);
     }
 
     #[test]

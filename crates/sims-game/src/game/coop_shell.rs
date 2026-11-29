@@ -671,17 +671,33 @@ impl Game {
         // `0x4370be` destroys it: the text read for it goes, so the
         // caller's next identical prompt starts fresh.
         let mut answered_non_modal = false;
+        let mut answered_modal = false;
         for (stamped, status) in &report.command_results {
-            if let (
-                NetCommand::AnswerNonModalDialog {
-                    caller, operands, ..
-                },
-                sims_vm::coop::CoopCommandStatus::Applied,
-            ) = (&stamped.command, status)
-            {
-                self.hud.close_non_modal((*caller, *operands));
-                answered_non_modal = true;
+            match (&stamped.command, status) {
+                (
+                    NetCommand::AnswerNonModalDialog {
+                        caller, operands, ..
+                    }
+                    | NetCommand::AnswerNonModalPrompt {
+                        caller, operands, ..
+                    },
+                    sims_vm::coop::CoopCommandStatus::Applied,
+                ) => {
+                    self.hud.close_non_modal((*caller, *operands));
+                    answered_non_modal = true;
+                }
+                (_, sims_vm::coop::CoopCommandStatus::DialogAnswered { .. }) => {
+                    answered_modal = true;
+                }
+                _ => {}
             }
+        }
+        if answered_modal {
+            // A blocking dialog answered, by any player or the host's
+            // timer, closes its widget and its timer on every peer, so the
+            // caller's next identical prompt is a new widget with the
+            // whole 40 s, as after a press (`0x523825`).
+            self.hud.clear_vm_dialog();
         }
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
@@ -701,13 +717,20 @@ impl Game {
                 );
             }
         }
-        if answered_non_modal && self.lot.asking().is_none() {
+        if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
+        {
             // The next dialog shown takes its place (and its timer) now,
             // not at the next frame drawn.
             self.hud.read_dialog(self.lot.world(), &self.assets);
         }
         if report.opened_dialog.is_some() {
             self.hud.clear_vm_dialog();
+            // The widget, and so its 40 s timer (`0x436c89`), is made now,
+            // as outside co-op, not at the next frame drawn: the host's
+            // timer runs whether or not it draws.
+            if let Some(asking) = self.lot.asking() {
+                self.hud.read_dialog(&asking.world, &self.assets);
+            }
         }
         if report.opened_special_panel.is_some() {
             self.submitted_coop_special_panel = None;
@@ -792,10 +815,19 @@ impl Game {
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
-        self.declined_trip = None;
         self.hud.clear_vm_dialog();
-        self.sync_special_panel();
+        self.hud.forget_non_modal_text();
         self.hud.sync_character_names(self.lot.character_names());
+        // The dialog the restored lot shows gets its widget, and so its
+        // 40 s timer, now, as when it opens: no dialog-open report comes
+        // for one already open, and a peer promoted to host before it
+        // draws must still answer it when the timer runs out. Its text is
+        // read from the restored world, with the restored names.
+        match self.lot.asking() {
+            Some(asking) => self.hud.read_dialog(&asking.world, &self.assets),
+            None => self.hud.read_dialog(self.lot.world(), &self.assets),
+        }
+        self.sync_special_panel();
         self.people.refresh(self.lot.world());
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());

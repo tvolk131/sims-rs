@@ -589,6 +589,7 @@ impl Interpreter<'_> {
         self.sound(SoundEvent::Stop { object: id as i16 });
         world.objects.remove(&id);
         world.indicator_queues.forget(id);
+        world.forget_trip_tail_below(id, 0);
         // 0x447d8b -> 0x448097 (`legacy/crates/sims-vm/src/indicator_unregister.rs`):
         // unregister a deleted indicator from `world.indicators` so later
         // selection/deselection never dereferences a missing indicator ID.
@@ -980,6 +981,7 @@ impl Interpreter<'_> {
             // Remove `victim` from `world.objects` and all side tables.
             world.objects.remove(&victim);
             world.indicator_queues.forget(victim);
+            world.forget_trip_tail_below(victim, 0);
             if let Some(marks) = self.deleting {
                 marks.borrow_mut().remove(&victim);
             }
@@ -1063,12 +1065,14 @@ impl Interpreter<'_> {
                 if let Some(obj) = world.objects.get_mut(&other) {
                     obj.stack.clear();
                 }
+                world.forget_trip_tail_below(other, 0);
                 world.frame_storage.remove(&other);
                 if world.dirty_frames.contains_key(&other) {
                     world.dirty_frames.as_mut().remove(&other);
                 }
             }
             if let Err(trap) = self.machine(world, other, 0, false).install_main() {
+                world.forget_trip_tail_below(other, 0);
                 if let Some(obj) = world.objects.get_mut(&other) {
                     obj.stack.clear();
                     // Park: clear scheduler READY flag (bit 0) so the Sim is

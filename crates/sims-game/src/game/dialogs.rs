@@ -39,15 +39,20 @@ impl Game {
     }
 
     /// Whether the shown simulation dialog's 40 s timer runs in co-op:
-    /// only a non-modal one's, whose answer goes out as
-    /// `Command::AnswerNonModalDialog`. A blocking dialog in co-op waits
-    /// for a player's answer, as before. It waits while the lot takes no
-    /// such answer (a modal dialog's tick not yet run again), so it does
-    /// not run out into a command every peer ignores.
+    /// on the host only, so one timer answers for the session. When it
+    /// runs out it sends the answer as a press would: a blocking dialog's
+    /// as `Command::AnswerBlockingDialog` for the dialog open, a
+    /// non-modal one's as `Command::AnswerNonModalPrompt` for its prompt,
+    /// and the first answer in the host's tick order wins on every peer.
+    /// A non-modal one's waits while the lot takes no such answer (a
+    /// modal dialog's tick not yet run again), so it does not run out
+    /// into a command every peer ignores. [`Game::auto_answer_held`]
+    /// holds either.
     pub(super) fn coop_runs_auto_answer(&self) -> bool {
         self.coop.is_active()
-            && self.hud.has_non_modal_dialog()
-            && self.lot.takes_non_modal_answer()
+            && self.coop.is_host()
+            && (self.lot.asking().is_some()
+                || (self.hud.has_non_modal_dialog() && self.lot.takes_non_modal_answer()))
     }
 
     /// Whether something in front of the simulation dialog holds its

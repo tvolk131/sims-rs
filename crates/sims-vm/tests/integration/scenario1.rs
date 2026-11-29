@@ -87,6 +87,34 @@ fn inputs() -> Option<(PathBuf, PathBuf)> {
     Some((capture, install_root()?))
 }
 
+/// A recording's UserData unpacked under the temporary directory, removed
+/// when dropped (so a run leaves none behind, passing or not).
+struct Unpacked(PathBuf);
+
+impl Unpacked {
+    fn new(archive: &Path, label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("scenario1-{label}-{}", std::process::id()));
+        let unpacked = Self(dir);
+        untar(archive, &unpacked.0);
+        unpacked
+    }
+
+    /// A store holding the unpacked UserData.
+    fn store(&self) -> NeighborhoodStore {
+        let store = NeighborhoodStore::open(&self.0.join("store.redb")).unwrap();
+        store
+            .import_directory("UserData", &self.0.join("UserData"), 0xff)
+            .unwrap();
+        store
+    }
+}
+
+impl Drop for Unpacked {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Unpacks a plain ustar archive (directories and regular files) under
 /// `into`.
 fn untar(archive: &Path, into: &Path) {
@@ -203,15 +231,11 @@ fn magic_town_round_trip_matches_the_recording() {
     let Some((capture, root)) = inputs() else {
         return;
     };
-    let scratch = std::env::temp_dir().join(format!("scenario1-{}", std::process::id()));
-    untar(
+    let departed_data = Unpacked::new(
         &capture.join("seg1k-lot96/userdata/after-departure.tar"),
-        &scratch,
+        "departed",
     );
-    let store = NeighborhoodStore::open(&scratch.join("store.redb")).unwrap();
-    store
-        .import_directory("UserData", &scratch.join("UserData"), 0xff)
-        .unwrap();
+    let store = departed_data.store();
 
     // The home lot as the departure saved it, with the hole's Jump In's
     // request (routine 17 saved the traveler's state in neighbor 33).
@@ -306,6 +330,48 @@ fn magic_town_round_trip_matches_the_recording() {
         Frames::default(),
     )
     .unwrap();
+    // The neighborhood the trip home wrote, against the recording's after
+    // the return (seg1s's UserData): family 0's friend count is the
+    // traveler's, whom the visit held in family 0; data word 2, the
+    // tutorial's lot, stays 0. Every family's record is the recording's
+    // but for flag bit 3, which the house save clears (0x428762) and the
+    // original's family web page export, not ported, sets again with bit 4
+    // (0x4f26cf -> 0x4e2e4c): the household's 25 is 17 here.
+    let native = Unpacked::new(
+        &capture.join("seg1s-lot5/userdata/after-return.tar"),
+        "returned",
+    )
+    .store()
+    .load_neighborhood("UserData")
+    .unwrap()
+    .unwrap();
+    let ours = store.load_neighborhood("UserData").unwrap().unwrap();
+    assert_eq!(ours.data, native.data);
+    assert_eq!((ours.families[&0].friends, ours.data[2]), (2, 0));
+    let web_page = sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+    assert_eq!(native.families[&5].flags, 25);
+    let record = |family: &sims_formats::neighborhood::Family| {
+        (
+            family.house,
+            family.budget,
+            family.architecture_value,
+            family.friends,
+            family.flags & !web_page,
+            family.members.clone(),
+        )
+    };
+    assert_eq!(
+        ours.families
+            .iter()
+            .map(|(&id, f)| (id, record(f)))
+            .collect::<Vec<_>>(),
+        native
+            .families
+            .iter()
+            .map(|(&id, f)| (id, record(f)))
+            .collect::<Vec<_>>(),
+    );
+
     // The home lot at its first entry after the trip (seg1r's end, seg1s's
     // baseline): the departure's tick and streams, the C runtime's stream
     // on from the visit's through the house's reread, and the budget the

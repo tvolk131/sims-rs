@@ -404,9 +404,10 @@ impl Game {
             self.blink_dirty = true;
         }
         if self.coop.is_active_or_starting() {
-            // In co-op only a non-modal dialog's timer runs: when it runs
-            // out it sends the answer as a command, as a press would, and
-            // the first answer in tick order wins on every peer.
+            // In co-op only the host's timer runs, for a blocking dialog
+            // or a non-modal one: when it runs out it sends the answer as
+            // a command, as a press would, and the first answer in tick
+            // order wins on every peer.
             if self.coop_runs_auto_answer()
                 && !self.auto_answer_held()
                 && let Some((caller, status, modal)) = self.hud.take_auto_answer(self.clock_us)

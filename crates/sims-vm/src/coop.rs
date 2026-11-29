@@ -461,6 +461,66 @@ pub struct CoopVmContext {
     /// (such as [`Lot::coop_pie_menu`]) so check trees see that exact player's
     /// selected Sim and camera rotation.
     pub(crate) active_player_override: Option<PlayerId>,
+    /// The identity of each dialog that does not stop the game shown now
+    /// ([`NonModalPrompts`]).
+    pub non_modal_prompts: NonModalPrompts,
+}
+
+/// The identity of each dialog that does not stop the game shown in co-op,
+/// one per prompt, which [`Command::AnswerNonModalPrompt`] names.
+///
+/// A choice is shown again every tick its caller runs, each time as a new
+/// record with the same operands, so neither the record nor its operands
+/// tell one prompt from the same prompt asked again after an answer. The
+/// table is shared simulation state: after every completed tick (and when
+/// co-op attaches) each caller's first shown record keeps its prompt if it
+/// still has the operands the prompt was for, or takes the next one; an
+/// applied answer ends its caller's prompt, so a record shown after it,
+/// even with the same operands, is a new prompt that a late answer does
+/// not reach. Every peer applies the same batches to the same records, so
+/// every peer numbers them alike; the table is in the co-op fingerprint
+/// and the co-op snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NonModalPrompts {
+    /// The last prompt given (0 before the first).
+    last: u64,
+    /// Each caller's shown prompt: the operands it was for and its number.
+    shown: BTreeMap<u16, ([u8; 8], u64)>,
+}
+
+impl NonModalPrompts {
+    /// The prompt `caller` shows, if it still shows `operands`.
+    pub fn prompt(&self, caller: u16, operands: [u8; 8]) -> Option<u64> {
+        self.shown
+            .get(&caller)
+            .filter(|(shown, _)| *shown == operands)
+            .map(|&(_, prompt)| prompt)
+    }
+
+    /// Brings the table up to `shown` (the records shown now, in the
+    /// registry's order).
+    fn sync(&mut self, shown: &[crate::NonModalDialog]) {
+        let mut next = BTreeMap::new();
+        for dialog in shown {
+            if next.contains_key(&dialog.caller) {
+                continue;
+            }
+            let prompt = match self.shown.get(&dialog.caller) {
+                Some(&(operands, prompt)) if operands == dialog.operands => prompt,
+                _ => {
+                    self.last = self.last.saturating_add(1);
+                    self.last
+                }
+            };
+            next.insert(dialog.caller, (dialog.operands, prompt));
+        }
+        self.shown = next;
+    }
+
+    /// Ends `caller`'s prompt: it was answered.
+    fn answered(&mut self, caller: u16) {
+        self.shown.remove(&caller);
+    }
 }
 
 impl CoopVmContext {
@@ -480,6 +540,7 @@ impl CoopVmContext {
             build_prices: BuildPrices::default(),
             play_mode: false,
             active_player_override: None,
+            non_modal_prompts: NonModalPrompts::default(),
         }
     }
 
@@ -880,6 +941,8 @@ struct CoopWorldFingerprintTail<'a> {
     /// The people the next draw refreshes the indicators of: the lot
     /// snapshot carries them (`Saved` format 11).
     indicator_queues: &'a sims_sim::IndicatorQueues,
+    /// The non-modal prompt table ([`NonModalPrompts`]).
+    non_modal_prompts: Option<&'a NonModalPrompts>,
 }
 
 /// Writes fixed session globals (`Free Will` 30, `Machine Level` 33,
@@ -1060,6 +1123,7 @@ fn apply_session_command(
         Command::SelectPerson { .. }
         | Command::AnswerBlockingDialog { .. }
         | Command::AnswerNonModalDialog { .. }
+        | Command::AnswerNonModalPrompt { .. }
         | Command::SimActionPick { .. }
         | Command::SimActionCancel { .. }
         | Command::BuyBuild(_) => {
@@ -1204,6 +1268,7 @@ impl Lot {
         self.disable_coop_tutorial_and_help();
         self.sanitize_session_selections(&mut ctx.session);
         self.sync_world_from_session(&mut ctx, true)?;
+        ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
         self.coop = Some(ctx);
         Ok(())
     }
@@ -1596,6 +1661,7 @@ impl Lot {
                     record_selection_deltas(&before_post, &ctx.session, &mut script_changes);
                     running_session = ctx.session.clone();
                     ctx.pending_speed_sync = false;
+                    ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
 
                     update = Some(upd);
                 }
@@ -1640,6 +1706,15 @@ impl Lot {
             }
         }
 
+        // A batch with no tick (paused, or waiting on a dialog) may still
+        // have answered a prompt: the caller's next shown record, if any,
+        // gets its number now, so it can be answered before the game goes
+        // on. An answer later in the same batch to the prompt just ended
+        // already found none.
+        if !stepped {
+            ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
+        }
+
         // Write our exact sequentially-validated session back to the caller.
         *session = running_session;
         ctx.session = session.clone();
@@ -1664,6 +1739,29 @@ impl Lot {
             world_hash,
             state_fingerprint,
         })
+    }
+
+    /// Answers `caller`'s shown non-modal record if it still has
+    /// `operands`, ending its prompt ([`NonModalPrompts`]).
+    fn answer_non_modal_command(
+        &mut self,
+        ctx: &mut CoopVmContext,
+        caller: u16,
+        operands: [u8; 8],
+        answer: &DialogAnswer,
+    ) -> CoopCommandStatus {
+        match self.answer_non_modal_in_coop(caller, operands, answer.status, answer.text.clone()) {
+            Ok(()) => {
+                ctx.non_modal_prompts.answered(caller);
+                CoopCommandStatus::Applied
+            }
+            // Answered first by another player, closed by its caller, or
+            // shown again with other operands.
+            Err(NonModalAnswerError::NotShown { .. } | NonModalAnswerError::Replaced { .. }) => {
+                CoopCommandStatus::IgnoredBySession(CommandIgnoreReason::DialogAlreadyAnswered)
+            }
+            Err(err) => CoopCommandStatus::Refused(err.to_string()),
+        }
     }
 
     fn execute_single_coop_command(
@@ -1973,22 +2071,28 @@ impl Lot {
                 if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
                     return CoopCommandStatus::IgnoredWhileDialogPending;
                 }
-                match self.answer_non_modal_in_coop(
-                    *caller,
-                    *operands,
-                    answer.status,
-                    answer.text.clone(),
-                ) {
-                    Ok(()) => CoopCommandStatus::Applied,
-                    // Answered first by another player, closed by its
-                    // caller, or shown again with other operands.
-                    Err(
-                        NonModalAnswerError::NotShown { .. } | NonModalAnswerError::Replaced { .. },
-                    ) => CoopCommandStatus::IgnoredBySession(
-                        CommandIgnoreReason::DialogAlreadyAnswered,
-                    ),
-                    Err(err) => CoopCommandStatus::Refused(err.to_string()),
+                self.answer_non_modal_command(ctx, *caller, *operands, answer)
+            }
+            Command::AnswerNonModalPrompt {
+                prompt,
+                caller,
+                operands,
+                answer,
+            } => {
+                if let Err(status) = apply_session_command(session, stamped) {
+                    return status;
                 }
+                if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
+                    return CoopCommandStatus::IgnoredWhileDialogPending;
+                }
+                // Only the prompt the player saw: not one its caller shows
+                // again after another player's answer, nor another.
+                if ctx.non_modal_prompts.prompt(*caller, *operands) != Some(*prompt) {
+                    return CoopCommandStatus::IgnoredBySession(
+                        CommandIgnoreReason::DialogAlreadyAnswered,
+                    );
+                }
+                self.answer_non_modal_command(ctx, *caller, *operands, answer)
             }
             Command::SimActionPick {
                 sim_id,
@@ -2979,6 +3083,16 @@ impl Lot {
         })
     }
 
+    /// The prompt of the dialog that does not stop the game `caller` shows
+    /// in co-op, if it still shows `operands` ([`NonModalPrompts`]): what
+    /// [`Command::AnswerNonModalPrompt`] names. None outside co-op.
+    pub fn coop_non_modal_prompt(&self, caller: u16, operands: [u8; 8]) -> Option<u64> {
+        self.coop
+            .as_ref()?
+            .non_modal_prompts
+            .prompt(caller, operands)
+    }
+
     /// Computes a deterministic 32-byte SHA-256 hash covering `World` (format
     /// 32 + format-8 auxiliary tables) and all `Lot`/co-op continuation inputs
     /// (`frames`, `portrait_anchor`, `build_prices`, `answers`, `replay_view`,
@@ -3048,6 +3162,7 @@ impl Lot {
             frozen_dialog_digest,
             pending_speed_sync: self.coop.as_ref().is_some_and(|c| c.pending_speed_sync),
             indicator_queues: &w.indicator_queues,
+            non_modal_prompts: self.coop.as_ref().map(|c| &c.non_modal_prompts),
         };
         let mut hasher = Sha256::new();
         hasher.update(COOP_WORLD_HASH_DOMAIN);
@@ -3065,7 +3180,7 @@ impl Lot {
     /// metadata) suitable for `sims_net::LockstepNode::send_snapshot` (mid-game
     /// join and drift resync).
     pub fn coop_snapshot_bytes(&self) -> Result<Vec<u8>, SaveError> {
-        let saved_bytes = self.save()?.encode();
+        let saved_bytes = self.save_for_coop()?.encode();
         let meta = match self.coop.as_ref() {
             Some(ctx) => CoopSnapshotMeta {
                 activity_owners: ctx.activity_owners.clone(),
@@ -3099,6 +3214,14 @@ impl Lot {
         out.extend_from_slice(COOP_SNAPSHOT_MAGIC);
         out.extend_from_slice(&COOP_SNAPSHOT_VERSION.to_le_bytes());
         out.extend_from_slice(&body);
+        // The non-modal prompt table follows the envelope, so a snapshot
+        // written before it had one still decodes (the table is then
+        // rebuilt from the shown records).
+        if let Some(ctx) = self.coop.as_ref() {
+            let prompts = postcard::to_allocvec(&ctx.non_modal_prompts)
+                .map_err(|e| SaveError::Format(format!("encoding co-op snapshot: {e}")))?;
+            out.extend_from_slice(&prompts);
+        }
         Ok(out)
     }
 
@@ -3163,7 +3286,7 @@ impl Lot {
             return Err(SaveError::Format(format!("a co-op fork is refused: {why}")));
         }
         Ok(CoopFork {
-            saved: self.save()?,
+            saved: self.save_for_coop()?,
             ctx: self.coop.clone().expect("co-op is attached"),
         })
     }
@@ -3208,7 +3331,7 @@ impl Lot {
     ) -> Result<(), SaveError> {
         // 1. Validate envelope, `Saved` payload, and dialog consistency BEFORE
         //    mutating `self`.
-        let (saved_bytes, meta) = if bytes.starts_with(COOP_SNAPSHOT_MAGIC) {
+        let (saved_bytes, meta, non_modal_prompts) = if bytes.starts_with(COOP_SNAPSHOT_MAGIC) {
             let Some((header, body)) = bytes.split_first_chunk::<8>() else {
                 return Err(SaveError::Format("truncated co-op snapshot header".into()));
             };
@@ -3220,13 +3343,20 @@ impl Lot {
             }
             let (env, rest): (CoopSnapshotEnvelope, _) =
                 postcard::take_from_bytes(body).map_err(|e| SaveError::Format(e.to_string()))?;
-            if !rest.is_empty() {
-                return Err(SaveError::Format(format!(
-                    "unexpected {} trailing bytes in co-op snapshot",
-                    rest.len()
-                )));
-            }
-            (env.saved_bytes, env.meta)
+            let non_modal_prompts = if rest.is_empty() {
+                None
+            } else {
+                let (prompts, rest): (NonModalPrompts, _) = postcard::take_from_bytes(rest)
+                    .map_err(|e| SaveError::Format(e.to_string()))?;
+                if !rest.is_empty() {
+                    return Err(SaveError::Format(format!(
+                        "unexpected {} trailing bytes in co-op snapshot",
+                        rest.len()
+                    )));
+                }
+                Some(prompts)
+            };
+            (env.saved_bytes, env.meta, non_modal_prompts)
         } else {
             if !session.open_dialogs.is_empty() {
                 return Err(SaveError::Format(
@@ -3249,6 +3379,7 @@ impl Lot {
                     build_prices: self.default_coop_build_prices(),
                     play_mode: false,
                 },
+                None,
             )
         };
 
@@ -3357,6 +3488,11 @@ impl Lot {
             ctx.portrait_anchor = meta.portrait_anchor;
             ctx.build_prices = meta.build_prices;
             ctx.play_mode = meta.play_mode;
+            ctx.non_modal_prompts = non_modal_prompts.clone().unwrap_or_else(|| {
+                let mut prompts = NonModalPrompts::default();
+                prompts.sync(&self.non_modal_dialogs());
+                prompts
+            });
             self.coop = Some(ctx);
 
             // If the snapshot was captured while a blocking dialog or special
@@ -4055,6 +4191,7 @@ mod tests {
             buy_redo: Vec::new(),
             buy_orphans: Vec::new(),
             active_buy_cursor: None,
+            declined_trip: None,
             build_undo: Vec::new(),
             build_redo: Vec::new(),
             undo_order: Vec::new(),
@@ -4461,6 +4598,186 @@ mod tests {
                 .all(|r| r.status != 1),
             "the peer's answer took the record"
         );
+    }
+
+    /// `Command::AnswerNonModalPrompt`: a prompt keeps its identity while
+    /// it is shown, the same record asked again after an answer is a new
+    /// prompt, a late answer to the old one is ignored on every peer, and
+    /// the table travels in the co-op snapshot and the fingerprint.
+    #[test]
+    fn a_late_answer_does_not_reach_the_same_prompt_asked_again() {
+        use sims_sim::Dialog;
+        let (mut program, catalog, mut world) = run_expr_world();
+        for chunk in 1..=4 {
+            program
+                .libraries
+                .get_mut(&0)
+                .unwrap()
+                .definitions
+                .insert(chunk, [0; crate::DEFINITION_WORDS]);
+        }
+        for obj in world.objects.values_mut() {
+            obj.set_flags(SCHEDULER_READY, false);
+        }
+        // The same non-modal Yes/No prompt twice: once answered, the
+        // second is what its caller asking again leaves shown.
+        let operands = [0, 0, 0, 0, 0, 1, 0, 0x80];
+        for _ in 0..2 {
+            world.dialogs.records.push(Dialog {
+                caller: 40,
+                operands,
+                status: 0,
+            });
+        }
+        let frames = || Frames::parse("none").unwrap();
+        let mut host_lot =
+            synthetic_coop_lot(program.clone(), catalog.clone(), world.clone(), frames());
+        let mut peer_lot = synthetic_coop_lot(program.clone(), catalog.clone(), world, frames());
+        let mut session = two_player_session(Some(10), Some(20));
+        let mut peer_session = session.clone();
+        for lot in [&mut host_lot, &mut peer_lot] {
+            lot.attach_coop_context(
+                CoopVmContext::new(session.clone())
+                    .with_frames(frames())
+                    .with_play_mode(true),
+            )
+            .expect("attach");
+            assert_eq!(
+                lot.coop_non_modal_prompt(40, operands),
+                None,
+                "not shown yet"
+            );
+        }
+        let epoch = session.epoch;
+        let batch = |tick: u64, commands: Vec<(u32, Command)>| TickBatch {
+            epoch,
+            tick: Tick(tick),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: commands
+                .into_iter()
+                .enumerate()
+                .map(|(sequence, (player, command))| StampedCommand {
+                    tick: Tick(tick),
+                    sequence: sequence as u32,
+                    issuer: PlayerId(player),
+                    command,
+                })
+                .collect(),
+        };
+        let answer = |prompt: u64, status: u8| Command::AnswerNonModalPrompt {
+            prompt,
+            caller: 40,
+            operands,
+            answer: sims_net::DialogAnswer {
+                status,
+                bitmap_id: None,
+                text: None,
+            },
+        };
+        type Peer<'a> = (&'a mut Lot, &'a mut SessionState);
+        let run = |host: Peer<'_>, peer: Peer<'_>, tick: u64, commands: Vec<(u32, Command)>| {
+            let (host_lot, session) = host;
+            let (peer_lot, peer_session) = peer;
+            let b = batch(tick, commands);
+            let h = host_lot
+                .apply_coop_batch(&session.apply_batch(&b).unwrap(), session)
+                .unwrap();
+            let p = peer_lot
+                .apply_coop_batch(&peer_session.apply_batch(&b).unwrap(), peer_session)
+                .unwrap();
+            assert_eq!(h.state_fingerprint, p.state_fingerprint);
+            let statuses: Vec<_> = h.command_results.iter().map(|(_, s)| s.clone()).collect();
+            let peer: Vec<_> = p.command_results.iter().map(|(_, s)| s.clone()).collect();
+            assert_eq!(statuses, peer);
+            (
+                statuses,
+                host_lot.coop_non_modal_prompt(40, operands),
+                host_lot.world().dialogs.records.clone(),
+            )
+        };
+        let ignored =
+            CoopCommandStatus::IgnoredBySession(CommandIgnoreReason::DialogAlreadyAnswered);
+
+        // Tick 1 shows both; the caller's first is its prompt.
+        let (_, first, _) = run(
+            (&mut host_lot, &mut session),
+            (&mut peer_lot, &mut peer_session),
+            1,
+            Vec::new(),
+        );
+        let first = first.expect("a prompt");
+        // Tick 2: a prompt never given is ignored; the shown one keeps its
+        // identity across a tick that answers nothing.
+        let (statuses, kept, _) = run(
+            (&mut host_lot, &mut session),
+            (&mut peer_lot, &mut peer_session),
+            2,
+            vec![(2, answer(first + 7, 3))],
+        );
+        assert_eq!(statuses, vec![ignored.clone()]);
+        assert_eq!(kept, Some(first));
+        // Tick 3: the host's answer wins; the peer's in the same batch, for
+        // the prompt it saw, finds it answered; the record asked again is
+        // a new prompt once the tick runs.
+        let (statuses, second, records) = run(
+            (&mut host_lot, &mut session),
+            (&mut peer_lot, &mut peer_session),
+            3,
+            vec![(1, answer(first, 2)), (2, answer(first, 3))],
+        );
+        assert_eq!(statuses, vec![CoopCommandStatus::Applied, ignored.clone()]);
+        let second = second.expect("the prompt asked again");
+        assert_ne!(second, first);
+        assert_eq!(records.iter().map(|r| r.status).collect::<Vec<_>>(), [2, 1]);
+        // Tick 4: the peer's late answer to the first prompt does not
+        // answer the same record asked again.
+        let (statuses, still, records) = run(
+            (&mut host_lot, &mut session),
+            (&mut peer_lot, &mut peer_session),
+            4,
+            vec![(2, answer(first, 3))],
+        );
+        assert_eq!(statuses, vec![ignored]);
+        assert_eq!(still, Some(second));
+        assert_eq!(records.iter().map(|r| r.status).collect::<Vec<_>>(), [2, 1]);
+
+        // A joiner restores the table from the snapshot, and the
+        // fingerprint (which holds it) matches.
+        let fingerprint = host_lot.coop_state_fingerprint(&session);
+        let snap = host_lot.coop_snapshot_bytes().expect("snapshot");
+        let mut joiner =
+            synthetic_coop_lot(program.clone(), catalog.clone(), World::empty(), frames());
+        joiner
+            .restore_coop_snapshot_verified(&snap, session.clone(), fingerprint)
+            .expect("restore with the prompt table");
+        assert_eq!(joiner.coop_non_modal_prompt(40, operands), Some(second));
+        // Without the table (a snapshot written before it), it is rebuilt
+        // from the shown records, with numbers of its own.
+        let envelope_len = snap.len()
+            - postcard::to_allocvec(&host_lot.coop.as_ref().unwrap().non_modal_prompts)
+                .unwrap()
+                .len();
+        let mut old = synthetic_coop_lot(program, catalog, World::empty(), frames());
+        old.restore_coop_snapshot(&snap[..envelope_len], session.clone())
+            .expect("restore without the prompt table");
+        assert_eq!(old.coop_non_modal_prompt(40, operands), Some(1));
+        assert_ne!(
+            old.coop_world_hash(),
+            joiner.coop_world_hash(),
+            "the fingerprint holds the table"
+        );
+
+        // The answer to the prompt shown is taken.
+        let (statuses, gone, records) = run(
+            (&mut host_lot, &mut session),
+            (&mut peer_lot, &mut peer_session),
+            5,
+            vec![(2, answer(second, 3))],
+        );
+        assert_eq!(statuses, vec![CoopCommandStatus::Applied]);
+        assert_eq!(gone, None);
+        assert_eq!(records.iter().map(|r| r.status).collect::<Vec<_>>(), [2, 3]);
     }
 
     #[test]

@@ -406,6 +406,12 @@ pub struct Lot {
     /// native single-cursor ownership and preventing retired/cross-lot
     /// [`BuyCursor`] handles from touching objects owned by this lot.
     pub(crate) active_buy_cursor: Option<ActiveBuyCursor>,
+    /// The trip the shell declined while the world could not drop it
+    /// ([`Lot::set_declined_trip`]): the request stays in the world, but a
+    /// save made to keep ([`Lot::save`]) drops it as
+    /// [`Lot::cancel_trip_request`] would. A co-op snapshot or fork keeps
+    /// it, as the peers' worlds hold it too.
+    pub(crate) declined_trip: Option<sims_sim::TripRequest>,
     /// Committed Build Mode operations available for Undo.
     pub(crate) build_undo: Vec<crate::BuildHistory>,
     /// Undone Build Mode operations available for Redo.
@@ -732,12 +738,15 @@ impl std::error::Error for OrderError {}
 /// is 1.
 pub(crate) fn residential(world: &World, program: &Program) -> bool {
     let lot = world.globals.get(10).copied().unwrap_or(0);
-    let zoning = if lot == 0 {
-        1
+    lot_zoning(program, lot) == Some(1)
+}
+
+pub(crate) fn lot_zoning(program: &Program, lot: i16) -> Option<i32> {
+    if lot == 0 {
+        Some(1)
     } else {
-        program.zoning.get(&lot).copied().unwrap_or(0)
-    };
-    zoning == 1
+        program.zoning.get(&lot).copied()
+    }
 }
 
 /// Reads a house's simulator state onto the lot being loaded, as `0x46cfb3`
@@ -1604,8 +1613,8 @@ impl Lot {
             // loaded house is announced, which asks for the indicators once
             // more and clears the selected Sim. 17 and 18: the funds are set
             // again and the family's first member is selected. 19: the game
-            // goes to live mode. 20 changes nothing here. 21 and 22: the
-            // waiting rooms are counted and the interface's wait check
+            // enters the lot's panel mode. 20 changes nothing here. 21 and
+            // 22: the waiting rooms are counted and the interface's wait check
             // clears global 12.
             if load.stopped.is_none() {
                 let made = interpreter.ensure_indicators(&mut world)?.is_some();
@@ -1617,9 +1626,15 @@ impl Lot {
                     residents: &residents,
                     zoning: &program.zoning,
                 })?;
+                let edit = crate::lifecycle::apply_vacant_zoned_load(&interpreter, &mut world)?;
                 let made_again = interpreter.announce_house(&mut world)?.is_some();
                 let sim = interpreter.select_resident(&mut world, budget, members)?;
-                interpreter.go_live(&mut world)?;
+                if edit {
+                    // 0x4f2520 -> 0x4ce44f: the shared tail opens the Buy panel.
+                    interpreter.set_mode(&mut world, PanelMode::Buy)?;
+                } else {
+                    interpreter.go_live(&mut world)?;
+                }
                 let counted = interpreter.before_frame(&mut world)?.len();
                 load.finished = Some(Finished {
                     indicators_made: made || made_again,
@@ -1681,6 +1696,7 @@ impl Lot {
             buy_redo: Vec::new(),
             buy_orphans: Vec::new(),
             active_buy_cursor: None,
+            declined_trip: None,
             build_undo: Vec::new(),
             build_redo: Vec::new(),
             undo_order: Vec::new(),
@@ -4009,12 +4025,7 @@ impl Lot {
     /// The current lot's zoning code (`0x42b9e3`: 1 residential, 2 community/
     /// Studio Town, 0 unzoned; lot 0 returns 1).
     pub fn lot_zoning(&self) -> Option<i32> {
-        let lot = self.lot_id();
-        if lot == 0 {
-            Some(1)
-        } else {
-            self.program.zoning.get(&lot).copied()
-        }
+        lot_zoning(&self.program, self.lot_id())
     }
 
     /// Updates lot global 30 (`Free Will`, `0x432220..0x432242` ->
@@ -4227,6 +4238,7 @@ mod tests {
             buy_redo: Vec::new(),
             buy_orphans: Vec::new(),
             active_buy_cursor: None,
+            declined_trip: None,
             build_undo: Vec::new(),
             build_redo: Vec::new(),
             undo_order: Vec::new(),

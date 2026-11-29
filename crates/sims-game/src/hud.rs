@@ -2206,6 +2206,13 @@ impl Hud {
         }
     }
 
+    /// Drops the text read for each non-modal dialog shown: after a
+    /// snapshot restore the same record (caller and operands) may show
+    /// other text, read again from the restored world.
+    pub fn forget_non_modal_text(&mut self) {
+        self.non_modal_read.clear();
+    }
+
     /// The non-modal dialog of `key` (its caller and operands) was answered
     /// (in co-op, when the command ran): its widget and the text read for
     /// it go, as `0x4370be` destroys it, so the caller's next identical

@@ -1543,6 +1543,11 @@ impl StoredNeighborhood {
             let Some(stored) = self.families.get_mut(&id) else {
                 continue;
             };
+            if id == 0
+                && let Some(funds) = world.family_zero_funds
+            {
+                stored.budget = funds;
+            }
             stored.house = live_family.house;
             stored.members = live_family.members.clone();
             stored.friends = if live_family.stale {

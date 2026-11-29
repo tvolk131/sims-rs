@@ -8,7 +8,7 @@ use sims_sim::{
     DEFAULT_ARCH_VALUE_MULTIPLIER, FAMILY_FLAG_BIT_3, FAMILY_FLAG_NEW_MOVE_IN, NeighborhoodStore,
     StoredNeighborhood,
 };
-use sims_vm::boot::Frames;
+use sims_vm::boot::{Frames, Lot};
 use sims_vm::lifecycle::{
     LifecycleError, bulldoze, enter_lot, evict, lot_price, move_in, move_in_with_multiplier,
     save_and_leave_lot,
@@ -47,6 +47,97 @@ fn install() -> Option<PathBuf> {
             None
         }
     }
+}
+
+fn assert_vacant_edit_load(lot: &Lot, zone: i32) {
+    let world = lot.world();
+    assert_eq!(lot.lot_zoning(), Some(zone));
+    assert_eq!(world.globals[9], 0);
+    assert_eq!((world.globals[0], world.globals[5]), (10, 0));
+    assert_eq!(world.globals[32], 1);
+    assert!(!world.paused());
+    assert_eq!(lot.mode(), sims_vm::PanelMode::Buy);
+    let reset_objects: Vec<_> = world
+        .objects
+        .values()
+        .filter(|object| {
+            lot.catalog().object(object.guid).is_some_and(|def| {
+                lot.program()
+                    .definition(def.resource, def.chunk)
+                    .is_some_and(|words| words[98] == 1)
+            })
+        })
+        .collect();
+    assert!(!reset_objects.is_empty());
+    // The clean-up restarts each of these objects without a first turn.
+    for object in reset_objects {
+        assert_eq!(object.countdown(), Some(-1), "object {}", object.id);
+    }
+}
+
+#[test]
+fn vacant_zoned_lots_clean_up_on_file_load_first_entry_and_reopening() {
+    let Some(root) = super::common::install_root() else {
+        return;
+    };
+    let db = TempDb::new("vacant-zoned");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    let neighborhood = root.join("UserData");
+    store
+        .import_directory("UserData", &neighborhood, 0xff)
+        .unwrap();
+    let mut stored = store.load_neighborhood("UserData").unwrap().unwrap();
+    stored.families.get_mut(&0).unwrap().budget = 125;
+    store.save_neighborhood("UserData", &stored).unwrap();
+
+    for (house, zone) in [(2, 1), (58, 2)] {
+        let path = neighborhood.join(format!("Houses/House{house:02}.iff"));
+        let lot = Lot::load(&root, &path, &[3], Frames::default()).unwrap();
+        assert_vacant_edit_load(&lot, zone);
+        if zone == 2 {
+            let edit = sims_vm::travel::open_destination_for_edit(
+                &root,
+                &store,
+                "UserData",
+                house,
+                &[3],
+                Frames::default(),
+            )
+            .unwrap();
+            assert_vacant_edit_load(&edit, zone);
+        }
+
+        let mut lot = enter_lot(&root, &store, "UserData", house, &[3], Frames::default()).unwrap();
+        assert_vacant_edit_load(&lot, zone);
+        assert_eq!(lot.world().family_zero_funds, Some(0));
+        lot.set_hour(21).unwrap();
+        save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+        let reopened =
+            enter_lot(&root, &store, "UserData", house, &[3], Frames::default()).unwrap();
+        assert_vacant_edit_load(&reopened, zone);
+    }
+    let stored = store.load_neighborhood("UserData").unwrap().unwrap();
+    assert_eq!(stored.families[&0].budget, 0);
+}
+
+#[test]
+fn occupied_zoned_lot_keeps_its_clock_and_loads_residents() {
+    let Some(root) = super::common::install_root() else {
+        return;
+    };
+    let lot = Lot::load(
+        &root,
+        &root.join("UserData/Houses/House05.iff"),
+        &[3],
+        Frames::default(),
+    )
+    .unwrap();
+    let world = lot.world();
+    assert_eq!(lot.lot_zoning(), Some(1));
+    assert_eq!(world.globals[9], 5);
+    assert_eq!((world.globals[0], world.globals[5]), (6, 30));
+    assert_eq!(world.globals[32], 0);
+    assert_eq!(world.residents().len(), 3);
 }
 
 /// Builds a minimal valid IFF file containing a single `SIMI` chunk (version 65)

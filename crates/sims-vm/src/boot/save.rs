@@ -33,16 +33,16 @@ use sims_sim::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Earliest [`Saved::encode`] layout version supported by the explicit forward
-/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 11`).
+/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 12`).
 pub const MIN_FORMAT: u32 = 6;
 
 /// The version of [`Saved::encode`]'s layout: the fields of [`Saved`],
 /// their order and their types (postcard is not self-describing). Bump it
 /// in the commit that changes any of them. The world inside is versioned
 /// by [`sims_sim::SNAPSHOT_FORMAT`], which is written too. Formats in
-/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=11`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
+/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=12`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
 /// are upgraded deterministically through [`SAVED_MIGRATIONS`]; older (`< 6`),
-/// future (`> 11`), or mismatched world-format saves are refused cleanly. Layout 2
+/// future (`> 12`), or mismatched world-format saves are refused cleanly. Layout 2
 /// keeps each pending dialog answer's bitmap ID ([`crate::Answer`]); layout 3
 /// kept the pre-resolved house view centre; layout 4 keeps the house file's saved
 /// floor rotation baseline (`HOUS 0` `camera_direction & 3`); layout 5
@@ -60,14 +60,18 @@ pub const MIN_FORMAT: u32 = 6;
 /// [`SpecialPanelResponse`]s for `Dialog` kinds `5..=15`; layout 10 keeps the
 /// per-family `FAMI` flags (`World::family_flags`) omitted from
 /// [`World::encode`]; layout 11 keeps the interface's indicator refresh
-/// queues (`World::indicator_queues`), omitted from it too.
+/// queues (`World::indicator_queues`), omitted from it too; layout 12 keeps
+/// the trip Generic Sims Call 17 asked for and the shell has not carried
+/// out (`World::trip_request`) and the frame that asked
+/// (`World::trip_request_tail`), so a lot saved between the call and the
+/// departure goes on to the same trip, with the same tail.
 ///
 /// **A new format also bumps `sims_net::PROTOCOL_VERSION`.** A co-op host
 /// sends the lot as a [`Saved`], so a joiner on an older format would
 /// reject it after the handshake; the protocol bump turns it away at the
 /// handshake with a message instead. The same holds for a change to what
 /// the co-op world fingerprint covers (`crate::coop`).
-pub const FORMAT: u32 = 11;
+pub const FORMAT: u32 = 12;
 
 /// Historical `Answers` layout in [`Saved`] format 6 (before `choices_after`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -427,7 +431,7 @@ pub fn queues_saved_before_kept(world: &World) -> sims_sim::IndicatorQueues {
 
 fn migrate_v10_to_v11(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
     let v10: SavedV10 = decode_postcard_exact(record, 10, body)?;
-    let v11 = Saved {
+    let v11 = SavedV11 {
         world: v10.world,
         ticks: v10.ticks,
         start: v10.start,
@@ -477,6 +481,100 @@ fn migrate_v10_to_v11(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
     })
 }
 
+/// Historical [`Saved`] layout 11 (before format-12 `trip_request` and
+/// `trip_request_tail`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedV11 {
+    world: World,
+    ticks: u32,
+    start: u32,
+    answers: Answers,
+    fresh: BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: [u8; 32],
+    view_centre: Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: String,
+    character_names: BTreeMap<u32, String>,
+    lot_name: String,
+    lot_description: String,
+    deletion_epoch: u64,
+    generated_portrait_2002: BTreeSet<PortraitFile>,
+    made_portrait_head: BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: BTreeSet<u32>,
+    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: BTreeSet<u16>,
+    scratch_ptr_set_to_next: BTreeSet<u16>,
+    scratch_ptr_expression: BTreeSet<u16>,
+    scratch_ptr_arg_slot: BTreeSet<u16>,
+    runtime_added_suits: Vec<String>,
+    suit_scan_cache: Option<Vec<String>>,
+    special_panels: SpecialPanels,
+    special_panel_responses: VecDeque<SpecialPanelResponse>,
+    family_flags: Option<BTreeMap<i32, u32>>,
+    indicator_queues: sims_sim::IndicatorQueues,
+}
+
+/// A layout-11 save holds no trip request: as before, a lot saved between
+/// the call and the departure goes on with none.
+fn migrate_v11_to_v12(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
+    let v11: SavedV11 = decode_postcard_exact(record, 11, body)?;
+    let v12 = Saved {
+        world: v11.world,
+        ticks: v11.ticks,
+        start: v11.start,
+        answers: v11.answers,
+        fresh: v11.fresh,
+        view_rotation: v11.view_rotation,
+        answered: v11.answered,
+        house: v11.house,
+        family: v11.family,
+        loaded: v11.loaded,
+        view_centre: v11.view_centre,
+        floor_rotation: v11.floor_rotation,
+        replay_view: v11.replay_view,
+        last_dialog_text: v11.last_dialog_text,
+        character_names: v11.character_names,
+        lot_name: v11.lot_name,
+        lot_description: v11.lot_description,
+        deletion_epoch: v11.deletion_epoch,
+        generated_portrait_2002: v11.generated_portrait_2002,
+        made_portrait_head: v11.made_portrait_head,
+        ambiguous_portraits: v11.ambiguous_portraits,
+        loaded_indexed_skeletons: v11.loaded_indexed_skeletons,
+        loaded_indexed_suits: v11.loaded_indexed_suits,
+        loaded_indexed_suit_bones: v11.loaded_indexed_suit_bones,
+        made_outfits: v11.made_outfits,
+        person_outfits: v11.person_outfits,
+        scratch_ptr_set: v11.scratch_ptr_set,
+        scratch_ptr_set_to_next: v11.scratch_ptr_set_to_next,
+        scratch_ptr_expression: v11.scratch_ptr_expression,
+        scratch_ptr_arg_slot: v11.scratch_ptr_arg_slot,
+        runtime_added_suits: v11.runtime_added_suits,
+        suit_scan_cache: v11.suit_scan_cache,
+        special_panels: v11.special_panels,
+        special_panel_responses: v11.special_panel_responses,
+        family_flags: v11.family_flags,
+        indicator_queues: v11.indicator_queues,
+        trip_request: None,
+        trip_request_tail: None,
+    };
+    postcard::to_allocvec(&v12).map_err(|error| MigrationError::StepFailed {
+        record: record.to_owned(),
+        from: 11,
+        to: 12,
+        detail: error.to_string(),
+    })
+}
+
 fn validate_saved_current(record: &str, body: &[u8]) -> Result<(), MigrationError> {
     let _: Saved = decode_postcard_exact(record, FORMAT, body)?;
     Ok(())
@@ -513,10 +611,16 @@ static SAVED_STEPS: &[MigrationStep] = &[
         description: "add format-11 auxiliary World::indicator_queues (no refreshes; the star pools from where the stars are)",
         apply: migrate_v10_to_v11,
     },
+    MigrationStep {
+        from: 11,
+        to: 12,
+        description: "add format-12 World::trip_request and World::trip_request_tail (none)",
+        apply: migrate_v11_to_v12,
+    },
 ];
 
 /// Registered forward schema migration chain for [`Saved`] (`v6 -> v7 -> v8 -> v9 ->
-/// v10 -> v11`).
+/// v10 -> v11 -> v12`).
 ///
 /// Expects bytes framed with `[layout: u32 LE][postcard body]` (i.e. after
 /// verifying the 4-byte `world_format == sims_sim::SNAPSHOT_FORMAT` header).
@@ -591,6 +695,14 @@ pub struct Saved {
     /// (`World::indicator_queues`, 0x4448a6, 0x444962), omitted from
     /// [`World::encode`].
     pub(crate) indicator_queues: sims_sim::IndicatorQueues,
+    /// Format 12 on: the trip Generic Sims Call 17 asked for that the shell
+    /// has not carried out (`World::trip_request`), and the frame that
+    /// asked (`World::trip_request_tail`), both omitted from
+    /// [`World::encode`]. The original keeps the request in the game object
+    /// and leaves the house the same frame, so it never saves one; the port
+    /// can save between the two (the shell asks for the transport first).
+    pub(crate) trip_request: Option<sims_sim::TripRequest>,
+    pub(crate) trip_request_tail: Option<sims_sim::TripTail>,
 }
 
 /// Why a lot could not be saved or restored.
@@ -651,6 +763,18 @@ impl Saved {
     pub fn set_indicator_queues(&mut self, queues: sims_sim::IndicatorQueues) {
         self.world.indicator_queues = queues.clone();
         self.indicator_queues = queues;
+    }
+
+    /// Drops the pending trip request and the frame that asked for it
+    /// (format 12's fields, and the world's), for a save the trip itself
+    /// writes once it carries the request out: the frozen home lot a
+    /// departure keeps, or the visited lot a trip home or on writes back.
+    /// Nothing is left for the lot to ask again when it is next loaded.
+    pub(crate) fn drop_trip_request(&mut self) {
+        self.trip_request = None;
+        self.trip_request_tail = None;
+        self.world.trip_request = None;
+        self.world.trip_request_tail = None;
     }
 
     /// Save Card lot name (`0x50e1f8..0x50e42c`).
@@ -722,11 +846,13 @@ impl Saved {
             self.world.family_flags = flags.clone();
         }
         self.world.indicator_queues = self.indicator_queues.clone();
+        self.world.trip_request = self.trip_request.clone();
+        self.world.trip_request_tail = self.trip_request_tail;
         self.world.mark_all_frame_storage_dirty();
     }
 
     /// Reads [`Saved::encode`]'s bytes, deterministically migrating supported
-    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11`) forward
+    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12`) forward
     /// through [`SAVED_MIGRATIONS`]. Truncated payloads, trailing bytes,
     /// unsupported layout versions, and mismatched world formats are refused.
     pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -848,8 +974,20 @@ impl Lot {
     /// showed it, so a restored lot runs that tick again and asks again.
     /// Once answered, until that tick runs again, the save keeps the
     /// answer, and the restored lot takes no input before its next step.
+    ///
+    /// A trip the shell declined ([`Lot::set_declined_trip`]) and still
+    /// pending is dropped from the save, with the tokens routine 17 wrote
+    /// for it ([`Lot::cancel_trip_request`]), so a lot loaded from it does
+    /// not carry out the trip refused.
     pub fn save(&self) -> Result<Saved, SaveError> {
-        self.save_inner(None)
+        self.save_inner(None, false)
+    }
+
+    /// The save a co-op snapshot or fork carries: as [`Lot::save`], but a
+    /// declined trip ([`Lot::set_declined_trip`]) stays, as it does in
+    /// every peer's world.
+    pub(crate) fn save_for_coop(&self) -> Result<Saved, SaveError> {
+        self.save_inner(None, true)
     }
 
     /// Like [`Lot::save`], but strips an active unpaid Buy Mode preview
@@ -858,10 +996,14 @@ impl Lot {
     /// unpaid item or `"Tile Cursor"` and never double-deletes a preview
     /// still linked inside a detached surface container.
     pub fn save_without_buy_cursor(&self, cursor: &crate::BuyCursor) -> Result<Saved, SaveError> {
-        self.save_inner(Some(cursor))
+        self.save_inner(Some(cursor), false)
     }
 
-    fn save_inner(&self, cursor: Option<&crate::BuyCursor>) -> Result<Saved, SaveError> {
+    fn save_inner(
+        &self,
+        cursor: Option<&crate::BuyCursor>,
+        keep_declined_trip: bool,
+    ) -> Result<Saved, SaveError> {
         if self.load.finished.is_none() {
             return Err(SaveError::Incomplete);
         }
@@ -929,6 +1071,15 @@ impl Lot {
                     })?;
             }
         }
+        if !keep_declined_trip
+            && let Some(declined) = &self.declined_trip
+            && world
+                .trip_request
+                .as_ref()
+                .is_some_and(|trip| crate::travel::same_trip(declined, trip))
+        {
+            crate::travel::cancel_trip_request_in(&mut world);
+        }
         let generated_portrait_2002 = world.generated_portrait_2002.clone();
         let made_portrait_head = world.made_portrait_head.clone();
         let ambiguous_portraits = world.ambiguous_portraits.clone();
@@ -951,6 +1102,8 @@ impl Lot {
         let suit_scan_cache = world.suit_scan_cache.clone();
         let family_flags = Some(world.family_flags.clone());
         let indicator_queues = world.indicator_queues.clone();
+        let trip_request = world.trip_request.clone();
+        let trip_request_tail = world.trip_request_tail;
         Ok(Saved {
             world,
             ticks: self.ticks,
@@ -988,6 +1141,8 @@ impl Lot {
             special_panel_responses: self.special_panel_responses.clone(),
             family_flags,
             indicator_queues,
+            trip_request,
+            trip_request_tail,
         })
     }
 
@@ -1039,6 +1194,7 @@ impl Lot {
         self.buy_redo.clear();
         self.buy_orphans.clear();
         self.active_buy_cursor = None;
+        self.declined_trip = None;
         self.build_undo.clear();
         self.build_redo.clear();
         self.undo_order.clear();
@@ -1137,6 +1293,8 @@ mod tests {
             deletion_epoch: 0,
             special_panels: SpecialPanels::default(),
             special_panel_responses: VecDeque::new(),
+            trip_request: None,
+            trip_request_tail: None,
         };
         let bytes = saved.encode();
         let decoded = Saved::decode(&bytes).unwrap();
@@ -1269,11 +1427,11 @@ mod tests {
             Err(SaveError::Format(_))
         ));
 
-        // Migrating decode upgrades 6 -> 7 -> 8 -> 9 -> 10 -> 11 deterministically.
+        // Migrating decode upgrades 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 deterministically.
         let (migrated_v6, report_v6) = Saved::decode_with_report(&bytes_v6_replay).unwrap();
         assert_eq!(report_v6.original_version, 6);
         assert_eq!(report_v6.final_version, FORMAT);
-        assert_eq!(report_v6.steps_applied, 5);
+        assert_eq!(report_v6.steps_applied, 6);
         assert!(report_v6.was_migrated());
         assert_eq!(migrated_v6.ticks, 123);
         assert_eq!(migrated_v6.start, 10);
@@ -1346,7 +1504,7 @@ mod tests {
         let (migrated_v7, report_v7) = Saved::decode_with_report(&bytes_v7).unwrap();
         assert_eq!(report_v7.original_version, 7);
         assert_eq!(report_v7.final_version, FORMAT);
-        assert_eq!(report_v7.steps_applied, 4);
+        assert_eq!(report_v7.steps_applied, 5);
         assert_eq!(migrated_v7.answers, v7_answers);
         assert_eq!(migrated_v7.deletion_epoch, 19);
         assert_eq!(migrated_v7.lot_name(), "7 Sim Lane");
@@ -1380,7 +1538,7 @@ mod tests {
         let direct_v6 = SAVED_MIGRATIONS.migrate_bytes("test", &raw_v6).unwrap();
         assert_eq!(direct_v6.original_version, 6);
         assert_eq!(direct_v6.final_version, FORMAT);
-        assert_eq!(direct_v6.steps_applied, 5);
+        assert_eq!(direct_v6.steps_applied, 6);
 
         let mut raw_v8 = FORMAT.to_le_bytes().to_vec();
         raw_v8.extend_from_slice(&canonical_v8[8..]);
@@ -1457,8 +1615,8 @@ mod tests {
 
         let (dec_v6, rep_v6) = Saved::decode_with_report(&v6_bytes).unwrap();
         let (dec_v7, rep_v7) = Saved::decode_with_report(&v7_bytes).unwrap();
-        assert_eq!(rep_v6.steps_applied, 5);
-        assert_eq!(rep_v7.steps_applied, 4);
+        assert_eq!(rep_v6.steps_applied, 6);
+        assert_eq!(rep_v7.steps_applied, 5);
 
         let mut from_v6 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
         let mut from_v7 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
@@ -1554,7 +1712,7 @@ mod tests {
         let (dec6, rep6) = Saved::decode_with_report(&raw_2ddea688).unwrap();
         assert_eq!(rep6.original_version, 6);
         assert_eq!(rep6.final_version, FORMAT);
-        assert_eq!(rep6.steps_applied, 5);
+        assert_eq!(rep6.steps_applied, 6);
         assert_eq!(dec6.ticks, 777);
         assert_eq!(dec6.start, 33);
         assert_eq!(
@@ -1619,7 +1777,7 @@ mod tests {
         let (dec7, rep7) = Saved::decode_with_report(&raw_50106efb).unwrap();
         assert_eq!(rep7.original_version, 7);
         assert_eq!(rep7.final_version, FORMAT);
-        assert_eq!(rep7.steps_applied, 4);
+        assert_eq!(rep7.steps_applied, 5);
         let mut expected_ans7 = Answers::replay(&[Answer::from(2)]);
         expected_ans7.extend_choices_after(&[3, 4]);
         assert_eq!(dec7.ticks, 888);
@@ -1675,7 +1833,7 @@ mod tests {
         let (mut dec8, rep8) = Saved::decode_with_report(&raw_v8).unwrap();
         assert_eq!(rep8.original_version, 8);
         assert_eq!(rep8.final_version, FORMAT);
-        assert_eq!(rep8.steps_applied, 3);
+        assert_eq!(rep8.steps_applied, 4);
         assert_eq!(dec8.ticks, 999);
         assert_eq!(dec8.deletion_epoch, 77);
         assert_eq!(dec8.special_panels, SpecialPanels::default());
@@ -1773,7 +1931,7 @@ mod tests {
         let (from10, rep) = Saved::decode_with_report(&raw_v10).unwrap();
         assert_eq!(rep.original_version, 10);
         assert_eq!(rep.final_version, FORMAT);
-        assert_eq!(rep.steps_applied, 1);
+        assert_eq!(rep.steps_applied, 2);
         assert_eq!(from10.world.hash(), with_stars.hash());
         assert_eq!(from10.world.family_flags, dec10.world.family_flags);
         assert_eq!(from10.special_panels, dec10.special_panels);
@@ -1802,6 +1960,110 @@ mod tests {
         assert_eq!(back.indicator_queues, queues);
         assert_eq!(back.world.indicator_queues, queues);
         assert_eq!(back.world.hash(), dec10.world.hash());
+    }
+
+    #[test]
+    fn format_12_keeps_a_pending_trip_request_and_11_migrates_to_none() {
+        let mut world = World::empty();
+        let trip = sims_sim::TripRequest {
+            house: 22,
+            leader_guid: 0x1234_5678,
+            family: 0,
+            caller: 3,
+            saved: vec![7, 9],
+        };
+        let tail = sims_sim::TripTail {
+            depth: 2,
+            tree: 0x1001,
+        };
+        world.trip_request = Some(trip.clone());
+        world.trip_request_tail = Some(tail);
+        let mut saved = bare_saved(world);
+        saved.trip_request = Some(trip.clone());
+        saved.trip_request_tail = Some(tail);
+        let hash = saved.world.hash();
+
+        let back = Saved::decode_strict(&saved.encode()).unwrap();
+        assert_eq!(back.trip_request.as_ref(), Some(&trip));
+        assert_eq!(back.trip_request_tail, Some(tail));
+        assert_eq!(back.world.trip_request.as_ref(), Some(&trip));
+        assert_eq!(back.world.trip_request_tail, Some(tail));
+        assert_eq!(
+            back.world.hash(),
+            hash,
+            "the request is not in the world bytes"
+        );
+
+        // A trip's own save drops the request it carries out.
+        let mut dropped = back.clone();
+        dropped.drop_trip_request();
+        let again = Saved::decode_strict(&dropped.encode()).unwrap();
+        assert_eq!((again.trip_request, again.trip_request_tail), (None, None));
+        assert_eq!(
+            (again.world.trip_request, again.world.trip_request_tail),
+            (None, None)
+        );
+
+        // A layout-11 record (the same fields less the two) migrates with none.
+        let v11 = SavedV11 {
+            world: saved.world.clone(),
+            ticks: saved.ticks,
+            start: saved.start,
+            answers: saved.answers.clone(),
+            fresh: saved.fresh.clone(),
+            view_rotation: saved.view_rotation,
+            answered: saved.answered,
+            house: saved.house,
+            family: saved.family,
+            loaded: saved.loaded,
+            view_centre: saved.view_centre,
+            floor_rotation: saved.floor_rotation,
+            replay_view: saved.replay_view,
+            last_dialog_text: saved.last_dialog_text.clone(),
+            character_names: saved.character_names.clone(),
+            lot_name: saved.lot_name.clone(),
+            lot_description: saved.lot_description.clone(),
+            deletion_epoch: saved.deletion_epoch,
+            generated_portrait_2002: saved.generated_portrait_2002.clone(),
+            made_portrait_head: saved.made_portrait_head.clone(),
+            ambiguous_portraits: saved.ambiguous_portraits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
+            made_outfits: saved.made_outfits.clone(),
+            person_outfits: saved.person_outfits.clone(),
+            scratch_ptr_set: saved.scratch_ptr_set.clone(),
+            scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
+            scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
+            scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
+            runtime_added_suits: saved.runtime_added_suits.clone(),
+            suit_scan_cache: saved.suit_scan_cache.clone(),
+            special_panels: saved.special_panels.clone(),
+            special_panel_responses: saved.special_panel_responses.clone(),
+            family_flags: saved.family_flags.clone(),
+            indicator_queues: saved.indicator_queues.clone(),
+        };
+        let mut raw_v11 = Vec::new();
+        raw_v11.extend_from_slice(&11u32.to_le_bytes());
+        raw_v11.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+        raw_v11.extend_from_slice(&postcard::to_allocvec(&v11).unwrap());
+        let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
+        assert_eq!(
+            (rep.original_version, rep.final_version, rep.steps_applied),
+            (11, FORMAT, 1)
+        );
+        assert_eq!(
+            (from11.trip_request, from11.trip_request_tail),
+            (None, None)
+        );
+        assert_eq!(
+            (&from11.world.trip_request, from11.world.trip_request_tail),
+            (&None, None),
+            "the world's own request goes too"
+        );
+        assert_eq!(from11.world.hash(), hash);
+        // A truncated layout-11 body is refused, not read as layout 12.
+        assert!(Saved::decode(&raw_v11[..raw_v11.len() - 1]).is_err());
     }
 
     #[test]
@@ -1834,7 +2096,17 @@ mod tests {
                 selected: false,
             },
         );
-        let bad = Saved {
+        let bad = bare_saved(world);
+        let bytes = bad.encode();
+        assert!(matches!(Saved::decode(&bytes), Err(SaveError::Format(_))));
+        assert!(matches!(
+            Saved::decode_strict(&bytes),
+            Err(SaveError::Format(_))
+        ));
+    }
+
+    fn bare_saved(world: World) -> Saved {
+        Saved {
             generated_portrait_2002: BTreeSet::new(),
             made_portrait_head: BTreeMap::new(),
             ambiguous_portraits: BTreeSet::new(),
@@ -1871,12 +2143,8 @@ mod tests {
             family_flags: Some(BTreeMap::new()),
             indicator_queues: Default::default(),
             deletion_epoch: 0,
-        };
-        let bytes = bad.encode();
-        assert!(matches!(Saved::decode(&bytes), Err(SaveError::Format(_))));
-        assert!(matches!(
-            Saved::decode_strict(&bytes),
-            Err(SaveError::Format(_))
-        ));
+            trip_request: None,
+            trip_request_tail: None,
+        }
     }
 }
