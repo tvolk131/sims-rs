@@ -39,10 +39,11 @@ pub use light::Light;
 pub use lot::Lot;
 pub use open::{Opened, open_house};
 pub use scene::{
-    PersonAttach, RenderOptions, Stats, draw, draw_held, draw_held_by, draw_held_except,
-    draw_held_with_attach, draw_held_with_options, draw_lot, draw_lot_in_viewport,
-    draw_lot_in_viewport_with_options, draw_lot_with_preview, draw_lot_with_preview_and_options,
-    held_by, holds_person,
+    Highlights, PersonAttach, RenderOptions, Stats, TransientMoving, draw, draw_held, draw_held_by,
+    draw_held_except, draw_held_with_attach, draw_held_with_options, draw_lot,
+    draw_lot_in_viewport, draw_lot_in_viewport_with_options, draw_lot_with_preview,
+    draw_lot_with_preview_and_highlights, draw_lot_with_preview_and_options, draw_with, held_by,
+    holds_person, multi_tile_group,
 };
 
 /// An error with a message saying what failed.

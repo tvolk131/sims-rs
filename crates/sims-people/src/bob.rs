@@ -69,8 +69,9 @@
 //! bob at the world's origin (the matrix stays the identity, 0x58f9f6);
 //! we draw none. The tints the holder's words give the bob's material
 //! (person word 68 bit 0 and word 74 bits 0 and 1, 0x5a1a8f), which a
-//! person's own draw takes too, are not ported. The date and star bobs
-//! were not compared with a capture.
+//! person's own draw takes too, are worked out in [`crate::tint`]; the
+//! draw does not take them yet. The date and star bobs were not compared
+//! with a capture.
 
 use crate::appearance::{Part, load_appearance, load_mesh};
 use crate::assets::Assets;

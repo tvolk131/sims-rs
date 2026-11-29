@@ -273,6 +273,7 @@ pub fn draw_lot_with_band_count(
         None,
         Some(bands.max(1)),
         false,
+        &NO_HIGHLIGHTS,
         |_, _| {},
     )
 }
@@ -621,6 +622,34 @@ fn paint(
     canvas: &mut Canvas,
     pass: Pass,
 ) -> Stats {
+    paint_highlighted(
+        world,
+        lot,
+        assets,
+        camera,
+        viewport,
+        preview,
+        options,
+        canvas,
+        pass,
+        &NO_HIGHLIGHTS,
+    )
+}
+
+/// [`paint`] with the interface's [`Highlights`].
+#[allow(clippy::too_many_arguments)]
+fn paint_highlighted(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    viewport: (u32, u32),
+    preview: Option<(u16, u16)>,
+    options: RenderOptions,
+    canvas: &mut Canvas,
+    pass: Pass,
+    highlights: &Highlights,
+) -> Stats {
     let grass = Grass::new(lot, camera);
     let held = if pass == Pass::All {
         BTreeSet::new()
@@ -643,6 +672,7 @@ fn paint(
         None,
         None,
         false,
+        highlights,
         |_, _| {},
     )
 }
@@ -679,6 +709,7 @@ pub(crate) fn paint_lot_with_env_hook(
         level1_openings,
         None,
         true,
+        &NO_HIGHLIGHTS,
         after_level1_env,
     )
 }
@@ -748,6 +779,7 @@ fn paint_with_precomputed(
     level1_openings: Option<&BTreeMap<Edge, (usize, u16)>>,
     band_override: Option<usize>,
     flush_for_env_hook: bool,
+    highlights: &Highlights,
     mut after_level1_env: impl FnMut(&Canvas, Stats),
 ) -> Stats {
     let time_of_day = world.globals.get(4).copied().unwrap_or(lot.time_of_day);
@@ -767,6 +799,7 @@ fn paint_with_precomputed(
         held,
         band_override,
     );
+    painter.highlights = highlights;
     let top = camera.level.clamp(1, 2);
     for level in 1..=top {
         painter.floors(level);
@@ -837,8 +870,337 @@ pub fn holds_person(world: &World) -> BTreeSet<u16> {
     held_trees(&world.objects, &people)
 }
 
-/// [`holds_person`] for `objects`, of which `people` are the people.
-fn held_trees(objects: &CowMap<u16, Object>, people: &BTreeSet<u16>) -> BTreeSet<u16> {
+/// What the interface changes about how a frame's objects draw, beyond
+/// the lot's own words: [`draw_with`] takes it. The default changes
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Highlights {
+    /// The objects with the full-light flag (object `+0x114` bit 0), which
+    /// the original sets on the object under the pointer when it has
+    /// interactions to offer (`0x48c898..0x48c8cf` → `0x4320da`; with none
+    /// it sets bit 3, the 0.8 light, instead), on every tile of a multi-tile one
+    /// ([`Highlights::point`]). Their sprites draw through the pointer's
+    /// palette (`0x437a9c` → draw context `+0x35` → palette `+0x620`,
+    /// [`crate::canvas::tint_pointed`]) unless they are a blocked Buy Mode
+    /// preview, whose red palette comes first.
+    pub pointed: BTreeSet<u16>,
+    /// Objects that count as moving for now, beyond those whose
+    /// definitions animate ([`TransientMoving`]): they sort with what
+    /// moves, after what stands still. An object in a slot moves with its
+    /// holder, so name the holder.
+    pub moving: BTreeSet<u16>,
+}
+
+impl Highlights {
+    /// Marks `id` pointed as `0x4320da` does: a tile of a multi-tile
+    /// object marks the whole group, its lead (the part's `parent`) and
+    /// every part that names the lead, unless the group is dynamic (its
+    /// type has callback function 8, `0x42344e`, as a puddle's does):
+    /// then the tile alone. `dynamic` says which. The original also starts
+    /// the second of moving of each tile it marks there (`0x434101`); that
+    /// is [`TransientMoving::changed`].
+    pub fn point(&mut self, world: &World, id: u16, dynamic: bool) {
+        self.point_in(&world.objects, id, dynamic);
+    }
+
+    fn point_in(&mut self, objects: &CowMap<u16, Object>, id: u16, dynamic: bool) {
+        if dynamic {
+            if objects.contains_key(&id) {
+                self.pointed.insert(id);
+            }
+        } else {
+            self.pointed.extend(multi_tile_group_in(objects, id));
+        }
+    }
+}
+
+static NO_HIGHLIGHTS: Highlights = Highlights {
+    pointed: BTreeSet::new(),
+    moving: BTreeSet::new(),
+};
+
+/// The parts of the multi-tile object `id` is a tile of (`0x4320da`
+/// walks the lead's part list, `+0x190` then `+0x18c`), or `id` alone.
+pub fn multi_tile_group(world: &World, id: u16) -> BTreeSet<u16> {
+    multi_tile_group_in(&world.objects, id)
+}
+
+/// [`multi_tile_group`] among `objects`.
+fn multi_tile_group_in(objects: &CowMap<u16, Object>, id: u16) -> BTreeSet<u16> {
+    let Some(o) = objects.get(&id) else {
+        return BTreeSet::new();
+    };
+    let lead = o
+        .multipart
+        .as_ref()
+        .and_then(|m| u16::try_from(m.parent).ok())
+        .filter(|&p| p != 0 && objects.contains_key(&p))
+        .unwrap_or(id);
+    let Some(lead_object) = objects.get(&lead) else {
+        return BTreeSet::from([id]);
+    };
+    if lead_object.multipart.is_none() && lead == id {
+        return BTreeSet::from([id]);
+    }
+    let mut group: BTreeSet<u16> = objects
+        .iter()
+        .filter(|(_, o)| {
+            o.multipart
+                .as_ref()
+                .is_some_and(|m| i32::from(m.parent) == i32::from(lead))
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    group.insert(lead);
+    group.insert(id);
+    group
+}
+
+/// The objects that count as moving for a while after a change, which
+/// the lot's words do not keep. Any change to an object or to what it
+/// holds (`0x434101`, also on a pointer change at `0x4320da`) climbs to
+/// its outermost holder and marks it and all it holds moving
+/// (`0x434657(1, 0)`, recursing through the slots at `0x434750`): object
+/// `+0x15c` = 1, `+0x158` = the clock `0x6e54e0` in milliseconds and
+/// `+0x154` = `0x7fffffff`. Each draw of a moving object sets its `+0x154`
+/// to the clock (`0x4378ef`). The presenter looks at the objects in no
+/// slot (`0x4aaedd`): one whose own change is more than its time-out ago
+/// and that has been drawn since ends, with all it holds
+/// (`0x434657(0, 0)`).
+///
+/// The time-out (`vtable +0x18`; `0x43458c` for an object) is the longest
+/// of 1000 ms and the time-outs of what the object holds, and a person's
+/// is `0x7fffffff` (`0x4226b6`): a tree that holds a person never ends
+/// here. An object with `+0x188` set never times out either; that flag is
+/// not modeled. Neither is the definition flag (`+0xca` bit 0) or option
+/// (`[0x6e48bc] + 0x5c`) that keep an object moving outright (`0x4346c9`,
+/// `0x4aaea9`): those are the `animated` definitions [`draw`] already
+/// sorts with what moves.
+///
+/// Each object's state changes only on the floors the camera shows: one
+/// above the viewed level (`+0x110` > `0x4a6757()`, `0x434702..0x43470d`)
+/// keeps the state it had, and if that is moving, its clock starts again
+/// (`0x43472c..0x434744`). Hence `viewed_level` ([`Camera::level`]) on
+/// [`TransientMoving::changed`] and [`TransientMoving::expire`].
+///
+/// An object deleted while moving takes its state with it: tell the
+/// tracker with [`TransientMoving::removed`] before its ID can be used
+/// again. [`TransientMoving::expire`] also drops the IDs no longer on
+/// the lot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TransientMoving {
+    /// Each moving object: the clock at its last change, and whether it
+    /// has been drawn since.
+    objects: BTreeMap<u16, (u32, bool)>,
+}
+
+impl TransientMoving {
+    /// An object's own time-out, in milliseconds (`0x43458c`, `0x434597`).
+    pub const TIME_OUT_MS: i32 = 1000;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Something about `id` changed at `now_ms` (`0x434101`) with the
+    /// camera showing up to `viewed_level`: its outermost holder and all
+    /// that holder holds start moving anew, those above the viewed level
+    /// only if they were moving already.
+    pub fn changed(&mut self, world: &World, id: u16, now_ms: u32, viewed_level: i32) {
+        self.changed_in(&world.objects, id, now_ms, viewed_level);
+    }
+
+    fn changed_in(
+        &mut self,
+        objects: &CowMap<u16, Object>,
+        id: u16,
+        now_ms: u32,
+        viewed_level: i32,
+    ) {
+        if !objects.contains_key(&id) {
+            return;
+        }
+        self.set_tree(
+            objects,
+            outermost_holder(objects, id),
+            true,
+            now_ms,
+            viewed_level,
+        );
+    }
+
+    /// `0x434657(moving, 0)` on `root` and all it holds: each object on a
+    /// floor shown takes the state; each that is moving after that starts
+    /// its clock again, undrawn.
+    fn set_tree(
+        &mut self,
+        objects: &CowMap<u16, Object>,
+        root: u16,
+        moving: bool,
+        now_ms: u32,
+        viewed_level: i32,
+    ) {
+        for id in tree_of(objects, root) {
+            let shown = objects
+                .get(&id)
+                .is_some_and(|o| o.position[2] <= viewed_level);
+            if shown {
+                if moving {
+                    self.objects.insert(id, (now_ms, false));
+                } else {
+                    self.objects.remove(&id);
+                }
+            } else if let Some(state) = self.objects.get_mut(&id) {
+                *state = (now_ms, false);
+            }
+        }
+    }
+
+    /// The frame drew these objects (`0x4378ef`); those not moving are
+    /// passed over.
+    pub fn drawn(&mut self, ids: impl IntoIterator<Item = u16>) {
+        for id in ids {
+            if let Some((_, drawn)) = self.objects.get_mut(&id) {
+                *drawn = true;
+            }
+        }
+    }
+
+    /// `id` left the lot: it stops moving, so a new object given its ID
+    /// starts still.
+    pub fn removed(&mut self, id: u16) {
+        self.objects.remove(&id);
+    }
+
+    /// The presenter's check at `now_ms` (`0x4aaec9..0x4aaef1`). For each
+    /// moving object in no slot: when its tree holds no person, it has
+    /// been drawn since its change, and its change is more than
+    /// [`Self::TIME_OUT_MS`] ago (a signed difference, as `cmp esi, eax;
+    /// jle`), it and all it holds stop moving, but for those above
+    /// `viewed_level`, which start their clocks again. IDs no longer on
+    /// the lot are dropped.
+    pub fn expire(&mut self, world: &World, now_ms: u32, viewed_level: i32) {
+        self.expire_in(&world.objects, now_ms, viewed_level);
+    }
+
+    fn expire_in(&mut self, objects: &CowMap<u16, Object>, now_ms: u32, viewed_level: i32) {
+        self.objects.retain(|id, _| objects.contains_key(id));
+        let roots: Vec<u16> = self
+            .objects
+            .iter()
+            .filter(|&(&id, &(changed, drawn))| {
+                drawn
+                    && (now_ms.wrapping_sub(changed) as i32) > Self::TIME_OUT_MS
+                    && outermost_holder(objects, id) == id
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for root in roots {
+            let tree = tree_of(objects, root);
+            let holds_person = tree
+                .iter()
+                .any(|id| objects.get(id).is_some_and(|o| o.person.is_some()));
+            if !holds_person {
+                self.set_tree(objects, root, false, now_ms, viewed_level);
+            }
+        }
+    }
+
+    /// Whether `id` counts as moving.
+    pub fn contains(&self, id: u16) -> bool {
+        self.objects.contains_key(&id)
+    }
+
+    /// The moving objects, for [`Highlights::moving`].
+    pub fn ids(&self) -> BTreeSet<u16> {
+        self.objects.keys().copied().collect()
+    }
+}
+
+/// `root` and everything in its slots, at every depth (`0x434657`'s
+/// recursion from the second entry of each slot list, `0x434681`).
+fn tree_of(objects: &CowMap<u16, Object>, root: u16) -> BTreeSet<u16> {
+    let mut tree = BTreeSet::new();
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        if !tree.insert(id) {
+            continue;
+        }
+        if let Some(o) = objects.get(&id) {
+            stack.extend(
+                o.slots
+                    .iter()
+                    .skip(1)
+                    .filter_map(|s| u16::try_from(s.object).ok())
+                    .filter(|&id| id != 0 && objects.contains_key(&id)),
+            );
+        }
+    }
+    tree
+}
+
+/// Draws the lot as [`draw`] does, with the interface's [`Highlights`]:
+/// the pointed objects through the pointer's palette, and the objects
+/// moving for now sorted with what moves.
+pub fn draw_with(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    options: RenderOptions,
+    highlights: &Highlights,
+    canvas: &mut Canvas,
+) -> Stats {
+    let viewport = (canvas.width as u32, canvas.height as u32);
+    paint_highlighted(
+        world,
+        lot,
+        assets,
+        camera,
+        viewport,
+        None,
+        options,
+        canvas,
+        Pass::All,
+        highlights,
+    )
+}
+
+/// Draws the lot as [`draw_lot_with_preview_and_options`] does, with the
+/// interface's [`Highlights`]. A blocked Buy Mode preview keeps its red
+/// palette when it is also pointed: the blitter takes the blocked palette
+/// (draw context `+0x38`) before the pointer's (`+0x35`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_lot_with_preview_and_highlights(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    viewport: (u32, u32),
+    preview: Option<(u16, u16)>,
+    options: RenderOptions,
+    highlights: &Highlights,
+    canvas: &mut Canvas,
+) -> Stats {
+    paint_highlighted(
+        world,
+        lot,
+        assets,
+        camera,
+        viewport,
+        preview,
+        options,
+        canvas,
+        Pass::Lot,
+        highlights,
+    )
+}
+
+/// The outermost holder of `id` by the link words (`0x4325b5`, climbed by
+/// `0x434101`), or `id` itself; for holders that hold each other, the
+/// lowest ID in their loop, the same from wherever the climb starts.
+fn outermost_holder(objects: &CowMap<u16, Object>, id: u16) -> u16 {
     let word = |id: u16, i: usize| objects.get(&id).and_then(|o| o.data.get(i).copied());
     let registered = |w: i16| {
         u16::try_from(w)
@@ -880,6 +1242,17 @@ fn held_trees(objects: &CowMap<u16, Object>, people: &BTreeSet<u16>) -> BTreeSet
         }
         at
     };
+    root(id)
+}
+
+/// [`holds_person`] for `objects`, of which `people` are the people.
+fn held_trees(objects: &CowMap<u16, Object>, people: &BTreeSet<u16>) -> BTreeSet<u16> {
+    let registered = |w: i16| {
+        u16::try_from(w)
+            .ok()
+            .filter(|&id| id != 0 && objects.contains_key(&id))
+    };
+    let root = |id: u16| outermost_holder(objects, id);
     // Each root and all it holds, through the objects in its slots, at
     // every depth. A saved slot list's first entry is not a slot: it links
     // to the next object on the tile, so the walk starts at the second, as
@@ -1219,6 +1592,8 @@ enum RowBuffer {
 enum SpriteShading {
     Flat(Light),
     Blocked,
+    /// Through the pointer's palette ([`crate::canvas::tint_pointed`]).
+    Pointed,
 }
 
 #[derive(Clone, Copy)]
@@ -1688,6 +2063,19 @@ fn rasterize_band(
                             image, spans, *at, *flip, *slack, *columns, *pen, depth_fn,
                         );
                     }
+                    SpriteShading::Pointed => {
+                        band.blit_depth_sprite_mapped(
+                            image,
+                            spans,
+                            *at,
+                            *flip,
+                            *slack,
+                            *columns,
+                            *pen,
+                            depth_fn,
+                            crate::canvas::tint_pointed,
+                        );
+                    }
                 }
             }
         }
@@ -1719,6 +2107,8 @@ struct Painter<'a> {
     band_override: Option<usize>,
     commands: Vec<DrawCmd>,
     object_scratch: Vec<ObjectEntry<'a>>,
+    /// The pointed objects and those moving for a while ([`Highlights`]).
+    highlights: &'a Highlights,
     /// Where each drawn person draws what it holds ([`PersonAttach`]).
     person_attach: BTreeMap<u16, PersonAttach>,
     /// In the held pass, the person and slot whose slot list names each
@@ -1765,6 +2155,7 @@ impl<'a> Painter<'a> {
             band_override,
             commands: Vec::with_capacity(512),
             object_scratch: Vec::new(),
+            highlights: &NO_HIGHLIGHTS,
             person_attach: BTreeMap::new(),
             listed: BTreeMap::new(),
             row_blits: Vec::new(),
@@ -3595,9 +3986,10 @@ impl<'a> Painter<'a> {
             };
             list.push((anchor, screen, id, o, pose, [x, y], preview_at.is_some()));
         }
-        let moving = moving_roots(&self.world.objects, |guid| {
+        let mut moving = moving_roots(&self.world.objects, |guid| {
             self.assets.definition_ref(guid).is_some_and(|d| d.animated)
         });
+        moving.extend(self.highlights.moving.iter().copied());
         let places = TilePlaces::new(&self.world.objects);
         object_order(&mut list, &self.world.objects, |item| {
             let key = draw_key(
@@ -3673,8 +4065,12 @@ impl<'a> Painter<'a> {
                     self.lot.brightest(),
                 )
             };
+            // The blitter's order (0x4c7740..0x4c779c): the red blocked
+            // palette (draw context +0x38) before the pointer's (+0x35).
             let shading = if blocked_preview {
                 SpriteShading::Blocked
+            } else if self.highlights.pointed.contains(&id) {
+                SpriteShading::Pointed
             } else {
                 SpriteShading::Flat(light)
             };
@@ -6544,6 +6940,126 @@ mod tests {
         });
         let ids: Vec<u16> = list.iter().map(|o| o.id).collect();
         assert_eq!(ids, vec![4, 5, 1, 3, 2]);
+    }
+
+    #[test]
+    fn a_change_moves_the_outermost_holder_and_all_it_holds_for_a_second() {
+        use sims_formats::saved_objects::Slot;
+        // A table (1) holds a tray (2) in slot 0, which holds a cup (3) in
+        // slot 0; a lamp (4) stands alone.
+        let mut objects: CowMap<u16, Object> = CowMap::new();
+        for id in 1..=4 {
+            objects.insert(id, object(id, id.into(), [0, 0, 1], &[(LINK_SLOT, -1)]));
+        }
+        let slot = |object| Slot { unknown: 0, object };
+        for (id, at) in [(2u16, 1u16), (3, 2)] {
+            let o = objects.get_mut(&id).unwrap();
+            o.data[LINK_SLOT] = 1;
+            o.data[BEFORE] = at as i16;
+            objects.get_mut(&at).unwrap().slots = vec![slot(0), slot(id as i16)];
+        }
+        let mut moving = TransientMoving::new();
+        // 0x434101 on the cup climbs to the table.
+        moving.changed_in(&objects, 3, 5_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([1, 2, 3]));
+        assert!(!moving.contains(4));
+        // Not drawn since: it stays, however long (+0x154 = 0x7fffffff).
+        moving.expire_in(&objects, 60_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([1, 2, 3]));
+        // Only the holder's own draw counts: the presenter looks at the
+        // objects in no slot.
+        moving.drawn([2, 3, 4]);
+        moving.expire_in(&objects, 60_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([1, 2, 3]));
+        // Drawn: it ends, with all it holds, only once more than 1000 ms
+        // have passed since its change (0x4aaedd: `jle` keeps it at
+        // exactly 1000).
+        moving.changed_in(&objects, 1, 59_500, 1);
+        moving.drawn([1]);
+        moving.expire_in(&objects, 60_500, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([1, 2, 3]));
+        moving.expire_in(&objects, 60_501, 1);
+        assert_eq!(moving.ids(), BTreeSet::new());
+        // A change to what is gone does nothing.
+        moving.changed_in(&objects, 40, 0, 1);
+        assert_eq!(moving.ids(), BTreeSet::new());
+        // A tree that holds a person never times out (0x4226b6).
+        let mut person = person_object(5, [0, 0, 1]);
+        person.data[LINK_SLOT] = 1;
+        person.data[BEFORE] = 4;
+        objects.insert(5, person);
+        objects.get_mut(&4).unwrap().slots = vec![slot(0), slot(5)];
+        moving.changed_in(&objects, 4, 0, 1);
+        moving.drawn([4, 5]);
+        moving.expire_in(&objects, 100_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([4, 5]));
+        // What leaves the lot stops moving, so its ID starts still.
+        moving.removed(5);
+        assert!(!moving.contains(5));
+        objects.remove(&4);
+        moving.expire_in(&objects, 100_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::new());
+        // Above the floor shown (0x434702), the state stays as it was: a
+        // still object does not start, a moving one does not end but
+        // starts its clock again, undrawn.
+        objects.insert(6, object(6, 6, [0, 0, 2], &[(LINK_SLOT, -1)]));
+        moving.changed_in(&objects, 6, 0, 1);
+        assert!(!moving.contains(6));
+        moving.changed_in(&objects, 6, 0, 2);
+        moving.drawn([6]);
+        moving.expire_in(&objects, 5_000, 1);
+        assert!(moving.contains(6));
+        moving.expire_in(&objects, 10_000, 2);
+        assert!(moving.contains(6), "not drawn since its clock restarted");
+        moving.drawn([6]);
+        moving.expire_in(&objects, 10_000, 2);
+        assert!(!moving.contains(6));
+        // In a tree, each object checks its own floor: the table ends,
+        // the tray above the floor shown stays.
+        objects.get_mut(&2).unwrap().position[2] = 2;
+        moving.changed_in(&objects, 3, 0, 2);
+        moving.drawn([1]);
+        moving.expire_in(&objects, 2_000, 1);
+        assert_eq!(moving.ids(), BTreeSet::from([2]));
+    }
+
+    #[test]
+    fn pointing_at_a_tile_points_the_whole_multi_tile_object() {
+        use sims_formats::saved_objects::Multipart;
+        let part = |id: u16, parent: i16| {
+            let mut o = object(id, 1, [0, 0, 1], &[]);
+            o.multipart = Some(Multipart {
+                offset: [0; 3],
+                group: [0; 3],
+                parent,
+            });
+            o
+        };
+        // A two-tile sofa: lead 5 (parent 0), part 6 (parent 5); a chair
+        // (7) alone; a part (8) whose lead (9) is gone.
+        let objects: CowMap<u16, Object> = [
+            part(5, 0),
+            part(6, 5),
+            object(7, 1, [0, 0, 1], &[]),
+            part(8, 9),
+        ]
+        .into_iter()
+        .map(|o| (o.id, o))
+        .collect();
+        assert_eq!(multi_tile_group_in(&objects, 6), BTreeSet::from([5, 6]));
+        assert_eq!(multi_tile_group_in(&objects, 5), BTreeSet::from([5, 6]));
+        assert_eq!(multi_tile_group_in(&objects, 7), BTreeSet::from([7]));
+        assert_eq!(multi_tile_group_in(&objects, 8), BTreeSet::from([8]));
+        assert_eq!(multi_tile_group_in(&objects, 1), BTreeSet::new());
+        // A dynamic group (callback function 8, 0x42344e) points its tile
+        // alone.
+        let mut highlights = Highlights::default();
+        highlights.point_in(&objects, 6, true);
+        assert_eq!(highlights.pointed, BTreeSet::from([6]));
+        highlights.point_in(&objects, 6, false);
+        assert_eq!(highlights.pointed, BTreeSet::from([5, 6]));
+        highlights.point_in(&objects, 1, true);
+        assert_eq!(highlights.pointed, BTreeSet::from([5, 6]));
     }
 
     #[test]
