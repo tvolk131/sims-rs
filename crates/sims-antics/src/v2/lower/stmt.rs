@@ -270,6 +270,7 @@ impl<'a> TreeLowerer<'a> {
                     cancel_flag: None,
                     restore_stack_on_break: false,
                     continue_step: None,
+                    ..ScopeFrame::block()
                 });
                 let res = self.lower_stmts(body);
                 let pop_res = if stmts_always_return(
@@ -310,7 +311,10 @@ impl<'a> TreeLowerer<'a> {
                 count,
                 cancel_on_abort,
                 body,
+                label,
             } => {
+                let jump = self.loop_label(*span, label.as_deref(), body)?;
+                let lp = air_label_prefix(jump.as_ref());
                 self.note_loop_raw_cursor(None, body);
                 if *cancel_on_abort && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                     return Err(Error::at(
@@ -334,7 +338,7 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let counter = self.fresh("rep");
                 self.line(format!("let {counter} = 0;"));
-                self.line(format!("while {counter} < {limit_air} {{"));
+                self.line(format!("{lp}while {counter} < {limit_air} {{"));
                 self.em.indent();
                 self.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
@@ -345,6 +349,8 @@ impl<'a> TreeLowerer<'a> {
                     cancel_flag: cancel_flag.clone(),
                     restore_stack_on_break: false,
                     continue_step: Some(ContinueStep::Counter(counter.clone())),
+                    jump,
+                    ..ScopeFrame::block()
                 });
                 if let Some(flag) = &cancel_flag {
                     self.line("if my.person.priority == 0 {".to_owned());
@@ -378,7 +384,10 @@ impl<'a> TreeLowerer<'a> {
                 cond,
                 cancel_on_abort,
                 body,
+                label,
             } => {
+                let jump = self.loop_label(*span, label.as_deref(), body)?;
+                let lp = air_label_prefix(jump.as_ref());
                 self.note_loop_raw_cursor(Some(cond), body);
                 if *cancel_on_abort && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                     return Err(Error::at(
@@ -400,7 +409,7 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // A constant-false loop never runs: its body is only checked.
                 if folded == Some(false) {
-                    return self.check_dead_branch_as(body, true);
+                    return self.check_dead_body(body, true, jump);
                 }
                 let cancel_flag = if *cancel_on_abort {
                     let f = self.fresh("abort");
@@ -419,7 +428,7 @@ impl<'a> TreeLowerer<'a> {
                     None
                 };
                 if let Some(simple_cond) = header {
-                    self.line(format!("while {simple_cond} {{"));
+                    self.line(format!("{lp}while {simple_cond} {{"));
                     self.em.indent();
                     self.push_scope(ScopeFrame {
                         cleanups: Vec::new(),
@@ -430,6 +439,8 @@ impl<'a> TreeLowerer<'a> {
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
+                        jump,
+                        ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
                         self.line("if my.person.priority == 0 {".to_owned());
@@ -445,7 +456,7 @@ impl<'a> TreeLowerer<'a> {
                     self.line("}".to_owned());
                     res.and(pop_res)?;
                 } else {
-                    self.line("while true {".to_owned());
+                    self.line(format!("{lp}while true {{"));
                     self.em.indent();
                     self.push_scope(ScopeFrame {
                         cleanups: Vec::new(),
@@ -456,6 +467,8 @@ impl<'a> TreeLowerer<'a> {
                         cancel_flag: cancel_flag.clone(),
                         restore_stack_on_break: false,
                         continue_step: None,
+                        jump,
+                        ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
                         self.line("if my.person.priority == 0 {".to_owned());
@@ -512,7 +525,10 @@ impl<'a> TreeLowerer<'a> {
                 iter,
                 body,
                 else_body,
+                label,
             } => {
+                let jump = self.loop_label(*span, label.as_deref(), body)?;
+                let lp = air_label_prefix(jump.as_ref());
                 // The exhaustion block runs once, after the loop.
                 self.note_loop_raw_cursor(None, body);
                 if let ForEachIter::Range {
@@ -524,7 +540,7 @@ impl<'a> TreeLowerer<'a> {
                 } = iter
                 {
                     return self
-                        .lower_range_for(binding, start, end, *inclusive, *rev, *temp, body);
+                        .lower_range_for(binding, start, end, *inclusive, *rev, *temp, body, jump);
                 }
                 if else_body.as_deref().is_some_and(stmts_exit_loop) {
                     return Err(Error::at(
@@ -640,9 +656,9 @@ impl<'a> TreeLowerer<'a> {
                 };
                 let step = format!("set_to_next({step}, dest: {iter_var})");
                 if else_body.is_some() {
-                    self.line("while true {".to_owned());
+                    self.line(format!("{lp}while true {{"));
                 } else {
-                    self.line(format!("while {step} {{"));
+                    self.line(format!("{lp}while {step} {{"));
                 }
                 self.em.indent();
                 if let Some(root_expr) = &parts_root_opt
@@ -654,6 +670,7 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                 }
+                let own_air_label = jump.as_ref().and_then(|j| j.air.clone());
                 self.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
                     is_loop_body: true,
@@ -663,6 +680,12 @@ impl<'a> TreeLowerer<'a> {
                     cancel_flag: None,
                     restore_stack_on_break: restore_on_break,
                     continue_step: None,
+                    jump,
+                    // Every exit of a loop without `else` restores; with one, a `break` does
+                    // exactly when the loop may move the stack object (`restore_on_exhaustion`
+                    // before the body is seen).
+                    exit_restores_stack: else_body.is_none() || restore_on_exhaustion,
+                    ..ScopeFrame::block()
                 });
                 if else_body.is_some() {
                     // A successful iteration goes back to the test. Falling through the test
@@ -699,6 +722,7 @@ impl<'a> TreeLowerer<'a> {
                         || super::mir::body_may_leave_stack_obj_moved(
                             self.em.since(body_start),
                             &restore_line,
+                            own_air_label.as_deref(),
                         ));
                 if let Some(else_body) = else_body {
                     self.line("continue;".to_owned());
@@ -837,12 +861,41 @@ impl<'a> TreeLowerer<'a> {
                 scrutinee,
                 arms,
             } => self.lower_match(*span, scrutinee, arms),
-            V2Stmt::Break { span } => {
+            V2Stmt::Break {
+                span,
+                label: Some(label),
+            } => self.emit_labelled_jump(*span, label, false),
+            V2Stmt::Continue {
+                span,
+                label: Some(label),
+            } => self.emit_labelled_jump(*span, label, true),
+            V2Stmt::Block { span, label, body } => {
+                let jump = self.loop_label(*span, Some(label), body)?;
+                let air = jump.as_ref().and_then(|j| j.air.clone());
+                if let Some(air) = &air {
+                    self.line(format!("'{air}: {{"));
+                    self.em.indent();
+                }
+                self.push_scope(ScopeFrame {
+                    owner_defer_id: self.current_defer_id,
+                    jump,
+                    is_label_block: true,
+                    ..ScopeFrame::block()
+                });
+                let res = self.lower_stmts(body);
+                let pop_res = self.pop_scope_and_run_cleanups();
+                if air.is_some() {
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                }
+                res.and(pop_res)
+            }
+            V2Stmt::Break { span, label: None } => {
                 self.emit_loop_cleanups(*span, false)?;
                 self.line("break;".to_owned());
                 Ok(())
             }
-            V2Stmt::Continue { span } => {
+            V2Stmt::Continue { span, label: None } => {
                 self.emit_loop_cleanups(*span, true)?;
                 self.line("continue;".to_owned());
                 Ok(())
@@ -1086,6 +1139,12 @@ impl<'a> TreeLowerer<'a> {
                 }
                 let prelude = self.collect_raw_consts(code, *span)?;
                 let facts = super::raw_facts::raw_facts(code, Some(&prelude));
+                if facts.jumps_to_outer_label {
+                    return Err(Error::at(
+                        *span,
+                        "'raw { ... }' cannot 'break'/'continue' to a label outside it: write the labelled jump outside the raw block",
+                    ));
+                }
                 if self.checking_discarded == 0 && facts.formats_text {
                     self.raw_formats_text = true;
                 }
@@ -1167,7 +1226,9 @@ impl<'a> TreeLowerer<'a> {
         rev: bool,
         temp: Option<u8>,
         body: &[V2Stmt],
+        jump: Option<JumpLabel>,
     ) -> Result<()> {
+        let lp = air_label_prefix(jump.as_ref());
         if self.stmts_write_ident(body, binding)? {
             return Err(Error::at(
                 start.span(),
@@ -1249,10 +1310,10 @@ impl<'a> TreeLowerer<'a> {
             let hi_adj = adjust(self, &hi, i16::from(inclusive));
             if rev {
                 set_iter(self, &hi_adj);
-                self.line(format!("while {iter_var} dec_gt {lo_adj} {{"));
+                self.line(format!("{lp}while {iter_var} dec_gt {lo_adj} {{"));
             } else {
                 set_iter(self, &lo_adj);
-                self.line(format!("while {iter_var} inc_lt {hi_adj} {{"));
+                self.line(format!("{lp}while {iter_var} inc_lt {hi_adj} {{"));
             }
         } else {
             let (lo_air, hi_air) = (air(&lo), air(&hi));
@@ -1277,7 +1338,7 @@ impl<'a> TreeLowerer<'a> {
                 (lo_air, last_hi, "+=")
             };
             set_iter(self, &first);
-            self.line("while true {".to_owned());
+            self.line(format!("{lp}while true {{"));
             edge_step = Some(ContinueStep::Range {
                 var: iter_var.clone(),
                 last,
@@ -1294,6 +1355,8 @@ impl<'a> TreeLowerer<'a> {
             cancel_flag: None,
             restore_stack_on_break: false,
             continue_step: edge_step.clone(),
+            jump,
+            ..ScopeFrame::block()
         });
         // A `#[temp]` counter is a read-only operand, not a frame local: a helper it is passed
         // to gets its own copy.
@@ -1316,7 +1379,7 @@ impl<'a> TreeLowerer<'a> {
         let pop_res = self.pop_scope_and_run_cleanups();
         self.temp_loops -= in_temp_loop;
         if let Some(step) = &edge_step {
-            self.emit_continue_step(step);
+            self.emit_continue_step(step, None);
         }
         self.em.dedent();
         self.line("}".to_owned());

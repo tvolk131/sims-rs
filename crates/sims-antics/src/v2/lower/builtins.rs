@@ -91,6 +91,14 @@ impl<'a> TreeLowerer<'a> {
         object: Option<&CallArg>,
         pinned_object: bool,
     ) -> Result<String> {
+        // `icon: local[M]`: frame word M itself (`local[0]` too, which an omitted `icon:` with
+        // the read flag set would also read).
+        if let V2Expr::Index { span, base, index } = icon
+            && matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "local")
+            && self.lookup_var("local").is_none()
+        {
+            return Ok(self.read_frame_local_slot(*span, index)?.0);
+        }
         if let V2Expr::Ident(_, name) = icon {
             if pinned_object
                 && matches!(object.map(|o| &o.value), Some(V2Expr::Ident(_, o)) if o == name)
@@ -120,7 +128,7 @@ impl<'a> TreeLowerer<'a> {
             .map_err(|_| {
                 Error::at(
                     icon.span(),
-                    "push_interaction(icon:) must name an i16 local, an object-handle local, 'self', or the 'object:' handle",
+                    "push_interaction(icon:) must name an i16 local, an object-handle local, 'self', the 'object:' handle, or 'local[N]'",
                 )
             })
     }
@@ -448,6 +456,8 @@ impl<'a> TreeLowerer<'a> {
             cancel_flag: None,
             restore_stack_on_break: false,
             continue_step: None,
+            is_handler: true,
+            ..ScopeFrame::block()
         });
         if let Some(name) = event {
             let binding = match local {
@@ -591,6 +601,31 @@ impl<'a> TreeLowerer<'a> {
                 }
                 return Ok(Some(format!("{air} {fname} {n}")));
             }
+            // `breakpoint(invalid_scope: W, index: I)`: a scope word above 255, which the VM
+            // refuses (native error 9) before it reads anything; `padN:` fills operand bytes
+            // 4 to 7, which the instruction otherwise leaves 0.
+            "breakpoint" if args.iter().any(|a| a.name.is_some()) => {
+                let (rest, pad) = self.split_pad_args("breakpoint", args, &[0, 1, 2, 3])?;
+                if rest.is_empty() {
+                    return Ok(Some(format!("breakpoint(){pad}")));
+                }
+                let bound =
+                    self.bind_builtin_args("breakpoint", &rest, &[], &["invalid_scope", "index"])?;
+                let (Some(scope), Some(index)) = (bound.get("invalid_scope"), bound.get("index"))
+                else {
+                    return Err(Error::at(
+                        span,
+                        "breakpoint(invalid_scope: W, index: I) takes both a scope word (256 to 65535) and an index",
+                    ));
+                };
+                let scope =
+                    self.eval_builtin_int(&scope.value, "breakpoint invalid_scope", 256, 65535)?;
+                let index =
+                    self.eval_builtin_int(&index.value, "breakpoint index", -32768, 32767)?;
+                return Ok(Some(format!(
+                    "breakpoint(invalid_scope: {scope:#06x}, index: {index}){pad}"
+                )));
+            }
             "breakpoint" => {
                 return match args {
                     [] => Ok(Some("breakpoint()".to_owned())),
@@ -667,6 +702,21 @@ impl<'a> TreeLowerer<'a> {
         let Some(spec) = PRIM_BUILTINS.iter().find(|b| b.v2 == fname) else {
             return Ok(None);
         };
+        // `push_interaction(.., padN: V)` fills an operand byte no argument spells: byte 4
+        // (the icon local) when no `icon:` is given and the read flag is clear.
+        let padded;
+        let (args, pad) = if fname == "push_interaction" {
+            let icon = args.iter().any(|a| a.name.as_deref() == Some("icon"));
+            let spelled: &[u8] = if icon {
+                &[0, 1, 2, 3, 4]
+            } else {
+                &[0, 1, 2, 3]
+            };
+            padded = self.split_pad_args(fname, args, spelled)?;
+            (padded.0.as_slice(), padded.1.as_str())
+        } else {
+            (args, "")
+        };
         let allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
         let named = self.builtin_named_args(fname, args, &allowed)?;
         let required: &[&str] = match fname {
@@ -700,6 +750,8 @@ impl<'a> TreeLowerer<'a> {
         }
         // `push_interaction(object: <#[slot(N)] handle>)`: the handle already lives in frame word
         // N, which `#[slot]` fixes, so the VM reads it from there (flag 0x02) with no copy.
+        // `object: local[N]` names frame word N itself: the VM reads the object from it, with
+        // the tree's layout kept as every `local[N]` keeps it.
         let slot_object = match named.get("object") {
             Some(CallArg {
                 value: V2Expr::Ident(_, name),
@@ -710,6 +762,18 @@ impl<'a> TreeLowerer<'a> {
                 }
                 _ => None,
             },
+            Some(CallArg {
+                value: V2Expr::Index { span, base, index },
+                ..
+            }) if fname == "push_interaction"
+                && matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "local")
+                && self.lookup_var("local").is_none() =>
+            {
+                let (air, _) = self.read_frame_local_slot(*span, index)?;
+                air.strip_prefix("local[")
+                    .and_then(|r| r.strip_suffix(']'))
+                    .and_then(|d| d.parse::<u8>().ok())
+            }
             _ => None,
         };
         if slot_object.is_some()
@@ -718,7 +782,7 @@ impl<'a> TreeLowerer<'a> {
         {
             return Err(Error::at(
                 f.span,
-                "push_interaction flags 0x02 is implied by an object handle; leave it out",
+                "push_interaction flags 0x02 is implied by an object handle or 'local[N]'; leave it out",
             ));
         }
         // `push_interaction(object: <handle>)`: the VM reads the object from a local slot
@@ -776,7 +840,7 @@ impl<'a> TreeLowerer<'a> {
                     ),
                     (
                         0x02,
-                        "reads the object from a local slot, which v2 cannot name; 'object:' is a parameter index",
+                        "reads the object from a local slot: name it with 'object: local[N]' (a bare number is a parameter index)",
                     ),
                 ],
                 (if named.contains_key("icon") { 0x01 } else { 0 })
@@ -901,7 +965,7 @@ impl<'a> TreeLowerer<'a> {
             };
             parts.push(format!("{air_key}: {text}"));
         }
-        Ok(Some(format!("{}({})", spec.air, parts.join(", "))))
+        Ok(Some(format!("{}({}){pad}", spec.air, parts.join(", "))))
     }
 
     /// `x.is_type(GUID)` on an object handle: `test_object_type(guid, object: x)`.

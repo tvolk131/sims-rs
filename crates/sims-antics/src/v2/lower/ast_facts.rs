@@ -101,7 +101,9 @@ pub(super) fn stmts_mutate_or_borrow_ident_in(
                 || expr_borrows_ident_in(lock_expr, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
         }
-        V2Stmt::Defer { body, .. } => stmts_mutate_or_borrow_ident_in(body, target_name, w),
+        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+            stmts_mutate_or_borrow_ident_in(body, target_name, w)
+        }
         V2Stmt::Repeat { count, body, .. } => {
             expr_borrows_ident_in(count, target_name, w)
                 || stmts_mutate_or_borrow_ident_in(body, target_name, w)
@@ -314,17 +316,62 @@ pub(super) fn stmts_unconditionally_diverge(
             cond: V2Expr::Bool(_, true),
             cancel_on_abort: false,
             body,
+            label,
             ..
-        }) => !loop_body_breaks(body),
+        }) => !loop_body_breaks(body, label.as_deref()),
         _ => false,
     }
 }
 
 /// Whether a `break` in `stmts` exits the loop whose body `stmts` is (breaks inside nested loops,
-/// including an `animate` event handler, exit those instead).
-pub(super) fn loop_body_breaks(stmts: &[V2Stmt]) -> bool {
+/// including an `animate` event handler, exit those instead), or a labelled jump leaves it from
+/// any depth ([`jumps_out_by_label`]). `label` is the loop's own label: a `continue` naming it
+/// stays in the loop.
+pub(super) fn loop_body_breaks(stmts: &[V2Stmt], label: Option<&str>) -> bool {
+    jumps_out_by_label_except(stmts, label) || loop_body_breaks_unlabelled(stmts)
+}
+
+/// Whether some `break 'l` / `continue 'l` in `stmts`, at any depth (nested loops included),
+/// names a label no loop or block within `stmts` carries: it leaves `stmts` from wherever it
+/// sits. (Labels are unique along a nesting path, so a name declared inside resolves there.)
+pub(super) fn jumps_out_by_label(stmts: &[V2Stmt]) -> bool {
+    jumps_out_by_label_except(stmts, None)
+}
+
+/// [`jumps_out_by_label`], where a `continue` naming `own` (the label of the loop whose body
+/// `stmts` is) stays in that loop.
+fn jumps_out_by_label_except(stmts: &[V2Stmt], own: Option<&str>) -> bool {
+    fn walk<'s>(stmts: &'s [V2Stmt], inner: &mut Vec<&'s str>, own: Option<&str>) -> bool {
+        stmts.iter().any(|s| {
+            let own_label = match s {
+                V2Stmt::Break { label: Some(l), .. } => return !inner.contains(&l.as_str()),
+                V2Stmt::Continue { label: Some(l), .. } => {
+                    return !inner.contains(&l.as_str()) && own != Some(l.as_str());
+                }
+                V2Stmt::Block { label, .. } => Some(label.as_str()),
+                V2Stmt::Repeat { label, .. }
+                | V2Stmt::While { label, .. }
+                | V2Stmt::ForEach { label, .. } => label.as_deref(),
+                _ => None,
+            };
+            inner.extend(own_label);
+            let out = super::specialize::stmt_bodies(s)
+                .into_iter()
+                .any(|b| walk(b, inner, own));
+            if own_label.is_some() {
+                inner.pop();
+            }
+            out
+        })
+    }
+    walk(stmts, &mut Vec::new(), own)
+}
+
+fn loop_body_breaks_unlabelled(stmts: &[V2Stmt]) -> bool {
+    let loop_body_breaks = loop_body_breaks_unlabelled;
     stmts.iter().any(|s| match s {
-        V2Stmt::Break { .. } => true,
+        V2Stmt::Break { label: None, .. } => true,
+        V2Stmt::Block { body, .. } => loop_body_breaks(body),
         V2Stmt::If {
             then_body,
             else_body,
@@ -344,10 +391,17 @@ pub(super) fn loop_body_breaks(stmts: &[V2Stmt]) -> bool {
     })
 }
 
-/// Whether `stmts` may `break` or `continue` the loop they sit in (nested loops own theirs).
+/// Whether `stmts` may `break` or `continue` the loop they sit in (nested loops own their
+/// unlabelled jumps), or leave through a labelled jump from any depth.
 pub(super) fn stmts_exit_loop(stmts: &[V2Stmt]) -> bool {
+    jumps_out_by_label(stmts) || stmts_exit_loop_unlabelled(stmts)
+}
+
+fn stmts_exit_loop_unlabelled(stmts: &[V2Stmt]) -> bool {
+    let stmts_exit_loop = stmts_exit_loop_unlabelled;
     stmts.iter().any(|s| match s {
-        V2Stmt::Break { .. } | V2Stmt::Continue { .. } => true,
+        V2Stmt::Break { label: None, .. } | V2Stmt::Continue { label: None, .. } => true,
+        V2Stmt::Block { body, .. } => stmts_exit_loop(body),
         V2Stmt::If {
             then_body,
             else_body,
@@ -377,6 +431,7 @@ pub(super) fn stmts_have_return(stmts: &[V2Stmt]) -> bool {
         V2Stmt::Return { .. } | V2Stmt::ReturnError { .. } => true,
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
+        | V2Stmt::Block { body, .. }
         | V2Stmt::Repeat { body, .. }
         | V2Stmt::While { body, .. }
         | V2Stmt::Animate { body, .. } => stmts_have_return(body),
@@ -423,7 +478,7 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
             ..
         } => stmts_return_through_loop(then_body) || stmts_return_through_loop(else_body),
         V2Stmt::Match { arms, .. } => arms.iter().any(|a| stmts_return_through_loop(&a.body)),
-        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } => {
+        V2Stmt::WithLock { body, .. } | V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
             stmts_return_through_loop(body)
         }
         V2Stmt::LetSome { else_body, .. } => stmts_return_through_loop(else_body),
@@ -537,7 +592,7 @@ pub(super) fn stmts_preserve_helper_cell(
         V2Stmt::Match {
             scrutinee, arms, ..
         } => expr_ok(scrutinee) && arms.iter().all(|a| preserves(&a.body)),
-        V2Stmt::Defer { body, .. } => preserves(body),
+        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => preserves(body),
         V2Stmt::Return { value, .. } => value.as_ref().is_none_or(expr_ok),
         V2Stmt::Break { .. }
         | V2Stmt::Continue { .. }
@@ -590,6 +645,14 @@ pub(super) fn stmts_always_return(
             {
                 return true;
             }
+            // A `break 'b;` (from any depth) goes on after the block, so a block always
+            // returns only if its body does and nothing in it names its label.
+            V2Stmt::Block { label, body, .. }
+                if !super::scope::stmts_jump_to_label(body, label)
+                    && stmts_always_return(body, env, owner_module, allow_local) =>
+            {
+                return true;
+            }
             V2Stmt::ForEach {
                 body,
                 else_body: Some(else_body),
@@ -605,8 +668,9 @@ pub(super) fn stmts_always_return(
                 cond: V2Expr::Bool(_, true),
                 cancel_on_abort: false,
                 body,
+                label,
                 ..
-            } if !loop_body_breaks(body) => return true,
+            } if !loop_body_breaks(body, label.as_deref()) => return true,
             _ => {}
         }
     }
@@ -696,7 +760,7 @@ pub(super) fn stmts_may_clobber_stack_obj(
                     depth,
                 )
         }
-        V2Stmt::Defer { body, .. } => {
+        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
             stmts_may_clobber_stack_obj(body, env, owner_mod, allow_local_fns, sim_name, depth)
         }
         V2Stmt::Repeat { count, body, .. } => {

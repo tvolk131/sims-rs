@@ -410,6 +410,65 @@ impl<'a> TreeLowerer<'a> {
                     "'has_function[N]' is read-only (whether the object's definition names a tree for function N)",
                 ))
             }
+            V2Expr::Index { span, base, .. } if self.definition_words_handle(base).is_some() => {
+                Err(Error::at(
+                    *span,
+                    "'definition[N]' is read-only (a word of the object's definition)",
+                ))
+            }
+            V2Expr::Index { span, base, .. } if self.is_neighborhood_data(base) => Err(Error::at(
+                *span,
+                "'neighborhood.data[N]' is read-only (the engine hands back its value, not a word)",
+            )),
+            // `stack_obj.attr[param[N]]`: scope 22, the stack object's attribute whose number
+            // is in `param[N]`, read from the parameter at each use. A held place (a `&mut`
+            // argument) would read it after code that may rewrite the parameter, so it is refused.
+            V2Expr::Index { span, base, index } if self.is_param_attr_place(base, index) => {
+                let V2Expr::Index { index: n, .. } = index.as_ref() else {
+                    unreachable!("matched above");
+                };
+                if self.borrowing_place {
+                    return Err(Error::at(
+                        *span,
+                        "'stack_obj.attr[param[N]]' reads its attribute number from param[N] at each use, so it cannot be held: copy the attribute number into a local first",
+                    ));
+                }
+                let idx = self.eval_builtin_int(n, "param index", 0, 255)?;
+                if idx as usize >= self.frame_args {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "param[{idx}] is outside this tree's {} argument(s) (declare the parameter or pin '#[frame(args = N)]')",
+                            self.frame_args
+                        ),
+                    ));
+                }
+                self.param_words_used = self.param_words_used.max(idx as usize + 1);
+                Ok(LValue::Direct {
+                    air: format!("scope(22, {idx})"),
+                    ty: ValueType::I16,
+                })
+            }
+            // `me.type_attr[N]`: scope 36, a word of the running object's type attributes
+            // (shared by every object of the type; a missing record or index faults).
+            V2Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), V2Expr::Field { base: root, field, .. }
+                    if field == "type_attr"
+                        && matches!(root.as_ref(), V2Expr::Ident(_, r) if self.is_frame_me(r))) =>
+            {
+                let idx = self.eval_builtin_int(index, "type_attr index", 0, 32767)?;
+                Ok(LValue::Direct {
+                    air: format!("scope(36, {idx})"),
+                    ty: ValueType::I16,
+                })
+            }
+            V2Expr::Index { span, .. } if let Some(r) = self.bcon_field_ref(expr) => {
+                r?;
+                Err(Error::at(
+                    *span,
+                    "BCON constants are read-only (cannot assign to 'bcon[A]')",
+                ))
+            }
             V2Expr::Index { span, base, index } => {
                 // `temp[i]`, `global[i]`, `self.attr[i]`, `self.data[i]`, `sim.motive[m]`, `foreign.attr[i]`
                 if let V2Expr::Ident(_, bname) = base.as_ref() {

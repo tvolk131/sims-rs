@@ -462,6 +462,17 @@ impl<'a> TreeLowerer<'a> {
 
     /// [`Self::check_dead_branch`], optionally as a loop body (so `break`/`continue` resolve).
     pub(super) fn check_dead_branch_as(&mut self, stmts: &[V2Stmt], loop_body: bool) -> Result<()> {
+        self.check_dead_body(stmts, loop_body, None)
+    }
+
+    /// [`Self::check_dead_branch_as`] for the body of a loop that never runs (`'l: while false`):
+    /// `jump` is the loop's label, which a `break 'l;` / `continue 'l;` in the body names.
+    pub(super) fn check_dead_body(
+        &mut self,
+        stmts: &[V2Stmt],
+        loop_body: bool,
+        jump: Option<JumpLabel>,
+    ) -> Result<()> {
         if stmts.is_empty() {
             return Ok(());
         }
@@ -471,6 +482,7 @@ impl<'a> TreeLowerer<'a> {
                     is_loop_body: true,
                     is_air_while: true,
                     owner_defer_id: c.current_defer_id,
+                    jump,
                     ..ScopeFrame::block()
                 }
             } else {

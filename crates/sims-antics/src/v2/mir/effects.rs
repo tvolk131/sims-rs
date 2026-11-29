@@ -175,14 +175,19 @@ pub(crate) fn names_stack_obj_as_target(text: &str) -> bool {
 /// still moved away from its entry value: some line may write it and no later `restore` line
 /// (`stack_obj := __self_obj;`) puts it back on that path. The paths follow the control flow:
 /// a `break` leaves its own loop (a nested one's exit carries its state; the body's own `break`
-/// skips the exhaustion block), and a `return` leaves the tree. A field read through another
+/// skips the exhaustion block), a labelled jump past the body leaves it the same way, and a
+/// `return` leaves the tree. A field read through another
 /// object moves the stack object and restores it right after, so it leaves nothing displaced.
 /// A subroutine runs in its own frame with its own stack object, so a call writes none here.
 /// Code that does not parse may.
 ///
 /// Precision matters both ways: a missing restore leaves the exhaustion block on the wrong
 /// object, and a needless one replaces the iterator's false result, which the block may read.
-pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool {
+pub(crate) fn body_may_leave_stack_obj_moved(
+    body: &str,
+    restore: &str,
+    own_label: Option<&str>,
+) -> bool {
     /// A path's state: `None` when no path reaches the point, else whether `stack_obj` may be
     /// moved there.
     type State = Option<bool>;
@@ -192,11 +197,16 @@ pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool 
             (Some(a), Some(b)) => Some(a || b),
         }
     }
-    /// The states the innermost loop's `break`s and `continue`s carry.
-    #[derive(Default)]
-    struct Exits {
-        brk: State,
-        cont: State,
+    /// The states each enclosing loop's or labelled block's `break`s and `continue`s carry,
+    /// innermost last; the body's own loop is the outermost.
+    type Exits = Vec<Target<State>>;
+    fn target(label: Option<String>, is_loop: bool) -> Target<State> {
+        Target {
+            label,
+            is_loop,
+            brk: None,
+            cont: None,
+        }
     }
     /// The state after falling off the end of `nodes`, entered in state `st`.
     fn flow(nodes: &[Stmt], mut st: State, restore: &str, exits: &mut Exits) -> State {
@@ -204,8 +214,19 @@ pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool 
             match n {
                 Stmt::Inst(l) if l.trim() == restore => st = st.map(|_| false),
                 Stmt::Inst(l) => match classify(l) {
-                    InstKind::Continue => exits.cont = join(exits.cont, st.take()),
-                    InstKind::Break => exits.brk = join(exits.brk, st.take()),
+                    InstKind::Continue(label) => {
+                        // A jump past the body's own loop leaves it.
+                        if let Some(i) = jump_target(exits, label, true) {
+                            exits[i].cont = join(exits[i].cont, st);
+                        }
+                        st = None;
+                    }
+                    InstKind::Break(label) => {
+                        if let Some(i) = jump_target(exits, label, false) {
+                            exits[i].brk = join(exits[i].brk, st);
+                        }
+                        st = None;
+                    }
                     InstKind::Return => st = None,
                     _ => st = st.map(|m| m || may_write_stack_obj(l)),
                 },
@@ -224,15 +245,23 @@ pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool 
                     );
                     st = out;
                 }
-                Stmt::While { cond, body } => {
+                Stmt::Block { label, body } => {
+                    exits.push(target(Some(label.clone()), false));
+                    let falls = flow(body, st, restore, exits);
+                    let own = exits.pop().expect("pushed above");
+                    st = join(falls, own.brk);
+                }
+                Stmt::While { label, cond, body } => {
                     // Iterate to the fixed point: the head joins the entry state with every
-                    // path back to it (the body's end and its `continue`s).
+                    // path back to it (the body's end and its `continue`s). The states only
+                    // grow, so the exits outer loops collect in a pass stay sound.
                     let mut head = st;
-                    let mut inner = Exits::default();
+                    exits.push(target(label.clone(), true));
                     loop {
                         let tested =
                             head.map(|m| m || cond.as_deref().is_some_and(may_write_stack_obj));
-                        let back = flow(body, tested, restore, &mut inner);
+                        let back = flow(body, tested, restore, exits);
+                        let inner = exits.last().expect("pushed above");
                         let next = join(join(head, back), inner.cont);
                         if next == head {
                             // `while true` leaves only through a `break`.
@@ -242,6 +271,7 @@ pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool 
                         }
                         head = next;
                     }
+                    exits.pop();
                 }
             }
         }
@@ -250,9 +280,11 @@ pub(crate) fn body_may_leave_stack_obj_moved(body: &str, restore: &str) -> bool 
     let Some(nodes) = parse_body(body) else {
         return true;
     };
-    let mut exits = Exits::default();
+    // The body's own loop (`own_label` names it, as its header outside `body` does): its
+    // `continue`s reach the next pass.
+    let mut exits = vec![target(own_label.map(str::to_owned), true)];
     let end = flow(&nodes, Some(false), restore, &mut exits);
-    end == Some(true) || exits.cont == Some(true)
+    end == Some(true) || exits[0].cont == Some(true)
 }
 
 pub(crate) fn writes_stack_obj_anywhere(nodes: &[Stmt]) -> bool {
@@ -263,9 +295,10 @@ pub(crate) fn writes_stack_obj_anywhere(nodes: &[Stmt]) -> bool {
                 .any(|(c, b)| may_write_stack_obj(c) || writes_stack_obj_anywhere(b))
                 || else_body.as_deref().is_some_and(writes_stack_obj_anywhere)
         }
-        Stmt::While { cond, body } => {
+        Stmt::While { cond, body, .. } => {
             cond.as_deref().is_some_and(may_write_stack_obj) || writes_stack_obj_anywhere(body)
         }
+        Stmt::Block { body, .. } => writes_stack_obj_anywhere(body),
     })
 }
 

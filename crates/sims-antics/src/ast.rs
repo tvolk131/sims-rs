@@ -602,16 +602,30 @@ pub enum Stmt {
         span: Span,
         cond: Condition,
         body: Vec<Stmt>,
+        /// `'label: while ..`, named by `break 'label;` / `continue 'label;`.
+        label: Option<String>,
     },
     Loop {
         span: Span,
         body: Vec<Stmt>,
+        /// `'label: while true ..`.
+        label: Option<String>,
     },
+    /// `'label: { .. }`: runs its body once; `break 'label;` leaves it. It emits no node.
+    Block {
+        span: Span,
+        label: String,
+        body: Vec<Stmt>,
+    },
+    /// `break;` leaves the innermost loop, `break 'label;` the loop or block so labelled.
     Break {
         span: Span,
+        label: Option<String>,
     },
+    /// `continue;` / `continue 'label;`: back to the head of that loop.
     Continue {
         span: Span,
+        label: Option<String>,
     },
     Return {
         span: Span,

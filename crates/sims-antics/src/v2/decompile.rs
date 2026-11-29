@@ -6031,8 +6031,9 @@ fn stmt_span_line(s: &Stmt) -> usize {
         | Stmt::If { span, .. }
         | Stmt::While { span, .. }
         | Stmt::Loop { span, .. }
-        | Stmt::Break { span }
-        | Stmt::Continue { span }
+        | Stmt::Block { span, .. }
+        | Stmt::Break { span, .. }
+        | Stmt::Continue { span, .. }
         | Stmt::Return { span, .. } => span.line,
     }
 }

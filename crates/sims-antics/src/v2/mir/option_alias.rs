@@ -88,9 +88,10 @@ fn count_mentions(nodes: &[Stmt], name: &str) -> usize {
                     .sum::<usize>()
                     + else_body.as_deref().map_or(0, |b| count_mentions(b, name))
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 cond.as_deref().map_or(0, named) + count_mentions(body, name)
             }
+            Stmt::Block { body, .. } => count_mentions(body, name),
         })
         .sum()
 }
@@ -108,12 +109,13 @@ fn rename_all(nodes: &mut [Stmt], map: &BTreeMap<String, String>) {
                     rename_all(b, map);
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 if let Some(c) = cond {
                     *c = rename_idents(c, map);
                 }
                 rename_all(body, map);
             }
+            Stmt::Block { body, .. } => rename_all(body, map),
         }
     }
 }
@@ -129,7 +131,7 @@ fn scan(nodes: &[Stmt], name: &str, temp: u8, mut clean: bool) -> Option<bool> {
                 }
                 if !matches!(
                     classify(l),
-                    InstKind::Return | InstKind::Break | InstKind::Continue
+                    InstKind::Return | InstKind::Break(_) | InstKind::Continue(_)
                 ) && may_write_temp(l, temp)
                 {
                     clean = false;
@@ -151,7 +153,20 @@ fn scan(nodes: &[Stmt], name: &str, temp: u8, mut clean: bool) -> Option<bool> {
                 };
                 clean = out;
             }
-            Stmt::While { cond, body } => {
+            // A labelled block is a `while true` its `break`s leave: a write anywhere in it
+            // may reach any exit, and a jump out of it carries a clean state only when
+            // nothing in it writes.
+            Stmt::Block { body, .. } => {
+                if writes_temp_anywhere(body, temp) {
+                    if count_mentions(body, name) > 0 {
+                        return None;
+                    }
+                    clean = false;
+                } else {
+                    scan(body, name, temp, clean)?;
+                }
+            }
+            Stmt::While { cond, body, .. } => {
                 let writes = cond.as_deref().is_some_and(|c| may_write_temp(c, temp))
                     || writes_temp_anywhere(body, temp);
                 if writes {
@@ -200,10 +215,11 @@ fn writes_temp_anywhere(nodes: &[Stmt], temp: u8) -> bool {
                     .as_deref()
                     .is_some_and(|b| writes_temp_anywhere(b, temp))
         }
-        Stmt::While { cond, body } => {
+        Stmt::While { cond, body, .. } => {
             cond.as_deref().is_some_and(|c| may_write_temp(c, temp))
                 || writes_temp_anywhere(body, temp)
         }
+        Stmt::Block { body, .. } => writes_temp_anywhere(body, temp),
     })
 }
 

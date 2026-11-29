@@ -47,21 +47,44 @@ impl Liveness<'_> {
         }
     }
 
-    pub(crate) fn block(&mut self, nodes: &[Stmt], out: Set, brk: &Set, cont: &Set) -> Set {
+    /// The locals live on entry to the whole body (`nodes` a tree body: nothing is live at its
+    /// end, and no loop surrounds it).
+    pub(crate) fn body(&mut self, nodes: &[Stmt]) -> Set {
+        self.block(nodes, Set::new(), &mut Vec::new())
+    }
+
+    /// The locals live on entry to `nodes`, given those live after it (`out`) and at each
+    /// enclosing loop's or labelled block's jump targets (`targets`, innermost last).
+    pub(crate) fn block(
+        &mut self,
+        nodes: &[Stmt],
+        out: Set,
+        targets: &mut Vec<Target<Set>>,
+    ) -> Set {
         let mut live = out;
         for n in nodes.iter().rev() {
-            live = self.node(n, live, brk, cont);
+            live = self.node(n, live, targets);
         }
         live
     }
 
-    pub(crate) fn node(&mut self, n: &Stmt, out: Set, brk: &Set, cont: &Set) -> Set {
+    /// What a jump carries: the live set at its target, or every local when the target is
+    /// outside the analysed body.
+    fn jump(&self, targets: &[Target<Set>], label: Option<&str>, is_continue: bool) -> Set {
+        match jump_target(targets, label, is_continue) {
+            Some(i) if is_continue => targets[i].cont.clone(),
+            Some(i) => targets[i].brk.clone(),
+            None => self.locals.clone(),
+        }
+    }
+
+    pub(crate) fn node(&mut self, n: &Stmt, out: Set, targets: &mut Vec<Target<Set>>) -> Set {
         match n {
             Stmt::Inst(l) => {
                 let (def, uses_text): (Option<&str>, &str) = match classify(l) {
                     InstKind::Return => return Set::new(),
-                    InstKind::Break => return brk.clone(),
-                    InstKind::Continue => return cont.clone(),
+                    InstKind::Break(label) => return self.jump(targets, label, false),
+                    InstKind::Continue(label) => return self.jump(targets, label, true),
                     InstKind::Let { init: None, .. } => return out,
                     // A name outside `locals` (a pinned `#[slot]` word) is never a dead def.
                     InstKind::Let {
@@ -109,11 +132,11 @@ impl Liveness<'_> {
             }
             Stmt::If { arms, else_body } => {
                 let mut acc = match else_body {
-                    Some(body) => self.block(body, out.clone(), brk, cont),
+                    Some(body) => self.block(body, out.clone(), targets),
                     None => out.clone(),
                 };
                 for (cond, body) in arms.iter().rev() {
-                    let mut then_in = self.block(body, out.clone(), brk, cont);
+                    let mut then_in = self.block(body, out.clone(), targets);
                     let after_test: Set = then_in.union(&acc).cloned().collect();
                     let (m, kill) = self.cond_effect(cond);
                     if let Some((name, on_true, on_false)) = &kill {
@@ -132,7 +155,18 @@ impl Liveness<'_> {
                 }
                 acc
             }
-            Stmt::While { cond, body } => {
+            Stmt::Block { label, body } => {
+                targets.push(Target {
+                    label: Some(label.clone()),
+                    is_loop: false,
+                    brk: out.clone(),
+                    cont: Set::new(),
+                });
+                let live = self.block(body, out, targets);
+                targets.pop();
+                live
+            }
+            Stmt::While { label, cond, body } => {
                 let (m, kill) = match cond.as_deref() {
                     Some(c) => self.cond_effect(c),
                     None => (Set::new(), None),
@@ -148,7 +182,15 @@ impl Liveness<'_> {
                 }
                 let mut around = head.clone();
                 loop {
-                    let mut body_in = self.block(body, head.clone(), &out, &head);
+                    targets.push(Target {
+                        label: label.clone(),
+                        is_loop: true,
+                        brk: out.clone(),
+                        cont: head.clone(),
+                    });
+                    let body_in = self.block(body, head.clone(), targets);
+                    targets.pop();
+                    let mut body_in = body_in;
                     around.extend(body_in.iter().cloned());
                     if let Some((name, true, _)) = &kill {
                         body_in.remove(name);

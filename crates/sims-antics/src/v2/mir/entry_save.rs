@@ -163,7 +163,7 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                     return false;
                 }
             }
-            Stmt::While { cond, body } => {
+            Stmt::While { cond, body, .. } => {
                 if cond.as_deref().is_some_and(may_write_stack_obj)
                     || writes_stack_obj_anywhere(body)
                 {
@@ -177,6 +177,13 @@ pub(crate) fn forward_save_block(nodes: &mut [Stmt], map: &BTreeMap<String, Stri
                     }
                 }
                 forward_save_block(body, map);
+            }
+            // Renaming stops at the first node that may write `stack_obj` in text order, so a
+            // `break` out of the block reaches the rest only from code renamed safely.
+            Stmt::Block { body, .. } => {
+                if !forward_save_block(body, map) {
+                    return false;
+                }
             }
         }
     }

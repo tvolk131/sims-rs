@@ -837,8 +837,8 @@ tree 4097 "RoomsChanged" { return true; }
     assert!(compile_antics(&deep_not).is_ok());
     let deep_if = format!(
         "tree 4096 \"Deep\" {{ {} return true; {} }}",
-        "if my.attr[0] == 1 { ".repeat(80),
-        "}".repeat(80)
+        "if my.attr[0] == 1 { ".repeat(310),
+        "}".repeat(310)
     );
     assert!(compile_antics(&deep_if).is_err());
     let deep_toml = format!("a = {}{}", "[".repeat(80), "]".repeat(80));

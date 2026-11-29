@@ -242,15 +242,36 @@ pub(crate) fn parse_block(
             nodes.push(Stmt::If { arms, else_body });
             continue;
         }
-        if let Some(cond) = header(&s, line, "while ") {
+        // `'label: while .. {` / `'label: { .. }`.
+        let (label, s, line) = match labelled(&s, line) {
+            Some((label, s_rest, line_rest)) => (Some(label), s_rest, line_rest),
+            None => (None, s.as_str(), line),
+        };
+        if let Some(label) = &label
+            && s == "{"
+        {
+            let (body, end) = parse_block(lines, pos)?;
+            if !matches!(end?, BlockEnd::Close) {
+                return None;
+            }
+            nodes.push(Stmt::Block {
+                label: label.clone(),
+                body,
+            });
+            continue;
+        }
+        if let Some(cond) = header(s, line, "while ") {
             let (body, end) = parse_block(lines, pos)?;
             if !matches!(end?, BlockEnd::Close) {
                 return None;
             }
             // `while true` is `.air`'s condition-free loop.
             let cond = (cond != "true").then_some(cond);
-            nodes.push(Stmt::While { cond, body });
+            nodes.push(Stmt::While { label, cond, body });
             continue;
+        }
+        if label.is_some() {
+            return None;
         }
         // One simple statement: exactly one `;`, at the end, and no braces.
         if !s.ends_with(';') || s.matches(';').count() != 1 || s.contains('{') || s.contains('}') {
@@ -259,6 +280,17 @@ pub(crate) fn parse_block(
         nodes.push(Stmt::Inst(line.to_owned()));
     }
     Some((nodes, None))
+}
+
+/// `'label: REST` → the label's name and `REST` in the stripped and the original line.
+fn labelled<'a>(stripped: &'a str, line: &'a str) -> Option<(String, &'a str, &'a str)> {
+    let after = stripped.strip_prefix('\'')?;
+    let (name, rest) = after.split_once(':')?;
+    if !is_ident(name) || rest.starts_with(':') {
+        return None;
+    }
+    let at = stripped.len() - rest.trim_start().len();
+    Some((name.to_owned(), &stripped[at..], &line[at..]))
 }
 
 /// `kw COND {` → `COND` (taken from the original line), checking the stripped form.
@@ -301,8 +333,18 @@ pub(crate) fn print_nodes(nodes: &[Stmt], depth: usize, out: &mut String) {
                 pad(out, depth);
                 out.push_str("}\n");
             }
-            Stmt::While { cond, body } => {
+            Stmt::Block { label, body } => {
                 pad(out, depth);
+                out.push_str(&format!("'{label}: {{\n"));
+                print_nodes(body, depth + 1, out);
+                pad(out, depth);
+                out.push_str("}\n");
+            }
+            Stmt::While { label, cond, body } => {
+                pad(out, depth);
+                if let Some(label) = label {
+                    out.push_str(&format!("'{label}: "));
+                }
                 match cond {
                     Some(c) => out.push_str(&format!("while {c} {{\n")),
                     None => out.push_str("while true {\n"),

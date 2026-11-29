@@ -487,7 +487,7 @@ fn engine_words_compare_and_convert_like_i16() {
         ],
     );
     assert!(!air.contains("__cmp_l"), "a cast must not stage: {air}");
-    let casts = " as i16".repeat(65);
+    let casts = " as i16".repeat(301);
     expect_err(
         "deep_casts.antics",
         &sim_tree("", &format!("temp[0] = 1{casts};")),

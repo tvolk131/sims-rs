@@ -7,6 +7,8 @@ use crate::error::{Error, Result, Span};
 pub enum TokenKind {
     Ident(String),
     Label(String),
+    /// `'name`: a loop or block label (`'outer: while .. { .. break 'outer; }`).
+    LoopLabel(String),
     Int(i64),
     Str(String),
     // Punctuation & delimiters
@@ -324,6 +326,11 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 let name = self.lex_ident_str(span, "expected label name after '@'")?;
                 TokenKind::Label(name)
+            }
+            b'\'' => {
+                self.bump();
+                let name = self.lex_ident_str(span, "expected a label name after '\''")?;
+                TokenKind::LoopLabel(name)
             }
             b'0'..=b'9' => self.lex_number(span)?,
             b if b.is_ascii_alphabetic() || b == b'_' => {

@@ -1,0 +1,735 @@
+//! `.antics` v2.7 Step 1B: labelled loops and blocks (`'l: while`, `'b: { .. }`,
+//! `break 'l;`, `continue 'l;`) in v2 and `.air`, the nesting limit of 300 on a stack deep
+//! enough for it, and the native spellings added for lifted code. All sources and library names
+//! are synthetic.
+
+use sims_antics::v2::{format_v2_source, is_v2_formatted};
+use sims_antics::{CompiledObject, PackResolverConfig, compile_air, compile_v2_source};
+use sims_formats::behavior::Instruction;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn compile(src: &str) -> CompiledObject {
+    compile_v2_source("v27.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("must compile: {e}\n{src}"))
+}
+
+fn expect_err(src: &str, needle: &str) {
+    let err = compile_v2_source("v27.antics", src, &PackResolverConfig::default())
+        .expect_err(&format!("must fail:\n{src}"));
+    assert!(
+        err.message.contains(needle),
+        "expected '{needle}' in: {err}"
+    );
+}
+
+fn air(src: &str) -> String {
+    sims_antics::v2::expand_v2_source_to_objects("v27.antics", src, &PackResolverConfig::default())
+        .unwrap_or_else(|e| panic!("must expand: {e}\n{src}"))
+        .remove(0)
+        .air_source
+}
+
+/// The `.air` lines of tree `name` (header included), trimmed.
+fn tree_lines(air: &str, name: &str) -> Vec<String> {
+    let at = air
+        .find(&format!("\"{name}\""))
+        .unwrap_or_else(|| panic!("tree {name} in .air:\n{air}"));
+    let start = air[..at].rfind('\n').map_or(0, |i| i + 1);
+    air[start..]
+        .lines()
+        .take_while(|l| *l != "}")
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+type Node = (u16, u8, u8, [u8; 8]);
+
+fn as_nodes(instructions: &[Instruction]) -> Vec<Node> {
+    instructions
+        .iter()
+        .map(|i| (i.opcode, i.on_true, i.on_false, i.operands))
+        .collect()
+}
+
+/// Tree 4200's nodes.
+fn nodes(c: &CompiledObject) -> Vec<Node> {
+    as_nodes(&c.behaviors[&4200].instructions)
+}
+
+/// A synthetic object with `items` as members and one tree `t` (id 4200).
+fn obj(items: &str, body: &str) -> String {
+    format!(
+        r#"object "V2.7 Probe" {{
+    guid: 0x7F40_0700;
+    state n: i16;
+    state m: i16;
+    state k: i16;
+    state busy: bool;
+    {items}
+    #[bhav(id = 4200)] fn t() {{ {body} }}
+}}
+"#
+    )
+}
+
+/// A scratch directory for this process (left in place: tests never delete).
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("v2-7-compiler-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+/// Runs `sims-antics test` on `object` (an `.antics` source) with the spec `cases` (the
+/// `[[test]]` tables), on a fresh `sims-vm` lot per case; returns the runner's output.
+fn run_specs(name: &str, object: &str, cases: &str) -> String {
+    let dir = scratch(name);
+    std::fs::write(dir.join("subject.antics"), object).unwrap();
+    let spec = dir.join("subject.test.toml");
+    std::fs::write(
+        &spec,
+        format!("[subject]\nantics = \"subject.antics\"\n\n{cases}"),
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_sims-antics"))
+        .arg("test")
+        .arg(&spec)
+        .output()
+        .expect("run sims-antics");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success(), "{text}\n{out:?}");
+    assert!(!text.contains("FAIL"), "{text}");
+    text
+}
+
+mod labels {
+    use super::*;
+
+    /// The VM runs each labelled jump where Rust would: out of a range loop to the next
+    /// iteration of the loop around it, through a `repeat`'s counter step, through an inclusive
+    /// range's edge test (the last value leaves the range loop, not just the inner one), and
+    /// out of a block through a lock's release.
+    #[test]
+    fn labelled_jumps_run_as_in_rust() {
+        let object = r#"object "V2.7 Labels" {
+    guid: 0x7F40_0702;
+    state n: i16;
+    state m: i16;
+    state k: i16;
+    state busy: bool;
+
+    #[bhav(id = 4200)] fn nested() {
+        'outer: while self.n < 10 {
+            self.n += 1;
+            for i in 0..5 {
+                if i == 2 && self.n < 4 {
+                    continue 'outer;
+                }
+                if self.n == 8 {
+                    break 'outer;
+                }
+                self.m += i;
+            }
+        }
+    }
+
+    #[bhav(id = 4201)] fn counted() {
+        'r: repeat 4 {
+            self.n += 1;
+            loop {
+                self.m += 1;
+                if self.m < 3 {
+                    continue 'r;
+                }
+                break;
+            }
+        }
+    }
+
+    #[bhav(id = 4202)] fn edge() {
+        'a: for i in 0..=self.k {
+            self.n += 1;
+            loop {
+                if i != 2 {
+                    continue 'a;
+                }
+                break;
+            }
+            self.m += i;
+        }
+    }
+
+    #[bhav(id = 4203)] fn locked() {
+        'b: {
+            with lock(self.busy) {
+                if self.n == 0 {
+                    break 'b;
+                }
+                self.m = 5;
+            }
+            self.m += 1;
+        }
+        if self.busy {
+            self.k = 9;
+        }
+    }
+
+    #[bhav(id = 4204)] fn locked_return() {
+        with lock(self.busy) {
+            'b: {
+                if self.n == 0 {
+                    break 'b;
+                }
+                return;
+            }
+        }
+        self.k = 2;
+    }
+}
+"#;
+        let text = run_specs(
+            "labels",
+            object,
+            r#"[[test]]
+name = "continue and break an outer loop from a range loop"
+tree = "nested"
+expect = { attrs = { n = 8, m = 43 } }
+
+[[test]]
+name = "continue a repeat from an inner loop steps its counter"
+tree = "counted"
+expect = { attrs = { n = 4, m = 4 } }
+
+[[test]]
+name = "continue an inclusive range from an inner loop stops at its last value"
+tree = "edge"
+given = { attrs = { k = 3 } }
+expect = { attrs = { n = 4, m = 2 } }
+
+[[test]]
+name = "break a block from inside a lock releases it"
+tree = "locked"
+expect = { attrs = { m = 0, k = 0, busy = 0 } }
+
+[[test]]
+name = "a block that runs to its end"
+tree = "locked"
+given = { attrs = { n = 1 } }
+expect = { attrs = { m = 6, k = 0, busy = 0 } }
+
+[[test]]
+name = "a block that breaks out goes on after it, so a lock around it is released"
+tree = "locked_return"
+expect = { attrs = { k = 2, busy = 0 } }
+"#,
+        );
+        assert!(text.ends_with("6 passed, 0 failed\n"), "{text}");
+    }
+
+    /// A label costs no node: a labelled `break` of the innermost loop is the bytes of a bare
+    /// one, and a block left by `break 'b` the node count of the `if` it stands for.
+    #[test]
+    fn labels_cost_no_nodes() {
+        let labelled = compile(&obj(
+            "",
+            "'a: while self.n < 5 { self.n += 1; if self.m == 1 { break 'a; } self.k += 2; }",
+        ));
+        let bare = compile(&obj(
+            "",
+            "while self.n < 5 { self.n += 1; if self.m == 1 { break; } self.k += 2; }",
+        ));
+        assert_eq!(nodes(&labelled), nodes(&bare));
+
+        let block = compile(&obj(
+            "",
+            "'b: { if self.m == 1 { break 'b; } self.n = 2; } self.k = 3;",
+        ));
+        let branch = compile(&obj("", "if self.m != 1 { self.n = 2; } self.k = 3;"));
+        assert_eq!(nodes(&block).len(), nodes(&branch).len());
+
+        // A label nothing names leaves the `.air` as without it (the single-pass loop still
+        // unwraps).
+        let unnamed = air(&obj("", "'u: loop { self.n = 1; break; } self.k = 3;"));
+        assert_eq!(
+            tree_lines(&unnamed, "t"),
+            tree_lines(
+                &air(&obj("", "loop { self.n = 1; break; } self.k = 3;")),
+                "t"
+            )
+        );
+        assert!(!unnamed.contains("'"), "{unnamed}");
+    }
+
+    /// A labelled jump that leaves an object `for` puts the entry stack object back first, as
+    /// the loop's own exit would, and runs the cleanups of every scope it leaves, innermost
+    /// first.
+    #[test]
+    fn crossing_jumps_restore_and_clean_up() {
+        let src = obj(
+            "",
+            "'r: repeat 4 { self.n += 1; for p in objects_of::<Self>() { if p.n == 1 { continue 'r; } p.m = 2; } }",
+        );
+        let lines = tree_lines(&air(&src), "t");
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("continue '"))
+            .unwrap_or_else(|| panic!("{lines:#?}"));
+        assert_eq!(
+            lines[at - 2],
+            "stack_obj := __saved_stack_obj;",
+            "{lines:#?}"
+        );
+        assert!(
+            lines[at - 1].ends_with(" += 1;"),
+            "the counter step: {lines:#?}"
+        );
+
+        let src = obj(
+            "",
+            "'a: while self.n < 3 { defer { self.m = 7; } 'b: { defer { self.m = 8; } if self.n == 1 { break 'a; } self.n += 1; } }",
+        );
+        let lines = tree_lines(&air(&src), "t");
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with("break '"))
+            .unwrap_or_else(|| panic!("{lines:#?}"));
+        assert_eq!(
+            lines[at - 2..at],
+            ["my.attr[1] := 8;", "my.attr[1] := 7;"],
+            "{lines:#?}"
+        );
+    }
+
+    #[test]
+    fn bad_jumps_are_refused() {
+        expect_err(
+            &obj("", "'a: while self.n < 3 { break 'z; }"),
+            "use of undeclared label 'z",
+        );
+        expect_err(
+            &obj("", "'b: { continue 'b; }"),
+            "names a block: 'continue' needs a loop label",
+        );
+        expect_err(
+            &obj(
+                "",
+                "while self.n < 3 { 'b: { if self.m > 0 { break; } self.m += 1; } }",
+            ),
+            "an unlabelled 'break' inside a labelled block",
+        );
+        expect_err(
+            &obj("", "'a: while self.n < 3 { 'a: loop { break 'a; } }"),
+            "the label 'a shadows a label already in scope",
+        );
+        expect_err(
+            &obj(
+                "",
+                "'a: while self.n < 3 { defer { break 'a; } self.n += 1; }",
+            ),
+            "'break' cannot exit out of a 'defer' block",
+        );
+        expect_err(
+            &obj("fn helper() { break 'a; }", "'a: loop { helper(); }"),
+            "cannot leave a helper function",
+        );
+        expect_err(
+            &obj(
+                "",
+                "'a: while self.n < 4 { animate(clip: 3, table: 1) |event| { if event == 2 { break 'a; } } }",
+            ),
+            "cannot leave an 'animate' event handler",
+        );
+        expect_err(
+            &obj("", "'a: loop { raw { break 'a; } }"),
+            "cannot 'break'/'continue' to a label outside it",
+        );
+        expect_err(
+            &obj("", "'a: if self.n == 1 { self.m = 1; }"),
+            "goes on a loop",
+        );
+    }
+
+    /// A label scoped to a handler or a `defer` body works inside it.
+    /// Code Rust accepts: a label on a loop that never runs, and a `continue` of a loop's own
+    /// label, which stays in the loop (so a `loop` left only by `return` still always returns).
+    #[test]
+    fn jumps_rust_accepts_build() {
+        let c = compile(&obj(
+            "",
+            "'l: while false { if self.n == 1 { break 'l; } self.n += 1; } self.m = 1;",
+        ));
+        assert!(!nodes(&c).is_empty());
+        compile(&obj(
+            "fn h() -> bool { 'o: loop { if self.n == 1 { self.n = 2; continue 'o; } return true; } }",
+            "if h() { self.m = 1; }",
+        ));
+        compile(&obj(
+            "",
+            "'o: loop { loop { if self.n == 1 { self.n = 2; continue 'o; } return; } }",
+        ));
+        // A `break` of the loop's own label still leaves it.
+        expect_err(
+            &obj(
+                "fn h() -> bool { 'o: loop { if self.n == 1 { break 'o; } return true; } }",
+                "if h() { self.m = 1; }",
+            ),
+            "does not return on all control-flow paths",
+        );
+    }
+
+    #[test]
+    fn labels_inside_handlers_and_defers() {
+        let lines = tree_lines(
+            &air(&obj(
+                "",
+                "animate(clip: 3, table: 1) |event| { 'h: loop { if event == 2 { break 'h; } self.n += 1; } }",
+            )),
+            "t",
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("break '__l_h_")),
+            "{lines:#?}"
+        );
+        compile(&obj(
+            "",
+            "'a: while self.n < 4 { defer { 'a: loop { if self.m == 1 { break 'a; } self.m -= 1; } } self.n += 1; }",
+        ));
+    }
+
+    #[test]
+    fn fmt_keeps_labels_tight_and_is_idempotent() {
+        let src = obj(
+            "",
+            "'outer:while self.n<10{ 'b :{ if self.m>3{break 'b;} } continue  'outer; }",
+        );
+        let once = format_v2_source(&src).expect("formats");
+        assert!(once.contains("'outer: while self.n < 10 {"), "{once}");
+        assert!(once.contains("'b: {"), "{once}");
+        assert!(once.contains("break 'b;"), "{once}");
+        assert!(once.contains("continue 'outer;"), "{once}");
+        assert!(is_v2_formatted(&once).unwrap(), "{once}");
+    }
+
+    /// `.air` takes the same labels: `'l: while`, `'l: { }`, `break 'l;`, `continue 'l;`; a
+    /// bare jump goes to the innermost loop, past labelled blocks.
+    #[test]
+    fn air_labels() {
+        let labelled = compile_air(
+            r#"tree 4200 "t" {
+    'o: while my.attr[0] < 3 {
+        my.attr[0] += 1;
+        'b: {
+            if my.attr[1] == 1 {
+                break 'b;
+            }
+            if my.attr[1] == 2 {
+                continue 'o;
+            }
+            if my.attr[1] == 3 {
+                break;
+            }
+            my.attr[2] += 1;
+        }
+    }
+    return true;
+}
+"#,
+        )
+        .expect("labelled .air compiles");
+        let plain = compile_air(
+            r#"tree 4200 "t" {
+    while my.attr[0] < 3 {
+        my.attr[0] += 1;
+        if my.attr[1] != 1 {
+            if my.attr[1] == 2 {
+                continue;
+            }
+            if my.attr[1] == 3 {
+                break;
+            }
+            my.attr[2] += 1;
+        }
+    }
+    return true;
+}
+"#,
+        )
+        .expect("plain .air compiles");
+        assert_eq!(
+            labelled.behaviors[&4200].instructions.len(),
+            plain.behaviors[&4200].instructions.len()
+        );
+        for (src, needle) in [
+            (
+                "tree 4200 \"t\" { 'o: while true { break 'x; } }",
+                "names no enclosing loop or block",
+            ),
+            (
+                "tree 4200 \"t\" { 'b: { continue 'b; } return true; }",
+                "names a labelled block, not a loop",
+            ),
+            (
+                "tree 4200 \"t\" { 'b: return true; }",
+                "goes only on a 'while' loop",
+            ),
+        ] {
+            let err = compile_air(src).expect_err(src);
+            assert!(err.message.contains(needle), "{needle}: {err}");
+        }
+    }
+}
+
+mod nesting {
+    use super::*;
+
+    fn deep_blocks(depth: usize) -> String {
+        let mut body = "if self.m == 3 { break 'b0; } self.n += 1;".to_owned();
+        for i in 0..depth {
+            body = format!("'b{i}: {{ {body} }}");
+        }
+        obj("", &body)
+    }
+
+    /// 298 nested blocks (300 levels with the tree's and the `if`'s) compile on a test thread's
+    /// small stack, unoptimized too: the recursive passes run on a deep stack of their own.
+    #[test]
+    fn three_hundred_levels_compile() {
+        compile(&deep_blocks(298));
+        let parens = format!("self.m = {}self.n{};", "(".repeat(295), ")".repeat(295));
+        compile(&obj("", &parens));
+        expect_err(&deep_blocks(301), "nesting depth exceeds maximum of 300");
+        let parens = format!("self.m = {}self.n{};", "(".repeat(310), ")".repeat(310));
+        expect_err(&obj("", &parens), "nesting depth");
+    }
+
+    /// `.air` counts one level per block (an `if` or `while` and its block are one), and one
+    /// per `else if`.
+    #[test]
+    fn air_counts_blocks() {
+        let deep = |depth: usize| {
+            format!(
+                "tree 4200 \"t\" {{ {}my.attr[0] := 1;{} return true; }}",
+                "'b: { ".repeat(depth),
+                " }".repeat(depth)
+            )
+        };
+        compile_air(&deep(299)).expect("299 blocks inside the tree's");
+        let err = compile_air(&deep(300)).expect_err("301 levels");
+        assert!(err.message.contains("maximum depth of 300"), "{err}");
+        let ifs = format!(
+            "tree 4200 \"t\" {{ {}my.attr[0] := 1;{} return true; }}",
+            "if my.attr[1] == 1 { ".repeat(120),
+            " }".repeat(120)
+        );
+        compile_air(&ifs).expect("120 nested ifs");
+        let chain = format!(
+            "tree 4200 \"t\" {{ if my.attr[1] == 0 {{ my.attr[0] := 1; }}{} return true; }}",
+            (1..120)
+                .map(|i| format!(" else if my.attr[1] == {i} {{ my.attr[0] := 1; }}"))
+                .collect::<String>()
+        );
+        compile_air(&chain).expect("a 120-arm else-if chain");
+    }
+}
+
+mod spellings {
+    use super::*;
+
+    /// Asserts that each native spelling builds the same BHAV (header and every node: opcode,
+    /// edges, all eight operand bytes) as the `raw { .. }` `.air` it stands for. Each pair is
+    /// `(header attributes, native body, raw .air body)`.
+    fn same_as_raw(pairs: &[(&str, &str, &str)]) {
+        for (attrs, native, raw) in pairs {
+            let src = format!(
+                r#"object "V2.7 Spellings" {{
+    guid: 0x7F40_0701;
+    state n: i16;
+    state m: i16;
+    #[bhav(id = 4200{attrs})] fn native() {{ {native} }}
+    #[bhav(id = 4201{attrs})] fn raw_form() {{ raw {{ {raw} }} }}
+}}
+"#
+            );
+            let c = compile(&src);
+            let (a, b) = (&c.behaviors[&4200], &c.behaviors[&4201]);
+            assert_eq!(
+                (a.kind, a.args, a.locals, as_nodes(&a.instructions)),
+                (b.kind, b.args, b.locals, as_nodes(&b.instructions)),
+                "{native}\nvs raw {raw}\n{}",
+                air(&src)
+            );
+        }
+    }
+
+    #[test]
+    fn breakpoint_operands_and_padding() {
+        same_as_raw(&[
+            (
+                "",
+                "breakpoint(invalid_scope: 0xffff, index: -1, pad4: 0xff, pad5: 0xff, pad6: 0xff, pad7: 0xff);",
+                "breakpoint(invalid_scope: 0xffff, index: -1) pad 0xff;",
+            ),
+            (
+                "",
+                "breakpoint(invalid_scope: 0x0100, index: 7);",
+                "breakpoint(invalid_scope: 0x0100, index: 7);",
+            ),
+            ("", "breakpoint(pad4: 2);", "breakpoint() pad(4: 0x02);"),
+            ("", "breakpoint();", "breakpoint();"),
+        ]);
+        // The fixed operand bytes: scope word 0xffff, index -1, then the pads.
+        let c = compile(&obj(
+            "",
+            "breakpoint(invalid_scope: 0xffff, index: -1, pad4: 0xff, pad5: 0xff, pad6: 0xff, pad7: 0xff);",
+        ));
+        assert_eq!(nodes(&c)[0].3, [0xff; 8]);
+        expect_err(
+            &obj("", "breakpoint(invalid_scope: 255, index: 0);"),
+            "invalid_scope",
+        );
+        expect_err(&obj("", "breakpoint(index: 1, pad1: 2);"), "pad");
+    }
+
+    #[test]
+    fn push_interaction_with_object_and_icon_locals() {
+        same_as_raw(&[
+            (
+                ", locals = 4",
+                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0);",
+                "push_interaction(menu: 7, object: 3, priority: 2, flags: 2);",
+            ),
+            (
+                ", locals = 4",
+                "if !push_interaction(menu: 7, object: local[3], priority: 2, flags: 8, icon: local[2]) { return false; }",
+                "if !push_interaction(menu: 7, object: 3, priority: 2, flags: 11, icon: local[2]) { return false; }",
+            ),
+            (
+                ", locals = 1",
+                "push_interaction(menu: 7, object: local[0], priority: 2, flags: 0, icon: local[0]);",
+                "push_interaction(menu: 7, object: 0, priority: 2, flags: 3);",
+            ),
+            // An icon byte the read flag leaves unread is a pad.
+            (
+                ", locals = 4",
+                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0, pad4: 2);",
+                "push_interaction(menu: 7, object: 3, priority: 2, flags: 2) pad(4: 0x02);",
+            ),
+        ]);
+        let c = compile(&obj(
+            "",
+            "push_interaction(menu: 7, object: local[3], priority: 2, flags: 8, icon: local[2]);",
+        ));
+        assert_eq!(nodes(&c)[0].3[..5], [7, 3, 2, 11, 2]);
+        // An explicit local cannot also be set by number, and a pad cannot overwrite the icon.
+        expect_err(
+            &obj(
+                "",
+                "push_interaction(menu: 7, object: local[3], priority: 2, flags: 0, icon: local[1], pad4: 2);",
+            ),
+            "pad",
+        );
+    }
+
+    #[test]
+    fn numbered_bcon_reads() {
+        same_as_raw(&[
+            ("", "temp[2] = bcon[129];", "temp[2] := bcon[129];"),
+            ("", "self.n = bcon[16385];", "my.attr[0] := bcon[16385];"),
+            (
+                "",
+                "if bcon[260] > 3 { self.m = 1; }",
+                "if bcon[260] > 3 { my.attr[1] := 1; }",
+            ),
+            (
+                "",
+                "while self.n < bcon[129] { self.n += 1; }",
+                "while my.attr[0] < bcon[129] { my.attr[0] += 1; }",
+            ),
+            ("", "self.m += bcon[0];", "my.attr[1] += bcon[0];"),
+            ("", "temp[0] = bcon[24575];", "temp[0] := bcon[191:127];"),
+        ]);
+        expect_err(&obj("", "bcon[129] = 1;"), "read-only");
+        expect_err(&obj("", "temp[0] = bcon[24576];"), "out of range");
+        expect_err(&obj("", "temp[0] = bcon[self.n];"), "compile-time constant");
+        // A binding named `bcon` is an ordinary value, not the numbered form.
+        expect_err(&obj("", "let bcon = 3; temp[0] = bcon[1];"), "indexed");
+        // A runtime read: a call argument is copied out first, in source order (it may fault).
+        let lines = tree_lines(
+            &air(&obj(
+                "#[bhav(id = 4300)] fn g(a: i16, b: i16) {}",
+                "g(self.n, bcon[129]);",
+            )),
+            "t",
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.ends_with(":= bcon[129];") || l.ends_with("= bcon[129];")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn scope_21_22_34_36_cells() {
+        same_as_raw(&[
+            (
+                "",
+                "temp[1] = stack_obj.definition[65];",
+                "temp[1] := scope(21, 65);",
+            ),
+            (
+                "",
+                "if temp[2] > stack_obj.definition[107] { temp[0] = neighborhood.data[15]; }",
+                "if temp[2] > scope(21, 107) { temp[0] := scope(34, 15); }",
+            ),
+            (
+                ", args = 2",
+                "stack_obj.attr[param[1]] = temp[2]; temp[1] = stack_obj.attr[param[0]];",
+                "scope(22, 1) := temp[2]; temp[1] := scope(22, 0);",
+            ),
+            (
+                ", args = 1",
+                "while stack_obj.attr[param[0]] < 5 { stack_obj.attr[param[0]] += 1; }",
+                "while scope(22, 0) < 5 { scope(22, 0) += 1; }",
+            ),
+            (
+                "",
+                "while me.type_attr[15] < 5 { me.type_attr[15] += 1; }",
+                "while scope(36, 15) < 5 { scope(36, 15) += 1; }",
+            ),
+            (
+                "",
+                "temp[3] = neighborhood.data[1];",
+                "temp[3] := scope(34, 1);",
+            ),
+        ]);
+        // `self` reads its definition through the stack object, as a named field does.
+        let lines = tree_lines(&air(&obj("", "temp[1] = self.definition[3];")), "t");
+        assert!(
+            lines.contains(&"temp[1] := scope(21, 3);".to_owned()),
+            "{lines:?}"
+        );
+        expect_err(&obj("", "stack_obj.definition[3] = 1;"), "read-only");
+        expect_err(&obj("", "neighborhood.data[3] = 1;"), "read-only");
+        expect_err(&obj("", "temp[0] = neighborhood.data[0];"), "out of range");
+        expect_err(
+            &obj("", "temp[0] = stack_obj.definition[108];"),
+            "out of range",
+        );
+        expect_err(
+            &obj("", "temp[0] = stack_obj.attr[param[0]];"),
+            "outside this tree's 0 argument(s)",
+        );
+        // A held place would read param[N] after code that may rewrite it.
+        expect_err(
+            r#"object "V2.7 Held" {
+    guid: 0x7F40_0703;
+    fn bump(x: &mut i16) { *x += 1; }
+    #[bhav(id = 4200, args = 1)] fn t() { bump(&mut stack_obj.attr[param[0]]); }
+}
+"#,
+            "cannot be held",
+        );
+    }
+}
