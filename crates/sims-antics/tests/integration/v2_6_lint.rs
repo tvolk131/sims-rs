@@ -335,8 +335,8 @@ fn a_local_block_is_left_raw_where_the_rewrite_is_not_exact() {
     for raw in [
         // A comment: the rewrite would drop it.
         "raw {\n            local[0] := 5; // kept\n        }",
-        // A cell the rule does not spell.
-        "raw { local[0] := my.attr[0]; }",
+        // A cell the rule does not spell (v2.7 spells `my.attr[N]`).
+        "raw { local[0] := my.person[0]; }",
         // A `param[N]` the tree's arguments do not cover.
         "raw { local[0] := param[3]; }",
         // A line no form spells beside a local line.
