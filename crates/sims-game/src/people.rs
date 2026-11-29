@@ -414,6 +414,14 @@ impl People {
         self.people.set_clock(milliseconds);
     }
 
+    pub(crate) fn set_pointed(&mut self, person: Option<u16>) {
+        self.people.set_pointed(person);
+    }
+
+    pub(crate) fn level_fading(&self) -> bool {
+        self.people.level_fading()
+    }
+
     /// Draws every placed person on the levels `camera` shows into
     /// `canvas`, which holds the lot `sims_render::draw_lot` drew with the
     /// same camera, each pixel naming the person drawn in it. The objects

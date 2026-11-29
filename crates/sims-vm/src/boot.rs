@@ -802,8 +802,39 @@ impl Lot {
     /// out ([`crate::travel::depart_from_request`]). The original keeps the
     /// request in the game object (0x4fc713's fields), which no house file
     /// holds.
+    ///
+    /// The request is taken to have no tree behind it, as an API's routine
+    /// 17 has none: the trip home does the tail's work
+    /// ([`sims_sim::World::trip_request_tail`]). A request a tree asked is
+    /// [`Lot::set_trip_request_from_tree`]'s.
     pub fn set_trip_request(&mut self, trip: Option<sims_sim::TripRequest>) {
         self.world.trip_request = trip;
+        self.world.trip_request_tail = None;
+    }
+
+    /// [`Lot::set_trip_request`] for a request a tree the caller is still
+    /// running asked (Generic Sims Call 17 in a frame), as in a save taken
+    /// right after the original's call: the rest of that tree, on the
+    /// caller's stack, is the tail the trip home runs
+    /// ([`sims_sim::World::trip_request_tail`]). The frame that asked is
+    /// taken to be the one the caller runs now; a caller with no frame
+    /// leaves the request with no tree behind it.
+    pub fn set_trip_request_from_tree(&mut self, trip: sims_sim::TripRequest) {
+        self.world.trip_request_tail = self
+            .world
+            .objects
+            .get(&trip.caller)
+            .and_then(sims_sim::TripTail::running);
+        self.world.trip_request = Some(trip);
+    }
+
+    /// The neighborhood revision this lot's store commits are fenced on:
+    /// the one it was opened at, or its last commit's. `None` for a lot
+    /// not opened from a store, or replaced by a restore.
+    pub fn neighborhood_revision(&self) -> Option<u64> {
+        self.neighborhood_origin
+            .as_ref()
+            .map(|origin| origin.revision)
     }
 
     /// Loads the house file `house` (inside a neighborhood's `Houses`

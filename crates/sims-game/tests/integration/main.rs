@@ -7,6 +7,7 @@
 mod bobs_and_pets;
 mod cheats_cache_and_open_pack;
 mod common;
+mod coop_soak;
 mod dialog_timer;
 mod downtown_arrival;
 mod goth;

@@ -307,6 +307,8 @@ impl Game {
                     || matches!(lot.lot_id(), 21..=30 | 40..=48 | 81..=99)));
         let mut game = Self {
             lot,
+            outfit_store: None,
+            home_outfit_revision: None,
             lot_shape,
             assets,
             view,
@@ -612,6 +614,8 @@ impl Game {
             .unwrap_or_default();
         let mut game = Self {
             lot,
+            outfit_store: None,
+            home_outfit_revision: None,
             lot_shape,
             assets,
             view,
@@ -878,6 +882,8 @@ impl Game {
             .unwrap_or_default();
         let mut game = Self {
             lot,
+            outfit_store: None,
+            home_outfit_revision: None,
             lot_shape,
             assets,
             view,
@@ -1088,6 +1094,8 @@ impl Game {
 
         let mut game = Self {
             lot,
+            outfit_store: None,
+            home_outfit_revision: None,
             lot_shape,
             assets,
             view,

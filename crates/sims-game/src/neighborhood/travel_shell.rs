@@ -749,6 +749,7 @@ impl NeighborhoodShell {
                 return Err(err);
             }
         };
+        game.bind_outfit_store(Arc::clone(&self.store), &nh_id, Some(&trip));
         self.load_saved_options(&mut game);
         game.coop_set_player_name(self.coop_player_name.clone());
         game.coop_set_iroh_config(self.coop_iroh_config);
@@ -914,6 +915,7 @@ impl NeighborhoodShell {
                 return Err(err);
             }
         };
+        game.bind_outfit_store(Arc::clone(&self.store), &nh_id, None);
         self.load_saved_options(&mut game);
         game.set_album_button_enabled(true);
         game.set_neighborhood_slot(self.slot);
@@ -1041,6 +1043,7 @@ impl NeighborhoodShell {
                 return Err(err);
             }
         };
+        game.bind_outfit_store(Arc::clone(&self.store), &self.neighborhood_id, Some(&trip));
         self.load_saved_options(&mut game);
         game.coop_set_player_name(self.coop_player_name.clone());
         game.coop_set_iroh_config(self.coop_iroh_config);

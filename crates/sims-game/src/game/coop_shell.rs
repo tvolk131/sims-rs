@@ -383,13 +383,13 @@ impl Game {
         let out = self
             .coop
             .poll_and_handle(&mut self.lot, &install, self.play, frames);
+        if let Some(note) = &out.note {
+            self.note = Some(note.clone());
+        }
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report();
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore();
-        }
-        if let Some(note) = &out.note {
-            self.note = Some(note.clone());
         }
         out
     }
@@ -762,6 +762,9 @@ impl Game {
             } else if self.hud.controls.mode == Mode::Build {
                 self.layout_build();
             }
+        }
+        if report.stepped && self.coop.is_host() {
+            self.commit_tick_outfits();
         }
     }
 

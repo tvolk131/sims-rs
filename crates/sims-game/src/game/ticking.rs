@@ -3,6 +3,62 @@
 use super::*;
 
 impl Game {
+    pub(crate) fn bind_outfit_store(
+        &mut self,
+        store: Arc<sims_sim::neighborhood_store::NeighborhoodStore>,
+        neighborhood_id: &str,
+        trip: Option<&sims_vm::travel::TravelSession>,
+    ) {
+        let location = trip.map_or_else(
+            || OutfitSaveLocation::Home(neighborhood_id.to_owned()),
+            |trip| OutfitSaveLocation::Visit(trip.clone()),
+        );
+        self.outfit_store = Some((store, location));
+    }
+
+    /// The neighborhood revision the last home outfit commit since the last
+    /// call left in the store, if one committed anything.
+    pub(crate) fn take_home_outfit_revision(&mut self) -> Option<u64> {
+        self.home_outfit_revision.take()
+    }
+
+    pub(super) fn commit_tick_outfits(&mut self) {
+        if self.coop_blocks_local_save() || self.world_mutated_via_restore {
+            return;
+        }
+        let Some((store, location)) = &self.outfit_store else {
+            return;
+        };
+        if !sims_vm::lifecycle::has_uncommitted_outfit_edits(&self.lot) {
+            return;
+        }
+        let result = match location {
+            OutfitSaveLocation::Home(neighborhood_id) => {
+                // A commit can advance the revision without writing a
+                // character file (it may only clean the saved lot), so the
+                // revision the lot now holds is what counts.
+                let before = self.lot.neighborhood_revision();
+                sims_vm::lifecycle::commit_outfit_edits(store, neighborhood_id, &mut self.lot)
+                    .map(|_| {
+                        let after = self.lot.neighborhood_revision();
+                        if after != before {
+                            self.home_outfit_revision = after;
+                        }
+                    })
+                    .map_err(|e| e.to_string())
+            }
+            OutfitSaveLocation::Visit(trip) => {
+                sims_vm::travel::commit_visit_outfit_edits(store, trip, &mut self.lot)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+        };
+        if let Err(err) = result {
+            self.note = Some(format!("Outfit edits could not be saved: {err}"));
+            self.blink_dirty = true;
+        }
+    }
+
     /// Why the lot stopped, if it has.
     pub fn stopped(&self) -> Option<&str> {
         self.stopped.as_deref()
@@ -228,6 +284,7 @@ impl Game {
             }
             if self.is_edge_scrolling(dragging)
                 || self.pie_animating()
+                || self.people.level_fading()
                 || self.ui_animating()
                 || self.ui_animating_prev
                 || self.camera_panning()
@@ -317,6 +374,9 @@ impl Game {
         }
         let ui_anim_now = self.hud.is_ui_animating(self.clock_us);
         if ui_anim_now || self.ui_animating_prev || self.hud.needs_sample_due(self.clock_us) {
+            self.blink_dirty = true;
+        }
+        if self.people.level_fading() {
             self.blink_dirty = true;
         }
         self.ui_animating_prev = ui_anim_now;
@@ -483,6 +543,7 @@ impl Game {
             match step {
                 Ok(update) => {
                     ran += 1;
+                    self.commit_tick_outfits();
                     if !update.non_modal_shown.is_empty() {
                         // Read now, as the original makes the widget at the
                         // end of the update (0x436da0): an informing
@@ -535,6 +596,7 @@ impl Game {
                             update: Some(update),
                             ..
                         } => {
+                            self.commit_tick_outfits();
                             self.view.masks_rebuilt(update.masks_rebuilt);
                             self.keep_sounds(update.sounds.clone());
                             self.keep_ui_effects(update.ui_effects.clone());

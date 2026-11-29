@@ -584,6 +584,19 @@ pub struct World {
     /// object, not in the house file.
     #[serde(skip)]
     pub trip_request: Option<TripRequest>,
+    /// The frame that asked for [`World::trip_request`] (Generic Sims Call
+    /// 17 in a tree its caller was running), when one did. While the
+    /// caller's stack still holds it, the rest of that tree is the tail the
+    /// trip home runs. The original needs no such record: the stack goes
+    /// into the house file the departure saves, and the tail runs when the
+    /// trip home reloads the house (the Go Downtown plugin's routines 23,
+    /// 21, 20 and 21). The port also makes requests with no tree behind
+    /// them (an API's routine 17), and a tree can finish before the
+    /// departure; the return then does the tail's work itself. Not a field
+    /// of [`TripRequest`], which other crates write as literals. Kept out
+    /// of [`World::encode`] like the request.
+    #[serde(skip)]
+    pub trip_request_tail: Option<TripTail>,
     /// The interface's indicator refresh queues ([`IndicatorQueues`]).
     /// The house file does not hold them. Kept out of [`World::encode`] to
     /// preserve snapshot format 32; `sims_vm::boot::save::Saved` keeps
@@ -616,6 +629,34 @@ pub struct TripRequest {
     /// request: the trip's return takes back only these). A request made
     /// while one is pending adds its own to the pending one's.
     pub saved: Vec<i16>,
+}
+
+/// The frame that asked for a trip ([`World::trip_request_tail`]): its
+/// depth in the caller's stack (1 for the outermost) and its tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TripTail {
+    pub depth: usize,
+    pub tree: u16,
+}
+
+impl TripTail {
+    /// The frame `object` is running now, the top of its stack.
+    pub fn running(object: &Object) -> Option<Self> {
+        let frame = object.stack.last()?;
+        Some(Self {
+            depth: object.stack.len(),
+            tree: frame.tree_id(),
+        })
+    }
+
+    /// Whether `object`'s stack still holds this frame: a frame of the same
+    /// tree at the same depth.
+    pub fn held_by(self, object: &Object) -> bool {
+        self.depth
+            .checked_sub(1)
+            .and_then(|index| object.stack.get(index))
+            .is_some_and(|frame| frame.tree_id() == self.tree)
+    }
 }
 
 /// The people whose indicators the interface will refresh when it next
@@ -1172,6 +1213,7 @@ impl World {
             dirty_frames: CowBox::default(),
             family_flags: BTreeMap::new(),
             trip_request: None,
+            trip_request_tail: None,
         }
     }
 

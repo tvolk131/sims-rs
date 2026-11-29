@@ -328,6 +328,7 @@ impl NeighborhoodShell {
             ));
         }
         self.stored = before_nh;
+        game.bind_outfit_store(Arc::clone(&self.store), &self.neighborhood_id, None);
         self.load_saved_options(&mut game);
         game.coop_set_player_name(self.coop_player_name.clone());
         game.coop_set_iroh_config(self.coop_iroh_config);
