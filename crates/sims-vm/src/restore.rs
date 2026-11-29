@@ -63,8 +63,12 @@
 //!   (0x591d44 to 0x591d64, after the read of +0x190).
 //! - The skin updated with the layers at the clock (0x5992b3, forced): no
 //!   time passes, so each layer's phase stays and its event time becomes
-//!   the phase's. A timed event that update reaches would be handled
-//!   (0x5912fd) before the person's data words are read; that fails.
+//!   the phase's. The layers are new, so their cursors are at the clip's
+//!   start and every timed event up to the saved phase is reached and
+//!   handled (0x5912fd) before the person's data words are read
+//!   (`Interpreter::update_restored`): an "xevt" stays in the animator's
+//!   queue, a person word an event writes is replaced by the data words,
+//!   and a sound writes nothing the lot reads. "dress" and "undress" fail.
 //! - Placed on the person's tile (0x592132), and the head's step taken,
 //!   which sets the head's clock to the animator's.
 //!
@@ -264,9 +268,9 @@ impl Interpreter<'_> {
     /// The animator of person `id`, which the load does not reset (the
     /// module documentation, "A person the load does not reset").
     ///
-    /// Fails for what is not ported: a timed event the restore's skin
-    /// update reaches, and a base clip with timed events, which the base
-    /// slot's layers are kept from having ([`Base`]).
+    /// Fails for what is not ported: a "dress" or "undress" event the
+    /// restore's skin update reaches, and a base clip with timed events,
+    /// which the base slot's layers are kept from having ([`Base`]).
     fn restore_live(
         &self,
         id: u16,
@@ -346,9 +350,11 @@ impl Interpreter<'_> {
         };
         order.extend(first);
         order.extend(second);
+        let mut events = Vec::new();
         for layer in order {
-            self.update_restored(id, layer, clock)?;
+            events.extend(self.update_restored(id, layer, clock)?);
         }
+        a.events.extend(events);
         // The forced update poses the skin with every layer (0x5992b3), so
         // the bones they move count as moved since the skin was made, as
         // at any skin update.
@@ -373,13 +379,26 @@ impl Interpreter<'_> {
     }
 
     /// One layer's update at the restore's skin update (0x597c4c at clock
-    /// `now`, the clock it was made at). A timed event it reaches fails:
-    /// the animator would handle it (0x5912fd) before the person's data
-    /// words are read, which is not ported.
-    fn update_restored(&self, id: u16, layer: &mut Layer, now: i32) -> Result<(), Trap> {
+    /// `now`, the clock it was made at). The layer is new, so its cursors
+    /// start at the clip's start, and every timed event up to the saved
+    /// phase is reached and handled (0x5912fd), before the person's data
+    /// words are read. Of each event's properties (`clip_events.rs`):
+    ///
+    /// - "xevt" goes to the animator's event queue (+0x2c), which the read
+    ///   keeps; the numbers are returned in order.
+    /// - "interruptable" or "interruptible" sets the layer's +0x68.
+    /// - "lefthand", "righthand" and "censor" write person words 22, 23
+    ///   and 30, which the data words read afterwards replace.
+    /// - A sound key picks and plays a sound, which writes nothing the lot
+    ///   reads; the port plays none here.
+    /// - "dress" and "undress" are not ported here, and fail.
+    /// - Any other key does nothing, as in the live handler.
+    fn update_restored(&self, id: u16, layer: &mut Layer, now: i32) -> Result<Vec<i32>, Trap> {
+        let mut events = Vec::new();
         match layer.update(now).map_err(Trap::Unsupported)? {
-            Advance::Unbound => return Ok(()),
+            Advance::Unbound => return Ok(events),
             Advance::Silent => {}
+            Advance::Events if layer.cursors.is_empty() => {}
             Advance::Events => {
                 let clip = self
                     .program
@@ -392,23 +411,30 @@ impl Interpreter<'_> {
                         .iter()
                         .map(|e| (e.time, !e.properties.is_empty()))
                         .collect();
-                    if !layer
-                        .due(track, &times)
-                        .map_err(Trap::Unsupported)?
-                        .is_empty()
-                    {
-                        return Err(Trap::Unsupported(format!(
-                            "person {id}'s restored layer {:?} reaches a timed event at the \
-                             load's skin update (0x5992b3), before the person's data words \
-                             are read: not ported",
-                            layer.clip
-                        )));
+                    for due in layer.due(track, &times).map_err(Trap::Unsupported)? {
+                        for (key, value) in &motion.events[due].properties {
+                            let number = crate::clip_events::atoi(value);
+                            match key.as_str() {
+                                "xevt" => events.push(number),
+                                "interruptable" | "interruptible" => {
+                                    layer.interruptible = number;
+                                }
+                                "dress" | "undress" => {
+                                    return Err(Trap::Unsupported(format!(
+                                        "person {id}'s restored layer {:?} reaches a {key:?} \
+                                         event at the load's skin update (0x5992b3): not ported",
+                                        layer.clip
+                                    )));
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }
         }
         layer.commit();
-        Ok(())
+        Ok(events)
     }
 }
 

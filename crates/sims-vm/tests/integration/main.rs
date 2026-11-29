@@ -27,4 +27,5 @@ mod phone_go_downtown;
 mod program;
 mod resize;
 mod save;
+mod scenario1;
 mod travel;

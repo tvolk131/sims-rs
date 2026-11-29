@@ -617,6 +617,81 @@ struct SavedPersonRegistry<'a> {
     runtime_added_suits: Vec<String>,
 }
 
+/// Where the C runtime's random stream stands after the original reads
+/// `world`'s house again in the running game, starting from `crt`: what
+/// the home lot's reload at the end of a trip draws.
+///
+/// The original saved the house when the trip left and reads that file
+/// back on the way home; the stream is the game thread's, so it goes on
+/// from where the visited lot left it. The reload draws as any load does
+/// (`Interpreter::read_objects_with_frame_tree_bits`): the indicator pair
+/// before the read and again during it (32 draws each, `factory.rs`),
+/// and each person's constructor in the order the objects were saved,
+/// which is the registration order ([`World::order`]). The skeleton and
+/// appearance files the house's people need the game has read since
+/// (`world`'s caches, as its own load left them), so a person builds
+/// only its own copy, and draws default interests when its neighborhood
+/// record (as the trip left it) holds none. The saved fields read after
+/// the constructor overwrite those interests, so only the draws matter.
+/// A character made at run time resolves its skeleton through its
+/// template and body strings (`people::resolve_skeleton`), as the
+/// running game's registry does.
+///
+/// A recording of a Magic Town trip home (`goth-magic-town-portal-
+/// 20261127`, seg1r to seg1s) moves the stream 7,168 draws: 64, the four
+/// adults' and the child's copies (5 × 1,392), the default interests of
+/// the two members whose records hold none, and 64. A fresh load of the
+/// same file would also read the skeleton and appearance files.
+pub(crate) fn crt_after_rereading(
+    people: &People,
+    world: &World,
+    crt: CrtRng,
+) -> Result<CrtRng, Trap> {
+    // The registry's caches move as the running game's would; the lot's
+    // own stay as they are.
+    let mut scratch = world.clone();
+    scratch.crt_rng = crt;
+    let indicators = |scratch: &mut World| {
+        let mut draws = Draws {
+            stream: &mut scratch.crt_rng,
+            count: 0,
+        };
+        for _ in 0..INDICATOR_PAIR_DRAWS {
+            draws.next();
+        }
+    };
+    indicators(&mut scratch);
+    for id in &world.order {
+        let Some(object) = world.objects.get(id) else {
+            continue;
+        };
+        if object.person.is_none() {
+            continue;
+        }
+        let skeleton = crate::people::resolve_skeleton(people, &mut scratch, object.guid, None)?;
+        let defaults = draws_default_interests(object.guid, &world.neighbors)?;
+        let World {
+            crt_rng,
+            skeleton_files,
+            ..
+        } = &mut scratch;
+        let mut draws = Draws {
+            stream: crt_rng,
+            count: 0,
+        };
+        build_skeleton(skeleton, &mut draws, skeleton_files)?;
+        if defaults {
+            draws.default_traits();
+        }
+    }
+    indicators(&mut scratch);
+    Ok(scratch.crt_rng)
+}
+
+/// The indicator pair's draws: each indicator has graphics of its own,
+/// whose root takes 32 (`factory.rs`).
+const INDICATOR_PAIR_DRAWS: u32 = 64;
+
 /// A person's constructor, as far as it draws random numbers (0x45962b).
 fn construct_person(
     guid: u32,
@@ -639,7 +714,15 @@ fn construct_person(
         crate::people::resolve_skeleton_for_saved(people, guid, &mut reg)?
     };
     build_skeleton(skeleton, &mut registry.draws, &mut registry.files)?;
-    // The first record of the person's type, in slot order.
+    if draws_default_interests(guid, neighbors)? {
+        registry.draws.default_traits();
+    }
+    Ok(())
+}
+
+/// Whether a new person of type `guid` makes default interests: when the
+/// first record of its type, in slot order, holds none.
+fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Result<bool, Trap> {
     let record = neighbors.first_of(guid).ok_or_else(|| {
         Trap::Unsupported(format!(
             "the person type 0x{guid:08X} has no neighborhood record; making one during a \
@@ -660,10 +743,7 @@ fn construct_person(
             defaults &= *value < 11;
         }
     }
-    if defaults {
-        registry.draws.default_traits();
-    }
-    Ok(())
+    Ok(defaults)
 }
 
 /// The skeleton files the game has read before it loads its first house,

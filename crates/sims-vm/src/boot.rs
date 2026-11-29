@@ -421,6 +421,11 @@ pub struct Lot {
     /// cross-neighborhood saves, re-imported same-ID overwrites, and
     /// stale-revision overwrites. Cleared by [`Lot::restore`].
     pub(crate) neighborhood_origin: Option<NeighborhoodOrigin>,
+    /// The host clock reading the next lot a trip from this lot loads
+    /// seeds its random streams from, when that lot is not residential
+    /// ([`Lot::set_host_clock`]). Taken by the trip; `None` is the port's
+    /// stand-in, the house's saved tick count.
+    pub(crate) host_clock: Option<u32>,
     /// The outfit rows this lot's commits wrote into character files since
     /// it loaded: what the files hold where [`Self::program`]'s profiles
     /// hold what they held at the load. No script reads it and no save
@@ -725,7 +730,7 @@ impl std::error::Error for OrderError {}
 /// Whether the lot is residential, as the idle loop asks (`0x40745f`):
 /// its zoning (`0x42b9e3`, by the lot number in global 10; lot 0 is 1)
 /// is 1.
-fn residential(world: &World, program: &Program) -> bool {
+pub(crate) fn residential(world: &World, program: &Program) -> bool {
     let lot = world.globals.get(10).copied().unwrap_or(0);
     let zoning = if lot == 0 {
         1
@@ -745,14 +750,18 @@ fn residential(world: &World, program: &Program) -> bool {
 /// equal. A reading from state the save holds keeps the load replayable;
 /// that it is the tick count is a substitute, as Make New Character's
 /// GUID clock is (`primitives::make_character`).
+///
+/// `host_clock`, when given, is the reading itself (both of them), as a
+/// recording of the original logged it: [`Lot::set_host_clock`].
 pub(crate) fn read_simulator(
     world: &mut World,
     simulator: &sims_formats::lot::Simulator,
     program: &Program,
+    host_clock: Option<u32>,
 ) {
     world.read_simulator(simulator);
     if !residential(world, program) {
-        let clock = simulator.ticks;
+        let clock = host_clock.unwrap_or(simulator.ticks);
         world.seed_from_host_clock([clock, clock]);
     }
 }
@@ -770,6 +779,33 @@ pub fn opening_rotation(file: &House) -> u8 {
 }
 
 impl Lot {
+    /// Gives the host clock reading (`timeGetTime`, milliseconds) the next
+    /// lot a trip from this lot loads reads when that lot is not zoned
+    /// residential: the original seeds both of that lot's random streams
+    /// from it (`0x46d0d3`, `0x46d0db`; [`World::seed_from_host_clock`]).
+    /// A recording of the original logs it; without one, the port stands
+    /// in the destination's saved tick count. The departure takes it.
+    pub fn set_host_clock(&mut self, reading: Option<u32>) {
+        self.host_clock = reading;
+    }
+
+    /// Sets the C runtime's generator (`rand`'s state) as earlier play left
+    /// it. The original keeps it in the game thread's runtime data, not in
+    /// the lot, so a lot a trip from this one loads goes on from it.
+    pub fn set_crt_rng(&mut self, crt: sims_core::CrtRng) {
+        self.world.crt_rng = crt;
+    }
+
+    /// Records `trip` as the trip a script asked for with Generic Sims Call
+    /// 17 ([`World::trip_request`]), for a lot loaded from a save taken
+    /// after the call wrote its tokens and before the departure carried it
+    /// out ([`crate::travel::depart_from_request`]). The original keeps the
+    /// request in the game object (0x4fc713's fields), which no house file
+    /// holds.
+    pub fn set_trip_request(&mut self, trip: Option<sims_sim::TripRequest>) {
+        self.world.trip_request = trip;
+    }
+
     /// Loads the house file `house` (inside a neighborhood's `Houses`
     /// directory) from the install at `root`. `answers` answers, in order,
     /// the dialogs that offer a choice; a dialog with one button takes
@@ -1349,7 +1385,7 @@ impl Lot {
                 world.crt_rng = before_indicators;
             }
             // The load steps, in the original's order.
-            read_simulator(&mut world, &file.simulator, &program);
+            read_simulator(&mut world, &file.simulator, &program, None);
             // With the simulator state, the house file's model gives the
             // house's usage counts (0x416568).
             world.read_house_model(
@@ -1619,6 +1655,7 @@ impl Lot {
             undo_order: Vec::new(),
             redo_order: Vec::new(),
             active_wall_cursor: None,
+            host_clock: None,
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
@@ -4164,6 +4201,7 @@ mod tests {
             undo_order: Vec::new(),
             redo_order: Vec::new(),
             active_wall_cursor: None,
+            host_clock: None,
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
@@ -4225,7 +4263,7 @@ mod tests {
         };
         let streams = |lot: i16, program: &Program| {
             let mut world = World::empty();
-            super::read_simulator(&mut world, &simulator(lot), program);
+            super::read_simulator(&mut world, &simulator(lot), program, None);
             (world.lot_rng.state(), world.global_rng.state())
         };
         assert_eq!(streams(1, &program), (0xaaaa, 0xbbbb));

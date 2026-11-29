@@ -7,9 +7,10 @@
 //!    footprint and room again.
 //! 2. It runs its Load function (2).
 //! 3. If its type's scripts changed since the house was saved
-//!    ([`World::changed_types`]): every person drops its references to the
-//!    object (0x444306), the object resets ([`Interpreter::reset`],
-//!    0x431fbe), and then its Init function (0) runs.
+//!    ([`World::changed_types`]), or it is a placeholder ([`PLACEHOLDER`]):
+//!    every person drops its references to the object (0x444306) and the
+//!    object resets ([`Interpreter::reset`], 0x431fbe). Then, for a changed
+//!    type only, its Init function (0) runs (0x431f6b).
 //! 4. Two of its scheduler flags are refreshed.
 //!
 //! A reset runs the object's Reset function (3) if it has one. Otherwise
@@ -46,6 +47,12 @@ use crate::placement::capture;
 use crate::program::Tree;
 use sims_content::People;
 use sims_sim::World;
+
+/// The placeholder's GUID, which 0x43df98 looks up (through 0x43ac10).
+/// The visit of an object of that type resets it whether or not its
+/// scripts changed (0x431f39..0x431f55), so a placeholder always starts
+/// its Main afresh on a load.
+pub(crate) const PLACEHOLDER: u32 = 0x3c08_965f;
 
 /// Places in an object's callback table.
 pub(crate) mod function {
@@ -243,7 +250,8 @@ impl Interpreter<'_> {
             .objects
             .get(&id)
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
-        let changed = world.changed_types.contains(&object.guid);
+        let guid = object.guid;
+        let changed = world.changed_types.contains(&guid);
         let person = object.person.is_some();
         let mut position = object.position;
         if person {
@@ -266,6 +274,12 @@ impl Interpreter<'_> {
                 self.reset(world, id, false)?;
             }
             self.callback(world, id, function::INIT, 0)?;
+        } else if !person && guid == PLACEHOLDER {
+            // 0x431f46: the type is the placeholder's (0x43df98), so the
+            // object resets though its scripts did not change; Init runs
+            // only for a changed type (0x431f6b).
+            self.drop_references(world, id)?;
+            self.reset(world, id, false)?;
         }
         self.machine(world, id, 0, false)
             .refresh_flags()
@@ -285,6 +299,18 @@ impl Interpreter<'_> {
     /// 4. If it stood on the lot, it is put back where it was
     ///    ([`Interpreter::put`]).
     pub(crate) fn rebuild(&self, world: &mut World, id: u16) -> Result<(), Fault> {
+        self.rebuild_with(world, id, true)
+    }
+
+    /// [`Interpreter::rebuild`], with the first turn of step 3 only when
+    /// `first_turn` is set: the reset's argument (0x431be1 at 0x431d74; the
+    /// arrival's clean-up passes 0).
+    pub(crate) fn rebuild_with(
+        &self,
+        world: &mut World,
+        id: u16,
+        first_turn: bool,
+    ) -> Result<(), Fault> {
         let fail = |trap| Fault {
             object: id,
             at: None,
@@ -317,10 +343,15 @@ impl Interpreter<'_> {
                 trap,
             };
             self.init(world, part)?;
-            self.turn(world, part, TURN_BUDGET)?;
-            let mut machine = self.machine(world, part, 0, false);
-            machine.end_turn().map_err(fail)?;
-            machine.refresh_flags().map_err(fail)?;
+            if first_turn {
+                self.turn(world, part, TURN_BUDGET)?;
+                self.machine(world, part, 0, false)
+                    .end_turn()
+                    .map_err(fail)?;
+            }
+            self.machine(world, part, 0, false)
+                .refresh_flags()
+                .map_err(fail)?;
         }
         if saved.on_lot {
             self.put(world, id, saved, true)?;

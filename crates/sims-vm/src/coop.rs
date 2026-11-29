@@ -4060,6 +4060,7 @@ mod tests {
             undo_order: Vec::new(),
             redo_order: Vec::new(),
             active_wall_cursor: None,
+            host_clock: None,
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,

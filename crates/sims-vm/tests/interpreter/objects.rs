@@ -676,10 +676,30 @@ fn a_person_the_load_does_not_reset_plays_on_from_its_saved_layers() {
 }
 
 #[test]
-fn a_saved_layer_the_restore_cannot_play_fails_loudly() {
+fn a_saved_layer_past_its_event_queues_the_event_at_the_load() {
     // A foreground layer saved past its event: the update at load reaches
-    // it before the person's data words are read.
+    // it before the person's data words are read (0x5992b3), and handles
+    // it (0x5912fd). An "xevt" goes to the animator's queue, which the
+    // read keeps.
     let mut fx = unreset_lot();
+    let objects = file(vec![sim(3, ADULT), playing_child(900, 250, 3)]);
+    read(&mut fx, &objects, &people()).unwrap();
+    assert_eq!(fx.world.animators[&2].events, [1]);
+    // Saved before it, nothing is queued.
+    let mut fx = unreset_lot();
+    let objects = file(vec![sim(3, ADULT), playing_child(500, 250, 3)]);
+    read(&mut fx, &objects, &people()).unwrap();
+    assert!(fx.world.animators[&2].events.is_empty());
+}
+
+#[test]
+fn a_saved_layer_the_restore_cannot_play_fails_loudly() {
+    // A foreground layer saved past a "dress" event, which the restore's
+    // skin update does not handle.
+    let mut fx = unreset_lot();
+    let mut dressing = clip("fg-clip", &[(80, true)]);
+    dressing.tracks[0].events[0].properties = vec![("dress".into(), "suit".into())];
+    fx.program.animations.insert("test.far", dressing);
     let before = fx.world.clone();
     let objects = file(vec![sim(3, ADULT), playing_child(900, 250, 3)]);
     let (object, cause) = trap(read(&mut fx, &objects, &people()));

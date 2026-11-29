@@ -168,7 +168,7 @@ impl Machine<'_, '_> {
     ///    tree and node it happened at.
     /// 5. Its mark not to reset what depends on it (object flag 0x1000) is
     ///    set from flag bit 1, and it joins the queue.
-    fn queue_removal(&mut self, id: u16, flags: u8) -> Result<(), Trap> {
+    pub(crate) fn queue_removal(&mut self, id: u16, flags: u8) -> Result<(), Trap> {
         let id = self.removed_for(id)?;
         let mut seen = BTreeSet::from([id]);
         let mut holder = id;
