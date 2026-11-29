@@ -95,6 +95,15 @@ events, and what it asks for after them) come first.
    scripted clicks and pie-menu choices, matched through
    `Interpreter::pie_menu`, `Interpreter::pick` and `Interpreter::order`.
    These also check the integration track's game.
+   Batch 27, #523 (`docs/decisions/20261128-magic-town-portal-capture-parity.md`):
+   Scenario 1, a portal round trip to Magic Town lot 96, matches the
+   private recording (`goth-magic-town-portal-20261127`) at all 2,492
+   lot-96 updates (tick, lot and global streams, C runtime stream,
+   object count). The $5 cart buy and the Go Home request land at their
+   recorded updates, and the return matches the recording's end: tick
+   94439, both streams, C runtime state 968249527, budget 2537. The test
+   `sims-vm/tests/integration/scenario1.rs` is gated on
+   `SIMS_SCENARIO1_CAPTURE` and `SIMS_INSTALL`.
 5. **All 52/52 primitives (0..=51) ported (#340, #366).** Make New Character
    (19) covers all remaining executable-defined modes (#243, #308: negative
    age, zero-count cleanup, and pet modes); Manage Inventory (51) covers
@@ -157,7 +166,10 @@ events, and what it asks for after them) come first.
    entry hash when booting from the original's files. Open: writing
    `Neighborhood.iff`, removing the imported `.FAM` files, the
    portraits, and the import preview, whose guard fails when a member
-   GUID already has a record.
+   GUID already has a record. (Batch 27: #519 saves `Neighborhood.iff`
+   into the open's output copy, byte-identical to the recorded one with
+   the recorded inputs; #423 had already closed the `.FAM` files and the
+   preview guard. The portraits stay open.)
    In the original, the first three houseless pools fill during
    neighborhood setup after `Patch`; the other two fill from lot or
    toolbar callbacks. Track 4's replay matches the pool members' GUID
@@ -211,15 +223,16 @@ events, and what it asks for after them) come first.
    preserving leading BOM bytes in `sims_formats::strings::decode`.
    #308 initialized `Dialogs::default().declined = -1` (`0x43f72d`),
    updating the House 69 format-31 pins (`OLD_TOWN_69*`, `IMPORTED_69*`).
-   Open for 6a/6b: writing `Neighborhood.iff`, removing imported `.FAM`
-   files, pool people's exact files/looks/portraits, import preview
-   guard, unwritten frame words read as 0 rather than unknown, object
+   Open for 6a/6b (writing `Neighborhood.iff` closed in Batch 27, #519;
+   the `.FAM` files and the preview guard in #423): pool people's exact
+   files/looks/portraits, unwritten frame words read as 0 rather than unknown, object
    385's footprint, dialog release latch (`0x5e45e1`–`0x5e45ed`) and
    live-window single-button dialog auto-answer (`0x436c76`) (#291),
-   loading `adult`/`child` skeletons on first use (`0x5a03cd`) and
-   checking celebrity sex by ordinal (`0x42c6d7`) / Townie specialty
-   order (`0x42ac96`–`0x42acc1`) (#293), and the remaining unverified
-   items below.
+   and the remaining unverified items below. (Skeletons loaded on first
+   use (`0x5a03cd`), celebrity sex by ordinal (`0x42c6d7`) and the Townie
+   specialty order (`0x42ac96`–`0x42acc1`), all from #293, were closed in
+   #423. Both UD2 captures still need `adult` and `child` loaded before
+   the pools, so `PoolInput::loaded_skeletons` stays a fitted input.)
    **Unverified:** the fitted 401,120 draws and the absence of a
    reseed (#287); the fitted CRT offsets and lot handoff (adult skeleton
    warmth, indicator draws, and no cache clear in between), which
@@ -2396,7 +2409,8 @@ Progress:
   day recording has no meal or sleep (below).
 - Done: the standard light shines from the viewer's side, and a room's
   lamps light its people (0x4b4b04, #241). Not ported: the level's fade over 250 ms and the full-light flag
-  (the 0.8 cap after dark is in since #266); the
+  (both ported for people in Batch 27, #520; `sims-game` still has to
+  call them) (the 0.8 cap after dark is in since #266); the
   material colours are unread. A sprite's x and y offset move it on the
   screen, so a scooted chair sits under its Sim (0x437b7e, #248), and
   the eating pose matches the original with the chair scooted in.
@@ -2431,7 +2445,13 @@ Progress:
   original are within eight levels. The 0.8 cap is implemented,
   including for people. Not ported: expansion lots 28–29, 40–42,
   46–48, 90–96 and 99 use other terrain presets, chosen by global 10
-  (0x4c4648), with other sun angles. **Unverified:** that the panels
+  (0x4c4648), with other sun angles. (Ported in Batch 27, #522,
+  `docs/decisions/20261128-magic-town-visual-ratchet.md`: the ground is
+  picked from the house number and time of day: grass, sand or snow
+  (sand and snow each with an after-dark form), autumn, dim or blue. Each has its own end
+  colours and palettes, and dim and blue set the sun-angle override
+  that 0x49e45e reads. `GrassKey` and `Lot::exact_eq` include the house.
+  Lot 96's fair frame went from 51.3% to 98.02%.) **Unverified:** that the panels
   have subscribed before the load's 0xdd goes out (the two daytime angles shade some slopes differently and render
   identically on the Goth lot; if the native panels miss the load's 0xdd, a save
   loaded after dark can keep the constructor's daytime angle until
@@ -2465,7 +2485,13 @@ Progress:
   read where the original rasterizes a person's mesh.
 - Next: a few cut-wall trims near the stairs that still differ in the
   night shot, and the light level's fade. (The marked edge-on diagonal
-  strip is now ported in #297.)
+  strip is now ported in #297.) (Both closed in Batch 27, #520,
+  `docs/decisions/20261128-cutaway-lighting-and-pet-animation-parity.md`:
+  in a probe of the room the night shot shows, 7,092 pixels of the box
+  differ, against 17,232, all objects or Sims that one run has and the
+  other has not, or what shows through a window behind them; a person's level fades over 250 ms (`0x590ddb` to
+  `0x590e13`), and `People::set_pointed` gives the pointed person full
+  light. The pointed object's palette `+0x620` is not ported.)
 - **Done: the screenshot ratchet** (#289, approved by the maintainer
   2026-11-20, `docs/decisions/20261120-screenshot-ratchet.md`).
   `crates/sims-game/tests/ratchet.rs` boots the Goth house once, draws
@@ -2502,12 +2528,39 @@ Progress:
     #314), night off-lot void colour (fixed in #306 — `0x1a1a1a`
     charcoal, not pure black), and the panel clock/friends items (fixed
     in #312); still open: the road's dashes at rotation 1 and a counter
-    at near zoom, walls down.
+    at near zoom, walls down. (Batch 27, #520: the counter is the 1 s
+    real-time "moving" state (`0x434101`, back at `0x4aaedd`), not
+    modeled, which swaps the stool and the counter.)
   - Next: split `surface` by recording which pass drew each pixel
     (`id_at` cannot tell walls from floors or grass, or separate
     lighting); and a capture of the original that replays our run, so
     people and the night house can be compared without the run's
     drift.
+  - Batch 27:
+    - #520 raised 3 Goth floors and lowered none (`near-r2-0805` frame
+      and objects, `near-r0-up-0816` surface).
+    - #522 added trip scenes and the terrain presets.
+    - #524 (`docs/decisions/20261128-magic-town-visual-ratchet.md`,
+      Decision 4) replays the Magic Town recording in strict mode, with
+      `recording = <name> <house>` and `streams = <tick> <lot> <global>
+      <crt>` keys. The save archive at the departure is pinned by SHA-256
+      in `SIMS_RATCHET`, unpacked into a temporary folder, and imported
+      into its own save store. The recording's own preferences are used.
+    - Every lot 96 floor rose, and none was lowered:
+
+      | scene | frame | people |
+      |---|---|---|
+      | `lot96-fair-1016` | 99.37% | 65.11% |
+      | `lot96-vendor-1031` | 99.12% | 38.25% |
+      | `lot96-vendor-1046` | 98.94% | 25.95% |
+
+      The vendor queue tab now matches, so its leave-out is gone. The
+      ride stays left out: the original draws it brightened in that shot.
+    - New `home-1002-after-portal` scene: frame 99.15%, with no `streams`
+      (see the integration track's Next).
+    - #524 leaves the 8 Goth scenes unchanged.
+    - Open: walkers' walk-cycle frames on lot 96 differ, which looks like
+      the original's real-time animation phase between updates.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -2708,8 +2761,37 @@ Progress:
   - **Performance (#336, #339, #349):** static lot cache, two-tier
     `LotCache` (4.6–6.9× faster animated misses), Retina blit speedup,
     and shared `BaseAssets` / `ArchivePool` parallel asset loading.
+- Done (Batch 27, #520,
+  `docs/decisions/20261128-cutaway-lighting-and-pet-animation-parity.md`):
+  - **Cutaway.**
+    - The `0x85` senders are listed: the terrain tool's release, terrain
+      edits, undo and redo, the terrain handler for `0xbd` / `0xbe`, and a
+      debug cheat, none of them in live play.
+    - Rooms whose `+0x34` is 0 are documented, not modeled.
+    - `Focus::tool` stands the far walls of a tile (`0x492c14`): for the
+      wallpaper tool, the clipped far end of the lowered pointer's square
+      (`0x4abfa8`); for a held door, each inside part replaces the kept
+      one if it is farther along either view axis, with its level
+      (`0x48810c`).
+  - **Wall rows** keep what an earlier row left in pattern holes
+    (`0x4c4907`, `0x4c4a77`, `0x4ba6bf`).
+  - **Draw order.**
+    - Static objects are drawn first, by tile walk and then link order.
+    - Moving objects are drawn after them (`0x4aa1d7`): definition word
+      101 bit 0, or a slot list that names an animated object.
+    - An object whose holder is gone stands on its own (`0x4325b5`).
+  - **Not modeled:**
+    - the 1 s transient "moving" state;
+    - the pointer palette `+0x620`;
+    - material tints (`0x5a1a8f`);
+    - night critters;
+    - retired rooms' stale mask parts;
+    - the wall buffer's contents at a level's start.
 - Next (post-v1 polish): unmodeled cutaway mask triggers (`0x85` message
-  senders; rooms with `+0x34 == 0`, #301); unmodeled off-screen clear
+  senders; rooms with `+0x34 == 0`, #301) (Batch 27, #520, above: the
+  senders are traced, and `sims-game` must still reset `masks_built_at`
+  on a terrain edit, undo and redo; retired rooms' stale mask parts stay
+  unmodeled); unmodeled off-screen clear
   override (`view+0x17c`/`+0x182`) and 15-bit 5-5-5 display path
   (`0x49f087`, #306).
 
@@ -2910,6 +2992,26 @@ Progress:
   and `caf-create-family-20261121` (`User00172.iff`, `Neighborhood.iff`,
   `Export/Alice_7.FAM`, 9 PNGs). All Buy, Build, Read, and Sit+Read
   replays run in `sims-game/tests/goth.rs`.
+- Done (Batch 27, #521): chained captures across lots.
+  - **Chaining.**
+    - `--end-on-leave` ends a run at the first lot-update entry on
+      another lot (`left_lot`).
+    - `--handoff-file F` ends a run at the next entry on its own lot
+      (`handoff`).
+    - In both cases QEMU keeps the guest stopped there, and
+      `--from-stop` starts the next run at that stop; when it targets that
+      lot, the stopped entry is its baseline.
+    - Commands not yet started are withdrawn at a handoff.
+  - **Shots.** `shot` rows record the tick and the camera before and
+    after (zoom, rotation, origin, floor, `wall_mode`). `exact` is set
+    only when neither moved. `shot-dialog` saves a modal dialog.
+  - **`snapshot-userdata`** tars the guest's UserData and logs each
+    file's SHA-256.
+  - **`--around N`** saves in full the update that observes each
+    scenario command or pie push and the next `N` updates.
+  - Used end to end for Scenario 1: 19 chained segments, home lot →
+    visited lot → home lot, with no update lost (one run taken over with
+    `--resume`). The captures stay private under `cache/`.
 
 ## Track: the interface (`crates/sims-ui`)
 
@@ -3052,7 +3154,10 @@ Drawing goes into a CPU frame, so `cargo test` needs no window.
   including non-modal ones, #504 and #511) and where the
   original stores the entered text; the job panel's blinking
   performance and its tooltips; the house panel's Layout
-  (the routing history at lot +0x3c..+0x64); the needs panel's help
+  (closed: the routing history, six pairs at +0x38..+0x64, was already
+  ported, #428 added the rating from it, and #519 adds the read-only
+  `World::routing_history()` / `Lot::routing_history()` accessors); the
+  needs panel's help
   balloons with their pictures, and the balloon's 250 ms fade; the
   selection refresh's turn of the interests and gifts into the needs
   when the selected object's +0x60e is above 1 (0x51ce13, #283); the
@@ -4605,34 +4710,215 @@ through their public interfaces only; the simulation never depends on it.
         `my.attr[N]`, `global[N]` or `stack.<field>`.
       - Lifted files that call the four renamed `std::globals` trees by
         their old names must be lifted again.
+  - (Batch 27, #519, closed the empty-family cleanup and the return's
+    MagiCoin report, and corrected the clothing-list cache: it appears to
+    last for the process, not one lot session.)
+- **Done (Batch 27 — the gap-closing wave and Scenario 1 Magic Town
+  parity, #519–#524):**
+  - **Travel and the neighborhood (lane B, #519,
+    `docs/decisions/20261128-travel-empty-family-and-neighborhood-persistence.md`):**
+    - **Empty families.** The house load deletes a family with no members
+      (`0x428071` → `0x425efb`). The port now does this at:
+      - lot boots and move-in;
+      - saves and evictions;
+      - departures and returns;
+      - the neighborhood open.
+
+      A trip home after every member left is no longer refused. The
+      family record, its surname and its money go, the former members'
+      records stay, and the lot opens vacant.
+    - **MagiCoins.** The return's report counts them from the merged
+      neighborhood.
+    - **Outfit rows at the edit.** The original writes and flushes the
+      character file at the edit (`0x587bbd` → `0x419fb9` → `0x41317c`).
+      `sims-vm` exposes this as calls for the shell to make:
+      `lifecycle::has_uncommitted_outfit_edits`,
+      `lifecycle::commit_outfit_edits` and
+      `travel::commit_visit_outfit_edits`. `sims-game` does not call
+      them yet.
+    - **Legacy home rows** yield row by row at a return and a trip on.
+    - **The neighborhood open saves `Neighborhood.iff`** into its output
+      copy. It is byte-identical to the recorded file with the recorded
+      inputs. Every file is written beside its place and renamed in; a
+      failure up to `Neighborhood.iff` puts every file back (rollback
+      failures are reported). After that the backups go, and the imported
+      `.FAM` files are used up last. An open that would save
+      is refused when the output is the opened neighborhood or lies
+      inside the install.
+    - **Routing history.** Read-only accessors: `World::routing_history()`,
+      `Lot::routing_history()`, `HouseUsage::days()` and
+      `HouseUsage::totals()`.
+    - **Corrections to #514.**
+      - The clothing-list cache (`0x6e4890`) appears to last for the
+        process.
+      - Only the `F` fill (`0x4098f1`) was read.
+      - The kind-3 rule also covers a traveling date's companion who is
+        not a member.
+      - There are 11 install-backed travel tests, not 12.
+  - **Rendering and people (lane A, #520,
+    `docs/decisions/20261128-cutaway-lighting-and-pet-animation-parity.md`):**
+    - The cutaway's tool mask (`Focus::tool`), wall rows that keep an
+      earlier row's leftovers, and the static-then-moving draw order (see
+      the rendering track).
+    - A person's light level fades over 250 ms (`People::set_pointed`,
+      `People::level_fading()`).
+    - Pets' posture clips 3/1/2 (`0x590430`) come from the type's own
+      table or the global ones (`0x59db2f`), read in the original
+      loader's byte and language-run order.
+    - The slot-1 bone is `HEAD`, verified (`0x459677`). The pie-menu head
+      was re-read, with no change.
+    - A hidden person shows nothing they hold.
+    - The bob is gated by its own tile and level.
+    - Poses are given on the lot's outermost tiles too.
+    - Ratchet: 3 Goth floors raised, none lowered.
+  - **Harness (#521):** chained captures across lots, shot camera
+    metadata, `shot-dialog`, `snapshot-userdata` and `--around N` (see the
+    harness track).
+  - **Magic Town lot 96, visual (#522,
+    `docs/decisions/20261128-magic-town-visual-ratchet.md`):**
+    - The terrain presets (`0x4c4648`) are ported, with the sun override
+      (see the drawing-people track).
+    - Lot 96 scenes are added to the ratchet; the fair frame went from
+      51.3% to 98.02%.
+    - The vendor cart's pie head and backdrop match pixel for pixel.
+  - **Scenario 1, the Magic Town portal round trip (#523,
+    `docs/decisions/20261128-magic-town-portal-capture-parity.md`):**
+    at every lot-96 update the tick, the lot, global and C runtime streams
+    and the object count match the recording, and the return matches its
+    end (tick, streams, C runtime state, budget, people); see Steps, item
+    4. Object state outside that summary and the returning traveler's
+    stack, tokens and family flags still differ (see Next).
+    - **Lot setters** take the host clock, the C runtime stream and the
+      trip request. A destination that is not zoned residential seeds
+      both streams from the host clock when one is supplied (`0x46d0d3`).
+    - **`travel::GameThread`** carries the C runtime stream and the set
+      of skeleton and appearance files already read:
+      - from home into the destination;
+      - from the destination into the return;
+      - into an edited destination.
+    - **Arrival clean-up (`0x445cd7`)** runs on Vacation, zoned-2 and
+      Magic Town lots, and never on Downtown or Studio Town.
+      - People are removed.
+      - Objects with word 98 = 1 get the raw reset (`0x431be1`).
+      - Objects with word 98 = 2 are queued for removal.
+      - A seated person with a horizontal animator offset can still fail
+        the removal (documented).
+    - **The return rereads the home house's people** for the C runtime
+      stream: 7,168 draws in the recording, before the reconcile's purge.
+    - Placeholders always reset on a visit (`0x431f39`).
+    - **Timed events at a restored layer's first update (`0x5992b3`)**
+      are handled (`xevt`, interruptible, hand and censor words), which
+      fixes the load of the home house after the trip. Restored `dress`
+      and `undress` events still fail.
+    - **`sims-content`: clips defined differently by two packs.** The
+      definition in the exact directory first on the original's search
+      path wins (`0x59e864`, path built at `0x583800`). This fixes the
+      strict-mode stop on lot 96 at tick 1001.
+    - **Found, not applied:** the house read sets registration flag 1 for
+      grown types (`0x44010d`). Applying it makes lot 21's 27 placeholders
+      run, and two Downtown cab tests in `sims-game` then stop reaching
+      the cab. It needs a Downtown recording.
+    - The arrival hour is explained: 10:00 belongs to Path A, a zoned load
+      outside a trip, which is not ported.
+  - **Ratchet replays the recording (#524, same ADR as #522, Decision 4):**
+    - The lot 96 scenes replay the Magic Town capture in strict mode, and
+      every floor rose (frame 99.37% / 99.12% / 98.94%).
+    - A new `home-1002-after-portal` scene (frame 99.15%).
+    - See the drawing-people track's ratchet entry.
+  - **Follow-ups:**
+    - `sims-game` wiring:
+      - call `commit_outfit_edits` (a lot entered from the store) or
+        `commit_visit_outfit_edits` (a visit) after a tick that leaves
+        `has_uncommitted_outfit_edits` true;
+      - call `People::set_pointed` from the pointer and the open pie menu,
+        and redraw while `People::level_fading()`;
+      - set `Focus::tool` from the Build tool in hand;
+      - set `masks_built_at = None` on a terrain edit, undo and redo.
+    - `sims-vm`:
+      - the home lot asks no Help System question at update 3 after the
+        return; once it does, the post-trip scene takes the recording's
+        streams (`94811 2695357782 3202590978 968249527`);
+      - the grown-type registration flag;
+      - Path A;
+      - the return built the original's way (the traveler's stack, the
+        kind-2 tokens, family flag 0x08);
+      - the visit's reset moved to the raw form;
+      - a resumed trip's inputs (a travel-envelope field);
+      - #519's open items (see Next).
+    - `sims-ui`:
+      - grey out Buy and Build on a community lot;
+      - the pie labels' drop shadow;
+      - the need bars' trend arrows in the lot 96 shots: #437 draws them,
+        but the HUD neither samples nor draws trends at presentation clock
+        zero, which is what the ratchet's still frames use.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
       original most likely strands too.
-    - The original caches clothing lists per lot session (`0x6e4890`),
-      keyed by skin tone and `child*2 + (gender != 0)`, so a pet shares a
-      slot with a light-skinned adult woman. The port builds each wearer's
-      own list, which matches only when the list is built from scratch.
-      Porting it needs a serialized `World` field and co-op sync (#514).
-    - The native cleanup of an empty family on lot load (`0x428071` →
-      `0x425efb`) is not ported; the port refuses a trip in which everyone
-      has left the family (#514).
-    - The MagiCoins reported on return are not counted from the merged
-      neighborhood, so a concurrent coin write can leave the report stale
-      (pre-existing, #514).
-  - **Outfit rows (#508):**
-    - rows are written at the next store commit, not at the edit, so a
-      crash in between loses the edit;
-    - at a return or a trip on, legacy home rows are dropped per person,
-      not per row (a one-time migration).
+    - The original caches clothing lists (`0x6e4890`), keyed by skin tone
+      and `child*2 + (gender != 0)`, so a pet shares a slot with a
+      light-skinned adult woman. The cache appears to last for the
+      process, across lots (#519's correction to #514). The port builds
+      each wearer's own list, which matches only when the list is built
+      from scratch. A port of the cache would have to outlive a lot.
+    - From #519:
+      - `0x428687` deletes neighborhood characters that no family lists
+        and whose words 61 and 67 are both 0; this is not ported;
+      - saving a live community lot gives its funds to the selected Sim's
+        family natively, and to the household in the port;
+      - a trip on led by a Sim of no family arrives alone with family 0
+        natively (`0x4f1c87`); the port refuses it;
+      - a vacant trip home keeps the frozen lot's clock and global 32, not
+        the vacant entry's 10:00 and edit mode (`0x4f1ba3`);
+      - the open's portraits (`0x4e8c5d`);
+      - a return or a trip on writes the visit's outfit rows over rows
+        that another writer changed during the trip;
+      - with another writer beside a trip, a member whose record named no
+        family at the departure stays listed in a family it left on the
+        visited lot.
+    - From #523:
+      - Path A, a zoned lot's load outside a trip (clean-up, clock
+        10:00), is not ported;
+      - the return places travelers from live state, where the original
+        reloads the frozen house with the traveler's stack, the kind-2
+        tokens and family flag 0x08 (the clock, streams, budget and
+        roster already match);
+      - the visit's reset still uses its first port, not the raw
+        `0x431be1` form;
+      - a resumed trip rebuilds its arrival without the departure's
+        inputs (needs a travel-envelope field);
+      - the grown-type registration flag (`0x44010d`), which needs a Downtown
+        recording.
+  - **Outfit rows:** written at the edit and yielding row by row in
+    `sims-vm` since #519. `sims-game` must call `commit_outfit_edits` or
+    `commit_visit_outfit_edits` after a tick that leaves
+    `has_uncommitted_outfit_edits` true; until it does, a crash before the
+    next store commit loses the edit. Legacy rows in other saved lots can
+    still shadow a newer character file until those lots are saved once
+    (the one-time migration).
+  - **Scenario 1 follow-ups (#523, #524):**
+    - `sims-vm`: the home lot asks no Help System question at update 3
+      after the return. Once it does, add the answer (caller, status 3)
+      to the home leg's answer table, extend the leg's verified window
+      past update 2, and give `home-1002-after-portal` the recording's
+      streams.
+    - Walkers' walk-cycle frames on lot 96 differ from the original's
+      (likely real-time animation phase between updates).
+    - `sims-ui`: Buy and Build greyed on a community lot, and the pie
+      labels' drop shadow.
+    - The need bars' trend arrows in the lot 96 shots: #437 draws them, but
+      not at presentation clock zero, which the ratchet's still frames use.
+  - **`sims-game` wiring (#520):** `People::set_pointed` and a redraw
+    while `People::level_fading()`; `Focus::tool` from the Build tool in
+    hand; `masks_built_at = None` on a terrain edit, undo and redo.
   - **Drawing what a Sim holds (#502, #506):**
     - captures of the date and star bobs and of a pet carrying something;
-    - confirming slot 1's bone (the port assumes the head);
     - the damage rectangles compared with the pixels directly, and a test
       that opens the pet picker's panel;
-    - pets with no saved animation use the adult fallback clip, and an
-      animated graphic whose suit picks no mode is not drawn (none in the
-      install).
+    - an animated graphic whose suit picks no mode is not drawn (none in
+      the install). (Batch 27, #520: slot 1's bone is verified as `HEAD`,
+      and pets' posture clips come from the type's own table or the global
+      ones, `0x590430` and `0x59db2f`.)
   - **Dialogs (#511):**
     - a modal (blocking) co-op dialog runs no 40 s timer;
     - a co-op answer is matched by caller and operands, so a late answer
