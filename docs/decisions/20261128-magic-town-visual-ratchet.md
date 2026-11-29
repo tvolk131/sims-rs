@@ -33,6 +33,8 @@ Since the presets depend only on `(house, time of day)`, the port keeps no state
 
 ## Decision 2: trip scenes in the ratchet
 
+*Superseded by Decision 4: the `trip` key is gone, and the lot 96 scenes now replay the recording in strict mode.*
+
 A scene can now say `trip = magic-hole <house> <person> <home tick> <hour>`. The ratchet then:
 
 1. opens the install's neighborhood with a new save store in a fresh temporary folder, removed afterwards, so the install is never written;
@@ -46,6 +48,8 @@ All scenes with the same trip share one boot, in tick order. Goth scenes run fir
 - **The hour.** Our VM's magic-hole arrival lands at night. The original arrives at 10:00, so the scene sets hour 10. This works around a `sims-vm` gap (below); reopen when the arrival time is fixed, and drop the hour from the scene.
 
 ## Decision 3: three lot 96 scenes, and what they leave out
+
+*The numbers and the queue tab are updated by Decision 4.*
 
 | scene | our tick | frame | surface | objects | people | panel |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -68,6 +72,8 @@ Our pie on the vendor cart at tick 676 matches the original's head and backdrop 
 
 ## Left for other owners
 
+*The first three are fixed by #523 (Decision 4).*
+
 - **`sims-vm`, arrival time:** the magic-hole arrival lands at hour 19 (time of day 2). The original lands at 10:00. `arrival_time` in `travel.rs` gives 13:00–14:59.
 - **`sims-vm`, the home lot after the trip:** loading the Goth house saved during or after the trip fails. The traveller's restored animation layer reaches a timed event in the load's skin update (0x5992b3), which is not ported. This blocks the home scenes (buy mode after the hole, and the paused shot later that day).
 - **`sims-vm`, strict mode:** the animation picked at tick 1001 on lot 96 (Decision 2).
@@ -76,3 +82,47 @@ Our pie on the vendor cart at tick 676 matches the original's head and backdrop 
 ## Reference frames
 
 The three reference frames are private and are not committed. They sit in the ratchet's asset folder (`SIMS_RATCHET`) next to the Goth frames. With `SIMS_RATCHET` unset the test skips, as before (CI has no assets). Once it is set, every scene's reference frame must be there; a missing one fails the run.
+
+## Decision 4: replay the recording, in strict mode (after #523)
+
+*Added 2026-11-28.*
+
+#523 fixed the strict-mode stop at tick 1001 and the home lot's load after the trip, and matched every update of lot 96 to the recording. Its arrival cleanup and the C runtime stream it carries moved the three `trip` scenes below their floors. Re-pinning the `trip` scenes would have kept a boot that differs from the original (play mode, the hour set by hand). Instead, the scenes now replay the capture itself, the way #523's test does:
+
+- A scene says `recording = magic-town-portal <house>`. The test's `RECORDINGS` table holds the rest. The save archive is `magic-town-portal-after-departure.tar` in `SIMS_RATCHET`, the capture's `UserData` at the departure, with its SHA-256 pinned. The table also gives the host clock, the C runtime stream at the departure, the trip request's fields, and each lot's (leg's) inputs, dialog answers and the update its Go Home comes in.
+- The archive is unpacked into a new temporary folder, removed afterwards, and imported into a save store of its own. The replay enters the Goth house, departs from the trip request, and runs lot 96 in strict mode. It applies each recorded input at its update: the options panel for one update, the pauses, the food cart and the hole. At update 2492 it returns home with `return_from_request` and runs the home lot.
+- A scene's `streams` (world tick, lot, global and C runtime streams) must equal the recording's at its update, or the run fails. Each leg also has checks that must hold: lot 96 at update 2492, the home lot at updates 1 and 2. The play-mode boot and the hour are gone.
+- Each leg says up to which update our lot is known to stay in step with the recording: all of lot 96, the home lot through update 2. A scene in that window must give `streams`, and one after it may not. Removing a scene's `streams` therefore fails the manifest instead of silently dropping the check.
+- A dialog with a choice is answered from the leg's table, in order, each answer naming the update the dialog is shown in and the object that asks. A dialog that is not the table's next, or an answer whose dialog ours does not show by its update, fails the replay. No lot gets scripted answers (the destination departs with none), so no choice is answered behind the table's back. One-button notices take their only button, as the player's did.
+- Each replay takes the recording's preferences (`UserData/Options.iff` in the archive), not the install's. Free Will steers the simulation and Shadows the drawing.
+- The test checks its own archive reader on archives it builds: a member outside the folder, one running past the end, and an end that is not two zero blocks with zero padding are all refused.
+
+### Lot 96: the re-pin
+
+| scene | update | frame | surface | objects | people | panel |
+| --- | --- | --- | --- | --- | --- | --- |
+| `lot96-fair-1016` | 530 | 98.11 → **99.37** | 99.24 → 99.89 | 98.09 → 99.88 | 2.31 → 65.11 | 96.68 → 97.88 |
+| `lot96-vendor-1031` | 1072 | 97.94 → **99.12** | 99.00 → 99.78 | 98.10 → 99.73 | 0.93 → 38.25 | 96.69 → 97.65 |
+| `lot96-vendor-1046` | 1617 | 97.71 → **98.94** | 98.95 → 99.75 | 97.74 → 99.61 | 0.64 → 25.95 | 96.27 → 97.43 |
+
+The "before" column is the `trip` boot on main after #523, which is below the floors of Decision 3. Every floor rose (`SIMS_RATCHET_UPDATE=1`); none was lowered. The 8 Goth scenes are untouched: same hashes, same floors.
+
+- **The queue tab now matches** pixel for pixel in all three scenes, so the vendor scenes no longer leave it out.
+- **The ride stays left out** in the fair scene. It is still brightened in the original, about +19 per channel; 59% of its pixels match.
+- **The walkers' poses still differ**, which is most of the people share left. Drawing one update earlier made them worse (fair 59.27%). Honouring each animation layer's interpolation flag also made them worse (the bench scene went from 99.67% to 71.63%). Our people are at the right spots, but a walk cycle's frame differs. This looks like the original's real-time animation phase between updates, which the capture cannot reproduce. **Open.**
+- The rest is small: tree tops and ground leaves at the fair's right edge, the beanstalk's top, and the panel. On the panel, the original greys Buy and Build on a community lot, and its need bars have trend arrows (`sims-ui`).
+
+### The home lot after the trip: `home-1002-after-portal`
+
+The seg1s shot `home-later-paused` (AM 10:02, update 408 of the home lot) is now a scene: frame 99.15%, surface 99.31%, objects 99.40%, people 0.00%, panel 99.13%. Our home lot matches the recording for updates 1 and 2 (the leg's checks).
+
+At update 3 the original shows the Help System's Yes/No, answered No, and draws its next lot number at update 6. Ours shows no dialog and draws that number at update 3. The scene therefore has no `streams`, and its people stand elsewhere. The house, the hole by the porch, the terrain and the 10:02 light match.
+
+It leaves out the pause notice, the pause button and the queue tab. Our Sim has queued an action the original's has not; that is simulation state. The surface differences left are faint bands of grass noise along the lot's front edge and at tree bases.
+
+**Not added:** seg1d2 `hole-buy-mode` (tick 90728). It comes before the trip, after segments whose inputs were given by hand and not recorded, and no save was snapshotted near it. The nearest is seg1b's, at tick 89123. It cannot be replayed to the shot's state.
+
+### Left for other owners
+
+- **`sims-vm`, the home lot after the trip:** the Help System's question at update 3 after the return (above). Once our lot asks it, give the scene the recording's streams: `94811 2695357782 3202590978 968249527`.
+- **`sims-ui`:** Buy and Build greyed on a community lot, the needs' trend arrows, and the pie labels' drop shadow (listed above).

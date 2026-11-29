@@ -3,8 +3,8 @@
 //! frozen screenshots of the original.
 //!
 //! The scenes are in `ratchet.txt` beside this file. Each gives the tick
-//! and camera, the trip it is reached by if it is not on the Goth house
-//! (below), whether the game is paused (plus optional `paused_ticks`,
+//! and camera, the recording it is reached by if it is not the Goth house
+//! as it boots (below), whether the game is paused (plus optional `paused_ticks`,
 //! partial scheduler passes run while paused before drawing the frame) and
 //! whether the panel's strip is open, the original's screenshot and its
 //! SHA-256, the SHA-256 of our frame, the regions left out (each with its
@@ -93,27 +93,35 @@
 //! A pixel matches when both colours are the same in 16-bit colour (5, 6
 //! and 5 bits), which is what the original draws in.
 //!
-//! A scene with `trip` is on another lot. The Goth house opens in a
-//! neighborhood whose saves go to a new folder under the system's
-//! temporary folder (removed after the run), runs to the trip's home
-//! tick, and sends one of its people away by the trip's transport; the
-//! destination's clock is then set to the trip's hour, the original's at
-//! its arrival, and the scene's `tick` counts the destination's ticks
-//! from its load. The scenes of one trip share its lot, in tick order,
-//! after every Goth house scene.
+//! A scene with `recording = <name> <house>` replays one of the
+//! [`RECORDINGS`]: a private capture of the original whose save archive
+//! (in `SIMS_RATCHET`, its SHA-256 pinned here) holds the neighborhood as
+//! the recorded departure left it. The archive is unpacked into a new
+//! folder under the system's temporary folder (removed after the run)
+//! and imported into a save store of its own, so the install is never
+//! written. The replay departs from the recorded trip request, runs each
+//! lot (a leg) in strict mode with the player's recorded input at the
+//! update it came in, and goes home when the leg's script asks to. The
+//! scene's `tick` counts updates from its leg's load, paused ones
+//! included. The replay must hold the recording's tick and streams at
+//! each leg's checks and at a scene's `streams`; a scene past the point
+//! where our lot leaves the recording has none, and says why. The scenes
+//! of one recording share its replay, by leg and then tick, after every
+//! Goth house scene. Each puts the view's rotation and centre, which the
+//! simulation reads, back after its frame.
 //!
 //! The test has its own harness (`harness = false`), so the skip and the
 //! table of shares are printed even when it passes.
 
 use sha2::{Digest, Sha256};
 use sims_game::game::goth_house;
-use sims_game::neighborhood::NeighborhoodShell;
 use sims_game::{Game, Options};
 use sims_render::{Camera, Canvas, Walls, Zoom};
+use sims_sim::neighborhood_store::NeighborhoodStore;
 use sims_ui::command::Command;
 use sims_ui::hud::Kind;
+use sims_vm::PanelMode;
 use sims_vm::boot::Frames;
-use sims_vm::travel::{TravelParty, TravelRequest, TravelTransport};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -125,7 +133,7 @@ const HEIGHT: usize = 600;
 const CLASSES: [&str; 5] = ["frame", "surface", "objects", "people", "panel"];
 /// The scenes the manifest must keep: removing one is not a way to pass.
 /// A PR that adds a scene adds its name here.
-const BASELINE: [&str; 11] = [
+const BASELINE: [&str; 12] = [
     "near-r2-0712-bench",
     "near-r2-0805",
     "far-r0-cut-0816",
@@ -137,6 +145,7 @@ const BASELINE: [&str; 11] = [
     "lot96-fair-1016",
     "lot96-vendor-1031",
     "lot96-vendor-1046",
+    "home-1002-after-portal",
 ];
 
 fn manifest_path() -> PathBuf {
@@ -493,6 +502,7 @@ fn main() -> ExitCode {
 /// Checks the floor and argument parsing on every run, whatever the
 /// build: a floor that parsed wrong would turn its class's check off.
 fn self_check() -> Result<(), String> {
+    untar_self_check()?;
     for (word, want) in [
         ("96.51", Some(9651)),
         ("0.00", Some(0)),
@@ -714,77 +724,122 @@ fn self_check() -> Result<(), String> {
             ));
         }
     }
-    let want = Trip {
-        house: 96,
-        person: 18,
-        home_tick: 30,
-        hour: 10,
-    };
-    for (trip, paused_ticks, want_trip, want_err) in [
-        (None, None, None, None),
-        (Some("magic-hole 96 18 30 10"), None, Some(want), None),
-        (Some("magic-hole  96 18 30 10"), None, Some(want), None),
+    let portal = Some((0, 0));
+    let at = Some([1, 2, 3, 4]);
+    for (recording, streams, paused_ticks, want, want_err) in [
+        (None, None, None, (None, None), None),
         (
-            Some("magic-hole 96 18 30 23"),
+            Some("magic-town-portal 96"),
+            Some("1 2 3 4"),
             None,
-            Some(Trip { hour: 23, ..want }),
+            (portal, at),
             None,
         ),
         (
-            Some("magic-hole 96 18 30 24"),
+            Some("magic-town-portal 96"),
+            Some(" 1  2 3 4"),
+            Some("0"),
+            (portal, at),
             None,
-            None,
-            Some("`trip` hour"),
         ),
         (
-            Some("magic-hole 96 18 30 -1"),
+            Some("magic-town-portal 96"),
+            Some("0 0 0 4294967295"),
             None,
+            (portal, Some([0, 0, 0, u32::MAX])),
             None,
-            Some("`trip` hour"),
         ),
         (
-            Some("magic-hole 96 18 30"),
+            Some("magic-town-portal 96"),
+            Some("0 0 0 4294967296"),
             None,
-            None,
-            Some("a transport, a house"),
+            (None, None),
+            Some("not a 32-bit number"),
         ),
         (
-            Some("magic-hole 96 18 30 10 1"),
+            Some("magic-town-portal 96"),
+            Some("1 2 3"),
             None,
-            None,
-            Some("a transport, a house"),
+            (None, None),
+            Some("`streams` is a tick"),
         ),
         (
-            Some("downtown-cab 96 18 30 10"),
+            Some("magic-town-portal 96"),
+            Some("1 2 3 4 5"),
             None,
-            None,
-            Some("only magic-hole"),
+            (None, None),
+            Some("`streams` is a tick"),
         ),
         (
-            Some("magic-hole 96 65536 30 10"),
+            Some("magic-town-portal 5"),
+            Some("1 2 3 4"),
             None,
+            (Some((0, 1)), at),
             None,
-            Some("`trip` person"),
         ),
         (
-            Some("magic-hole 4294967296 18 30 10"),
+            Some("magic-town-portal"),
+            Some("1 2 3 4"),
             None,
-            None,
-            Some("`trip` house"),
+            (None, None),
+            Some("a recording's name and a house"),
         ),
         (
-            Some("magic-hole 96 18 x 10"),
+            Some("magic-town-portal 96 5"),
+            Some("1 2 3 4"),
             None,
-            None,
-            Some("`trip` home tick"),
+            (None, None),
+            Some("a recording's name and a house"),
         ),
         (
-            Some("magic-hole 96 18 30 10"),
+            Some("magic-town-portal 40"),
+            Some("1 2 3 4"),
+            None,
+            (None, None),
+            Some("runs no house"),
+        ),
+        (
+            Some("magic-town-portal x"),
+            Some("1 2 3 4"),
+            None,
+            (None, None),
+            Some("runs no house"),
+        ),
+        (
+            Some("downtown 96"),
+            Some("1 2 3 4"),
+            None,
+            (None, None),
+            Some("no recording"),
+        ),
+        (
+            Some("magic-town-portal 96"),
+            None,
+            None,
+            (None, None),
+            Some("gives its `streams`"),
+        ),
+        (
+            Some("magic-town-portal 5"),
+            None,
+            None,
+            (None, None),
+            Some("gives its `streams`"),
+        ),
+        (
+            None,
+            Some("1 2 3 4"),
+            None,
+            (None, None),
+            Some("there is none"),
+        ),
+        (
+            Some("magic-town-portal 96"),
+            Some("1 2 3 4"),
             Some("1"),
-            None,
-            Some("not run on a trip"),
+            (None, None),
+            Some("not run on a replay"),
         ),
-        (Some("magic-hole 96 18 30 10"), Some("0"), Some(want), None),
     ] {
         let mut fields = vec![
             (0, "tick", "1"),
@@ -799,125 +854,179 @@ fn self_check() -> Result<(), String> {
             (9, "ours", hash.as_str()),
             (10, "floors", "frame 1.00"),
         ];
-        if let Some(value) = trip {
-            fields.push((11, "trip", value));
+        if let Some(value) = recording {
+            fields.push((11, "recording", value));
+        }
+        if let Some(value) = streams {
+            fields.push((12, "streams", value));
         }
         if let Some(value) = paused_ticks {
-            fields.push((12, "paused_ticks", value));
+            fields.push((13, "paused_ticks", value));
         }
         match (scene("a", &fields), want_err) {
-            (Ok(s), None) if s.trip == want_trip => {}
-            (Err(e), Some(want)) if e.contains(want) => {}
+            (Ok(s), None) if (s.recording, s.streams) == want => {}
+            (Err(e), Some(err)) if e.contains(err) => {}
             (got, _) => {
                 return Err(format!(
-                    "scene with trip={trip:?}, paused_ticks={paused_ticks:?} gives {:?}, want \
-                     trip={want_trip:?} err={want_err:?}",
-                    got.map(|s| s.trip)
+                    "scene with recording={recording:?}, streams={streams:?}, \
+                     paused_ticks={paused_ticks:?} gives {:?}, want {want:?} err={want_err:?}",
+                    got.map(|s| (s.recording, s.streams))
                 ));
             }
         }
     }
-    let at_zero = [
-        (0, "trip", "magic-hole 96 18 30 10"),
-        (1, "tick", "0"),
-        (2, "zoom", "far"),
-        (3, "rotation", "0"),
-        (4, "level", "1"),
-        (5, "origin", "0 0"),
-        (6, "walls", "up"),
-        (7, "paused", "yes"),
-        (8, "strip", "no"),
-        (9, "original", original.as_str()),
-        (10, "ours", hash.as_str()),
-        (11, "floors", "frame 1.00"),
-    ];
-    match scene("a", &at_zero) {
-        Err(e) if e.contains("at least one tick") => {}
-        other => {
-            return Err(format!(
-                "trip scene at tick 0 gives {:?}, want `at least one tick`",
-                other.map(|s| s.trip)
-            ));
+    // Past the update where our home lot leaves the recording (2), a scene
+    // gives no `streams`.
+    for (streams, want) in [
+        (None, Ok(None)),
+        (Some("1 2 3 4"), Err("no `streams` after update 2")),
+    ] {
+        let mut fields = vec![
+            (0, "tick", "3"),
+            (1, "zoom", "far"),
+            (2, "rotation", "0"),
+            (3, "level", "1"),
+            (4, "origin", "0 0"),
+            (5, "walls", "up"),
+            (6, "paused", "yes"),
+            (7, "strip", "no"),
+            (8, "original", original.as_str()),
+            (9, "ours", hash.as_str()),
+            (10, "floors", "frame 1.00"),
+            (11, "recording", "magic-town-portal 5"),
+        ];
+        if let Some(value) = streams {
+            fields.push((12, "streams", value));
+        }
+        match (scene("a", &fields), want) {
+            (Ok(s), Ok(want)) if s.recording == Some((0, 1)) && s.streams == want => {}
+            (Err(e), Err(err)) if e.contains(err) => {}
+            (got, _) => {
+                return Err(format!(
+                    "home scene at update 3 with streams={streams:?} gives {:?}, want {want:?}",
+                    got.map(|s| (s.recording, s.streams))
+                ));
+            }
+        }
+    }
+    // Every leg but the last leaves, after its checks; the last stays.
+    // (`run` checks that the last leg's checks come before its last scene.)
+    for recording in &RECORDINGS {
+        let Some((last, earlier)) = recording.legs.split_last() else {
+            return Err(format!("recording {} has no legs", recording.name));
+        };
+        if last.leaves_after.is_some() {
+            return Err(format!("recording {}: its last leg leaves", recording.name));
+        }
+        for leg in earlier {
+            let leaves = leg.leaves_after.ok_or(format!(
+                "recording {}: house {} is not the last leg and never leaves",
+                recording.name, leg.house
+            ))?;
+            if leg.checks.iter().any(|(at, _)| *at > leaves) {
+                return Err(format!(
+                    "recording {}: house {} has a check after it leaves",
+                    recording.name, leg.house
+                ));
+            }
         }
     }
     let twice = [
-        (0, "trip", "magic-hole 96 18 30 10"),
-        (1, "trip", "magic-hole 96 18 30 10"),
-        (2, "tick", "1"),
-        (3, "zoom", "far"),
-        (4, "rotation", "0"),
-        (5, "level", "1"),
-        (6, "origin", "0 0"),
-        (7, "walls", "up"),
-        (8, "paused", "yes"),
-        (9, "strip", "no"),
-        (10, "original", original.as_str()),
-        (11, "ours", hash.as_str()),
-        (12, "floors", "frame 1.00"),
+        (0, "recording", "magic-town-portal 96"),
+        (1, "recording", "magic-town-portal 96"),
+        (2, "streams", "1 2 3 4"),
+        (3, "tick", "1"),
+        (4, "zoom", "far"),
+        (5, "rotation", "0"),
+        (6, "level", "1"),
+        (7, "origin", "0 0"),
+        (8, "walls", "up"),
+        (9, "paused", "yes"),
+        (10, "strip", "no"),
+        (11, "original", original.as_str()),
+        (12, "ours", hash.as_str()),
+        (13, "floors", "frame 1.00"),
     ];
     match scene("a", &twice) {
         Err(e) if e.contains("given twice") => {}
         other => {
             return Err(format!(
-                "scene with two trips gives {:?}, want `given twice`",
-                other.map(|s| s.trip)
+                "scene with two recordings gives {:?}, want `given twice`",
+                other.map(|s| s.recording)
             ));
         }
     }
     Ok(())
 }
 
-/// How a scene off the Goth house is reached: `trip = magic-hole <house>
-/// <person> <home tick> <hour>`. The Goth house runs to `home_tick`, its
-/// object `person` leaves alone through the Magic Town hole for
-/// `house`, and the destination's clock is set to `hour`:00.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Trip {
-    house: u32,
-    person: u16,
-    home_tick: u32,
-    hour: u8,
+/// The recording a scene replays and the leg its lot is:
+/// `recording = <name> <house>`, as indexes in [`RECORDINGS`] and its legs.
+fn recording(name: &str, value: &str) -> Result<(usize, usize), String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let [which, house] = words[..] else {
+        return Err(format!(
+            "{name}: `recording` is a recording's name and a house"
+        ));
+    };
+    let index = RECORDINGS
+        .iter()
+        .position(|r| r.name == which)
+        .ok_or(format!(
+            "{name}: no recording {which:?}; known: {:?}",
+            RECORDINGS.iter().map(|r| r.name).collect::<Vec<_>>()
+        ))?;
+    let legs = RECORDINGS[index].legs;
+    let leg = house
+        .parse::<u32>()
+        .ok()
+        .and_then(|house| legs.iter().position(|l| l.house == house))
+        .ok_or(format!(
+            "{name}: recording {which:?} runs no house {house:?}; it runs {:?}",
+            legs.iter().map(|l| l.house).collect::<Vec<_>>()
+        ))?;
+    Ok((index, leg))
 }
 
-impl Trip {
-    fn parse(name: &str, value: &str) -> Result<Trip, String> {
-        let words: Vec<&str> = value.split_whitespace().collect();
-        let [transport, house, person, home_tick, hour] = words[..] else {
-            return Err(format!(
-                "{name}: `trip` is a transport, a house, a person, a home tick and an hour"
-            ));
-        };
-        if transport != "magic-hole" {
-            return Err(format!(
-                "{name}: `trip` transport {transport:?}: only magic-hole is known"
-            ));
-        }
-        let number = |what: &str, word: &str| -> Result<u64, String> {
-            word.parse()
-                .map_err(|_| format!("{name}: `trip` {what}: {word:?}"))
-        };
-        let hour = u8::try_from(number("hour", hour)?)
-            .ok()
-            .filter(|h| *h < 24)
-            .ok_or(format!("{name}: `trip` hour {hour:?} is not 0 to 23"))?;
-        Ok(Trip {
-            house: u32::try_from(number("house", house)?)
-                .map_err(|e| format!("{name}: `trip` house: {e}"))?,
-            person: u16::try_from(number("person", person)?)
-                .map_err(|e| format!("{name}: `trip` person: {e}"))?,
-            home_tick: u32::try_from(number("home tick", home_tick)?)
-                .map_err(|e| format!("{name}: `trip` home tick: {e}"))?,
-            hour,
-        })
+/// What the recording's update left, which the replay must reach:
+/// `streams = <tick> <lot stream> <global stream> <C runtime stream>`.
+fn streams(name: &str, value: &str) -> Result<[u32; 4], String> {
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let [_, _, _, _] = words[..] else {
+        return Err(format!(
+            "{name}: `streams` is a tick and the lot, global and C runtime streams"
+        ));
+    };
+    let mut out = [0; 4];
+    for (slot, word) in out.iter_mut().zip(&words) {
+        *slot = word
+            .parse()
+            .map_err(|_| format!("{name}: `streams` {word:?} is not a 32-bit number"))?;
     }
+    Ok(out)
+}
+
+/// What a lot's update left: tick and the three streams, as `streams`.
+fn streams_of(game: &Game) -> [u32; 4] {
+    let world = game.lot().world();
+    [
+        world.ticks,
+        world.lot_rng.state(),
+        world.global_rng.state(),
+        world.crt_rng.state(),
+    ]
 }
 
 /// One scene of the manifest.
 #[derive(Debug)]
 struct Scene {
     name: String,
-    /// The trip to the scene's lot; none for the Goth house.
-    trip: Option<Trip>,
+    /// The recording the scene replays and its leg (indexes in
+    /// [`RECORDINGS`] and its legs);
+    /// none for the Goth house.
+    recording: Option<(usize, usize)>,
+    /// The recording's tick and streams after the scene's update, which
+    /// the replay must hold; none where the replay has left the recording.
+    streams: Option<[u32; 4]>,
     tick: u32,
     paused_ticks: u32,
     camera: Camera,
@@ -1026,9 +1135,10 @@ fn hundredths(word: &str) -> Option<u32> {
 }
 
 fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
-    const KEYS: [&str; 15] = [
+    const KEYS: [&str; 16] = [
         "about",
-        "trip",
+        "recording",
+        "streams",
         "tick",
         "paused_ticks",
         "zoom",
@@ -1177,25 +1287,49 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         }
         None => 0,
     };
-    let trip = match fields.iter().find(|f| f.1 == "trip") {
-        Some((_, _, value)) => Some(Trip::parse(name, value)?),
+    let recording = match fields.iter().find(|f| f.1 == "recording") {
+        Some((_, _, value)) => Some(recording(name, value)?),
         None => None,
     };
-    if trip.is_some() && paused_ticks != 0 {
-        return Err(format!("{name}: `paused_ticks` is not run on a trip"));
-    }
+    let streams = match fields.iter().find(|f| f.1 == "streams") {
+        Some((_, _, value)) => Some(streams(name, value)?),
+        None => None,
+    };
     let tick =
         u32::try_from(number("tick", get("tick")?.1)?).map_err(|e| format!("{name}: {e}"))?;
-    // Setting the hour changes the time of day, and the drawn lot takes it
-    // up on the next tick the game runs.
-    if trip.is_some() && tick == 0 {
-        return Err(format!(
-            "{name}: a trip scene runs at least one tick (`tick` 0)"
-        ));
+    match recording {
+        None if streams.is_some() => {
+            return Err(format!(
+                "{name}: `streams` is a recording's, and there is none"
+            ));
+        }
+        Some((index, leg)) => {
+            let through = RECORDINGS[index].legs[leg].matches_through;
+            match (through, streams) {
+                (Some(through), Some(_)) if tick > through => {
+                    return Err(format!(
+                        "{name}: no `streams` after update {through}, where our lot leaves \
+                         the recording"
+                    ));
+                }
+                (through, None) if through.is_none_or(|through| tick <= through) => {
+                    return Err(format!(
+                        "{name}: a scene where our lot is in step with the recording gives \
+                         its `streams`"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        None => {}
+    }
+    if recording.is_some() && paused_ticks != 0 {
+        return Err(format!("{name}: `paused_ticks` is not run on a replay"));
     }
     Ok(Scene {
         name: name.to_string(),
-        trip,
+        recording,
+        streams,
         tick,
         paused_ticks,
         camera,
@@ -1361,16 +1495,6 @@ fn open_goth(install: &Path) -> Result<Game, String> {
     Ok(game)
 }
 
-/// A trip's destination, open in a neighborhood whose saves are in a
-/// folder of its own, removed when it is dropped.
-struct TripLot {
-    trip: Trip,
-    // Declared before the folder, so the shell (and its save store) is
-    // dropped first.
-    shell: NeighborhoodShell,
-    _dir: TempDir,
-}
-
 /// A folder removed when this is dropped, on an error or a panic too.
 struct TempDir(PathBuf);
 
@@ -1380,75 +1504,623 @@ impl Drop for TempDir {
     }
 }
 
-impl TripLot {
-    /// Opens the Goth house in a new neighborhood, runs it to the trip's
-    /// home tick and travels.
-    fn open(install: &Path, trip: Trip) -> Result<TripLot, String> {
+impl TempDir {
+    /// A new folder under the system's temporary folder.
+    fn new() -> Result<TempDir, String> {
         let mut n = 0;
-        let dir = loop {
-            let dir = std::env::temp_dir().join(format!("ratchet-trip-{}-{n}", std::process::id()));
+        loop {
+            let dir =
+                std::env::temp_dir().join(format!("ratchet-replay-{}-{n}", std::process::id()));
             match std::fs::create_dir(&dir) {
-                Ok(()) => break TempDir(dir),
+                Ok(()) => return Ok(TempDir(dir)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => n += 1,
                 Err(e) => return Err(format!("{dir:?}: {e}")),
             }
-        };
-        let shell = NeighborhoodShell::open(
-            install.to_path_buf(),
-            dir.0.join("saves.redb"),
-            1,
-            // Play mode, as the player's game runs: a destination's
-            // people reach scripts that are not ported, and play mode
-            // resets the thread where the strict run would stop the lot.
-            true,
-            vec![3],
-            Frames::default(),
-        );
-        let mut lot = TripLot {
-            trip,
-            shell: shell.map_err(|e| format!("the neighborhood does not open: {e}"))?,
-            _dir: dir,
-        };
-        let shell = &mut lot.shell;
-        shell.resize([WIDTH as i32, HEIGHT as i32]);
-        shell
-            .enter_lot(GOTH_HOUSE)
-            .map_err(|e| format!("the Goth house does not open: {e}"))?;
-        let home = shell.game_mut().ok_or("no home lot is open")?;
-        run_to(home, trip.home_tick)?;
-        let guid = home
-            .lot()
-            .world()
-            .objects
-            .get(&trip.person)
-            .filter(|o| o.person.is_some())
-            .ok_or(format!("the Goth house has no person {}", trip.person))?
-            .guid;
-        let request = TravelRequest::magic_town(
-            trip.house,
-            TravelParty::Single { sim_guid: guid },
-            TravelTransport::MagicHole,
-        );
-        shell
-            .depart_to_destination(request)
-            .map_err(|e| format!("the trip to house {} fails: {e}", trip.house))?;
-        if shell.active_lot_house() != Some(trip.house) {
-            return Err(format!("the trip did not reach house {}", trip.house));
         }
-        let game = shell.game_mut().ok_or("no destination lot is open")?;
-        game.lot_mut()
-            .set_hour(trip.hour)
-            .map_err(|e| format!("the destination's clock does not set: {e:?}"))?;
-        Ok(lot)
-    }
-
-    fn game(&mut self) -> &mut Game {
-        self.shell.game_mut().expect("the trip's lot stays open")
     }
 }
 
-/// The Goth house's number in the neighborhood.
-const GOTH_HOUSE: u32 = 5;
+/// What the player did, before the update it is listed at.
+#[derive(Debug, Clone, Copy)]
+enum Input {
+    /// That one update runs in the options panel (the shell's own partial
+    /// pass), then the panel goes back to live mode.
+    Options,
+    Pause,
+    Unpause,
+    /// The first entry of `object`'s pie menu, for `person`.
+    Choose {
+        person: u16,
+        object: u16,
+    },
+}
+
+/// A recording of the original that scenes replay: the private capture
+/// their screenshots come from. It starts from the neighborhood as the
+/// recorded departure saved it, departs from the trip request the hole's
+/// Jump In wrote, and runs each lot with the player's input at the update
+/// it came in, in strict mode, so that the lot stays in step with the
+/// recording (the legs' checks and the scenes' `streams` hold it to that).
+///
+/// What the recording does not hold is given here: the host clock the
+/// destination's streams are seeded from, the C runtime's stream after
+/// the map screen, and the trip request's fields (the game keeps the
+/// request outside the house file).
+struct Recording {
+    name: &'static str,
+    /// The neighborhood's `UserData` at the departure, a plain ustar
+    /// archive in SIMS_RATCHET, and its SHA-256.
+    archive: &'static str,
+    archive_sha256: &'static str,
+    home: u32,
+    /// The home object that went, whose GUID leads the trip.
+    traveler: u16,
+    /// The neighbor whose inventory the Jump In saved the traveler's
+    /// state in.
+    saved: i16,
+    host_clock: u32,
+    crt_at_departure: u32,
+    /// The lots the recording runs, in order: the destination first,
+    /// then, after each trip home, the next lot. Scenes name a leg by its
+    /// house.
+    legs: &'static [Leg],
+}
+
+/// The player's answer to a dialog with a choice.
+struct Reply {
+    /// The update the dialog is shown in.
+    update: u32,
+    /// The object that asks.
+    caller: u16,
+    /// The status of the button chosen (2 the first, 3 the second).
+    status: u8,
+}
+
+/// One lot of a recording, from its load.
+struct Leg {
+    house: u32,
+    /// The player's input, by update from the lot's load.
+    inputs: &'static [(u32, Input)],
+    /// The answer to each dialog with a choice the lot stops for, in
+    /// order. A dialog not listed next, or an answer not asked for by its
+    /// update, fails the replay. One-button notices are answered by the
+    /// game, with their only button, as the player did.
+    answers: &'static [Reply],
+    /// The update whose script asked for the trip home, after which the
+    /// recording goes on to the next leg; none on the last.
+    leaves_after: Option<u32>,
+    /// Updates where the replay must hold the recording's tick and
+    /// streams (as a scene's `streams`), checked as the replay passes
+    /// them (update 0 at the load).
+    checks: &'static [(u32, [u32; 4])],
+    /// The last update our lot is known to stay in step with the
+    /// recording; none for the whole leg. A scene up to it must give
+    /// `streams`, and one after it may not.
+    matches_through: Option<u32>,
+}
+
+/// The Magic Town portal round trip (`goth-magic-town-portal-20261127`):
+/// Bella leaves the Goth house by the hole for lot 96, buys at the food
+/// cart and goes home.
+const RECORDINGS: [Recording; 1] = [Recording {
+    name: "magic-town-portal",
+    archive: "magic-town-portal-after-departure.tar",
+    archive_sha256: "6f536c2ed148273666d38610d49a4b8bf2e79a685a6ec94eb6e10dcd295527c3",
+    home: 5,
+    traveler: 18,
+    saved: 33,
+    host_clock: 4_946_598,
+    crt_at_departure: 562_232_940,
+    legs: &[
+        Leg {
+            house: 96,
+            inputs: &[
+                (1, Input::Options),
+                (488, Input::Pause),
+                (578, Input::Unpause),
+                (
+                    944,
+                    Input::Choose {
+                        person: 959,
+                        object: 429,
+                    },
+                ),
+                (1034, Input::Pause),
+                (1124, Input::Unpause),
+                (1575, Input::Pause),
+                (1665, Input::Unpause),
+                // Go Home through the hole.
+                (
+                    2224,
+                    Input::Choose {
+                        person: 959,
+                        object: 537,
+                    },
+                ),
+            ],
+            answers: &[],
+            leaves_after: Some(2492),
+            // The update that asks to go home.
+            checks: &[(2492, [259_138, 806_183_168, 3_362_678_232, 2_088_731_831])],
+            matches_through: None,
+        },
+        Leg {
+            house: 5,
+            inputs: &[(373, Input::Pause), (463, Input::Unpause)],
+            // No to the help system's offer, then OK to the cab company's
+            // notice and to the four Magic Town notices.
+            // The original asks the help system's question at update 3,
+            // answered No (status 3), and then shows five notices (OK). Our
+            // lot does not ask that question (below), so the answer is not
+            // listed: once ours asks it, the replay stops there, and a
+            // `Reply` for update 3, its caller and status 3 goes here.
+            answers: &[],
+            leaves_after: None,
+            // Our home lot leaves the recording at update 3: the original
+            // asks its question there and draws its next lot number three
+            // updates later; ours asks nothing.
+            checks: &[
+                (1, [94_440, 902_173_813, 3_202_590_978, 968_249_527]),
+                (2, [94_441, 104_925_104, 3_202_590_978, 968_249_527]),
+            ],
+            matches_through: Some(2),
+        },
+    ],
+}];
+
+/// Checks [`untar`] on archives made here: a good one unpacks, and a
+/// member outside the folder, one running past the end, and an end that
+/// is not two zero blocks and zero padding are refused.
+fn untar_self_check() -> Result<(), String> {
+    fn member(name: &str, kind: u8, data: &[u8]) -> Vec<u8> {
+        let mut block = [0u8; 512];
+        block[..name.len()].copy_from_slice(name.as_bytes());
+        let size = format!("{:011o}", data.len());
+        block[124..135].copy_from_slice(size.as_bytes());
+        block[156] = kind;
+        let mut out = block.to_vec();
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(512) * 512, 0);
+        out
+    }
+    let end = vec![0u8; 1024];
+    let good = [
+        member("d", b'5', b""),
+        member("d/f", b'0', b"hello"),
+        end.clone(),
+    ]
+    .concat();
+    let dir = TempDir::new()?;
+    untar(&good, &dir.0)?;
+    let read = std::fs::read(dir.0.join("d/f")).map_err(|e| format!("untar self-check: {e}"))?;
+    if read != b"hello" {
+        return Err(format!("untar self-check: d/f holds {read:?}"));
+    }
+    let mut short = member("f", b'0', &[1; 600]);
+    short.truncate(700);
+    let mut trailing = [member("f", b'0', b"x"), end.clone()].concat();
+    trailing.push(1);
+    for (case, bytes, want) in [
+        (
+            "a parent",
+            [member("../f", b'0', b"x"), end.clone()].concat(),
+            "plain relative",
+        ),
+        (
+            "an absolute path",
+            [member("/f", b'0', b"x"), end.clone()].concat(),
+            "plain relative",
+        ),
+        (
+            "a link",
+            [member("l", b'2', b""), end.clone()].concat(),
+            "not handled",
+        ),
+        ("a short member", short, "past the end"),
+        (
+            "one zero block",
+            [member("f", b'0', b"x"), vec![0; 512]].concat(),
+            "zero blocks",
+        ),
+        ("data after the end", trailing, "zero blocks"),
+        ("no end", member("f", b'0', b"x"), "no end"),
+    ] {
+        let dir = TempDir::new()?;
+        match untar(&bytes, &dir.0) {
+            Err(e) if e.contains(want) => {}
+            other => {
+                return Err(format!(
+                    "untar self-check: {case} gives {other:?}, want {want:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Unpacks a plain ustar archive (directories and regular files) under
+/// `into`, refusing a member that would land outside it.
+fn untar(bytes: &[u8], into: &Path) -> Result<(), String> {
+    let field = |block: &[u8], at: usize, len: usize| -> Result<String, String> {
+        let raw = &block[at..at + len];
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(len);
+        String::from_utf8(raw[..end].to_vec()).map_err(|e| format!("archive: {e}"))
+    };
+    let mut at = 0;
+    while at + 512 <= bytes.len() {
+        let block = &bytes[at..at + 512];
+        if block.iter().all(|&b| b == 0) {
+            // The end: two zero blocks, and nothing but zeros after them.
+            let rest = &bytes[at..];
+            if rest.len() < 1024 || rest.iter().any(|&b| b != 0) {
+                return Err("the archive's end is not two zero blocks and zero padding".into());
+            }
+            return Ok(());
+        }
+        let name = field(block, 0, 100)?;
+        let prefix = field(block, 345, 155)?;
+        let path = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let relative = Path::new(&path);
+        if relative.is_absolute()
+            || relative
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(format!(
+                "archive member {path:?} is not a plain relative path"
+            ));
+        }
+        let size = usize::from_str_radix(field(block, 124, 12)?.trim(), 8)
+            .map_err(|e| format!("archive member {path:?}: size: {e}"))?;
+        let body = at + 512;
+        let past = || format!("archive member {path:?} runs past the end");
+        let end = body.checked_add(size).ok_or_else(past)?;
+        let padded = size
+            .div_ceil(512)
+            .checked_mul(512)
+            .and_then(|padded| body.checked_add(padded))
+            .filter(|&padded| padded <= bytes.len())
+            .ok_or_else(past)?;
+        let data = bytes.get(body..end).ok_or_else(past)?;
+        let target = into.join(relative);
+        let made = |r: std::io::Result<()>| r.map_err(|e| format!("{target:?}: {e}"));
+        match block[156] {
+            b'5' => made(std::fs::create_dir_all(&target))?,
+            b'0' | 0 => {
+                if let Some(parent) = target.parent() {
+                    made(std::fs::create_dir_all(parent))?;
+                }
+                made(std::fs::write(&target, data))?;
+            }
+            other => {
+                return Err(format!(
+                    "archive member {path:?} of type {other} is not handled"
+                ));
+            }
+        }
+        at = padded;
+    }
+    Err("the archive has no end".into())
+}
+
+/// A recording, replayed in a neighborhood store of its own, in a folder
+/// removed when this is dropped.
+struct Replay {
+    index: usize,
+    /// The leg `game` runs (its index in the recording's legs).
+    leg: usize,
+    /// How many of the leg's answers have been given.
+    answered: usize,
+    // Declared before the store and the folder, so the game drops first.
+    game: Game,
+    install: PathBuf,
+    session: sims_vm::travel::TravelSession,
+    store: NeighborhoodStore,
+    dir: TempDir,
+}
+
+impl Replay {
+    fn open(install: &Path, references: &Path, index: usize) -> Result<Replay, String> {
+        let recording = &RECORDINGS[index];
+        let destination = recording.legs[0].house;
+        let file = references.join(recording.archive);
+        let bytes = std::fs::read(&file).map_err(|e| format!("{file:?}: {e}"))?;
+        let got = sha256(&bytes);
+        if got != recording.archive_sha256 {
+            return Err(format!(
+                "{file:?} has SHA-256 {got}, not {}: the recording is frozen",
+                recording.archive_sha256
+            ));
+        }
+        let dir = TempDir::new()?;
+        untar(&bytes, &dir.0)?;
+        let store = NeighborhoodStore::open(&dir.0.join("store.redb"))
+            .map_err(|e| format!("the replay's store does not open: {e}"))?;
+        store
+            .import_directory(NEIGHBORHOOD, &dir.0.join("UserData"), 0xff)
+            .map_err(|e| format!("the recording's neighborhood does not import: {e}"))?;
+        let mut home = sims_vm::lifecycle::enter_lot(
+            install,
+            &store,
+            NEIGHBORHOOD,
+            recording.home,
+            &[3],
+            Frames::default(),
+        )
+        .map_err(|e| format!("house {} does not open: {e}", recording.home))?;
+        let guid = home
+            .world()
+            .objects
+            .get(&recording.traveler)
+            .filter(|o| o.person.is_some())
+            .ok_or(format!(
+                "house {} has no person {}",
+                recording.home, recording.traveler
+            ))?
+            .guid;
+        home.set_crt_rng(sims_core::CrtRng::from_state(recording.crt_at_departure));
+        home.set_host_clock(Some(recording.host_clock));
+        home.set_trip_request(Some(sims_sim::TripRequest {
+            house: i16::try_from(destination).map_err(|e| format!("house {destination}: {e}"))?,
+            leader_guid: guid,
+            family: 0,
+            caller: recording.traveler,
+            saved: vec![recording.saved],
+        }));
+        // No scripted answers on the destination: every dialog with a
+        // choice goes through the leg's table.
+        let departure = sims_vm::travel::TripDeparture::default();
+        let departed = sims_vm::travel::depart_from_request_with(
+            install,
+            &store,
+            NEIGHBORHOOD,
+            &mut home,
+            &departure,
+        )
+        .map_err(|e| format!("the trip to house {destination} fails: {e}"))?;
+        let family = departed.session.home_family;
+        let game = wrap(
+            install,
+            &store,
+            &dir.0.join(NEIGHBORHOOD),
+            departed.destination_lot,
+            &recording.legs[0],
+            |n| n.families.get(&family).map(|f| f.members.clone()),
+        )?;
+        Ok(Replay {
+            index,
+            leg: 0,
+            answered: 0,
+            game,
+            install: install.to_path_buf(),
+            session: departed.session,
+            store,
+            dir,
+        })
+    }
+
+    /// Runs the recording on to `update` of the leg `leg`, with the
+    /// recorded input, going home first if `leg` is later.
+    fn run_to(&mut self, leg: usize, update: u32) -> Result<(), String> {
+        while self.leg < leg {
+            let legs = RECORDINGS[self.index].legs;
+            let house = legs[self.leg].house;
+            let leaves = legs[self.leg]
+                .leaves_after
+                .ok_or(format!("house {house} is the recording's last leg"))?;
+            self.run_leg_to(leaves)?;
+            let lot = self.game.lot_mut();
+            if lot.world().trip_request.is_none() {
+                return Err(format!(
+                    "house {house} asked for no trip home by update {leaves}"
+                ));
+            }
+            let returned = sims_vm::travel::return_from_request(
+                &self.install,
+                &self.store,
+                &self.session,
+                lot,
+                &[],
+                Frames::default(),
+            )
+            .map_err(|e| format!("the trip home from house {house} fails: {e}"))?;
+            let next = &legs[self.leg + 1];
+            if returned.report.home_house != next.house {
+                return Err(format!(
+                    "the trip from house {house} went home to house {}, not {}",
+                    returned.report.home_house, next.house
+                ));
+            }
+            self.game = wrap(
+                &self.install,
+                &self.store,
+                &self.dir.0.join(NEIGHBORHOOD),
+                returned.home_lot,
+                next,
+                |n| n.family_in(next.house).map(|(_, f)| f.members.clone()),
+            )?;
+            self.leg += 1;
+            self.answered = 0;
+        }
+        if self.leg > leg {
+            return Err("the replay is past that leg".into());
+        }
+        self.run_leg_to(update)
+    }
+
+    /// Runs the current leg on to `update`, with the recorded input.
+    fn run_leg_to(&mut self, update: u32) -> Result<(), String> {
+        let leg = &RECORDINGS[self.index].legs[self.leg];
+        let (inputs, answers) = (leg.inputs, leg.answers);
+        let checks = leg.checks;
+        let game = &mut self.game;
+        while game.lot().ticks() < update {
+            let next = game.lot().ticks() + 1;
+            let mut options = false;
+            for &(_, input) in inputs.iter().filter(|(at, _)| *at == next) {
+                let lot = game.lot_mut();
+                match input {
+                    Input::Options => {
+                        lot.set_mode(PanelMode::Options)
+                            .map_err(|e| format!("update {next}: the options panel: {e:?}"))?;
+                        options = true;
+                    }
+                    Input::Pause | Input::Unpause => {
+                        if game.paused() == matches!(input, Input::Pause) {
+                            return Err(format!("update {next}: {input:?}, already so"));
+                        }
+                        game.toggle_pause();
+                    }
+                    Input::Choose { person, object } => {
+                        let menu = lot
+                            .pie_menu(person, object)
+                            .map_err(|e| format!("update {next}: the pie menu: {e:?}"))?;
+                        let action = menu
+                            .entries
+                            .first()
+                            .ok_or(format!("update {next}: object {object}'s pie is empty"))?
+                            .action
+                            .clone();
+                        lot.pick(person, action)
+                            .map_err(|e| format!("update {next}: the pick: {e:?}"))?
+                            .ok_or(format!("update {next}: the pick was refused"))?;
+                    }
+                }
+            }
+            // On to the update before the next input, to the next check, or
+            // to `update`.
+            let before_input = inputs
+                .iter()
+                .map(|(at, _)| *at)
+                .filter(|at| *at > next)
+                .map(|at| at - 1);
+            let checked = checks.iter().map(|(at, _)| *at).filter(|at| *at >= next);
+            let last = before_input
+                .chain(checked)
+                .min()
+                .map_or(update, |at| at.min(update));
+            // The lot runs to `target`; answering a dialog runs its update
+            // again (`Game::answer`), so the count is the lot's, not ours.
+            let target = if options { next } else { last };
+            while game.lot().ticks() < target {
+                game.run(target - game.lot().ticks());
+                if let Some(stop) = game.stopped() {
+                    return Err(format!("update {next}: {stop}"));
+                }
+                if game.lot().ticks() == target {
+                    break;
+                }
+                // A dialog with a choice: the recording's answer for it.
+                let shown = game.lot().ticks() + 1;
+                let asking = game
+                    .asking()
+                    .ok_or(format!("the replay stopped short in update {shown}"))?;
+                let (object, offered) = (asking.shown.object, asking.shown.answers);
+                let status = match answers.get(self.answered) {
+                    Some(reply) if reply.update == shown && reply.caller == object => reply.status,
+                    _ => {
+                        return Err(format!(
+                            "update {shown}: object {object} asks with answers {offered:?}, \
+                             and the recording has no answer for it"
+                        ));
+                    }
+                };
+                let button = offered.iter().position(|&a| a == status).ok_or(format!(
+                    "update {shown}: object {object} offers {offered:?}, not the recording's {status}"
+                ))?;
+                // Offered and asked by this caller, so the lot takes it.
+                game.answer(object, button as u8);
+                self.answered += 1;
+            }
+            if game.lot().ticks() != target {
+                return Err(format!(
+                    "the replay ran to update {}, past {target}",
+                    game.lot().ticks()
+                ));
+            }
+            if let Some(reply) = answers
+                .get(self.answered)
+                .filter(|reply| reply.update <= game.lot().ticks())
+            {
+                return Err(format!(
+                    "house {}: the recording answers object {}'s dialog at update {} that ours \
+                     did not show",
+                    leg.house, reply.caller, reply.update
+                ));
+            }
+            if options {
+                game.lot_mut()
+                    .set_mode(PanelMode::Live)
+                    .map_err(|e| format!("update {next}: live mode: {e:?}"))?;
+            }
+            check(game, leg)?;
+        }
+        Ok(())
+    }
+}
+
+/// The game over a leg's freshly loaded `lot`, with its family's members
+/// (`members` picks them from the stored neighborhood) and the recording's
+/// preferences (`Options.iff` in `user_data`, not the install's), checked
+/// against the leg's update-0 checks.
+fn wrap(
+    install: &Path,
+    store: &NeighborhoodStore,
+    user_data: &Path,
+    lot: sims_vm::boot::Lot,
+    leg: &Leg,
+    members: impl FnOnce(&sims_sim::neighborhood_store::StoredNeighborhood) -> Option<Vec<u32>>,
+) -> Result<Game, String> {
+    let house = leg.house;
+    let snapshot = store
+        .load_lot_snapshot(NEIGHBORHOOD, house)
+        .map_err(|e| format!("house {house}: {e}"))?
+        .ok_or(format!("no neighborhood at house {house}"))?;
+    let members = members(&snapshot.neighborhood).unwrap_or_default();
+    let mut game = Game::from_loaded_lot(
+        install,
+        lot,
+        members,
+        &snapshot.character_files,
+        snapshot.base_house.as_deref(),
+        false,
+    )
+    .map_err(|e| format!("house {house} does not open: {e}"))?;
+    if let Some(stop) = game.stopped() {
+        return Err(stop.to_string());
+    }
+    // Free Will steers the simulation and Shadows the drawing: take the
+    // recording's, whatever the install's preferences are.
+    game.load_options(&user_data.join("Options.iff"))
+        .map_err(|e| format!("the recording's preferences: {e}"))?;
+    game.resize([WIDTH as i32, HEIGHT as i32]);
+    check(&game, leg)?;
+    Ok(game)
+}
+
+/// Checks the leg's tick and streams where it has a check at the game's
+/// update.
+fn check(game: &Game, leg: &Leg) -> Result<(), String> {
+    let at = game.lot().ticks();
+    for (_, want) in leg.checks.iter().filter(|(check, _)| *check == at) {
+        let got = streams_of(game);
+        if got != *want {
+            return Err(format!(
+                "house {}: the replay left tick and streams {got:?} at update {at}, \
+                 not the recording's {want:?}",
+                leg.house
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The neighborhood a recording's archive holds.
+const NEIGHBORHOOD: &str = "UserData";
 
 /// Runs the lot on to `tick`, answering each dialog with its first
 /// button.
@@ -1659,9 +2331,27 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
 
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut order: Vec<usize> = (0..scenes.len()).collect();
-    // The Goth house's scenes first, then each trip's, in tick order.
-    order.sort_by_key(|&i| (scenes[i].trip, scenes[i].tick, scenes[i].paused_ticks));
-    let mut trip_lot: Option<TripLot> = None;
+    // The Goth house's scenes first, then each recording's, in tick order.
+    order.sort_by_key(|&i| (scenes[i].recording, scenes[i].tick, scenes[i].paused_ticks));
+    // A replay runs to its last scene: each check on the leg of that scene
+    // must come by then, or it would be skipped.
+    for (index, recording) in RECORDINGS.iter().enumerate() {
+        let last = scenes
+            .iter()
+            .filter_map(|s| s.recording.filter(|r| r.0 == index).map(|r| (r.1, s.tick)))
+            .max();
+        if let Some((leg, tick)) = last {
+            let leg = &recording.legs[leg];
+            if let Some((at, _)) = leg.checks.iter().find(|(at, _)| *at > tick) {
+                return Err(fail(format!(
+                    "recording {}: house {}'s check at update {at} comes after its last scene \
+                     (update {tick}), so it would not run",
+                    recording.name, leg.house
+                )));
+            }
+        }
+    }
+    let mut replay: Option<Replay> = None;
     let mut failures = Vec::new();
     println!(
         "ratchet: {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}",
@@ -1671,30 +2361,44 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
         let scene = &scenes[i];
         let name = &scene.name;
         let starting = config.new.contains(name);
-        let (active_game, canvas) = if let Some(trip) = scene.trip {
-            if trip_lot.as_ref().is_none_or(|t| t.trip != trip) {
-                // The last trip's folder goes before the next is made.
-                drop(trip_lot.take());
-                trip_lot =
-                    Some(TripLot::open(install, trip).map_err(|e| fail(format!("{name}: {e}")))?);
+        let (active_game, canvas) = if let Some((index, leg)) = scene.recording {
+            if replay.as_ref().is_none_or(|r| r.index != index) {
+                // The last replay's folder goes before the next is made.
+                drop(replay.take());
+                replay = Some(
+                    Replay::open(install, corpus, index)
+                        .map_err(|e| fail(format!("{name}: {e}")))?,
+                );
             }
-            let game = trip_lot.as_mut().expect("the trip's lot").game();
-            run_to(game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
+            let replay = replay.as_mut().expect("the replay");
+            replay
+                .run_to(leg, scene.tick)
+                .map_err(|e| fail(format!("{name}: {e}")))?;
+            let game = &mut replay.game;
+            let got = streams_of(game);
+            if let Some(want) = scene.streams.filter(|&want| want != got) {
+                return Err(fail(format!(
+                    "{name}: the replay left tick and streams {got:?} at update {}, not the \
+                     recording's {want:?}",
+                    scene.tick
+                )));
+            }
+            // The recording's input pauses the game; the scene says so too.
+            if game.paused() != scene.paused {
+                return Err(fail(format!(
+                    "{name}: the recording is {}paused at update {}",
+                    if game.paused() { "" } else { "not " },
+                    scene.tick
+                )));
+            }
             // The camera and the strip move the view's rotation and centre,
             // which the simulation reads. Put them back after the frame, so
-            // the trip's later scenes run the same whatever this one looked
-            // at.
+            // the replay goes on as recorded whatever this scene looked at.
             let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
             game.view.camera = scene.camera;
             set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            if scene.paused {
-                game.toggle_pause();
-            }
             game.render();
             let canvas = game.canvas().clone();
-            if scene.paused {
-                game.toggle_pause();
-            }
             game.lot_mut().set_view_rotation(rotation);
             game.lot_mut().set_view_centre(centre);
             (&*game, canvas)

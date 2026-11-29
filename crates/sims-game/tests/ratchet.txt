@@ -2,13 +2,15 @@
 # `[name]` opens a scene; then one `key = value` line each:
 #
 # - about: what the screenshot shows;
-# - trip (optional): for a scene on another lot, how the Goth house's
-#   family gets there: `magic-hole <house> <person> <home tick> <hour>`.
-#   The Goth house runs to the home tick, its object `person` leaves alone
-#   through the Magic Town hole for `house`, and the destination's clock
-#   is set to `hour`:00, the original's when it arrived;
-# - tick: our tick, the lot's ticks since the load (on a trip, the
-#   destination's load);
+# - recording and streams (optional, both or neither): for a scene on
+#   another lot, the test's recorded run that gets there (its RECORDINGS
+#   table names the capture's save archive in SIMS_RATCHET and every
+#   input the capture gave) and the four words the original's lot held
+#   at the screenshot: world tick, lot stream, global stream and C
+#   runtime stream. The replay runs in strict mode and must reach them
+#   exactly before the frame is drawn;
+# - tick: our tick, the lot's ticks since the load (on a recording, the
+#   destination's load, paused ticks included);
 # - paused_ticks (optional, only with `paused = yes`, default 0): partial
 #   scheduler passes (`0x46d553`) run while paused on an isolated branch at
 #   `tick` before drawing the frame, with the lot's clock standing still;
@@ -170,9 +172,10 @@ leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is 
 floors = frame 99.90 surface 99.98 objects 100.00 panel 99.19
 
 [lot96-fair-1016]
-about = 10:16 AM, paused, on lot 96 (the fairground) 486 ticks after Bella's arrival through the hole. Scroll (192, -86).
-trip = magic-hole 96 18 30 10
-tick = 486
+about = 10:16 AM, paused, on lot 96 (the fairground) 530 updates after Bella's arrival through the hole. Scroll (192, -86).
+recording = magic-town-portal 96
+streams = 257403 2402703633 3362678232 2222084667
+tick = 530
 zoom = far
 rotation = 0
 level = 1
@@ -181,16 +184,17 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
-ours = eaba595551fb674cb2243884dacd8dee512d71a1f3233f7d9dfb9669b84015ab
+ours = 377d355fb8690aa782e913a3803b41e274c1c72e0b29f42daef01114c8312ca7
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
-floors = frame 98.02 surface 99.22 objects 98.09 people 2.43 panel 96.68
+floors = frame 99.37 surface 99.89 objects 99.88 people 65.11 panel 97.88
 
 [lot96-vendor-1031]
-about = 10:31 AM, paused, on lot 96 942 ticks after the arrival; the original's Bella is at the food cart. Scroll (192, -86).
-trip = magic-hole 96 18 30 10
-tick = 942
+about = 10:31 AM, paused, on lot 96 1072 updates after the arrival; Bella is at the food cart. Scroll (192, -86).
+recording = magic-town-portal 96
+streams = 257859 2596702913 3362678232 4152812605
+tick = 1072
 zoom = far
 rotation = 0
 level = 1
@@ -199,16 +203,16 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = 02cf32c32532ec5200e215dc3efbf5f7b491f97639887ec93f4fa1e8255c039d
+ours = 9e8143056d79bcde4f1166fb744c3198e317444e00ec7cd87416b06e27e45e84
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
-floors = frame 98.04 surface 99.13 objects 98.14 people 1.67 panel 96.69
+floors = frame 99.12 surface 99.78 objects 99.73 people 38.25 panel 97.65
 
 [lot96-vendor-1046]
-about = 10:46 AM, paused, on lot 96 1395 ticks after the arrival; the original's Bella buys at the food cart. Scroll (192, -86).
-trip = magic-hole 96 18 30 10
-tick = 1395
+about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
+recording = magic-town-portal 96
+streams = 258310 2749742077 3362678232 1571977196
+tick = 1617
 zoom = far
 rotation = 0
 level = 1
@@ -217,8 +221,25 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = cf314cc9b61cbbb3a75dae96a2c9f525ecb7511b8e30007f71cf19380017f89b
+ours = ecccb569c5f784c2e64655833fee4e7429b33f26ad30b7eee1347caa06a375ba
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
-floors = frame 97.72 surface 98.94 objects 97.96 people 2.39 panel 96.27
+floors = frame 98.94 surface 99.75 objects 99.61 people 25.95 panel 97.43
+
+[home-1002-after-portal]
+about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). Our home lot leaves the recording at update 3 (the original asks the help system's question there, ours asks nothing), so the scene has no streams and its people stand elsewhere.
+recording = magic-town-portal 5
+tick = 408
+zoom = far
+rotation = 0
+level = 1
+origin = 367 -130
+walls = cutaway
+paused = yes
+strip = yes
+original = magic-town-home-later-paused.ppm 47a4d0dfd2c91fa30224283f3218227ad4562b4145a50b57960375b70e1543db
+ours = 1f17276a725ba77727ee80b53b93f2a6f308ab22a18049e2df018dc9bd54324f
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+leave_out = 32 30 80 80 the tab over the lot: our Sim has queued an action the original's has not (the run, not the drawing)
+floors = frame 99.15 surface 99.31 objects 99.40 people 0.00 panel 99.13
