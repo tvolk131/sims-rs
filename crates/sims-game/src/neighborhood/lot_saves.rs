@@ -698,6 +698,9 @@ impl NeighborhoodShell {
                 session.game.set_note(msg);
                 return Err(msg.into());
             }
+            if let Some(revision) = session.game.take_home_outfit_revision() {
+                session.neighborhood_revision = revision;
+            }
             let (report, lot_bytes) = if session.game.world_mutated_via_restore() {
                 save_cheat_mutated_lot_to_store(
                     &self.install_root,

@@ -122,7 +122,11 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   ([`PersistedTravelRecord::departure_tokens`], the neighbor ids whose
 ///   inventories got them). Versions 1 to 4 are
 ///   still read, and their departure left none.
-const TRAVEL_ENVELOPE_VERSION: u32 = 5;
+/// - Version 6: the departure tokens are followed by the GUID of the
+///   person whose frozen stack holds the rest of the tree that asked for
+///   the trip ([`PersistedTravelRecord::departure_tail`]). Versions 1 to 5
+///   are still read, and their trip home does that tail's work.
+const TRAVEL_ENVELOPE_VERSION: u32 = 6;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -137,6 +141,9 @@ const ARRIVAL_FAMILY_ENVELOPE_VERSION: u32 = 4;
 /// Sims Call 17 writes them (0x45a22d). The trip home and an aborted trip
 /// take them back out only when it did.
 const TRIP_TOKEN_ENVELOPE_VERSION: u32 = 5;
+/// The first envelope version that records the person whose frozen stack
+/// holds the asking tree's tail ([`PersistedTravelRecord::departure_tail`]).
+const TRIP_TAIL_ENVELOPE_VERSION: u32 = 6;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1607,6 +1614,13 @@ struct PersistedTravelRecord {
     /// on the lot) keeps the ones it already held.
     #[serde(skip)]
     departure_tokens: Vec<i16>,
+    /// The GUID of the person whose frozen stack holds the rest of the tree
+    /// that asked for the trip (Generic Sims Call 17 in a frame, see
+    /// [`World::trip_request_tail`]), written after the departure tokens
+    /// from version 6 on; `None` for a trip an API asked for, or an older
+    /// trip. Its trip home leaves the saved-state tokens to that tail.
+    #[serde(skip)]
+    departure_tail: Option<u32>,
 }
 
 impl PersistedTravelRecord {
@@ -1715,6 +1729,11 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= TRIP_TAIL_ENVELOPE_VERSION {
+        let tail = postcard::to_allocvec(&record.departure_tail)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -1743,6 +1762,12 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
         let (departure_tokens, after) = postcard::take_from_bytes::<Vec<i16>>(rest)
             .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
         record.departure_tokens = departure_tokens;
+        rest = after;
+    }
+    if version >= TRIP_TAIL_ENVELOPE_VERSION {
+        let (departure_tail, after) = postcard::take_from_bytes::<Option<u32>>(rest)
+            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        record.departure_tail = departure_tail;
         rest = after;
     }
     if !rest.is_empty() {
@@ -1911,8 +1936,13 @@ fn depart_to_destination_in(
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DepartureTokens {
     Write,
-    /// The neighbor ids whose inventories routine 17 wrote.
-    AlreadyWritten(Vec<i16>),
+    AlreadyWritten {
+        /// The neighbor ids whose inventories routine 17 wrote.
+        saved: Vec<i16>,
+        /// The caller's GUID when a tree it runs asked
+        /// ([`World::trip_request_tail`]).
+        tail: Option<u32>,
+    },
 }
 
 /// The arrival hour and minute (temps 1 and 2) the destination's
@@ -2066,6 +2096,13 @@ fn depart_from_request_with_in(
     let trip = home_lot.world.trip_request.clone().ok_or_else(|| {
         TravelError::Lot("no trip was asked for (Generic Sims Call 17 has not run)".into())
     })?;
+    // The caller whose stack still holds the asking tree, whose rest runs
+    // when the trip home reloads the house. A tree that finished before
+    // the departure left nothing to run.
+    let tail = home_lot.world.trip_request_tail.and_then(|asking| {
+        let caller = home_lot.world.objects.get(&trip.caller)?;
+        asking.held_by(caller).then_some(caller.guid)
+    });
     let request = TravelRequest {
         transport: departure.transport,
         answers: departure.answers.clone(),
@@ -2079,9 +2116,13 @@ fn depart_from_request_with_in(
         neighborhood_id,
         home_lot,
         &request,
-        DepartureTokens::AlreadyWritten(trip.saved),
+        DepartureTokens::AlreadyWritten {
+            saved: trip.saved,
+            tail,
+        },
     )?;
     home_lot.world.trip_request = None;
+    home_lot.world.trip_request_tail = None;
     Ok(result)
 }
 
@@ -2221,7 +2262,7 @@ fn depart(
     let home_family = home_lot.load.family;
     let rules = match tokens {
         DepartureTokens::Write => PartyRules::Api,
-        DepartureTokens::AlreadyWritten(_) => PartyRules::Native,
+        DepartureTokens::AlreadyWritten { .. } => PartyRules::Native,
     };
     let plan = validate_plan(
         &home_lot.world,
@@ -2295,8 +2336,12 @@ fn depart(
     // the whole family; a trip with no native arrival has no tree to run
     // it. A departure a script asked for already has them.
     let mut departure_tokens = match &tokens {
-        DepartureTokens::AlreadyWritten(saved) => saved.clone(),
+        DepartureTokens::AlreadyWritten { saved, .. } => saved.clone(),
         DepartureTokens::Write => Vec::new(),
+    };
+    let departure_tail = match &tokens {
+        DepartureTokens::AlreadyWritten { tail, .. } => *tail,
+        DepartureTokens::Write => None,
     };
     let mode = match ArrivalFamily::of(
         &request.party,
@@ -2537,6 +2582,7 @@ fn depart(
         version: TRAVEL_ENVELOPE_VERSION,
         arrival: Some(arrival),
         departure_tokens,
+        departure_tail,
     })?;
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -2974,6 +3020,7 @@ fn abort_active_trip_in(
         None,
         answers,
         frames,
+        None,
     )?;
 
     let mut home_saved_after = resumed_home
@@ -3153,6 +3200,7 @@ impl Lot {
     /// the script wrote stays. Returns the request dropped.
     pub fn cancel_trip_request(&mut self) -> Option<sims_sim::TripRequest> {
         let trip = self.world.trip_request.take()?;
+        self.world.trip_request_tail = None;
         for &neighbor in &trip.saved {
             clear_saved_state_tokens(&mut self.world, neighbor);
         }
@@ -3857,6 +3905,7 @@ fn return_from_request_in(
     )?
     .home()?;
     destination_lot.world.trip_request = None;
+    destination_lot.world.trip_request_tail = None;
     Ok(result)
 }
 
@@ -3969,6 +4018,7 @@ fn travel_on_from_request_in(
         return Err(TravelError::Lot("the trip went home instead".into()));
     };
     destination_lot.world.trip_request = None;
+    destination_lot.world.trip_request_tail = None;
     Ok(result)
 }
 
@@ -4271,16 +4321,15 @@ fn return_home(
     //     routine 21 took the motives and words, and left the clock (GUIDs 7
     //     and 8). Natively the trip home writes them all again (routine 17)
     //     and the Go Downtown plugin's tail on the home lot reads them back
-    //     (routines 23 and 21, then 20 and 21 for the companion). The
-    //     frozen caller keeps that tail, but the port cannot tell it from a
-    //     request the API made with nothing behind it: the persisted trip
-    //     does not record where the trip was asked. So the return does the
-    //     tail's token work here, and the tokens go as the tail would leave
-    //     them: none. The tail, when it runs, finds none. Routine 21 then
-    //     restores nothing (the traveler keeps its live motives, not the
-    //     tokens' whole numbers), and routine 20 takes a kind-3 token only
-    //     where a count above 1 was left. A traveler the departure did not
-    //     save keeps its own.
+    //     (routines 23 and 21, then 20 and 21 for the companion). That
+    //     tail is the rest of the tree that asked for the departure, on the
+    //     caller's frozen stack. When a tree asked
+    //     ([`PersistedTravelRecord::departure_tail`]) and its caller comes
+    //     home where the departure froze it, the tail runs on the home lot
+    //     and the tokens routine 17 wrote again stay for it, as natively.
+    //     A trip an API asked for has no tail, so the return does its token
+    //     work here and the tokens go as the tail would leave them: none.
+    //     A traveler the departure did not save keeps its own.
     //     A trip on to another destination keeps the ones routine 17 wrote
     //     again for the next arrival marker.
     //     A traveler a hop leaves on the lot keeps what its inventory
@@ -4295,9 +4344,33 @@ fn return_home(
             .find(|family| family.id == i32::from(auth_session.home_family))
             .is_some_and(|family| family.members.contains(&caller_guid))
     });
+    // The departure's caller comes home with the tree that asked still on
+    // its stack: a household member then and now, and the one who asked
+    // for the trip home, so the tokens routine 17 wrote again are the ones
+    // its tail reads (routines 23 and 21 read the running person's
+    // inventory). The frozen lot holds it: the departure found the frame
+    // there (a family hop that made it again on the way leaves no home
+    // object on its traveler, but the frozen person is still the one the
+    // reconcile keeps by GUID). Where someone else asked, the return does
+    // the tail's work as before. The reconcile checks that the frame
+    // outlives its purge.
+    let tail_traveler = persisted.departure_tail.filter(|&guid| {
+        homebound.is_some_and(|(_, _, caller_guid)| caller_guid == guid)
+            && auth_session
+                .travelers
+                .iter()
+                .any(|t| t.guid == guid && t.is_household_member)
+            && dest_saved
+                .world
+                .families
+                .iter()
+                .find(|family| family.id == i32::from(auth_session.home_family))
+                .is_some_and(|family| family.members.contains(&guid))
+    });
+    let tail_runs = tail_traveler.is_some();
     let rewritten: &[i16] = match leg {
         Leg::OnTo(trip, _) => &trip.saved,
-        Leg::Home(Some(trip)) if !caller_comes_home => &trip.saved,
+        Leg::Home(Some(trip)) if !caller_comes_home || tail_runs => &trip.saved,
         Leg::Home(_) => &[],
     };
     let stays = |neighbor: i16| {
@@ -4328,7 +4401,12 @@ fn return_home(
     // companion) has no person there, so no tail runs: every token
     // routine 17 wrote stays, as does the kind-3 token.
     let mut companion_at_home = None;
-    if let Some((trip, caller_neighbor, caller_guid)) = homebound.filter(|_| caller_comes_home) {
+    //
+    // When the departure's tail runs on the home lot, it does all of this
+    // itself.
+    if let Some((trip, caller_neighbor, caller_guid)) =
+        homebound.filter(|_| caller_comes_home && !tail_runs)
+    {
         let token = dest_saved
             .world
             .neighbors
@@ -4643,6 +4721,7 @@ fn return_home(
         Some(GameThread::of(&destination_lot.world)),
         answers,
         frames,
+        tail_traveler,
     )?;
     if let Some(caller_guid) = companion_at_home {
         let caller = returning_travelers
@@ -5406,6 +5485,8 @@ fn travel_on(
         version: TRAVEL_ENVELOPE_VERSION,
         arrival: Some(arrival),
         departure_tokens: saved.to_vec(),
+        // The home lot is the departure's, frozen with its caller's tail.
+        departure_tail: persisted.departure_tail,
     })?;
     let visited = visited_lot_without_rows(
         store,
@@ -6870,6 +6951,13 @@ fn arrive_at_clock(world: &mut World, neighbor: i16) {
 /// curb/portal) with zero duplicate or orphaned objects, preserves the frozen
 /// home clock and non-traveling Sims/pets intact, and selects as the house
 /// load does.
+///
+/// `tail_traveler` is the GUID of the traveler whose frozen stack runs the
+/// departure's tail on this lot ([`PersistedTravelRecord::departure_tail`]):
+/// it keeps the motives it left with, as the house file holds them, until
+/// the tail's routine 21 reads back the ones the trip home saved. Every
+/// other traveler gets the trip's live motives here, as the tail's work
+/// for them is done.
 #[allow(clippy::too_many_arguments)]
 fn reconcile_frozen_home_lot(
     runtime: StoreRuntime,
@@ -6881,6 +6969,7 @@ fn reconcile_frozen_home_lot(
     game: Option<GameThread<'_>>,
     answers: &[u8],
     frames: Frames,
+    tail_traveler: Option<u32>,
 ) -> Result<(Lot, Vec<(u32, u16)>), TravelError> {
     let saved = Saved::decode(frozen_home_bytes).map_err(|e| {
         TravelError::Lot(format!(
@@ -7095,6 +7184,28 @@ fn reconcile_frozen_home_lot(
                     .map_err(|e| TravelError::Lot(format!("attaching home person {pid}: {e}")))?;
             }
         }
+        // The tail runs only where the purge leaves its traveler's frozen
+        // stack: a thread the purge resets (its tree used a person deleted
+        // while the household was away) lost the tree. The return then
+        // does what it still can of the tail's work here: the traveler
+        // gets the trip's live motives (below), and its saved-state tokens
+        // go, as the tail would leave them. The kind-3 token and the
+        // companion stay, as for a caller with no tail on the home lot.
+        let tail_kept = tail_traveler.filter(|&guid| {
+            world.people.iter().any(|id| {
+                !home_people_to_reset.contains(id)
+                    && world
+                        .objects
+                        .get(id)
+                        .is_some_and(|o| o.guid == guid && o.person.is_some())
+            })
+        });
+        if let Some(guid) = tail_traveler.filter(|_| tail_kept.is_none())
+            && let Some(neighbor) = world.neighbors.first_of(guid).map(|n| n.id)
+        {
+            clear_saved_state_tokens(&mut world, neighbor);
+        }
+        let tail_traveler = tail_kept;
         apply_post_purge_resets(
             &interpreter,
             &mut world,
@@ -7174,18 +7285,6 @@ fn reconcile_frozen_home_lot(
             {
                 *f = saved_fame;
             }
-            // A member made anew has no date. A frozen one keeps its own:
-            // word 77 is not a field its record gives back (0x423827).
-            if frozen.is_none()
-                && let Some(d) = world
-                    .objects
-                    .get_mut(&person_id)
-                    .and_then(|o| o.person.as_mut())
-                    .and_then(|p| p.data.get_mut(PERSON_DATE))
-            {
-                *d = 0;
-            }
-
             if frozen.is_none() {
                 let tile_pos = find_free_arrival_position(
                     &interpreter,
@@ -7213,6 +7312,12 @@ fn reconcile_frozen_home_lot(
 
             // Re-apply returning live motives, skills, fame, outfits, and home flags.
             let home_rows = world.made_outfits.get(&snap.guid).cloned();
+            let frozen_date = frozen.and_then(|id| {
+                world.objects[&id]
+                    .person
+                    .as_ref()
+                    .and_then(|p| p.data.get(PERSON_DATE).copied())
+            });
             apply_traveler_live_state(
                 &mut world,
                 person_id,
@@ -7220,9 +7325,20 @@ fn reconcile_frozen_home_lot(
                 true,
                 saved_fame,
                 frozen.is_none().then_some(home_i16),
-                false,
+                frozen.is_some() && tail_traveler == Some(snap.guid),
                 true,
             );
+            // A frozen traveler keeps its date: word 77 is not a field its
+            // record gives back (0x423827).
+            if let Some(date) = frozen_date
+                && let Some(d) = world
+                    .objects
+                    .get_mut(&person_id)
+                    .and_then(|o| o.person.as_mut())
+                    .and_then(|p| p.data.get_mut(PERSON_DATE))
+            {
+                *d = date;
+            }
             // Its outfit rows go over the home lot's row by row: a row the
             // traveler brings none of stays the home lot's.
             if let (Some(mut rows), Some(brought)) = (home_rows, &snap.made_outfits) {
@@ -8436,6 +8552,7 @@ mod tests {
             version: TRAVEL_ENVELOPE_VERSION,
             arrival: Some(ArrivalFamily::Solo),
             departure_tokens: vec![7, -3],
+            departure_tail: Some(0x1001),
         };
         let keys = |record: &PersistedTravelRecord| {
             record
@@ -8448,12 +8565,37 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 5u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 6u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 5);
+        assert_eq!(now.version, 6);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
+        assert_eq!(now.departure_tail, Some(0x1001));
+        // A trip an API asked for has no tail.
+        let untailed = PersistedTravelRecord {
+            departure_tail: None,
+            ..record.clone()
+        };
+        let api = decode_travel_envelope(&encode_travel_envelope(&untailed).unwrap()).unwrap();
+        assert_eq!(api.departure_tail, None);
+
+        // Version 5 has no tail after the departure tokens (here a Some
+        // tag and a two-byte varint).
+        bytes.truncate(bytes.len() - 3);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 6 envelope without its tail is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&5u32.to_le_bytes());
+        let v5 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v5.version, 5);
+        assert_eq!(v5.departure_tokens, [7, -3]);
+        assert_eq!(v5.departure_tail, None, "a version 5 trip has no tail");
+        let record = PersistedTravelRecord {
+            version: 5,
+            ..untailed
+        };
         // A trip that wrote no tokens says so.
         let none = decode_travel_envelope(
             &encode_travel_envelope(&PersistedTravelRecord {
@@ -12768,7 +12910,10 @@ mod tests {
         .unwrap();
         let snapshot = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
         let record = decode_travel_envelope(snapshot.saved_lot.as_deref().unwrap()).unwrap();
-        assert_eq!(record.departure_tokens, [], "a group trip writes none");
+        assert!(
+            record.departure_tokens.is_empty(),
+            "a group trip writes none"
+        );
         let session = departed.session;
         let mut lot = departed.destination_lot;
         let traveler = person_with_guid(&lot.world, leader_guid).unwrap();

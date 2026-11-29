@@ -168,6 +168,29 @@ fn summary(lot: &Lot) -> Summary {
     )
 }
 
+/// The traveler's motives as the recording's full state after `update`
+/// of seg1s holds them, as bit patterns, when that update has one.
+fn recorded_motives(capture: &Path, update: u32) -> Option<Vec<u32>> {
+    let path = capture.join(format!("seg1s-lot5/update-{update:04}/state.json.gz"));
+    let file = std::fs::File::open(path).ok()?;
+    let state: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(file)).unwrap();
+    let traveler = state["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == 18)
+        .unwrap();
+    Some(
+        traveler["person"]["motives_bits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bits| bits.as_i64().unwrap() as u32)
+            .collect(),
+    )
+}
+
 /// Chooses the first entry of `object`'s pie menu for the traveler.
 fn choose_first(lot: &mut Lot, object: u16) {
     let menu = lot.pie_menu(TRAVELER_THERE, object).unwrap();
@@ -197,13 +220,23 @@ fn magic_town_round_trip_matches_the_recording() {
             .unwrap();
     home.set_crt_rng(sims_core::CrtRng::from_state(CRT_AT_DEPARTURE));
     home.set_host_clock(Some(HOST_CLOCK));
-    home.set_trip_request(Some(sims_sim::TripRequest {
+    // The hole's tree asked, and its rest is on the traveler's stack: the
+    // tail that runs when the trip home reloads the house.
+    home.set_trip_request_from_tree(sims_sim::TripRequest {
         house: 96,
         leader_guid: TRAVELER,
         family: 0,
         caller: 18,
         saved: vec![33],
-    }));
+    });
+    // The hole's tree (0x1001) is the frame the traveler runs.
+    assert_eq!(
+        home.world().trip_request_tail,
+        Some(sims_sim::TripTail {
+            depth: home.world().objects[&18].stack.len(),
+            tree: 0x1001,
+        })
+    );
     let departed =
         sims_vm::travel::depart_from_request(&root, &store, "UserData", &mut home).unwrap();
     let session = departed.session;
@@ -319,6 +352,7 @@ fn magic_town_round_trip_matches_the_recording() {
     let native = recorded(&capture, "seg1s-lot5");
     let mut answered = Vec::new();
     let mut first_difference = None;
+    let mut motive_states = 0;
     // The house load selects the family's first member, as the departure
     // left it selected.
     assert_eq!(home.world().globals[3], 21);
@@ -336,6 +370,25 @@ fn magic_town_round_trip_matches_the_recording() {
         if ours != native[update as usize - 1] && first_difference.is_none() {
             first_difference = Some((update, ours, native[update as usize - 1]));
         }
+        // The traveler's motives, where the recording holds the full
+        // state: the kind-2 tokens the hole's tail restores keep them on
+        // the recording's course. The one exception is the room score
+        // (motive 13) at update 1, which the original takes a tick later
+        // than this (the decision record of 2026-11-29).
+        if let Some(native) = recorded_motives(&capture, update) {
+            let person = home.world().objects[&18].person.as_ref().unwrap();
+            for (index, (&ours, &native)) in person.motives.iter().zip(&native).enumerate() {
+                if update == 1 && index == sims_sim::motives::ROOM {
+                    continue;
+                }
+                assert_eq!(
+                    ours.to_bits(),
+                    native,
+                    "the traveler's motive {index} after update {update}"
+                );
+            }
+            motive_states += 1;
+        }
         if update == 27 {
             assert_eq!(
                 home.world().globals[3],
@@ -345,6 +398,7 @@ fn magic_town_round_trip_matches_the_recording() {
         }
     }
     assert_eq!(first_difference, None, "first difference in seg1s");
+    assert_eq!(motive_states, 196);
     assert_eq!(answered, HOME_ANSWERS);
     // The home-later-paused shot's moment.
     assert_eq!(

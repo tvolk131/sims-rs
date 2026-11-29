@@ -39,8 +39,9 @@ impl Game {
     /// the view did), its pie menu is listed, as when the pointer moves
     /// onto it, and the frame drawn again if the listing changed the lot.
     pub fn render(&mut self) -> &Canvas {
+        let pointed_before = self.pointed_person();
         self.draw();
-        if self.follow() {
+        if self.follow() || self.pointed_person() != pointed_before {
             self.prev_steady_key = None;
             self.present_damage = None;
             self.draw();
@@ -122,6 +123,12 @@ impl Game {
             self.canvas = Canvas::new(w, h, [0, 0, 0]);
         }
         let sell = self.buy_sell_info();
+        let tool = self.cutaway_tool();
+        self.view.camera.focus.tool = tool;
+        if tool.is_some() {
+            self.view.camera.focus.pointer = self.pointer.filter(|&point| !self.over_panel(point));
+        }
+        self.people.set_pointed(self.pointed_person());
         let world = self.lot.world();
         // The cutaway also opens the room the local player's selected Sim is in.
         self.view.camera.focus.selected = if self.coop.is_active() {

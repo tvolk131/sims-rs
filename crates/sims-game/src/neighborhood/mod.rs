@@ -563,7 +563,7 @@ pub struct NeighborhoodShell {
     /// `ContentAssets`, `PeopleLibrary`) reused across lot entries & travel.
     install_assets: Option<Arc<InstallAssets>>,
     saves_path: PathBuf,
-    store: NeighborhoodStore,
+    store: Arc<NeighborhoodStore>,
     autosave_worker: AutosaveWorker,
     migration_report: Option<StoreMigrationReport>,
     migration_error: Option<String>,

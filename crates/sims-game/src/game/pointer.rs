@@ -106,6 +106,7 @@ impl Game {
         if !self.in_view(point) {
             return self.leave();
         }
+        let pointed_before = self.pointed_person();
         self.pointer = Some(point);
         if self.coop_lobby.is_open() {
             let snap = self.coop_snapshot();
@@ -168,7 +169,11 @@ impl Game {
                 .point(&self.lot_shape, &camera, point);
             redraw |= self.view.camera.focus != camera.focus;
         }
-        redraw
+        if self.drawn_camera.walls == Walls::Cutaway && self.drawn_camera.focus.tool.is_some() {
+            let tool_point = (!self.over_panel(point)).then_some(point);
+            redraw |= self.drawn_camera.focus.pointer != tool_point;
+        }
+        redraw || self.pointed_person() != pointed_before
     }
 
     /// A left press at `point`, which is over the panel or the lot.
@@ -878,12 +883,16 @@ impl Game {
     /// or pie entry, so coming back onto an entry checks it again. True
     /// if the frame changes.
     pub fn leave(&mut self) -> bool {
+        let pointed_before = self.pointed_person();
         self.pointer = None;
         self.highlighted = None;
         if let Some(picker) = &mut self.destination_picker {
             return picker.leave(self.clock_us);
         }
         let mut redraw = self.hud.leave();
+        redraw |= self.drawn_camera.walls == Walls::Cutaway
+            && self.drawn_camera.focus.tool.is_some()
+            && self.drawn_camera.focus.pointer.is_some();
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         if self.hud.controls.mode == Mode::Buy {
@@ -900,8 +909,33 @@ impl Game {
             }
             redraw
         } else {
-            self.follow() || redraw
+            self.follow() || redraw || self.pointed_person() != pointed_before
         }
+    }
+
+    pub(super) fn pointed_person(&self) -> Option<u16> {
+        let object = if let Some(menu) = &self.hud.menu {
+            menu.object
+        } else {
+            if self.hud.controls.mode != Mode::Live
+                || self.shell_modal
+                || self.shop_dialog.is_open()
+                || self.cheat_console_open()
+            {
+                return None;
+            }
+            let point = self.pointer?;
+            if self.over_panel(point) {
+                return None;
+            }
+            let (_, object, listing) = self.listed.as_ref()?;
+            if listing.as_ref().ok()?.entries.is_empty() {
+                return None;
+            }
+            *object
+        };
+        self.lot.world().objects.get(&object)?.person.as_ref()?;
+        Some(object)
     }
 
     /// Follows the object under the pointer in the frame last drawn: when

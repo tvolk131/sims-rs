@@ -731,6 +731,7 @@ impl Machine<'_, '_> {
         }
         let temp = |index: usize| me.temps.get(index).copied().unwrap_or(0);
         let (house, hour, minute, mode) = (temp(0), temp(1), temp(2), temp(3));
+        let asking = sims_sim::TripTail::running(me);
         if let Some(request) = self.request_trip(house, hour, minute, mode)? {
             match &mut self.world.trip_request {
                 // The pending request stands; the inventories this call
@@ -742,7 +743,13 @@ impl Machine<'_, '_> {
                         }
                     }
                 }
-                none => *none = Some(request),
+                none => {
+                    *none = Some(request);
+                    // Asked from the tree this machine runs: its rest is
+                    // the tail the trip home runs, if it is still there
+                    // at the departure.
+                    self.world.trip_request_tail = asking;
+                }
             }
         }
         Ok(())

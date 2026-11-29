@@ -369,8 +369,20 @@ struct SteadyFrameKey {
     hud_items: Vec<sims_ui::hud::Item>,
 }
 
+enum OutfitSaveLocation {
+    Home(String),
+    Visit(sims_vm::travel::TravelSession),
+}
+
 pub struct Game {
     lot: Lot,
+    outfit_store: Option<(
+        Arc<sims_sim::neighborhood_store::NeighborhoodStore>,
+        OutfitSaveLocation,
+    )>,
+    // Home outfit writes advance the save fence even when the lot has not been saved:
+    // the revision the last one left.
+    home_outfit_revision: Option<u64>,
     lot_shape: sims_render::Lot,
     assets: sims_render::Assets,
     pub view: View,

@@ -3,6 +3,64 @@
 use super::*;
 
 impl Game {
+    pub(super) fn cutaway_tool(&self) -> Option<sims_render::Tool> {
+        let mode = self.hud.controls.mode;
+        if mode == Mode::Build && self.hud.build_state.tool == Some(BuildTool::Wallpaper) {
+            return Some(sims_render::Tool::Wallpaper);
+        }
+        if !matches!(mode, Mode::Build | Mode::Buy) {
+            return None;
+        }
+        let cursor = self.buy_cursor.as_ref()?;
+        let catalog = self.lot.catalog();
+        let definition = &catalog.objects[*catalog.by_guid.get(&cursor.guid)?];
+        // OBJD +0x8a is exactly 1 for the types the object tool treats as doors.
+        let words = self
+            .lot
+            .program()
+            .master_definition(definition.resource, definition.chunk)
+            .ok()??;
+        if words[0x8a / 2] != 1 {
+            return None;
+        }
+        let world = self.lot.world();
+        let lead = |id| {
+            world
+                .objects
+                .get(&id)
+                .and_then(|o| o.multipart.as_ref())
+                .and_then(|part| u16::try_from(part.parent).ok())
+                .filter(|&parent| parent != 0)
+                .unwrap_or(id)
+        };
+        let mut held = Some(lead(cursor.held));
+        let mut tile_cursor = Some(lead(cursor.cursor));
+        let mut parts = [None; sims_render::cutaway::DOOR_PARTS];
+        let last = i32::from(world.size) - 1;
+        let inner =
+            |[x, y, _]: [i32; 3]| (1..last).contains(&(x >> 4)) && (1..last).contains(&(y >> 4));
+        for part in &mut parts {
+            let Some(id) = held else { break };
+            let Some(object) = world.objects.get(&id) else {
+                break;
+            };
+            // If the held part could not be placed, its matching cursor tile
+            // still gives the intended position (0x48800c).
+            let position = if inner(object.position) {
+                Some(object.position)
+            } else {
+                tile_cursor
+                    .and_then(|id| world.objects.get(&id))
+                    .map(|o| o.position)
+                    .filter(|&pos| inner(pos))
+            };
+            *part = position.map(|[x, y, level]| [x >> 4, y >> 4, level]);
+            held = world.next_parts.get(&id).copied();
+            tile_cursor = tile_cursor.and_then(|id| world.next_parts.get(&id).copied());
+        }
+        Some(sims_render::Tool::Door(parts))
+    }
+
     /// The Build Mode panel state (active tool, page, selected item).
     pub fn build_state(&self) -> sims_ui::build::BuildState {
         self.hud.build_state
@@ -1349,6 +1407,7 @@ impl Game {
                     if plan.valid && plan.affordable {
                         match self.lot.build_commit_terrain(&plan) {
                             Ok(true) => {
+                                self.view.camera.focus.masks_built_at = None;
                                 self.dirty = true;
                                 self.hud.play(crate::hud::BLD_DRAG_UP);
                             }

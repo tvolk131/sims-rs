@@ -1,6 +1,91 @@
 use super::*;
 
 #[test]
+fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let target = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != person)
+        .expect("other starter Sim");
+    let point = [400, 200];
+    let entries = vec![menu::Entry {
+        menu: 0,
+        label: "Talk".into(),
+        action: None,
+    }];
+    game.pointer = Some(point);
+    game.listed = Some((
+        person,
+        target,
+        Ok(Listing {
+            entries: entries.clone(),
+            sounds: Vec::new(),
+            unchecked: None,
+        }),
+    ));
+    assert_eq!(game.pointed_person(), Some(target));
+
+    game.hud.menu = Some(Menu::new(
+        person,
+        target,
+        entries,
+        point,
+        &game.hud.art,
+        game.view.size,
+    ));
+    game.leave();
+    assert_eq!(game.pointed_person(), Some(target));
+    assert!(game.close_menu());
+    assert_eq!(game.pointed_person(), None);
+}
+
+#[test]
+fn terrain_commit_undo_and_redo_rebuild_cutaway_masks_at_the_current_zoom() {
+    use sims_render::Zoom;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Terrain);
+    let world = game.lot.world();
+    let prices = sims_vm::ToolPrices::default();
+    let tiles = 3..i32::from(world.size) - 3;
+    let tile = tiles
+        .clone()
+        .flat_map(|x| tiles.clone().map(move |y| [x, y]))
+        .find(|&tile| {
+            let plan = sims_vm::plan_terrain_edit(world, tile, tile, TerrainMode::Raise, &prices);
+            plan.valid && plan.affordable
+        })
+        .expect("an editable terrain vertex");
+    let fine = tile.map(|n| n * 16 + 1);
+    let at = lot_point(&game.view.camera, &game.lot_shape, [fine[0], fine[1], 1]);
+    game.view.camera.origin[0] += 400 - at[0] - pick::ORIGIN_COLUMN;
+    game.view.camera.origin[1] += 200 - at[1];
+    let point = [400, 200];
+    game.press_build(point);
+    game.view.camera.focus.masks_built_at = Some(Zoom::Far);
+    game.release_build(point);
+    assert_eq!(game.view.camera.focus.masks_built_at, None);
+
+    game.view.camera.focus.masks_built_at = Some(Zoom::Far);
+    assert!(game.undo_buy());
+    assert_eq!(game.view.camera.focus.masks_built_at, None);
+
+    game.view.camera.focus.masks_built_at = Some(Zoom::Far);
+    assert!(game.redo_buy());
+    assert_eq!(game.view.camera.focus.masks_built_at, None);
+}
+
+#[test]
 fn a_trip_that_only_saved_more_is_the_same_trip() {
     let trip = sims_sim::TripRequest {
         house: 21,

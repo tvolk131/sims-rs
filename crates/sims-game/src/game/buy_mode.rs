@@ -251,6 +251,13 @@ impl Game {
         } else {
             false
         };
+        // Build history does not expose its entry kind. Terrain edits change
+        // heights (Arry 0) or grass. Pond edits can change those too, but
+        // also change the pond mask (Arry 10).
+        const POND_MASK_ARRAY: u16 = 10;
+        let terrain_before = (self.hud.controls.mode == Mode::Build
+            && self.view.camera.focus.masks_built_at.is_some())
+        .then(|| self.lot.world().arrays.clone());
         let result = if self.hud.controls.mode == Mode::Build {
             if undo {
                 self.lot.undo()
@@ -276,6 +283,15 @@ impl Game {
         }
         match result {
             Ok(true) => {
+                if terrain_before.is_some_and(|before| {
+                    let after = &self.lot.world().arrays;
+                    before.get(&POND_MASK_ARRAY) == after.get(&POND_MASK_ARRAY)
+                        && [0, sims_sim::grass::GRASS, sims_sim::grass::TARGET_GRASS]
+                            .iter()
+                            .any(|id| before.get(id) != after.get(id))
+                }) {
+                    self.view.camera.focus.masks_built_at = None;
+                }
                 self.dirty = true;
                 self.refresh_world();
                 if self.hud.controls.mode == Mode::Build {
