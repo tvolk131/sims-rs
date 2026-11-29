@@ -126,3 +126,19 @@ It leaves out the pause notice, the pause button and the queue tab. Our Sim has 
 
 - **`sims-vm`, the home lot after the trip:** the Help System's question at update 3 after the return (above). Once our lot asks it, give the scene the recording's streams: `94811 2695357782 3202590978 968249527`.
 - **`sims-ui`:** Buy and Build greyed on a community lot, the needs' trend arrows, and the pie labels' drop shadow (listed above).
+
+## Decision 5: hold the home scene to the recording (after #526)
+
+*Added 2026-11-28.*
+
+#526 showed the premise above was wrong: our home lot does show the Help System's question. What differed was the house as the departure froze it. With frozen travelers and Generic Sims Call 42, sims-vm's replay of seg1s matches the recording through update 408.
+
+- **Every dialog asks, notices too.** The return resumes the answers the home lot held at the departure. The replay enters the Goth house with `[3]`, which its load leaves unused, so that 3 answered the question behind the table's back. Each leg's lot now starts with an empty explicit replay (`Lot::replay_dialogs(&[])`), so every dialog, a one-button notice included, stops the lot. The leg's `answers` list each one with its update and caller, which the replay checks before answering. A dialog not next in the list fails the run, and so does an answer whose dialog ours does not show by its update. An answer after the leg's last scene is refused, since it would never be checked. The answers follow #526: the question at update 3 (status 3) and the notice at update 31 (status 2) are answered as the window answers, with the button's bitmap published to global 12 (`Game::answer`). The four notices at update 101 (status 2) are answered with no bitmap (`Lot::answer`). The next frame reads the dialogs afresh, so no stale dialog is drawn.
+- **Every recording scene gives `streams`.** The window rule (`matches_through`) is gone: `recording` and `streams` go together.
+- **`home-1002-after-portal` re-pinned** with `streams = 94811 2695357782 3202590978 968249527`. The queue tab now matches pixel for pixel, so it is no longer left out. Every floor rose, none was lowered, and the 8 Goth and 3 lot 96 scenes are untouched (same hashes, same floors).
+
+| scene | update | frame | surface | objects | people | panel |
+| --- | --- | --- | --- | --- | --- | --- |
+| `home-1002-after-portal` | 408 | 99.15 → **99.45** | 99.31 → 99.48 | 99.40 → 99.79 | 0.00 → 82.84 | 99.13 → 99.34 |
+
+The sims-vm follow-up listed under Decision 4 is closed.

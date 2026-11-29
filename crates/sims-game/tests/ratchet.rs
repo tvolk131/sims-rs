@@ -101,13 +101,12 @@
 //! and imported into a save store of its own, so the install is never
 //! written. The replay departs from the recorded trip request, runs each
 //! lot (a leg) in strict mode with the player's recorded input at the
-//! update it came in, and goes home when the leg's script asks to. The
-//! scene's `tick` counts updates from its leg's load, paused ones
-//! included. The replay must hold the recording's tick and streams at
-//! each leg's checks and at a scene's `streams`; a scene past the point
-//! where our lot leaves the recording has none, and says why. The scenes
-//! of one recording share its replay, by leg and then tick, after every
-//! Goth house scene. Each puts the view's rotation and centre, which the
+//! update it came in and the player's answers to its dialogs, and goes
+//! home when the leg's script asks to. The scene's `tick` counts updates
+//! from its leg's load, paused ones included. The replay must hold the
+//! recording's tick and streams at each leg's checks and at every scene's
+//! `streams`. The scenes of one recording share its replay, by leg and
+//! then tick, after every Goth house scene. Each puts the view's rotation and centre, which the
 //! simulation reads, back after its frame.
 //!
 //! The test has its own harness (`harness = false`), so the skip and the
@@ -817,21 +816,21 @@ fn self_check() -> Result<(), String> {
             None,
             None,
             (None, None),
-            Some("gives its `streams`"),
+            Some("go together"),
         ),
         (
             Some("magic-town-portal 5"),
             None,
             None,
             (None, None),
-            Some("gives its `streams`"),
+            Some("go together"),
         ),
         (
             None,
             Some("1 2 3 4"),
             None,
             (None, None),
-            Some("there is none"),
+            Some("go together"),
         ),
         (
             Some("magic-town-portal 96"),
@@ -875,42 +874,8 @@ fn self_check() -> Result<(), String> {
             }
         }
     }
-    // Past the update where our home lot leaves the recording (2), a scene
-    // gives no `streams`.
-    for (streams, want) in [
-        (None, Ok(None)),
-        (Some("1 2 3 4"), Err("no `streams` after update 2")),
-    ] {
-        let mut fields = vec![
-            (0, "tick", "3"),
-            (1, "zoom", "far"),
-            (2, "rotation", "0"),
-            (3, "level", "1"),
-            (4, "origin", "0 0"),
-            (5, "walls", "up"),
-            (6, "paused", "yes"),
-            (7, "strip", "no"),
-            (8, "original", original.as_str()),
-            (9, "ours", hash.as_str()),
-            (10, "floors", "frame 1.00"),
-            (11, "recording", "magic-town-portal 5"),
-        ];
-        if let Some(value) = streams {
-            fields.push((12, "streams", value));
-        }
-        match (scene("a", &fields), want) {
-            (Ok(s), Ok(want)) if s.recording == Some((0, 1)) && s.streams == want => {}
-            (Err(e), Err(err)) if e.contains(err) => {}
-            (got, _) => {
-                return Err(format!(
-                    "home scene at update 3 with streams={streams:?} gives {:?}, want {want:?}",
-                    got.map(|s| (s.recording, s.streams))
-                ));
-            }
-        }
-    }
-    // Every leg but the last leaves, after its checks; the last stays.
-    // (`run` checks that the last leg's checks come before its last scene.)
+    // Every leg but the last leaves, after its checks and answers; the last
+    // stays. (`run` checks that the last leg's come before its last scene.)
     for recording in &RECORDINGS {
         let Some((last, earlier)) = recording.legs.split_last() else {
             return Err(format!("recording {} has no legs", recording.name));
@@ -923,9 +888,11 @@ fn self_check() -> Result<(), String> {
                 "recording {}: house {} is not the last leg and never leaves",
                 recording.name, leg.house
             ))?;
-            if leg.checks.iter().any(|(at, _)| *at > leaves) {
+            if leg.checks.iter().any(|(at, _)| *at > leaves)
+                || leg.answers.iter().any(|reply| reply.update > leaves)
+            {
                 return Err(format!(
-                    "recording {}: house {} has a check after it leaves",
+                    "recording {}: house {} has a check or answer after it leaves",
                     recording.name, leg.house
                 ));
             }
@@ -1025,7 +992,7 @@ struct Scene {
     /// none for the Goth house.
     recording: Option<(usize, usize)>,
     /// The recording's tick and streams after the scene's update, which
-    /// the replay must hold; none where the replay has left the recording.
+    /// the replay must hold (given with `recording`, always).
     streams: Option<[u32; 4]>,
     tick: u32,
     paused_ticks: u32,
@@ -1297,31 +1264,11 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
     };
     let tick =
         u32::try_from(number("tick", get("tick")?.1)?).map_err(|e| format!("{name}: {e}"))?;
-    match recording {
-        None if streams.is_some() => {
-            return Err(format!(
-                "{name}: `streams` is a recording's, and there is none"
-            ));
-        }
-        Some((index, leg)) => {
-            let through = RECORDINGS[index].legs[leg].matches_through;
-            match (through, streams) {
-                (Some(through), Some(_)) if tick > through => {
-                    return Err(format!(
-                        "{name}: no `streams` after update {through}, where our lot leaves \
-                         the recording"
-                    ));
-                }
-                (through, None) if through.is_none_or(|through| tick <= through) => {
-                    return Err(format!(
-                        "{name}: a scene where our lot is in step with the recording gives \
-                         its `streams`"
-                    ));
-                }
-                _ => {}
-            }
-        }
-        None => {}
+    if recording.is_some() != streams.is_some() {
+        return Err(format!(
+            "{name}: `recording` and `streams` go together: a replay is held to the \
+             recording at every scene"
+        ));
     }
     if recording.is_some() && paused_ticks != 0 {
         return Err(format!("{name}: `paused_ticks` is not run on a replay"));
@@ -1566,14 +1513,18 @@ struct Recording {
     legs: &'static [Leg],
 }
 
-/// The player's answer to a dialog with a choice.
+/// The player's answer to a dialog the lot shows, a notice's too.
 struct Reply {
     /// The update the dialog is shown in.
     update: u32,
-    /// The object that asks.
+    /// The object that shows it.
     caller: u16,
     /// The status of the button chosen (2 the first, 3 the second).
     status: u8,
+    /// Whether the player pressed the button while the dialog was open,
+    /// so the wait check published its bitmap to global 12 (`0x4764fe`);
+    /// a notice the recording answers with no press leaves it alone.
+    pressed: bool,
 }
 
 /// One lot of a recording, from its load.
@@ -1581,10 +1532,11 @@ struct Leg {
     house: u32,
     /// The player's input, by update from the lot's load.
     inputs: &'static [(u32, Input)],
-    /// The answer to each dialog with a choice the lot stops for, in
-    /// order. A dialog not listed next, or an answer not asked for by its
-    /// update, fails the replay. One-button notices are answered by the
-    /// game, with their only button, as the player did.
+    /// The answer to every dialog the lot shows, notices included, in
+    /// order. The lot asks for each (none is queued, whatever its save
+    /// holds), and the replay gives the next answer only to the dialog
+    /// it names; any other dialog, or an answer whose dialog ours does not
+    /// show by its update, fails the replay.
     answers: &'static [Reply],
     /// The update whose script asked for the trip home, after which the
     /// recording goes on to the next leg; none on the last.
@@ -1593,10 +1545,6 @@ struct Leg {
     /// streams (as a scene's `streams`), checked as the replay passes
     /// them (update 0 at the load).
     checks: &'static [(u32, [u32; 4])],
-    /// The last update our lot is known to stay in step with the
-    /// recording; none for the whole leg. A scene up to it must give
-    /// `streams`, and one after it may not.
-    matches_through: Option<u32>,
 }
 
 /// The Magic Town portal round trip (`goth-magic-town-portal-20261127`):
@@ -1642,28 +1590,56 @@ const RECORDINGS: [Recording; 1] = [Recording {
             leaves_after: Some(2492),
             // The update that asks to go home.
             checks: &[(2492, [259_138, 806_183_168, 3_362_678_232, 2_088_731_831])],
-            matches_through: None,
         },
         Leg {
             house: 5,
             inputs: &[(373, Input::Pause), (463, Input::Unpause)],
-            // No to the help system's offer, then OK to the cab company's
-            // notice and to the four Magic Town notices.
-            // The original asks the help system's question at update 3,
-            // answered No (status 3), and then shows five notices (OK). Our
-            // lot does not ask that question (below), so the answer is not
-            // listed: once ours asks it, the replay stops there, and a
-            // `Reply` for update 3, its caller and status 3 goes here.
-            answers: &[],
+            answers: &[
+                // The Help System's question, No.
+                Reply {
+                    update: 3,
+                    caller: 15,
+                    status: 3,
+                    pressed: true,
+                },
+                // A notice, OK.
+                Reply {
+                    update: 31,
+                    caller: 362,
+                    status: 2,
+                    pressed: true,
+                },
+                // Four notices, closed with no press.
+                Reply {
+                    update: 101,
+                    caller: 360,
+                    status: 2,
+                    pressed: false,
+                },
+                Reply {
+                    update: 101,
+                    caller: 363,
+                    status: 2,
+                    pressed: false,
+                },
+                Reply {
+                    update: 101,
+                    caller: 364,
+                    status: 2,
+                    pressed: false,
+                },
+                Reply {
+                    update: 101,
+                    caller: 365,
+                    status: 2,
+                    pressed: false,
+                },
+            ],
             leaves_after: None,
-            // Our home lot leaves the recording at update 3: the original
-            // asks its question there and draws its next lot number three
-            // updates later; ours asks nothing.
             checks: &[
                 (1, [94_440, 902_173_813, 3_202_590_978, 968_249_527]),
                 (2, [94_441, 104_925_104, 3_202_590_978, 968_249_527]),
             ],
-            matches_through: Some(2),
         },
     ],
 }];
@@ -1871,8 +1847,8 @@ impl Replay {
             caller: recording.traveler,
             saved: vec![recording.saved],
         }));
-        // No scripted answers on the destination: every dialog with a
-        // choice goes through the leg's table.
+        // No scripted answers on the destination: each leg queues its own
+        // at its load.
         let departure = sims_vm::travel::TripDeparture::default();
         let departed = sims_vm::travel::depart_from_request_with(
             install,
@@ -2004,7 +1980,7 @@ impl Replay {
                 .min()
                 .map_or(update, |at| at.min(update));
             // The lot runs to `target`; answering a dialog runs its update
-            // again (`Game::answer`), so the count is the lot's, not ours.
+            // again, so the count is the lot's, not ours.
             let target = if options { next } else { last };
             while game.lot().ticks() < target {
                 game.run(target - game.lot().ticks());
@@ -2014,26 +1990,45 @@ impl Replay {
                 if game.lot().ticks() == target {
                     break;
                 }
-                // A dialog with a choice: the recording's answer for it.
+                // A dialog: the recording's answer for it.
                 let shown = game.lot().ticks() + 1;
                 let asking = game
                     .asking()
                     .ok_or(format!("the replay stopped short in update {shown}"))?;
                 let (object, offered) = (asking.shown.object, asking.shown.answers);
-                let status = match answers.get(self.answered) {
-                    Some(reply) if reply.update == shown && reply.caller == object => reply.status,
+                let reply = match answers.get(self.answered) {
+                    Some(reply) if reply.update == shown && reply.caller == object => reply,
                     _ => {
                         return Err(format!(
-                            "update {shown}: object {object} asks with answers {offered:?}, \
-                             and the recording has no answer for it"
+                            "house {}: update {shown}: object {object} shows a dialog with \
+                             answers {offered:?}, and the recording has no answer for it",
+                            leg.house
                         ));
                     }
                 };
-                let button = offered.iter().position(|&a| a == status).ok_or(format!(
-                    "update {shown}: object {object} offers {offered:?}, not the recording's {status}"
-                ))?;
-                // Offered and asked by this caller, so the lot takes it.
-                game.answer(object, button as u8);
+                let button = offered
+                    .iter()
+                    .position(|&a| a == reply.status)
+                    .ok_or(format!(
+                        "update {shown}: object {object} offers {offered:?}, not the \
+                         recording's {}",
+                        reply.status
+                    ))?;
+                if reply.pressed {
+                    // As the window answers: the button's bitmap to global
+                    // 12, and the update runs again.
+                    game.answer(object, button as u8);
+                } else {
+                    // Global 12 left alone; the next run gives the update
+                    // its answer (and the frame reads the dialogs afresh).
+                    game.lot_mut()
+                        .answer(reply.status)
+                        .map_err(|e| format!("update {shown}: object {object}: {e:?}"))?;
+                }
+                // `Game::answer` runs the update again itself.
+                if let Some(stop) = game.stopped() {
+                    return Err(format!("update {shown}: {stop}"));
+                }
                 self.answered += 1;
             }
             if game.lot().ticks() != target {
@@ -2063,19 +2058,23 @@ impl Replay {
     }
 }
 
-/// The game over a leg's freshly loaded `lot`, with its family's members
-/// (`members` picks them from the stored neighborhood) and the recording's
-/// preferences (`Options.iff` in `user_data`, not the install's), checked
-/// against the leg's update-0 checks.
+/// The game over a leg's freshly loaded `lot`, which asks for every
+/// dialog's answer, with its family's members (`members` picks them from the
+/// stored neighborhood) and the recording's preferences (`Options.iff` in
+/// `user_data`, not the install's), checked against the leg's update-0
+/// checks.
 fn wrap(
     install: &Path,
     store: &NeighborhoodStore,
     user_data: &Path,
-    lot: sims_vm::boot::Lot,
+    mut lot: sims_vm::boot::Lot,
     leg: &Leg,
     members: impl FnOnce(&sims_sim::neighborhood_store::StoredNeighborhood) -> Option<Vec<u32>>,
 ) -> Result<Game, String> {
     let house = leg.house;
+    // Every dialog asks, notices too, so the replay sees each one.
+    lot.replay_dialogs(&[])
+        .map_err(|e| format!("house {house}: the replay's answers: {e:?}"))?;
     let snapshot = store
         .load_lot_snapshot(NEIGHBORHOOD, house)
         .map_err(|e| format!("house {house}: {e}"))?
@@ -2333,8 +2332,8 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
     let mut order: Vec<usize> = (0..scenes.len()).collect();
     // The Goth house's scenes first, then each recording's, in tick order.
     order.sort_by_key(|&i| (scenes[i].recording, scenes[i].tick, scenes[i].paused_ticks));
-    // A replay runs to its last scene: each check on the leg of that scene
-    // must come by then, or it would be skipped.
+    // A replay runs to its last scene: each check and answer on the leg of
+    // that scene must come by then, or it would be skipped.
     for (index, recording) in RECORDINGS.iter().enumerate() {
         let last = scenes
             .iter()
@@ -2347,6 +2346,13 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
                     "recording {}: house {}'s check at update {at} comes after its last scene \
                      (update {tick}), so it would not run",
                     recording.name, leg.house
+                )));
+            }
+            if let Some(reply) = leg.answers.iter().find(|reply| reply.update > tick) {
+                return Err(fail(format!(
+                    "recording {}: house {}'s answer at update {} comes after its last scene \
+                     (update {tick}), so it would not be checked",
+                    recording.name, leg.house, reply.update
                 )));
             }
         }

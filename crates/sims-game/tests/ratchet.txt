@@ -2,15 +2,15 @@
 # `[name]` opens a scene; then one `key = value` line each:
 #
 # - about: what the screenshot shows;
-# - recording and streams (optional, both or neither): for a scene on
-#   another lot, the test's recorded run that gets there (its RECORDINGS
-#   table names the capture's save archive in SIMS_RATCHET and every
-#   input the capture gave) and the four words the original's lot held
-#   at the screenshot: world tick, lot stream, global stream and C
-#   runtime stream. The replay runs in strict mode and must reach them
-#   exactly before the frame is drawn;
-# - tick: our tick, the lot's ticks since the load (on a recording, the
-#   destination's load, paused ticks included);
+# - recording and streams (optional, both or neither): for a scene a
+#   trip reaches, the test's recorded run that gets there and the lot
+#   (its RECORDINGS table names the capture's save archive in
+#   SIMS_RATCHET and every input and answer the capture gave) and the
+#   four words the original's lot held at the screenshot: world tick,
+#   lot stream, global stream and C runtime stream. The replay runs in
+#   strict mode and must reach them exactly before the frame is drawn;
+# - tick: our tick, the lot's ticks since the load (on a recording, that
+#   lot's load on the trip, paused ticks included);
 # - paused_ticks (optional, only with `paused = yes`, default 0): partial
 #   scheduler passes (`0x46d553`) run while paused on an isolated branch at
 #   `tick` before drawing the frame, with the lot's clock standing still;
@@ -227,8 +227,9 @@ leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 98.94 surface 99.75 objects 99.61 people 25.95 panel 97.43
 
 [home-1002-after-portal]
-about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). Our home lot leaves the recording at update 3 (the original asks the help system's question there, ours asks nothing), so the scene has no streams and its people stand elsewhere.
+about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
 recording = magic-town-portal 5
+streams = 94811 2695357782 3202590978 968249527
 tick = 408
 zoom = far
 rotation = 0
@@ -238,8 +239,7 @@ walls = cutaway
 paused = yes
 strip = yes
 original = magic-town-home-later-paused.ppm 47a4d0dfd2c91fa30224283f3218227ad4562b4145a50b57960375b70e1543db
-ours = 1f17276a725ba77727ee80b53b93f2a6f308ab22a18049e2df018dc9bd54324f
+ours = d38a42470c9484185c7ed67879043e6a69ce759276c190468479e83d822a4266
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-leave_out = 32 30 80 80 the tab over the lot: our Sim has queued an action the original's has not (the run, not the drawing)
-floors = frame 99.15 surface 99.31 objects 99.40 people 0.00 panel 99.13
+floors = frame 99.45 surface 99.48 objects 99.79 people 82.84 panel 99.34
