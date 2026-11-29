@@ -2,6 +2,21 @@
 
 use super::*;
 
+/// OBJD words (`sims_vm` `factory::word`): the door type (+0x8a), the
+/// group, the place in it (high byte x, low byte y; -1 for the catalog
+/// master), the level in it (+0x70) and the lead flag (+0x7e).
+const DOOR_TYPE: usize = 0x8a / 2;
+const GROUP: usize = 10;
+const SUB_INDEX: usize = 11;
+const LEVEL: usize = 0x70 / 2;
+const LEAD: usize = 0x7e / 2;
+
+/// Whether `position` is on one of the lot's inner tiles (not its edge).
+fn inner_tile(world: &sims_sim::World, [x, y, _]: [i32; 3]) -> bool {
+    let last = i32::from(world.size) - 1;
+    (1..last).contains(&(x >> 4)) && (1..last).contains(&(y >> 4))
+}
+
 impl Game {
     pub(super) fn cutaway_tool(&self) -> Option<sims_render::Tool> {
         let mode = self.hud.controls.mode;
@@ -11,7 +26,11 @@ impl Game {
         if !matches!(mode, Mode::Build | Mode::Buy) {
             return None;
         }
-        let cursor = self.buy_cursor.as_ref()?;
+        let Some(cursor) = self.buy_cursor.as_ref() else {
+            // In co-op the world holds nothing for the object placed until
+            // its command runs: the marker stands for it.
+            return self.coop_door_tool();
+        };
         let catalog = self.lot.catalog();
         let definition = &catalog.objects[*catalog.by_guid.get(&cursor.guid)?];
         // OBJD +0x8a is exactly 1 for the types the object tool treats as doors.
@@ -59,6 +78,193 @@ impl Game {
             tile_cursor = tile_cursor.and_then(|id| world.next_parts.get(&id).copied());
         }
         Some(sims_render::Tool::Door(parts))
+    }
+
+    /// [`Self::cutaway_tool`]'s door parts for the co-op marker: the same
+    /// door test and tiles as for the held object outside co-op, from the
+    /// placement the marker stands for, without changing the world.
+    fn coop_door_tool(&self) -> Option<sims_render::Tool> {
+        let preview = self.coop_buy_preview.as_ref()?;
+        let catalog = self.lot.catalog();
+        let definition = &catalog.objects[*catalog.by_guid.get(&preview.guid)?];
+        let words = self
+            .lot
+            .program()
+            .master_definition(definition.resource, definition.chunk)
+            .ok()??;
+        if words[DOOR_TYPE] != 1 {
+            return None;
+        }
+        let tiles = self.coop_marker_part_tiles(
+            preview.guid,
+            preview.existing_object_id,
+            preview.position,
+            preview.facing,
+        )?;
+        let mut parts = [None; sims_render::cutaway::DOOR_PARTS];
+        for (part, tile) in parts.iter_mut().zip(tiles) {
+            *part = tile;
+        }
+        Some(sims_render::Tool::Door(parts))
+    }
+
+    /// The tile `[x >> 4, y >> 4, level]` of each part of the object the
+    /// co-op marker (`coop_buy_preview`) stands for, in the order of the
+    /// held chain (the lead first), or None for a part off the lot's inner
+    /// tiles, as [`Self::cutaway_tool`] reads the held object outside
+    /// co-op. Each part is where it would stand were `BuyObject { guid }`
+    /// (a new object, `existing` None) or `MoveObject { object_id:
+    /// existing }` to place it at `position` facing `facing`, as the
+    /// commit places it, worked out from the shared world and the
+    /// definitions without changing either:
+    ///
+    /// - The parts, in the order of the held chain: an existing object's
+    ///   chain from its lead; for a new multi-tile object, the tiles its
+    ///   group factory makes, lead first (`Interpreter::group_plan`).
+    /// - Each part's offset from the lead: the difference of their places
+    ///   in the group, turned to the facing (`Interpreter::update_offsets`).
+    /// - The part held stands at `position` and the others at their
+    ///   offsets from it (`Interpreter::put`): a new object holds its
+    ///   lead, a moved one the tile picked up (`existing`).
+    ///
+    /// None when `existing` is gone, its chain has no lead, or `guid` has
+    /// no definition.
+    ///
+    /// Public for the integration tests, which compare it with
+    /// single-player's held chain on the open pack, whose catalog has no
+    /// door.
+    #[doc(hidden)]
+    pub fn coop_marker_part_tiles(
+        &self,
+        guid: u32,
+        existing: Option<u16>,
+        position: [i32; 3],
+        facing: i16,
+    ) -> Option<Vec<Option<[i32; 3]>>> {
+        let world = self.lot.world();
+        // Each part's place in its group, lead first, and the held one's.
+        let (places, held) = match existing {
+            Some(id) => {
+                let object = world.objects.get(&id)?;
+                match object.multipart.as_ref() {
+                    None => (vec![[0; 3]], [0; 3]),
+                    Some(part) => {
+                        let lead = u16::try_from(part.parent)
+                            .ok()
+                            .filter(|&parent| parent != 0)
+                            .unwrap_or(id);
+                        let mut places = Vec::new();
+                        let mut at = Some(lead);
+                        while let Some(id) = at {
+                            let Some(group) = world
+                                .objects
+                                .get(&id)
+                                .and_then(|o| o.multipart.as_ref())
+                                .map(|p| p.group)
+                            else {
+                                break;
+                            };
+                            if places.len() > world.objects.len() {
+                                break;
+                            }
+                            places.push(group);
+                            at = world.next_parts.get(&id).copied();
+                        }
+                        (places, part.group)
+                    }
+                }
+            }
+            None => {
+                let places = self.group_tile_places(guid)?;
+                let held = places[0];
+                (places, held)
+            }
+        };
+        // A chain whose lead is gone (a saved lot can hold such a tile)
+        // has no parts to show.
+        let base = *places.first()?;
+        let turn = |place: [i32; 3]| {
+            let [x, y, z]: [i32; 3] = std::array::from_fn(|i| place[i].wrapping_sub(base[i]));
+            let (x, y) = match facing.rem_euclid(8) {
+                0 => (x, y),
+                2 => (y.wrapping_neg(), x),
+                4 => (x.wrapping_neg(), y.wrapping_neg()),
+                6 => (y, x.wrapping_neg()),
+                _ => (0, 0),
+            };
+            [x, y, z]
+        };
+        let selected = turn(held);
+        Some(
+            places
+                .into_iter()
+                .map(|place| {
+                    let offset = turn(place);
+                    let at = [
+                        position[0]
+                            .wrapping_sub(selected[0].wrapping_mul(16))
+                            .wrapping_add(offset[0].wrapping_mul(16)),
+                        position[1]
+                            .wrapping_sub(selected[1].wrapping_mul(16))
+                            .wrapping_add(offset[1].wrapping_mul(16)),
+                        position[2]
+                            .wrapping_sub(selected[2])
+                            .wrapping_add(offset[2]),
+                    ];
+                    inner_tile(world, at).then(|| [at[0] >> 4, at[1] >> 4, at[2]])
+                })
+                .collect(),
+        )
+    }
+
+    /// The places in their group of the tiles a new `guid` is made of, in
+    /// the order its factory makes them (lead first), as
+    /// `Interpreter::group_plan` takes them: the tiles of the master's file
+    /// and group in the file's definition order, the lead (the first whose
+    /// lead word is set, or else the one at the group's origin) first. A
+    /// definition not in a group is one tile. None without a definition
+    /// or a lead.
+    fn group_tile_places(&self, guid: u32) -> Option<Vec<[i32; 3]>> {
+        let catalog = self.lot.catalog();
+        let definition = &catalog.objects[*catalog.by_guid.get(&guid)?];
+        let library = self.lot.program().libraries.get(&definition.resource)?;
+        let master = library.definitions.get(&definition.chunk)?;
+        let group = master[GROUP];
+        if group == 0 || master[SUB_INDEX] != -1 {
+            return Some(vec![[0; 3]]);
+        }
+        let members: Vec<(u16, &[i16; sims_vm::DEFINITION_WORDS])> = library
+            .definition_order
+            .iter()
+            .filter_map(|chunk| Some((*chunk, library.definitions.get(chunk)?)))
+            .filter(|(_, words)| words[GROUP] == group)
+            .collect();
+        let lead = members
+            .iter()
+            .find(|(_, words)| words[LEAD] != 0)
+            .or_else(|| {
+                members
+                    .iter()
+                    .find(|(_, words)| words[SUB_INDEX] == 0 && words[LEVEL] == 0)
+            })?;
+        let place = |words: &[i16; sims_vm::DEFINITION_WORDS]| {
+            let sub = words[SUB_INDEX];
+            [
+                i32::from(sub >> 8),
+                i32::from(sub as u16 & 0xff),
+                i32::from(words[LEVEL]),
+            ]
+        };
+        Some(
+            std::iter::once(lead)
+                .chain(
+                    members
+                        .iter()
+                        .filter(|(chunk, words)| *chunk != lead.0 && words[SUB_INDEX] != -1),
+                )
+                .map(|(_, words)| place(words))
+                .collect(),
+        )
     }
 
     /// The Build Mode panel state (active tool, page, selected item).

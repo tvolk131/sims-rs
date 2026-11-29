@@ -107,7 +107,6 @@ impl Game {
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
-        self.declined_trip = None;
         self.ui_animating_prev = false;
         self.hud.forget();
         self.hud.controls.mode = ui_mode(self.lot.mode());

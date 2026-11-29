@@ -105,6 +105,49 @@ fn step_community(lot: &mut sims_vm::boot::Lot, ticks: u32, label: &str) {
 }
 
 #[test]
+fn a_trip_to_a_zoned_downtown_lot_uses_the_arrival_branch() {
+    let Some(root) = super::common::install_root() else {
+        return;
+    };
+    let db = TempDb::new("zoned-downtown-arrival");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    store
+        .import_directory("UserData", &root.join("UserData"), 0xff)
+        .unwrap();
+    let mut stored = store.load_neighborhood("UserData").unwrap().unwrap();
+    let traveler = stored.family_in(5).unwrap().1.members[0];
+    // A zoning value would make an edit take Path A, but the Downtown
+    // arrival flag takes precedence and the Downtown branch skips cleanup.
+    stored.zoning.insert(21, 2);
+    store.save_neighborhood("UserData", &stored).unwrap();
+    let mut home = enter_lot(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+    home.set_hour(16).unwrap();
+    let trip = depart_to_destination(
+        &root,
+        &store,
+        "UserData",
+        &mut home,
+        &TravelRequest::downtown(21, traveler),
+    )
+    .unwrap();
+    let lot = trip.destination_lot;
+    let world = lot.world();
+    assert_eq!(lot.lot_zoning(), Some(2));
+    assert_eq!(world.globals[9], 0);
+    assert_eq!((world.globals[0], world.globals[5]), (16, 30));
+    assert_eq!(world.globals[32], 0);
+    assert_eq!(lot.mode(), sims_vm::PanelMode::Live);
+    assert!(world.objects.values().any(|object| {
+        object.countdown() != Some(-1)
+            && lot.catalog().object(object.guid).is_some_and(|def| {
+                lot.program()
+                    .definition(def.resource, def.chunk)
+                    .is_some_and(|words| words[98] == 1)
+            })
+    }));
+}
+
+#[test]
 fn goth_downtown_house21_round_trip_and_community_edit_persistence() {
     let Some(root) = install() else {
         return;
@@ -758,6 +801,57 @@ fn goth_old_town_community_house58_and_atomicity_guards() {
     step_strict(&mut home_after, 30, "goth home post-oldtown");
 }
 
+/// A resume uses the leg's arrival inputs only while the neighborhood is at
+/// the revision the leg committed. After another commit (here an unchanged
+/// neighborhood saved again, standing for an edit to the destination) it
+/// starts the game thread afresh, and records that: a second resume makes
+/// the same arrival as the first.
+#[test]
+fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
+    let Some(root) = install() else {
+        return;
+    };
+    let db = TempDb::new("resume-after-commit");
+    let store = NeighborhoodStore::open(&db.0).unwrap();
+    store
+        .import_directory("UserData", &root.join("UserData"), 0xff)
+        .unwrap();
+    let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+    let mortimer_guid = nh.family_in(5).unwrap().1.members[0];
+
+    let mut goth = enter_lot(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+    step_strict(&mut goth, 5, "goth home before the trip");
+    let req = TravelRequest::vacation(
+        40,
+        mortimer_guid,
+        VacationAccommodation::HotelCheckIn {
+            grant_hotel_key: true,
+        },
+    );
+    let departed = depart_to_destination(&root, &store, "UserData", &mut goth, &req).unwrap();
+    let left = departed.destination_lot;
+
+    let stored = store.load_neighborhood("UserData").unwrap().unwrap();
+    store.save_neighborhood("UserData", &stored).unwrap();
+    let first = resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+    assert_ne!(
+        first.destination_lot.world().crt_rng,
+        left.world().crt_rng,
+        "the leg's C runtime stream is not used after a later commit"
+    );
+
+    let second = resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+    assert_eq!(
+        second.destination_lot.world().crt_rng,
+        first.destination_lot.world().crt_rng
+    );
+    assert_eq!(
+        second.destination_lot.world().hash(),
+        first.destination_lot.world().hash(),
+        "a later resume makes the first resume's arrival"
+    );
+}
+
 #[test]
 fn active_trip_crash_resume_and_abort_recovery() {
     let Some(root) = install() else {
@@ -810,6 +904,22 @@ fn active_trip_crash_resume_and_abort_recovery() {
     let resumed =
         resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
     assert_ne!(resumed.session.trip_id, old_trip_id);
+    // The envelope keeps the departure's inputs from the running game (the
+    // C runtime's stream, the skeleton files read, the host clock), so the
+    // resume builds the arrival the departure built.
+    assert_eq!(
+        resumed.destination_lot.world().crt_rng,
+        stale_vac.world().crt_rng
+    );
+    assert_eq!(
+        resumed.destination_lot.world().skeleton_files,
+        stale_vac.world().skeleton_files
+    );
+    assert_eq!(
+        resumed.destination_lot.world().hash(),
+        stale_vac.world().hash(),
+        "the resumed arrival is the departure's"
+    );
     assert!(
         matches!(
             return_from_destination(

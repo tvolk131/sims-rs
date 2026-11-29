@@ -530,11 +530,6 @@ pub struct Game {
     /// Sims Call 17 ([`Game::trip_request`]), and the shell reads the picker
     /// for how the trip goes.
     pending_travel_lot: Option<(SpecialPanelRequest, u32)>,
-    /// The trip a script asked for ([`sims_sim::World::trip_request`]) that
-    /// the host declined in co-op ([`Game::decline_trip`]). Co-op cannot drop
-    /// the request from one peer's world without the lockstep, so the lot
-    /// keeps it and ticks go on while the pending request is this one.
-    declined_trip: Option<sims_sim::TripRequest>,
     /// Neighborhood / destination lot metadata passed by `NeighborhoodShell`
     /// (populated lazily from `Install` on standalone launches).
     special_lot_catalog: Vec<SpecialLotEntry>,

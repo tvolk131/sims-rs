@@ -1376,6 +1376,9 @@ impl Game {
             };
             if let Err(e) = self.coop.submit_command(cmd) {
                 self.note = Some(format!("The answer was not sent: {e}"));
+                // A timer that ran out into a send that failed (the host's
+                // queue full, say) runs again, as for a non-modal dialog.
+                self.hud.restart_auto_answer(caller);
             } else {
                 self.hud.clear_vm_dialog();
             }
@@ -1403,9 +1406,10 @@ impl Game {
     /// ticks: the game goes on, and the caller reads the answer on its
     /// next turn.
     ///
-    /// In co-op it sends `Command::AnswerNonModalDialog` for the record
-    /// shown, which every peer applies between the same two ticks; the
-    /// first answer in tick order wins.
+    /// In co-op it sends `Command::AnswerNonModalPrompt` for the prompt
+    /// shown (`Lot::coop_non_modal_prompt`), which every peer applies
+    /// between the same two ticks; the first answer in tick order wins,
+    /// and one that arrives after its caller asked again answers nothing.
     pub fn answer_non_modal(&mut self, caller: u16, answer: u8) {
         let text = self
             .hud
@@ -1428,7 +1432,12 @@ impl Game {
                 self.note = Some(format!("Object {caller} shows no dialog to answer."));
                 return;
             };
-            let cmd = NetCommand::AnswerNonModalDialog {
+            let Some(prompt) = self.lot.coop_non_modal_prompt(caller, shown.operands) else {
+                self.note = Some(format!("Object {caller} shows no dialog to answer."));
+                return;
+            };
+            let cmd = NetCommand::AnswerNonModalPrompt {
+                prompt,
                 caller,
                 operands: shown.operands,
                 answer: sims_net::DialogAnswer {

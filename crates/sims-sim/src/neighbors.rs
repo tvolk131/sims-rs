@@ -440,6 +440,7 @@ impl World {
         }
         self.neighbors = neighbors.into();
         self.families = ordered.into_iter().map(|(_, family)| family).collect();
+        self.family_zero_funds = Some(families.get(&0).map_or(0, |family| family.budget));
         self.family_flags = families
             .iter()
             .map(|(&id, family)| (i32::from(id), family.flags))

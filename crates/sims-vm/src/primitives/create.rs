@@ -533,6 +533,7 @@ impl Machine<'_, '_> {
                         visitor.set_flags(CHECK_ERROR, true);
                         visitor.stack.clear();
                     }
+                    self.world.forget_trip_tail_below(created, 0);
                     if let Some(storage) = self.world.frame_storage.get_mut(&created) {
                         storage.offsets.clear();
                         storage.unknown.clear();

@@ -393,6 +393,10 @@ pub struct World {
     /// reload sorts them. See [`Family`]. Like the neighborhood's
     /// people, they belong to the running game, not to the lot.
     pub families: Vec<Family>,
+    /// The live family-0 record's funds (+0x118), read from the neighborhood.
+    /// Like the FAMI record itself, these funds are saved with the neighborhood.
+    #[serde(skip)]
+    pub family_zero_funds: Option<i32>,
     /// The first headline of each object that shows one. See
     /// [`Headline`]. An object with no entry shows none: its first
     /// headline, if it has any, has a duration of 0.
@@ -614,7 +618,10 @@ pub struct World {
 /// passes GUID 0 and the family's id (the whole family travels). Routine 17
 /// then sets the game's byte +0x1c +0xe1, which the main loop reads to
 /// leave the house.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `sims_vm`'s `Saved` keeps it from its format 12 on, so a lot saved
+/// between the call and the departure goes on to the same trip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TripRequest {
     /// The house to load: a destination lot, or the home house on return.
     pub house: i16,
@@ -633,7 +640,12 @@ pub struct TripRequest {
 
 /// The frame that asked for a trip ([`World::trip_request_tail`]): its
 /// depth in the caller's stack (1 for the outermost) and its tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// A frame has no identity of its own, so the record is dropped the moment
+/// the caller's stack loses that frame ([`World::forget_trip_tail_below`]):
+/// a tree that returns and runs again at the same depth before the
+/// departure is not taken for the one that asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TripTail {
     pub depth: usize,
     pub tree: u16,
@@ -1138,6 +1150,20 @@ pub struct Whereabouts {
 pub const FULL_SIZE: i16 = 64;
 
 impl World {
+    /// Drops [`World::trip_request_tail`] when `object`, the caller of the
+    /// pending [`World::trip_request`], now holds fewer than its depth of
+    /// frames: the frame that asked has left the stack, and whatever frame
+    /// comes to stand at that depth later is another one. Call it after
+    /// every pop or clear of a stack.
+    pub fn forget_trip_tail_below(&mut self, object: u16, depth: usize) {
+        if let (Some(tail), Some(trip)) = (self.trip_request_tail, &self.trip_request)
+            && trip.caller == object
+            && depth < tail.depth
+        {
+            self.trip_request_tail = None;
+        }
+    }
+
     /// The lot the game holds before it has loaded any house: no objects,
     /// all 64 globals zero, the full 64 tiles.
     ///
@@ -1188,6 +1214,7 @@ impl World {
             action_serial: 0,
             advertisement_record: None,
             families: Vec::new(),
+            family_zero_funds: None,
             headlines: BTreeMap::new(),
             base_layers: BTreeMap::new(),
             translated_bones: BTreeMap::new(),

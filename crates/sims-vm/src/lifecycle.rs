@@ -814,6 +814,38 @@ pub(crate) fn set_clock(world: &mut World, hour: i16, minute: i16) {
     }
 }
 
+/// The vacant zoned branch of the lot load (0x4f1ba3..0x4f1c2d).
+/// Call after household selection, on a load with no trip arrival flag.
+/// Returns whether the branch ran. The shared tail enters Buy mode after it.
+pub(crate) fn apply_vacant_zoned_load(
+    interpreter: &Interpreter<'_>,
+    world: &mut World,
+) -> Result<bool, LifecycleError> {
+    if world.globals[9] != 0
+        || crate::boot::lot_zoning(interpreter.program, world.globals[10]).unwrap_or(0) == 0
+    {
+        return Ok(false);
+    }
+
+    // 0x4f1bc7 and 0x4f1bd4: normal speed, then unpause.
+    world.set_speed(i32::from(sims_sim::speed::NORMAL));
+    world.unpause();
+    // 0x4f1be5 and 0x4f1bea: enable edit budget and clear family 0's funds.
+    world.globals[BUDGET_MODE] = 1;
+    world.family_zero_funds = Some(0);
+    // 0x4f1bf9: the setter sees edit budget and leaves the simulator funds alone.
+    world
+        .set_funds(0)
+        .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+    // 0x4f1c09 flags an interface refresh. 0x4f1c18 cleans up the lot.
+    interpreter
+        .clear_for_arrival(world)
+        .map_err(|e| LifecycleError::Lot(format!("cleaning up a vacant lot: {e}")))?;
+    // 0x4f1c28: set hours and minutes and recalculate time of day.
+    set_clock(world, 10, 0);
+    Ok(true)
+}
+
 /// Resets budget history (`0x46d97a`) and days played (`global 28`).
 fn reset_budget_history(world: &mut World) {
     world.budget.days = vec![Some([0; 8]); 6];
@@ -1111,7 +1143,7 @@ fn remove_person_cleanly(
 /// Always tears down the person's lot state directly rather than running
 /// `remove_now` / BHAV Reset callbacks, because the person's neighborhood
 /// record is already gone and its character `.iff` file may have been removed.
-fn purge_orphaned_person(
+pub(crate) fn purge_orphaned_person(
     interpreter: &Interpreter<'_>,
     world: &mut World,
     id: u16,
@@ -1225,6 +1257,8 @@ fn purge_orphaned_person(
         }
     }
     world.objects.remove(&id);
+    // A pending trip the person asked for loses the frame that asked.
+    world.forget_trip_tail_below(id, 0);
     world.indicator_queues.forget(id);
     world.frame_storage.remove(&id);
     world.headlines.remove(&id);
@@ -2692,6 +2726,7 @@ fn boot_from_snapshot_runtime(
             answers,
             frames,
             view_centre,
+            true,
         )
     } else {
         boot_from_base_house(
@@ -2722,6 +2757,7 @@ fn boot_from_saved_lot(
     answers: &[u8],
     frames: Frames,
     view_centre: Option<[i8; 2]>,
+    interactive: bool,
 ) -> Result<Lot, LifecycleError> {
     let saved = Saved::decode(saved_bytes)
         .map_err(|e| LifecycleError::Lot(format!("decoding saved lot {house}: {e}")))?;
@@ -2790,6 +2826,7 @@ fn boot_from_saved_lot(
             None => (0u16, 0, 0, Vec::new(), None),
         };
     let effective_view_centre = view_centre.or(saved.view_centre);
+    let house_id = i16::try_from(house).map_err(|e| LifecycleError::Lot(e.to_string()))?;
     let new_move_in = family_id != 0 && family_flags & FAMILY_FLAG_NEW_MOVE_IN != 0;
     let sim = {
         let interpreter = Interpreter {
@@ -2811,12 +2848,13 @@ fn boot_from_saved_lot(
         }
 
         let residents_before = world.residents();
-        // An occupied residential lot is in Live mode, never vacant edit mode
-        // (`global[32] == 1`). Clearing `global[32]` before `select_family`
-        // ensures `World::set_funds` writes the arriving household's funds
-        // instead of keeping a previously edited vacant lot's edit budget.
-        if family_id != 0
-            && stored.is_residential(house)
+        // The house load clears the edit budget before it selects the family
+        // (0x4f1b23). This also gives a vacant zoned lot zero simulator funds
+        // (0x42833b) before the vacant branch reenables the edit budget.
+        if ((family_id != 0 && stored.is_residential(house))
+            || (interactive
+                && family_id == 0
+                && crate::boot::lot_zoning(&program, house_id).unwrap_or(0) != 0))
             && let Some(edit_budget) = world.globals.get_mut(BUDGET_MODE)
         {
             *edit_budget = 0;
@@ -2824,7 +2862,7 @@ fn boot_from_saved_lot(
         world
             .select_family(
                 i16::try_from(family_id).map_err(|e| LifecycleError::Lot(e.to_string()))?,
-                i16::try_from(house).map_err(|e| LifecycleError::Lot(e.to_string()))?,
+                house_id,
                 family_budget,
                 family_magic,
             )
@@ -2965,17 +3003,29 @@ fn boot_from_saved_lot(
             let _ = interpreter
                 .ensure_indicators(&mut world)
                 .map_err(|e| LifecycleError::Lot(e.to_string()))?;
-            let sim = if family_id != 0 && selected(&world).is_none() {
+            let edit = interactive && apply_vacant_zoned_load(&interpreter, &mut world)?;
+            let sim = if edit {
+                let _ = interpreter
+                    .announce_house(&mut world)
+                    .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+                interpreter
+                    .set_mode(&mut world, crate::PanelMode::Buy)
+                    .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+                None
+            } else if family_id != 0 && selected(&world).is_none() {
                 interpreter
                     .select_resident(&mut world, family_budget, &family_members)
                     .map_err(|e| LifecycleError::Lot(e.to_string()))?
             } else {
                 selected(&world)
             };
-            if family_id != 0 && world.globals[19] != 0 {
+            let go_live = family_id != 0 && world.globals[19] != 0;
+            if go_live {
                 interpreter
                     .go_live(&mut world)
                     .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+            }
+            if edit || go_live {
                 let _ = interpreter
                     .before_frame(&mut world)
                     .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -3046,6 +3096,7 @@ fn boot_from_saved_lot(
         buy_redo: Vec::new(),
         buy_orphans: Vec::new(),
         active_buy_cursor: None,
+        declined_trip: None,
         build_undo: Vec::new(),
         build_redo: Vec::new(),
         undo_order: Vec::new(),
@@ -3077,7 +3128,7 @@ fn boot_from_base_house(
     frames: Frames,
     crt: CrtRng,
     view_centre: Option<[i8; 2]>,
-    enter_live: bool,
+    interactive: bool,
 ) -> Result<Lot, LifecycleError> {
     let StoreRuntime {
         install,
@@ -3278,7 +3329,8 @@ fn boot_from_base_house(
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
         load.dropped = world.discard_removals().len();
 
-        let (family_id, family_budget, family_flags, family_members, family_magic) = if enter_live {
+        let (family_id, family_budget, family_flags, family_members, family_magic) = if interactive
+        {
             match stored.family_in(house) {
                 Some((id, record)) => (
                     id,
@@ -3300,7 +3352,7 @@ fn boot_from_base_house(
         // Base residential houses (notably Magic Town lots 90..=92) can store
         // `global[32] == 1` from when they were authored vacant; clear it
         // before `select_family` when an occupying household enters Live mode.
-        if enter_live
+        if interactive
             && family_id != 0
             && stored.is_residential(house)
             && let Some(edit_budget) = world.globals.get_mut(BUDGET_MODE)
@@ -3317,7 +3369,7 @@ fn boot_from_base_house(
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
 
         load.to_visit = world.order.len();
-        if enter_live {
+        if interactive {
             let visited = interpreter.visit_objects(&mut world, &program.people);
             load.visited = visited.objects.len();
             load.reset = visited.reset.len();
@@ -3328,7 +3380,7 @@ fn boot_from_base_house(
                 )));
             }
         } else {
-            // During `evict`/`bulldoze` (`enter_live == false`), visit every
+            // During `evict`/`bulldoze`, visit every
             // object so people attach their neighbor records and positions are
             // restored; if a stock furniture object's Load callback hits an
             // empty/unported BHAV (e.g. Complete Collection House 56 object
@@ -3412,18 +3464,23 @@ fn boot_from_base_house(
             &residents,
             tuning,
         )?;
+        let edit = interactive && apply_vacant_zoned_load(&interpreter, &mut world)?;
         let made_again = interpreter
             .announce_house(&mut world)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?
             .is_some();
-        let sim = if enter_live && family_id != 0 {
+        let sim = if interactive && family_id != 0 {
             interpreter
                 .select_resident(&mut world, family_budget, &family_members)
                 .map_err(|e| LifecycleError::Lot(e.to_string()))?
         } else {
             None
         };
-        if enter_live {
+        if edit {
+            interpreter
+                .set_mode(&mut world, crate::PanelMode::Buy)
+                .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        } else if interactive {
             interpreter
                 .go_live(&mut world)
                 .map_err(|e| LifecycleError::Lot(e.to_string()))?;
@@ -3485,6 +3542,7 @@ fn boot_from_base_house(
         buy_redo: Vec::new(),
         buy_orphans: Vec::new(),
         active_buy_cursor: None,
+        declined_trip: None,
         build_undo: Vec::new(),
         build_redo: Vec::new(),
         undo_order: Vec::new(),
@@ -3948,6 +4006,7 @@ fn evict_or_bulldoze(
             &[],
             Frames::default(),
             None,
+            false,
         )?
     } else {
         boot_from_base_house(
@@ -4204,6 +4263,8 @@ fn evict_or_bulldoze(
     let mut saved = lot
         .save()
         .map_err(|e| LifecycleError::Lot(format!("saving cleared lot {house}: {e}")))?;
+    // A vacated lot asks for no trip.
+    saved.drop_trip_request();
     saved.deletion_epoch = stored.deletion_epoch;
     saved.family_flags = Some(saved.world.family_flags.clone());
     let lot_bytes = saved.encode();
@@ -4391,6 +4452,104 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
+    }
+
+    #[test]
+    fn vacant_zoned_load_sets_the_clock_and_edit_budget_and_cleans_up() {
+        let mut words = [0; DEFINITION_WORDS];
+        words[crate::factory::word::ON_ARRIVAL] = 2;
+        let program = crate::Program {
+            global: 0,
+            libraries: BTreeMap::from([(
+                0,
+                crate::program::Library {
+                    definitions: BTreeMap::from([(1, words)]),
+                    ..Default::default()
+                },
+            )]),
+            semi_globals: BTreeMap::new(),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+        let catalog = Catalog {
+            global: 0,
+            objects: vec![sims_content::Object {
+                guid: 1,
+                resource: 0,
+                chunk: 1,
+                kind: 0,
+                master: 0,
+            }],
+            by_guid: BTreeMap::from([(1, 0)]),
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let interpreter = Interpreter::new(&program, &catalog, Stream::Global);
+        let mut world = World::empty();
+        world.globals[HOURS] = 21;
+        world.globals[MINUTES] = 45;
+        world.globals[6] = 37;
+        world.globals[TIME_OF_DAY] = 2;
+        world.set_speed(i32::from(sims_sim::speed::FAST));
+        world.pause();
+        world.family_zero_funds = Some(87);
+        world.set_funds(12_345).unwrap();
+        world.objects.insert(
+            1,
+            sims_sim::Object {
+                id: 1,
+                guid: 1,
+                footprint: [0; 4],
+                position: [-16, -16, 1],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: Vec::new(),
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: 0,
+                relationships: Vec::new(),
+                slots: Vec::new(),
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            },
+        );
+
+        world.globals[10] = 2;
+        assert!(!apply_vacant_zoned_load(&interpreter, &mut world).unwrap());
+        assert!(world.removals.is_empty());
+        // Lot 0 has zoning 1 even without a zoning table.
+        world.globals[10] = 0;
+        assert!(apply_vacant_zoned_load(&interpreter, &mut world).unwrap());
+        assert_eq!((world.globals[HOURS], world.globals[MINUTES]), (10, 0));
+        assert_eq!(world.globals[6], 37);
+        assert_eq!(world.globals[TIME_OF_DAY], 0);
+        assert_eq!(world.globals[BUDGET_MODE], 1);
+        assert!(!world.paused());
+        assert_eq!(world.speed(), sims_sim::speed::NORMAL);
+        assert_eq!(world.return_speed(), sims_sim::speed::NORMAL);
+        assert_eq!(world.family_zero_funds, Some(0));
+        assert_eq!(world.budget.funds, 12_345);
+        assert_eq!((world.globals[14], world.globals[13]), (1, 2_345));
+        assert_eq!(world.removals, [1]);
+        assert!(world.objects[&1].removal_skips_resets);
     }
 
     #[test]

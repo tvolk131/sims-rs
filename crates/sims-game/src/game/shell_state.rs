@@ -574,12 +574,11 @@ impl Game {
     /// While one is pending no tick runs: [`Game::advance`] and
     /// [`Game::run`] stop after the tick that asked for it.
     pub fn trip_request(&self) -> Option<&sims_sim::TripRequest> {
-        self.lot.world().trip_request.as_ref().filter(|&trip| {
-            !self
-                .declined_trip
-                .as_ref()
-                .is_some_and(|d| same_trip(d, trip))
-        })
+        self.lot
+            .world()
+            .trip_request
+            .as_ref()
+            .filter(|&trip| !self.lot.declined_trip().is_some_and(|d| same_trip(d, trip)))
     }
 
     /// Lets the lot go on without carrying out the pending trip
@@ -600,10 +599,10 @@ impl Game {
     /// on its own again after co-op, which drops the request.
     pub fn decline_trip(&mut self) -> Option<sims_sim::TripRequest> {
         if self.coop.is_active_or_starting() {
-            self.declined_trip = self.lot.world().trip_request.clone();
-            return self.declined_trip.clone();
+            let trip = self.lot.world().trip_request.clone();
+            self.lot.set_declined_trip(trip.clone());
+            return trip;
         }
-        self.declined_trip = None;
         self.lot.cancel_trip_request()
     }
 
@@ -617,9 +616,10 @@ impl Game {
         if self.coop.is_active_or_starting() {
             return;
         }
-        let Some(declined) = self.declined_trip.take() else {
+        let Some(declined) = self.lot.declined_trip().cloned() else {
             return;
         };
+        self.lot.set_declined_trip(None);
         if self
             .lot
             .world()

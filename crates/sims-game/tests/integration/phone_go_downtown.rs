@@ -378,7 +378,8 @@ fn a_declined_trip_lets_the_lot_play_on() {
 }
 
 /// In co-op the world changes only through the lockstep, so declining a
-/// trip only marks it declined and the request stays in the lot. Once the
+/// trip only marks it declined and the request stays in the lot, though a
+/// save to keep leaves it out. Once the
 /// session ends and the lot ticks on its own, the request is dropped with
 /// the saved state routine 17 wrote. Otherwise it would hide every later
 /// trip: a later Generic Sims Call 17 only adds to a pending request.
@@ -388,15 +389,19 @@ fn a_trip_declined_in_coop_is_dropped_once_the_lot_plays_alone() {
         eprintln!("skipping: set SIMS_INSTALL to run the phone Go Downtown test");
         return;
     };
-    let mut game = Game::open(&Options {
-        house: goth_house(&root),
-        install: root,
-        answers: vec![3],
-        play: true,
-        frames: Frames::default(),
-    })
-    .expect("open the house");
-    game.resize(SIZE);
+    let open = || {
+        let mut game = Game::open(&Options {
+            house: goth_house(&root),
+            install: root.clone(),
+            answers: vec![3],
+            play: true,
+            frames: Frames::default(),
+        })
+        .expect("open the house");
+        game.resize(SIZE);
+        game
+    };
+    let mut game = open();
     assert_eq!(game.run(5), 5);
     let leader_guid = {
         let world = game.lot().world();
@@ -438,6 +443,28 @@ fn a_trip_declined_in_coop_is_dropped_once_the_lot_plays_alone() {
     assert!(
         game.lot().world().trip_request.is_some(),
         "in co-op the request stays in the lot"
+    );
+    // A save to keep, as the host's Save & Leave makes, drops the declined
+    // trip with its tokens, so a reload does not carry it out. The co-op
+    // snapshot a joining peer restores keeps it, as every world does.
+    let mut reloaded = open();
+    reloaded
+        .restore(game.save().expect("save"))
+        .expect("restore the save");
+    assert!(reloaded.lot().world().trip_request.is_none());
+    assert_eq!(tokens_of(&reloaded, leader_guid), []);
+    let mut joined = open();
+    joined
+        .lot_mut()
+        .restore_coop_snapshot(
+            &game.lot().coop_snapshot_bytes().expect("snapshot"),
+            game.lot().coop().expect("co-op").session.clone(),
+        )
+        .expect("restore the snapshot");
+    assert_eq!(joined.lot().world().trip_request.as_ref(), Some(&trip));
+    assert!(
+        game.lot().world().trip_request.is_some(),
+        "the save leaves the live lot's request"
     );
 
     game.leave_coop();
