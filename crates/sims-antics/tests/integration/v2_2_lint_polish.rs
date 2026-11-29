@@ -247,10 +247,10 @@ fn every_cell_of_one_statement_takes_its_name() {
 
 #[test]
 fn unnamed_person_words_and_constant_indices_stay() {
-    // Words 4, 8 and 9 have no dot name; motive 4 is no motive of a Sim.
+    // Words 4, 9 and 30 have no name (8 is `suit` since #541); motive 4 is no motive of a Sim.
     for body in [
         "        temp[0] = sim.person[4];",
-        "        temp[0] = sim.person[8];",
+        "        temp[0] = sim.person[30];",
         "        temp[0] = sim.person[9];",
         "        temp[0] = sim.motive[4];",
         "        temp[0] = stack_obj.person[13];",

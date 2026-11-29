@@ -3186,9 +3186,27 @@ impl FileLinter<'_> {
                     .iter()
                     .find(|f| f.cell == field.as_str() && f.index == n)
                 else {
-                    self.trial_engine_field(x, parent, *at, root, kind, field, n);
+                    self.trial_engine_field(x, parent, *at, root, kind, field, n, None);
                     return;
                 };
+                // A state of the same name wins over the engine word (`self.graphic` with a
+                // `state graphic` is the state): the object's own and its template's. When
+                // the template is in another file its states are unknown here, and so is a
+                // BCON table `me` it may declare (whose entry `me.<name>` would read): the
+                // name is only proposed, and kept when it builds the same bytes.
+                let unresolved = match kind {
+                    Root::Object => match self.body_scope.as_ref() {
+                        Some(scope) if scope.states.contains(typed.name) => return,
+                        Some(_) => false,
+                        None => true,
+                    },
+                    Root::Sim => root == "me" && self.foreign_template,
+                    Root::Handle => false,
+                };
+                if unresolved {
+                    self.trial_engine_field(x, parent, *at, root, kind, field, n, Some(typed));
+                    return;
+                }
                 (
                     *at,
                     format!("{root}.{}", typed.name),
@@ -4185,6 +4203,12 @@ impl FileLinter<'_> {
                     self.flag_constant(lhs, rhs);
                     self.flag_method(lhs, rhs, "flag_test", "contains");
                 }
+                V2Expr::Binary {
+                    lhs,
+                    op: V2BinOp::Eq | V2BinOp::Ne,
+                    rhs,
+                    ..
+                } => self.interface_mode_constant(lhs, rhs),
                 V2Expr::Call { .. } | V2Expr::MethodCall { .. } => self.call_constants(x),
                 V2Expr::Int(span, v) if *v > 0xFFFF => {
                     let text = self.text_at(*span);
@@ -4964,6 +4988,16 @@ impl FileLinter<'_> {
         !self.in_template && !self.user_fn(name)
     }
 
+    /// [`Self::user_fn`] for a local's reads: a `create_object` counts as a user's unless the
+    /// call surely is the builtin ([`Self::call_free`]), whose `mode:` name reads nothing.
+    fn local_user_fn(&self, name: &str) -> bool {
+        if name == "create_object" {
+            !self.call_free(name)
+        } else {
+            self.user_fn(name)
+        }
+    }
+
     fn raw_builtin(&mut self, span: Span, code: &str) {
         let code: Vec<&str> = code
             .lines()
@@ -5091,8 +5125,9 @@ impl FileLinter<'_> {
     ///   `global` does not change it), else as itself;
     /// - `my.attr[N]` / `my.data[N]` (N 0..=255) as `self.` in an object's own tree, or as the
     ///   running Sim's (`sim.`, `me.`) where it is a Sim: by their typed name where
-    ///   `untyped_engine_field` would ask for one (an `i16` name, writable when written, and
-    ///   on `self.` no state of the object's of that name), else by number;
+    ///   `untyped_engine_field` would ask for one (an `i16` name of [`SELF_FIELDS`] /
+    ///   [`SIM_FIELDS`] or [`OBJECT_WORDS`], writable when written, and on `self.` no state
+    ///   of the object's of that name), else by number;
     /// - `stack.<field>[N]` as `stack_obj.<field>[N]`: `attr`, `data` and `person` (N
     ///   0..=255), `motive` (N 0..=15) and, only read, `slot` (N 0..=255; v2's slots are
     ///   read-only).
@@ -5157,15 +5192,23 @@ impl FileLinter<'_> {
                     (sim.as_str(), SIM_FIELDS)
                 };
                 // On `self.`, a state of the name reads the state: only where the object's
-                // members (and its template's) are known to declare none.
-                let unshadowed = |name: &str| {
-                    root != "self"
-                        || self
-                            .body_scope
-                            .as_ref()
-                            .is_some_and(|scope| !scope.states.contains(name))
+                // members (and its template's) are known to declare none. On `me.`, a BCON
+                // table `me` of a template in another file would take the name.
+                let unshadowed = |name: &str| match root {
+                    "self" => self
+                        .body_scope
+                        .as_ref()
+                        .is_some_and(|scope| !scope.states.contains(name)),
+                    "me" => !self.foreign_template,
+                    _ => true,
                 };
-                let typed = table.iter().find(|f| {
+                // Past the static table, the `i16` object words (`self.surface_score`) that
+                // `untyped_engine_field` proposes: no flags word and no enum, which an `i16`
+                // operand does not always type-check as.
+                let words = OBJECT_WORDS
+                    .iter()
+                    .filter(|f| data_flags(f.index).is_none() && !ENUM_WORDS.contains(&f.name));
+                let typed = table.iter().chain(words).find(|f| {
                     f.cell == field
                         && f.index == n
                         && !f.object_id
@@ -6044,14 +6087,14 @@ impl FileLinter<'_> {
                                 read |= raw_names(code, event);
                             }
                             for e in stmt_exprs(t) {
-                                read |= reads_ident(e, event, &|f| self.user_fn(f));
+                                read |= reads_ident(e, event, &|f| self.local_user_fn(f));
                             }
                         });
                     }
                     continue;
                 }
                 // `set_to_next(.., dest: x)` reads `x`; `random_into(x, ..)` only writes it.
-                read |= reads_ident(e, name, &|f| self.user_fn(f));
+                read |= reads_ident(e, name, &|f| self.local_user_fn(f));
             }
         });
         if by_slot {
@@ -6085,7 +6128,21 @@ impl FileLinter<'_> {
         }
         if let Some(ty) = uninit
             && let Some(at) =
-                first_unassigned_read(rest, name, &|f| self.sure_user_fn(f), self.raw_edges)
+                // A `create_object(mode: x)` name skips its read only when the call surely
+                // is the builtin: a user `create_object` (an import may bring one, and an
+                // object extending a template may declare one) reads it.
+                first_unassigned_read(
+                    rest,
+                    name,
+                    &|f| {
+                        if f == "create_object" {
+                            !self.call_free(f)
+                        } else {
+                            self.sure_user_fn(f)
+                        }
+                    },
+                    self.raw_edges,
+                )
         {
             // The initialized `let` keeps the declared type (`let c: ObjectId = 0;`).
             let init = match ty {
@@ -7490,8 +7547,9 @@ impl FileLinter<'_> {
     }
 
     /// `untyped_engine_field` for a cell the static tables do not name (a `std` engine word,
-    /// a Sim's new person words, `stack_obj` and handles): proposed, and kept when the
-    /// typed spelling builds the same bytes.
+    /// a Sim's new person words, `stack_obj` and handles), or one they name (`known`) on a
+    /// root whose scope this file does not resolve: proposed, and kept when the typed spelling
+    /// builds the same bytes.
     #[allow(clippy::too_many_arguments)]
     fn trial_engine_field(
         &mut self,
@@ -7502,17 +7560,21 @@ impl FileLinter<'_> {
         kind: Root,
         cell: &str,
         n: i64,
+        known: Option<TypedField>,
     ) {
         let tables: &[&[TypedField]] = match kind {
             Root::Object => &[OBJECT_WORDS],
             Root::Sim => &[SIM_WORDS, SIM_GROUP_WORDS, OBJECT_WORDS],
             Root::Handle => &[HANDLE_WORDS, SIM_GROUP_WORDS, OBJECT_WORDS],
         };
-        let Some(&field) = tables
-            .iter()
-            .flat_map(|t| t.iter())
-            .find(|f| f.cell == cell && f.index == n)
-        else {
+        // `known`: a static table's field, proposed where its scope is not resolved here.
+        let Some(field) = known.or_else(|| {
+            tables
+                .iter()
+                .flat_map(|t| t.iter())
+                .find(|f| f.cell == cell && f.index == n)
+                .copied()
+        }) else {
             return;
         };
         // A state of the same name wins over the engine word: on `self`, and on a typed handle
@@ -7623,6 +7685,12 @@ impl FileLinter<'_> {
     /// `untyped_engine_constant`: the literal `lit` where a `std::<module>::<ty>` value
     /// goes, when the type names it.
     fn engine_constant(&mut self, lit: &V2Expr, module: &'static str, ty: &str) {
+        self.engine_constant_as(lit, module, ty, "");
+    }
+
+    /// [`Self::engine_constant`] for an `i16` place: the value spelled with `cast` after it
+    /// (` as i16`).
+    fn engine_constant_as(&mut self, lit: &V2Expr, module: &'static str, ty: &str, cast: &str) {
         let V2Expr::Int(at, v) = lit else {
             return;
         };
@@ -7646,7 +7714,7 @@ impl FileLinter<'_> {
         let Some(start) = self.offset(*at) else {
             return;
         };
-        let typed = format!("{spelled}::{variant}");
+        let typed = format!("{spelled}::{variant}{cast}");
         let what = if module == "flags" {
             format!("bit {v} of `{ty}`")
         } else {
@@ -7669,6 +7737,22 @@ impl FileLinter<'_> {
             }],
             import,
         );
+    }
+
+    /// `untyped_engine_constant` on `world.interface_mode == N` (or `global[19]`, either
+    /// side, `!=` too): `N` as `InterfaceMode::<V> as i16`. The global is an `i16`, so the
+    /// enum value is cast back; an ordering (`<`) or a `match` arm is left alone.
+    fn interface_mode_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
+        let is_mode = |e: &V2Expr| {
+            matches!(e, V2Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), V2Expr::Ident(_, g) if g == "global")
+                    && matches!(index.as_ref(), V2Expr::Int(_, 19)))
+        };
+        if is_mode(lhs) {
+            self.engine_constant_as(rhs, "engine", "InterfaceMode", " as i16");
+        } else if is_mode(rhs) {
+            self.engine_constant_as(lhs, "engine", "InterfaceMode", " as i16");
+        }
     }
 
     /// The `std::flags` type of the engine word `place` (`global[20]`, an object's flag
@@ -7894,6 +7978,11 @@ impl FileLinter<'_> {
             "can_afford" | "debit_funds" | "credit_funds" if !method || name != "can_afford" => {
                 if let Some(a) = named("category") {
                     self.engine_constant(&a.value, "engine", "BudgetCategory");
+                }
+            }
+            "generic_call" if !method => {
+                if let Some(a) = named("routine").or_else(|| positional(0)) {
+                    self.engine_constant(&a.value, "engine", "GenericRoutine");
                 }
             }
             "refresh" if method => {
@@ -8508,6 +8597,13 @@ fn first_unassigned_read(
             && is_ident(inner, name)
         {
             out.push(Event::Write);
+            return;
+        }
+        // A `mode:` name is not a read of a binding of that name.
+        if let Some(args) = create_object_args(e, user) {
+            for a in args.iter().filter(|a| !is_create_mode_name(a)) {
+                expr_events(&a.value, name, user, out);
+            }
             return;
         }
         if let V2Expr::Call { callee, args, .. } = e
@@ -9285,7 +9381,7 @@ const SIM_FIELDS: &[TypedField] = &[
     typed("data", 29, "room", false, false),
     typed("slot", 0, "hand", false, false),
     typed("person", 0, "posture", true, false),
-    typed("person", 32, "visitor_kind", false, false),
+    typed("person", 32, "visitor_kind", true, false),
     typed("person", 33, "priority", true, false),
     typed("person", 34, "pets_outside", true, false),
     typed("person", 56, "job_type", true, false),
@@ -9317,6 +9413,23 @@ const OBJECT_WORDS: &[TypedField] = &[
     // The light the object gives (#491).
     typed("data", 51, "light", true, false),
     typed("data", 59, "category", true, false),
+    // #541's words: every object names them, `stack_obj` and handles too (`self` spells
+    // `graphic`, `in_use`, `prep_score` and `cook_score` from [`SELF_FIELDS`] first).
+    typed("data", 0, "graphic", true, false),
+    typed("data", 17, "pace", true, false),
+    typed("data", 25, "in_use", true, false),
+    typed("data", 31, "prep_score", true, false),
+    typed("data", 32, "cook_score", true, false),
+    typed("data", 33, "surface_score", true, false),
+    typed("data", 34, "hidden", true, false),
+    typed("data", 36, "dispose_score", true, false),
+    typed("data", 37, "wash_dish_score", true, false),
+    typed("data", 38, "eating_surface_score", true, false),
+    typed("data", 39, "clean_score", true, false),
+    typed("data", 61, "serving_surface_score", true, false),
+    typed("data", 62, "use_count", true, false),
+    typed("data", 64, "gardening_score", true, false),
+    typed("data", 65, "wash_hands_score", true, false),
 ];
 
 /// The typed words whose type is a `std::engine` enum.
@@ -9324,7 +9437,13 @@ const ENUM_WORDS: &[&str] = &["facing", "gender_kind"];
 
 /// A Sim's person words past [`SIM_FIELDS`] (`lower/tree.rs` `SIM_PERSON_WORDS`).
 const SIM_WORDS: &[TypedField] = &[
+    typed("person", 1, "show_request", true, false),
+    typed("person", 8, "suit", true, false),
+    typed("person", 27, "tick_count", true, false),
+    typed("person", 29, "no_motive_decay", true, false),
+    typed("person", 31, "neighbor_id", true, false),
     typed("person", 65, "gender_kind", true, false),
+    typed("person", 71, "no_idle_interrupt", true, false),
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
 ];
@@ -9363,7 +9482,12 @@ const HANDLE_WORDS: &[TypedField] = &[
     typed("slot", 0, "hand", false, true),
     typed("data", 29, "room", false, false),
     typed("person", 0, "posture", true, false),
-    typed("person", 32, "visitor_kind", false, false),
+    typed("person", 1, "show_request", true, false),
+    typed("person", 8, "suit", true, false),
+    typed("person", 27, "tick_count", true, false),
+    typed("person", 29, "no_motive_decay", true, false),
+    typed("person", 31, "neighbor_id", true, false),
+    typed("person", 32, "visitor_kind", true, false),
     typed("person", 33, "priority", true, false),
     typed("person", 34, "pets_outside", true, false),
     typed("person", 56, "job_type", true, false),
@@ -9371,6 +9495,7 @@ const HANDLE_WORDS: &[TypedField] = &[
     typed("person", 58, "age", true, false),
     typed("person", 61, "family", true, false),
     typed("person", 65, "kind", true, false),
+    typed("person", 71, "no_idle_interrupt", true, false),
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
 ];
@@ -9443,6 +9568,11 @@ fn reads_written_arg(callee: &str, args: &[CallArg], k: usize) -> bool {
 /// function of that name: `user`) writes without reading it first (`random_into(x, ..)`,
 /// `relationship(.., value: x)` with literal flags).
 fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
+    if let Some(args) = create_object_args(e, user) {
+        return args
+            .iter()
+            .any(|a| !is_create_mode_name(a) && reads_ident(&a.value, name, user));
+    }
     if let V2Expr::Call { callee, args, .. } = e
         && let V2Expr::Ident(_, f) = callee.as_ref()
         && LOCAL_WRITING_BUILTINS.contains(&f.as_str())
@@ -9460,6 +9590,26 @@ fn reads_ident(e: &V2Expr, name: &str, user: &dyn Fn(&str) -> bool) -> bool {
         return true;
     }
     subexprs(e).into_iter().any(|c| reads_ident(c, name, user))
+}
+
+/// The arguments of `e` when it calls the builtin `create_object` (not a user function of
+/// that name: `user`).
+fn create_object_args<'a>(e: &'a V2Expr, user: &dyn Fn(&str) -> bool) -> Option<&'a [CallArg]> {
+    match e {
+        V2Expr::Call { callee, args, .. }
+            if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "create_object")
+                && !user("create_object") =>
+        {
+            Some(args)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a `create_object` argument is a `mode:` name (`here`, `stack_slot_2`): lowering
+/// passes it to `.air` as written, which reads it as the mode's number, never as a binding.
+fn is_create_mode_name(a: &CallArg) -> bool {
+    a.name.as_deref() == Some("mode") && matches!(a.value, V2Expr::Ident(..))
 }
 
 /// Whether the call's write-only argument surely is one: `relationship` reads its
