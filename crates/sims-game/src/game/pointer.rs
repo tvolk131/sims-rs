@@ -106,7 +106,7 @@ impl Game {
         if !self.in_view(point) {
             return self.leave();
         }
-        let pointed_before = self.pointed_person();
+        let pointed_before = self.pointed();
         self.pointer = Some(point);
         if self.coop_lobby.is_open() {
             let snap = self.coop_snapshot();
@@ -173,7 +173,7 @@ impl Game {
             let tool_point = (!self.over_panel(point)).then_some(point);
             redraw |= self.drawn_camera.focus.pointer != tool_point;
         }
-        redraw || self.pointed_person() != pointed_before
+        redraw || self.pointed() != pointed_before
     }
 
     /// A left press at `point`, which is over the panel or the lot.
@@ -883,7 +883,7 @@ impl Game {
     /// or pie entry, so coming back onto an entry checks it again. True
     /// if the frame changes.
     pub fn leave(&mut self) -> bool {
-        let pointed_before = self.pointed_person();
+        let pointed_before = self.pointed();
         self.pointer = None;
         self.highlighted = None;
         if let Some(picker) = &mut self.destination_picker {
@@ -899,7 +899,7 @@ impl Game {
             if self.buy_dragging.is_none() {
                 redraw |= self.hide_buy_cursor();
             }
-            redraw
+            redraw || self.pointed() != pointed_before
         } else if self.hud.controls.mode == Mode::Build {
             if self.buy_dragging.is_none() {
                 redraw |= self.hide_buy_cursor();
@@ -907,35 +907,92 @@ impl Game {
             if self.build_drag.is_none() {
                 redraw |= self.hide_build_cursor();
             }
-            redraw
+            redraw || self.pointed() != pointed_before
         } else {
-            self.follow() || redraw || self.pointed_person() != pointed_before
+            self.follow() || redraw || self.pointed() != pointed_before
         }
     }
 
     pub(super) fn pointed_person(&self) -> Option<u16> {
-        let object = if let Some(menu) = &self.hud.menu {
-            menu.object
-        } else {
-            if self.hud.controls.mode != Mode::Live
-                || self.shell_modal
-                || self.shop_dialog.is_open()
-                || self.cheat_console_open()
-            {
-                return None;
-            }
-            let point = self.pointer?;
-            if self.over_panel(point) {
-                return None;
-            }
-            let (_, object, listing) = self.listed.as_ref()?;
-            if listing.as_ref().ok()?.entries.is_empty() {
-                return None;
-            }
-            *object
-        };
+        let object = self.pointed_live()?;
         self.lot.world().objects.get(&object)?.person.as_ref()?;
         Some(object)
+    }
+
+    /// The object or person the original lights as under the pointer
+    /// (object `+0x114` bit 0), if any.
+    ///
+    /// In Live mode, the object the pie menu was listed on when the
+    /// pointer reached it, if the selected Sim has something to do there
+    /// (`0x48c834`: with nothing, the original sets bit 3, the 0.8 light,
+    /// which is not drawn here), or the open pie menu's object.
+    ///
+    /// In Buy mode (and in Build mode with a catalog object in hand), the
+    /// buy tool's (`0x485a2e` → `0x486d95`): the object in hand while the
+    /// pointer is over the house (`0x485cbd`, cleared as it is put down
+    /// at `0x48716c`), or with nothing in hand the object under the
+    /// pointer (`0x485aee..0x485b15`). Its shift-pick (`0x485a8b`, flag
+    /// `0x10`) and a co-op preview are not followed; a person under the
+    /// pointer in Buy mode lights nothing here.
+    pub(super) fn pointed(&self) -> Option<u16> {
+        match self.hud.controls.mode {
+            Mode::Live => self.pointed_live(),
+            Mode::Buy | Mode::Build => self.pointed_buy(),
+            _ => None,
+        }
+    }
+
+    fn pointed_live(&self) -> Option<u16> {
+        if let Some(menu) = &self.hud.menu {
+            return Some(menu.object);
+        }
+        if self.hud.controls.mode != Mode::Live
+            || self.shell_modal
+            || self.shop_dialog.is_open()
+            || self.cheat_console_open()
+        {
+            return None;
+        }
+        let point = self.pointer?;
+        if self.over_panel(point) {
+            return None;
+        }
+        let (_, object, listing) = self.listed.as_ref()?;
+        if listing.as_ref().ok()?.entries.is_empty() {
+            return None;
+        }
+        Some(*object)
+    }
+
+    fn pointed_buy(&self) -> Option<u16> {
+        if self.shell_modal
+            || self.shop_dialog.is_open()
+            || self.cheat_console_open()
+            || self.has_dialog()
+            || self.coop_buy_preview.is_some()
+            || self.stopped.is_some()
+        {
+            return None;
+        }
+        if let Some(cursor) = &self.buy_cursor {
+            // A drag that left the window keeps its preview, but the
+            // pointer is over the house no longer.
+            return (self.buy_in_house && self.pointer.is_some()).then_some(cursor.held);
+        }
+        if self.hud.controls.mode != Mode::Buy || self.buy_selected.is_some() {
+            return None;
+        }
+        let point = self.pointer?;
+        if self.over_panel(point) || self.hud.covers(point) {
+            return None;
+        }
+        let object = self.under(point)?;
+        self.lot
+            .world()
+            .objects
+            .get(&object)
+            .is_some_and(|o| o.person.is_none())
+            .then_some(object)
     }
 
     /// Follows the object under the pointer in the frame last drawn: when

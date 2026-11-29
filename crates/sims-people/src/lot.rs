@@ -111,6 +111,7 @@ use crate::raster::{Lamp, Lighting, Shade, Target, draw_shaded_culled_scratch};
 use crate::rig;
 use crate::skin::{Skinned, skin_into};
 use crate::suit::{AGE, Clothes, GENDER, JOB, JOB_LEVEL, SUIT, Wardrobe, dress};
+use crate::tint::{Blended, Tint};
 use sims_core::F32;
 use sims_formats::saved_objects::Person;
 use sims_render::Camera;
@@ -640,6 +641,12 @@ impl Target for sims_render::Canvas {
         sims_render::Canvas::set_id(self, id);
     }
 
+    fn read(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        let (x, y) = (x as usize, y as usize);
+        (x < self.width && y < self.height && y * self.width + x < self.color.len())
+            .then(|| self.pixel_rgb(x, y))
+    }
+
     #[inline]
     fn row_index(&self, y: u32) -> usize {
         (y as usize).saturating_mul(self.width)
@@ -770,6 +777,10 @@ impl Target for TrackedLotCanvas<'_> {
         sims_render::Canvas::set_id(self.canvas, id);
     }
 
+    fn read(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        Target::read(&*self.canvas, x, y)
+    }
+
     #[inline]
     fn row_index(&self, y: u32) -> usize {
         (y as usize).saturating_mul(self.canvas.width)
@@ -861,6 +872,10 @@ impl<T: Target + ?Sized> Target for Packed565<'_, T> {
         self.0.set_id(id);
     }
 
+    fn read(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        self.0.read(x, y)
+    }
+
     #[inline]
     fn row_index(&self, y: u32) -> usize {
         self.0.row_index(y)
@@ -897,6 +912,10 @@ impl<T: Target + ?Sized> Target for Packed565<'_, T> {
 /// as Direct3D 6's default `D3DRENDERSTATE_CULLMODE` (`D3DCULL_CCW`, never
 /// overridden in `0x5ce911`–`0x5cea52`, `0x5d34c6`–`0x5d37f1`, or
 /// `0x5d38d5`–`0x5d3c69`) does.
+///
+/// A person `tint`ed by their words ([`Tint::of_person`]) lights each
+/// vertex with [`Tint::lit`] from the light they take unheld, lamps
+/// included; the caller blends ([`Blended`]) when the tint does.
 #[allow(clippy::too_many_arguments)]
 fn draw_lot_part_scratch<T: Target + ?Sized>(
     target: &mut T,
@@ -904,13 +923,23 @@ fn draw_lot_part_scratch<T: Target + ?Sized>(
     skinned: &crate::skin::Skinned,
     lighting: Lighting,
     lamps: &[Lamp],
+    tint: Tint,
     project: impl Fn(Vec3) -> Vec3,
     shades: &mut Vec<Shade>,
     screen: &mut Vec<Vec3>,
 ) {
     let towards = lighting.towards.normalize();
     shades.clear();
-    if lamps.is_empty() {
+    if tint.lit([0.0; 3]).is_some() {
+        let unheld = Lighting {
+            held: false,
+            ..lighting
+        };
+        shades.extend(skinned.normals.iter().map(|&n| {
+            let light = unheld.shade_with_unit(n, towards, lamps).channels();
+            Shade::Colour(tint.lit(light).unwrap_or(light))
+        }));
+    } else if lamps.is_empty() {
         shades.extend(
             skinned
                 .normals
@@ -926,6 +955,62 @@ fn draw_lot_part_scratch<T: Target + ?Sized>(
         );
     }
     draw_shaded_culled_scratch(target, part, skinned, shades, project, screen);
+}
+
+/// [`draw_lot_part_scratch`] for one part of a person's body: a textured
+/// part's texels quantized to 5-6-5 ([`Packed565`]) and, when the tint
+/// blends, blended over what is drawn ([`Blended`]) after.
+#[allow(clippy::too_many_arguments)]
+fn draw_person_part<T: Target + ?Sized>(
+    target: &mut T,
+    part: &crate::appearance::Part,
+    skinned: &crate::skin::Skinned,
+    lighting: Lighting,
+    lamps: &[Lamp],
+    tint: Tint,
+    project: impl Fn(Vec3) -> Vec3,
+    shades: &mut Vec<Shade>,
+    screen: &mut Vec<Vec3>,
+) {
+    let textured = part.texture_name.is_some();
+    match (textured, tint.blends()) {
+        (true, true) => draw_lot_part_scratch(
+            &mut Packed565(&mut Blended(target)),
+            part,
+            skinned,
+            lighting,
+            lamps,
+            tint,
+            project,
+            shades,
+            screen,
+        ),
+        (true, false) => draw_lot_part_scratch(
+            &mut Packed565(target),
+            part,
+            skinned,
+            lighting,
+            lamps,
+            tint,
+            project,
+            shades,
+            screen,
+        ),
+        (false, true) => draw_lot_part_scratch(
+            &mut Blended(target),
+            part,
+            skinned,
+            lighting,
+            lamps,
+            tint,
+            project,
+            shades,
+            screen,
+        ),
+        (false, false) => draw_lot_part_scratch(
+            target, part, skinned, lighting, lamps, tint, project, shades, screen,
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -945,6 +1030,7 @@ fn draw_lot_part<T: Target + ?Sized>(
         skinned,
         lighting,
         lamps,
+        Tint::default(),
         project,
         &mut shades,
         &mut screen,
@@ -2059,6 +2145,13 @@ impl People {
                 eye,
                 &mut scratch.lamps,
             );
+            // The material their words tint them with (0x590c20..0x590c61).
+            let words = world
+                .objects
+                .get(&person_id)
+                .and_then(|o| o.person.as_ref())
+                .map_or(&[][..], |p| &p.data[..]);
+            let tint = Tint::of_person(words);
             for (part, skinned) in body
                 .parts
                 .iter()
@@ -2066,30 +2159,17 @@ impl People {
                 .zip(&cached.skinned_parts)
                 .filter(|_| !person_hidden)
             {
-                if part.texture_name.is_some() {
-                    let mut packed = Packed565(target);
-                    draw_lot_part_scratch(
-                        &mut packed,
-                        part,
-                        skinned,
-                        lighting,
-                        &scratch.lamps,
-                        project,
-                        &mut scratch.shades,
-                        &mut scratch.screen,
-                    );
-                } else {
-                    draw_lot_part_scratch(
-                        target,
-                        part,
-                        skinned,
-                        lighting,
-                        &scratch.lamps,
-                        project,
-                        &mut scratch.shades,
-                        &mut scratch.screen,
-                    );
-                }
+                draw_person_part(
+                    target,
+                    part,
+                    skinned,
+                    lighting,
+                    &scratch.lamps,
+                    tint,
+                    project,
+                    &mut scratch.shades,
+                    &mut scratch.screen,
+                );
             }
             // The plumb bob over their head, if they hold it: any object
             // in the head slot whose type has its own 3D graphic, in the
@@ -2152,26 +2232,38 @@ impl People {
                 .and_then(|o| o.person.as_ref())
                 .map_or(0, |p| p.motives[sims_sim::motives::MOOD] as i32);
             let colour = bob::colour_in(mode, mood);
+            // The holder's words tint the bob too (0x5862b2..0x58634d).
+            let tint = Tint::of_bob(words, person_hidden, mode == bob::Mode::Arrow);
             target.set_id(Some(bob_id));
             let bones = [bob::root(*head, cached.root, spin)];
             for part in &loaded_bob.parts {
                 skin_into(part, &bones, &mut scratch.bob_skinned);
                 scratch.shades.clear();
-                scratch.shades.extend(
-                    scratch
-                        .bob_skinned
-                        .normals
-                        .iter()
-                        .map(|&n| Shade::Colour(bob::shade(colour, n, bob_light))),
-                );
-                draw_shaded_culled_scratch(
-                    target,
-                    part,
-                    &scratch.bob_skinned,
-                    &scratch.shades,
-                    project,
-                    &mut scratch.screen,
-                );
+                scratch
+                    .shades
+                    .extend(scratch.bob_skinned.normals.iter().map(|&n| {
+                        let light = bob::shade(colour, n, bob_light);
+                        Shade::Colour(tint.lit(light).unwrap_or(light))
+                    }));
+                if tint.blends() {
+                    draw_shaded_culled_scratch(
+                        &mut Blended(target),
+                        part,
+                        &scratch.bob_skinned,
+                        &scratch.shades,
+                        project,
+                        &mut scratch.screen,
+                    );
+                } else {
+                    draw_shaded_culled_scratch(
+                        target,
+                        part,
+                        &scratch.bob_skinned,
+                        &scratch.shades,
+                        project,
+                        &mut scratch.screen,
+                    );
+                }
             }
         }
         target.set_id(None);

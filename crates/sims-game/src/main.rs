@@ -1808,7 +1808,13 @@ impl App {
         let pie_anim = game.pie_animating();
         let ui_anim = game.ui_animating();
         let panning = game.take_camera_pan_moved() || game.camera_panning();
-        redraw |= scrolled || pie_anim || ui_anim || panning || game.spin_due() || game.blink_due();
+        redraw |= scrolled
+            || pie_anim
+            || ui_anim
+            || panning
+            || game.spin_due()
+            || game.blink_due()
+            || game.moving_due();
         let sound_rc = Rc::clone(&self.sound);
         self.sound_feed
             .update(game, |input| sound_rc.borrow().send(input));
