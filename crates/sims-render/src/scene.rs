@@ -1454,7 +1454,9 @@ fn rasterize_band(
                             return;
                         }
                         let clipped = column.clipped(0, *clip_bottom);
-                        for (row, pixels) in clipped.rows_rgb_in_band(by0_i32, by1_i32) {
+                        for (row, pixels) in
+                            clipped.rows_rgb_in_band(grass.ground, by0_i32, by1_i32)
+                        {
                             band.plot_grass_span(column.x, row, *depth, *depth_clamped, pixels);
                         }
                         let index = ((column.x - *left) / 4) as usize;
@@ -4103,9 +4105,10 @@ fn draw_grass_tile(
             if i64::from(column.x) + 4 <= 0 || i64::from(column.x) >= canvas_w {
                 return;
             }
-            for (row, pixels) in column
-                .clipped(0, clip_bottom)
-                .rows_rgb_in_band(i32::MIN, i32::MAX)
+            for (row, pixels) in
+                column
+                    .clipped(0, clip_bottom)
+                    .rows_rgb_in_band(grass.ground, i32::MIN, i32::MAX)
             {
                 canvas.plot_grass_span(column.x, row, depth, depth_clamped, pixels);
             }

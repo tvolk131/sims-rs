@@ -15,7 +15,7 @@
 //!   slice copies and repaints only the object pass (and level 2 when viewing
 //!   floor 2) on top.
 //! - It also caches the computed [`Grass`] tables across camera pans (since
-//!   `Grass` depends on terrain/grass/level-1 walls & floors/time-of-day/
+//!   `Grass` depends on terrain/grass/level-1 walls & floors/time-of-day/house/
 //!   rotation/zoom, not `camera.origin`).
 
 use crate::assets::Assets;
@@ -84,6 +84,7 @@ struct GrassEntry {
 struct GrassKey {
     size: usize,
     time_of_day: i16,
+    house: i16,
     rotation: u8,
     zoom: Zoom,
     heights: Vec<[u8; 4]>,
@@ -97,6 +98,7 @@ impl GrassKey {
         Self {
             size: lot.size,
             time_of_day: lot.time_of_day,
+            house: lot.house,
             rotation: camera.rotation & 3,
             zoom: camera.zoom,
             heights: lot.heights.clone(),
@@ -109,6 +111,7 @@ impl GrassKey {
     fn matches(&self, lot: &Lot, camera: &Camera) -> bool {
         self.size == lot.size
             && self.time_of_day == lot.time_of_day
+            && self.house == lot.house
             && self.rotation == (camera.rotation & 3)
             && self.zoom == camera.zoom
             && self.heights == lot.heights

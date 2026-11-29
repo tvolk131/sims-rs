@@ -2,7 +2,13 @@
 # `[name]` opens a scene; then one `key = value` line each:
 #
 # - about: what the screenshot shows;
-# - tick: our tick, the lot's ticks since the load;
+# - trip (optional): for a scene on another lot, how the Goth house's
+#   family gets there: `magic-hole <house> <person> <home tick> <hour>`.
+#   The Goth house runs to the home tick, its object `person` leaves alone
+#   through the Magic Town hole for `house`, and the destination's clock
+#   is set to `hour`:00, the original's when it arrived;
+# - tick: our tick, the lot's ticks since the load (on a trip, the
+#   destination's load);
 # - paused_ticks (optional, only with `paused = yes`, default 0): partial
 #   scheduler passes (`0x46d553`) run while paused on an isolated branch at
 #   `tick` before drawing the frame, with the lot's clock standing still;
@@ -162,3 +168,57 @@ leave_out = 442 306 458 332 the plumb bob, which spins
 leave_out = 272 228 662 442 the house: the live run had a kitchen fire that ours does not (the run, not the drawing)
 leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
 floors = frame 99.90 surface 99.98 objects 100.00 panel 99.19
+
+[lot96-fair-1016]
+about = 10:16 AM, paused, on lot 96 (the fairground) 486 ticks after Bella's arrival through the hole. Scroll (192, -86).
+trip = magic-hole 96 18 30 10
+tick = 486
+zoom = far
+rotation = 0
+level = 1
+origin = 191 -86
+walls = cutaway
+paused = yes
+strip = yes
+original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
+ours = eaba595551fb674cb2243884dacd8dee512d71a1f3233f7d9dfb9669b84015ab
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
+floors = frame 98.02 surface 99.22 objects 98.09 people 2.43 panel 96.68
+
+[lot96-vendor-1031]
+about = 10:31 AM, paused, on lot 96 942 ticks after the arrival; the original's Bella is at the food cart. Scroll (192, -86).
+trip = magic-hole 96 18 30 10
+tick = 942
+zoom = far
+rotation = 0
+level = 1
+origin = 191 -86
+walls = cutaway
+paused = yes
+strip = yes
+original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
+ours = 02cf32c32532ec5200e215dc3efbf5f7b491f97639887ec93f4fa1e8255c039d
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
+floors = frame 98.04 surface 99.13 objects 98.14 people 1.67 panel 96.69
+
+[lot96-vendor-1046]
+about = 10:46 AM, paused, on lot 96 1395 ticks after the arrival; the original's Bella buys at the food cart. Scroll (192, -86).
+trip = magic-hole 96 18 30 10
+tick = 1395
+zoom = far
+rotation = 0
+level = 1
+origin = 191 -86
+walls = cutaway
+paused = yes
+strip = yes
+original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
+ours = cf314cc9b61cbbb3a75dae96a2c9f525ecb7511b8e30007f71cf19380017f89b
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
+floors = frame 97.72 surface 98.94 objects 97.96 people 2.39 panel 96.27

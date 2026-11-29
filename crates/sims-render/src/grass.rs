@@ -20,6 +20,8 @@
 //!   ([`latitude`]), so the grass darkens after dark. Nothing else lights
 //!   it: the grass is drawn straight from the palette (0x49da21,
 //!   0x49d8fb), whatever room 0's light.
+//! - **Presets** (0x4c4648). A few lots, by house number, take other
+//!   ground colors and a lower sun ([`Ground`]).
 //! - **Grass color** (0x49cd43). Each corner averages the four tiles' grass
 //!   values around it and scales them to 0 to 31.
 //! - **Columns** (0x49dacd, 0x49da21). A tile is drawn in columns four
@@ -55,6 +57,100 @@ const LIGHT_GREEN: u32 = 0x50743b;
 const DARK_GREEN: u32 = 0x0e3508;
 const LIGHT_BROWN: u32 = 0x9d7541;
 const DARK_BROWN: u32 = 0x513c12;
+
+/// The ground's colors and sun on a lot, which the original picks by the
+/// house number (global 10) and whether it is day (global 4 is 0), each
+/// time the terrain is set up (0x4c4648).
+///
+/// Each preset's setter (0x49e1ba and on) stores the light and dark ends
+/// of the greenest grass and of the brownest, and two flags the sun's
+/// angle reads ([`Ground::latitude`]), then rebuilds the palette. The
+/// lots checked, in order: 28 to 29 and 46 to 48 take sand, 40 to 42
+/// snow, 95 to 96 autumn, 90 to 94 a dim green and 99 a blue; any other
+/// takes the ordinary grass. Only sand and snow differ after dark.
+///
+/// Not ported: the 12 bytes each setter copies to 0x6c6290 (nothing was
+/// found reading them), the two further palettes each stores at +0xbc to
+/// +0xc8 (built at 0x49cc06 and 0x49cc22, the tools' highlight colors,
+/// not the live view), and lot 99's per-tile test of its flag at
+/// 0x49cf26.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Ground {
+    /// The ordinary grass (0x49e1ba).
+    #[default]
+    Grass,
+    /// Sand by day and after dark (0x49e229).
+    Sand,
+    SandAfterDark,
+    /// Snow by day and after dark (0x49e2aa).
+    Snow,
+    SnowAfterDark,
+    /// Autumn leaves (0x49e3f3).
+    Autumn,
+    /// A dim green under a lower sun (0x49e388).
+    Dim,
+    /// Snow-white grass over blue (0x49e323), under a fixed sun.
+    Blue,
+}
+
+/// How many [`Ground`]s there are.
+const GROUNDS: usize = 8;
+
+impl Ground {
+    /// The preset a lot takes: its house number (global 10) and time of
+    /// day (global 4: 0 day, 1 dusk, 2 night, 3 dawn) as 0x4c4648 reads
+    /// them.
+    pub fn of(house: i16, time_of_day: i16) -> Self {
+        let day = time_of_day == 0;
+        match house {
+            28..=29 | 46..=48 if day => Self::Sand,
+            28..=29 | 46..=48 => Self::SandAfterDark,
+            40..=42 if day => Self::Snow,
+            40..=42 => Self::SnowAfterDark,
+            95..=96 => Self::Autumn,
+            90..=94 => Self::Dim,
+            99 => Self::Blue,
+            _ => Self::Grass,
+        }
+    }
+
+    /// The light and dark ends of the greenest grass color, then of the
+    /// brownest (the setters' +0x50, +0x54, +0x58 and +0x5c).
+    fn ends(self) -> [u32; 4] {
+        match self {
+            Self::Grass => [LIGHT_GREEN, DARK_GREEN, LIGHT_BROWN, DARK_BROWN],
+            Self::Sand => [LIGHT_GREEN, DARK_GREEN, 0xdcd2aa, 0xbdb38b],
+            Self::SandAfterDark => [LIGHT_GREEN, DARK_GREEN, 0x786e46, 0x594f27],
+            Self::Snow => [0xe6f0ff, 0xa1b4d2, LIGHT_BROWN, DARK_BROWN],
+            Self::SnowAfterDark => [0x828c9b, 0x6e6e82, LIGHT_BROWN, DARK_BROWN],
+            Self::Autumn => [0x907a38, 0x683c20, 0x754b28, 0x3a260e],
+            Self::Dim => [0x505c48, 0x0e180a, 0x5a482b, 0x47460f],
+            Self::Blue => [0xe6f0ff, 0xa1b4d2, 0x14148c, 0x14148c],
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The sun's angle from the zenith (0x49e45e). With neither of the
+    /// preset's flags set it is [`latitude`]. The dim green's flag (+0x8c)
+    /// lowers it to 1, 1.5, 2 and 1.5 tenths of π for times 0 to 3 (0 for
+    /// any other); the blue's (+0x8d) holds it at a tenth of π.
+    pub fn latitude(self, time_of_day: i16) -> f32 {
+        let tenths = match self {
+            Self::Dim => match time_of_day {
+                0 => 0.1,
+                1 | 3 => 0.15,
+                2 => 0.2,
+                _ => return 0.0,
+            },
+            Self::Blue => 0.1,
+            _ => return latitude(time_of_day),
+        };
+        (f64::from(std::f32::consts::PI) * tenths) as f32
+    }
+}
 /// How many shades lighter each of a block's four columns is.
 const DITHER: [i32; 4] = [0, 8, 0, 6];
 /// The jitter's seed and reach (`fJitterRandSeed`, `fJitterEnvelope`).
@@ -83,15 +179,25 @@ const BLADE_SPREAD: u32 = 31;
 /// second.
 pub type Block = [u16; 8];
 
-/// The dithered palette, a block per grass color and shade.
-pub fn palette() -> &'static [[Block; SHADES]; COLORS] {
-    static PALETTE: OnceLock<Box<[[Block; SHADES]; COLORS]>> = OnceLock::new();
-    PALETTE.get_or_init(|| {
+/// A block per grass color and shade.
+pub type Palette = [[Block; SHADES]; COLORS];
+
+/// The ordinary grass's dithered palette, a block per grass color and
+/// shade.
+pub fn palette() -> &'static Palette {
+    palette_of(Ground::Grass)
+}
+
+/// A preset's dithered palette (0x49c8d3, 0x49e6cf).
+pub fn palette_of(ground: Ground) -> &'static Palette {
+    static PALETTES: [OnceLock<Box<Palette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
+    PALETTES[ground.index()].get_or_init(|| {
+        let [light_green, dark_green, light_brown, dark_brown] = ground.ends();
         let mut p = Box::new([[[0; 8]; SHADES]; COLORS]);
         for (i, row) in p.iter_mut().enumerate() {
             let t = i as f32 / (COLORS - 1) as f32;
-            let light = blend(LIGHT_BROWN, LIGHT_GREEN, t);
-            let dark = blend(DARK_BROWN, DARK_GREEN, t);
+            let light = blend(light_brown, light_green, t);
+            let dark = blend(dark_brown, dark_green, t);
             let shade = |j: i32| rgb565(blend(light, dark, j as f32 / SHADES as f32));
             for (j, block) in row.iter_mut().enumerate() {
                 let j = j as i32;
@@ -156,7 +262,7 @@ impl Random {
 }
 
 /// The sun's angle from the zenith at a time of day (global 4: 0 day, 1
-/// dusk, 2 night, 3 dawn), on an ordinary lot.
+/// dusk, 2 night, 3 dawn), on a lot whose [`Ground`] sets neither flag.
 ///
 /// Signal 0xdd goes out at the end of every load (0x416060) and on each
 /// change of the time of day. The panels' handler passes global 4 to the
@@ -167,9 +273,7 @@ impl Random {
 ///
 /// The grass's constructor sets a float 9 ulps short of the setter's
 /// tenth of π (0x3ea0d973 at 0x49c187, against 0x3ea0d97c), which a lot
-/// drawn without a load would keep; that is not modelled. Lots 28 to 29,
-/// 40 to 42, 46 to 48, 90 to 96 and 99 (global 10) take other terrain
-/// presets (0x4c4648), with other angles; those are not ported either.
+/// drawn without a load would keep; that is not modelled.
 fn latitude(time_of_day: i16) -> f32 {
     let tenths = match time_of_day {
         0 => 0.1,
@@ -260,6 +364,8 @@ pub struct Grass {
     short: Vec<bool>,
     /// The blades of each column of a tile at this zoom, by rank.
     scatter: &'static [Vec<Blade>],
+    /// The lot's ground colors.
+    pub ground: Ground,
 }
 
 /// Cached blade scatters for zooms 1 (far), 2 (medium), and 3 (near).
@@ -361,7 +467,8 @@ impl Grass {
             let h = lot.heights[Lot::cell(lx as usize, ly as usize)];
             std::array::from_fn(|n| i32::from(h[(n + 4 - usize::from(rotation)) & 3]))
         };
-        let table = light_table_at(latitude(lot.time_of_day));
+        let ground = Ground::of(lot.house, lot.time_of_day);
+        let table = light_table_at(ground.latitude(lot.time_of_day));
         let sw = |c: [i32; 4]| lookup(&table, c[0] - c[3], c[1] - c[0]);
         let ne = |c: [i32; 4]| lookup(&table, c[1] - c[2], c[3] - c[2]);
         // The vertices run 1 to the lot's size less one, x outer, each
@@ -500,6 +607,7 @@ impl Grass {
             blades,
             short,
             scatter: cached_scatter(zoom),
+            ground,
         }
     }
 
@@ -534,7 +642,7 @@ impl Grass {
         }
         let lo = select(list, start, 0);
         let hi = select(list, start + count, lo);
-        let palette = widened_palette();
+        let palette = widened_palette(self.ground);
         let is_short = self.short[i];
         let col_h = f64::from(column.height);
         for b in &list[lo..hi] {
@@ -573,7 +681,7 @@ impl Grass {
         }
         let lo = select(list, start, 0);
         let hi = select(list, start + count, lo);
-        let palette = palette();
+        let palette = palette_of(self.ground);
         list[lo..hi]
             .iter()
             .map(|b| {
@@ -596,12 +704,12 @@ impl Grass {
 type WidenedBlock = [[u8; 3]; 8];
 type WidenedPalette = [[WidenedBlock; SHADES]; COLORS];
 
-/// Pre-widened 8-bit RGB copy of [`palette`] so grass drawing avoids
+/// Pre-widened 8-bit RGB copy of [`palette_of`] so grass drawing avoids
 /// per-pixel 5-6-5 unpacking.
-pub(crate) fn widened_palette() -> &'static WidenedPalette {
-    static WIDENED: OnceLock<Box<WidenedPalette>> = OnceLock::new();
-    WIDENED.get_or_init(|| {
-        let src = palette();
+pub(crate) fn widened_palette(ground: Ground) -> &'static WidenedPalette {
+    static WIDENED: [OnceLock<Box<WidenedPalette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
+    WIDENED[ground.index()].get_or_init(|| {
+        let src = palette_of(ground);
         let mut out = Box::new([[[[0u8; 3]; 8]; SHADES]; COLORS]);
         for (dst_c, src_c) in out.iter_mut().zip(src.iter()) {
             for (dst_s, src_s) in dst_c.iter_mut().zip(src_c.iter()) {
@@ -785,15 +893,16 @@ impl Column {
         }
     }
 
-    /// The column's widened 8-bit RGB pixels restricted to screen rows
-    /// `[band_y0, band_y1)`, preserving the exact unbanded dither parity
-    /// `(self.y + self.height + row) & 1`.
+    /// The column's widened 8-bit RGB pixels on `ground` restricted to
+    /// screen rows `[band_y0, band_y1)`, preserving the exact unbanded
+    /// dither parity `(self.y + self.height + row) & 1`.
     pub(crate) fn rows_rgb_in_band(
         &self,
+        ground: Ground,
         band_y0: i32,
         band_y1: i32,
     ) -> impl Iterator<Item = (i32, [[u8; 3]; 4])> + '_ {
-        let palette = widened_palette();
+        let palette = widened_palette(ground);
         let height = self.height.max(0);
         let end = i64::from(self.y) + i64::from(height);
         let start = (i64::from(band_y0) - i64::from(self.y)).clamp(0, i64::from(height)) as i32;
@@ -819,10 +928,15 @@ impl Column {
         })
     }
 
-    /// The column's pixels, top to bottom: each row's screen y and its
-    /// four 5-6-5 pixels.
+    /// The column's pixels on the ordinary grass, top to bottom: each
+    /// row's screen y and its four 5-6-5 pixels.
     pub fn rows(&self) -> impl Iterator<Item = (i32, [u16; 4])> + '_ {
-        let palette = palette();
+        self.rows_on(Ground::Grass)
+    }
+
+    /// The column's pixels on `ground`, as [`Column::rows`].
+    pub fn rows_on(&self, ground: Ground) -> impl Iterator<Item = (i32, [u16; 4])> + '_ {
+        let palette = palette_of(ground);
         let end = i64::from(self.y) + i64::from(self.height);
         (0..self.height.max(0)).map(move |row| {
             let t = step(self.shade, row) >> 8;
@@ -1151,6 +1265,110 @@ mod tests {
         // Wholly off-screen columns draw no rows.
         assert_eq!(col.clipped(20, 600).rows().count(), 0);
         assert_eq!(bottom.clipped(0, 590).rows().count(), 0);
+    }
+
+    #[test]
+    fn a_lots_house_number_picks_its_ground() {
+        // The ranges as 0x4c4648 tests them, sand first.
+        for (house, day, night) in [
+            (27, Ground::Grass, Ground::Grass),
+            (28, Ground::Sand, Ground::SandAfterDark),
+            (29, Ground::Sand, Ground::SandAfterDark),
+            (30, Ground::Grass, Ground::Grass),
+            (39, Ground::Grass, Ground::Grass),
+            (40, Ground::Snow, Ground::SnowAfterDark),
+            (42, Ground::Snow, Ground::SnowAfterDark),
+            (43, Ground::Grass, Ground::Grass),
+            (45, Ground::Grass, Ground::Grass),
+            (46, Ground::Sand, Ground::SandAfterDark),
+            (48, Ground::Sand, Ground::SandAfterDark),
+            (49, Ground::Grass, Ground::Grass),
+            (89, Ground::Grass, Ground::Grass),
+            (90, Ground::Dim, Ground::Dim),
+            (94, Ground::Dim, Ground::Dim),
+            (95, Ground::Autumn, Ground::Autumn),
+            (96, Ground::Autumn, Ground::Autumn),
+            (97, Ground::Grass, Ground::Grass),
+            (98, Ground::Grass, Ground::Grass),
+            (99, Ground::Blue, Ground::Blue),
+            (100, Ground::Grass, Ground::Grass),
+            (5, Ground::Grass, Ground::Grass),
+        ] {
+            assert_eq!(Ground::of(house, 0), day, "{house}");
+            // Dusk, night and dawn all count as after dark.
+            for time in 1..=3 {
+                assert_eq!(Ground::of(house, time), night, "{house} {time}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grounds_palette_runs_between_its_ends() {
+        assert_eq!(palette(), palette_of(Ground::Grass));
+        for ground in [
+            Ground::Grass,
+            Ground::Sand,
+            Ground::SandAfterDark,
+            Ground::Snow,
+            Ground::SnowAfterDark,
+            Ground::Autumn,
+            Ground::Dim,
+            Ground::Blue,
+        ] {
+            let [light_green, _, light_brown, _] = ground.ends();
+            let p = palette_of(ground);
+            assert_eq!(p[31][0][0], rgb565(light_green), "{ground:?}");
+            assert_eq!(p[0][0][0], rgb565(light_brown), "{ground:?}");
+            let widened = widened_palette(ground);
+            assert_eq!(widened[17][40][3], widen(p[17][40][3]), "{ground:?}");
+        }
+        // Autumn's ends (0x49e3f3): the greenest dark end is 0x683c20 one
+        // 128th short, the brownest light end 0x754b28.
+        let autumn = palette_of(Ground::Autumn);
+        assert_eq!(
+            autumn[31][SHADES - 1][0],
+            rgb565(blend(0x907a38, 0x683c20, 127.0 / 128.0))
+        );
+        assert_eq!(autumn[0][0][0], rgb565(0x754b28));
+        assert_ne!(autumn[16][64], palette()[16][64]);
+    }
+
+    #[test]
+    fn only_the_flagged_presets_move_the_sun() {
+        let tenth = |t: f64| (f64::from(std::f32::consts::PI) * t) as f32;
+        for time in -1..=4 {
+            for ground in [Ground::Grass, Ground::Sand, Ground::Snow, Ground::Autumn] {
+                assert_eq!(ground.latitude(time), latitude(time));
+            }
+            assert_eq!(Ground::Blue.latitude(time), tenth(0.1));
+        }
+        assert_eq!(Ground::Dim.latitude(0), tenth(0.1));
+        assert_eq!(Ground::Dim.latitude(1), tenth(0.15));
+        assert_eq!(Ground::Dim.latitude(2), tenth(0.2));
+        assert_eq!(Ground::Dim.latitude(3), tenth(0.15));
+        assert_eq!(Ground::Dim.latitude(4), 0.0);
+        assert_eq!(Ground::Dim.latitude(-1), 0.0);
+        assert_eq!(latitude(2), tenth(0.3));
+    }
+
+    #[test]
+    fn the_grass_takes_its_lots_ground() {
+        let mut autumn = lot(64, 100);
+        autumn.house = 96;
+        let grass = Grass::new(&autumn, &camera(crate::Zoom::Far));
+        assert_eq!(grass.ground, Ground::Autumn);
+        let column = Column {
+            x: 0,
+            y: 0,
+            height: 2,
+            shade: [20 * 256, 0],
+            color: [10 * 256, 0],
+        };
+        let rows: Vec<_> = column.rows_on(Ground::Autumn).collect();
+        assert_eq!(rows[0].1, palette_of(Ground::Autumn)[10][20][0..4]);
+        let wide: Vec<_> = column.rows_rgb_in_band(Ground::Autumn, 0, 2).collect();
+        assert_eq!(wide[0].1[0], widen(rows[0].1[0]));
+        assert_ne!(column.rows().next(), rows.first().copied());
     }
 
     #[test]

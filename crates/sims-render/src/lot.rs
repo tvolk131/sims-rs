@@ -304,6 +304,7 @@ impl Lot {
     pub(crate) fn exact_eq(&self, other: &Self) -> bool {
         self.size == other.size
             && self.time_of_day == other.time_of_day
+            && self.house == other.house
             && self.floor_rotation == other.floor_rotation
             && self.outdoor_light.map(f32::to_bits) == other.outdoor_light.map(f32::to_bits)
             && self.room_lights == other.room_lights
