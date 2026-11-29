@@ -411,7 +411,8 @@ fn for_loop_cursors_are_not_builtin_locals() {
 
 #[test]
 fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
-    // Lint does not look inside a raw body, so an allow over one would be stale.
+    // Lint does not look inside a raw body, so an allow over one would be stale. (A
+    // primitive the lift keeps raw: a breakpoint is written natively since v2.7 Step 3.)
     let source = r#"object "Fable Kiln" {
     guid: 0x7E00_015C;
     #[bhav(id = 4300, locals = 0)]
@@ -422,7 +423,7 @@ fn a_raw_self_loop_keeps_its_comment_without_an_allow() {
         }
         loop {
             raw {
-                breakpoint(invalid_scope: 0xffff, index: -1) pad 0xff;
+                change_suit(index: 0, scope: 2);
             }
         }
     }

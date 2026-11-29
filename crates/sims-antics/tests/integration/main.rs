@@ -50,6 +50,7 @@ mod v2_7_compiler;
 mod v2_7_label_lint;
 mod v2_7_lift_step1;
 mod v2_7_lint_prep;
+mod v2_7_step3;
 mod v2_compiler;
 mod v2_fmt_and_decompile;
 mod v2_lift_panic_and_discard;

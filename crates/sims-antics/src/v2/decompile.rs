@@ -22,7 +22,8 @@ use crate::lift::{format_bhav_labeled_air_with_arities, lift_bhav};
 use crate::node_order::{QuarantinedPin, TreePin, match_tree_pin_quarantined};
 use crate::structure_lift::{
     LiftOptions, StructuredLiftOutcome, lift_bhav_structured_copying_tails,
-    lift_bhav_structured_in_node_order, lift_bhav_structured_with_arities,
+    lift_bhav_structured_in_node_order, lift_bhav_structured_labelled,
+    lift_bhav_structured_with_arities,
 };
 use crate::v2::ast::{is_reserved_type_name, object_type_ident};
 use crate::v2::fmt::format_v2_source;
@@ -365,6 +366,22 @@ pub fn decompile_iff_to_v2_report(
                 if changed || plan.share_large(&model, &generated, &recompiled) {
                     continue;
                 }
+                let Checked {
+                    generated,
+                    recompiled,
+                    checks,
+                    unproven,
+                } = restore_idioms(
+                    &model,
+                    &mut plan,
+                    &mut cache,
+                    Checked {
+                        generated,
+                        recompiled,
+                        checks,
+                        unproven,
+                    },
+                );
                 let generated = read_locals_in_place(&model, &mut plan, generated, &recompiled);
                 let (text, recompiled, checks) = model.type_engine_fields(
                     &generated.text,
@@ -424,6 +441,297 @@ pub fn decompile_iff_to_v2_report(
 
 /// The most builds each stage of [`read_locals_in_place`] takes.
 const LOCAL_READ_BUILDS: usize = 4;
+
+/// The builds [`restore_idioms`] may take, past the round the lift converged on.
+const RESTORE_BUILDS: usize = 24;
+
+/// A round the lift built and checked: its text, its build, and the trees' checks.
+struct Checked {
+    generated: Generated,
+    recompiled: RecompiledFile,
+    checks: BTreeMap<u16, TreeCheck>,
+    unproven: Vec<u16>,
+}
+
+impl Checked {
+    /// How well tree `id` came out: proven identical (2), proven (1) or not (0), and its
+    /// raw statements (fewer is better).
+    fn standing(&self, id: u16) -> (u8, usize) {
+        let rank = if self.unproven.contains(&id) {
+            0
+        } else if matches!(self.checks.get(&id), Some(TreeCheck::Identical)) {
+            2
+        } else {
+            1
+        };
+        (
+            rank,
+            self.generated.raw_counts.get(&id).copied().unwrap_or(0),
+        )
+    }
+}
+
+/// Whether standing `new` is no worse than `old` ([`Checked::standing`]).
+fn no_worse(new: (u8, usize), old: (u8, usize)) -> bool {
+    new.0 >= old.0 && new.1 <= old.1
+}
+
+/// One try of [`restore_idioms`]: statements of a tree written with `drops` in place of
+/// the tree's own, and what they were written with before.
+struct RestoreTry {
+    tree: u16,
+    stmts: Vec<usize>,
+    drops: u8,
+    before: Vec<(usize, Option<u8>)>,
+    locals: Option<u16>,
+}
+
+/// After the lift converged: gives back, statement by statement, the idioms a tree turned
+/// off as a whole ([`Plan::tree_drops`]: the wave 2 and 3 spellings, the extras, named
+/// temps calls). The ladder turns a switch off for the whole tree when one statement's
+/// spelling breaks the build or the proof, and it is never turned back on, although the
+/// statement that broke may be one of many, or a later step may have fixed it.
+///
+/// - Each tree with refused statements ([`Generated::refused`]) that is proven and
+///   idiomatic splits them into halves. A round writes one part of each such tree with no
+///   drops; a part whose tree comes out no worse ([`Checked::standing`]) keeps it, and a
+///   part that does not is split again. A single statement that still breaks tries the
+///   smaller sets of drops (wave 3; wave 3 and temps; wave 2, 3 and temps) before it keeps
+///   the tree's.
+/// - A round that breaks the build undoes every part. The blamed tree's part splits (every
+///   part, when no tree with one is blamed); the others run again as they were. A part
+///   short of locals gets them instead (within the `frame_headroom` limit) and the round
+///   runs again. A round in which a tree with no
+///   part comes out worse drops every part.
+/// - Within [`RESTORE_BUILDS`] builds. When the parts kept were not built together, one
+///   more build checks them; if any tree there is worse than at `base`, `base` stands.
+fn restore_idioms(
+    model: &Model,
+    plan: &mut Plan,
+    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    base: Checked,
+) -> Checked {
+    let mut queues: BTreeMap<u16, std::collections::VecDeque<(Vec<usize>, u8)>> = BTreeMap::new();
+    for (&id, stmts) in &base.generated.refused {
+        let Some(t) = model.tree(id) else {
+            continue;
+        };
+        if t.omitted.is_some()
+            || !plan.level(t).idiomatic()
+            || base.unproven.contains(&id)
+            || plan.tree_drops(id) == 0
+        {
+            continue;
+        }
+        let stmts: Vec<usize> = stmts.iter().copied().collect();
+        let mut queue = std::collections::VecDeque::new();
+        for half in halves(&stmts) {
+            queue.push_back((half, 0));
+        }
+        queues.insert(id, queue);
+    }
+    if queues.is_empty() {
+        return base;
+    }
+    let base_plan = plan.clone();
+    let fingerprint = |plan: &Plan| (plan.restored.clone(), plan.locals.clone());
+    let base_print = fingerprint(plan);
+    let mut standing: BTreeMap<u16, (u8, usize)> = model
+        .trees
+        .iter()
+        .filter(|t| t.omitted.is_none())
+        .map(|t| (t.id, base.standing(t.id)))
+        .collect();
+    // The last build every try of its round was kept from, and what the plan wrote then.
+    let mut last: Option<(_, Checked)> = None;
+    let mut tries: Vec<RestoreTry> = Vec::new();
+    for _ in 0..RESTORE_BUILDS {
+        if tries.is_empty() {
+            for (&id, queue) in &mut queues {
+                let Some((stmts, drops)) = queue.pop_front() else {
+                    continue;
+                };
+                let entry = plan.restored.entry(id).or_default();
+                let before = stmts.iter().map(|&s| (s, entry.insert(s, drops))).collect();
+                tries.push(RestoreTry {
+                    tree: id,
+                    stmts,
+                    drops,
+                    before,
+                    locals: plan.locals.get(&id).copied(),
+                });
+            }
+            if tries.is_empty() {
+                break;
+            }
+        }
+        let tried: Vec<u16> = tries.iter().map(|t| t.tree).collect();
+        let generated = model.generate(plan);
+        let (blamed, built): (Vec<u16>, bool) = match model.compile(&generated.text) {
+            Err(Failure::Air {
+                tree: Some(id),
+                message,
+            }) if message.contains(LOCALS_SHORT) && tried.contains(&id) => {
+                // The idioms given back name locals the header lacks.
+                let fixed = plan.fixed_locals.remove(&id);
+                let grown = plan.grow_locals(model, id, &message);
+                if fixed {
+                    plan.fixed_locals.insert(id);
+                }
+                if grown {
+                    continue;
+                }
+                (vec![id], false)
+            }
+            Err(Failure::Air { tree, .. }) => (tree.into_iter().collect(), false),
+            Err(Failure::V2 { line, .. }) => (
+                line.and_then(|l| generated.tree_at_line(l.saturating_sub(1)))
+                    .into_iter()
+                    .collect(),
+                false,
+            ),
+            Ok(recompiled) => {
+                let (checks, unproven) = model.check_all(&recompiled, cache);
+                let round = Checked {
+                    generated,
+                    recompiled,
+                    checks,
+                    unproven,
+                };
+                let others_hold = standing
+                    .iter()
+                    .all(|(id, &old)| tried.contains(id) || no_worse(round.standing(*id), old));
+                let worse: Vec<u16> = if others_hold {
+                    tried
+                        .iter()
+                        .copied()
+                        .filter(|&id| !no_worse(round.standing(id), standing[&id]))
+                        .collect()
+                } else {
+                    tried.clone()
+                };
+                for &id in tried.iter().filter(|id| !worse.contains(id)) {
+                    standing.insert(id, round.standing(id));
+                }
+                if worse.is_empty() {
+                    tries.clear();
+                    last = Some((fingerprint(plan), round));
+                    continue;
+                }
+                (worse, true)
+            }
+        };
+        // The blamed tree's try splits, or every try when the round blames no tree that has
+        // one. A build that checked keeps the other tries, which it proved no worse; a
+        // build that failed proved nothing, so it undoes them too and they run again as
+        // they were.
+        let split: Vec<u16> = if blamed.iter().any(|id| tried.contains(id)) {
+            blamed
+        } else {
+            tried
+        };
+        for t in std::mem::take(&mut tries) {
+            if built && !split.contains(&t.tree) {
+                continue;
+            }
+            let (tree, stmts, drops) = (t.tree, t.stmts.clone(), t.drops);
+            undo_try(plan, t);
+            let queue = queues.entry(tree).or_default();
+            if !split.contains(&tree) {
+                queue.push_front((stmts, drops));
+            } else if stmts.len() > 1 {
+                for half in halves(&stmts).into_iter().rev() {
+                    queue.push_front((half, 0));
+                }
+            } else if let Some(next) = fewer_drops(plan.tree_drops(tree), drops) {
+                queue.push_front((stmts, next));
+            }
+        }
+    }
+    // Tries still out when the builds ran out are undone.
+    for t in std::mem::take(&mut tries) {
+        undo_try(plan, t);
+    }
+    let now = fingerprint(plan);
+    if let Some((print, round)) = last
+        && print == now
+    {
+        return round;
+    }
+    if now == base_print {
+        return base;
+    }
+    let generated = model.generate(plan);
+    if let Ok(recompiled) = model.compile(&generated.text) {
+        let (checks, unproven) = model.check_all(&recompiled, cache);
+        let round = Checked {
+            generated,
+            recompiled,
+            checks,
+            unproven,
+        };
+        if model
+            .trees
+            .iter()
+            .filter(|t| t.omitted.is_none())
+            .all(|t| no_worse(round.standing(t.id), base.standing(t.id)))
+        {
+            return round;
+        }
+    }
+    *plan = base_plan;
+    base
+}
+
+/// Puts back what try `t` changed in `plan`.
+fn undo_try(plan: &mut Plan, t: RestoreTry) {
+    let entry = plan.restored.entry(t.tree).or_default();
+    for (s, before) in t.before {
+        match before {
+            Some(d) => entry.insert(s, d),
+            None => entry.remove(&s),
+        };
+    }
+    // An empty map would make the plan's fingerprint differ from one that never had it.
+    if entry.is_empty() {
+        plan.restored.remove(&t.tree);
+    }
+    match t.locals {
+        Some(n) => plan.locals.insert(t.tree, n),
+        None => plan.locals.remove(&t.tree),
+    };
+}
+
+/// `stmts` in two halves (one part when it holds a single statement).
+fn halves(stmts: &[usize]) -> Vec<Vec<usize>> {
+    if stmts.len() < 2 {
+        return vec![stmts.to_vec()];
+    }
+    let (a, b) = stmts.split_at(stmts.len() / 2);
+    vec![a.to_vec(), b.to_vec()]
+}
+
+/// The next set of drops a single statement tries after `tried` broke its tree, toward the
+/// tree's own `all`: wave 3, then wave 3 and temps, then wave 2, 3 and temps (each within
+/// `all`, and short of it). `None` once it keeps the tree's.
+fn fewer_drops(all: u8, tried: u8) -> Option<u8> {
+    let mut steps: Vec<u8> = Vec::new();
+    for step in [
+        DROP_WAVE3,
+        DROP_WAVE3 | DROP_TEMPS,
+        DROP_WAVE3 | DROP_WAVE2 | DROP_TEMPS,
+    ] {
+        let d = step & all;
+        if d != 0 && d != all && !steps.contains(&d) {
+            steps.push(d);
+        }
+    }
+    match steps.iter().position(|&d| d == tried) {
+        Some(i) => steps.get(i + 1).copied(),
+        None if tried == 0 => steps.first().copied(),
+        None => None,
+    }
+}
 
 /// The converged lift `generated` (which built `recompiled`) with the statements that read
 /// or write a local the tree leaves by number written as v2 code (`local[N]`) instead of
@@ -879,33 +1187,77 @@ const POLISH_LAYOUT_BUILDS: usize = 8;
 const LOOP_ALLOW: &str = "// antics-lint: allow(unbounded_loop_without_yield): the original's";
 const LOOP_NOTE: &str = "// The original's";
 
-/// `text` with each self-loop's note matching what lint sees: the `allow` the lifter
-/// writes over `loop { f(); }` stays a plain comment where it would suppress nothing (lint
-/// does not look inside a raw body, and a loop that destroys the object ends), and a plain
-/// note becomes the `allow` once polish takes the loop's body out of `raw { }`. Comments
-/// build no bytes, and each note keeps its line.
+/// The size note [`write_frame_allow`] writes over a tree whose original is past lint
+/// `frame_headroom`'s limits, as an `allow` and as a plain comment.
+const SIZE_ALLOW: &str = "// antics-lint: allow(frame_headroom): the original tree is this size";
+const SIZE_NOTE: &str = "// The original tree is this size";
+/// The `allow` over a tree the lift writes past `frame_headroom`'s limits although its
+/// original is within them (a labelled lift copies the nodes it splits).
+const LIFTED_SIZE_ALLOW: &str =
+    "// antics-lint: allow(frame_headroom): the lifted control flow builds to this size";
+
+/// `text` with each lifter note matching what lint sees. Comments build no bytes.
+/// - A self-loop's `allow` over `loop { f(); }` stays a plain comment where it would
+///   suppress nothing (lint does not look inside a raw body, and a loop that destroys the
+///   object ends), and a plain note becomes the `allow` once polish takes the loop's body
+///   out of `raw { }`. Each note keeps its line.
+/// - The same for a size note ([`write_frame_allow`]) over a tree that now builds within
+///   the limits.
+/// - A tree that builds past them although its original does not (a labelled lift with
+///   split nodes) gets its own `allow`, on a new line over its `fn`.
 fn loop_allows(text: String) -> String {
-    use crate::v2::lint::{STALE_LINT_ALLOW, UNBOUNDED_LOOP_WITHOUT_YIELD, lint_v2_source};
+    use crate::v2::lint::{
+        FRAME_HEADROOM, STALE_LINT_ALLOW, UNBOUNDED_LOOP_WITHOUT_YIELD, lint_v2_source,
+    };
     let Ok(found) = lint_v2_source(&text, "decompiled.antics") else {
         return text;
     };
     let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
     let mut changed = false;
+    let mut size_allows = BTreeSet::new();
     for d in found {
+        if d.rule == FRAME_HEADROOM {
+            if let Some(at) = d.line.checked_sub(1)
+                && lines.get(at).is_some_and(|l| {
+                    let l = l.trim_start();
+                    l.starts_with("fn ") || l == "init {" || l == "main {"
+                })
+            {
+                size_allows.insert(at);
+            }
+            continue;
+        }
         // The note's line: the allow's own, or the one above the loop lint points at.
-        let (at, from, to) = match d.rule {
-            STALE_LINT_ALLOW => (d.line.checked_sub(1), LOOP_ALLOW, LOOP_NOTE),
-            UNBOUNDED_LOOP_WITHOUT_YIELD => (d.line.checked_sub(2), LOOP_NOTE, LOOP_ALLOW),
+        let (at, notes): (_, &[(&str, &str, &str)]) = match d.rule {
+            STALE_LINT_ALLOW => (
+                d.line.checked_sub(1),
+                &[
+                    (LOOP_ALLOW, LOOP_NOTE, "loops on itself"),
+                    (SIZE_ALLOW, SIZE_NOTE, ""),
+                ],
+            ),
+            UNBOUNDED_LOOP_WITHOUT_YIELD => (
+                d.line.checked_sub(2),
+                &[(LOOP_NOTE, LOOP_ALLOW, "loops on itself")],
+            ),
             _ => continue,
         };
         let Some(line) = at.and_then(|at| lines.get_mut(at)) else {
             continue;
         };
         let note = line.trim_start();
-        if note.starts_with(from) && note.ends_with("loops on itself") {
+        if let Some((from, to, _)) = notes
+            .iter()
+            .find(|(from, _, end)| note.starts_with(from) && note.ends_with(end))
+        {
             *line = line.replacen(from, to, 1);
             changed = true;
         }
+    }
+    for &at in size_allows.iter().rev() {
+        let indent = lines[at].len() - lines[at].trim_start().len();
+        lines.insert(at, format!("{}{LIFTED_SIZE_ALLOW}", &lines[at][..indent]));
+        changed = true;
     }
     if changed { lines.join("\n") } else { text }
 }
@@ -3337,7 +3689,19 @@ impl Model {
                         tree.structured = true;
                         text
                     }
-                    _ => labeled,
+                    // Control flow the clean structurer gives up on gets labelled loops and
+                    // blocks; it has no other branch order and no tails to copy.
+                    _ => match lift_bhav_structured_labelled(
+                        &tree.original,
+                        opts,
+                        Some(&lift_arities),
+                    ) {
+                        StructuredLiftOutcome::Lifted(text) => {
+                            tree.structured = true;
+                            text
+                        }
+                        _ => labeled,
+                    },
                 };
             let Some(lift) = ordered_lift(&text) else {
                 tree.lifted = text.lines().map(str::to_owned).collect();
@@ -5896,7 +6260,14 @@ fn for_each_core<'a>(
     else {
         return None;
     };
-    let Stmt::While { cond, body, .. } = w else {
+    // A labelled loop keeps its label: a jump inside may name it.
+    let Stmt::While {
+        cond,
+        body,
+        label: None,
+        ..
+    } = w
+    else {
         return None;
     };
     // `None`: v2 PR F's zero-local form, with `stack_obj` itself as the cursor.
@@ -5969,7 +6340,9 @@ fn hoisted_self_save(body: &[Stmt], lifted: &[String]) -> Option<(i16, usize)> {
                     count(then_body, saved, n);
                     count(else_body, saved, n);
                 }
-                Stmt::While { body, .. } | Stmt::Loop { body, .. } => count(body, saved, n),
+                Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
+                    count(body, saved, n);
+                }
                 _ => {}
             }
         }
@@ -5994,6 +6367,21 @@ fn assigned_to(s: &Stmt, scope: u8, index: i16) -> Option<&OperandRef> {
     }
 }
 
+/// Whether `rest` may start a value builtin's setup ([`Translator::value_builtin`]): a
+/// distance read, possibly after a stack-object save and move, or a job-data level store.
+fn value_builtin_shape(rest: &[Stmt]) -> bool {
+    let distance = |s: Option<&Stmt>| {
+        matches!(s, Some(Stmt::Primitive { prim, .. })
+            if matches!(unpadded(prim), PrimitiveCall::GetDistanceTo { .. }))
+    };
+    distance(rest.first())
+        || distance(rest.get(2))
+        || rest
+            .iter()
+            .take(2)
+            .any(|s| assigned_to(s, 8, 0).is_some() || assigned_to(s, 8, 1).is_some())
+}
+
 fn walk_stmts(body: &[Stmt], f: &mut impl FnMut(&Stmt)) {
     for s in body {
         f(s);
@@ -6006,10 +6394,55 @@ fn walk_stmts(body: &[Stmt], f: &mut impl FnMut(&Stmt)) {
                 walk_stmts(then_body, f);
                 walk_stmts(else_body, f);
             }
-            Stmt::While { body, .. } | Stmt::Loop { body, .. } => walk_stmts(body, f),
+            Stmt::While { body, .. } | Stmt::Loop { body, .. } | Stmt::Block { body, .. } => {
+                walk_stmts(body, f);
+            }
             _ => {}
         }
     }
+}
+
+/// The labels `s` jumps to without defining them: a raw block holding `s` would jump out of
+/// itself, which v2 refuses.
+fn escaped_labels(s: &Stmt) -> BTreeSet<String> {
+    fn walk(body: &[Stmt], defined: &mut Vec<String>, out: &mut BTreeSet<String>) {
+        for s in body {
+            match s {
+                Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    walk(then_body, defined, out);
+                    walk(else_body, defined, out);
+                }
+                Stmt::While { body, label, .. } | Stmt::Loop { body, label, .. } => {
+                    defined.extend(label.clone());
+                    walk(body, defined, out);
+                    if label.is_some() {
+                        defined.pop();
+                    }
+                }
+                Stmt::Block { body, label, .. } => {
+                    defined.push(label.clone());
+                    walk(body, defined, out);
+                    defined.pop();
+                }
+                Stmt::Break {
+                    label: Some(label), ..
+                }
+                | Stmt::Continue {
+                    label: Some(label), ..
+                } if !defined.contains(label) => {
+                    out.insert(label.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(std::slice::from_ref(s), &mut Vec::new(), &mut out);
+    out
 }
 
 fn count_stmts(body: &[Stmt]) -> usize {
@@ -6574,6 +7007,7 @@ impl Level {
     }
 }
 
+#[derive(Clone)]
 struct Plan {
     /// Tree ID -> level.
     styles: BTreeMap<u16, Level>,
@@ -6661,7 +7095,22 @@ struct Plan {
     /// Whether [`read_locals_in_place`] writes unnamed locals as `local[N]` too, after its
     /// reads-only stage.
     local_writes: bool,
+    /// Tree ID -> statement -> the drops ([`DROP_WAVE3`] ..) that statement is written
+    /// with in place of the tree's own ([`Plan::tree_drops`]): what [`restore_idioms`]
+    /// gave back statement by statement once the lift converged.
+    restored: BTreeMap<u16, BTreeMap<usize, u8>>,
 }
+
+/// A statement written without the wave 3 spellings ([`Plan::pre_wave3`]).
+const DROP_WAVE3: u8 = 1;
+/// A statement written without the wave 2 spellings ([`Plan::pre_wave2`]).
+const DROP_WAVE2: u8 = 2;
+/// A statement written without the extra idioms ([`Plan::plain`]).
+const DROP_EXTRAS: u8 = 4;
+/// A statement whose temps calls to trees with arguments stay raw ([`Plan::temps_raw`]).
+const DROP_TEMPS: u8 = 8;
+/// The statement key of what a tree writes outside its statements (its header, its locals).
+const OUTSIDE_STMTS: usize = usize::MAX;
 
 /// `compiled` with the nodes that run alike merged (`share_tails`), or `None` when nothing
 /// merges.
@@ -6768,7 +7217,36 @@ impl Plan {
             raw_local_reads: BTreeSet::new(),
             raw_local_writes: BTreeSet::new(),
             local_writes: false,
+            restored: BTreeMap::new(),
         }
+    }
+
+    /// The idiom switches tree `id` has turned off as a whole ([`DROP_WAVE3`] ..).
+    fn tree_drops(&self, id: u16) -> u8 {
+        let mut drops = 0;
+        if self.pre_wave3.contains(&id) {
+            drops |= DROP_WAVE3;
+        }
+        if self.pre_wave2.contains(&id) {
+            drops |= DROP_WAVE2;
+        }
+        if self.plain.contains(&id) {
+            drops |= DROP_EXTRAS;
+        }
+        if self.temps_raw.contains(&id) {
+            drops |= DROP_TEMPS;
+        }
+        drops
+    }
+
+    /// The idiom switches statement `stmt` of tree `id` is written without: the tree's,
+    /// unless [`Self::restored`] gave the statement its own.
+    fn stmt_drops(&self, id: u16, stmt: usize) -> u8 {
+        self.restored
+            .get(&id)
+            .and_then(|r| r.get(&stmt))
+            .copied()
+            .unwrap_or_else(|| self.tree_drops(id))
     }
 
     /// Whether tree `t` is written `#[context(inherit)]` this round.
@@ -7387,6 +7865,9 @@ struct Generated {
     variant_lines: std::ops::Range<usize>,
     /// 0-based lines holding the `strings` members.
     strings_lines: std::ops::Range<usize>,
+    /// Tree ID -> the statements that wanted an idiom the tree has turned off as a whole
+    /// ([`Plan::tree_drops`]): what [`restore_idioms`] may give back.
+    refused: BTreeMap<u16, BTreeSet<usize>>,
 }
 
 struct Out {
@@ -7464,6 +7945,7 @@ impl Model {
         let mut named_plain = BTreeSet::new();
         let mut saves_dropped = BTreeSet::new();
         let mut literal_compares = BTreeSet::new();
+        let mut refused = BTreeMap::new();
         out.line("// Decompiled by `sims-antics lift --v2`.");
         if self.behavioral {
             for line in BEHAVIORAL_HEADER {
@@ -7709,8 +8191,15 @@ impl Model {
                         let mut builtin_locals = 0;
                         let wave2 = !plan.pre_wave2.contains(&t.id);
                         let wave3 = wave2 && !plan.pre_wave3.contains(&t.id);
+                        // Statement ids count in pre-order, as `walk_stmts` visits them.
+                        let mut stmt = 0;
                         walk_stmts(body, &mut |s| {
-                            let local = builtin_local(s, wave2, wave3);
+                            // A statement given its idioms back declares the locals they
+                            // name.
+                            let drops = plan.stmt_drops(t.id, stmt);
+                            stmt += 1;
+                            let own2 = drops & (DROP_WAVE2 | DROP_EXTRAS) == 0;
+                            let local = builtin_local(s, own2, own2 && drops & DROP_WAVE3 == 0);
                             // A local only a wave 2 (wave 3) spelling names is that
                             // spelling's, even when the spelling is not written:
                             // `drop_wave2` (`drop_wave3`) drops the pin.
@@ -7779,6 +8268,10 @@ impl Model {
                         ranges: &mut stmt_ranges,
                         loop_depth: 0,
                         in_handler: false,
+                        handler_depth: 0,
+                        for_depth: 0,
+                        labels: Vec::new(),
+                        raw_escapes: BTreeSet::new(),
                         hoisted_save: hoisted_self_save(body, &t.lifted)
                             .filter(|_| !plan.saves_kept.contains(&t.id)),
                         hoisted_used: 0,
@@ -7795,6 +8288,8 @@ impl Model {
                         local_read: std::cell::Cell::new(false),
                         local_write: std::cell::Cell::new(false),
                         stack_moves: sim && assigns_stack_obj(body),
+                        cur: std::cell::Cell::new(OUTSIDE_STMTS),
+                        refused: std::cell::RefCell::new(BTreeSet::new()),
                     };
                     if named_locals > 0 && (plain_names || tr.extra()) {
                         // `#[slot]` pins each word the builtins address by number; the
@@ -7848,6 +8343,10 @@ impl Model {
                     }
                     if tr.local_write.get() {
                         local_writes.insert(t.id);
+                    }
+                    let tree_refused = tr.refused.take();
+                    if !tree_refused.is_empty() {
+                        refused.insert(t.id, tree_refused);
                     }
                 }
                 _ => {
@@ -7985,6 +8484,7 @@ impl Model {
             literal_compares,
             variant_lines,
             strings_lines,
+            refused,
         }
     }
 }
@@ -8089,7 +8589,7 @@ fn write_frame_allow(out: &mut Out, original: &BhavChunk) {
     if original.instructions.len() > crate::v2::lint::FRAME_NODE_WARN
         || original.locals > crate::v2::lint::FRAME_LOCAL_WARN
     {
-        out.line("// antics-lint: allow(frame_headroom): the original tree is this size");
+        out.line(SIZE_ALLOW);
     }
 }
 
@@ -8225,6 +8725,14 @@ struct Translator<'a> {
     loop_depth: usize,
     /// Inside an `animate(...) |event| { ... }` handler, where `param[0]` is `event`.
     in_handler: bool,
+    /// How many animation handlers enclose the statement being written.
+    handler_depth: usize,
+    /// The labelled loops and blocks being written, innermost last, each with the
+    /// [`handler_depth`](Self::handler_depth) it sits at (a jump may not leave a handler).
+    labels: Vec<(String, usize)>,
+    /// The labels written raw code jumps to: the construct each names must go raw with it,
+    /// since a label does not reach into a `raw { }` block.
+    raw_escapes: BTreeSet<String>,
     /// The local the tree's first statement saves `stack_obj` into, when that save exists
     /// only for `for` loops to restore from (v2 writes its own save for them), and how many
     /// loops restore from it.
@@ -8239,6 +8747,8 @@ struct Translator<'a> {
     /// The binding of the innermost `for` loop whose cursor is `stack_obj` itself: inside it,
     /// the stack object's cells are the binding's (`o.data[i]`, `p.person[i]`).
     cursor: Option<String>,
+    /// How many `for` loops enclose the statement being written.
+    for_depth: usize,
     /// Number of leading frame slots declared for builtins with named local operands.
     named_locals: u16,
     /// The tree names its locals although it is written without the extra idioms (see
@@ -8263,6 +8773,12 @@ struct Translator<'a> {
     /// `stack_obj.attr[i]` / `stack_obj.slot[i]` (the same operands), since `self` would
     /// name another object after the assignment (lint `stack_obj_clobber_after_self`).
     stack_moves: bool,
+    /// The statement being written (its pre-order index), or [`OUTSIDE_STMTS`]: whose
+    /// switches the idiom gates read ([`Plan::stmt_drops`]).
+    cur: std::cell::Cell<usize>,
+    /// The statements an idiom gate refused for the tree's own switches
+    /// ([`Generated::refused`]).
+    refused: std::cell::RefCell<BTreeSet<usize>>,
 }
 
 /// The person word `fame` names.
@@ -8289,11 +8805,32 @@ impl Translator<'_> {
     /// and one the checker cannot prove would cost the whole tree its style, so a tree that
     /// is not proven with them is retried without them before it moves down a style.
     fn extra(&self) -> bool {
-        if self.plan.plain.contains(&self.tree.id) {
+        if self.dropped(DROP_EXTRAS) {
             return false;
         }
         self.extras.set(true);
         true
+    }
+
+    /// Whether the statement being written is written without `drop` ([`DROP_WAVE3`] ..).
+    /// A statement the tree's own switches refuse is noted, for [`restore_idioms`].
+    fn dropped(&self, drop: u8) -> bool {
+        let cur = self.cur.get();
+        let restored = self
+            .plan
+            .restored
+            .get(&self.tree.id)
+            .and_then(|r| r.get(&cur));
+        match restored {
+            Some(drops) => drops & drop != 0,
+            None if self.plan.tree_drops(self.tree.id) & drop != 0 => {
+                if cur != OUTSIDE_STMTS {
+                    self.refused.borrow_mut().insert(cur);
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// [`Self::extra`] for the wave 2 spellings (`?`, joined arms, `.remove()`,
@@ -8302,7 +8839,7 @@ impl Translator<'_> {
     /// changes, named temps calls), noting that one is written. A tree one of them breaks is
     /// written without all of them ([`Plan::drop_wave2`]) before it loses the older extras.
     fn wave2(&self) -> bool {
-        if self.plan.pre_wave2.contains(&self.tree.id) || !self.extra() {
+        if self.dropped(DROP_WAVE2) || !self.extra() {
             return false;
         }
         self.wave2_used.set(true);
@@ -8314,7 +8851,7 @@ impl Translator<'_> {
     /// wave 2 switch: a tree one of them breaks is written without them
     /// ([`Plan::drop_wave3`]) before it loses the wave 2 spellings.
     fn wave3(&self) -> bool {
-        if self.plan.pre_wave3.contains(&self.tree.id) || !self.wave2() {
+        if self.dropped(DROP_WAVE3) || !self.wave2() {
             return false;
         }
         self.wave3_used.set(true);
@@ -8363,11 +8900,64 @@ impl Translator<'_> {
         }
         self.raw.extend(lines);
         self.raw_count += 1;
+        self.raw_escapes.extend(escaped_labels(s));
+    }
+
+    /// Writes labelled construct `s` (statement `id`) with `write`, which writes its head,
+    /// body and `}` inside the label's scope; writes `s` raw instead when raw code inside
+    /// jumps to the label.
+    fn labelled(
+        &mut self,
+        id: usize,
+        s: &Stmt,
+        label: &str,
+        out: &mut Out,
+        write: impl FnOnce(&mut Self, &mut Out),
+    ) {
+        self.flush_raw(out);
+        let lines = out.lines.len();
+        let indent = out.indent;
+        let ranges = self.ranges.len();
+        let raw_count = self.raw_count;
+        let hoisted_used = self.hoisted_used;
+        let escapes = self.raw_escapes.clone();
+        self.labels.push((label.to_owned(), self.handler_depth));
+        write(self, out);
+        self.labels.pop();
+        if self.raw_escapes.contains(label) {
+            out.lines.truncate(lines);
+            out.indent = indent;
+            self.ranges.truncate(ranges);
+            self.raw_count = raw_count;
+            self.hoisted_used = hoisted_used;
+            self.raw_escapes = escapes;
+            self.raw.clear();
+            self.next_id = id + count_stmts(std::slice::from_ref(s));
+            self.emit_raw(s);
+        }
+    }
+
+    /// Whether `panic!()` (and `f(..)?`) may stand for `return error;` here. In an
+    /// animation's event handler, a closure, only with no cleanup around it: there the two
+    /// expand byte for byte the same (#532), and the `for` loops' `stack_obj` restores are
+    /// the cleanups a lift writes.
+    fn may_panic(&self) -> bool {
+        !self.in_handler || (self.for_depth == 0 && self.wave3())
+    }
+
+    /// `break 'label;` / `continue 'label;` when v2 can jump there from here.
+    fn labelled_jump(&self, keyword: &str, label: &str) -> Option<String> {
+        let &(_, depth) = self.labels.iter().rev().find(|(l, _)| l == label)?;
+        (depth == self.handler_depth).then(|| format!("{keyword} '{label};"))
     }
 
     fn block(&mut self, body: &[Stmt], out: &mut Out) {
+        let outer = self.cur.get();
         let mut i = 0;
         while i < body.len() {
+            // The idioms a statement writes (or a run of statements folded into one) are
+            // switched by the first statement's own switches.
+            self.cur.set(self.next_id);
             if let Some(used) = self.for_each_loop(&body[i..], out) {
                 i += used;
                 continue;
@@ -8383,6 +8973,7 @@ impl Translator<'_> {
             self.stmt(&body[i], out);
             i += 1;
         }
+        self.cur.set(outer);
     }
 
     /// Records the output lines `start..` as idiomatic statement `id`.
@@ -8442,7 +9033,7 @@ impl Translator<'_> {
                     None
                 };
                 if let Some((negated, then)) = after
-                    && !self.in_handler
+                    && self.may_panic()
                     && (id + 1..id + count_stmts(std::slice::from_ref(s)))
                         .all(|c| !self.forced_raw(c))
                     && let Some(c) = self.cond(cond)
@@ -8477,106 +9068,30 @@ impl Translator<'_> {
                     self.constant_ladder(id, start, out);
                 }
             }
-            Stmt::While { cond, body, .. } => {
-                let animate = self.animate_loop(cond, body.is_empty());
-                let handler = animate.is_some();
-                let header = match animate {
-                    Some(prim) if body.is_empty() => {
-                        self.flush_raw(out);
-                        let start = out.lines.len();
-                        out.line(format!("{prim};"));
-                        self.record(id, start, out);
-                        return;
-                    }
-                    Some(prim) => format!("{prim} |event| {{"),
-                    None => match self.cond(cond) {
-                        Some(c) => format!("while {c} {{"),
-                        None => {
-                            self.emit_raw(s);
-                            skip_children(self);
-                            return;
-                        }
-                    },
-                };
-                self.flush_raw(out);
+            Stmt::While {
+                cond, body, label, ..
+            } => match label {
+                Some(l) => self.labelled(id, s, l, out, |me, out| {
+                    me.write_while(id, s, cond, body, Some(l), out);
+                }),
+                None => self.write_while(id, s, cond, body, None, out),
+            },
+            Stmt::Loop { body, label, .. } => match label {
+                Some(l) => self.labelled(id, s, l, out, |me, out| {
+                    me.write_loop(id, body, Some(l), out);
+                }),
+                None => self.write_loop(id, body, None, out),
+            },
+            Stmt::Block { body, label, .. } => self.labelled(id, s, label, out, |me, out| {
                 let start = out.lines.len();
-                out.line(header);
+                out.line(format!("'{label}: {{"));
                 out.indent += 1;
-                self.loop_depth += 1;
-                let outer_handler = self.in_handler;
-                self.in_handler |= handler;
-                self.block(body, out);
-                self.in_handler = outer_handler;
-                self.loop_depth -= 1;
-                self.flush_raw(out);
+                me.block(body, out);
+                me.flush_raw(out);
                 out.indent -= 1;
                 out.line("}");
-                self.record(id, start, out);
-            }
-            Stmt::Loop { body, .. } => {
-                self.flush_raw(out);
-                // A primitive whose true branch is itself: the original's own loop (a
-                // breakpoint trap, for one), which runs until the VM errors the object out.
-                // A comparison with both branches back to itself (`if dec_gt(..) {}`) loops
-                // the same way; a comparison never yields.
-                let self_compare = |c: &Condition| match c {
-                    Condition::Compare { .. } => true,
-                    Condition::Not(c) => matches!(c.as_ref(), Condition::Compare { .. }),
-                    _ => false,
-                };
-                let allow = match body.as_slice() {
-                    [
-                        Stmt::Primitive {
-                            prim,
-                            branches: None,
-                            ..
-                        },
-                    ] => {
-                        out.line(if matches!(unpadded(prim), PrimitiveCall::Breakpoint { .. }) {
-                            "// antics-lint: allow(unbounded_loop_without_yield): the original's breakpoint loops on itself"
-                        } else {
-                            "// antics-lint: allow(unbounded_loop_without_yield): the original's node loops on itself"
-                        });
-                        Some(out.lines.len() - 1)
-                    }
-                    [
-                        Stmt::If {
-                            cond,
-                            then_body,
-                            else_body,
-                            ..
-                        },
-                    ] if then_body.is_empty() && else_body.is_empty() && self_compare(cond) => {
-                        out.line(
-                            "// antics-lint: allow(unbounded_loop_without_yield): the original's node loops on itself",
-                        );
-                        Some(out.lines.len() - 1)
-                    }
-                    _ => None,
-                };
-                let start = out.lines.len();
-                out.line("loop {");
-                out.indent += 1;
-                self.loop_depth += 1;
-                self.block(body, out);
-                self.loop_depth -= 1;
-                self.flush_raw(out);
-                out.indent -= 1;
-                out.line("}");
-                // Lint does not look inside a raw body, so an allow over one suppresses
-                // nothing (`stale_lint_allow`): it stays a plain comment, on the same line
-                // (statement ranges count lines).
-                if let Some(at) = allow
-                    && out.lines[at + 1..].iter().any(|l| l.trim() == "raw {")
-                {
-                    out.lines[at] = out.lines[at].replacen(
-                        "antics-lint: allow(unbounded_loop_without_yield): the",
-                        "The",
-                        1,
-                    );
-                }
-                self.record(id, start, out);
-            }
+                me.record(id, start, out);
+            }),
             _ => match self.simple(s) {
                 Some(text) => {
                     self.flush_raw(out);
@@ -8587,6 +9102,132 @@ impl Translator<'_> {
                 None => self.emit_raw(s),
             },
         }
+    }
+
+    /// `while` statement `id` (or an animation's handler loop), `'label:` when it has one.
+    fn write_while(
+        &mut self,
+        id: usize,
+        s: &Stmt,
+        cond: &Condition,
+        body: &[Stmt],
+        label: Option<&str>,
+        out: &mut Out,
+    ) {
+        let skip_children = |me: &mut Self| me.next_id = id + count_stmts(std::slice::from_ref(s));
+        let animate = self.animate_loop(cond, body.is_empty());
+        let handler = animate.is_some();
+        let header = match animate {
+            Some(prim) if body.is_empty() => {
+                self.flush_raw(out);
+                let start = out.lines.len();
+                out.line(format!("{prim};"));
+                self.record(id, start, out);
+                return;
+            }
+            Some(_) if label.is_some() => {
+                self.emit_raw(s);
+                skip_children(self);
+                return;
+            }
+            Some(prim) => format!("{prim} |event| {{"),
+            None => match self.cond(cond) {
+                Some(c) => match label {
+                    Some(l) => format!("'{l}: while {c} {{"),
+                    None => format!("while {c} {{"),
+                },
+                None => {
+                    self.emit_raw(s);
+                    skip_children(self);
+                    return;
+                }
+            },
+        };
+        self.flush_raw(out);
+        let start = out.lines.len();
+        out.line(header);
+        out.indent += 1;
+        self.loop_depth += 1;
+        let outer_handler = self.in_handler;
+        self.in_handler |= handler;
+        self.handler_depth += usize::from(handler);
+        self.block(body, out);
+        self.handler_depth -= usize::from(handler);
+        self.in_handler = outer_handler;
+        self.loop_depth -= 1;
+        self.flush_raw(out);
+        out.indent -= 1;
+        out.line("}");
+        self.record(id, start, out);
+    }
+
+    /// `loop` statement `id`, `'label:` when it has one.
+    fn write_loop(&mut self, id: usize, body: &[Stmt], label: Option<&str>, out: &mut Out) {
+        self.flush_raw(out);
+        // A primitive whose true branch is itself: the original's own loop (a
+        // breakpoint trap, for one), which runs until the VM errors the object out.
+        // A comparison with both branches back to itself (`if dec_gt(..) {}`) loops
+        // the same way; a comparison never yields.
+        let self_compare = |c: &Condition| match c {
+            Condition::Compare { .. } => true,
+            Condition::Not(c) => matches!(c.as_ref(), Condition::Compare { .. }),
+            _ => false,
+        };
+        let allow = match body {
+            [
+                Stmt::Primitive {
+                    prim,
+                    branches: None,
+                    ..
+                },
+            ] => {
+                out.line(if matches!(unpadded(prim), PrimitiveCall::Breakpoint { .. }) {
+                        "// antics-lint: allow(unbounded_loop_without_yield): the original's breakpoint loops on itself"
+                    } else {
+                        "// antics-lint: allow(unbounded_loop_without_yield): the original's node loops on itself"
+                    });
+                Some(out.lines.len() - 1)
+            }
+            [
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                },
+            ] if then_body.is_empty() && else_body.is_empty() && self_compare(cond) => {
+                out.line(
+                        "// antics-lint: allow(unbounded_loop_without_yield): the original's node loops on itself",
+                    );
+                Some(out.lines.len() - 1)
+            }
+            _ => None,
+        };
+        let start = out.lines.len();
+        out.line(match label {
+            Some(l) => format!("'{l}: loop {{"),
+            None => "loop {".to_owned(),
+        });
+        out.indent += 1;
+        self.loop_depth += 1;
+        self.block(body, out);
+        self.loop_depth -= 1;
+        self.flush_raw(out);
+        out.indent -= 1;
+        out.line("}");
+        // Lint does not look inside a raw body, so an allow over one suppresses
+        // nothing (`stale_lint_allow`): it stays a plain comment, on the same line
+        // (statement ranges count lines).
+        if let Some(at) = allow
+            && out.lines[at + 1..].iter().any(|l| l.trim() == "raw {")
+        {
+            out.lines[at] = out.lines[at].replacen(
+                "antics-lint: allow(unbounded_loop_without_yield): the",
+                "The",
+                1,
+            );
+        }
+        self.record(id, start, out);
     }
 
     /// `if a op b { return true; } else { return false; }` as `return a op b;`, and the
@@ -8760,6 +9401,9 @@ impl Translator<'_> {
         self.block(then_body, out);
         self.flush_raw(out);
         out.indent -= 1;
+        // The `else if` condition is the nested `if`'s, written with its own switches.
+        let outer = self.cur.get();
+        self.cur.set(self.next_id);
         if let [
             Stmt::If {
                 cond,
@@ -8779,9 +9423,11 @@ impl Translator<'_> {
             let inner_start = out.lines.len();
             out.line(format!("}} else if {c} {{"));
             self.if_rest(inner_id, inner_start, inner_then, inner_else, out);
+            self.cur.set(outer);
             self.record(id, start, out);
             return;
         }
+        self.cur.set(outer);
         if !else_body.is_empty() {
             out.line("} else {");
             out.indent += 1;
@@ -9209,7 +9855,16 @@ impl Translator<'_> {
     /// Folds the setup and result store of a value builtin within one structured block.
     fn value_builtin(&mut self, rest: &[Stmt], out: &mut Out) -> Option<usize> {
         let id = self.next_id;
-        if self.plan.plain.contains(&self.tree.id) || self.forced_raw(id) {
+        // Not even looked for in a statement without the extras: the reads below note what
+        // they name.
+        if self.forced_raw(id) {
+            return None;
+        }
+        if self.plan.stmt_drops(self.tree.id, id) & DROP_EXTRAS != 0 {
+            // Noted as refused when it may be one, so the extras can be given back.
+            if value_builtin_shape(rest) {
+                self.dropped(DROP_EXTRAS);
+            }
             return None;
         }
         let (used, text) = self.job_data(rest).or_else(|| self.distance_to(rest))?;
@@ -9564,7 +10219,9 @@ impl Translator<'_> {
             &mut self.cursor,
             stack_cursor.then(|| format!("{var_name}{suffix}")),
         );
+        self.for_depth += 1;
         self.block(body, out);
+        self.for_depth -= 1;
         self.cursor = outer_cursor;
         self.sims_loop = outer_sims;
         self.loop_depth -= 1;
@@ -9681,11 +10338,13 @@ impl Translator<'_> {
             Stmt::Return {
                 target: Target::Error,
                 ..
-            } if !self.in_handler => Some("panic!();".to_owned()),
+            } if self.may_panic() => Some("panic!();".to_owned()),
             Stmt::Return {
                 target: Target::ReturnFalse,
                 ..
             } => Some("return false;".to_owned()),
+            Stmt::Break { label: Some(l), .. } => self.labelled_jump("break", l),
+            Stmt::Continue { label: Some(l), .. } => self.labelled_jump("continue", l),
             Stmt::Break { .. } if self.loop_depth > 0 => Some("break;".to_owned()),
             Stmt::Continue { .. } if self.loop_depth > 0 => Some("continue;".to_owned()),
             Stmt::Call {
@@ -9743,7 +10402,7 @@ impl Translator<'_> {
             // them through locals into the same temps (frame storage is not compared there).
             if let Some(&arity) = self.model.literal_calls.get(&id)
                 && self.model.behavioral
-                && !self.plan.temps_raw.contains(&self.tree.id)
+                && !self.dropped(DROP_TEMPS)
                 && self.wave2()
             {
                 self.temps_named.set(true);
@@ -10012,6 +10671,33 @@ impl Translator<'_> {
                         .or_else(|| self.extra().then(|| self.prim_stmt(call)).flatten())
                 }
                 PrimitiveCall::StopAllSounds { .. } if self.extra() => self.prim_stmt(call),
+                // #532's `breakpoint(.., padN:)`: bytes 4 to 7, after an invalid scope word
+                // or with no operand.
+                PrimitiveCall::Breakpoint {
+                    cond: OperandRef::Direct(Operand { scope: 7, index: 1 }),
+                }
+                | PrimitiveCall::BreakpointInvalidScope { .. }
+                    if self.wave3() =>
+                {
+                    let (head, [i0, i1], [s0, s1]) = match call.as_ref() {
+                        PrimitiveCall::BreakpointInvalidScope { scope, index } => (
+                            format!("invalid_scope: {scope:#06x}, index: {index}, "),
+                            index.to_le_bytes(),
+                            scope.to_le_bytes(),
+                        ),
+                        PrimitiveCall::Breakpoint {
+                            cond: OperandRef::Direct(Operand { scope: 7, index: 1 }),
+                        } => (String::new(), 1i16.to_le_bytes(), 7u16.to_le_bytes()),
+                        _ => return None,
+                    };
+                    let base = [i0, i1, s0, s1, 0, 0, 0, 0];
+                    let operands = apply_operand_pad(15, base, pad).ok()?;
+                    if operands[..4] != base[..4] {
+                        return None;
+                    }
+                    let pads = pad_options(&operands, &base);
+                    Some(format!("breakpoint({head}{})", pads.join(", ")).replace(", )", ")"))
+                }
                 // The pad covers only bytes the VM reads no differently.
                 _ => self
                     .builtin(p)
@@ -10136,6 +10822,9 @@ impl Translator<'_> {
                 )
             }
             PrimitiveCall::Breakpoint { cond } => format!("breakpoint({})", self.rvalue(cond)?),
+            PrimitiveCall::BreakpointInvalidScope { scope, index } if self.wave3() => {
+                format!("breakpoint(invalid_scope: {scope:#06x}, index: {index})")
+            }
             PrimitiveCall::Random { dst, range } => {
                 let range = self.rvalue(range)?;
                 if range.starts_with("global[") || range.starts_with("world.") {
@@ -10153,6 +10842,37 @@ impl Translator<'_> {
             }
             PrimitiveCall::ShowString { table, index } => {
                 format!("show_string(table: {table}, index: {index})")
+            }
+            // #532's frame-local forms: flag 0x02 reads the object from local N
+            // (`object: local[N]`), flag 0x01 the icon from local M (`icon: local[M]`); an
+            // icon byte the flag leaves unread is `pad4:`.
+            PrimitiveCall::PushInteraction {
+                menu,
+                object_slot,
+                priority,
+                flags,
+                icon_local: LocalRef::Index(icon),
+            } if (flags & 0x02 != 0 || (flags & 0x01 == 0 && *icon != 0)) && self.wave3() => {
+                let object = if flags & 0x02 != 0 {
+                    self.local_word(i16::from(*object_slot), false)?
+                } else {
+                    object_slot.to_string()
+                };
+                let icon = if flags & 0x01 != 0 {
+                    let i = u16::from(*icon);
+                    let name = self
+                        .local_name(i)
+                        .or_else(|| self.local_word(i16::try_from(i).ok()?, false))?;
+                    format!(", icon: {name}")
+                } else if *icon != 0 {
+                    format!(", pad4: {icon}")
+                } else {
+                    String::new()
+                };
+                format!(
+                    "push_interaction(menu: {menu}, object: {object}, priority: {priority}, flags: {}{icon})",
+                    flags & !0x03
+                )
             }
             PrimitiveCall::PushInteraction {
                 menu,
@@ -10453,12 +11173,17 @@ impl Translator<'_> {
                 let addr = o.index as u16;
                 let table = addr >> 7;
                 // v2 code names an entry by path (`Table::entry`); raw `.air` keeps the dot.
-                if table < 64 {
+                let named = if table < 64 {
                     self.model.bcon_path(addr).map(|p| p.replacen('.', "::", 1))
                 } else {
-                    let name = self.model.extern_bcons.get(&addr)?;
-                    Some(format!("library_consts::{name}"))
-                }
+                    self.model
+                        .extern_bcons
+                        .get(&addr)
+                        .map(|name| format!("library_consts::{name}"))
+                };
+                // #532's numbered read, for an address no table names (owner, semi-global
+                // and global tables, 0..=191).
+                named.or_else(|| (table < 192 && self.wave3()).then(|| format!("bcon[{addr}]")))
             }
             10 if o.index == 0 && self.cursor.is_some() => self.cursor.clone(),
             9 if o.index == 0 && self.in_handler => Some("event".to_owned()),
@@ -10485,6 +11210,16 @@ impl Translator<'_> {
                     "sub_index"
                 };
                 Some(format!("{}.{field}", self.definition_handle()?))
+            }
+            // #532's other definition words, read the same way.
+            21 if (0..=107).contains(&o.index) && self.wave3() => Some(format!(
+                "{}.definition[{}]",
+                self.definition_handle()?,
+                o.index
+            )),
+            // The neighborhood data's words (read-only).
+            34 if (1..=15).contains(&o.index) && self.wave3() => {
+                Some(format!("neighborhood.data[{}]", o.index))
             }
             // A field of the job named by `temp[0]` (career) and `temp[1]` (level).
             33 if o.index >= 0 && self.wave2() => Some(format!("job_field({})", o.index)),
@@ -10734,6 +11469,20 @@ impl Translator<'_> {
             (31, _) if i < 8 && self.stack_handle().is_some() && self.wave3() => {
                 format!("stack_obj.person[temp[{i}]]")
             }
+            // #532's cells: the stack object's attribute numbered by `param[i]` (22), and the
+            // running object's type attribute `i` (36).
+            (22, _)
+                if usize::try_from(i).is_ok_and(|i| i < usize::from(self.tree.original.args))
+                    && !(self.in_handler && i == 0)
+                    && self.wave3() =>
+            {
+                format!("stack_obj.attr[param[{i}]]")
+            }
+            (36, _) if self.wave3() => format!("me.type_attr[{i}]"),
+            // The running object's person words and motives, in a lifecycle or self tree
+            // (#532: they lower to the scope-18 and scope-14 cells in every tree context).
+            (18, false) if i <= 255 && self.wave3() => format!("me.person[{i}]"),
+            (14, false) if i <= 255 && self.wave3() => format!("me.motive[{}]", motive_index(i)),
             _ => return None,
         })
     }
@@ -10791,6 +11540,53 @@ fn header_gap(original: &BhavChunk, rebuilt: &BhavChunk) -> Option<String> {
 mod tests {
     use super::*;
     use sims_formats::behavior::Instruction;
+
+    #[test]
+    fn a_tree_built_past_the_node_limit_gets_its_own_size_allow() {
+        // Both trees build past lint's 200-node warning; neither has an allow yet.
+        let body = "            self.attr[0] = 1;\n".repeat(crate::v2::lint::FRAME_NODE_WARN + 1);
+        let text = format!(
+            "object \"Size Allow\" {{\n    guid: 0x7E00_0340;\n    #[id(4096)]\n    init {{\n{body}    }}\n    #[bhav(id = 4300, locals = 0)]\n    fn t() {{\n{body}    }}\n}}\n"
+        );
+        let allowed = loop_allows(text);
+        let lines: Vec<&str> = allowed.lines().map(str::trim).collect();
+        for item in ["init {", "fn t() {"] {
+            let at = lines.iter().position(|l| *l == item).expect(item);
+            assert_eq!(lines[at - 1], LIFTED_SIZE_ALLOW, "{allowed}");
+        }
+    }
+
+    #[test]
+    fn a_restored_part_splits_in_halves() {
+        assert_eq!(halves(&[4]), vec![vec![4]]);
+        assert_eq!(halves(&[1, 5, 9]), vec![vec![1], vec![5, 9]]);
+        assert_eq!(halves(&[1, 5, 9, 12]), vec![vec![1, 5], vec![9, 12]]);
+    }
+
+    #[test]
+    fn a_single_statement_tries_fewer_drops_before_the_trees() {
+        let all = DROP_WAVE3 | DROP_WAVE2 | DROP_EXTRAS | DROP_TEMPS;
+        let mut tried = 0;
+        let mut seen = Vec::new();
+        while let Some(next) = fewer_drops(all, tried) {
+            seen.push(next);
+            tried = next;
+        }
+        assert_eq!(
+            seen,
+            [
+                DROP_WAVE3,
+                DROP_WAVE3 | DROP_TEMPS,
+                DROP_WAVE3 | DROP_WAVE2 | DROP_TEMPS
+            ]
+        );
+        // Each step stays within the tree's own drops and short of them.
+        assert_eq!(fewer_drops(DROP_TEMPS, 0), None);
+        assert_eq!(fewer_drops(DROP_WAVE3 | DROP_TEMPS, 0), Some(DROP_WAVE3));
+        assert_eq!(fewer_drops(DROP_WAVE3 | DROP_TEMPS, DROP_WAVE3), None);
+        assert_eq!(fewer_drops(DROP_EXTRAS, 0), None);
+        assert_eq!(fewer_drops(DROP_WAVE2 | DROP_EXTRAS, 0), Some(DROP_WAVE2));
+    }
 
     #[test]
     fn raw_builtin_blocks_are_spelled_as_builtins() {
