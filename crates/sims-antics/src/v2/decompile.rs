@@ -343,7 +343,8 @@ pub fn decompile_iff_to_v2_report(
                 }
                 if !changed {
                     for &id in &unproven {
-                        changed |= plan.keep_save(id, &generated)
+                        changed |= plan.keep_pads(id, &generated)
+                            || plan.keep_save(id, &generated)
                             || plan.pin_nodes(&model, id, &generated, &recompiled)
                             || plan.keep_layout(&model, id, &generated)
                             || plan.unname_lifecycle_locals(&model, id, &generated)
@@ -366,12 +367,25 @@ pub fn decompile_iff_to_v2_report(
                 if changed || plan.share_large(&model, &generated, &recompiled) {
                     continue;
                 }
+                let converged = Checked {
+                    generated,
+                    recompiled,
+                    checks,
+                    unproven,
+                };
+                settle_pads(&model, &mut plan, &converged);
                 let Checked {
                     generated,
                     recompiled,
                     checks,
                     unproven,
-                } = restore_idioms(
+                } = restore_idioms(&model, &mut plan, &mut cache, converged);
+                let Checked {
+                    generated,
+                    recompiled,
+                    checks,
+                    unproven,
+                } = pads_for_identity(
                     &model,
                     &mut plan,
                     &mut cache,
@@ -442,8 +456,15 @@ pub fn decompile_iff_to_v2_report(
 /// The most builds each stage of [`read_locals_in_place`] takes.
 const LOCAL_READ_BUILDS: usize = 4;
 
-/// The builds [`restore_idioms`] may take, past the round the lift converged on.
+/// The builds [`restore_idioms`] may take, past the round the lift converged on, in strict
+/// mode. More gives back little there (a strict tree must keep its node layout, which most
+/// given-back idioms change): 64 builds gave back 88 more statements in the corpus and took
+/// the slowest object from 51 s to 59 s.
 const RESTORE_BUILDS: usize = 24;
+
+/// [`RESTORE_BUILDS`] in behavioral mode, where most parts are kept: 64 builds gave back 360
+/// more statements in the corpus than 24 (no object worse), for about 6% more lift time.
+const RESTORE_BUILDS_BEHAVIORAL: usize = 64;
 
 /// A round the lift built and checked: its text, its build, and the trees' checks.
 struct Checked {
@@ -503,8 +524,9 @@ struct RestoreTry {
 ///   short of locals gets them instead (within the `frame_headroom` limit) and the round
 ///   runs again. A round in which a tree with no
 ///   part comes out worse drops every part.
-/// - Within [`RESTORE_BUILDS`] builds. When the parts kept were not built together, one
-///   more build checks them; if any tree there is worse than at `base`, `base` stands.
+/// - Within [`RESTORE_BUILDS`] builds ([`RESTORE_BUILDS_BEHAVIORAL`] in behavioral mode).
+///   When the parts kept were not built together, one more build checks them; if any tree
+///   there is worse than at `base`, `base` stands.
 fn restore_idioms(
     model: &Model,
     plan: &mut Plan,
@@ -545,7 +567,12 @@ fn restore_idioms(
     // The last build every try of its round was kept from, and what the plan wrote then.
     let mut last: Option<(_, Checked)> = None;
     let mut tries: Vec<RestoreTry> = Vec::new();
-    for _ in 0..RESTORE_BUILDS {
+    let builds = if model.behavioral {
+        RESTORE_BUILDS_BEHAVIORAL
+    } else {
+        RESTORE_BUILDS
+    };
+    for _ in 0..builds {
         if tries.is_empty() {
             for (&id, queue) in &mut queues {
                 let Some((stmts, drops)) = queue.pop_front() else {
@@ -681,6 +708,89 @@ fn restore_idioms(
     }
     *plan = base_plan;
     base
+}
+
+/// Behavioral mode, once the idioms are given back: the trees that left out `padN:` bytes
+/// ([`Translator::pads`]) and are proven only equivalent get them back when that makes them
+/// identical ([`Plan::keep_pads`]). The bytes change nothing the VM reads, so the tree is
+/// proven either way; with them it may compare byte for byte.
+///
+/// One build writes the bytes in every such tree. A tree that comes out identical keeps
+/// them. When only some do, one more build checks those alone. If any tree is worse than
+/// at `base` in either build, `base` stands.
+fn pads_for_identity(
+    model: &Model,
+    plan: &mut Plan,
+    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    base: Checked,
+) -> Checked {
+    let tried: BTreeSet<u16> = base
+        .generated
+        .pads_omitted
+        .keys()
+        .copied()
+        .filter(|id| matches!(base.checks.get(id), Some(TreeCheck::Equivalent)))
+        .collect();
+    if tried.is_empty() {
+        return base;
+    }
+    let base_pads = plan.keep_pads.clone();
+    let build = |plan: &Plan, cache: &mut BTreeMap<(u16, String, String), TreeCheck>| {
+        let generated = model.generate(plan);
+        let recompiled = model.compile(&generated.text).ok()?;
+        let (checks, unproven) = model.check_all(&recompiled, cache);
+        Some(Checked {
+            generated,
+            recompiled,
+            checks,
+            unproven,
+        })
+    };
+    let holds = |round: &Checked| {
+        model
+            .trees
+            .iter()
+            .filter(|t| t.omitted.is_none())
+            .all(|t| no_worse(round.standing(t.id), base.standing(t.id)))
+    };
+    plan.keep_pads.extend(&tried);
+    let Some(round) = build(plan, cache).filter(|r| holds(r)) else {
+        plan.keep_pads = base_pads;
+        return base;
+    };
+    let kept: BTreeSet<u16> = tried
+        .iter()
+        .copied()
+        .filter(|&id| round.standing(id).0 == 2)
+        .collect();
+    if kept == tried {
+        return round;
+    }
+    plan.keep_pads = base_pads.union(&kept).copied().collect();
+    if kept.is_empty() {
+        return base;
+    }
+    match build(plan, cache).filter(|r| holds(r) && kept.iter().all(|&id| r.standing(id).0 == 2)) {
+        Some(round) => round,
+        None => {
+            plan.keep_pads = base_pads;
+            base
+        }
+    }
+}
+
+/// Behavioral mode, once the lift converges: from now on a statement leaves its `padN:`
+/// bytes out only if it did in `round` ([`Plan::settled_pads`]). The text stays the same.
+/// A statement spelled later ([`restore_idioms`], or [`read_locals_in_place`] naming the
+/// locals a `push_interaction` reads) keeps its bytes. Without them, the build is not the
+/// bytes [`read_locals_in_place`] requires. A tree proven by its bytes
+/// ([`without_unused_operands`] does not ignore pads) may also be proven no longer, and the
+/// stage would give the spelling up. The trees that did leave bytes out are
+/// [`pads_for_identity`]'s.
+fn settle_pads(model: &Model, plan: &mut Plan, round: &Checked) {
+    if model.behavioral {
+        plan.settled_pads = Some(round.generated.pads_omitted.clone());
+    }
 }
 
 /// Puts back what try `t` changed in `plan`.
@@ -7099,6 +7209,12 @@ struct Plan {
     /// with in place of the tree's own ([`Plan::tree_drops`]): what [`restore_idioms`]
     /// gave back statement by statement once the lift converged.
     restored: BTreeMap<u16, BTreeMap<usize, u8>>,
+    /// Behavioral mode: the trees that still write their primitives' `padN:` bytes, since
+    /// the bytes make them identical ([`pads_for_identity`]). Strict mode writes every pad.
+    keep_pads: BTreeSet<u16>,
+    /// Behavioral mode, once the lift converges ([`settle_pads`]): tree ID -> the
+    /// statements that left their `padN:` bytes out then, the only ones that may from now on.
+    settled_pads: Option<BTreeMap<u16, BTreeSet<usize>>>,
 }
 
 /// A statement written without the wave 3 spellings ([`Plan::pre_wave3`]).
@@ -7218,6 +7334,8 @@ impl Plan {
             raw_local_writes: BTreeSet::new(),
             local_writes: false,
             restored: BTreeMap::new(),
+            keep_pads: BTreeSet::new(),
+            settled_pads: None,
         }
     }
 
@@ -7495,6 +7613,14 @@ impl Plan {
         if self.inherit_dropped.remove(&id) {
             self.inherit.insert(id);
         }
+    }
+
+    /// Behavioral mode: writes tree `id`'s `padN:` bytes from now on, when the last round
+    /// left some out. The VM reads none of them, but a check may still compare one (an
+    /// invalid-scope `breakpoint`'s, say), so this is the first thing a tree that is not
+    /// proven gives up. `false` when it left none out.
+    fn keep_pads(&mut self, id: u16, generated: &Generated) -> bool {
+        generated.pads_omitted.contains_key(&id) && self.keep_pads.insert(id)
     }
 
     /// Writes tree `id`'s `if` chains arm by arm from now on, when the last round merged
@@ -7868,6 +7994,9 @@ struct Generated {
     /// Tree ID -> the statements that wanted an idiom the tree has turned off as a whole
     /// ([`Plan::tree_drops`]): what [`restore_idioms`] may give back.
     refused: BTreeMap<u16, BTreeSet<usize>>,
+    /// Behavioral mode: tree ID -> the statements that left out a primitive's `padN:` bytes
+    /// ([`Translator::pads`]).
+    pads_omitted: BTreeMap<u16, BTreeSet<usize>>,
 }
 
 struct Out {
@@ -7946,6 +8075,7 @@ impl Model {
         let mut saves_dropped = BTreeSet::new();
         let mut literal_compares = BTreeSet::new();
         let mut refused = BTreeMap::new();
+        let mut pads_omitted = BTreeMap::new();
         out.line("// Decompiled by `sims-antics lift --v2`.");
         if self.behavioral {
             for line in BEHAVIORAL_HEADER {
@@ -8290,6 +8420,7 @@ impl Model {
                         stack_moves: sim && assigns_stack_obj(body),
                         cur: std::cell::Cell::new(OUTSIDE_STMTS),
                         refused: std::cell::RefCell::new(BTreeSet::new()),
+                        pads_omitted: std::cell::RefCell::new(BTreeSet::new()),
                     };
                     if named_locals > 0 && (plain_names || tr.extra()) {
                         // `#[slot]` pins each word the builtins address by number; the
@@ -8343,6 +8474,10 @@ impl Model {
                     }
                     if tr.local_write.get() {
                         local_writes.insert(t.id);
+                    }
+                    let tree_pads = tr.pads_omitted.take();
+                    if !tree_pads.is_empty() {
+                        pads_omitted.insert(t.id, tree_pads);
                     }
                     let tree_refused = tr.refused.take();
                     if !tree_refused.is_empty() {
@@ -8485,6 +8620,7 @@ impl Model {
             variant_lines,
             strings_lines,
             refused,
+            pads_omitted,
         }
     }
 }
@@ -8779,6 +8915,8 @@ struct Translator<'a> {
     /// The statements an idiom gate refused for the tree's own switches
     /// ([`Generated::refused`]).
     refused: std::cell::RefCell<BTreeSet<usize>>,
+    /// The statements that left out a primitive's `padN:` bytes ([`Self::pads`]).
+    pads_omitted: std::cell::RefCell<BTreeSet<usize>>,
 }
 
 /// The person word `fame` names.
@@ -8797,6 +8935,28 @@ fn pad_options(operands: &[u8; 8], base: &[u8; 8]) -> Vec<String> {
 }
 
 impl Translator<'_> {
+    /// Whether a primitive writes the `padN:` bytes it has (asked only when it has some).
+    /// The VM reads none of them (`apply_operand_pad` refuses any other), so behavioral
+    /// mode leaves them out unless they make the tree identical ([`Plan::keep_pads`]), and,
+    /// once the lift converges, only where they were left out then ([`Plan::settled_pads`]).
+    /// Strict mode compares bytes and keeps them.
+    fn pads(&self) -> bool {
+        let id = self.tree.id;
+        let cur = self.cur.get();
+        if !self.model.behavioral
+            || self.plan.keep_pads.contains(&id)
+            || self
+                .plan
+                .settled_pads
+                .as_ref()
+                .is_some_and(|settled| !settled.get(&id).is_some_and(|stmts| stmts.contains(&cur)))
+        {
+            return true;
+        }
+        self.pads_omitted.borrow_mut().insert(cur);
+        false
+    }
+
     /// Whether the extra idioms are on for this tree, noting that one is written. These are
     /// the PR E spellings (`match`, `inc_lt` / `dec_gt`, `param[n]`, `self.slot[i]`,
     /// `p.person[i]` / `p.kind`, `run_functional`, `set_dynamic_sprite`,
@@ -8893,7 +9053,14 @@ impl Translator<'_> {
         dedent(&lines)
     }
 
-    fn emit_raw(&mut self, s: &Stmt) {
+    /// Writes statement `s` (statement `id`) raw. Whatever its own translation left out of
+    /// it is not written, so its statements' pad omissions are forgotten
+    /// ([`Generated::pads_omitted`]).
+    fn emit_raw(&mut self, id: usize, s: &Stmt) {
+        let end = id + count_stmts(std::slice::from_ref(s));
+        self.pads_omitted
+            .borrow_mut()
+            .retain(|stmt| !(id..end).contains(stmt));
         let mut lines = self.lifted_lines(s);
         if lines.iter().any(|l| l.contains("bcon[")) && self.extra() {
             lines = lines.iter().map(|l| self.model.name_bcons(l)).collect();
@@ -8933,7 +9100,7 @@ impl Translator<'_> {
             self.raw_escapes = escapes;
             self.raw.clear();
             self.next_id = id + count_stmts(std::slice::from_ref(s));
-            self.emit_raw(s);
+            self.emit_raw(id, s);
         }
     }
 
@@ -8991,7 +9158,7 @@ impl Translator<'_> {
         self.next_id += 1;
         let skip_children = |me: &mut Self| me.next_id = id + count_stmts(std::slice::from_ref(s));
         if self.forced_raw(id) {
-            self.emit_raw(s);
+            self.emit_raw(id, s);
             skip_children(self);
             return;
         }
@@ -9056,7 +9223,7 @@ impl Translator<'_> {
                     return;
                 }
                 let Some(c) = self.cond(cond) else {
-                    self.emit_raw(s);
+                    self.emit_raw(id, s);
                     skip_children(self);
                     return;
                 };
@@ -9099,7 +9266,7 @@ impl Translator<'_> {
                     out.line(text);
                     self.record(id, start, out);
                 }
-                None => self.emit_raw(s),
+                None => self.emit_raw(id, s),
             },
         }
     }
@@ -9126,7 +9293,7 @@ impl Translator<'_> {
                 return;
             }
             Some(_) if label.is_some() => {
-                self.emit_raw(s);
+                self.emit_raw(id, s);
                 skip_children(self);
                 return;
             }
@@ -9137,7 +9304,7 @@ impl Translator<'_> {
                     None => format!("while {c} {{"),
                 },
                 None => {
-                    self.emit_raw(s);
+                    self.emit_raw(id, s);
                     skip_children(self);
                     return;
                 }
@@ -10654,7 +10821,7 @@ impl Translator<'_> {
                         return None;
                     }
                     // Without them, the pad covers only bytes the VM reads no differently.
-                    if pads.is_empty() || !self.wave3() {
+                    if pads.is_empty() || !self.wave3() || !self.pads() {
                         return Some(text);
                     }
                     let text = text.strip_suffix(')')?;
@@ -10664,7 +10831,7 @@ impl Translator<'_> {
                 PrimitiveCall::ClearMotiveChanges => {
                     let operands = apply_operand_pad(29, CLEAR_MOTIVE_CHANGES, pad).ok()?;
                     let pads = pad_options(&operands, &CLEAR_MOTIVE_CHANGES);
-                    if !pads.is_empty() && self.wave2() && self.wave3() {
+                    if !pads.is_empty() && self.wave2() && self.wave3() && self.pads() {
                         return Some(format!("clear_motive_changes({})", pads.join(", ")));
                     }
                     self.builtin(p)
@@ -10695,7 +10862,15 @@ impl Translator<'_> {
                     if operands[..4] != base[..4] {
                         return None;
                     }
-                    let pads = pad_options(&operands, &base);
+                    let mut pads = pad_options(&operands, &base);
+                    if !pads.is_empty() && !self.pads() {
+                        if head.is_empty() {
+                            return self
+                                .builtin(p)
+                                .or_else(|| self.extra().then(|| self.prim_stmt(call)).flatten());
+                        }
+                        pads.clear();
+                    }
                     Some(format!("breakpoint({head}{})", pads.join(", ")).replace(", )", ")"))
                 }
                 // The pad covers only bytes the VM reads no differently.
@@ -10864,7 +11039,7 @@ impl Translator<'_> {
                         .local_name(i)
                         .or_else(|| self.local_word(i16::try_from(i).ok()?, false))?;
                     format!(", icon: {name}")
-                } else if *icon != 0 {
+                } else if *icon != 0 && self.pads() {
                     format!(", pad4: {icon}")
                 } else {
                     String::new()
