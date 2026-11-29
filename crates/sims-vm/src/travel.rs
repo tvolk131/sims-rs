@@ -56,8 +56,9 @@
 //!      [`open_destination_for_edit`] + [`crate::lifecycle::save_and_leave_lot`]).
 //!    - Reconciles and resumes the frozen home lot directly from the persisted
 //!      `Saved` snapshot at its exact departure tick and clock with returning
-//!      household travelers placed cleanly at the home curb/portal and zero
-//!      duplicate or orphaned objects, unwrapping `TRVL` back to a normal saved
+//!      household travelers where the departure froze them (a member the lot
+//!      lacks placed at the home curb/portal) and zero duplicate or orphaned
+//!      objects, unwrapping `TRVL` back to a normal saved
 //!      lot in a single atomic checked REDB transaction.
 //!    - Provides checked recovery after crashes, restarts, or halted
 //!      destination lots via [`inspect_active_trip`], [`resume_active_trip`],
@@ -884,7 +885,7 @@ pub struct TravelSession {
     pub funds_at_arrival: i32,
     /// Household MagiCoins (`kind = 7`, `0x99e81bec`) upon arriving at the destination.
     pub magic_coins_at_arrival: i32,
-    /// Leader GUID selected on arrival and re-selected on return home.
+    /// Leader GUID selected on arrival at the destination.
     pub leader_guid: u32,
     /// Every Sim injected onto the destination lot for this trip, in party order.
     pub travelers: Vec<TravelerRecord>,
@@ -3708,8 +3709,8 @@ fn drop_members_who_left(
 ///    (matching `Sims.exe` 1.91, where live visits never overwrite the
 ///    destination lot).
 /// 4. Restores and reconciles the frozen home lot at its exact departure tick,
-///    placing returning household travelers cleanly at the home curb/portal
-///    with updated state and zero duplicate or orphaned objects, and commits
+///    keeping returning household travelers where the departure froze them
+///    (a member the lot lacks goes to the home curb/portal) with updated state and zero duplicate or orphaned objects, and commits
 ///    the reconciled home lot and updated `StoredNeighborhood` in a single
 ///    atomic checked REDB transaction.
 pub fn return_from_destination(
@@ -4271,8 +4272,8 @@ fn return_home(
     //     and 8). Natively the trip home writes them all again (routine 17)
     //     and the Go Downtown plugin's tail on the home lot reads them back
     //     (routines 23 and 21, then 20 and 21 for the companion). That tail
-    //     needs the frozen stack, which the curb placement below drops, so
-    //     the tokens go as the tail would leave them: none. A traveler the
+    //     runs on the frozen stack, but the trip home here does not write
+    //     the tokens again, so they go as the tail would leave them: none. A traveler the
     //     departure did not save keeps its own.
     //     A trip on to another destination keeps the ones routine 17 wrote
     //     again for the next arrival marker.
@@ -6857,9 +6858,11 @@ fn arrive_at_clock(world: &mut World, neighbor: i16) {
 
 /// Restores the frozen home lot snapshot from REDB, reconciles neighborhood
 /// records (`NBRS`, `FAMI`, `NGBH`, `TATT`, `made_characters`, inventories,
-/// MagiCoins, funds), updates and repositions returning household travelers at
-/// the home curb/portal with zero duplicate or orphaned objects, and preserves
-/// the frozen home clock and non-traveling Sims/pets intact.
+/// MagiCoins, funds), updates returning household travelers where the
+/// departure froze them (placing a member the lot lacks at the home
+/// curb/portal) with zero duplicate or orphaned objects, preserves the frozen
+/// home clock and non-traveling Sims/pets intact, and selects as the house
+/// load does.
 #[allow(clippy::too_many_arguments)]
 fn reconcile_frozen_home_lot(
     runtime: StoreRuntime,
@@ -7092,28 +7095,16 @@ fn reconcile_frozen_home_lot(
             home_objects_to_reset,
         )?;
 
-        // Deselect cleanly before repositioning returning travelers so we don't
-        // move an active indicator prematurely or hit 0x446c15 on famous Sims.
-        if let Some(sel) = selected(&world) {
-            if let Some(obj) = world.objects.get_mut(&sel) {
-                obj.selected = false;
-            }
-            let [first, second] = world.indicators;
-            if first != 0 && world.objects.contains_key(&first) {
-                let _ = crate::placement::unlink_off_lot(&mut world, first);
-            }
-            if second != 0 && world.objects.contains_key(&second) {
-                let _ = crate::placement::unlink_off_lot(&mut world, second);
-            }
-            if let Some(slot) = world.globals.get_mut(GLOBAL_SELECTED) {
-                *slot = 0;
-            }
-        }
-
+        // The original reloads the home house as the departure saved it
+        // (0x4f1ae9): a traveler the frozen lot holds comes back where it
+        // left, still in the tree that sent it, whose tail finishes the
+        // return (the Magic Town hole's tree 0x1001 from node 52 calls
+        // Generic Sims Call 42 to select it). Its selection is the house
+        // load's ([`Interpreter::select_resident`], below). Only a member
+        // the frozen lot lacks is made and placed at the curb.
         let anchor = find_arrival_anchor(&world, None);
         let mut used_tiles = BTreeSet::new();
         let mut reconciled_pairs = Vec::new();
-        let mut leader_home_id = None;
         let home_i16 =
             i16::try_from(session.home_house).map_err(|e| TravelError::Lot(e.to_string()))?;
 
@@ -7131,26 +7122,11 @@ fn reconcile_frozen_home_lot(
                         .is_some_and(|o| o.guid == snap.guid && o.person.is_some())
                 })
                 .collect();
-            let person_id = if let Some(primary) = matching.first().copied() {
+            let frozen = matching.first().copied();
+            let person_id = if let Some(primary) = frozen {
                 for extra in matching.drain(1..) {
                     strip_person_for_travel(&interpreter, &mut world, extra)?;
                 }
-                // Release any stale pre-departure object uses / routes / seat
-                // cleanly before moving the returning Sim to the curb.
-                people::clear_person_uses_and_counts(&mut world, primary);
-                if let Some(route) = world.routing.routes.get_mut(&primary) {
-                    route.contexts.clear();
-                }
-                if let Some(person) = world
-                    .objects
-                    .get_mut(&primary)
-                    .and_then(|o| o.person.as_mut())
-                {
-                    person.queue.clear();
-                    person.active = crate::object_uses::no_action();
-                    person.motive_deltas.clear();
-                }
-                let _ = crate::placement::unlink_off_lot(&mut world, primary);
                 primary
             } else {
                 interpreter
@@ -7162,6 +7138,13 @@ fn reconcile_frozen_home_lot(
                         ))
                     })?
             };
+            // The fame the frozen person left with, before its record's
+            // is read back.
+            let frozen_fame = world
+                .objects
+                .get(&person_id)
+                .and_then(|o| o.person.as_ref())
+                .and_then(|p| p.data.get(PERSON_FAME_LEVEL).copied());
 
             interpreter
                 .attach_neighbor(&mut world, person_id)
@@ -7189,25 +7172,30 @@ fn reconcile_frozen_home_lot(
                 }
             }
 
-            let tile_pos = find_free_arrival_position(
-                &interpreter,
-                &mut world,
-                person_id,
-                anchor,
-                &used_tiles,
-            )?;
-            used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
-            place_person_on_tile(&interpreter, &mut world, person_id, tile_pos)?;
-
-            // Reset thread to Main cleanly so returning Sim resumes normal
-            // home-lot autonomy/orders without stale pre-departure frames.
-            interpreter
-                .reset_person_after_purge(&mut world, person_id)
-                .map_err(|e| {
-                    TravelError::Lot(format!(
-                        "resetting returning traveler {person_id} at home curb: {e}"
-                    ))
-                })?;
+            if frozen.is_none() {
+                let tile_pos = find_free_arrival_position(
+                    &interpreter,
+                    &mut world,
+                    person_id,
+                    anchor,
+                    &used_tiles,
+                )?;
+                used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
+                place_person_on_tile(&interpreter, &mut world, person_id, tile_pos)?;
+                interpreter
+                    .reset_person_after_purge(&mut world, person_id)
+                    .map_err(|e| {
+                        TravelError::Lot(format!(
+                            "resetting returning traveler {person_id} at home curb: {e}"
+                        ))
+                    })?;
+            } else if frozen_fame != Some(saved_fame) {
+                // Fame the trip changed is written over the frozen
+                // person's, which queues it for the indicator refresh as
+                // a script's write of word 81 does (0x45391a -> 0x444962),
+                // so a famous Sim that is not selected gets its star.
+                world.indicator_queues.queue_star(person_id);
+            }
 
             // Re-apply returning live motives, skills, fame, outfits, and home flags.
             let home_rows = world.made_outfits.get(&snap.guid).cloned();
@@ -7217,7 +7205,7 @@ fn reconcile_frozen_home_lot(
                 snap,
                 true,
                 saved_fame,
-                Some(home_i16),
+                frozen.is_none().then_some(home_i16),
                 false,
                 true,
             );
@@ -7226,9 +7214,6 @@ fn reconcile_frozen_home_lot(
             if let (Some(mut rows), Some(brought)) = (home_rows, &snap.made_outfits) {
                 rows.extend(brought.clone());
                 world.made_outfits.insert(snap.guid, rows);
-            }
-            if snap.guid == session.leader_guid {
-                leader_home_id = Some(person_id);
             }
             reconciled_pairs.push((snap.guid, person_id));
         }
@@ -7282,21 +7267,22 @@ fn reconcile_frozen_home_lot(
                 .ensure_indicators(&mut world)
                 .map_err(|e| TravelError::Lot(e.to_string()))?;
         }
-        let target_sim = leader_home_id
-            .or_else(|| reconciled_pairs.first().map(|&(_, id)| id))
-            .or_else(|| {
-                world.people.iter().copied().find(|id| {
-                    world
-                        .objects
-                        .get(id)
-                        .is_some_and(|o| o.person.is_some() && family_members.contains(&o.guid))
-                })
-            })
-            .or_else(|| world.people.first().copied())
-            .filter(|_| home_family != 0);
-        if let Some(sim) = target_sim {
-            select_sim_in_world(&interpreter, &mut world, sim)?;
-        }
+        // The end of the house load (0x4f1ae9), as a saved lot's boot
+        // does it: the house is announced, which refreshes the indicators
+        // (a star for fame the trip brought), and a household Sim the
+        // frozen lot has selected stays selected; otherwise the family's
+        // first member is.
+        let target_sim = if home_family != 0 {
+            let _ = interpreter
+                .announce_house(&mut world)
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
+            let funds = world.budget.funds;
+            interpreter
+                .select_resident(&mut world, funds, &family_members)
+                .map_err(|e| TravelError::Lot(e.to_string()))?
+        } else {
+            None
+        };
         if home_family != 0 {
             interpreter
                 .go_live(&mut world)

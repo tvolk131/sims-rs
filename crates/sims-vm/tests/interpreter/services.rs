@@ -323,6 +323,49 @@ fn generic_call_18_and_26_report_controlled_family_state() {
     ));
 }
 
+#[test]
+fn generic_call_42_selects_the_person_temp_0_names() {
+    let run = |fx: &mut Fixture, temp: i16| {
+        fx.add(
+            LAMP_FILE,
+            4096,
+            tree(vec![ins(
+                1,
+                RETURN_TRUE,
+                RETURN_FALSE,
+                [42, 0, 0, 0, 0, 0, 0, 0],
+            )]),
+        );
+        fx.lamp_mut().temps[0] = temp;
+        fx.run_with(LAMP, 4096, 0, &[], 10)
+    };
+    let selected = |fx: &Fixture| fx.world.objects.values().position(|o| o.selected);
+
+    // Lots 21 to 30 let any Sim that is not a visitor (word 32 of 2) be
+    // selected (0x4e989b).
+    let mut fx = Fixture::new();
+    fx.world.globals[10] = 25;
+    let before = fx.world.globals[3];
+    // Temp 0 of 0, or an object that is not a person: nothing.
+    assert_eq!(run(&mut fx, 0), Ok(true));
+    assert_eq!(run(&mut fx, LAMP as i16), Ok(true));
+    assert_eq!(run(&mut fx, 999), Ok(true));
+    assert_eq!(selected(&fx), None);
+    assert_eq!(fx.world.globals[3], before);
+    // The person: selected, through its type's first Sim.
+    assert_eq!(run(&mut fx, SIM as i16), Ok(true));
+    assert!(fx.world.objects[&SIM].selected);
+    assert_eq!(fx.world.globals[3], SIM as i16);
+
+    // On an unzoned lot outside 21 to 30 and 40 to 49, nothing changes.
+    let mut fx = Fixture::new();
+    fx.world.globals[10] = 35;
+    let before = fx.world.globals[3];
+    assert_eq!(run(&mut fx, SIM as i16), Ok(true));
+    assert_eq!(selected(&fx), None);
+    assert_eq!(fx.world.globals[3], before);
+}
+
 fn own(fx: &mut Fixture, object: u16, mode: u8) -> Result<bool, sims_vm::Fault> {
     let file = if object == LAMP { LAMP_FILE } else { SIM_FILE };
     fx.add(
