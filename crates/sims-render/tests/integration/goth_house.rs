@@ -6,7 +6,10 @@
 //! compared with the original is in `docs/decisions/`.
 
 use sha2::{Digest, Sha256};
-use sims_render::{Camera, Canvas, Focus, Lot, Walls, Zoom, draw, open_house};
+use sims_render::{
+    Camera, Canvas, Focus, Highlights, Lot, RenderOptions, Walls, Zoom, draw,
+    draw_lot_with_preview_and_highlights, draw_with, multi_tile_group, open_house,
+};
 use std::path::PathBuf;
 
 /// SHA-256 prefixes of the 16-bit-color images, by zoom, rotation and wall
@@ -118,6 +121,146 @@ fn goth_house_renders_the_same_at_every_zoom_and_rotation() {
         .map(|&(z, r, n, h)| (z, r, n, h.to_string()))
         .collect();
     assert_eq!(found, expected);
+}
+
+#[test]
+fn pointed_objects_draw_through_the_pointer_palette_and_nothing_else_changes() {
+    let Some(root) = install() else {
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut opened = open_house(&root, &house).unwrap();
+    let lot = Lot::from_world(&opened.world)
+        .unwrap()
+        .with_floor_rotation(opened.rotation);
+    let mut camera = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Cutaway,
+        focus: Focus::default(),
+    };
+    camera.center_on(lot.built_center(), [400, 300]);
+    let mut plain = Canvas::new(800, 600, [0, 0, 0]);
+    draw(&opened.world, &lot, &mut opened.assets, &camera, &mut plain);
+    // No highlights: the same picture as `draw`.
+    let mut same = Canvas::new(800, 600, [0, 0, 0]);
+    draw_with(
+        &opened.world,
+        &lot,
+        &mut opened.assets,
+        &camera,
+        RenderOptions::default(),
+        &Highlights::default(),
+        &mut same,
+    );
+    assert_eq!(plain, same);
+    // Point at the object that covers the most pixels, and at a tile of
+    // a multi-tile object if one shows.
+    let mut counts = std::collections::BTreeMap::<u16, usize>::new();
+    for y in 0..600 {
+        for x in 0..800 {
+            if let Some(id) = plain.id_at(x, y) {
+                *counts.entry(id).or_default() += 1;
+            }
+        }
+    }
+    let drawn = |id: &u16| {
+        opened
+            .world
+            .objects
+            .get(id)
+            .is_some_and(|o| o.person.is_none())
+    };
+    let biggest = *counts
+        .iter()
+        .filter(|(id, _)| drawn(id))
+        .max_by_key(|&(id, n)| (*n, std::cmp::Reverse(*id)))
+        .unwrap()
+        .0;
+    let multi = counts
+        .keys()
+        .copied()
+        .filter(drawn)
+        .find(|&id| multi_tile_group(&opened.world, id).len() > 1);
+    let mut highlights = Highlights::default();
+    highlights.point(&opened.world, biggest, false);
+    if let Some(id) = multi {
+        highlights.point(&opened.world, id, false);
+        assert!(multi_tile_group(&opened.world, id).is_subset(&highlights.pointed));
+    }
+    let mut pointed = Canvas::new(800, 600, [0, 0, 0]);
+    draw_with(
+        &opened.world,
+        &lot,
+        &mut opened.assets,
+        &camera,
+        RenderOptions::default(),
+        &highlights,
+        &mut pointed,
+    );
+    // What changed is the pointed objects' pixels, and the few that a
+    // sprite's soft edge drawn after blends over them.
+    let (mut changed, mut over) = (0, 0);
+    for y in 0..600 {
+        for x in 0..800 {
+            let at = (x as usize, y as usize);
+            if plain.pixel_rgb(at.0, at.1) != pointed.pixel_rgb(at.0, at.1) {
+                changed += 1;
+                if !pointed
+                    .id_at(x, y)
+                    .is_some_and(|id| highlights.pointed.contains(&id))
+                {
+                    over += 1;
+                }
+            }
+        }
+    }
+    eprintln!("{changed} pixels changed, {over} under other objects");
+    assert!(changed > 100, "{changed} pixels changed");
+    assert!(
+        over * 20 < changed,
+        "{over} of {changed} under other objects"
+    );
+    // Held as a blocked Buy Mode preview at another object's tile, the
+    // pointed object stays red: the blocked palette comes first.
+    let cursor = *counts
+        .iter()
+        .filter(|(id, _)| drawn(id) && !highlights.pointed.contains(id))
+        .max_by_key(|&(id, n)| (*n, std::cmp::Reverse(*id)))
+        .unwrap()
+        .0;
+    let mut held = Highlights::default();
+    held.point(&opened.world, biggest, false);
+    // The preview draws an object in the hand, off the lot.
+    let mut world = opened.world.clone();
+    for id in &held.pointed {
+        let o = world.objects.get_mut(id).unwrap();
+        o.position[0] = -16;
+        o.position[1] = -16;
+    }
+    let draw_preview = |assets: &mut _, preview, highlights: &Highlights| {
+        let mut canvas = Canvas::new(800, 600, [0, 0, 0]);
+        draw_lot_with_preview_and_highlights(
+            &world,
+            &lot,
+            assets,
+            &camera,
+            (800, 600),
+            preview,
+            RenderOptions::default(),
+            highlights,
+            &mut canvas,
+        );
+        canvas
+    };
+    let none = Highlights::default();
+    let red = draw_preview(&mut opened.assets, Some((cursor, biggest)), &none);
+    let without = draw_preview(&mut opened.assets, None, &none);
+    assert_ne!(red, without, "the preview draws");
+    let pointed_red = draw_preview(&mut opened.assets, Some((cursor, biggest)), &held);
+    assert_eq!(pointed_red, red);
 }
 
 #[test]

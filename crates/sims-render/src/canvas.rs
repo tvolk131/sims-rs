@@ -812,6 +812,21 @@ impl Canvas {
         self.blit(image, at, flip, |_, _, rgb| tint_blocked(rgb), 0, depth);
     }
 
+    /// Draws an image through the original's pointer palette, as an
+    /// object under the pointer or with its menu open draws (object
+    /// `+0x114` bit 0 → draw context `+0x35` at `0x437a9c` → the palette
+    /// at `+0x620` in the blitter, `0x4c7740..0x4c779c`): see
+    /// [`tint_pointed`]. The room's light is not applied.
+    pub fn draw_pointed(
+        &mut self,
+        image: &Image,
+        at: [i32; 2],
+        flip: bool,
+        depth: impl Fn(i32, i32, u8) -> Option<i32>,
+    ) {
+        self.blit(image, at, flip, |_, _, rgb| tint_pointed(rgb), 0, depth);
+    }
+
     /// Draws an image whose light changes from pixel to pixel: `light`
     /// gives it for each image pixel (column, row), as a lamp's pool does
     /// on a floor. Otherwise as [`Canvas::draw_lit`], unflipped.
@@ -1532,6 +1547,50 @@ pub fn tint_blocked([r, g, b]: [u8; 3]) -> [u8; 3] {
     let gray = ((sum * (1.0_f32 / 3.0) * 0.9_f32 + 0.5_f32).trunc() as i32).clamp(0, 255);
     let red = (gray + 0x30).clamp(0, 255);
     quantize565([red as u8, gray as u8, gray as u8])
+}
+
+/// The pointer palette's color (`+0x620`): `0x4b9299` builds it from the
+/// sprite palette with `0x4b9395(1, 1.0, [0x6f0168] = 0.09)`, which puts
+/// each entry through `0x49bbfe(rgb, 1.0, 0.09)` and then into the
+/// display's 16-bit format. `0x49bbfe` lifts the luma of a YUV-like split
+/// by 0.09 (about 23 of 255 on each channel), keeping the chroma:
+///
+/// - `R = r/255` and `G = g/255` are stored as `f32`; `B = b/255` stays on
+///   the x87 stack (`0x49bc47`).
+/// - `Y = (.587G + .299R) + .114B` and `U = .434B - (.146R + .288G)` are
+///   stored as `f32`; `V = (.617R - .517G) - .1B` stays on the stack.
+/// - `Y' = Y·1.0 + 0.09` (`f32` operands), then
+///   `R' = (Y' - .001U) + 1.136V`, `G' = (Y' - .396U) - .578V` and
+///   `B' = (2.041U + Y') - .002V`, each stored `f32`, clamped to `0..=1`
+///   and taken as `(c·255 + 0.5)` truncated.
+///
+/// The level's light plays no part: the blitter picks this palette
+/// instead of the lit one (`0x4c7740..0x4c779c`, `0x4c8262..0x4c82c4`).
+pub fn tint_pointed(rgb: [u8; 3]) -> [u8; 3] {
+    quantize565(lift_luma(rgb, 1.0, f32::from_bits(0x3db8_51ec)))
+}
+
+/// `0x49bbfe(rgb, scale, offset)` on 8-bit color, before the display's
+/// format (see [`tint_pointed`]). The x87's 80-bit values that are not
+/// stored are kept as `f64`.
+pub(crate) fn lift_luma([r, g, b]: [u8; 3], scale: f32, offset: f32) -> [u8; 3] {
+    let k = f32::from_bits(0x3b80_8081); // [0x667664] = 1/255
+    let red = f64::from(f32::from(r) * k);
+    let green = f64::from(f32::from(g) * k);
+    let blue = f64::from(k) * f64::from(b);
+    let y = f64::from((green * 0.587 + red * 0.299 + blue * 0.114) as f32);
+    let u = f64::from((blue * 0.434 - (red * 0.146 + green * 0.288)) as f32);
+    let v = red * 0.617 - green * 0.517 - blue * 0.1;
+    let lifted = y * f64::from(scale) + f64::from(offset);
+    let channel = |c: f64| {
+        let c = f64::from(c as f32).clamp(0.0, 1.0);
+        (c * 255.0 + 0.5) as u8
+    };
+    [
+        channel(lifted - u * 0.001 + v * 1.136),
+        channel(lifted - u * 0.396 - v * 0.578),
+        channel(u * 2.041 + lifted - v * 0.002),
+    ]
 }
 
 /// The original's 32 × 32 × 32 5-bit alpha-blend table (`0x6e5eac`),
@@ -2531,6 +2590,33 @@ impl CanvasBand<'_> {
         pen: Option<u16>,
         depth: impl Fn(i32, i32, u8) -> Option<i32>,
     ) {
+        self.blit_depth_sprite_mapped(
+            image,
+            spans,
+            at,
+            flip,
+            slack,
+            columns,
+            pen,
+            depth,
+            tint_blocked,
+        );
+    }
+
+    /// [`Self::blit_depth_sprite_tinted`] through any palette transform.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn blit_depth_sprite_mapped(
+        &mut self,
+        image: &Image,
+        spans: &RowSpans,
+        at: [i32; 2],
+        flip: bool,
+        slack: i32,
+        columns: Option<[i32; 2]>,
+        pen: Option<u16>,
+        depth: impl Fn(i32, i32, u8) -> Option<i32>,
+        map: impl Fn([u8; 3]) -> [u8; 3],
+    ) {
         let Some((x0, x1, ax, left_skip, _, _)) = clip_x(at[0], image.width, self.width, columns)
         else {
             return;
@@ -2594,7 +2680,7 @@ impl CanvasBand<'_> {
                     if d > i32::from(dd[i]).saturating_add(slack) {
                         continue;
                     }
-                    let rgb = tint_blocked([px[0], px[1], px[2]]);
+                    let rgb = map([px[0], px[1], px[2]]);
                     dd[i] = clamp_depth(d);
                     di[i] = pen;
                     if span.all_opaque || a == 255 {
@@ -2894,6 +2980,30 @@ mod tests {
         );
         assert_eq!(unpack_rgb(c.color[0]), quantize565([156, 108, 108]));
         assert_eq!(c.depth[0], 5);
+    }
+
+    #[test]
+    fn pointer_palette_lifts_luma_as_0x49bbfe() {
+        // `0x49bbfe(rgb, 1.0, 0.09)`: a gray stays gray and gains
+        // trunc(0.09 * 255 + 0.5) = 23; white clamps; the chroma is kept.
+        let offset = f32::from_bits(0x3db8_51ec);
+        assert_eq!(lift_luma([0, 0, 0], 1.0, offset), [23, 23, 23]);
+        assert_eq!(lift_luma([255, 255, 255], 1.0, offset), [255, 255, 255]);
+        assert_eq!(lift_luma([90, 120, 150], 1.0, offset), [113, 143, 173]);
+        assert_eq!(lift_luma([200, 40, 10], 1.0, offset), [223, 63, 33]);
+        assert_eq!(tint_pointed([90, 120, 150]), quantize565([113, 143, 173]));
+        // The room's light plays no part, and the depth rule is the
+        // sprite's.
+        let mut c = Canvas::new(2, 1, [0, 0, 0]);
+        c.draw_pointed(
+            &image(2, 1, [90, 120, 150, 255], None),
+            [0, 0],
+            false,
+            |x, _, _| (x == 0).then_some(5),
+        );
+        assert_eq!(unpack_rgb(c.color[0]), quantize565([113, 143, 173]));
+        assert_eq!(c.depth[0], 5);
+        assert_eq!(unpack_rgb(c.color[1]), [0, 0, 0]);
     }
 
     #[test]

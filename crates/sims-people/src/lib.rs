@@ -31,6 +31,7 @@ pub mod rig;
 pub mod skin;
 pub mod suit;
 pub mod texture;
+pub mod tint;
 
 pub use animation::{Clip, Library};
 pub use appearance::{Body, Outfit, Part};
