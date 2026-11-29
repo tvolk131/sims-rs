@@ -382,6 +382,7 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
             sims: Vec::new(),
             sim_bindings: BTreeSet::new(),
             object_me: false,
+            object_tree: false,
             me_bcon: symbols.bcon_names.contains("me"),
             bound: BTreeSet::new(),
             loop_handles: BTreeSet::new(),
@@ -419,6 +420,8 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
                 .into_iter()
                 .flat_map(|b| b.names.into_iter().map(|(_, n)| n))
                 .collect(),
+            block_const_names: block_const_names(tokens),
+            guid_scope: BTreeMap::new(),
             wide: wide_strings(tokens),
             diags: Vec::new(),
         };
@@ -1828,6 +1831,9 @@ struct FileLinter<'a> {
     /// The body being linted is an object's own tree (no Sim parameter, not `context =
     /// inherit`), where `me` is the object itself.
     object_me: bool,
+    /// The body being linted is an object's own tree, whether or not `me` names a BCON
+    /// table (`object_me` without that condition): `self.` cells are the object's.
+    object_tree: bool,
     /// A file of the set names a BCON table `me`, so `me.x` may read it.
     me_bcon: bool,
     /// The names the body being linted binds itself (`let`s, `for` bindings, non-Sim
@@ -1885,6 +1891,12 @@ struct FileLinter<'a> {
     /// parameters). Parsing substitutes a block constant for its name, so a spelling rooted
     /// at one would read the constant.
     const_names: BTreeSet<String>,
+    /// The names a block `const` (an `if` / `match` selector) or a `const` parameter binds
+    /// anywhere in the file: in its scope such a name is not the file's or object's constant.
+    block_const_names: BTreeSet<String>,
+    /// The file and object constants the body being linted sees by name, with their values
+    /// ([`guid_scope`]).
+    guid_scope: BTreeMap<String, i64>,
     /// Per line, each string literal's column and how many more bytes than characters it
     /// holds: the lexer counts a string's characters, everything else by bytes.
     wide: BTreeMap<usize, Vec<(usize, usize)>>,
@@ -2698,6 +2710,7 @@ impl FileLinter<'_> {
     fn lint_file(&mut self, file: &V2File) {
         for item in &file.items {
             self.air_consts = air_consts(file, &[]);
+            self.guid_scope = guid_scope(file, None);
             self.me_bcon = self.symbols.bcon_names.contains("me");
             match item {
                 V2Item::Fn(f) => self.lint_fn(f),
@@ -2753,6 +2766,7 @@ impl FileLinter<'_> {
                         })
                         .collect();
                     self.air_consts = air_consts(file, &o.members);
+                    self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
                     self.object = None;
                     self.object_template = None;
@@ -2809,6 +2823,7 @@ impl FileLinter<'_> {
             self.sims.push("me".to_owned());
         }
         self.object_me = object_me && !self.me_bcon;
+        self.object_tree = object_me;
     }
 
     /// Records names the body being linted binds itself.
@@ -2853,6 +2868,7 @@ impl FileLinter<'_> {
         self.sims.clear();
         self.sim_bindings.clear();
         self.object_me = false;
+        self.object_tree = false;
         self.bound.clear();
         self.loop_handles.clear();
     }
@@ -4858,6 +4874,9 @@ impl FileLinter<'_> {
         let mut exact: Option<Vec<String>> = Some(Vec::new());
         // Whether a line names a frame word `local[N]` ([`Self::raw_local_form`]).
         let mut local = false;
+        // Whether a line has only the spelling [`Self::raw_local_form`] gives, which stands
+        // only on a build: the block must then name `local[N]`, whose finding has one.
+        let mut built = false;
         for l in &lines {
             let word: String = l
                 .chars()
@@ -4882,12 +4901,15 @@ impl FileLinter<'_> {
                     ((*v2).to_owned(), None)
                 }
                 Some(_) => return,
-                None => match self
-                    .raw_native_form(&word, l)
-                    .or_else(|| self.raw_local_form(l))
-                {
+                None => match self.raw_native_form(&word, l) {
                     Some(form) => form,
-                    None => return,
+                    None => match self.raw_local_form(l) {
+                        Some(form) => {
+                            built = true;
+                            form
+                        }
+                        None => return,
+                    },
                 },
             };
             local |= raw_indexes(l, "local");
@@ -4898,6 +4920,9 @@ impl FileLinter<'_> {
             if !spellings.contains(&v2) {
                 spellings.push(v2);
             }
+        }
+        if built && !local {
+            return;
         }
         let message = "this `raw` block only holds primitives v2 spells natively".to_owned();
         let help = format!("use {}", spellings.join(", "));
@@ -4940,21 +4965,33 @@ impl FileLinter<'_> {
         }
     }
 
-    /// The v2 statement of one raw `.air` line `l` naming a frame word `local[N]` (N 0..=255),
-    /// or `None`: `DST OP SRC` (single spaces apart, as the `.air` printer writes it), where
+    /// The v2 statement of one raw `.air` line `l` of a block naming a frame word `local[N]`
+    /// (N 0..=255), or `None`: `DST OP SRC` (single spaces apart, as the `.air` printer writes
+    /// it), where
     /// - DST is `local[N]`, `temp[0..7]`, a `param[N]` below the tree's compiled argument
-    ///   count, or `stack_obj`; SRC is one of those or a literal (−32768..=32767);
+    ///   count, `stack_obj`, or (v2.7) one of the cells below; SRC is one of those or a
+    ///   literal (−32768..=32767);
     /// - OP is `:=` (v2 `=`), a compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`,
     ///   `|=`, `^=`) or `flag_set` / `flag_clear`, each spelled alike in v2.
     ///
+    /// The cells v2.7 adds, each in the spelling v2 lowers back to it:
+    /// - `global[N]` (N 0..=255) as `world.<name>` where the parser names it (a binding of
+    ///   `global` does not change it), else as itself;
+    /// - `my.attr[N]` / `my.data[N]` (N 0..=255) as `self.` in an object's own tree, or as the
+    ///   running Sim's (`sim.`, `me.`) where it is a Sim: by their typed name where
+    ///   `untyped_engine_field` would ask for one (an `i16` name, writable when written, and
+    ///   on `self.` no state of the object's of that name), else by number;
+    /// - `stack.<field>[N]` as `stack_obj.<field>[N]`: `attr`, `data` and `person` (N
+    ///   0..=255), `motive` (N 0..=15) and, only read, `slot` (N 0..=255; v2's slots are
+    ///   read-only).
+    ///
     /// (`.air` has no `dec_gt` / `inc_lt` statement: they are comparisons, and an `if` /
     /// `while` test or an edge keeps its block raw.) Each spelling is only a candidate: the
-    /// finding stands when the native form builds the same bytes ([`LayoutTrial`]). Nothing is
-    /// spelled when the body rebinds a name the line uses (`temp`, `param`, `stack_obj`).
+    /// block's finding stands when its native form builds the same bytes ([`LayoutTrial`]),
+    /// so a line of none of `local[N]` stands only in a block that names it elsewhere. Nothing
+    /// is spelled when the body rebinds a name the line uses (`temp`, `param`, `stack_obj`,
+    /// `global`, `world`).
     fn raw_local_form(&self, l: &str) -> Option<(String, Option<String>)> {
-        if !raw_indexes(l, "local") {
-            return None;
-        }
         let free = |name: &str| {
             !self.bound.contains(name)
                 && !self.sim_bindings.contains(name)
@@ -4967,19 +5004,78 @@ impl FileLinter<'_> {
                 .strip_suffix(']')?;
             air_literal(inner)
         };
+        let word = |cell: &str, base: &str| index(cell, base).filter(|n| (0..=255).contains(n));
         let args_count = self
             .tree
             .as_ref()
             .and_then(|t| t.frame.as_ref())
             .and_then(|f| f.args);
-        let cell = |c: &str| {
-            index(c, "local").is_some_and(|n| (0..=255).contains(&n))
+        // The v2 spelling of cell `c`, which the line writes when `write`.
+        let cell = |c: &str, write: bool| -> Option<String> {
+            let plain = word(c, "local").is_some()
                 || (free("temp") && index(c, "temp").is_some_and(|n| (0..=7).contains(&n)))
                 || (free("param")
                     && index(c, "param").is_some_and(|n| {
                         args_count.is_some_and(|args| usize::try_from(n).is_ok_and(|n| n < args))
                     }))
-                || (c == "stack_obj" && free("stack_obj"))
+                || (c == "stack_obj" && free("stack_obj"));
+            if plain {
+                return Some(c.to_owned());
+            }
+            if let Some(n) = word(c, "global") {
+                // The parser reads `world.<name>` as `global[N]` whatever `world` is bound
+                // to (`parser::world_global`), so no binding blocks it.
+                let named = crate::v2::parser::WORLD_GLOBALS
+                    .iter()
+                    .find(|(_, i)| i64::from(*i) == n);
+                return match named {
+                    Some((name, _)) => Some(format!("world.{name}")),
+                    None => free("global").then(|| format!("global[{n}]")),
+                };
+            }
+            for field in ["attr", "data"] {
+                let Some(n) = word(c, &format!("my.{field}")) else {
+                    continue;
+                };
+                // `self` is never a binding (v2.4); a Sim name a `let` rebinds is not the Sim.
+                let (root, table) = if self.object_tree {
+                    ("self", SELF_FIELDS)
+                } else {
+                    let sim = self.sims.iter().find(|s| !self.bound.contains(*s))?;
+                    (sim.as_str(), SIM_FIELDS)
+                };
+                // On `self.`, a state of the name reads the state: only where the object's
+                // members (and its template's) are known to declare none.
+                let unshadowed = |name: &str| {
+                    root != "self"
+                        || self
+                            .body_scope
+                            .as_ref()
+                            .is_some_and(|scope| !scope.states.contains(name))
+                };
+                let typed = table.iter().find(|f| {
+                    f.cell == field
+                        && f.index == n
+                        && !f.object_id
+                        && (f.writable || !write)
+                        && unshadowed(f.name)
+                });
+                return Some(match typed {
+                    Some(f) => format!("{root}.{}", f.name),
+                    None => format!("{root}.{field}[{n}]"),
+                });
+            }
+            for field in ["attr", "data", "person", "slot", "motive"] {
+                if let Some(n) = word(c, &format!("stack.{field}")) {
+                    let ok = match field {
+                        "slot" => !write,
+                        "motive" => n <= 15,
+                        _ => true,
+                    };
+                    return (ok && free("stack_obj")).then(|| format!("stack_obj.{field}[{n}]"));
+                }
+            }
+            None
         };
         let mut parts = l.split(' ');
         let (Some(dst), Some(op), Some(src), None) =
@@ -4987,18 +5083,54 @@ impl FileLinter<'_> {
         else {
             return None;
         };
-        let src_ok = cell(src) || air_literal(src).is_some_and(|n| (-32768..=32767).contains(&n));
-        if !(cell(dst) && src_ok) {
-            return None;
-        }
+        let written = cell(dst, true)?;
+        let read = match cell(src, false) {
+            Some(read) => read,
+            None if air_literal(src).is_some_and(|n| (-32768..=32767).contains(&n)) => {
+                src.to_owned()
+            }
+            None => return None,
+        };
         let stmt = match op {
-            ":=" => format!("{dst} = {src};"),
+            ":=" => format!("{written} = {read};"),
             "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear" => {
-                format!("{dst} {op} {src};")
+                format!("{written} {op} {read};")
             }
             _ => return None,
         };
         Some((format!("`{}`", &stmt[..stmt.len() - 1]), Some(stmt)))
+    }
+
+    /// The name of a `const` in scope whose value is the GUID literal `v` (above `0xFFFF`,
+    /// where `magic_guid_literal` would flag the literal), for the v2 statement of a raw
+    /// `set_to_next(.., guid: v, dest: local[N])`: a constant the body sees ([`guid_scope`]:
+    /// the file's, its template's, its own) that it has not rebound, that no block `const`
+    /// or `const` parameter of the file names (it may shadow the constant here), and that is
+    /// no word v2 reads otherwise ([`GUID_NAME_RESERVED`]: `true` is the boolean).
+    /// `GUID_XXXXXXXX` (its hex digits) is preferred, then the first such name in order. The
+    /// statement stands only on a build ([`layout_pins`]), so a name that resolves otherwise
+    /// costs the finding, never its bytes.
+    fn guid_const(&self, v: &str) -> Option<String> {
+        let n = air_literal(v).filter(|n| (0x1_0000..=0xFFFF_FFFF).contains(n))?;
+        // A block `const` or `const` parameter of the name may shadow it: skip the name.
+        let free = |name: &str| {
+            !self.bound.contains(name)
+                && !self.sim_bindings.contains(name)
+                && !self.block_const_names.contains(name)
+                && !GUID_NAME_RESERVED.contains(&name)
+        };
+        let names: Vec<&String> = self
+            .guid_scope
+            .iter()
+            .filter(|(name, value)| **value == n && free(name))
+            .map(|(name, _)| name)
+            .collect();
+        let preferred = format!("GUID_{n:08X}");
+        names
+            .iter()
+            .find(|name| **name == &preferred)
+            .or_else(|| names.first())
+            .map(|name| (*name).clone())
     }
 
     /// The `keep_layout` edit for lifecycle block `m` of an object whose members are
@@ -5088,10 +5220,17 @@ impl FileLinter<'_> {
         if has_comment(block) || block.contains('#') || block.contains("/*") {
             return;
         }
+        // A body lowering walks more than once (a `const` selector's specializations) meets
+        // the block once per copy; its one source edit is one trial (the first copy's: the
+        // build checks the edit against every copy).
+        if self.layout_trials.iter().any(|t| t.at == span) {
+            return;
+        }
         let line = self.lines.get(span.line - 1).copied().unwrap_or_default();
         let indent = &line[..line.len() - line.trim_start().len()];
         self.layout_trials.push(LayoutTrial {
             at: span,
+            object: self.object.clone(),
             native: Fix {
                 start,
                 end,
@@ -5277,12 +5416,23 @@ impl FileLinter<'_> {
                     });
                 (ok && dest).then(|| {
                     if local_dest {
-                        // `.air` reads `into:` as `dest:`, the only key v2 takes.
+                        // `.air` reads `into:` as `dest:`, the only key v2 takes; a GUID
+                        // takes the name of a constant of its value in scope.
                         let args: Vec<String> = args
                             .iter()
-                            .map(|a| match a.split_once(':') {
+                            .enumerate()
+                            .map(|(i, a)| match a.split_once(':') {
                                 Some((k, v)) if k.trim() == "into" => {
                                     format!("dest: {}", v.trim())
+                                }
+                                Some((k, v)) if k.trim() == "guid" => {
+                                    match self.guid_const(v.trim()) {
+                                        Some(name) => format!("guid: {name}"),
+                                        None => (*a).to_owned(),
+                                    }
+                                }
+                                None if i > 0 => {
+                                    self.guid_const(a).unwrap_or_else(|| (*a).to_owned())
                                 }
                                 _ => (*a).to_owned(),
                             })
@@ -6060,16 +6210,76 @@ struct LayoutTrial {
     /// For a block naming `local[N]`, the finding: it is reported only when the trial builds
     /// the same bytes ([`FileLinter::raw_local_form`]).
     finding: Option<LintDiagnostic>,
+    /// The object whose body the block is in (`None` for a module tree, which every object
+    /// may build): see [`layout_pins`]'s joint rounds.
+    object: Option<String>,
 }
 
-/// The most `keep_layout` trials one file may take (each takes up to two builds).
+/// Words a constant may be named but v2 reads as something else in an argument:
+/// [`FileLinter::guid_const`] skips them.
+const GUID_NAME_RESERVED: &[&str] = &[
+    "true",
+    "false",
+    "self",
+    "me",
+    "my",
+    "sim",
+    "world",
+    "global",
+    "local",
+    "temp",
+    "param",
+    "stack",
+    "stack_obj",
+    "guid",
+    "none",
+    "some",
+    "None",
+    "Some",
+    "if",
+    "else",
+    "match",
+    "let",
+    "const",
+    "return",
+    "loop",
+    "while",
+    "for",
+    "in",
+    "break",
+    "continue",
+    "raw",
+    "fn",
+    "tree",
+];
+
+/// The most `keep_layout` trials one file may take of each kind (each takes up to two
+/// builds): trials with their own finding (a block naming `local[N]`), and the others.
 const LAYOUT_BUDGET: usize = 8;
 
-/// `manual_raw_has_builtin` with `keep_layout`: for each trial (in source order, within
-/// [`LAYOUT_BUDGET`]), the native form is built alone, and when it does not build the same
-/// bytes, with the pin. When only the pinned form builds the same bytes, the finding's help
-/// says so. Each block is tried on its own, as the finding stands on its own. A trial's own
-/// finding (a block naming `local[N]`) is added when either form builds the same bytes.
+/// The most joint rounds [`layout_pins`] builds (one build each) for the findings of blocks
+/// naming `local[N]`, before (and apart from) [`LAYOUT_BUDGET`].
+const JOINT_LAYOUT_ROUNDS: usize = 8;
+
+/// `manual_raw_has_builtin` with `keep_layout`.
+///
+/// First (v2.7), the trials with their own finding (a block naming `local[N]`) in an
+/// object's body are built in joint rounds, within [`JOINT_LAYOUT_ROUNDS`]: round `r`
+/// rewrites the `r`-th such block (in source order) of each object, so no two rewrites of a
+/// round are in one object. One object's trees are not built apart: lowering takes facts of
+/// the whole object (how calls stage their arguments, which text a tree may read), so a
+/// rewrite in one tree can change another's bytes. Objects lower apart, so when a round
+/// builds the same bytes, each of its blocks does alone, and their findings stand (with no
+/// pin). A round that builds other bytes proves nothing of any one block of it (but a lone
+/// one, which then built other bytes alone): its blocks go on to the single trials. A module
+/// tree, which any object may build, has no round.
+///
+/// Then the other trials, in source order, are built alone, and when that does not build the
+/// same bytes, with the pin: within [`LAYOUT_BUDGET`] for those with their own finding, and
+/// [`LAYOUT_BUDGET`] again for the others (whose finding is reported regardless, and gains
+/// the pin's advice), so new candidates never take the budget the advice had. When only the
+/// pinned form builds the same bytes, the help says so. A trial's own finding is added when
+/// either form builds the same bytes.
 ///
 /// The trial findings left untried (past the budget, or when the file's pack config does
 /// not read): an `allow` of them is not stale.
@@ -6079,18 +6289,12 @@ fn layout_pins(
     trials: &[LayoutTrial],
     diags: &mut Vec<LintDiagnostic>,
 ) -> Vec<LintDiagnostic> {
-    let untried = |from: usize| -> Vec<LintDiagnostic> {
-        trials
-            .iter()
-            .skip(from)
-            .filter_map(|t| t.finding.clone())
-            .collect()
-    };
+    let findings = || trials.iter().filter_map(|t| t.finding.clone()).collect();
     if trials.is_empty() {
         return Vec::new();
     }
     let Some(builds_same) = same_bytes(input, original) else {
-        return untried(0);
+        return findings();
     };
     let builds = |fixes: Vec<Fix>| {
         let p = Pending {
@@ -6114,8 +6318,54 @@ fn layout_pins(
         };
         apply_fixes(&input.source, std::iter::once(&p)).is_some_and(|s| builds_same(&s))
     };
-    for t in trials.iter().take(LAYOUT_BUDGET) {
-        let pinned = if builds(vec![t.native.clone()]) {
+    let mut rounds: Vec<Vec<usize>> = Vec::new();
+    let mut taken: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, t) in trials.iter().enumerate() {
+        let (Some(_), Some(object)) = (&t.finding, &t.object) else {
+            continue;
+        };
+        let r = taken.entry(object.as_str()).or_insert(0);
+        if *r == rounds.len() {
+            rounds.push(Vec::new());
+        }
+        rounds[*r].push(i);
+        *r += 1;
+    }
+    // Whether the trial's block built the same bytes in a round, and whether it built other
+    // bytes alone (a round of one block).
+    let mut stands = vec![false; trials.len()];
+    let mut alone_failed = vec![false; trials.len()];
+    for round in rounds.iter().take(JOINT_LAYOUT_ROUNDS) {
+        if builds(round.iter().map(|&i| trials[i].native.clone()).collect()) {
+            for &i in round {
+                stands[i] = true;
+            }
+        } else if let [i] = round[..] {
+            alone_failed[i] = true;
+        }
+    }
+    diags.extend(
+        trials
+            .iter()
+            .zip(&stands)
+            .filter(|(_, s)| **s)
+            .filter_map(|(t, _)| t.finding.clone()),
+    );
+    // The single trials' budgets: of the trials with their own finding, and of the others.
+    let mut budgets = [LAYOUT_BUDGET, LAYOUT_BUDGET];
+    let mut left = Vec::new();
+    for (i, t) in trials.iter().enumerate() {
+        // A lone block that built other bytes, with no pin to try, is settled.
+        if stands[i] || (alone_failed[i] && t.pin.is_none()) {
+            continue;
+        }
+        let budget = &mut budgets[usize::from(t.finding.is_none())];
+        if *budget == 0 {
+            left.extend(t.finding.clone());
+            continue;
+        }
+        *budget -= 1;
+        let pinned = if !alone_failed[i] && builds(vec![t.native.clone()]) {
             false
         } else if let Some(pin) = &t.pin
             && builds(vec![t.native.clone(), pin.clone()])
@@ -6149,7 +6399,7 @@ fn layout_pins(
             help.push_str(&advice);
         }
     }
-    untried(LAYOUT_BUDGET)
+    left
 }
 
 /// The help's advice for a pin in a tree's `#[bhav(..)]`.
@@ -8106,6 +8356,40 @@ fn bcon_names(label: &str) -> Vec<String> {
     names
 }
 
+/// The constants a body of object `o` (or a module body, for `None`) sees by name, with their
+/// values: the file's, then its template's, then its own, each hiding the ones before. The
+/// constants of a template another file declares are unknown here; one may hide a file
+/// constant with another value, and then the finding's build (always checked, see
+/// [`FileLinter::guid_const`]) builds other bytes and drops it.
+fn guid_scope(file: &V2File, o: Option<&ObjectDecl>) -> BTreeMap<String, i64> {
+    let consts = |members: &[ObjectMember], out: &mut BTreeMap<String, i64>| {
+        for m in members {
+            if let ObjectMember::Const(c) = m {
+                out.insert(c.name.clone(), c.value);
+            }
+        }
+    };
+    let mut out = BTreeMap::new();
+    for item in &file.items {
+        if let V2Item::Const(c) = item {
+            out.insert(c.name.clone(), c.value);
+        }
+    }
+    let Some(o) = o else {
+        return out;
+    };
+    if let Some((t, _)) = &o.from_template
+        && let Some(template) = file.items.iter().find_map(|i| match i {
+            V2Item::Template(d) if d.name == *t => Some(d),
+            _ => None,
+        })
+    {
+        consts(&template.members, &mut out);
+    }
+    consts(&o.members, &mut out);
+    out
+}
+
 /// The constants a `raw` block in an item with `members` may name: the file's and the
 /// members' `const`s, and the BCON entries (`TABLE.entry`) of the members' tables and of
 /// the file's and members' `extern bcon`s.
@@ -8212,6 +8496,26 @@ fn selector_words(
         }
     }
     false
+}
+
+/// The names of the block `const` bindings (their value an `if` / `match` selector) and
+/// `const` parameters in `tokens`; a file or object `const` takes a plain value.
+fn block_const_names(tokens: &[crate::v2::lexer::Token]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for b in const_bindings(tokens) {
+        let Some(&(last, _)) = b.names.last() else {
+            continue;
+        };
+        let selector = tokens[last..]
+            .iter()
+            .position(|t| matches!(t.kind, TokenKind::Assign))
+            .and_then(|k| tokens.get(last + k + 1))
+            .is_some_and(|t| matches!(&t.kind, TokenKind::Ident(w) if w == "if" || w == "match"));
+        if b.param || selector {
+            out.extend(b.names.into_iter().map(|(_, n)| n));
+        }
+    }
+    out
 }
 
 /// Every `const` declaration, block binding and `const` parameter in `tokens`.
