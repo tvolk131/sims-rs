@@ -4271,10 +4271,16 @@ fn return_home(
     //     routine 21 took the motives and words, and left the clock (GUIDs 7
     //     and 8). Natively the trip home writes them all again (routine 17)
     //     and the Go Downtown plugin's tail on the home lot reads them back
-    //     (routines 23 and 21, then 20 and 21 for the companion). That tail
-    //     runs on the frozen stack, but the trip home here does not write
-    //     the tokens again, so they go as the tail would leave them: none. A traveler the
-    //     departure did not save keeps its own.
+    //     (routines 23 and 21, then 20 and 21 for the companion). The
+    //     frozen caller keeps that tail, but the port cannot tell it from a
+    //     request the API made with nothing behind it: the persisted trip
+    //     does not record where the trip was asked. So the return does the
+    //     tail's token work here, and the tokens go as the tail would leave
+    //     them: none. The tail, when it runs, finds none. Routine 21 then
+    //     restores nothing (the traveler keeps its live motives, not the
+    //     tokens' whole numbers), and routine 20 takes a kind-3 token only
+    //     where a count above 1 was left. A traveler the departure did not
+    //     save keeps its own.
     //     A trip on to another destination keeps the ones routine 17 wrote
     //     again for the next arrival marker.
     //     A traveler a hop leaves on the lot keeps what its inventory
@@ -5461,8 +5467,9 @@ fn travel_on(
 /// (0x45098a) restores the companion from its saved-state tokens (the Go
 /// Downtown plugin's n90, the Vacation plugin's n89). Both run in the lot
 /// update the tail runs in, so they draw from the lot's stream. The
-/// caller's temps are put back afterwards: the port places it from its
-/// live state, without the frozen stack the tail ran on.
+/// caller's temps are put back afterwards: the port runs them at the
+/// return, before the frozen stack's own tail (which then finds the token
+/// taken; see step 2b of the return).
 ///
 /// Returns the neighbor ids whose inventories the routines wrote: the
 /// caller's, and the companion's when routine 21 ran.
@@ -7159,17 +7166,25 @@ fn reconcile_frozen_home_lot(
                 .get(PERSON_FAME_LEVEL)
                 .copied()
                 .unwrap_or(0);
-            if let Some(person) = world
+            if let Some(f) = world
                 .objects
                 .get_mut(&person_id)
                 .and_then(|o| o.person.as_mut())
+                .and_then(|p| p.data.get_mut(PERSON_FAME_LEVEL))
             {
-                if let Some(f) = person.data.get_mut(PERSON_FAME_LEVEL) {
-                    *f = saved_fame;
-                }
-                if let Some(d) = person.data.get_mut(PERSON_DATE) {
-                    *d = 0;
-                }
+                *f = saved_fame;
+            }
+            // The date is cleared. Written over a frozen person's date, that
+            // queues the date indicator's refresh as a script's write of
+            // word 77 does (0x4448a6), so the marker leaves the other Sim.
+            let date = world
+                .objects
+                .get_mut(&person_id)
+                .and_then(|o| o.person.as_mut())
+                .and_then(|p| p.data.get_mut(PERSON_DATE))
+                .map(|d| std::mem::replace(d, 0));
+            if let Some(date) = date.filter(|&d| d != 0 && frozen.is_some()) {
+                world.indicator_queues.queue_date(person_id, date);
             }
 
             if frozen.is_none() {
@@ -7263,6 +7278,12 @@ fn reconcile_frozen_home_lot(
                 &residents_before,
             )
             .map_err(|e| TravelError::Lot(e.to_string()))?;
+            // A house keeps global 3 but not the mark (see
+            // [`Interpreter::announce_house`]): a visitor the frozen lot
+            // had selected is not selected after the load.
+            interpreter
+                .select(&mut world, None)
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
             let _ = interpreter
                 .ensure_indicators(&mut world)
                 .map_err(|e| TravelError::Lot(e.to_string()))?;
@@ -7893,11 +7914,17 @@ fn strip_person_for_travel_deferred(
     let target = i32::from(id_i16);
     let mut people_to_reset = Vec::new();
     let mut objects_to_reset = Vec::new();
+    // A type another of its people still has stays: stripping a duplicate
+    // leaves the code the one kept runs.
+    let type_remains = world
+        .objects
+        .iter()
+        .any(|(&other, object)| other != id && object.guid == deleted_guid);
     let deleted_types: BTreeSet<i16> = world
         .types
         .iter()
         .filter_map(|(&ty, &guid)| {
-            if guid == deleted_guid
+            if (guid == deleted_guid && !type_remains)
                 || crate::interpreter::object_definition(interpreter.catalog, world, guid).is_none()
             {
                 i16::try_from(ty).ok()

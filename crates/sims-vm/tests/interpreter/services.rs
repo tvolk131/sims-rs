@@ -345,14 +345,27 @@ fn generic_call_42_selects_the_person_temp_0_names() {
     // selected (0x4e989b).
     let mut fx = Fixture::new();
     fx.world.globals[10] = 25;
-    let before = fx.world.globals[3];
-    // Temp 0 of 0, or an object that is not a person: nothing.
+    // The person: selected, through its type's first Sim.
+    assert_eq!(run(&mut fx, SIM as i16), Ok(true));
+    assert!(fx.world.objects[&SIM].selected);
+    assert_eq!(fx.world.globals[3], SIM as i16);
+    // Temp 0 of 0, or an object that is not a person: nothing, and the
+    // selection stays.
     assert_eq!(run(&mut fx, 0), Ok(true));
     assert_eq!(run(&mut fx, LAMP as i16), Ok(true));
     assert_eq!(run(&mut fx, 999), Ok(true));
+    assert!(fx.world.objects[&SIM].selected);
+    assert_eq!(fx.world.globals[3], SIM as i16);
+    // A person whose type has no portrait: index -1, which deselects.
+    fx.world.objects.get_mut(&SIM).unwrap().guid = 0x0bad_f00d;
+    assert_eq!(run(&mut fx, SIM as i16), Ok(true));
     assert_eq!(selected(&fx), None);
-    assert_eq!(fx.world.globals[3], before);
-    // The person: selected, through its type's first Sim.
+    assert_eq!(fx.world.globals[3], 0);
+
+    // Lot 0 is residential (0x42b9e3): a Sim that lives there.
+    let mut fx = Fixture::new();
+    fx.world.globals[10] = 0;
+    fx.sim_mut().person.as_mut().unwrap().data[32] = 0;
     assert_eq!(run(&mut fx, SIM as i16), Ok(true));
     assert!(fx.world.objects[&SIM].selected);
     assert_eq!(fx.world.globals[3], SIM as i16);

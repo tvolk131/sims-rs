@@ -289,8 +289,11 @@ these differ:
   kind-3 token and brings a companion home at the return. The frozen
   tail, which now runs, then finds no tokens. Letting the tail restore
   them needs the port to tell a request a script made from one the API
-  wrote, which the persisted trip does not record (a travel-envelope
-  field and a version bump). The family flags (17, not 25), family 0's
+  wrote, which the persisted trip does not record (a `TripRequest` field,
+  which `sims-game` builds too, and a travel-envelope field and version
+  bump). Until then the frozen tail runs after the emulation: it restores
+  nothing, and its routine 20 takes a second kind-3 token where the
+  caller held more than one (the emulation took the first). The family flags (17, not 25), family 0's
   friends and Neighborhood data[2] were not rechecked here.
 - **Object state the summary does not cover.**
   - The traveler's CHECKED word (object data 50) and last result differ
