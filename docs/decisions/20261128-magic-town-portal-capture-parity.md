@@ -200,6 +200,74 @@ departure.
   written, gives 10:19, as the recording does.
 - The 10:00 belongs to the other route, Path A (below).
 
+## The home lot after the return (seg1s)
+
+This follow-up was framed as "the original asks the Help System's
+question at update 3 of seg1s and the port asks nothing". That framing
+is wrong for `sims-vm`. Object 15 (tree 4119, node 10, Dialog) asks at
+update 3 in both, and `return_from_request` answered it with the
+`enter_lot` answers the home lot kept. The first difference was
+something else: at update 3 the traveler drew the lot stream from an
+idle tree, because the return had reset its stack.
+
+**The cause: the return model.** The frozen home snapshot already holds
+what the original's reload gives:
+- selection 21;
+- the traveler in the hole's tree 0x1001 at node 52;
+- the hole's data 62 = 1;
+- object 379 not held.
+
+`reconcile_frozen_home_lot` threw that away. It cleared the traveler's
+uses and queue, took it off the lot, placed it at the curb, reset its
+thread, and selected the leader. Now:
+- **A traveler the frozen lot holds stays as frozen.** Only a member the
+  frozen lot lacks is made and placed at the curb. The leftover
+  deselect-and-unlink step went with that.
+- **Selection is the house load's** (the end of 0x4f1ae9, as the saved
+  lot's boot does it). A house keeps global 3 but not the selected mark,
+  so the marks go. Then `announce_house` clears global 3 and refreshes
+  the indicators, and `select_resident` selects the family's first
+  member. A vacant lot selects nobody. The announce's refresh gives a
+  famous follower its star. Fame the trip changed queues that refresh,
+  as a script's write of word 81 does (0x45391a → 0x444962).
+- **A frozen traveler keeps its date** (word 77, which its record does
+  not give back, 0x423827). Only a member made anew starts with none.
+- **`PERSON_HOME` (word 67) is written only for a member made anew.**
+  The frozen person keeps its own, as the reload does.
+- **Generic Sims Call 42 (0x4513a0) is ported.** It selects the person
+  temp 0 names through its portrait: the type (0x4572af), the portrait
+  index (0x4e9784), and 0x4e989b's zoning rules, shared with
+  `select_resident` as `select_first_of_type`. A type missing from the
+  table gives index -1 and deselects. The hole's tail calls it at
+  update 27 to select the traveler (21 → 18).
+
+**What it verifies.** `scenario1.rs` goes on past the return through
+seg1s update 408, the home-later-paused shot: tick 94811, streams
+2695357782, 3202590978 and 968249527, 341 objects. Along the way:
+- every update's summary matches, with the player's pause from 373;
+- the six dialogs are answered as recorded: object 15 with status 3 at
+  update 3, then the notices with status 2 at 31 and 101. Updates 3 and
+  31 publish bitmap 17 to global 12.
+
+A full-state comparison of all 196 captured states to update 408 covers
+globals, frames, object data and temps, person data and motives. Only
+these differ:
+- **Global 18 at updates 28 to 31** (ours -1, the recording 760). Ours
+  goes back from the idle speed when the unhidden traveler holds it, at
+  update 28's head. The idle loop checks only at its head (0x46d9df).
+  Its catch-up loop (0x46da42..0x46dac7) then runs every update that is
+  due. With the capture stalling about 7 s per update, the recording ran
+  28 to 31 in one call. That is host timing, which no state records.
+- **The traveler's motives.** Until update 27 ours holds the trip's live
+  motives where the recording holds the departure's. From update 27 on
+  ours keeps the live fractions where the recording holds the saved-state
+  tokens' whole numbers (motive 5: 48.875 against 48.0). The tail's
+  routine 21 restores those numbers, and the port's emulation has already
+  erased them (the residual below). Motive 13 also differs for one
+  update (update 1, people 18, 29 and 36).
+- **Person 29's data word 45 from update 380** (52 against 51). Not
+  traced.
+
 ## Residuals, not fixed here
 
 - **A resumed trip's arrival.** Resuming a trip to a lot that was never
@@ -218,17 +286,19 @@ departure.
   dispatch (`clip_events.rs`) walks them all. The restore matches that.
   If the original makes no cursor for a motion whose bone the skeleton
   lacks, both paths need the change together.
-- **The return model.** The original reloads the frozen home house as the
-  departure saved it, including the traveler's stack: tree 4097 node 52
-  on the hole, whose tail runs in the first home segment, with selection
-  moving from 21 to 18 by about update 27. The kind-2 tokens stay in
-  inventory 33, and the house's family keeps flag 0x08. The port instead
-  places travelers from live state:
-  - the stack is reset and selection is 18 at once;
-  - the tokens are erased and the family flags are 17, not 25;
-  - family 0 friends 2 and Neighborhood data[2] 0 come out differently.
-  Matching this needs a return built the original's way. That is a
-  follow-up; the clock, streams, budget and roster already match.
+- **The return model, what is left** (see "The home lot after the
+  return" above). The port still emulates the caller's tail of a trip
+  home a script asked for: it erases the saved-state tokens, takes the
+  kind-3 token and brings a companion home at the return. The frozen
+  tail, which now runs, then finds no tokens. Letting the tail restore
+  them needs the port to tell a request a script made from one the API
+  wrote, which the persisted trip does not record (a `TripRequest` field,
+  which `sims-game` builds too, and a travel-envelope field and version
+  bump). Until then the frozen tail runs after the emulation: it restores
+  nothing, and its routine 20 takes a second kind-3 token where the
+  caller held more than one (the emulation took the first), which can
+  bring home a second companion. The family flags (17, not 25), family 0's
+  friends and Neighborhood data[2] were not rechecked here.
 - **Object state the summary does not cover.**
   - The traveler's CHECKED word (object data 50) and last result differ
     on and off from seg1l update 210 to seg1r 340: the tail of the

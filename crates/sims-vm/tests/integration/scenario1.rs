@@ -10,7 +10,9 @@
 //! neighborhood, departs from the trip request the hole's Jump In wrote,
 //! steps every update of the eight lot-96 segments with the player's
 //! input (the pauses, the food cart's purchase and the hole's Go Home),
-//! and goes home when the trip request comes.
+//! and goes home when the trip request comes. On the home lot it steps
+//! seg1s, the first segment after the trip, with the player's answers to
+//! its dialogs and its pause, through the home-later-paused shot.
 //!
 //! What the recording does not hold, the replay takes from it as
 //! constants: the host clock the destination's streams are seeded from,
@@ -19,8 +21,8 @@
 
 use crate::common::install_root;
 use sims_sim::neighborhood_store::NeighborhoodStore;
-use sims_vm::PanelMode;
 use sims_vm::boot::{Frames, Lot};
+use sims_vm::{Answer, PanelMode};
 use std::path::{Path, PathBuf};
 
 /// The host clock reading the destination's load seeds its streams from
@@ -55,6 +57,29 @@ const PAUSED: [(&str, u32, u32); 3] = [
     ("seg1o-lot96", 205, 294),
     ("seg1o-lot96", 746, 835),
 ];
+
+/// The home lot's updates after the trip that the replay steps (seg1s
+/// through the home-later-paused shot) and the first the player held
+/// paused (the scheduler's partial passes from it on).
+const HOME_UPDATES: u32 = 408;
+const HOME_PAUSED: u32 = 373;
+
+/// The dialogs answered on the home lot after the trip, as update, the
+/// object that asked and the status the button gave: the Help System's
+/// question, then the notices.
+const HOME_ANSWERS: [(u32, u16, u8); 6] = [
+    (3, 15, 3),
+    (31, 362, 2),
+    (101, 360, 2),
+    (101, 363, 2),
+    (101, 364, 2),
+    (101, 365, 2),
+];
+
+/// What the wait check published to global 12 as the player pressed the
+/// button of the Help System's question and of the first notice: the
+/// button's bitmap. The four notices at update 101 leave 0 there.
+const PRESSED: i16 = 17;
 
 /// The capture's directory and the install, when both are given.
 fn inputs() -> Option<(PathBuf, PathBuf)> {
@@ -276,4 +301,54 @@ fn magic_town_round_trip_matches_the_recording() {
         .map(|(&id, _)| id)
         .collect();
     assert_eq!(people, [16, 18, 21, 29, 36]);
+
+    // Seg1s, the home lot after the trip, through the player's pause:
+    // the house as the departure froze it, with the traveler still in the
+    // hole's tree, whose tail selects it at update 27 (Generic Sims Call
+    // 42). The player answers the Help System's question at update 3
+    // with its second button and every notice after it with its only
+    // one, as the recording's dialogs show; any other dialog would stop
+    // the step.
+    let mut home = returned.home_lot;
+    home.replay_dialogs(&HOME_ANSWERS.map(|(update, _, status)| Answer {
+        bitmap_id: (update != 101).then_some(PRESSED),
+        ..Answer::from(status)
+    }))
+    .unwrap();
+    home.wait_for_answers();
+    let native = recorded(&capture, "seg1s-lot5");
+    let mut answered = Vec::new();
+    let mut first_difference = None;
+    // The house load selects the family's first member, as the departure
+    // left it selected.
+    assert_eq!(home.world().globals[3], 21);
+    for update in 1..=HOME_UPDATES {
+        if update == HOME_PAUSED {
+            home.pause().unwrap();
+        }
+        let step = home.step().unwrap();
+        answered.extend(
+            step.answered
+                .iter()
+                .map(|&(caller, status)| (update, caller, status)),
+        );
+        let ours = summary(&home);
+        if ours != native[update as usize - 1] && first_difference.is_none() {
+            first_difference = Some((update, ours, native[update as usize - 1]));
+        }
+        if update == 27 {
+            assert_eq!(
+                home.world().globals[3],
+                18,
+                "the hole's tail selects the traveler"
+            );
+        }
+    }
+    assert_eq!(first_difference, None, "first difference in seg1s");
+    assert_eq!(answered, HOME_ANSWERS);
+    // The home-later-paused shot's moment.
+    assert_eq!(
+        summary(&home),
+        (94811, 2_695_357_782, 3_202_590_978, 968_249_527, 341)
+    );
 }

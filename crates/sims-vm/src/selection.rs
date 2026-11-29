@@ -167,6 +167,16 @@ impl Interpreter<'_> {
             self.select(world, None)?;
             return Ok(None);
         };
+        self.select_first_of_type(world, guid)
+    }
+
+    /// Selects the first Sim of type `guid` on the lot, as the portrait
+    /// of that type does (0x4e989b): the type's first instance, if the
+    /// lot lets it be selected (see [`Interpreter::select_resident`]).
+    /// A type with no instance, or a Sim the lot does not let be
+    /// selected, deselects whoever is selected. On a lot whose zoning
+    /// allows nobody, nothing changes. Returns the Sim selected.
+    pub fn select_first_of_type(&self, world: &mut World, guid: u32) -> Result<Option<u16>, Fault> {
         if self
             .catalog
             .objects
@@ -197,7 +207,12 @@ impl Interpreter<'_> {
             .globals
             .get(LOT)
             .ok_or_else(|| fault(sim, Trap::Invalid("the lot has no globals".into())))?;
-        let zoning = self.program.zoning.get(&lot).copied().unwrap_or(0);
+        // Lot 0 is residential (0x42b9e3).
+        let zoning = if lot == 0 {
+            1
+        } else {
+            self.program.zoning.get(&lot).copied().unwrap_or(0)
+        };
         let visitor = person_word(world, sim, person::VISITOR)?;
         let allowed = if zoning == 1 {
             visitor == 0

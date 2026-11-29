@@ -99,6 +99,8 @@
 //!   becomes entry temp 1 of that category's wardrobe list, through the
 //!   outfit editor, and temp 1 becomes the index it wore. See
 //!   [`outfit_editor`].
+//! - 42 (0x4513a0): select the person temp 0 names, through its
+//!   portrait (0x4e9784, 0x4e989b). See [`Machine::select_portrait_of`].
 //! - 29 (0x4501bd), 30 (0x450528) and 31 (0x4503f2): the outfit editor
 //!   on the stack object, categories 0 to 4. 29 is routine 24 for it; 30
 //!   puts the index the person wears in temp 1, and 31 the length of the
@@ -178,6 +180,10 @@ impl Machine<'_, '_> {
             }
             43 => {
                 self.restore_magic_history();
+                Ok(true)
+            }
+            42 => {
+                self.select_portrait_of()?;
                 Ok(true)
             }
             6 => self.leave_family(),
@@ -377,6 +383,42 @@ impl Machine<'_, '_> {
             return Ok((family_id, None));
         }
         Ok((family_id, Some(guid)))
+    }
+
+    /// Routine 42 (0x4513a0): select the person temp 0 names, as a press
+    /// on its portrait does. Temp 0 of 0, an ID that names no object, or
+    /// an object that is not a person (the cast at 0x4513e0) does
+    /// nothing. Otherwise the person's type (0x4572af) is looked up in
+    /// the portrait table (0x4e9784), and 0x4e989b selects that type's
+    /// first Sim on the lot; a type missing from the table gives index
+    /// -1, which names no type (0x4e8c35), and deselects whoever is
+    /// selected. The routine always takes the true branch.
+    fn select_portrait_of(&mut self) -> Result<(), Trap> {
+        let id = *self
+            .me()?
+            .temps
+            .first()
+            .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+        let Some(guid) = u16::try_from(id)
+            .ok()
+            .filter(|&id| id != 0)
+            .and_then(|id| self.world.objects.get(&id))
+            .filter(|object| object.person.is_some())
+            .map(|object| object.guid)
+        else {
+            return Ok(());
+        };
+        let interpreter = self.interpreter();
+        if self.in_portrait_table(guid)? {
+            interpreter
+                .select_first_of_type(self.world, guid)
+                .map_err(|fault| fault.trap)?;
+        } else {
+            interpreter
+                .select(self.world, None)
+                .map_err(|fault| fault.trap)?;
+        }
+        Ok(())
     }
 
     /// First on-lot person in `world.people` whose GUID matches `guid` (`0x4e9608`).
