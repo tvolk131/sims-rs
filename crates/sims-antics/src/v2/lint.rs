@@ -123,6 +123,7 @@ pub const UNTYPED_ENGINE_CONSTANT: &str = "untyped_engine_constant";
 pub const PREFER_QUESTION_MARK: &str = "prefer_question_mark";
 pub const PREFER_IF_LET: &str = "prefer_if_let";
 pub const PREFER_METHOD_SYNTAX: &str = "prefer_method_syntax";
+pub const UNUSED_LABEL: &str = "unused_label";
 
 /// Every rule `lint` knows.
 pub const LINT_RULES: &[LintRule] = &[
@@ -237,6 +238,10 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         UNREACHABLE_CODE,
         "a statement after a `return`, `break`, `continue` or an `if` / `match` whose every branch leaves",
+    ),
+    warn(
+        UNUSED_LABEL,
+        "a loop or block label that no `break` / `continue` names",
     ),
     warn(
         UNKNOWN_LINT_RULE,
@@ -378,6 +383,9 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
             pin_sites: pin_sites(tokens),
             layout_pin: None,
             layout_trials: Vec::new(),
+            unwrap_trials: Vec::new(),
+            unwrap_tried: BTreeSet::new(),
+            brace_pairs: brace_pairs(tokens),
             line_starts: directives.line_starts.clone(),
             sims: Vec::new(),
             sim_bindings: BTreeSet::new(),
@@ -431,6 +439,7 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
         cx.frame_headroom(ast, compiled.as_deref());
         let pending = std::mem::take(&mut cx.pending);
         let layout_trials = std::mem::take(&mut cx.layout_trials);
+        let unwrap_trials = std::mem::take(&mut cx.unwrap_trials);
         let mut diags = cx.diags;
         // The two errors that cannot be allowed stand only where `check` rejects the file
         // (the lint reads lowering's rules approximately): lowering stops on the line of one
@@ -469,6 +478,11 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
             });
         }
         if let Some(original) = compiled.as_deref() {
+            let shown: Vec<UnwrapTrial> = unwrap_trials
+                .into_iter()
+                .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))
+                .collect();
+            unwrap_proofs(input, original, &shown, &mut diags);
             let mut untried = layout_pins(input, original, &layout_trials, &mut diags);
             let (stand, later) = verified(input, original, pending, &diags);
             untried.extend(later);
@@ -1312,6 +1326,7 @@ fn value_reads(list: &[V2Stmt], temp: u8) -> Vec<&V2Expr> {
                 | V2Stmt::While { .. }
                 | V2Stmt::Repeat { .. }
                 | V2Stmt::ForEach { .. }
+                | V2Stmt::Block { .. }
                 | V2Stmt::Animate { .. }
                 | V2Stmt::WithLock { .. }
                 | V2Stmt::Defer { .. }
@@ -1410,6 +1425,7 @@ fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Repeat { body, .. }
         | V2Stmt::While { body, .. }
+        | V2Stmt::Block { body, .. }
         | V2Stmt::Animate { body, .. } => vec![body],
         V2Stmt::ForEach {
             body, else_body, ..
@@ -1819,6 +1835,12 @@ struct FileLinter<'a> {
     /// The `manual_raw_has_builtin` findings whose native form is built with and without
     /// `keep_layout` ([`layout_pins`]).
     layout_trials: Vec<LayoutTrial>,
+    /// `unused_label` blocks whose unwrapping is built once the file is.
+    unwrap_trials: Vec<UnwrapTrial>,
+    /// The (line, column) of each block in `unwrap_trials`, or met and not tried.
+    unwrap_tried: BTreeSet<(usize, usize)>,
+    /// The token index of each `}` by the index of its `{`.
+    brace_pairs: BTreeMap<usize, usize>,
     /// The byte offset each source line starts at.
     line_starts: Vec<usize>,
     /// The names that are the running Sim in the body being linted: its Sim binding, and
@@ -3628,7 +3650,7 @@ impl FileLinter<'_> {
         self.raw_blocks.clear();
         self.lint_list(body, false, false);
         self.raw_syntax_body();
-        if cx.sim {
+        if cx.sim && !keeps_entry_object(body) {
             self.self_handles.clear();
             self.clobber_walk(body, None);
         }
@@ -4069,17 +4091,21 @@ impl FileLinter<'_> {
         self.written.clear();
         self.assigned = None;
         self.prefer_question_mark(s);
+        self.unused_label(s);
         if let V2Stmt::If { else_body, .. } | V2Stmt::IfLetSome { else_body, .. } = s
             && let [V2Stmt::If { span, .. } | V2Stmt::IfLetSome { span, .. }] = else_body.as_slice()
         {
             self.collapsible_else_if(*span);
         }
         match s {
+            // `while true cancel_on_abort` leaves when the Sim's interaction is cancelled,
+            // and `loop` has no such form.
             V2Stmt::While {
                 span,
                 cond: V2Expr::Bool(_, true),
+                cancel_on_abort: false,
                 body,
-                ..
+                label,
             } => {
                 if self.text_at(*span).starts_with("while") {
                     self.emit(
@@ -4091,7 +4117,7 @@ impl FileLinter<'_> {
                         None,
                     );
                 }
-                if !self.loop_exits_or_yields(body) {
+                if !self.loop_exits_or_yields(label.as_deref(), body) {
                     self.emit(
                         UNBOUNDED_LOOP_WITHOUT_YIELD,
                         *span,
@@ -4379,48 +4405,55 @@ impl FileLinter<'_> {
         );
     }
 
-    fn loop_exits_or_yields(&self, body: &[V2Stmt]) -> bool {
-        // A `break` of this loop (not of a nested one).
-        fn breaks(list: &[V2Stmt]) -> bool {
-            list.iter().any(|s| match s {
-                V2Stmt::Break { .. } => true,
-                V2Stmt::While { .. } | V2Stmt::Repeat { .. } | V2Stmt::ForEach { .. } => false,
-                other => stmt_blocks(other).into_iter().any(breaks),
-            })
-        }
-        if breaks(body) {
+    fn loop_exits_or_yields(&self, label: Option<&str>, body: &[V2Stmt]) -> bool {
+        if jumps_out_of_loop(body, label, self.raw_edges) {
             return true;
         }
-        let mut found = false;
-        walk_stmts(body, &mut |s| {
-            found |= matches!(
+        // The statements control can reach: a dead `idle(1);` does not yield.
+        let mut live: Vec<&V2Stmt> = Vec::new();
+        fn reach<'a>(list: &'a [V2Stmt], raw_edges: bool, out: &mut Vec<&'a V2Stmt>) {
+            for (i, s) in list.iter().enumerate() {
+                out.push(s);
+                for b in stmt_blocks(s) {
+                    reach(b, raw_edges, out);
+                }
+                if ends_list(list, i, raw_edges) {
+                    break;
+                }
+            }
+        }
+        reach(body, self.raw_edges, &mut live);
+        let yields = |e: &V2Expr| match e {
+            V2Expr::Try { .. } => true,
+            V2Expr::Call { callee, .. } => match callee.as_ref() {
+                V2Expr::Ident(_, n) => {
+                    self.symbols.user_defined(n) || !NON_YIELDING_CALLS.contains(&n.as_str())
+                }
+                _ => true,
+            },
+            V2Expr::MethodCall { method, .. } => !NON_YIELDING_METHODS.contains(&method.as_str()),
+            _ => false,
+        };
+        live.into_iter().any(|s| {
+            let mut found = matches!(
                 s,
                 V2Stmt::Return { .. }
                     | V2Stmt::ReturnError { .. }
                     | V2Stmt::RawAir { .. }
                     | V2Stmt::Animate { .. }
             );
-        });
-        found
-            || any_expr(body, &mut |e| match e {
-                V2Expr::Try { .. } => true,
-                V2Expr::Call { callee, .. } => match callee.as_ref() {
-                    V2Expr::Ident(_, n) => {
-                        self.symbols.user_defined(n) || !NON_YIELDING_CALLS.contains(&n.as_str())
-                    }
-                    _ => true,
-                },
-                V2Expr::MethodCall { method, .. } => {
-                    !NON_YIELDING_METHODS.contains(&method.as_str())
-                }
-                _ => false,
-            })
+            for e in stmt_exprs(s) {
+                walk_expr(e, &mut |x| found |= yields(x));
+            }
+            found
+        })
     }
 
     /// Reports the first `self` after `stack_obj` is reassigned, once per reassignment.
     /// Returns whether `list` ends the clobbered state (a `stack_obj = self` restore, or a
-    /// report) anywhere.
-    fn clobber_walk(&mut self, list: &[V2Stmt], clobbered: Option<Span>) -> bool {
+    /// report) anywhere, and the state where control leaves `list` (its end, or a statement
+    /// that always leaves it).
+    fn clobber_walk(&mut self, list: &[V2Stmt], clobbered: Option<Span>) -> (bool, Option<Span>) {
         // A `let` in this list ends with it: a shadowing binding's handle state does not
         // leak out (stores to outer bindings do).
         let declared: BTreeSet<String> = list
@@ -4437,7 +4470,11 @@ impl FileLinter<'_> {
             .filter(|n| self.self_handles.contains(*n))
             .cloned()
             .collect();
-        let ended = self.clobber_walk_list(list, clobbered);
+        // Control goes on past a list that always leaves by `return` (no jump out of it) only
+        // by a raw jump: its handle stores do not reach what follows it.
+        let leaves = !self.raw_edges && list.iter().any(stmt_leaves) && !jumps_out(list);
+        let before = leaves.then(|| self.self_handles.clone());
+        let walked = self.clobber_walk_list(list, clobbered);
         for name in declared {
             if outer.contains(&name) {
                 self.self_handles.insert(name);
@@ -4445,10 +4482,17 @@ impl FileLinter<'_> {
                 self.self_handles.remove(&name);
             }
         }
-        ended
+        if let Some(before) = before {
+            self.self_handles = before;
+        }
+        walked
     }
 
-    fn clobber_walk_list(&mut self, list: &[V2Stmt], mut clobbered: Option<Span>) -> bool {
+    fn clobber_walk_list(
+        &mut self,
+        list: &[V2Stmt],
+        mut clobbered: Option<Span>,
+    ) -> (bool, Option<Span>) {
         let finds_best = |e: &V2Expr| {
             let mut found = false;
             walk_expr(e, &mut |x| {
@@ -4458,7 +4502,14 @@ impl FileLinter<'_> {
             found
         };
         let mut ended = false;
-        for s in list {
+        // The `defer` bodies of this list, run when control leaves it, each with the handles
+        // held where it was registered (a later `let` may shadow one it names).
+        let mut defers: Vec<(&[V2Stmt], BTreeSet<String>)> = Vec::new();
+        // Whether the state where control leaves the list is `clobbered`: it is at the list's
+        // end, or at a jump statement in it that leaves. A compound statement that leaves (an
+        // `if` whose branches return, an endless loop) leaves it in states not told apart.
+        let mut exit_known = !self.raw_edges;
+        for (i, s) in list.iter().enumerate() {
             // A local that takes this object's handle before any reassignment holds it
             // (`let saved = stack_obj;`), and assigning it back restores `self`.
             let handle = |e: &V2Expr| is_ident(e, "stack_obj") || is_ident(e, "self");
@@ -4529,24 +4580,85 @@ impl FileLinter<'_> {
                 // `if let Some(x)` binds a new `x` in its `then` block alone: an outer `x`
                 // holding this object's handle is hidden there, and back after it.
                 let held = self.self_handles.remove(name);
-                inner_ended |= self.clobber_walk(then_body, clobbered);
+                inner_ended |= self.clobber_walk(then_body, clobbered).0;
                 if held {
                     self.self_handles.insert(name.clone());
                 } else {
                     self.self_handles.remove(name);
                 }
-                inner_ended |= self.clobber_walk(else_body, clobbered);
+                inner_ended |= self.clobber_walk(else_body, clobbered).0;
+            } else if let V2Stmt::Block { label, body, .. } = s {
+                // A block's body runs from its start. When control leaves it only by falling
+                // off its end (or a last `break 'b;`), the state there goes on past the
+                // block. Otherwise the paths past it are not told apart: as for an `if`, a
+                // restore or report anywhere in it ends the state, and else it stands.
+                let own_break = matches!(body.last(),
+                    Some(V2Stmt::Break { label: Some(l), .. }) if l == label);
+                let run = &body[..body.len() - usize::from(own_break)];
+                let straight =
+                    !self.raw_edges && !jumps_to(run, label) && !run.iter().any(stmt_leaves);
+                let (body_ended, out) = self.clobber_walk(body, clobbered);
+                if straight {
+                    ended |= body_ended;
+                    clobbered = out;
+                } else {
+                    inner_ended |= body_ended;
+                }
+            } else if let V2Stmt::Defer { body, .. } = s {
+                // A `defer` body runs when control leaves this list, after what follows.
+                defers.push((body, self.self_handles.clone()));
             } else {
                 for b in stmt_blocks(s) {
-                    inner_ended |= self.clobber_walk(b, clobbered);
+                    inner_ended |= self.clobber_walk(b, clobbered).0;
                 }
             }
             if inner_ended {
                 clobbered = None;
                 ended = true;
             }
+            // An endless loop may never end the list (it has no cleanups to run then).
+            if matches!(
+                s,
+                V2Stmt::While {
+                    cond: V2Expr::Bool(_, true),
+                    ..
+                }
+            ) {
+                exit_known = false;
+            }
+            // What follows a statement that always leaves runs only by a raw jump.
+            if ends_list(list, i, self.raw_edges) {
+                exit_known &= matches!(
+                    s,
+                    V2Stmt::Return { .. }
+                        | V2Stmt::ReturnError { .. }
+                        | V2Stmt::Break { .. }
+                        | V2Stmt::Continue { .. }
+                );
+                break;
+            }
         }
-        ended
+        // Cleanups run last first, in the state where control leaves the list, and each
+        // leaves its own state to the next. Where that state is not known, each is checked
+        // from an unclobbered start: what it clobbers itself still counts.
+        if !defers.is_empty() && !exit_known {
+            clobbered = None;
+        }
+        for (body, held) in defers.into_iter().rev() {
+            // A handle held at registration or now may be the one the body names: either
+            // counts as a restore (a superset only hides findings).
+            let now = self.self_handles.clone();
+            self.self_handles.extend(held);
+            let (body_ended, out) = self.clobber_walk(body, clobbered);
+            self.self_handles.extend(now);
+            ended |= body_ended;
+            // The cleanups may never run, or run from states not told apart: each is checked
+            // alone, and none hands its state on.
+            if exit_known {
+                clobbered = out;
+            }
+        }
+        (ended, clobbered)
     }
 
     fn report_clobber(&mut self, use_at: Span, clobber_at: Span) {
@@ -5690,6 +5802,7 @@ impl FileLinter<'_> {
             V2Stmt::Continue { .. } => "`continue`",
             V2Stmt::If { .. } => "every branch of the `if`",
             V2Stmt::IfLetSome { .. } => "every branch of the `if let`",
+            V2Stmt::Block { .. } => "every path through the labelled block",
             _ => "every arm of the `match`",
         };
         let at = stmt_span(&list[i]);
@@ -5707,6 +5820,162 @@ impl FileLinter<'_> {
                 at.line
             )),
         );
+    }
+
+    /// `unused_label`: a loop or block label that no `break 'l;` / `continue 'l;` in it
+    /// names. Such a label builds nothing (#532), so dropping it from a loop changes no byte.
+    /// v2 has no unlabelled block statement: an unused block label goes with its braces. The
+    /// help proposes that only when the block declares nothing whose scope it ends and the
+    /// unwrapped file builds the same bytes ([`unwrap_proofs`]; a block `const` before it
+    /// specializes the block as one statement).
+    fn unused_label(&mut self, s: &V2Stmt) {
+        let (label, body, keyword): (&str, &[V2Stmt], Option<Span>) = match s {
+            V2Stmt::Block { label, body, .. } => (label, body, None),
+            // A `for` loop's `else` block cannot name the loop (#532 refuses a jump there).
+            V2Stmt::While {
+                label: Some(label),
+                body,
+                span,
+                ..
+            }
+            | V2Stmt::Repeat {
+                label: Some(label),
+                body,
+                span,
+                ..
+            }
+            | V2Stmt::ForEach {
+                label: Some(label),
+                body,
+                span,
+                ..
+            } => (label, body, Some(*span)),
+            _ => return,
+        };
+        if jumps_to(body, label) {
+            return;
+        }
+        let toks = self.tokens;
+        let is_label =
+            |t: &crate::v2::lexer::Token| matches!(&t.kind, TokenKind::Label(l) if l == label);
+        let message = format!("label `'{label}` is never used");
+        let Some(kw) = keyword else {
+            let at = stmt_span(s);
+            let defers = body.iter().any(|s| matches!(s, V2Stmt::Defer { .. }));
+            let declares = body.iter().any(|s| {
+                matches!(
+                    s,
+                    V2Stmt::Let { .. } | V2Stmt::LetSome { .. } | V2Stmt::LetUninit { .. }
+                )
+            }) || self.block_binds_const(at);
+            let help = if defers {
+                format!(
+                    "the block runs its `defer` at its `}}`; unwrapped (dropping `'{label}: {{` and its `}}`), the `defer` would run at the end of the enclosing block instead: keep the block and allow this lint"
+                )
+            } else {
+                self.unwrap_trial(at, label, declares);
+                unwrap_unproven_help(label, declares)
+            };
+            self.emit(UNUSED_LABEL, at, message, Some(help), None, None);
+            return;
+        };
+        // A loop keeps its keyword's span: its label is the `'l` `:` before it.
+        let at = self
+            .token_at(kw)
+            .and_then(|i| Some((toks.get(i.checked_sub(2)?)?, toks.get(i - 1)?)))
+            .filter(|(l, colon)| is_label(l) && colon.kind == TokenKind::Colon)
+            .map_or(kw, |(l, _)| l.span);
+        // Lowering keeps a loop label any jump in its body spells, even one naming a
+        // same-spelled label of a nested `defer` / `animate` / `else` scope.
+        let help = if spells_jump_to(body, label) {
+            format!(
+                "a jump inside names a nested label also spelled `'{label}`, and the build keeps this label for it: rename one of them, or keep it and allow this lint"
+            )
+        } else {
+            format!("remove `'{label}: `; a label no jump names builds nothing")
+        };
+        self.emit(UNUSED_LABEL, at, message, Some(help), None, None);
+    }
+
+    /// The index of the token at `at`. Tokens are in source order, so it is searched by
+    /// position, and by a scan should that ever not find it.
+    fn token_at(&self, at: Span) -> Option<usize> {
+        let toks = self.tokens;
+        let i = toks.partition_point(|t| (t.span.line, t.span.column) < (at.line, at.column));
+        if toks.get(i).is_some_and(|t| t.span == at) {
+            return Some(i);
+        }
+        toks.iter().position(|t| t.span == at)
+    }
+
+    /// The token indices of the `{` and `}` of the labelled block whose label is at `at`.
+    fn block_braces(&self, at: Span) -> Option<(usize, usize)> {
+        let toks = self.tokens;
+        let open = self
+            .token_at(at)
+            .map(|i| i + 2)
+            .filter(|&i| toks.get(i).is_some_and(|t| t.kind == TokenKind::LBrace))?;
+        Some((open, *self.brace_pairs.get(&open)?))
+    }
+
+    /// Whether the labelled block whose label is at `at` binds a block `const` of its own
+    /// (a `const` statement at its top level; the parser has already expanded it). When its
+    /// braces are not found, it is taken to (the help then stays cautious).
+    fn block_binds_const(&self, at: Span) -> bool {
+        let Some((open, close)) = self.block_braces(at) else {
+            return true;
+        };
+        let mut depth = 0usize;
+        self.tokens[open..close].iter().any(|t| {
+            match &t.kind {
+                TokenKind::LBrace => depth += 1,
+                TokenKind::RBrace => depth -= 1,
+                _ => {}
+            }
+            depth == 1 && matches!(&t.kind, TokenKind::Ident(w) if w == "const")
+        })
+    }
+
+    /// Records the edit unwrapping the labelled block at `at` (dropping `'label: {` and its
+    /// `}`), built once the file is ([`unwrap_proofs`]). A body lowering walks more than once
+    /// meets the block once per copy: one trial.
+    fn unwrap_trial(&mut self, at: Span, label: &str, declares: bool) {
+        if self.unbuilt || !self.unwrap_tried.insert((at.line, at.column)) {
+            return;
+        }
+        let Some((open, close)) = self.block_braces(at) else {
+            return;
+        };
+        let toks = self.tokens;
+        let (Some(start), Some(open_at), Some(close_at)) = (
+            self.offset(at),
+            self.offset(toks[open].span),
+            self.offset(toks[close].span),
+        ) else {
+            return;
+        };
+        if self.source.get(open_at..=open_at) != Some("{")
+            || self.source.get(close_at..=close_at) != Some("}")
+        {
+            return;
+        }
+        self.unwrap_trials.push(UnwrapTrial {
+            at,
+            label: label.to_owned(),
+            declares,
+            fixes: vec![
+                Fix {
+                    start,
+                    end: open_at + 1,
+                    text: String::new(),
+                },
+                Fix {
+                    start: close_at,
+                    end: close_at + 1,
+                    text: String::new(),
+                },
+            ],
+        });
     }
 
     /// `let` bindings never read, and `let x: T;` read before any assignment.
@@ -5815,7 +6084,8 @@ impl FileLinter<'_> {
             return;
         }
         if let Some(ty) = uninit
-            && let Some(at) = first_unassigned_read(rest, name, &|f| self.sure_user_fn(f))
+            && let Some(at) =
+                first_unassigned_read(rest, name, &|f| self.sure_user_fn(f), self.raw_edges)
         {
             // The initialized `let` keeps the declared type (`let c: ObjectId = 0;`).
             let init = match ty {
@@ -6191,6 +6461,87 @@ fn pack_config(input: &LintInput) -> Option<Result<(String, crate::v2::PackResol
     )
 }
 
+/// An unused label's block to unwrap: `fixes` drop `'label: {` and its `}`.
+#[derive(Debug, Clone)]
+struct UnwrapTrial {
+    /// The label's position (the finding's).
+    at: Span,
+    label: String,
+    /// The block declares names (`let`, `const`) whose scope it ends.
+    declares: bool,
+    fixes: Vec<Fix>,
+}
+
+/// How many [`UnwrapTrial`]s a file builds.
+const UNWRAP_BUDGET: usize = 8;
+
+/// The `unused_label` help for a block with no `defer`, until its unwrapping is built.
+fn unwrap_unproven_help(label: &str, declares: bool) -> String {
+    let why = if declares {
+        "the block ends the scope of what it declares (`let`, `const`), and unwrapping it"
+    } else {
+        "unwrapping the block"
+    };
+    format!(
+        "{why} (dropping `'{label}: {{` and its `}}`; v2 has no unlabelled block) did not build the same bytes, or was not tried (a block `const` before it, for one, builds the block as one statement): keep it and allow this lint"
+    )
+}
+
+/// Each [`UnwrapTrial`] (up to [`UNWRAP_BUDGET`]; the caller leaves out those an `allow`
+/// hides) whose unwrapped file builds the bytes of `original`: its `unused_label` finding's
+/// help proposes unwrapping the block.
+fn unwrap_proofs(
+    input: &LintInput,
+    original: &[crate::compile::CompiledObject],
+    trials: &[UnwrapTrial],
+    diags: &mut [LintDiagnostic],
+) {
+    if trials.is_empty() {
+        return;
+    }
+    let Some(builds_same) = same_bytes(input, original) else {
+        return;
+    };
+    for t in trials.iter().take(UNWRAP_BUDGET) {
+        let p = Pending {
+            diag: LintDiagnostic {
+                rule: UNUSED_LABEL,
+                severity: Severity::Warning,
+                file: String::new(),
+                line: 0,
+                column: 0,
+                message: String::new(),
+                help: None,
+                suggestion: None,
+                note: None,
+            },
+            fixes: t.fixes.clone(),
+            import: None,
+            stmt: None,
+            body: 0,
+            flows: false,
+            secondary: false,
+        };
+        if !apply_fixes(&input.source, std::iter::once(&p)).is_some_and(|s| builds_same(&s)) {
+            continue;
+        }
+        let label = &t.label;
+        for d in diags
+            .iter_mut()
+            .filter(|d| d.rule == UNUSED_LABEL && (d.line, d.column) == (t.at.line, t.at.column))
+        {
+            let names = if t.declares {
+                ", and what it declares stays in scope after it"
+            } else {
+                ""
+            };
+            d.help = Some(format!(
+                "unwrap the block: drop `'{label}: {{` and its closing `}}` (v2 has no unlabelled block); the file builds the same bytes without them{names}"
+            ));
+        }
+    }
+}
+
 /// A `manual_raw_has_builtin` finding whose raw block every line of which has an exact v2
 /// statement, in a `#[bhav] fn` or lifecycle tree without `keep_layout`. A raw block that
 /// keeps the tree's layout (`raw_block_is_layout_free` is false for it) keeps the backend pass
@@ -6436,6 +6787,24 @@ struct PinSite {
 /// trailing comma). Other attributes (and `pub`, before `fn`) may stand between the attribute
 /// and the keyword. The lint looks a tree up by its keyword's position, so an entry for a
 /// token that is not a tree's keyword is never used.
+/// The token index of each `}` by the index of the `{` it closes.
+fn brace_pairs(tokens: &[crate::v2::lexer::Token]) -> BTreeMap<usize, usize> {
+    let mut pairs = BTreeMap::new();
+    let mut open = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        match t.kind {
+            TokenKind::LBrace => open.push(i),
+            TokenKind::RBrace => {
+                if let Some(o) = open.pop() {
+                    pairs.insert(o, i);
+                }
+            }
+            _ => {}
+        }
+    }
+    pairs
+}
+
 fn pin_sites(tokens: &[crate::v2::lexer::Token]) -> BTreeMap<(usize, usize), PinSite> {
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
     let is_ident = |i: usize, name: &str| matches!(kind(i), Some(TokenKind::Ident(n)) if n == name);
@@ -8032,12 +8401,83 @@ impl FileLinter<'_> {
     }
 }
 
+/// Whether a `break` or `continue` in `list` leaves it: an unlabelled one outside every loop
+/// nested in `list`, or one naming a label `list` does not declare. Jumps in a `defer` or
+/// `animate` body stay in it (#532). Syntactic: a dead jump counts.
+fn jumps_out(list: &[V2Stmt]) -> bool {
+    fn walk(list: &[V2Stmt], loops: usize, labels: &mut Vec<String>) -> bool {
+        list.iter().any(|s| match s {
+            V2Stmt::Break { label, .. } | V2Stmt::Continue { label, .. } => match label {
+                None => loops == 0,
+                Some(l) => !labels.contains(l),
+            },
+            V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
+            _ => {
+                let (is_loop, label) = match s {
+                    V2Stmt::While { label, .. }
+                    | V2Stmt::Repeat { label, .. }
+                    | V2Stmt::ForEach { label, .. } => (true, label.as_deref()),
+                    V2Stmt::Block { label, .. } => (false, Some(label.as_str())),
+                    _ => (false, None),
+                };
+                if let Some(l) = label {
+                    labels.push(l.to_owned());
+                }
+                // A loop's own jumps stay in it; a `for` loop's `else` block is in its
+                // list too, and #532 refuses any jump there.
+                let inner = loops + usize::from(is_loop);
+                let out = nested_lists(s).into_iter().any(|b| walk(b, inner, labels));
+                if label.is_some() {
+                    labels.pop();
+                }
+                out
+            }
+        })
+    }
+    walk(list, 0, &mut Vec::new())
+}
+
+/// Whether lowering keeps a Sim tree's `self` in a saved entry object (`__self_obj`), so that
+/// `self` does not follow `stack_obj`: the body moves the cursor on purpose. A superset of
+/// lowering's `ExplicitStackOps` builtins, found anywhere in the body (helpers are not
+/// followed); taking more bodies only hides `stack_obj_clobber_after_self` findings.
+fn keeps_entry_object(body: &[V2Stmt]) -> bool {
+    let mut found = false;
+    walk_stmts(body, &mut |s| {
+        for e in stmt_exprs(s) {
+            walk_expr(e, &mut |x| {
+                found |= match x {
+                    V2Expr::Call { callee, .. } => [
+                        "find_best_object",
+                        "make_new_character",
+                        "set_to_next",
+                        "create_object",
+                    ]
+                    .iter()
+                    .any(|n| is_ident(callee, n)),
+                    V2Expr::MutRef { inner, .. } => is_ident(inner, "stack_obj"),
+                    _ => false,
+                };
+            });
+        }
+    });
+    found
+}
+
 /// The first read of `name` with no assignment before it on any path (`None` when every
 /// read follows some assignment, or a `&mut name` / `raw` mention ends the search).
-fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> bool) -> Option<Span> {
+/// `raw_edges`: the body has a raw `->` edge, which may land past a statement that leaves.
+fn first_unassigned_read(
+    list: &[V2Stmt],
+    name: &str,
+    user: &dyn Fn(&str) -> bool,
+    raw_edges: bool,
+) -> Option<Span> {
     enum Event {
         Read(Span),
         Write,
+        /// A new binding of the name: what follows reads that one.
+        Shadow,
     }
     /// A builtin call whose arguments may name a local it writes.
     fn call_events(
@@ -8086,8 +8526,12 @@ fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> boo
             expr_events(c, name, user, out);
         }
     }
-    fn stmt_events(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> bool, out: &mut Vec<Event>) {
-        for s in list {
+    /// `nested`: `list` is inside the one the binding is read in, so a `defer` of `list` runs
+    /// at the end of a scope that statements after `list` follow.
+    fn stmt_events(list: &[V2Stmt], nested: bool, cx: &Cx<'_>, out: &mut Vec<Event>) {
+        let (name, user) = (cx.name, cx.user);
+        let mut deferred_write = false;
+        for (i, s) in list.iter().enumerate() {
             match s {
                 V2Stmt::Assign {
                     target,
@@ -8106,13 +8550,25 @@ fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> boo
                     out.push(Event::Write);
                 }
                 // A new binding of the name ends this one's scope for what follows.
+                // Its initializer, and the diverging branches in it, run first and see this
+                // binding.
                 V2Stmt::Let { name: n, init, .. } | V2Stmt::LetSome { name: n, init, .. }
                     if n == name =>
                 {
                     expr_events(init, name, user, out);
-                    out.push(Event::Write);
+                    for b in stmt_blocks(s) {
+                        stmt_events(b, true, cx, out);
+                    }
+                    out.push(Event::Shadow);
                 }
-                V2Stmt::LetUninit { name: n, .. } if n == name => out.push(Event::Write),
+                V2Stmt::LetUninit { name: n, .. } if n == name => out.push(Event::Shadow),
+                // `with lock(x)` sets `x` before its body runs, without reading it.
+                V2Stmt::WithLock {
+                    lock_expr, body, ..
+                } if is_ident(lock_expr, name) => {
+                    out.push(Event::Write);
+                    stmt_events(body, true, cx, out);
+                }
                 // `if let Some(x)` binds a new `x` in its `then` block alone: its test and
                 // its `else` block see this one.
                 V2Stmt::IfLetSome {
@@ -8122,11 +8578,18 @@ fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> boo
                     ..
                 } if n == name => {
                     expr_events(init, name, user, out);
-                    stmt_events(else_body, name, user, out);
+                    stmt_events(else_body, true, cx, out);
                 }
-                // A `defer` body runs when the tree leaves, after everything that follows it
-                // here: its reads are not ordered against them, so it is not scanned.
-                V2Stmt::Defer { .. } => {}
+                // A `defer` body runs when its scope ends, after everything that follows it
+                // in its list: its reads are not ordered against them, so they are not
+                // scanned. In a nested list (a labelled block, a loop body) the scope may end
+                // before a read after the list, by its `}` or a jump out of it: a write in the
+                // body counts at the list's end (or where a statement leaves it).
+                V2Stmt::Defer { body, .. } => {
+                    let mut events = Vec::new();
+                    stmt_events(body, true, cx, &mut events);
+                    deferred_write |= nested && events.iter().any(|e| matches!(e, Event::Write));
+                }
                 // `relationship` writes its `value:` local only when it returns true (a
                 // missing row returns false first), and a call statement goes on either
                 // way: no write. As `relationship(..)?` or a test it is one.
@@ -8161,7 +8624,7 @@ fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> boo
                     }
                     // The handler's `|event|` binding shadows the name inside it.
                     if event.as_deref() != Some(name) {
-                        stmt_events(body, name, user, out);
+                        stmt_events(body, true, cx, out);
                     }
                 }
                 other => {
@@ -8169,24 +8632,48 @@ fn first_unassigned_read(list: &[V2Stmt], name: &str, user: &dyn Fn(&str) -> boo
                         expr_events(e, name, user, out);
                     }
                     for b in stmt_blocks(other) {
-                        stmt_events(b, name, user, out);
+                        stmt_events(b, true, cx, out);
                     }
                 }
             }
+            // What follows a statement that always leaves runs only by a raw jump.
+            if ends_list(list, i, cx.raw_edges) {
+                // A list no `break` / `continue` leaves (up to and with the statement
+                // that ends it) leaves by `return` (or never): the cleanups run as the tree ends, and
+                // nothing reads after them.
+                if !jumps_out(&list[..=i]) {
+                    deferred_write = false;
+                }
+                break;
+            }
+        }
+        if deferred_write {
+            out.push(Event::Write);
         }
     }
+    struct Cx<'a> {
+        name: &'a str,
+        user: &'a dyn Fn(&str) -> bool,
+        raw_edges: bool,
+    }
     let mut events = Vec::new();
-    stmt_events(list, name, user, &mut events);
+    let cx = Cx {
+        name,
+        user,
+        raw_edges,
+    };
+    stmt_events(list, false, &cx, &mut events);
     match events.first()? {
         Event::Read(at) => Some(*at),
-        Event::Write => None,
+        Event::Write | Event::Shadow => None,
     }
 }
 
 /// Whether control never goes on past `s` to the next statement of its block: a `return`,
 /// `panic!()`, `break` or `continue`, or an `if` with an `else` / a `match` with a `_`
-/// arm whose every branch leaves. (A `match` without `_` falls through for a value no arm
-/// names; a loop, `with lock`, `defer` or `animate` may go on.)
+/// arm whose every branch leaves, a labelled block whose body leaves and that no jump
+/// names, or a `with lock` whose body leaves. (A `match` without `_` falls through for a
+/// value no arm names; a loop, `defer` or `animate` may go on.)
 fn stmt_leaves(s: &V2Stmt) -> bool {
     let leaves = |list: &[V2Stmt]| list.iter().any(stmt_leaves);
     match s {
@@ -8204,13 +8691,155 @@ fn stmt_leaves(s: &V2Stmt) -> bool {
             else_body,
             ..
         } => !else_body.is_empty() && leaves(then_body) && leaves(else_body),
-        V2Stmt::Match { arms, .. } => {
-            arms.iter()
+        // `match dialog(..)` is checked exhaustive by lowering, as one with `_` is.
+        V2Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            (arms
+                .iter()
                 .any(|a| matches!(a.pattern, MatchPattern::Wildcard(_)))
+                || matches!(scrutinee, V2Expr::Call { callee, .. } if is_ident(callee, "dialog")))
                 && arms.iter().all(|a| leaves(&a.body))
         }
+        // `'b: { .. }` goes on past its `}` when its body does, or by a `break 'b;` in it
+        // (a dead one too: searching only live jumps would call this again for each nested
+        // block, exponential in the nesting).
+        V2Stmt::Block { label, body, .. } => leaves(body) && !jumps_to(body, label),
+        // `with lock` always runs its body (it sets the lock, and releases it on the way out).
+        V2Stmt::WithLock { body, .. } => leaves(body),
         _ => false,
     }
+}
+
+/// The statement lists nested in `s`, each once: [`stmt_blocks`], and the diverging `{ .. }`
+/// branches of `if` / `match` expressions anywhere in its expressions (a labelled `break` may
+/// sit in one; a `let`'s top-level branches are in both).
+fn nested_lists(s: &V2Stmt) -> Vec<&[V2Stmt]> {
+    let mut lists = stmt_blocks(s);
+    let mut branches: Vec<&[V2Stmt]> = Vec::new();
+    for e in stmt_exprs(s) {
+        walk_expr(e, &mut |x| {
+            if let V2Expr::Block { body, .. } = x {
+                branches.push(body);
+            }
+        });
+    }
+    for b in branches {
+        if !lists.iter().any(|l| std::ptr::eq(*l, b)) {
+            lists.push(b);
+        }
+    }
+    lists
+}
+
+/// Whether a `break 'label;` or `continue 'label;` in `list`, the body of the statement
+/// labelled `label`, names that statement. A label may not shadow one in scope, but a
+/// `defer` body or an `animate` handler starts its own scope, and no jump leaves one (#532):
+/// neither is searched. A statement in the body labelled the same (inside such a scope, or
+/// in a `for` loop's `else` block) hides the label in its own body.
+fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
+    list.iter().any(|s| match s {
+        V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
+            l == label
+        }
+        V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
+        V2Stmt::Block { label: l, .. } if l == label => false,
+        V2Stmt::While { label: Some(l), .. }
+        | V2Stmt::Repeat { label: Some(l), .. }
+        | V2Stmt::ForEach { label: Some(l), .. }
+            if l == label =>
+        {
+            false
+        }
+        other => nested_lists(other).into_iter().any(|b| jumps_to(b, label)),
+    })
+}
+
+/// Whether any `break 'label;` / `continue 'label;` in `list` spells `label`, in any scope.
+/// Lowering keeps a loop's label (and its `.air` label) when one does, even one naming a
+/// same-spelled label in a nested `defer`.
+fn spells_jump_to(list: &[V2Stmt], label: &str) -> bool {
+    list.iter().any(|s| match s {
+        V2Stmt::Break { label: Some(l), .. } | V2Stmt::Continue { label: Some(l), .. } => {
+            l == label
+        }
+        other => nested_lists(other)
+            .into_iter()
+            .any(|b| spells_jump_to(b, label)),
+    })
+}
+
+/// Whether nothing after `list[i]` runs: it always leaves, and the body has no raw `->` edge
+/// (`raw_edges`; a numeric or named edge may land anywhere, so nothing is cut).
+fn ends_list(list: &[V2Stmt], i: usize, raw_edges: bool) -> bool {
+    !raw_edges && stmt_leaves(&list[i])
+}
+
+/// Whether a jump in the body of a loop labelled `own` leaves the loop: a `break;` outside
+/// any nested loop, a `break 'l;` naming a label outside the body (the loop's own, or an
+/// enclosing loop's or block's), or a `continue 'l;` naming an enclosing loop. (`continue
+/// 'own;` stays in the loop, and a jump to a label the body declares stays in the body.)
+/// Only jumps control can reach count: a list is not searched past a statement that always
+/// leaves it, and no jump leaves a `defer` body or an `animate` handler (#532).
+fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) -> bool {
+    fn walk(
+        list: &[V2Stmt],
+        own: Option<&str>,
+        nested: bool,
+        raw_edges: bool,
+        inner: &mut Vec<String>,
+    ) -> bool {
+        for (i, s) in list.iter().enumerate() {
+            let inside = |l: &String| inner.contains(l);
+            let out = match s {
+                V2Stmt::Break { label: None, .. } => !nested,
+                V2Stmt::Break { label: Some(l), .. } => !inside(l),
+                V2Stmt::Continue { label: Some(l), .. } => !inside(l) && own != Some(l.as_str()),
+                V2Stmt::Continue { label: None, .. }
+                | V2Stmt::Defer { .. }
+                | V2Stmt::Animate { .. } => false,
+                V2Stmt::While { label, body, .. } | V2Stmt::Repeat { label, body, .. } => {
+                    inner.extend(label.iter().cloned());
+                    let out = walk(body, own, true, raw_edges, inner);
+                    inner.truncate(inner.len() - usize::from(label.is_some()));
+                    out
+                }
+                V2Stmt::ForEach {
+                    label,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    inner.extend(label.iter().cloned());
+                    // The `else` block runs after the loop: an unlabelled `break` there is
+                    // taken as leaving this one (no exit is missed).
+                    let out = walk(body, own, true, raw_edges, inner)
+                        || else_body
+                            .as_deref()
+                            .is_some_and(|b| walk(b, own, nested, raw_edges, inner));
+                    inner.truncate(inner.len() - usize::from(label.is_some()));
+                    out
+                }
+                V2Stmt::Block { label, body, .. } => {
+                    inner.push(label.clone());
+                    let out = walk(body, own, nested, raw_edges, inner);
+                    inner.pop();
+                    out
+                }
+                other => nested_lists(other)
+                    .into_iter()
+                    .any(|b| walk(b, own, nested, raw_edges, inner)),
+            };
+            if out {
+                return true;
+            }
+            if ends_list(list, i, raw_edges) {
+                return false;
+            }
+        }
+        false
+    }
+    walk(body, own, false, raw_edges, &mut Vec::new())
 }
 
 /// Whether `.air` code defines a label (`@name:`) outside its comments and strings.
