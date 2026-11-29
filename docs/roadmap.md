@@ -5100,6 +5100,93 @@ through their public interfaces only; the simulation never depends on it.
     - Every strict pin, the Scenario 1 pins, `coop_soak` (`skipped == 0`)
       and the 12 ratchet scenes are unchanged.
   - **Follow-ups:** see Next.
+- **Done (Batch 30 — `.antics` v2.8, #541–#544):**
+  - **Compiler and stdlib (Track 8, #541,
+    `docs/decisions/20261129-antics-v2-8-compiler-stdlib.md`):**
+    - `f(temps)` and `f(sim, temps)` lower to the native `call N(temps)`,
+      with no copy, for any callee and in any call position. The call is
+      refused for a frame wider than 8 words (the widest declaration
+      counts), and for `bool`, closed-enum and typed-handle parameters.
+    - `init()` / `main()` call the object's own block. They are refused
+      for a missing or kind-4 block, and in a Sim tree.
+    - Native spellings:
+      - scope 37 as `stack_obj.type_attr[N]` / `h.type_attr[N]`
+        (`&mut stack_obj.type_attr[N]` is refused);
+      - scope 35 as `h.has_function[N] as i16`, since the engine computes
+        it as exactly 0 or 1;
+      - `create_object` slot modes 10–14 by name.
+    - Typed names, each with a meaning cited from `sims-vm`:
+      - 15 object words and 7 person words;
+      - 6 world globals, read as `world.<name>`;
+      - the `GenericRoutine` (20 routines) and `InterfaceMode` enums.
+    - Measured and dropped:
+      - `op 0x002c`: every site faults natively;
+      - the `flags2` bits: no reader in `sims-vm`;
+      - scope 27: already native;
+      - a name for create mode 2, which reaches mode 1's place.
+    - All 2,382 v2.7 lifts expand to identical `.air`.
+  - **Lift step 1 (Track 9, #542,
+    `docs/decisions/20261129-antics-v2-8-lift-step1.md`):**
+    - Behavioral mode leaves out dead `padN:` bytes (7,814 → 1,221).
+    - Behavioral `restore_idioms` takes 64 builds, up from 24. Inline raw
+      statements fell 4,616 → 4,256, at a cost of +6% lift time. Strict
+      stays at 24.
+    - The re-lift under #533's lint clears its suggestions inside labelled
+      code: lint 1,348 → 17 behavioral, 1,228 → 283 strict.
+    - Duds:
+      - `for .. else` search loops: only 20 of 1,279 labelled blocks fit;
+      - a larger strict cap: 88 statements, and the slowest object nears
+        the 60 s timeout;
+      - taking back pads the ladder kept for nothing.
+  - **Lint sync (Track 7, #543,
+    `docs/decisions/20261129-antics-v2-8-lint-sync.md`):**
+    - `untyped_engine_field` names #541's words.
+    - `untyped_engine_constant` suggests `GenericRoutine` and
+      `InterfaceMode as i16`.
+    - A state now shadows the static `self.` names, through the object's
+      own scope and its template's. A template in another module goes to
+      the trial build.
+    - A `create_object` mode name is no longer a read, which fixes a false
+      `uninitialized_local_read` and a missed `unused_decl`.
+    - Dud: `scope(35 | 37)` spellings in raw `local[N]` blocks. No such
+      block is made only of `DST OP SRC` lines.
+    - On the v2.7 corpus, findings went 1,541 → 8,383 behavioral and
+      1,382 → 6,383 strict, all new names, with none lost. A 48-file
+      spot check (1,272 edits) expands to the same `.air`.
+  - **Lift step 2 finale (Track 9, #544,
+    `docs/decisions/20261129-antics-v2-8-step2-finale.md`):**
+    - The lift writes:
+      - `f(temps)`: 2,129 behavioral, 858 strict;
+      - `init()` / `main()`: 120 → 317 behavioral, 120 → 264 strict;
+      - `type_attr[N]`;
+      - `create_object` mode names (1,392 behavioral, 1,083 strict calls).
+    - #543's typed names and enums come through the lint stage.
+    - Duds:
+      - `objects_by_guid` loops: 35 of 502 converted, and a failed one
+        dropped its tree's `wave3` switch (43 strict objects regressed);
+      - `has_function as i16`: no corpus site outside raw blocks.
+    - Results, with 0 DIFFERENT, 0 errors, 0 timeouts, 0 fmt-dirty files
+      and no object losing an identical, proven or idiomatic tree:
+
+      | | v2.7 final | **v2.8 final** |
+      |---|---:|---:|
+      | behavioral inline raw statements | 4,616 | **3,009 (−34.8%)** |
+      | behavioral inline raw lines | 48,198 | **42,894** |
+      | behavioral `padN:` bytes | 7,814 | **527 (−93.3%)** |
+      | behavioral lint findings (#543's lint) | 8,383 | **22 (−99.7%)** |
+      | strict inline raw statements | 29,308 | **28,205** |
+      | strict lint findings (#543's lint) | 6,383 | **285** |
+
+      - `untyped_engine_constant` is 0 in both modes.
+      - Behavioral lift time fell 1,564 s → 1,430 s against #543's main,
+        because fewer trees fail and retry.
+      - Idiomatic trees are unchanged: behavioral 26,201 (99.98%, 4
+        raw-fallback trees), strict 25,039 (95.55%, 1,166).
+      - One strict object gains raw statements (21 → 50) while losing raw
+        lines. This is the node-layout gap.
+    - open-pack builds byte-identical. `lint --deny-warnings` and
+      `fmt --check` are clean, and the spec runner passes 156 of 156.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5211,21 +5298,40 @@ through their public interfaces only; the simulation never depends on it.
   - **Goth day early-day audit (#513):** the state differences that move
     no stream (see Progress).
   - **The `.antics` v2 toolchain:**
-    - v2.7 is done (#530–#534): behavioral lift at 99.98% idiomatic (4
-      raw-fallback trees), strict at 95.55% (1,166), 0 DIFFERENT. Lint on
-      the final corpus is in Batch 28.
-    - Track 9 (#534): lift again with #533's linter, so the byte-gated
-      suggestions inside labelled code are applied (1,323 behavioral and
-      945 strict findings, all `untyped_engine_field`,
-      `untyped_engine_constant`, `prefer_method_syntax` and
-      `prefer_question_mark`).
-    - The strict gap (#534): the 1,166 strict raw-fallback trees are the
-      node-layout gap. Of the 1,021 the census parsed, 979 lift cleanly
-      in behavioral mode, so strict pins cannot match their layout. From
+    - v2.8 is done (#541–#544, Batch 30): behavioral inline raw 3,009,
+      `padN:` 527 and lint 22; strict inline raw 28,205; 0 DIFFERENT.
+      #542 closed #534's re-lift under #533's lint, and gave behavioral
+      `restore_idioms` 64 builds (strict stays at 24, Dud 2). #541 closed
+      `has_function[N] as i16` and the lifecycle calls (`init()` /
+      `main()`), and #544 wires both into the lift.
+    - Track 9 (#544): the guid search loops (544 `while set_to_next(guid
+      ..`) need a per-statement switch, so a converted loop that fails its
+      proof stops dropping its tree's whole `wave3` switch. The other way
+      is for v2 to accept a by-name tree call over a zero-local cursor.
+      Only then is #542's `for .. else` worth another look.
+    - Track 9 / Track 7 (#544): `person[8]` → `suit` (5 behavioral, 3
+      strict) is the only engine field the lift does not take. Find out
+      why the lint stage refuses it.
+    - Track 9 (#544): 2,029 behavioral and 11,222 strict raw temps calls
+      remain. Nearly all are inside raw blocks kept raw by other
+      statements, or call callees wider than 8 words.
+    - The strict gap (#534, unchanged by #542 and #544): the 1,166 strict
+      raw-fallback trees are the node-layout gap. Of the 1,021 the census
+      parsed, 979 lift cleanly in behavioral mode, so strict pins cannot
+      match their layout. 540 objects still stop at the 24-build strict
+      cap, and #544's one strict object went 21 → 50 raw statements. From
       #505's census, still open: a partial-sharing mode, and a per-node
       dead-false marker for mixed trees.
-    - Track 9 (#534): `restore_idioms` stops at 24 builds, so objects with
-      many dropped trees may have more to give back.
+    - Track 9 / verifier (#542): `without_unused_operands` could ignore
+      the pad opcodes' unread bytes, so trees proven only by their bytes
+      could drop their pads too. This needs its own soundness review.
+    - Track 8 (#541's review, all pre-existing):
+      - borrowing any other stack-object cell (`&mut stack_obj.person[i]`)
+        into a helper that moves `stack_obj`;
+      - in a Sim tree, a handle named like a BCON table hides its cursor
+        move from the self-save scan;
+      - an `extern` alias of a global or semi-global takes any word, as
+        every `extern` declaration is trusted.
     - Track 9 (#517, not re-counted since #534): `set_to_next(.., dest:
       local[N])` in trees written without their extra idioms, and
       translator spellings for pinned trees whose other statements stay
@@ -5236,10 +5342,8 @@ through their public interfaces only; the simulation never depends on it.
       trees that read Global 34 (the verifier does not model the scratch
       pointer, deferred in #532), and a 193-node irreducible tree whose
       splitting passes the 245-node budget.
-    - Track 8 (#532, #534): make `has_function[N] as i16` compile or
-      correct #532 Decision 3 (scope 35 stays raw); a callable name for
-      lifecycle blocks (about 200 behavioral statements stay raw);
-      `expr(cmp, padN:)`; and unwrapping labelled loops in a single pass.
+    - Track 8 (#532, #534): `expr(cmp, padN:)`, and unwrapping labelled
+      loops in a single pass.
     - Option bindings still keep their copies under a kept layout and
       beside frame-word (`$Local:N`) text; in #503's probe, raw blocks
       kept the layout in 46 behavioral and 58 strict trees.
