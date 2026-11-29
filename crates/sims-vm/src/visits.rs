@@ -43,7 +43,7 @@
 use crate::factory::TURN_BUDGET;
 use crate::fault::{Fault, Trap};
 use crate::interpreter::{Asked, Interpreter};
-use crate::placement::capture;
+use crate::placement::{capture, relink_after_reset, unlink_for_reset};
 use crate::program::Tree;
 use sims_content::People;
 use sims_sim::World;
@@ -311,6 +311,54 @@ impl Interpreter<'_> {
         id: u16,
         first_turn: bool,
     ) -> Result<(), Fault> {
+        if first_turn {
+            return self.rebuild_moving(world, id);
+        }
+        // 0x423175 for a tile, 0x431be1 for each object: every tile
+        // leaves its slot or cell raw (no callback, no move), is reset and
+        // restarts at Main, and goes back raw; the group's offsets are set
+        // again; then each runs Init and has its flags refreshed.
+        let fail = |trap| Fault {
+            object: id,
+            at: None,
+            trap,
+        };
+        let parts = self.parts(world, id).map_err(fail)?;
+        for &part in &parts {
+            let fail = |trap| Fault {
+                object: part,
+                at: None,
+                trap,
+            };
+            let saved = unlink_for_reset(world, part).map_err(fail)?;
+            let mut machine = self.machine(world, part, 0, false);
+            let last = machine.me().map_err(fail)?.last_result;
+            let guid = machine.me().map_err(fail)?.guid;
+            let words = machine.definition_words(guid).map_err(fail)?;
+            machine.reset(words).map_err(fail)?;
+            machine.install_main().map_err(fail)?;
+            machine.me_mut().map_err(fail)?.last_result = last;
+            relink_after_reset(world, part, saved).map_err(fail)?;
+        }
+        if parts.len() > 1 || world.objects[&id].multipart.is_some() {
+            self.update_offsets(world, id).map_err(fail)?;
+        }
+        for &part in &parts {
+            self.init(world, part)?;
+            self.machine(world, part, 0, false)
+                .refresh_flags()
+                .map_err(|trap| Fault {
+                    object: part,
+                    at: None,
+                    trap,
+                })?;
+        }
+        Ok(())
+    }
+
+    /// [`Interpreter::rebuild`] as first ported: the object is taken off
+    /// and put back with the placement's callbacks around the reset.
+    fn rebuild_moving(&self, world: &mut World, id: u16) -> Result<(), Fault> {
         let fail = |trap| Fault {
             object: id,
             at: None,
@@ -343,12 +391,10 @@ impl Interpreter<'_> {
                 trap,
             };
             self.init(world, part)?;
-            if first_turn {
-                self.turn(world, part, TURN_BUDGET)?;
-                self.machine(world, part, 0, false)
-                    .end_turn()
-                    .map_err(fail)?;
-            }
+            self.turn(world, part, TURN_BUDGET)?;
+            self.machine(world, part, 0, false)
+                .end_turn()
+                .map_err(fail)?;
             self.machine(world, part, 0, false)
                 .refresh_flags()
                 .map_err(fail)?;

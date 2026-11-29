@@ -567,6 +567,31 @@ fn unlink(world: &mut World, id: u16) -> Result<(), Trap> {
     set_datum(world, id, data::BEFORE, 0)
 }
 
+/// The reset's raw take-off (0x431be1: `0x432844`, then `0x4328d5`): the
+/// object leaves the slot or grid cell that names it and stays where it
+/// is, with no callback. Returns the place as stored, for
+/// [`relink_after_reset`].
+pub(crate) fn unlink_for_reset(world: &mut World, id: u16) -> Result<Place, Trap> {
+    let saved = capture_raw(world, id)?;
+    unlink(world, id)?;
+    Ok(saved)
+}
+
+/// The reset's raw put-back (0x431be1: `0x43272a`, then `0x4325b5`): the
+/// object goes back into the slot or grid cell it left, with no callback,
+/// and its container words are read again from its links.
+pub(crate) fn relink_after_reset(world: &mut World, id: u16, saved: Place) -> Result<(), Trap> {
+    attach(world, id, saved)?;
+    let place = capture(world, id)?;
+    set_datum(
+        world,
+        id,
+        data::CONTAINER,
+        place.container.map_or(0, |parent| parent as i16),
+    )?;
+    set_datum(world, id, data::CONTAINER_SLOT, place.slot as i16)
+}
+
 /// Writes an object into a slot or a grid cell. `place.slot` is a slot
 /// number as stored.
 fn attach(world: &mut World, id: u16, place: Place) -> Result<(), Trap> {

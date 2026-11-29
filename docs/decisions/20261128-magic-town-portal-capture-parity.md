@@ -51,12 +51,19 @@ the port takes them through new setters on `Lot`:
   tick count. The departure takes the reading; `None` keeps that
   stand-in.
 - **C runtime stream** (`Lot::set_crt_rng`). `rand`'s state belongs to the
-  game thread, not the lot. The departure now carries the home lot's
-  state into the destination's load; it used to restart at 1. The return
-  carries the destination's state into the home lot's reread (below).
-  A lot that was edited in Build or Buy, and is booted from its snapshot,
-  takes both inputs too. A resume or an edit keeps the snapshot's state,
-  or starts at 1 as before.
+  game thread, not the lot, and so does the set of skeleton and
+  appearance files already read (`World::skeleton_files`).
+  `travel::GameThread` carries both:
+  - The departure carries the home lot's state into the destination's
+    load. The stream used to restart at 1, and the file set to start
+    from the files read before the first load.
+  - The return carries the destination's state into the home lot's
+    reread (below).
+  - A lot that was edited in Build or Buy, and is booted from its
+    snapshot, takes these inputs too. Its read draws as the reread does,
+    with the indicator pair the snapshot already holds.
+  - A resume or an edit keeps the snapshot's state, or starts at 1 as
+    before.
   The 3,081 draws the map screen makes between the home lot's last update
   and the destination's load are not modeled. The test starts from the
   stream after them.
@@ -74,12 +81,16 @@ at `0x4f1c32` and `0x4f1dbd`. It walks the registry's table by ID:
 - a person is removed at once (`0x44123f`);
 - anything else acts on its definition's word 98
   (`factory::word::ON_ARRIVAL`):
-  - 1 resets it with no first turn (`0x431be1` with 0). This is the
-    rebuild a visit's reset does: note where it is, take it off
-    (`0x432844`, `0x4328d5`), clear its storage, put it back in its slot or
-    on its tiles (`0x43272a`), and run Init. The difference is that the
-    first turn is skipped (`0x431d74`). A tile resets its whole group
-    (`0x423175`). `Interpreter::rebuild_with` holds it.
+  - 1 resets it with no first turn (`0x431be1` with 0). The object
+    leaves the slot or grid cell that names it without moving and
+    without a callback (`0x432844`, `0x4328d5`). Its storage is cleared
+    and its thread restarts at Main. It goes back into that slot or cell
+    the same way (`0x43272a`), and its container words are read again
+    (`0x4325b5`). Only then does Init run, and the first turn is skipped
+    (`0x431d74`). A tile resets its whole group (`0x423175`): every tile
+    first, then the group's offsets, then each tile's Init.
+    `Interpreter::rebuild_with` holds it, with
+    `placement::unlink_for_reset` and `relink_after_reset`.
   - 2 queues it for removal without resetting its dependents (`0x442d70`
     with 0).
   - Anything else does nothing.
@@ -102,9 +113,10 @@ The skeleton and appearance files are already read, so each person builds
 only its own copy (1,392 draws). A character made at run time resolves its
 skeleton through its template and body strings. A person draws default
 interests only when its record holds none. The reread happens once the
-records and made characters are read and the characters deleted while
-away are stripped (a load strips them before it reads), and before a
-member who joined while away is made, so that member draws after it.
+records and made characters are read. It skips the characters deleted
+while away, because a load strips them before it reads. Whatever their
+strip then draws comes after the reread, and so does a member who joined
+while away.
 The recording moves the stream 7,168 draws: 64 + 5 × 1,392 + two
 members' default interests + 64.
 `objects::crt_after_rereading` computes it. Our fresh House05 load would
@@ -196,6 +208,16 @@ departure.
   travel-envelope field and a version bump.
 - **Path A.** A zoned lot's load outside a trip runs the clean-up and sets
   the clock to 10:00. It is not ported.
+- **The visit's reset (`Interpreter::rebuild`, with a first turn).** It
+  is the same `0x431be1` as the arrival's reset, but it keeps its first
+  port: it takes the object off and puts it back with the placement's
+  callbacks, and it runs Init before the put-back. Moving it to the raw
+  form touches the pinned day streams, so it waits for its own check.
+- **Timed events on a motion that binds no bone.** Every layer, live or
+  restored, keeps a cursor for each motion that has events, and the live
+  dispatch (`clip_events.rs`) walks them all. The restore matches that.
+  If the original makes no cursor for a motion whose bone the skeleton
+  lacks, both paths need the change together.
 - **The return model.** The original reloads the frozen home house as the
   departure saved it, including the traveler's stack: tree 4097 node 52
   on the hole, whose tail runs in the first home segment, with selection

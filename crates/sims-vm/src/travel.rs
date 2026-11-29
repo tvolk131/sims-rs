@@ -2492,7 +2492,7 @@ fn depart(
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
         home_lot.host_clock,
-        Some(home_lot.world.crt_rng),
+        Some(GameThread::of(&home_lot.world)),
     )?;
 
     let mut session = TravelSession {
@@ -4633,7 +4633,7 @@ fn return_home(
         &without_persisted_rows(frozen_home_bytes, &away)?,
         funds_at_return,
         &returning_states,
-        Some(destination_lot.world.crt_rng),
+        Some(GameThread::of(&destination_lot.world)),
         answers,
         frames,
     )?;
@@ -5365,7 +5365,7 @@ fn travel_on(
         dest_snapshot.saved_lot.as_deref(),
         dest_snapshot.base_house,
         destination_lot.host_clock,
-        Some(destination_lot.world.crt_rng),
+        Some(GameThread::of(&destination_lot.world)),
     )?;
 
     // The MagiCoins the next lot holds, from the merged neighborhood the
@@ -5786,6 +5786,25 @@ fn boot_destination_for_edit(
     })
 }
 
+/// What a trip carries from the lot it leaves into the next lot's load:
+/// the game thread's state, not the lot's. The C runtime's random stream
+/// goes on, and the skeleton and appearance files read stay read
+/// (`World::skeleton_files`).
+#[derive(Clone, Copy)]
+pub(crate) struct GameThread<'a> {
+    pub(crate) crt: CrtRng,
+    pub(crate) skeleton_files: &'a BTreeSet<String>,
+}
+
+impl<'a> GameThread<'a> {
+    pub(crate) fn of(world: &'a World) -> Self {
+        Self {
+            crt: world.crt_rng,
+            skeleton_files: &world.skeleton_files,
+        }
+    }
+}
+
 /// Shared destination world loader used by both [`boot_destination_lot`] (live
 /// visit) and [`boot_destination_for_edit`] (Build/Buy edit mode).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -5806,7 +5825,7 @@ fn load_destination_world(
     saved_lot: Option<&[u8]>,
     base_house: Option<Vec<u8>>,
     host_clock: Option<u32>,
-    crt: Option<CrtRng>,
+    game: Option<GameThread<'_>>,
 ) -> Result<
     (
         World,
@@ -5857,8 +5876,18 @@ fn load_destination_world(
         // left behind, and a lot that is not residential takes its streams
         // from the host clock when a reading is given. Opened for an edit
         // or a resume, the snapshot keeps its own.
-        if let Some(crt) = crt {
-            world.crt_rng = crt;
+        if let Some(game) = &game {
+            // The read draws as the home lot's reread does
+            // (`crate::objects::crt_after_rereading`): the snapshot keeps
+            // the indicator pair, so nothing else draws for it.
+            world
+                .skeleton_files
+                .extend(game.skeleton_files.iter().cloned());
+            world.crt_rng =
+                crate::objects::crt_after_rereading(&program.people, &world, game.crt, &[])
+                    .map_err(|trap| {
+                        TravelError::Lot(format!("reading the destination's people: {trap}"))
+                    })?;
         }
         if let Some(clock) = host_clock
             && !crate::boot::residential(&world, program)
@@ -5982,7 +6011,7 @@ fn load_destination_world(
     // The C runtime's generator is the game thread's, not the lot's: the
     // load goes on from where the lot left behind left it. Without one
     // (a resumed trip, an edit), the port starts it afresh.
-    world.crt_rng = crt.unwrap_or(CrtRng::from_state(1));
+    world.crt_rng = game.as_ref().map_or(CrtRng::from_state(1), |game| game.crt);
     let mut load = LoadReport::default();
 
     let active = (!family_members.is_empty()).then_some(family_members);
@@ -5995,6 +6024,12 @@ fn load_destination_world(
     world
         .skeleton_files
         .extend(crate::objects::read_before_the_first_load(&program.people));
+    // The files the game has read stay read (`World::skeleton_files`).
+    if let Some(game) = &game {
+        world
+            .skeleton_files
+            .extend(game.skeleton_files.iter().cloned());
+    }
     let content_nh = stored.to_content_neighborhood();
     let reg = neighborhood_registry(
         index,
@@ -6271,7 +6306,7 @@ fn boot_destination_lot(
     saved_lot: Option<&[u8]>,
     base_house: Option<Vec<u8>>,
     host_clock: Option<u32>,
-    crt: Option<CrtRng>,
+    game: Option<GameThread<'_>>,
 ) -> Result<(Lot, Vec<TravelerRecord>), TravelError> {
     let StoreRuntime {
         install,
@@ -6330,7 +6365,7 @@ fn boot_destination_lot(
         saved_lot,
         base_house,
         host_clock,
-        crt,
+        game,
     )?;
     if arrival_clears_lot(dest_house, &stored.zoning) {
         let interpreter = Interpreter {
@@ -6833,7 +6868,7 @@ fn reconcile_frozen_home_lot(
     frozen_home_bytes: &[u8],
     final_funds: i32,
     returning_states: &[LiveTravelerSnapshot],
-    crt: Option<CrtRng>,
+    game: Option<GameThread<'_>>,
     answers: &[u8],
     frames: Frames,
 ) -> Result<(Lot, Vec<(u32, u16)>), TravelError> {
@@ -7009,6 +7044,27 @@ fn reconcile_frozen_home_lot(
             &stored.deleted_at_epoch,
             lot_epoch,
         );
+        // The C runtime's stream and the files read are the game's: the
+        // original reads the saved home back from where the visited lot
+        // left the stream, and the read draws from it
+        // (`crate::objects::crt_after_rereading`), with the records and
+        // made characters as the trip left them. A character deleted since
+        // draws nothing, as a load strips it before the read; what its
+        // strip below draws, and a member who joined while away, come
+        // after. A trip that never left (`game` None) keeps the frozen
+        // lot's stream.
+        if let Some(game) = &game {
+            world
+                .skeleton_files
+                .extend(game.skeleton_files.iter().cloned());
+            world.crt_rng = crate::objects::crt_after_rereading(
+                &program.people,
+                &world,
+                game.crt,
+                &orphaned_home,
+            )
+            .map_err(|trap| TravelError::Lot(format!("rereading the home lot's people: {trap}")))?;
+        }
         let mut home_people_to_reset = BTreeSet::new();
         let mut home_objects_to_reset = BTreeSet::new();
         for pid in orphaned_home {
@@ -7016,20 +7072,6 @@ fn reconcile_frozen_home_lot(
                 strip_person_for_travel_deferred(&interpreter, &mut world, pid)?;
             home_people_to_reset.extend(p_reset);
             home_objects_to_reset.extend(o_reset);
-        }
-        // The C runtime's stream is the game's: the original reads the
-        // saved home back from where the visited lot left the stream, and
-        // the read draws from it (`crate::objects::crt_after_rereading`),
-        // with the records and made characters as the trip left them. A
-        // character deleted since has just gone, as a load strips it
-        // before the read, and a member who joined while away is made
-        // from the stream below. A trip that never left (`crt` None)
-        // keeps the frozen lot's stream.
-        if let Some(crt) = crt {
-            world.crt_rng = crate::objects::crt_after_rereading(&program.people, &world, crt)
-                .map_err(|trap| {
-                    TravelError::Lot(format!("rereading the home lot's people: {trap}"))
-                })?;
         }
 
         // Re-attach all surviving non-traveling Sims on the home lot from latest NBRS.

@@ -635,7 +635,8 @@ struct SavedPersonRegistry<'a> {
 /// the constructor overwrite those interests, so only the draws matter.
 /// A character made at run time resolves its skeleton through its
 /// template and body strings (`people::resolve_skeleton`), as the
-/// running game's registry does.
+/// running game's registry does. The people in `stripped` are skipped: a
+/// load strips a character deleted since the save before it reads.
 ///
 /// A recording of a Magic Town trip home (`goth-magic-town-portal-
 /// 20261127`, seg1r to seg1s) moves the stream 7,168 draws: 64, the four
@@ -646,6 +647,7 @@ pub(crate) fn crt_after_rereading(
     people: &People,
     world: &World,
     crt: CrtRng,
+    stripped: &[u16],
 ) -> Result<CrtRng, Trap> {
     // The registry's caches move as the running game's would; the lot's
     // own stay as they are.
@@ -665,7 +667,7 @@ pub(crate) fn crt_after_rereading(
         let Some(object) = world.objects.get(id) else {
             continue;
         };
-        if object.person.is_none() {
+        if object.person.is_none() || stripped.contains(id) {
             continue;
         }
         let skeleton = crate::people::resolve_skeleton(people, &mut scratch, object.guid, None)?;
