@@ -938,8 +938,14 @@ impl<'a> TreeLowerer<'a> {
                     let (air, ty) = self.lower_value_expr(inner)?;
                     self.check_as_i16_source(*span, &ty)?;
                     // A bool word may hold any nonzero value (a visitor's person word 32 is
-                    // 2 for some), so only a constant bool converts in place.
-                    if ty == ValueType::Bool && air != "0" && air != "1" {
+                    // 2 for some), so only a constant bool converts in place, and
+                    // `h.has_function[N]`, which the engine computes as exactly 0 or 1 (`sims-vm`
+                    // `memory.rs` scope 35; a copy of it through a moved cursor is that value).
+                    if ty == ValueType::Bool
+                        && air != "0"
+                        && air != "1"
+                        && !is_has_function_read(inner)
+                    {
                         return Err(Error::at(
                             *span,
                             "'as i16' converts only a constant bool (a bool word may hold any nonzero value); write 'if b { 1 } else { 0 }'",
@@ -1531,4 +1537,12 @@ impl<'a> TreeLowerer<'a> {
             )),
         }
     }
+}
+
+/// `h.has_function[N]` (`sims-vm` `memory.rs` scope 35): a bool the engine computes as exactly
+/// 0 or 1.
+fn is_has_function_read(expr: &V2Expr) -> bool {
+    matches!(expr, V2Expr::Index { base, .. }
+        if matches!(base.as_ref(), V2Expr::Field { base: root, field, .. }
+            if field == "has_function" && matches!(root.as_ref(), V2Expr::Ident(..))))
 }

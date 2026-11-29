@@ -29,6 +29,25 @@ impl<'a> TreeLowerer<'a> {
                 {
                     return Ok(Some(sig.clone()));
                 }
+                // A tree or helper `fn` named `init` / `main` wins over the block.
+                if self.in_object_scope
+                    && matches!(name.as_str(), "init" | "main")
+                    && self
+                        .env
+                        .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                        .is_none()
+                {
+                    return match self.env.lifecycle_trees.get(name.as_str()) {
+                        Some(Ok(sig)) => Ok(Some(sig.clone())),
+                        Some(Err(refusal)) => Err(Error::at(span, refusal.clone())),
+                        None => Err(Error::at(
+                            span,
+                            format!(
+                                "'{name}()' calls the object's '{name}' block, and it declares none"
+                            ),
+                        )),
+                    };
+                }
                 Ok(None)
             }
             V2Expr::Path(_, segs) if segs.len() == 2 => {
@@ -171,6 +190,19 @@ impl<'a> TreeLowerer<'a> {
                 ));
             }
             CallContext::Inherit | CallContext::ObjectSelf | CallContext::Extern => {}
+        }
+
+        // `f(temps)` passes the caller's temps through as the arguments, whatever the callee's
+        // parameters: the native `call ID(temps)` with nothing staged and no locals copied. The
+        // callee reads its positional parameters from `temp[0]..` and each `#[temp(N)]` one from
+        // `temp[N]`, as the caller left them. A binding or `const` named `temps` is an ordinary
+        // argument instead.
+        if let [arg] = args
+            && arg.name.is_none()
+            && self.is_temps_pass_through(&arg.value)
+        {
+            check_temps_pass_through(sig, self.env, span)?;
+            return Ok(format!("call {}(temps)", sig.id));
         }
 
         // Match arguments to parameters (positional first, then by name).
@@ -357,6 +389,16 @@ impl<'a> TreeLowerer<'a> {
             }
             None => format!("call {}(temps)", sig.id),
         })
+    }
+
+    /// Whether `expr` is the `temps` of a pass-through call `f(temps)`: the bare word `temps`,
+    /// naming no binding, no `const` item and no object parameter.
+    pub(super) fn is_temps_pass_through(&self, expr: &V2Expr) -> bool {
+        matches!(expr, V2Expr::Ident(_, n) if n == "temps")
+            && self.lookup_var("temps").is_none()
+            && self.const_item("temps").is_none()
+            && !self.env.i16_params.contains_key("temps")
+            && !self.env.bool_params.contains_key("temps")
     }
 
     /// Whether call arguments are staged in the copying form ([`Self::emit_temp_moves`]): in an
@@ -784,4 +826,42 @@ impl<'a> TreeLowerer<'a> {
         self.line("return true;".to_owned());
         Ok(())
     }
+}
+
+/// Refuses `f(temps)` where the callee could not take whatever the temps hold: a frame that
+/// reads past the 8 temps (native fault; by this declaration or any other of the same tree), or
+/// a parameter whose type does not take every word. A closed enum would reach a `match` arm it
+/// does not list, a typed handle would name an object of another type, and a `bool` compares
+/// as 0 or 1 (`b == true`). `i16`, untyped handles, `bitflags` types and the open
+/// `std::engine` enums take any word.
+fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> Result<()> {
+    let width = sig.frame_args.max(env.widest_declared_frame(sig.id));
+    if let Some(n) = width.filter(|&n| n > 8) {
+        return Err(Error::at(
+            span,
+            format!(
+                "'(temps)' passes the 8 temps, and {} reads {n} argument words",
+                sig.display
+            ),
+        ));
+    }
+    for p in &sig.params {
+        let any_word = match &p.ty {
+            ValueType::I16 | ValueType::ObjectId | ValueType::Bitflags(_) => true,
+            ValueType::Enum(key) => is_engine_enum_key(key),
+            ValueType::Bool | ValueType::ObjectRef(_) => false,
+        };
+        if !any_word {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'(temps)' cannot pass the temps to {}: its parameter '{}' is a '{}', which not every word is (pass the arguments by name)",
+                    sig.display,
+                    p.name,
+                    env.display_value_type(&p.ty)
+                ),
+            ));
+        }
+    }
+    Ok(())
 }

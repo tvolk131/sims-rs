@@ -26,7 +26,8 @@ const MAX_NESTING_DEPTH: usize = 300;
 pub(crate) const MAX_STATE_SLOT: u16 = 255;
 
 /// The engine globals `world.<name>` names (`world.hour` is `global[0]`), as the engine uses
-/// them (sims-vm `tick.rs`, `daily.rs`, `selection.rs`, `coop.rs`).
+/// them (sims-vm `tick.rs`, `daily.rs`, `selection.rs`, `coop.rs`, `buy.rs`; sims-sim
+/// `load.rs`).
 pub(crate) const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("hour", 0),
     ("day", 1),
@@ -38,13 +39,26 @@ pub(crate) const WORLD_GLOBALS: &[(&str, u8)] = &[
     ("second", 6),
     ("month", 7),
     ("year", 8),
+    // The selected family's number.
+    ("selected_family", 9),
     // The lot (house number) being played.
     ("house", 10),
+    // The household's funds, split as `funds % 10000` and `funds / 10000` (sims-sim
+    // `load.rs` `set_funds`).
+    ("funds_low", 13),
+    ("funds_high", 14),
     ("paused", 17),
+    // The interface mode: 0 live, 1 build, 2 buy, 3 options, 4 camera (sims-vm `buy.rs`
+    // `panel_mode`).
+    ("interface_mode", 19),
     // The installed-expansions mask (`std::flags::Expansions`).
     ("expansions", 20),
     ("days_played", 28),
     ("free_will", 30),
+    // 1: unlimited funds (sims-vm `buy.rs` `BUDGET_MODE`).
+    ("budget_mode", 32),
+    // The hardware performance class, 0 to 2 (sims-sim `load.rs` `performance_class`).
+    ("performance_class", 33),
 ];
 
 /// The global index of `world.<name>`.

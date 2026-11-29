@@ -60,3 +60,60 @@ pub enum PersonKind {
     MaleCat = 4,
     FemaleCat = 5,
 }
+
+// Global 19 (`world.interface_mode`): the panel the interface shows (sims-vm `buy.rs`
+// `panel_mode`; any other value reads as live).
+pub enum InterfaceMode {
+    Live = 0,
+    Build = 1,
+    Buy = 2,
+    Options = 3,
+    Camera = 4,
+}
+
+// The routines `generic_call(..)` runs (sims-vm `primitives/generic.rs`; temps are the running
+// object's). Routines with no confirmed meaning, or none ported, have no variant: pass their
+// number.
+pub enum GenericRoutine {
+    // The stack object becomes the icon of the running person's action.
+    SetActionIcon = 2,
+    // Takes down the interface's travel picture (presentation only).
+    CloseTravelPicture = 3,
+    // Takes the neighbor the stack object names out of its family.
+    LeaveFamily = 6,
+    // Adds the running object to the lot's burning fires, or takes it off.
+    AddFire = 10,
+    RemoveFire = 11,
+    // temp[0] = how far the stack object's tile is from the back of the view.
+    ViewDepth = 12,
+    // Asks for a trip: temp[0] house, temp[1] hour, temp[2] minute, temp[3] mode.
+    RequestTrip = 17,
+    // temp[0] = the object ID of the controlled family's first member, or -1 off the lot
+    // (left unchanged when the family has no first member).
+    ControlledFamilyHead = 18,
+    // temp[0] = the companion of the traveler temp[0] names, or -1.
+    BringBackCompanion = 19,
+    // Restores the saved state of the person temp[0] names from its neighbor inventory.
+    RestoreSavedState = 21,
+    // Reads the arrival clock back.
+    ReadArrivalClock = 23,
+    // The running person's outfit of category temp[0] becomes entry temp[1] of its list.
+    SetOutfit = 24,
+    // Saves the running person to its neighbor record.
+    SaveToNeighbor = 25,
+    // The controlled family: temp[0] its ID and temp[1] 1, or for family 0 the first member's
+    // object ID and 0 (both left unchanged when the family has no first member).
+    ControlledFamily = 26,
+    // temp[0] = 0 for a residential lot, 1 for a community lot, -1 unknown.
+    ClassifyLot = 28,
+    // The outfit editor on the stack object: set (as SetOutfit), the worn index into
+    // temp[1], the category's list length into temp[1].
+    SetStackOutfit = 29,
+    StackOutfitIndex = 30,
+    StackOutfitCount = 31,
+    // Selects a person through the portrait of the person temp[0] names (by its type, so it may
+    // be another object of that type).
+    SelectPerson = 42,
+    // Raises the magic controller's attributes to the selected family's magic history.
+    RestoreMagicHistory = 43,
+}

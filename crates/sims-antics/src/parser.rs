@@ -1324,6 +1324,14 @@ impl Parser {
                     "param_pos" => Ok(7),
                     "local_pos" => Ok(8),
                     "turned" => Ok(9),
+                    // Container slots 2 and 3 of the running object, and 2, 3 and 4 of the
+                    // stack object (`sims-vm` `primitives/create.rs`, modes 10 to 14). Mode 2
+                    // is `my_slot`'s place too (slot 0) and keeps its number.
+                    "my_slot_2" => Ok(10),
+                    "my_slot_3" => Ok(11),
+                    "stack_slot_2" => Ok(12),
+                    "stack_slot_3" => Ok(13),
+                    "stack_slot_4" => Ok(14),
                     other => Err(Error::at(
                         span,
                         format!("unknown create_object mode '{other}'"),
