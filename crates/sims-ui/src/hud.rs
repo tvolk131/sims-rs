@@ -897,6 +897,13 @@ pub fn layout_with_options_lot(
             Command::SetMode(m)
         }
     };
+    // Community visits lock editing. Lots opened for editing use the same
+    // budget mode that hides the funds and disables Live.
+    let can_edit = snapshot.residential || !snapshot.show_money;
+    let edit_button = |id: i32, rect: Rect, m: Mode| Item {
+        command: can_edit.then(|| mode(m)),
+        ..button(id, 4, rect, can_edit && controls.mode == m, mode(m))
+    };
     let camera = controls.camera;
     let view = |id: i32, rect: Rect, selected: bool, enabled: bool, c: Camera| Item {
         command: enabled.then_some(Command::Camera(c)),
@@ -915,20 +922,8 @@ pub fn layout_with_options_lot(
                 mode(Mode::Live),
             )
         },
-        button(
-            id::BUY,
-            4,
-            at(69, 20, 45, 47),
-            controls.mode == Mode::Buy,
-            mode(Mode::Buy),
-        ),
-        button(
-            id::BUILD,
-            4,
-            at(117, 45, 39, 39),
-            controls.mode == Mode::Build,
-            mode(Mode::Build),
-        ),
+        edit_button(id::BUY, at(69, 20, 45, 47), Mode::Buy),
+        edit_button(id::BUILD, at(117, 45, 39, 39), Mode::Build),
         // 0x53a51b..0x53a53e -> 0x4cea68..0x4cea73: pressing Options always
         // passes toggle=0 (`SetMode(Options)`), expanding when collapsed and
         // keeping an expanded Options strip open.
@@ -3973,6 +3968,50 @@ mod tests {
         let mut frame = Frame::new(1, 1, [0; 3]);
         draw(&mut frame, &art, &Faces::default(), &[item], &controls);
         assert_eq!(frame.pixel(0, 0), Some([4, 0, 0]));
+    }
+
+    #[test]
+    fn buy_and_build_are_disabled_during_community_visits() {
+        let mut s = snapshot();
+        let mut art = Art::default();
+        for (id, point, mode) in [
+            (id::BUY, [69, 437], Mode::Buy),
+            (id::BUILD, [117, 462], Mode::Build),
+        ] {
+            art.insert(
+                id,
+                Image {
+                    width: 4,
+                    height: 1,
+                    rgba: vec![1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+                },
+            );
+            let controls = Controls {
+                pointer: Some(point),
+                ..Controls::default()
+            };
+            for (residential, show_money, enabled) in [
+                (true, true, true),
+                (false, true, false),
+                (false, false, true),
+            ] {
+                s.residential = residential;
+                s.show_money = show_money;
+                let items = layout([800, 600], &s, &controls);
+                assert!(covers(&items, point));
+                assert_eq!(hovered(&items, Some(point)).is_some(), enabled);
+                assert_eq!(
+                    press(&items, point),
+                    enabled.then_some(Command::SetMode(mode))
+                );
+                let mut frame = Frame::new(800, 600, [0; 3]);
+                draw(&mut frame, &art, &Faces::default(), &items, &controls);
+                assert_eq!(
+                    frame.pixel(point[0], point[1]),
+                    Some([if enabled { 3 } else { 4 }, 0, 0])
+                );
+            }
+        }
     }
 
     #[test]

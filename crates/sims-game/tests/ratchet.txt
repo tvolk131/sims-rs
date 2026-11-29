@@ -184,11 +184,11 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
-ours = 377d355fb8690aa782e913a3803b41e274c1c72e0b29f42daef01114c8312ca7
+ours = e65d38d50ec56db07add5bf89ac3f8e328d07df2cd3cdabd06b884875f7311ce
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
-floors = frame 99.37 surface 99.89 objects 99.88 people 65.11 panel 97.88
+floors = frame 99.77 surface 99.89 objects 99.88 people 65.11 panel 99.71
 
 [lot96-vendor-1031]
 about = 10:31 AM, paused, on lot 96 1072 updates after the arrival; Bella is at the food cart. Scroll (192, -86).
@@ -203,10 +203,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = 9e8143056d79bcde4f1166fb744c3198e317444e00ec7cd87416b06e27e45e84
+ours = c65d388608fa9ed9edfcd0d405535086f7ddfde1d29ed2aad5dfda7fd2ef4737
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.12 surface 99.78 objects 99.73 people 38.25 panel 97.65
+floors = frame 99.50 surface 99.78 objects 99.73 people 38.25 panel 99.45
 
 [lot96-vendor-1046]
 about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
@@ -221,10 +221,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = ecccb569c5f784c2e64655833fee4e7429b33f26ad30b7eee1347caa06a375ba
+ours = 8398cbccb42199c7e96c85a1b626891d57e073898c3906dec91e280600c9292e
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 98.94 surface 99.75 objects 99.61 people 25.95 panel 97.43
+floors = frame 99.32 surface 99.75 objects 99.61 people 25.95 panel 99.23
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
