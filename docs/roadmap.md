@@ -2647,6 +2647,23 @@ Progress:
       unchanged, and no floor was lowered.
     - `ratchet.rs` no longer needs `held_lists`: #552 carries the portal
       list.
+  - Batch 35:
+    - #561 pins the six running scenes whose captures carry the frame
+      watch (`0x6f0f48`) to the last frame drawn before the shot, not a
+      tick inside it. 27 floors rise and none falls in any of the 21
+      scenes; paused scenes keep their ticks:
+
+      | scene | frame tick | frame | people |
+      |---|---|---:|---:|
+      | `pie-open-a` | 116018 → 116015 | 99.08% → 99.13% | 76.91% → 94.05% |
+      | `panel-job` | 116955 → 116932 | 97.81% → 99.01% | 0.00% → 21.76% |
+      | `panel-house` | 117238 → 117209 | 98.51% → 98.88% | 0.00% → 99.79% |
+      | lot 21, near | 249068 → 249067 | 99.29% → 99.87% | 65.76% → 99.09% |
+      | lot 21, near 2 | 249189 → 249160 | 98.53% → 99.79% | 34.90% → 99.61% |
+      | home after the return | 101275 → 101247 | 99.85% → 99.86% | – |
+
+    - #561 leaves out the lot 26 flower display's box, which the original
+      drew as the pointed object: objects 98.39% → 99.90%.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5581,6 +5598,61 @@ through their public interfaces only; the simulation never depends on it.
       `lifecycle::tests::a_vacated_lot_drops_its_pending_trip_request_through_a_reload`
       covers evict and bulldoze.
   - **Follow-ups:** see Next.
+- **Done (Batch 35 — running scenes at the frame before the shot, and the
+  HUD residuals, #561–#562):**
+  - **Running scenes, the pointed display and the viewer's help guard
+    (drawing people and Interface, #561,
+    `docs/decisions/20261130-pie-head-and-lighting-parity.md`):**
+    - **Frame before the shot:** in the light capture mode the original
+      draws a frame every 30 updates, and a shot taken with the clock
+      running shows the last frame drawn before it began (the frame watch,
+      `0x6f0f48`, set at `0x4d1b60`). The six running scenes whose
+      captures carry the watch are pinned to that frame: 27 floors rise,
+      none falls (see the drawing-people track's Batch 35).
+    - **The pie head:** with the frame tick right, `pie-open-a`'s people
+      rise to 94.05% (the misses were the walkers behind the pie, drawn 3
+      ticks late). The head's camera, scale, light, centre and shading
+      needed no change; 40 of its 3,363 pixels differ on its outline.
+    - **`panel-job`'s floor:** the original's frame was drawn at tick
+      116932, while the living room's lamp was still lit (it goes dark at
+      116945). At the frame tick the floor and the lamp's pool match.
+    - **Lot 26's display:** 1,697 of its 1,969 differing pixels are ours
+      through the pointer's palette (`0x49bbfe`, offset 0.09), so the
+      original drew it pointed. The pointer's position when the outfit
+      editor closed is not recorded, so its box is left out (objects
+      98.39% → 99.90%).
+    - **The viewer's help guard:** `Controls::takes_help_press` holds
+      #558's rule (a help press counts only while the strip is expanded in
+      Live mode), and both the game's HUD and the viewer's call it.
+  - **Job panel, edge-scroll unfollow and the help article (Interface,
+    #562, `docs/decisions/20261130-hud-residuals-polish.md`):**
+    - **Overlap at x 93–97:** add-child puts each child in front
+      (`0x5dc2c5` → `0x5dc33c`), and a press goes to the first match from
+      the front (`0x5dccee..0x5dcd2d`). The labels are added first
+      (`0x52f68b`) and the gadgets after (`0x52ff02`), so the gadgets win
+      there; x 98 and on reaches a label.
+    - **Frozen job balloon:** `JobHelpPress` records the gadget, job and
+      performance at the press (`0x530af1`) and pins them on every
+      layout, in the game's HUD and the viewer's.
+    - **`0x52f418` is by language, not by lot:** `0x52f40b..0x52f515`
+      picks Western or tall-script tables (`0x4cfde1`: languages `0x0F`,
+      `0x11`–`0x14`). `JobLayout::for_language` holds them as data with a
+      test; the panel reads `JobLayout::WESTERN`, so nothing drawn
+      changes.
+    - **Edge-scroll unfollow (`0x4d4b06` → `0x4d53f7`):** the unfollow
+      happens once, when the pointer enters the edge band, not on every
+      step. A follow taken up again with Enter during the scroll lasts,
+      and the co-op lobby and destination picker hold the edge scroll as
+      the dialogs do.
+    - **The help article has no scrollbar:** it is the generic static
+      text window (`0x5e9b3f`), which makes none, so only the whole lines
+      that fit are drawn. The topic list takes Home and End, and PageUp
+      and PageDown move the selection 12 rows (`0x5f5bf7`, `0x5f579e`).
+      `the_help_topics_dialog_matches_the_191_capture` still has 0
+      differing pixels.
+    - New API: `JobHelpPress`, `JobLayout`, `help::Key::{Home, End}`;
+      `HelpDialog::key` takes only the key. No format changes.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5685,16 +5757,23 @@ through their public interfaces only; the simulation never depends on it.
         written. The original writes it when the personality panel draws
         (`0x51cd44`) or the relationship tip opens (`0x528c9c`). So the
         lot 26 outfit scene keeps a 53×14 leave-out for the sign;
-      - lot 26's flower display is drawn brighter by the original
-        (unexplained);
+      - the pointer's highlight cannot be set from a recording that
+        never put the pointer on the object, so lot 26's display box is
+        left out (#561);
+      - captures without the frame watch keep their scenes' ticks, whose
+        frame may be up to 29 updates before the shot (#561);
+      - the pie head's 40 outline pixels, skill-progress bars over
+        people (unported), two animations' phases at `pie-open-a` and
+        `panel-job`, and an ellipse over object 27 in every night scene
+        (724 of 740 pixels) are untraced (#561);
+      - whether the original keeps a dark lamp's marks until the room is
+        counted again is not compared (#561);
       - after the return, the original's panel funds read $0
         (unexplained);
       - the second lot 21 near scene's need-bar area differs;
       - the night scenes (#551):
-        - walkers' positions and phases (people 0.00% in two panel
-          scenes);
-        - the living room's floor at `panel-job`, drawn brighter only by
-          the original;
+        - walkers' positions and phases (`panel-job` people 21.76%;
+          #561 raised `panel-house` to 99.79%);
         - the panel clock at `panel-house` (10:29 against ours 10:30);
         - a few pixels at the need bars' ends;
         - a lawn speckle;
@@ -5704,10 +5783,16 @@ through their public interfaces only; the simulation never depends on it.
         the portrait tooltips, the follow marker and `ratchet.rs`'s
         `held_lists`; #555 closed the `.antics` runner's leaked FIFO
         folders. Batch 34, #558, closed the Build-mode floor-up byte
-        `+0x81`.)
+        `+0x81`. Batch 35, #561, closed lot 26's flower display and
+        `panel-job`'s living-room floor.)
     - The camera follow (#556):
-      - three unfollow sites are not ported: `0x48debf` (the VM's
-        centring), `0x4d53f7` and `0x5254b1`;
+      - unfollow sites not ported: `0x48debf` (needs keyboard focus
+        routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
+        grab-pan. Batch 35, #562, ported the edge scroll's
+        (`0x4d4b06` → `0x4d53f7`);
+      - Enter during an edge scroll: the scroll's next step cuts the
+        follow's smooth pan short; whether the original's per-frame follow
+        yields to its scroll mode is untraced (#562);
       - inferred, not traced: message `0x1b` as the double-click, and
         the per-frame follow through virtual `0xa4`;
       - Tab and the Page keys change the floor without unfollowing, so
@@ -5749,19 +5834,24 @@ through their public interfaces only; the simulation never depends on it.
         held-arrow and track repeat);
       - whether the 40 s auto-answer runs during its modal loop is
         unverified;
-      - whether the article's scrollbar exists in the original is
-        untraced (#558);
+      - the original may draw a cut line at the article's foot; the port
+        draws only whole lines, and no capture has an article long enough
+        to compare (#562);
+      - the wheel scrolls the topic list in the port; whether the
+        original's list takes it is untraced (#562);
       - (Batch 34, #558, closed scrollbar cells 6 to 11, the 16 down-arrow
         corner pixels and language 0x13's narrower article, which has no
-        effect.)
+        effect. Batch 35, #562, found the article has no scrollbar
+        (`0x5e9b3f`).)
     - the job panel's gadget balloons (#558 closed them, and #556 the
       family-portrait balloon):
-      - the balloon text is rebuilt every frame; the original builds it
-        at the press;
-      - the community-lot job panel offsets (`0x52f418`) are not ported;
-      - the skill labels overlap the career and salary gadgets at x 93–97,
-        and which one a press there hits is untraced;
-      - the viewer's HUD lacks the expanded-Live help-press guard;
+      - (Batch 35, #562, closed the per-frame balloon text, the
+        `0x52f418` offsets and the overlap at x 93–97; #561 closed the
+        viewer's help guard.)
+      - the tall-script language tables (`0x52f418`) are data only; the
+        port has no language setting for the panel (#562);
+      - a balloon stays open with its press-time text when the selected
+        person changes; no dismissal on that change was found (#562);
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
@@ -5880,7 +5970,8 @@ through their public interfaces only; the simulation never depends on it.
     Effect reset and wake-up), and pie menu entries choose on left
     release (`0x5eb3d1`, `0x5eb433`).
   - `sims-people`: the pie head's camera, light and size compared with
-    the original's.
+    the original's. (Batch 35, #561: they match; 40 outline pixels
+    remain.)
 
 ## Working rules
 
