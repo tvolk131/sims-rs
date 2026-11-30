@@ -650,6 +650,13 @@ impl Game {
                 );
                 Outcome::redraw()
             }
+            Command::Help(sims_ui::balloon::Help::Relation(_)) => {
+                // `0x51c0c5` / `0x51c0dd` -> `0x528bdd` -> `0x528c9c`: opening
+                // or switching to a Relationships card balloon immediately
+                // writes `data[70]` if `0` (skipped on toggle-close and co-op).
+                self.save_relation_sign();
+                Outcome::redraw()
+            }
             Command::OpenPanel(_)
             | Command::Refused { .. }
             | Command::ShowRelations(_)

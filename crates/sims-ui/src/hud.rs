@@ -536,8 +536,15 @@ impl Controls {
                     _ => Some(*help),
                 };
             }
-            Command::ShowRelations(list) => self.relations = *list,
-            Command::RelationsPage(page) => self.relations_page = *page,
+            Command::ShowRelations(list) => {
+                self.relations = *list;
+                self.relations_page = 0;
+                self.help = None;
+            }
+            Command::RelationsPage(page) => {
+                self.relations_page = *page;
+                self.help = None;
+            }
             Command::InterestsPage(page) => self.interests_page = *page,
             Command::ShowInventory(tab) => {
                 if self.inventory_tab != *tab {
@@ -806,6 +813,10 @@ pub enum Kind {
         work: Work,
         performance: i16,
     },
+    /// A Relationships card's balloon open over `owner`, the live strip, with
+    /// the neighbor relation (`0x528bdd`), before [`fit`] lays it out. Draws
+    /// nothing.
+    RelationHelp { relation: Relation, owner: Rect },
     /// A help balloon, laid out.
     Balloon(Balloon),
     /// An Options-panel setting help balloon (`cWinOptions`, `0x516719..0x51679a`).
@@ -1257,6 +1268,12 @@ pub fn layout_with_options_lot(
         // subpanel rect with its press-time text (`JobHelpPress::pin`) until
         // the panel changes (`0x51d375`), a press lands outside the live panel
         // (`0x51d2ee`, `0x51d32c`), or another help button is pressed.
+        let strip_owner = || {
+            items
+                .iter()
+                .find(|i| i.kind == Kind::Stretched(id::STRIP))
+                .map(|i| i.rect)
+        };
         let balloon = match help {
             Help::JobGadget(gadget) => items.iter().find_map(|i| match &i.kind {
                 Kind::Work {
@@ -1285,6 +1302,33 @@ pub fn layout_with_options_lot(
                 }
                 _ => None,
             }),
+            Help::Relation(slot) => (controls.expanded
+                && controls.mode == Mode::Live
+                && controls.panel == Some(Panel::Relationships))
+            .then(|| {
+                let owner = strip_owner()?;
+                let relation = items
+                    .iter()
+                    .filter_map(|i| match &i.kind {
+                        Kind::Relation { relation, .. } => Some(relation),
+                        _ => None,
+                    })
+                    .nth(usize::from(slot))?;
+                Some((
+                    owner,
+                    Kind::RelationHelp {
+                        relation: relation.clone(),
+                        owner,
+                    },
+                ))
+            })
+            .flatten(),
+            Help::Interest(_) => (controls.expanded
+                && controls.mode == Mode::Live
+                && controls.panel == Some(Panel::Interests)
+                && snapshot.selected_resident().is_some_and(|r| !r.pet))
+            .then(|| strip_owner().map(|owner| (owner, Kind::Help { help, owner })))
+            .flatten(),
             _ => owner.map(|owner| (owner, Kind::Help { help, owner })),
         };
         if let Some((owner, kind)) = balloon {
@@ -1348,6 +1392,16 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
                 && (gadget != JobGadget::Friends
                     || job_friends_shown(&resident.work, snapshot.family_friends))
         }
+        Help::Interest(index) => {
+            panel == Some(Panel::Interests)
+                && !resident.pet
+                && if resident.school_age {
+                    CHILD_INTERESTS.contains(&usize::from(index))
+                } else {
+                    ADULT_INTERESTS.contains(&usize::from(index))
+                }
+        }
+        Help::Relation(_) => panel == Some(Panel::Relationships) && !snapshot.relations.is_empty(),
         Help::Portrait { .. } => false,
     }
 }
@@ -1361,12 +1415,20 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
 /// (`0x51c5a6`, `0x51cb81..0x51ccfc`) nor hiding the friends gadget (`0x531050`)
 /// dismisses it (`0x50fb7f`): it stays open with its press-time text
 /// ([`JobHelpPress`]) while `Panel::Job` remains open for any selected resident.
+///
+/// For `Help::Interest(_)`, `0x51cb37..0x51cb81` refreshes an open interest
+/// balloon across human selection switches (including adult <-> child) and
+/// `0x51c2b0..0x51c2f5` keeps it open across Interests page changes; switching
+/// to a pet switches away from panel 6 (`0x51ce13`) and dismisses it.
 pub fn help_stays_open(help: Help, snapshot: &Snapshot, panel: Option<Panel>) -> bool {
     if !help.is_valid() {
         return false;
     }
     match help {
         Help::JobGadget(_) => panel == Some(Panel::Job) && snapshot.selected_resident().is_some(),
+        Help::Interest(_) => {
+            panel == Some(Panel::Interests) && snapshot.selected_resident().is_some_and(|r| !r.pet)
+        }
         _ => help_matches_snapshot(help, snapshot, panel),
     }
 }
@@ -1476,6 +1538,22 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                 performance,
             } => {
                 if let Some(text) = texts.job(*gadget, work, *performance) {
+                    let laid = balloon::lay_out(art, &text, *owner);
+                    item.rect = laid.rect;
+                    item.kind = Kind::Balloon(laid);
+                }
+            }
+            Kind::RelationHelp { relation, owner } => {
+                let full_name = balloon::format_relation_full_name(
+                    faces.name(relation.guid).unwrap_or_default(),
+                    &relation.surname,
+                );
+                if let Some(text) = texts.relation(
+                    relation,
+                    &full_name,
+                    relation.sign,
+                    faces.bio(relation.guid).unwrap_or_default(),
+                ) {
                     let laid = balloon::lay_out(art, &text, *owner);
                     item.rect = laid.rect;
                     item.kind = Kind::Balloon(laid);
@@ -2960,7 +3038,7 @@ fn interests(
                 points,
                 label: INTEREST_LABELS[idx],
             },
-            command: None,
+            command: Some(Command::Help(Help::Interest(idx as u8))),
         });
     }
 }
@@ -3243,6 +3321,50 @@ const RELATIONS_TITLE: [i32; 2] = [7, 2];
 const RELATION_SIZE: [i32; 2] = [45, 90];
 const RELATIONS_TOP: i32 = 18;
 
+/// Visible Relationships cards on the current page for `snapshot`, `controls`,
+/// and viewport `size` (`0x519247..0x51926a`, `0x51da2e`): returns
+/// `(per_page, clamped_page, visible_cards)`.
+pub fn visible_relations<'a>(
+    snapshot: &'a Snapshot,
+    controls: &Controls,
+    size: [i32; 2],
+) -> (usize, usize, Vec<&'a Relation>) {
+    let extra = size[0].saturating_sub(800).max(0);
+    let panel_width = SUBPANEL_WIDTH + extra;
+    visible_relations_in_width(snapshot, controls, panel_width)
+}
+
+fn visible_relations_in_width<'a>(
+    snapshot: &'a Snapshot,
+    controls: &Controls,
+    panel_width: i32,
+) -> (usize, usize, Vec<&'a Relation>) {
+    let [arrow_w, _] = [9, 49];
+    let button_w = 20;
+    let [w, _] = RELATION_SIZE;
+    let left = arrow_w + button_w + 6;
+    let right = panel_width - arrow_w - 2;
+    let per_page = ((right - left) / w).max(1) as usize;
+    let shown: Vec<&Relation> = snapshot
+        .relations
+        .iter()
+        .filter(|r| match controls.relations {
+            Relations::Family => r.family,
+            Relations::Friends => r.friends,
+            Relations::Stars => r.star,
+            Relations::Everyone => true,
+        })
+        .collect();
+    let pages = shown.len().div_ceil(per_page).max(1);
+    let page = (controls.relations_page as usize).min(pages - 1);
+    let visible = shown
+        .into_iter()
+        .skip(page * per_page)
+        .take(per_page)
+        .collect();
+    (per_page, page, visible)
+}
+
 /// Lays out the relationship panel in the subpanel `panel` (0x51d75b,
 /// in a western language): the four list buttons down its left, the
 /// page arrows when there is a page that way, and a page of entries.
@@ -3283,7 +3405,7 @@ fn relationships(items: &mut Vec<Item>, panel: Rect, snapshot: &Snapshot, contro
                 .then_some(Command::ShowRelations(*list)),
         });
     }
-    let shown: Vec<&Relation> = snapshot
+    let shown_count = snapshot
         .relations
         .iter()
         .filter(|r| match controls.relations {
@@ -3292,18 +3414,14 @@ fn relationships(items: &mut Vec<Item>, panel: Rect, snapshot: &Snapshot, contro
             Relations::Stars => r.star,
             Relations::Everyone => true,
         })
-        .collect();
+        .count();
     // 0x519247..0x51926a: 5 people per page at 800px (`panel.width = 280`),
     // 10 at 1024px (`panel.width = 504`), scaling cleanly with wider panels
     // while keeping a gutter for the right page arrow (`arrow_w + 2`).
     let [arrow_w, arrow_h] = [9, 49];
     let [w, h] = RELATION_SIZE;
     let left = arrow_w + button_w + 6;
-    let right = panel.width - arrow_w - 2;
-    let per_page = ((right - left) / w).max(1) as usize;
-    // 0x51da2e: a page past the end steps back to the last one.
-    let pages = shown.len().div_ceil(per_page).max(1);
-    let page = (controls.relations_page as usize).min(pages - 1);
+    let (per_page, page, visible) = visible_relations_in_width(snapshot, controls, panel.width);
     // 0x51ddec: the arrows centred on the panel below the font's line.
     let arrow_y = (panel.height - arrow_h - fh) / 2 + fh;
     if page > 0 {
@@ -3319,7 +3437,7 @@ fn relationships(items: &mut Vec<Item>, panel: Rect, snapshot: &Snapshot, contro
             command: Some(Command::RelationsPage((page - 1) as u32)),
         });
     }
-    if (page + 1) * per_page < shown.len() {
+    if (page + 1) * per_page < shown_count {
         items.push(Item {
             rect: panel
                 .offset(panel.width - arrow_w - 2, arrow_y)
@@ -3333,24 +3451,23 @@ fn relationships(items: &mut Vec<Item>, panel: Rect, snapshot: &Snapshot, contro
         });
     }
     // 0x4ebdfa: single row of `per_page` entries from `left` across the panel.
-    for (idx, relation) in shown
-        .iter()
-        .skip(page * per_page)
-        .take(per_page)
-        .enumerate()
-    {
+    for (idx, relation) in visible.into_iter().enumerate() {
         let x = left.saturating_add(w.saturating_mul(i32::try_from(idx).unwrap_or(0)));
         let rect = panel.offset(x, RELATIONS_TOP).with_size(w, h);
-        let lit = controls
-            .pointer
-            .is_some_and(|[px, py]| rect.contains(px, py));
+        let card_help = Help::Relation(idx as u8);
+        // 0x5285c7: a card draws its bright bars when hovered (`+0x169`) or
+        // toggled open (`+0xe0`).
+        let lit = controls.help == Some(card_help)
+            || controls
+                .pointer
+                .is_some_and(|[px, py]| rect.contains(px, py));
         items.push(Item {
             rect,
             kind: Kind::Relation {
-                relation: (*relation).clone(),
+                relation: relation.clone(),
                 lit,
             },
-            command: None,
+            command: Some(Command::Help(card_help)),
         });
     }
 }
@@ -3848,7 +3965,8 @@ pub fn draw_with_thumbnails(
             | Kind::JobGadget { .. }
             | Kind::Sign { .. }
             | Kind::Help { .. }
-            | Kind::JobHelp { .. } => {}
+            | Kind::JobHelp { .. }
+            | Kind::RelationHelp { .. } => {}
             Kind::Balloon(b) => balloon::draw_with_thumbnails(frame, art, thumbnails, b),
             Kind::OptionsBalloon(b) => options::draw_balloon(frame, art, b),
             Kind::OptionsTooltip(tip) => options::draw_tooltip(frame, art, r, tip),
@@ -3897,6 +4015,7 @@ impl Item {
                     | Kind::Relation { .. }
                     | Kind::Help { .. }
                     | Kind::JobHelp { .. }
+                    | Kind::RelationHelp { .. }
                     | Kind::OptionsTooltip(_)
             )
     }
@@ -4318,6 +4437,7 @@ mod tests {
                 star: false,
                 pink_heart: false,
                 red_heart: false,
+                ..Relation::default()
             })
             .collect();
         let controls = Controls {
@@ -4976,6 +5096,7 @@ mod tests {
             red_heart: false,
             star: id == 4,
             family,
+            ..Relation::default()
         }
     }
 
@@ -5135,15 +5256,19 @@ mod tests {
             })
             .collect();
         assert_eq!(lit, [false, true, false, false]);
-        // Moving between entries, or off them, changes what is lit,
-        // though no entry takes a press.
+        // Moving between entries, or off them, changes what is lit, and each
+        // card takes a press to open its Relationships card balloon.
         let items = layout([800, 600], &s, &controls);
         let second = lit_relation(&items, controls.pointer).expect("an entry under the pointer");
         assert!(matches!(
             items[second].kind,
             Kind::Relation { lit: true, .. }
         ));
-        assert_eq!(hovered(&items, controls.pointer), None);
+        assert_eq!(hovered(&items, controls.pointer), Some(second));
+        assert_eq!(
+            press(&items, controls.pointer.unwrap()),
+            Some(Command::Help(Help::Relation(1)))
+        );
         let first = lit_relation(&items, Some([520 + 35 + 10, 540]));
         assert!(first.is_some_and(|n| n != second));
         assert_eq!(lit_relation(&items, Some([0, 0])), None);
@@ -5256,6 +5381,7 @@ mod tests {
                 red_heart: false,
                 star: false,
                 family: false,
+                ..Relation::default()
             };
             let mut frame = Frame::new(60, 120, [0; 3]);
             let r = Rect::new(0, 10, 45, 90);
@@ -5281,6 +5407,7 @@ mod tests {
             red_heart: true,
             star: false,
             family: false,
+            ..Relation::default()
         };
         // The face: lifetime plus 100 over the strip's cell width, as the
         // original divides. With 40-pixel cells (the install's) 0 is the
@@ -5377,6 +5504,7 @@ mod tests {
             red_heart: true,
             star: false,
             family: false,
+            ..Relation::default()
         };
         // No font: no numbers, and the bars right under the face.
         let frame = draw(&relation, &art);
@@ -7626,5 +7754,188 @@ mod tests {
                 .any(|i| matches!(i.kind, Kind::House { .. }))
         );
         assert!(!speed_selected(&nonres_items, id::HOUSE));
+    }
+
+    #[test]
+    fn relationships_card_balloon_toggles_switches_lights_card_and_dismisses_on_filter_and_page() {
+        let mut s = snapshot();
+        s.relations = (0..7)
+            .map(|i| Relation {
+                guid: 2000 + i,
+                id: (10 + i) as i16,
+                daily: 70,
+                lifetime: if i == 0 { 80 } else { 10 },
+                friends: i % 2 == 0,
+                pink_heart: i == 0,
+                red_heart: false,
+                star: false,
+                family: i < 2,
+                sign: (i as u8 % 12) + 1,
+                surname_family: (i != 2).then_some(1),
+                surname: if i == 2 {
+                    String::new()
+                } else {
+                    "Tester".into()
+                },
+            })
+            .collect();
+
+        let sign_names: Vec<String> = (1..=12).map(|n| format!("Sign{n}")).collect();
+        let mut texts = Texts::signs(&[], &sign_names, &[]);
+        let mut rel_table = vec!["Relationships".to_owned()];
+        for i in 0..5 {
+            rel_table.push(format!("T{i}"));
+            rel_table.push(format!("B{i}"));
+        }
+        rel_table.extend([
+            "TFriends".into(),
+            "BFriends".into(),
+            "TCrush".into(),
+            "BCrush".into(),
+        ]);
+        texts.set_relations(&rel_table);
+        let int_titles: Vec<String> = (0..20).map(|i| format!("IT{i}")).collect();
+        let int_bodies: Vec<String> = (0..20).map(|i| format!("IB{i}")).collect();
+        texts.set_interests(&int_titles, &int_bodies);
+
+        let mut faces = Faces::default();
+        faces.insert_name(2000, "Alex");
+        faces.insert_bio(2000, "Loves chess.");
+        faces.insert_name(2001, "Sam");
+        faces.insert_bio(2001, "Plays guitar.");
+
+        let mut art = Art::default();
+        art.insert_font(10, crate::font::tests::font());
+        art.insert_font(9, crate::font::tests::font());
+
+        let mut controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Relationships),
+            relations: Relations::Everyone,
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &s, &controls);
+        let card0 = items
+            .iter()
+            .find(|i| i.command == Some(Command::Help(Help::Relation(0))))
+            .expect("slot 0 card")
+            .rect;
+        let card1 = items
+            .iter()
+            .find(|i| i.command == Some(Command::Help(Help::Relation(1))))
+            .expect("slot 1 card")
+            .rect;
+
+        // Pressing slot 0 opens its balloon and keeps card 0 lit even with no hover.
+        assert_eq!(
+            press(&items, [card0.x + 2, card0.y + 2]),
+            Some(Command::Help(Help::Relation(0)))
+        );
+        controls.apply(&Command::Help(Help::Relation(0)));
+        assert_eq!(controls.help, Some(Help::Relation(0)));
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, &texts, &faces);
+        let lit_flags: Vec<bool> = items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Relation { lit, .. } => Some(lit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lit_flags, [true, false, false, false, false]);
+        let balloon = items
+            .iter()
+            .find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b),
+                _ => None,
+            })
+            .expect("relation balloon laid out");
+        assert_eq!(balloon.title, "TCrush");
+        assert!(
+            balloon
+                .lines
+                .join(" ")
+                .contains("Alex Tester (Sign1) -- Loves chess.")
+        );
+        // Anchored to the right/top of the live strip (`0x51c0e8` -> `0x50fa95`).
+        assert_eq!(balloon.rect.x + balloon.rect.width, 800);
+        assert_eq!(balloon.rect.y + balloon.rect.height, 600 - STRIP);
+
+        // Pressing slot 1 switches in place; re-pressing slot 1 toggles closed.
+        assert_eq!(
+            press(&items, [card1.x + 2, card1.y + 2]),
+            Some(Command::Help(Help::Relation(1)))
+        );
+        controls.apply(&Command::Help(Help::Relation(1)));
+        assert_eq!(controls.help, Some(Help::Relation(1)));
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, &texts, &faces);
+        let balloon = items
+            .iter()
+            .find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b),
+                _ => None,
+            })
+            .expect("slot 1 balloon");
+        assert_eq!(balloon.title, "T1");
+        assert!(
+            balloon
+                .lines
+                .join(" ")
+                .contains("Sam Tester (Sign2) -- Plays guitar.")
+        );
+
+        controls.apply(&Command::Help(Help::Relation(1)));
+        assert_eq!(controls.help, None);
+
+        // Re-open slot 0, then page change dismisses it (`0x51c122`).
+        controls.apply(&Command::Help(Help::Relation(0)));
+        assert_eq!(controls.help, Some(Help::Relation(0)));
+        controls.apply(&Command::RelationsPage(1));
+        assert_eq!(controls.help, None);
+        assert_eq!(controls.relations_page, 1);
+
+        // Re-open slot 0 on page 1, then filter change resets page to 0 and dismisses (`0x51c197`).
+        controls.apply(&Command::Help(Help::Relation(0)));
+        controls.apply(&Command::ShowRelations(Relations::Family));
+        assert_eq!(controls.help, None);
+        assert_eq!(controls.relations_page, 0);
+        assert_eq!(controls.relations, Relations::Family);
+
+        // Interests panel cards open balloons and survive paging & human selection switches.
+        controls.apply(&Command::OpenPanel(Panel::Interests));
+        let items = layout([800, 600], &s, &controls);
+        let int0 = items
+            .iter()
+            .find(|i| i.command == Some(Command::Help(Help::Interest(0))))
+            .expect("interest 0")
+            .rect;
+        assert_eq!(
+            press(&items, [int0.x + 2, int0.y + 2]),
+            Some(Command::Help(Help::Interest(0)))
+        );
+        controls.apply(&Command::Help(Help::Interest(0)));
+        assert!(help_stays_open(
+            Help::Interest(0),
+            &s,
+            Some(Panel::Interests)
+        ));
+        controls.apply(&Command::InterestsPage(1));
+        assert_eq!(
+            controls.help,
+            Some(Help::Interest(0)),
+            "Interests paging keeps open balloon (`0x51c2b0..0x51c2f5`)"
+        );
+        let mut items = layout([800, 600], &s, &controls);
+        fit(&mut items, &art, &texts, &faces);
+        let int_balloon = items
+            .iter()
+            .find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b),
+                _ => None,
+            })
+            .expect("interest balloon laid out");
+        assert_eq!(int_balloon.title, "IT1");
+        assert_eq!(int_balloon.lines.join(" "), "IB1");
     }
 }

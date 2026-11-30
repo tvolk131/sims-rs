@@ -14,6 +14,8 @@
 use crate::view::{Command as ViewCommand, View};
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_content::{Install, Neighborhood};
+use sims_formats::iff::Iff;
+use sims_formats::strings::StringTable;
 use sims_render::{Assets, Canvas, Walls, Zoom};
 use sims_ui::balloon::{Help, Texts};
 use sims_ui::command::{Camera, Command, Mode, Panel, Walls as UiWalls};
@@ -49,6 +51,8 @@ pub struct Hud {
     zoning: BTreeMap<i16, i32>,
     /// What the relationship panel needs from outside the world.
     known: Acquaintances,
+    /// Neighborhood family surnames (`0x4e9af8`), keyed by family ID.
+    family_names: BTreeMap<i32, String>,
     /// The help balloons' texts.
     texts: Texts,
     /// The Options panel's coordinates and labels (`UIText.iff STR# 145`).
@@ -97,7 +101,8 @@ impl Hud {
             .parent()
             .and_then(Path::parent)
             .ok_or("the house file is not in a Houses folder")?;
-        let neighborhood = Neighborhood::open(neighborhood).map_err(|e| e.to_string())?;
+        let (neighborhood, neighborhood_file) =
+            Neighborhood::open_with_file(neighborhood).map_err(|e| e.to_string())?;
         let number = neighborhood
             .houses()
             .map_err(|e| e.to_string())?
@@ -122,6 +127,19 @@ impl Hud {
         let careers = Careers::load(assets.index()).map_err(|e| e.to_string())?;
         let house =
             house::Tuning::load(assets.index(), assets.catalog()).map_err(|e| e.to_string())?;
+        let mut family_names = BTreeMap::new();
+        if let Ok(iff) = Iff::parse(neighborhood_file) {
+            for chunk in iff.all(b"FAMs") {
+                if let Ok(table) = StringTable::parse(iff.data(chunk))
+                    && let Some(surname) = table
+                        .get(0, US_ENGLISH)
+                        .or_else(|| table.get(0, 1))
+                        .filter(|s| !s.is_empty())
+                {
+                    family_names.insert(i32::from(chunk.id), surname.to_owned());
+                }
+            }
+        }
         let known = Acquaintances::read(
             assets.index(),
             assets.catalog(),
@@ -171,6 +189,7 @@ impl Hud {
             members,
             zoning,
             known,
+            family_names,
             texts,
             options_texts,
             // The strip opens as if Live had been pressed, with preferences
@@ -222,16 +241,30 @@ impl Hud {
         // The viewer plays no sounds, so a balloon this closes closes
         // silently.
         self.controls.follow(Selected::of(&snapshot));
+        // The lookup goes through every neighborhood record, so only
+        // while the panel shows it (before `help_stays_open`, so a
+        // Relationships card balloon sees the live relations list).
+        if self.controls.panel == Some(Panel::Relationships) {
+            snapshot = snapshot
+                .with_relations(world, self.members(world), &self.known)
+                .with_relation_surnames(|fam_id| {
+                    self.family_names.get(&fam_id).map(String::as_str)
+                });
+        }
+        let relation_slot_missing = matches!(
+            self.controls.help,
+            Some(Help::Relation(slot))
+                if hud::visible_relations(&snapshot, &self.controls, view.size)
+                    .2
+                    .get(usize::from(slot))
+                    .is_none()
+        );
         if let Some(help) = self.controls.help
-            && !hud::help_stays_open(help, &snapshot, self.controls.panel)
+            && (!hud::help_stays_open(help, &snapshot, self.controls.panel)
+                || relation_slot_missing)
         {
             self.controls.help = None;
             self.job_help = None;
-        }
-        // The lookup goes through every neighborhood record, so only
-        // while the panel shows it.
-        if self.controls.panel == Some(Panel::Relationships) {
-            snapshot = snapshot.with_relations(world, self.members(world), &self.known);
         }
         // The house's ratings only while its panel shows.
         if self.controls.expanded && self.controls.panel == Some(Panel::House) {
@@ -390,15 +423,41 @@ impl Hud {
             }
         };
         let residential = is_residential(world, &self.zoning);
-        let snapshot = Snapshot::read(world, self.members(world))
+        let mut snapshot = Snapshot::read(world, self.members(world))
             .with_zoning(world, residential, self.known.friendship)
             .with_careers(&self.careers)
             .with_fame(world, &self.known, &self.fame);
+        if self.controls.panel == Some(Panel::Relationships) {
+            snapshot = snapshot
+                .with_relations(world, self.members(world), &self.known)
+                .with_relation_surnames(|fam_id| {
+                    self.family_names.get(&fam_id).map(String::as_str)
+                });
+        }
         let selected = Selected::of(&snapshot);
         let command = match command {
             Command::Help(help) => {
                 if !takes_help(&self.controls, help, &snapshot) {
                     return (None, false);
+                }
+                if let Help::Relation(slot) = help {
+                    let size = self
+                        .items
+                        .iter()
+                        .find(|i| i.kind == hud::Kind::Stretched(hud::id::STRIP))
+                        .map_or([800, 600], |i| {
+                            [
+                                i.rect.x.saturating_add(i.rect.width),
+                                i.rect.y.saturating_add(i.rect.height),
+                            ]
+                        });
+                    if hud::visible_relations(&snapshot, &self.controls, size)
+                        .2
+                        .get(usize::from(slot))
+                        .is_none()
+                    {
+                        return (None, false);
+                    }
                 }
                 command
             }

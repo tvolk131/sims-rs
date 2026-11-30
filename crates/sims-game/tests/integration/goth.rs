@@ -2242,6 +2242,132 @@ fn the_relationship_panel_lists_who_the_selected_goth_knows() {
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }
 
+#[test]
+fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
+    let Some(install) = install() else {
+        return;
+    };
+    let mut game = Game::open(&Options {
+        play: true,
+        ..options(install)
+    })
+    .expect("the Goth house opens");
+    assert_eq!(game.run(20), 20);
+    game.resize([800, 600]);
+    game.render();
+    let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
+
+    let rel_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Relationships,
+                ))
+        })
+        .expect("Relationships button")
+        .rect;
+    game.press(centre(rel_btn));
+    game.render();
+
+    // Press the first relationship card (slot 0) and verify `Kind::Balloon`
+    // renders `Live.iff STR# 132` text + `"Name (Sign) -- Bio"` and writes
+    // `data[70]` when it was 0 (`0x528c9c`).
+    let card0 = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::Help(
+                    sims_ui::balloon::Help::Relation(0),
+                ))
+        })
+        .expect("slot 0 relationship card");
+    let target_guid = match &card0.kind {
+        Kind::Relation { relation, .. } => relation.guid,
+        _ => unreachable!(),
+    };
+    let card0_rect = card0.rect;
+    assert!(game.press(centre(card0_rect)).redraw);
+    game.render();
+
+    let balloon = game
+        .panel()
+        .iter()
+        .find_map(|item| match &item.kind {
+            Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+        .expect("Relationships card balloon laid out from Live.iff STR# 132");
+    assert!(!balloon.title.is_empty(), "STR# 132 title must load");
+    let full_body = balloon.lines.join(" ");
+    assert!(
+        full_body.contains(" -- "),
+        "balloon body must include `0x528bdd` name/sign/bio separator: {full_body}"
+    );
+    assert!(
+        full_body.contains('(') && full_body.contains(')'),
+        "balloon body must include zodiac sign in parens: {full_body}"
+    );
+    let data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
+        .expect("target person data");
+    assert!(
+        (1..=12).contains(&data[sims_ui::household::ZODIAC]),
+        "0x528c9c must ensure target data[70] is populated in 1..=12, got {}",
+        data[sims_ui::household::ZODIAC]
+    );
+
+    // Re-pressing slot 0 toggles the balloon closed.
+    assert!(game.press(centre(card0_rect)).redraw);
+    game.render();
+    assert!(
+        !game
+            .panel()
+            .iter()
+            .any(|item| matches!(item.kind, Kind::Balloon(_)))
+    );
+
+    // Interests panel loads `Live.iff STR# 140/142` and opens a balloon on press.
+    let int_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Interests,
+                ))
+        })
+        .expect("Interests button")
+        .rect;
+    game.press(centre(int_btn));
+    game.render();
+    let int0 = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::Help(
+                    sims_ui::balloon::Help::Interest(0),
+                ))
+        })
+        .expect("Interest 0 button")
+        .rect;
+    assert!(game.press(centre(int0)).redraw);
+    game.render();
+    let int_balloon = game
+        .panel()
+        .iter()
+        .find_map(|item| match &item.kind {
+            Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+        .expect("Interests balloon laid out from Live.iff STR# 140/142");
+    assert!(!int_balloon.title.is_empty());
+    assert!(!int_balloon.lines.is_empty());
+    assert_eq!(game.caught(), 0, "{:?}", game.errors());
+}
+
 /// A press on the selected Sim's portrait centres the view on him even
 /// after the view has been scrolled further than 16 bits of screen hold:
 /// where the drawing puts him then is the middle of the screen, a little

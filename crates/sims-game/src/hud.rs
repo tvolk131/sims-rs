@@ -3110,9 +3110,11 @@ impl Hud {
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
-            Some(UiPanel::Relationships) => {
-                snapshot.with_relations(world, self.members(world), &self.known)
-            }
+            Some(UiPanel::Relationships) => snapshot
+                .with_relations(world, self.members(world), &self.known)
+                .with_relation_surnames(|fam_id| {
+                    self.families.get(&fam_id).map(|info| info.name.as_str())
+                }),
             Some(UiPanel::Gifts) if self.controls.expanded => {
                 snapshot.with_inventory(world, |guid| {
                     self.buy_catalog
@@ -3293,11 +3295,21 @@ impl Hud {
         }
         self.open_portrait_tip(&snapshot, clock_us);
         self.controls.funds = self.funds_flash.step(snapshot.funds, clock_us);
+        let relation_slot_missing = matches!(
+            self.controls.help,
+            Some(Help::Relation(slot))
+                if hud::visible_relations(&snapshot, &self.controls, view.size)
+                    .2
+                    .get(usize::from(slot))
+                    .is_none()
+        );
         if let Some(help) = self.controls.help
-            && !hud::help_stays_open(help, &snapshot, self.controls.panel)
+            && (!hud::help_stays_open(help, &snapshot, self.controls.panel)
+                || relation_slot_missing)
         {
             self.controls.help = None;
             self.job_help = None;
+            self.close_balloon_fade();
             self.play(WHOOSH);
         }
         self.items = hud::layout_with_options_lot(
@@ -4262,6 +4274,75 @@ impl Hud {
         &mut self.art
     }
 
+    /// The HUD's balloon texts, for tests that supply synthetic tables.
+    #[cfg(test)]
+    pub(crate) fn texts_mut(&mut self) -> &mut Texts {
+        &mut self.texts
+    }
+
+    /// The HUD's cached faces/names/bios, for tests that supply synthetic people.
+    #[cfg(test)]
+    pub(crate) fn faces_mut(&mut self) -> &mut Faces {
+        &mut self.faces
+    }
+
+    /// The HUD's acquaintance registry, for tests that add synthetic neighbors.
+    #[cfg(test)]
+    pub(crate) fn known_mut(&mut self) -> &mut Acquaintances {
+        &mut self.known
+    }
+
+    /// The Relationships card balloon's zodiac-sign write hook (`0x528bdd` ->
+    /// `0x528c9c`): when a Relationships card balloon is open on the live strip,
+    /// returns `(guid, sign)` for the open card's neighbor when its `0x4e9af8`
+    /// full name is non-empty and its `0x4ea662` person or neighbor-record
+    /// `data[70]` is still `0`.
+    pub fn relation_sign_to_save(
+        &self,
+        world: &World,
+        residential: bool,
+        view_size: [i32; 2],
+    ) -> Option<(u32, i16)> {
+        if !self.controls.expanded
+            || self.controls.mode != Mode::Live
+            || self.controls.panel != Some(UiPanel::Relationships)
+        {
+            return None;
+        }
+        let Help::Relation(slot) = self.controls.help? else {
+            return None;
+        };
+        let household = self.household(world, residential, self.drawn_selection);
+        let snapshot = self.for_panel(household, world);
+        let (_, _, visible) = hud::visible_relations(&snapshot, &self.controls, view_size);
+        let relation = *visible.get(usize::from(slot))?;
+        let full_name = balloon::format_relation_full_name(
+            self.faces.name(relation.guid).unwrap_or_default(),
+            &relation.surname,
+        );
+        if full_name.is_empty() {
+            return None;
+        }
+        let data = sims_ui::household::person_data_for_guid(world, relation.guid)?;
+        if data.get(sims_ui::household::ZODIAC).copied() != Some(0) {
+            return None;
+        }
+        let sign = sims_ui::household::nearest_zodiac_sign(|n| data.get(n).copied().unwrap_or(0));
+        Some((relation.guid, i16::from(sign)))
+    }
+
+    fn laid_out_view_size(&self) -> [i32; 2] {
+        self.items
+            .iter()
+            .find(|i| i.kind == hud::Kind::Stretched(hud::id::STRIP))
+            .map_or([800, 600], |i| {
+                [
+                    i.rect.x.saturating_add(i.rect.width),
+                    i.rect.y.saturating_add(i.rect.height),
+                ]
+            })
+    }
+
     /// Draws the tutorial highlight marker over `target` on `canvas`,
     /// `elapsed_us` after it was shown ([`sims_ui::tutorial`]). Returns
     /// whether it drew (not without its bitmap).
@@ -4455,8 +4536,17 @@ impl Hud {
                 if !self.controls.takes_help_press() {
                     return None;
                 }
-                let snapshot = self.household(world, residential, self.drawn_selection);
+                let household = self.household(world, residential, self.drawn_selection);
+                let snapshot = self.for_panel(household, world);
                 if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
+                    return None;
+                }
+                if let Help::Relation(slot) = help
+                    && hud::visible_relations(&snapshot, &self.controls, self.laid_out_view_size())
+                        .2
+                        .get(usize::from(slot))
+                        .is_none()
+                {
                     return None;
                 }
                 help_snapshot = Some(snapshot);

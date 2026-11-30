@@ -292,10 +292,35 @@ pub fn zodiac(data: impl Fn(usize) -> i16) -> Option<u8> {
         return None;
     }
     Some(match data(ZODIAC) {
-        0 => nearest_sign(ZODIAC_TRAITS.map(&data)),
+        0 => nearest_zodiac_sign(&data),
         // Held to 1..=12 just above, so it fits.
         sign => sign.clamp(1, 12) as u8,
     })
+}
+
+/// Computes the nearest zodiac sign (`1..=12`) from person data traits
+/// (`0x4841fc`) without the Personality panel's `data[65] < 2` pet guard.
+pub fn nearest_zodiac_sign(data: impl Fn(usize) -> i16) -> u8 {
+    nearest_sign(ZODIAC_TRAITS.map(data))
+}
+
+/// Resolves the zodiac sign shown in a Relationships card balloon
+/// (`0x528c6d..0x528cac`): returns `0` when `data` lacks word 70 or holds a
+/// negative sign (`<= 0` after the zero-check skips `" (Sign)"`), computes the
+/// nearest sign via `0x4841fc` when `data[70] == 0` (including pets, since
+/// `0x528c6d` has no `data[65] < 2` check), and clamps positive signs to
+/// `1..=12` (`0x4842de`).
+pub fn relation_zodiac(data: &[i16]) -> u8 {
+    let Some(&raw) = data.get(ZODIAC) else {
+        return 0;
+    };
+    if raw == 0 {
+        nearest_zodiac_sign(|n| data.get(n).copied().unwrap_or(0))
+    } else if raw > 0 {
+        raw.clamp(1, 12) as u8
+    } else {
+        0
+    }
 }
 
 /// The sign whose traits are nearest `traits` (in hundredths of a point,
@@ -558,7 +583,7 @@ const PERSON_KIND: u16 = 2;
 
 /// A person in the relationship panel: what 0x4ea042 reads of the
 /// selected Sim's relationship row toward them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Relation {
     /// The GUID of the person's type, for their faces.
     pub guid: u32,
@@ -583,6 +608,15 @@ pub struct Relation {
     /// word 61, [`sims_sim::neighbors::FAMILY`]): the family button's
     /// list.
     pub family: bool,
+    /// Zodiac sign shown in the Relationships card balloon (`0x528c6d..0x528cac`):
+    /// `0` for none, else `1..=12`.
+    pub sign: u8,
+    /// Family ID whose surname `0x4e9af8` appends (`data[32] != 0 && data[32] != 4
+    /// && data[61] != 0`), if any.
+    pub surname_family: Option<i16>,
+    /// Family surname resolved via [`Snapshot::with_relation_surnames`], empty
+    /// when none.
+    pub surname: String,
 }
 
 /// Finds the first live person of type `guid` in person-registry order
@@ -860,6 +894,21 @@ impl Snapshot {
             .map(|o| relations(world, o.guid, members, known))
             .unwrap_or_default();
         self.superstar = known.superstar;
+        self
+    }
+
+    /// Populates [`Relation::surname`] for each relation whose
+    /// [`Relation::surname_family`] matches a neighborhood family name
+    /// (`0x4e9af8` -> `0x425d69`).
+    #[must_use]
+    pub fn with_relation_surnames<'a>(mut self, lookup: impl Fn(i32) -> Option<&'a str>) -> Self {
+        for relation in &mut self.relations {
+            if let Some(fam_id) = relation.surname_family
+                && let Some(name) = lookup(i32::from(fam_id))
+            {
+                relation.surname = name.to_owned();
+            }
+        }
         self
     }
 
@@ -1391,14 +1440,18 @@ fn pick_title(
     })
 }
 
-fn person_data(world: &World, guid: u32) -> Option<&[i16]> {
-    world
-        .people
-        .iter()
-        .filter_map(|id| world.objects.get(id))
-        .find_map(|o| o.person.as_ref().filter(|_| o.guid == guid))
+/// Resolves a person's data words for `guid` as `0x4ea662` does: the first
+/// live person on the lot (`0x4e9608`), falling back to the first neighbor
+/// record (`0x4ea192`).
+pub fn person_data_for_guid(world: &World, guid: u32) -> Option<&[i16]> {
+    first_person_for_guid(world, guid)
+        .and_then(|o| o.person.as_ref())
         .map(|p| p.data.as_slice())
         .or_else(|| world.neighbors.first_of(guid).map(|r| r.data.as_slice()))
+}
+
+fn person_data(world: &World, guid: u32) -> Option<&[i16]> {
+    person_data_for_guid(world, guid)
 }
 
 /// The person `guid`'s Sim's relationship list starts with, in the
@@ -1463,6 +1516,10 @@ fn relations(world: &World, guid: u32, members: &[u32], known: &Acquaintances) -
         if row.values.is_empty() {
             continue;
         }
+        let fam_word = word(sims_sim::neighbors::FAMILY);
+        let person_type = word(VISITOR);
+        let surname_family =
+            (person_type != 0 && person_type != 4 && fam_word != 0).then_some(fam_word);
         let relation = Relation {
             guid: record.guid,
             id: record.id,
@@ -1474,6 +1531,9 @@ fn relations(world: &World, guid: u32, members: &[u32], known: &Acquaintances) -
             star: word(FAME) != 0,
             family: family.is_some()
                 && record.data.get(sims_sim::neighbors::FAMILY).copied() == family,
+            sign: relation_zodiac(data),
+            surname_family,
+            surname: String::new(),
         };
         let order = (
             !members.contains(&record.guid),
