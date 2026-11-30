@@ -7,7 +7,7 @@
   - `crates/sims-antics/src/{ast,parser,lower,compile,encode}.rs` (the `.air` `mac_resource`
     word);
   - `src/v2/{ast,attrs,parser}.rs`, `src/v2/lower/{object,cond,expr,stmt}.rs`,
-    `src/v2/mir/effects.rs`, `src/v2/lint.rs`, `src/v2/decompile.rs`, `src/verify/text.rs`;
+    `src/v2/mir/{effects,text_reads}.rs`, `src/v2/lint.rs`, `src/v2/decompile.rs`, `src/verify/text.rs`;
   - new `tests/integration/v2_9_mac_strings_expr_pad.rs`.
 - **Track:** Track 8 (compiler) and Track 9 (lifter), as one change.
 - **Builds on:**
@@ -51,6 +51,12 @@ looks for such tokens to know which locals a string reads, missed it. Now that s
 are written and their readers proven, `verify/text.rs` also reads each text with those two
 bytes changed. Reading more ways only finds more locals, so this cannot make a proof
 unsound.
+
+The compiler reads them the same way. Its fact about which frame words an object's text may
+read (`mir::strings_read`, which decides whether a tree must keep a word a sibling's text
+shows) reads each source text also with `¡` as `o` and `Õ` as `'`. A `$Me` right after `¡`
+leaves the fact unknown, as after a letter. Without this, `"$L¡cal:0"` in a classic table
+let the compiler drop a word the game then shows.
 
 **Refused:**
 - **on table 301.** Dialogs add their texts to 301, so it is always the plain layout.
@@ -105,10 +111,15 @@ comparison's node with byte 4 replaced, and nothing else changes:
 A helper or tree named `expr` shadows the builtin, as for `create_object`. It then lowers as
 any helper does.
 
-**Optimizer.** A dead store before an `if` or `while` is dropped only when that condition
-reads no last result. The check took any `(` in the condition as a call, so the
-`expr(..) pad(..)` spelling now counts as the comparison it is, when nothing inside it has
-a `(` either (`mir/effects.rs`).
+**Optimizer.** Passes that read `.air` condition text took any `name(` in it as a call. The
+`expr(..) pad(..)` spelling is an Expression, so it now counts as the comparison it is, and
+the padded node builds the plain node's tree around it:
+- a dead store before an `if` or `while` is dropped only when the condition reads no last
+  result; a padded comparison of plain operands reads none;
+- the stack-object and temp checks (`may_read_stack_obj`, `may_write_stack_obj`,
+  `may_write_temp`, the option alias's `read_ok`, `value_operands_only`) no longer take
+  `expr` or `pad` as a callee (`mir::callees`). What `expr(..)` wraps is still read, so a
+  `scope(..)` operand or a writing operator (`expr(stack_obj := 3)`) counts as before.
 
 **Lint.** `expr` never yields, so a `loop` whose only calls are `expr` still gets the
 no-yield lint. Its result is a `bool`, so a bare `expr(..);` gets `dropped_bool_call`, and
@@ -175,6 +186,11 @@ such blocks now keep their pad.
   rebuilt tree is labelled `"Main"`, not `"main"`, which Run Tree By Name may see. That is a
   separate lifter issue (tree labels), not a string-table one.
 - **`dialog(kind: 6 ..)`.** It keeps the clothing-rack comparisons above inside `raw`.
+- **Lint, two blind spots, advisory only.**
+  - Its own text-token analysis does not map `¡` and `Õ`, so a lint about a text's locals
+    may miss one. The compiler and the verifier do map them.
+  - A helper named `expr` in another object of the same source hides the builtin from the
+    lint's call checks there. That was already so for every builtin name.
 - **Loader semantics.** `sims-vm` still reports classic tables as unported strings. This
   change only reproduces their bytes, so a tree that *displays* a classic table's text is
   still checked by its bytes alone.

@@ -29,7 +29,9 @@ fn compare_cond(c: &str) -> bool {
     {
         let (inner, pad) = (&rest[..close], rest[close + 1..].trim());
         let pad_ok = match pad.strip_prefix("pad(") {
-            Some(args) => args.find(')') == Some(args.len() - 1) && !args.contains('('),
+            Some(args) => {
+                args.ends_with(')') && args.find(')') == Some(args.len() - 1) && !args.contains('(')
+            }
             None => pad.starts_with("pad ") && !pad.contains('('),
         };
         return !inner.contains('(') && pad_ok;
@@ -43,8 +45,14 @@ pub(crate) const STACK_OBJ_KEEPING_PRIMS: &[&str] =
 
 /// Each call-like `name(` in a (string-stripped) text: `call` for a subroutine call (`call N(`,
 /// `call name(`, `subroutine N(`), `subroutine` for `subroutine(N)`, the primitive's name,
-/// `scope`, or `""` for a bare parenthesis.
+/// `scope`, or `""` for a bare parenthesis. `.air`'s `expr(a op b)` and `pad(i: 0xNN)` are
+/// not calls: they spell an Expression node and its unread operand bytes, so they run nothing
+/// a plain `a op b` does not (the operands' own calls are still found).
 pub(crate) fn callees(stripped: &str) -> impl Iterator<Item = &str> {
+    callee_words(stripped).filter(|w| !matches!(*w, "expr" | "pad"))
+}
+
+fn callee_words(stripped: &str) -> impl Iterator<Item = &str> {
     stripped.match_indices('(').map(move |(at, _)| {
         let before = stripped[..at].trim_end();
         let start = before

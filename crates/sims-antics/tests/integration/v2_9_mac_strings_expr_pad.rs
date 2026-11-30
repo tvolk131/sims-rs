@@ -148,6 +148,32 @@ mod mac_strings {
             "exceeds 255 bytes",
         );
     }
+
+    /// The loader reads byte 0xa1 (`¡`) as `o`, so `$L¡cal:0` shows frame word 0 as
+    /// `$Local:0` does: a tree whose frame may leave a word for a sibling's text keeps it.
+    #[test]
+    fn a_loader_byte_token_keeps_the_frame_word() {
+        let nodes = |text: &str| {
+            let src = format!(
+                "use std::globals::*;\n{}",
+                object(&format!(
+                    "    #[mac_resource]\n    strings 300 \"Synth\" {{ a = \"{text}\", }}\n    #[bhav(id = 4200)] fn t(x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(x: i16) {{ action_label(table: 300, index: 1); }}"
+                ))
+            );
+            compiled(&src)
+                .behaviors
+                .remove(&4200)
+                .expect("tree 4200")
+                .instructions
+                .into_iter()
+                .map(|n| (n.opcode, n.operands, n.on_true, n.on_false))
+                .collect::<Vec<_>>()
+        };
+        let token = nodes("$Local:0");
+        assert_ne!(token, nodes("none"), "the token keeps the copy");
+        assert_eq!(nodes("$L\u{a1}cal:0"), token);
+        assert_eq!(nodes("$L\u{a1}cal\u{d5}:0"), nodes("none"));
+    }
 }
 
 mod dialog_table {
@@ -223,6 +249,43 @@ mod expr_pad {
                 "let b = !(self.n flag_test 2);\n        if b { self.m = 1; }",
                 "let b = !expr(self.n flag_test 2, pad4: 0xff);\n        if b { self.m = 1; }",
             ),
+            (
+                "if self.n > 2 || self.m < 1 { self.m = 0; }",
+                "if expr(self.n > 2, pad4: 0xff) || self.m < 1 { self.m = 0; }",
+            ),
+            (
+                "while !(self.n == 5) { self.n += 1; }",
+                "while !expr(self.n == 5, pad4: 0x02) { self.n += 1; }",
+            ),
+            (
+                "return !(self.n > 2);",
+                "return !expr(self.n > 2, pad4: 0xff);",
+            ),
+            (
+                "return self.n > 1 && !(self.m == 2);",
+                "return self.n > 1 && !expr(self.m == 2, pad4: 0xff);",
+            ),
+            (
+                "if !!(self.n > 2) { self.m = 1; }",
+                "if !!expr(self.n > 2, pad4: 0xff) { self.m = 1; }",
+            ),
+            (
+                "let b = !!(self.n > k);\n        if b { self.m = 1; }",
+                "let b = !!expr(self.n > k, pad4: 0xff);\n        if b { self.m = 1; }",
+            ),
+            (
+                "let c = self.n > 1 && !(self.m != 4);\n        if c { self.m = 1; }",
+                "let c = self.n > 1 && !expr(self.m != 4, pad4: 0xff);\n        if c { self.m = 1; }",
+            ),
+            (
+                "let c = self.n > 1 || !(self.m != 4);\n        if c { self.m = 1; }",
+                "let c = self.n > 1 || !expr(self.m != 4, pad4: 0xff);\n        if c { self.m = 1; }",
+            ),
+            // After a stack-object save and restore: `expr` and `pad` run nothing.
+            (
+                "let ok = create_object(0x7F40_0830);\n        if self.n > 2 { self.m = 1; } else { self.m = 2; }",
+                "let ok = create_object(0x7F40_0830);\n        if expr(self.n > 2, pad4: 0x11) { self.m = 1; } else { self.m = 2; }",
+            ),
             // A statement: the node, both exits on to the next one.
             (
                 "if self.n > 2 {}\n        self.m = 1;",
@@ -282,10 +345,13 @@ mod expr_pad {
         );
         expect_err(
             &tree("if expr(self.n > 2, pad4: 300) { self.m = 1; }"),
-            "pad4",
+            "expr pad4 300 out of range 0..=255",
         );
         // A byte that changes nothing is refused by `.air`'s `pad`.
-        expect_err(&tree("if expr(self.n > 2, pad4: 0) { self.m = 1; }"), "pad");
+        expect_err(
+            &tree("if expr(self.n > 2, pad4: 0) { self.m = 1; }"),
+            "pad byte 4 already holds 0x00",
+        );
     }
 
     /// A helper named `expr` is called, not read as the builtin.

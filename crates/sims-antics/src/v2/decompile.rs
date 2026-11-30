@@ -6961,8 +6961,6 @@ fn std_global_table() -> &'static BTreeMap<u16, StdGlobal> {
     })
 }
 
-/// Whether `text` has a space outside brackets: a binary expression, which `!` must
-/// parenthesize.
 /// Whether `text` is one comparison of two operands (`a op b`, nothing else at the top level),
 /// the form `expr(.., pad4:)` takes.
 fn is_plain_compare(text: &str) -> bool {
@@ -7002,6 +7000,8 @@ fn expression_pad_byte(pad: &crate::ast::OperandPad) -> Option<u8> {
     .filter(|&v| v != 0)
 }
 
+/// Whether `text` has a space outside brackets: a binary expression, which `!` must
+/// parenthesize.
 fn has_top_level_space(text: &str) -> bool {
     let mut depth = 0i32;
     for c in text.chars() {
