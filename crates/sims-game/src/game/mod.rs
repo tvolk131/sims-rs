@@ -644,6 +644,13 @@ pub struct Game {
     /// Monotonic counter bumped whenever `Game::restore` resets `self.errors`
     /// and live lot state, so `App` resets its error-log index and audio feed.
     restore_generation: u64,
+    /// `restore_generation` of the frame last drawn into `lot_depth`,
+    /// `people_ids`, and `canvas` object IDs.
+    drawn_restore_generation: u64,
+    /// True after a right-click camera drag ends while the final pan's hit
+    /// buffers have not yet been drawn, preventing an immediate pre-redraw
+    /// left-click from picking against the pre-pan frame.
+    drag_pan_unrendered: bool,
     /// Authoritative frame draw schedule configured when this lot booted.
     frames: Frames,
     /// Live co-op multiplayer session controller (`Idle` in single-player).

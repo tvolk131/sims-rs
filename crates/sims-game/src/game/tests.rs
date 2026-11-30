@@ -4564,6 +4564,27 @@ fn right_drag_suppresses_live_hover_picking_and_restores_on_release() {
     assert_eq!(game.listed().map(|(_, o)| o), Some(obj_b));
     assert_eq!(game.pointed(), Some(obj_b));
     assert!(game.pointed_objects().contains(&obj_b));
+
+    // Ordinary Live-mode cutaway (with no Build cutaway tool active) must also clear
+    // `focus.pointer` during right-drag so panning never shifts cutaway under the stale pixel.
+    game.apply(Move::Walls(sims_render::Walls::Cutaway));
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.drawn_camera.focus.tool, None);
+    assert_eq!(game.drawn_camera.focus.pointer, Some(pt_a));
+
+    assert!(game.set_camera_dragging(true));
+    assert_eq!(game.view.camera.focus.pointer, None);
+    assert!(game.apply(Move::Scroll([-16, 8])));
+    game.render();
+    assert_eq!(
+        game.drawn_camera.focus.pointer, None,
+        "Live cutaway must not keep the drag-start pointer while panning"
+    );
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    game.render();
+    assert_eq!(game.drawn_camera.focus.pointer, Some(pt_a));
 }
 
 #[test]
@@ -4577,7 +4598,8 @@ fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
     assert_ne!(obj_a, obj_b);
     let delta = [pt_a[0] - pt_b[0], pt_a[1] - pt_b[1]];
 
-    // Live mode: move -> release BEFORE render must not pick or list the stale object A.
+    // Live mode: move -> release BEFORE render must not pick or list the stale object A,
+    // and an immediate left click before redraw must not open object A's pie menu.
     game.hover(pt_a);
     game.render();
     assert_eq!(game.listed().map(|(_, o)| o), Some(obj_a));
@@ -4600,6 +4622,12 @@ fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
         "releasing before redraw must not run check trees against the stale hit buffer"
     );
     assert_eq!(game.pointed(), None);
+    let pre_draw_click = game.press(pt_a);
+    assert!(pre_draw_click.redraw);
+    assert!(
+        game.menu().is_none(),
+        "left-clicking before redraw must not open a pie menu on the pre-pan object"
+    );
 
     // Once rendered, the fresh hit buffers pick and highlight the true target (object B).
     game.render();
@@ -4608,7 +4636,7 @@ fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
     assert_eq!(game.pointed(), Some(obj_b));
     assert!(game.pointed_objects().contains(&obj_b));
 
-    // Empty-hand Buy mode: move -> release BEFORE render must not highlight stale object B.
+    // Empty-hand Buy mode: move -> release BEFORE render must not highlight or pick up stale object B.
     game.set_mode(Mode::Buy);
     game.render();
     game.hover(pt_a);
@@ -4625,10 +4653,63 @@ fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
         None,
         "empty-hand Buy must not highlight the stale object before the final pan draws"
     );
+    let pre_draw_buy_press = game.press(pt_a);
+    assert!(pre_draw_buy_press.redraw);
+    assert!(
+        game.buy_cursor().is_none(),
+        "empty-hand Buy press before redraw must not pick up the pre-pan object"
+    );
 
     game.render();
     assert_eq!(game.pointed(), Some(obj_a));
     assert!(game.pointed_objects().contains(&obj_a));
+
+    // Build Hand mode: right-drag pan -> release before redraw must also block stale Hand pickup.
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Hand);
+    game.render();
+    let _ = game.set_camera_dragging(true);
+    assert!(game.apply(Move::Scroll(delta)));
+    let _ = game.set_camera_dragging(false);
+    assert!(game.pick_buffers_stale());
+    let pre_draw_build_press = game.press(pt_a);
+    assert!(pre_draw_build_press.redraw);
+    assert!(
+        game.buy_cursor().is_none(),
+        "Build Hand press before redraw must not pick up the pre-pan object"
+    );
+
+    // Wall-mode change during a drag (same camera origin) and same-camera restore must both
+    // mark hit buffers stale until the next draw.
+    game.set_mode(Mode::Live);
+    game.apply(Move::Walls(sims_render::Walls::Up));
+    game.render();
+    assert!(!game.pick_buffers_stale());
+    let _ = game.set_camera_dragging(true);
+    assert!(game.camera_dragging());
+    assert!(game.apply(Move::Walls(sims_render::Walls::Down)));
+    assert!(
+        game.pick_buffers_stale(),
+        "wall-mode change must mark hit buffers stale even when camera origin is unchanged"
+    );
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    assert_eq!(game.listed(), None);
+    game.render();
+    assert!(!game.pick_buffers_stale());
+
+    let saved = game.save().expect("save open-pack lot");
+    game.restore(saved).expect("same-camera restore");
+    assert!(
+        game.pick_buffers_stale(),
+        "same-camera restore must mark hit buffers stale until the restored lot draws"
+    );
+    assert!(game.hover(pt_a));
+    assert_eq!(game.listed(), None);
+    let _ = game.press(pt_a);
+    assert!(game.menu().is_none());
+    game.render();
+    assert!(!game.pick_buffers_stale());
 }
 
 #[test]

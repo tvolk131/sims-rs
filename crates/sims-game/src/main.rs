@@ -5380,6 +5380,64 @@ mod tests {
         assert!(buy_app.left_pressed);
         buy_app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
         assert!(!buy_app.left_pressed);
+
+        // Hold a Sound volume slider, open the co-op lobby mid-hold, release inside the window,
+        // then close the lobby: the slider capture must NOT be stranded and future pans must work.
+        let (mut slider_app, size) = open_pack_standalone_app();
+        {
+            let game = slider_app.session.game_mut().unwrap();
+            game.set_mode(sims_ui::command::Mode::Options);
+            game.render();
+            let sound_tab = game
+                .panel()
+                .iter()
+                .find(|i| {
+                    i.command
+                        == Some(sims_ui::command::Command::OpenOptionsTab(
+                            sims_ui::command::OptionsTab::Sound,
+                        ))
+                })
+                .expect("Options Sound tab button")
+                .rect;
+            let _ = game.press([sound_tab.x + 2, sound_tab.y + 2]);
+            let _ = game.release([sound_tab.x + 2, sound_tab.y + 2]);
+            game.render();
+        }
+        let fx_rect = sims_ui::hud::slider_rect(
+            slider_app.session.game().unwrap().panel(),
+            sims_ui::command::VolumeChannel::Fx,
+        )
+        .expect("Sound FX slider rect");
+        let fx_pt = [
+            fx_rect.x + fx_rect.width / 2,
+            fx_rect.y + fx_rect.height / 2,
+        ];
+        slider_app.handle_cursor_moved(pt_pos(fx_pt), Some(size));
+        slider_app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(slider_app.left_pressed);
+        assert!(slider_app.session.game().unwrap().dragging_slider());
+        assert!(!slider_app.session.game().unwrap().can_camera_drag());
+
+        // Open co-op lobby (as F6 does) while holding the slider, release inside, then close lobby.
+        assert!(slider_app.session.game_mut().unwrap().toggle_coop_lobby());
+        assert!(
+            !slider_app.session.game().unwrap().dragging_slider(),
+            "opening co-op lobby must release background Sound slider capture"
+        );
+        slider_app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!slider_app.left_pressed);
+        assert!(slider_app.session.game_mut().unwrap().toggle_coop_lobby());
+        assert!(!slider_app.session.coop_lobby_open());
+        assert!(!slider_app.session.game().unwrap().dragging_slider());
+        assert!(slider_app.session.game().unwrap().can_camera_drag());
+
+        // Future right-drag pans normally without being blocked by stranded slider capture.
+        slider_app.handle_cursor_moved(pt_pos([300, 200]), Some(size));
+        slider_app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(slider_app.drag.is_some());
+        assert!(slider_app.session.game().unwrap().camera_dragging());
+        slider_app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(slider_app.drag.is_none());
     }
 
     #[test]

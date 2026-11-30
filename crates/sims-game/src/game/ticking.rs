@@ -760,6 +760,9 @@ impl Game {
     /// marker as the original's modal loop does (`0x5dab61`), and shows it
     /// again after.
     pub fn set_shell_modal(&mut self, open: bool) {
+        if open && !self.shell_modal {
+            let _ = self.release_background_captures();
+        }
         self.shell_modal = open;
         self.sync_do_modal();
     }

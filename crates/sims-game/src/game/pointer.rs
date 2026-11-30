@@ -109,12 +109,28 @@ impl Game {
 
     /// Whether the last drawn frame's hit buffers (`drawn_camera`, `lot_depth`,
     /// `people_ids`, and `canvas` object IDs) are stale relative to the live
-    /// camera or viewport size until the next draw.
+    /// camera, wall mode, viewport size, or restore generation until the next
+    /// draw.
     pub(super) fn pick_buffers_stale(&self) -> bool {
-        self.drawn_camera.origin != self.view.camera.origin
+        self.drawn_restore_generation != self.restore_generation
+            || self.drawn_camera.origin != self.view.camera.origin
             || self.drawn_camera.zoom != self.view.camera.zoom
             || self.drawn_camera.rotation != self.view.camera.rotation
             || self.drawn_camera.level != self.view.camera.level
+            || self.drawn_camera.walls != self.view.camera.walls
+            || self.canvas.width != self.view.size[0].max(1) as usize
+            || self.canvas.height != self.view.size[1].max(1) as usize
+    }
+
+    /// Whether a left-click lot pick (`under()`) must wait for the next draw:
+    /// true after a restore (old IDs belong to a replaced world), a wall-mode
+    /// or canvas-size change, or a right-drag pan whose final frame has not yet
+    /// been drawn. Ordinary clicks during smooth pan / portrait-centre still
+    /// pick from `drawn_camera` (what is currently visible on screen).
+    fn press_pick_buffers_stale(&self) -> bool {
+        self.drag_pan_unrendered
+            || self.drawn_restore_generation != self.restore_generation
+            || self.drawn_camera.walls != self.view.camera.walls
             || self.canvas.width != self.view.size[0].max(1) as usize
             || self.canvas.height != self.view.size[1].max(1) as usize
     }
@@ -162,6 +178,9 @@ impl Game {
         let pointed_before = self.pointed();
         self.camera_dragging = dragging;
         if !dragging {
+            if self.pick_buffers_stale() {
+                self.drag_pan_unrendered = true;
+            }
             return self.pointed() != pointed_before;
         }
         let had_coop_overlay_hover = self
@@ -176,12 +195,9 @@ impl Game {
         let build_changed = self.hud.controls.mode == Mode::Build
             && self.build_drag.is_none()
             && self.hide_build_cursor();
-        let had_cutaway_pointer = self.drawn_camera.walls == Walls::Cutaway
-            && self.drawn_camera.focus.tool.is_some()
-            && self.drawn_camera.focus.pointer.is_some();
-        if had_cutaway_pointer {
-            self.view.camera.focus.pointer = None;
-        }
+        let had_cutaway_pointer = self.view.camera.focus.pointer.take().is_some()
+            && (self.view.camera.walls == Walls::Cutaway
+                || self.drawn_camera.walls == Walls::Cutaway);
         hud_changed
             || build_changed
             || had_coop_overlay_hover
@@ -498,13 +514,17 @@ impl Game {
             }
             // Hand Tool pickup of an existing lot object (`0x485f98` →
             // `0x486960` → `0x4215e6`).
+            if self.press_pick_buffers_stale() {
+                return Outcome::redraw();
+            }
             if let Some(target) = self.under(point) {
                 if self.coop.is_active() {
                     return self.coop_pick_up_preview(target, point);
                 }
                 match self.lot.buy_pick_up(target) {
                     Ok(Some(cursor)) => {
-                        let screen = lot_point(&self.view.camera, &self.lot_shape, cursor.position);
+                        let screen =
+                            lot_point(&self.drawn_camera, &self.lot_shape, cursor.position);
                         self.buy_grab_offset = [
                             point[0] - (screen[0] + pick::ORIGIN_COLUMN),
                             point[1] - screen[1],
@@ -569,6 +589,9 @@ impl Game {
                 return Outcome::redraw();
             }
             if self.hud.build_state.tool == Some(BuildTool::Hand) {
+                if self.press_pick_buffers_stale() {
+                    return Outcome::redraw();
+                }
                 if let Some(target) = self.under(point) {
                     if self.coop.is_active() {
                         return self.coop_pick_up_preview(target, point);
@@ -576,7 +599,7 @@ impl Game {
                     match self.lot.buy_pick_up(target) {
                         Ok(Some(cursor)) => {
                             let screen =
-                                lot_point(&self.view.camera, &self.lot_shape, cursor.position);
+                                lot_point(&self.drawn_camera, &self.lot_shape, cursor.position);
                             self.buy_grab_offset = [
                                 point[0] - (screen[0] + pick::ORIGIN_COLUMN),
                                 point[1] - screen[1],
@@ -621,6 +644,9 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        if self.press_pick_buffers_stale() {
+            return Outcome::redraw();
+        }
         let Some(target) = self.under(point) else {
             return Outcome {
                 redraw: cleared || dismissed,
@@ -631,6 +657,33 @@ impl Game {
         Outcome::redraw()
     }
 
+    /// Releases any held HUD, co-op overlay, or Buy/Build left-button capture
+    /// without activating it — called when an overlay modal (`coop_lobby`,
+    /// `shop_dialog`, `phonebook_dialog`, `book_dialog`, `help_dialog`,
+    /// `destination_picker`, or a shell modal) intercepts input or opens in
+    /// front of the lot.
+    pub(super) fn release_background_captures(&mut self) -> bool {
+        let mut changed = self.coop_overlay_buttons.release(None).is_some();
+        changed |= self.hud.release_slider(None);
+        changed |= self.hud.release_saves_button(None).0;
+        changed |= self.hud.release_coop_button(None).0;
+        changed |= self.hud.release_camera_strip(None).0;
+        changed |= self.hud.release_options_action(None).0;
+        changed |= self.hud.release_dialog(None).0;
+        changed |= self.hud.take_non_modal_press();
+        if self.buy_dragging.take().is_some() {
+            self.buy_commit_on_release = false;
+            let _ = self.hide_buy_cursor();
+            changed = true;
+        }
+        if self.build_drag.take().is_some() {
+            self.build_preview_shape = None;
+            let _ = self.hide_build_cursor();
+            changed = true;
+        }
+        changed
+    }
+
     /// A left release at `point` (`0x5eb433` in Live mode, `0x4864d0` in Buy
     /// mode, `0x5e4599` for modal dialog buttons, `0x5f62ba` for Sound sliders).
     ///
@@ -639,15 +692,21 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
-        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+        if self.help_dialog.as_ref().is_some_and(|d| d.is_open()) {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
-            return if dialog.release(Some(point), self.view.size) {
+            let closed = self
+                .help_dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.release(Some(point), self.view.size));
+            return if closed {
                 self.close_help()
             } else {
                 Outcome::redraw()
             };
         }
         if self.coop_lobby.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let snap = self.coop_snapshot();
             let size = [
@@ -667,6 +726,7 @@ impl Game {
             return self.execute_coop_overlay_action(action);
         }
         if self.shop_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.shop_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -681,6 +741,7 @@ impl Game {
             };
         }
         if self.phonebook_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.phonebook_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -696,6 +757,7 @@ impl Game {
             };
         }
         if self.book_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.book_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -723,9 +785,13 @@ impl Game {
                 None => Outcome::redraw(),
             };
         }
-        if let Some(picker) = &mut self.destination_picker {
+        if self.destination_picker.is_some() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
-            let action = picker.release(self.view.size, point, self.clock_us);
+            let action = self
+                .destination_picker
+                .as_mut()
+                .and_then(|picker| picker.release(self.view.size, point, self.clock_us));
             return match action {
                 Some(DestinationPickerAction::SelectLot(lot_id)) => {
                     if self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
