@@ -90,7 +90,7 @@ fn short_trees_source(guid: u32, head: &str) -> String {
         trees.push_str(&format!(
             "    #[bhav(id = {})] fn short_{i}(sim: Sim) {{
         raw {{
-            expr(my.data[40] flag_set 8) pad 0xff;
+            expr(stack_obj := 0) pad 0xff;
         }}
         if globals::find_companion() {{
             stack_obj = temp[0];
@@ -116,9 +116,10 @@ object \"V2.5 Lift Locals If Let {guid:x}\" {{
 
 #[test]
 fn if_lets_in_short_trees_do_not_starve_the_others() {
-    // Each `short` tree keeps its layout (a padded raw store), so an `if let` binding there
-    // needs a frame word its header does not declare. Thirty of them ahead of `free` used to
-    // spend the whole build budget before `free`'s statement was tried.
+    // Each `short` tree keeps its layout (a padded raw `stack_obj` store, which `#[pad4]` does
+    // not take), so an `if let` binding there needs a frame word its header does not declare.
+    // Thirty of them ahead of `free` used to spend the whole build budget before `free`'s
+    // statement was tried.
     let source = short_trees_source(0x7E00_01C2, "");
     let report = lift(&source, false);
     assert!(

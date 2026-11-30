@@ -351,6 +351,7 @@ pub fn decompile_iff_to_v2_report(
                             || plan.keep_temps_raw(id, &generated)
                             || plan.fix_locals(id)
                             || plan.unmerge(id, &generated)
+                            || plan.drop_callee_inherit(&model, id)
                             || plan.drop_wave3(id, &generated)
                             || plan.drop_wave2(id, &generated)
                             || plan.name_builtin_locals_only(id, &generated)
@@ -7000,6 +7001,22 @@ fn expression_pad_byte(pad: &crate::ast::OperandPad) -> Option<u8> {
     .filter(|&v| v != 0)
 }
 
+/// Whether `text` is one assignment `#[pad4]` takes (`target op value;` with a cell target):
+/// not a method call, and not a bare name, which is a local or `stack_obj` (`#[pad4]` refuses
+/// both).
+fn pads_as_cell_assignment(text: &str) -> bool {
+    let mut parts = text.splitn(3, ' ');
+    let (Some(target), Some(op), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    matches!(
+        op,
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear"
+    ) && !target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Whether `text` has a space outside brackets: a binary expression, which `!` must
 /// parenthesize.
 fn has_top_level_space(text: &str) -> bool {
@@ -7724,6 +7741,30 @@ impl Plan {
         model.tree(id).is_some_and(|t| self.inherits(t))
             && self.inherit.remove(&id)
             && self.inherit_dropped.insert(id)
+    }
+
+    /// Writes the trees `id` calls in their own context from now on, when the last round
+    /// wrote one inherit. Tried before `id` gives up its own spellings: a callee's context
+    /// changes how it is lowered, which a caller is proven with (a caller is checked with its
+    /// callees), so a caller that is not proven may be missing only that. The callees keep
+    /// their other extras; each may still drop more on its own.
+    fn drop_callee_inherit(&mut self, model: &Model, id: u16) -> bool {
+        let Some(body) = model.tree(id).and_then(|t| t.body.as_ref()) else {
+            return false;
+        };
+        let mut callees = BTreeSet::new();
+        walk_stmts(body, &mut |s| {
+            if let Some((callee, _)) = stmt_call(s)
+                && callee != id
+            {
+                callees.insert(callee);
+            }
+        });
+        let mut changed = false;
+        for callee in callees {
+            changed |= self.drop_inherit(model, callee);
+        }
+        changed
     }
 
     /// Gives tree `id` its extras, inherit included, another try.
@@ -10619,7 +10660,10 @@ impl Translator<'_> {
                 }
                 Some(format!("{lhs} {op} {rhs};"))
             }
-            // An `expr(..)` written for its operand padding is the plain assignment.
+            // An `expr(..)` written for its operand padding is the plain assignment, or
+            // `#[pad4(0xNN)] a = b;` where the tree keeps its pads (strict mode, or a behavioral
+            // tree the pads make identical) and the target is a cell (`#[pad4]` refuses a local
+            // or `stack_obj`, which are bare names).
             Stmt::Primitive {
                 span,
                 prim,
@@ -10628,12 +10672,21 @@ impl Translator<'_> {
                 && let Some(op) = assign_op_of(code)
                 && self.extra() =>
             {
-                self.simple(&Stmt::Assign {
+                let plain = self.simple(&Stmt::Assign {
                     span: *span,
                     lhs: lhs.clone(),
                     op,
                     rhs: rhs.clone(),
-                })
+                })?;
+                if let PrimitiveCall::Padded { pad, .. } = prim
+                    && let Some(byte) = expression_pad_byte(pad)
+                    && self.wave3()
+                    && self.pads()
+                    && pads_as_cell_assignment(&plain)
+                {
+                    return Some(format!("#[pad4({byte:#04x})] {plain}"));
+                }
+                Some(plain)
             }
             Stmt::Return {
                 target: Target::ReturnTrue,
@@ -12946,6 +12999,55 @@ object "Fable Lamp" {
         assert!(!lifted.contains("raw {"), "{lifted}");
         has(&lifted, &["me.play_sound(5);"]);
         assert_eq!(lifted.matches("context = inherit").count(), 2, "{lifted}");
+    }
+
+    #[test]
+    fn a_caller_drops_its_callees_inherit_before_its_own_spellings() {
+        // 4300 runs in a Sim's context; 4301, called from it, and 4302, called from 4301,
+        // are inherit by the closure.
+        let iff = compile_source(
+            "object \"V2.10 Callee Context\" {
+    guid: 0x7E00_0290;
+    #[bhav(id = 4300)] fn ring(sim: Sim) {
+        raw {
+            my.motive[1] := 2;
+            if call 4301(temps) {
+                temp[0] := 1;
+            }
+        }
+    }
+    #[bhav(id = 4301)] fn chime() {
+        raw {
+            if call 4302(temps) {
+                temp[1] := 1;
+            }
+        }
+    }
+    #[bhav(id = 4302)] fn tone() {
+        raw {
+            play_sound(5);
+        }
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        let inherits = |plan: &Plan, id: u16| plan.inherits(model.tree(id).expect("tree"));
+        assert!(inherits(&plan, 4301) && inherits(&plan, 4302));
+        // Only the trees 4300 calls itself, and only their context.
+        assert!(plan.drop_callee_inherit(&model, 4300));
+        assert!(!inherits(&plan, 4301));
+        assert!(inherits(&plan, 4302));
+        assert!(!plan.plain.contains(&4301));
+        assert!(
+            !plan.drop_callee_inherit(&model, 4300),
+            "nothing left to drop"
+        );
+        // A tree calling no inherit tree has nothing to drop.
+        assert!(!plan.drop_callee_inherit(&model, 4302));
+        // A new order gives the callee its context back (`retry_extras`).
+        plan.retry_extras(4301);
+        assert!(inherits(&plan, 4301));
     }
 
     #[test]

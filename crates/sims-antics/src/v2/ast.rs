@@ -724,6 +724,9 @@ pub enum V2Stmt {
         target: V2Expr,
         op: V2AssignOp,
         value: V2Expr,
+        /// `#[pad4(0xNN)]`: the assignment's Expression node keeps operand byte 4 (`0xNN`),
+        /// which no primitive reads. Lowered as `.air` `expr(a := b) pad 0xNN;`.
+        pad4: Option<u8>,
     },
     WithLock {
         span: Span,

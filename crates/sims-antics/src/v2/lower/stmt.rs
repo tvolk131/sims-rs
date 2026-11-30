@@ -116,6 +116,14 @@ impl<'a> TreeLowerer<'a> {
                 target,
                 op,
                 value,
+                pad4: Some(byte),
+            } => self.lower_padded_assign(*span, target, *op, value, *byte),
+            V2Stmt::Assign {
+                span,
+                target,
+                op,
+                value,
+                pad4: None,
             } => {
                 self.reject_read_only_sim_slot(target)?;
                 let lval = self.resolve_lvalue(target)?;
@@ -1239,6 +1247,59 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// `#[pad4(0xNN)] a = b;`: the assignment as one Expression node whose operand byte 4
+    /// holds `0xNN` (`.air` `expr(a := b) pad 0xNN;`). No primitive reads that byte, so it
+    /// changes nothing the assignment does; a tree lifted from a shipped object keeps it to
+    /// encode byte for byte. The assignment must lower to that one node: a value that needs
+    /// nodes of its own (a call, a sum into another cell) or a target that does (a foreign
+    /// object's cell) is refused, as is a local variable or `stack_obj`, whose writes the
+    /// lowering tracks by the plain spelling.
+    fn lower_padded_assign(
+        &mut self,
+        span: Span,
+        target: &V2Expr,
+        op: V2AssignOp,
+        value: &V2Expr,
+        byte: u8,
+    ) -> Result<()> {
+        let mark = self.em.mark();
+        self.lower_stmt(&V2Stmt::Assign {
+            span,
+            target: target.clone(),
+            op,
+            value: value.clone(),
+            pad4: None,
+        })?;
+        let written = self.em.split_off(mark);
+        let mut lines = written.lines().map(str::trim);
+        let line = match (lines.next(), lines.next()) {
+            (Some(line), None) => line,
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "'#[pad4]' pads one Expression node: this assignment needs more than one \
+                     (put a computed value or a foreign object's cell in a 'let' first)",
+                ));
+            }
+        };
+        match mir::classify(line) {
+            mir::InstKind::Assign { lhs, .. } if mir::is_ident(lhs) => Err(Error::at(
+                target.span(),
+                "'#[pad4]' takes a cell target (an attribute, data word, temp or parameter), \
+                 not a local variable or 'stack_obj'",
+            )),
+            mir::InstKind::Assign { .. } => {
+                let body = line.strip_suffix(';').unwrap_or(line);
+                self.line(format!("expr({body}) pad {byte:#04x};"));
+                Ok(())
+            }
+            _ => Err(Error::at(
+                span,
+                "'#[pad4]' pads one Expression node: this assignment does not lower to one",
+            )),
         }
     }
 
