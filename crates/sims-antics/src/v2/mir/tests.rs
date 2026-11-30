@@ -180,3 +180,59 @@ fn rename_skips_labels() {
     );
     assert_eq!(idents("break '__l_o_2;"), ["break"]);
 }
+
+/// A padded comparison reads no last result, as its plain spelling does; anything that may
+/// run a primitive still may.
+#[test]
+fn a_padded_comparison_reads_no_last_result() {
+    let cond = |c: &str| {
+        next_ignores_last_result(&[Stmt::If {
+            arms: vec![(c.to_owned(), Vec::new())],
+            else_body: None,
+        }])
+    };
+    let while_ = |c: &str| {
+        next_ignores_last_result(&[Stmt::While {
+            cond: Some(c.to_owned()),
+            body: Vec::new(),
+            label: None,
+        }])
+    };
+    for c in [
+        "my.attr[0] > 2",
+        "expr(my.attr[0] > 2) pad(4: 0xff)",
+        "!expr(temp[1] flag_test 3) pad 0x11",
+    ] {
+        assert!(cond(c), "{c}");
+        assert!(while_(c), "{c}");
+    }
+    for c in [
+        "expr(scope(33, 3) > 1) pad(4: 0xff)",
+        "expr(my.attr[0] > 2) pad(4: 0xff) && test_object_type(guid: 1)",
+        "expr(my.attr[0] > 2)",
+        "expr(my.attr[0] > 2) pad(",
+        "test_object_type(guid: 1)",
+    ] {
+        assert!(!cond(c), "{c}");
+    }
+}
+
+/// `.air`'s `expr(..)` and `pad(..)` spell an Expression, not a call; what they wrap is read.
+#[test]
+fn expression_syntax_is_not_a_callee() {
+    fn names(t: &str) -> Vec<&str> {
+        callees(t).collect()
+    }
+    assert!(names("expr(my.attr[0] > 2) pad(4: 0xff)").is_empty());
+    assert_eq!(names("!expr(scope(33, 3) > 1) pad 0x11"), ["scope"]);
+    assert_eq!(
+        names("test_object_type(guid: 1) pad(4: 1)"),
+        ["test_object_type"]
+    );
+    assert!(!may_read_stack_obj("expr(my.attr[0] > 2) pad(4: 0xff)"));
+    assert!(may_read_stack_obj("expr(stack.attr[0] > 2) pad(4: 0xff)"));
+    assert!(!may_write_stack_obj("expr(my.attr[0] > 2) pad(4: 0xff)"));
+    assert!(may_write_stack_obj("expr(stack_obj := 3)"));
+    assert!(!may_write_temp("expr(temp[1] > 2) pad(4: 0xff)", 1));
+    assert!(may_write_temp("expr(temp[1] := 2)", 1));
+}

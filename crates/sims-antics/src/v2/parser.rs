@@ -1405,6 +1405,7 @@ impl Parser {
                 }
                 "pub" => attrs.only(&["inline"], "a 'pub fn' (an inline helper)")?,
                 "state" => attrs.only(&["slot"], "a 'state' field")?,
+                "strings" => attrs.only(&["mac_resource"], "a 'strings' table")?,
                 "tree" => {
                     return Err(Error::at(
                         kw_span,
@@ -1441,7 +1442,9 @@ impl Parser {
                     members.push(ObjectMember::Slot(self.parse_slot_decl(kw_span)?));
                 }
                 "strings" => {
-                    members.push(ObjectMember::Strings(self.parse_strings_decl(kw_span)?));
+                    members.push(ObjectMember::Strings(
+                        self.parse_strings_decl(kw_span, attrs.mac_resource)?,
+                    ));
                 }
                 "enum" => {
                     members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
@@ -2114,7 +2117,11 @@ impl Parser {
         Ok([a, b, c])
     }
 
-    fn parse_strings_decl(&mut self, span: Span) -> Result<StringsDecl> {
+    fn parse_strings_decl(
+        &mut self,
+        span: Span,
+        mac_resource: Option<Span>,
+    ) -> Result<StringsDecl> {
         let id = if matches!(self.peek().kind, TokenKind::Int(_)) {
             self.expect_u16("STR# chunk id")?
         } else {
@@ -2147,6 +2154,7 @@ impl Parser {
             span,
             id,
             label,
+            mac_resource,
             entries,
         })
     }

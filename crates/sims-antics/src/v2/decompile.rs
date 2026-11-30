@@ -3554,6 +3554,9 @@ struct BconModel {
 struct StringsModel {
     id: u16,
     label: String,
+    /// The table is a classic Mac resource the build writes back byte for byte
+    /// (`#[mac_resource]`, [`mac_string_table`]).
+    mac_resource: bool,
     /// Entry name -> text (the table's US English entries, in order).
     entries: Vec<(String, String)>,
 }
@@ -5701,17 +5704,22 @@ fn strings_models(iff: &Iff, trees: &[TreeModel]) -> (Vec<StringsModel>, Vec<(u1
         if !iff.chunks.iter().any(|c| &c.tag == b"STR#" && c.id == id) {
             continue;
         }
-        let texts = match plain_string_table(iff, b"STR#", id) {
-            Ok((_, texts)) => texts,
-            Err(why) => {
-                skipped.push((id, why.to_owned()));
-                continue;
-            }
+        let (texts, mac_resource) = match plain_string_table(iff, b"STR#", id) {
+            Ok((_, texts)) => (
+                texts
+                    .iter()
+                    .map(|t| sims_formats::strings::decode_verbatim(t, 1))
+                    .collect::<Vec<String>>(),
+                false,
+            ),
+            Err(why) => match mac_string_table(iff, id) {
+                Some(texts) => (texts, true),
+                None => {
+                    skipped.push((id, why.to_owned()));
+                    continue;
+                }
+            },
         };
-        let texts: Vec<String> = texts
-            .iter()
-            .map(|t| sims_formats::strings::decode_verbatim(t, 1))
-            .collect();
         // A v2 literal spells no other control character, and the table encoder takes no NUL.
         let spellable = |t: &String| {
             !t.chars()
@@ -5737,6 +5745,7 @@ fn strings_models(iff: &Iff, trees: &[TreeModel]) -> (Vec<StringsModel>, Vec<(u1
         out.push(StringsModel {
             id,
             label: chunk.label.trim().to_owned(),
+            mac_resource,
             entries,
         });
     }
@@ -5798,6 +5807,54 @@ fn plain_string_table<'a>(
         .map(|n| table.entries[n].raw_text.clone())
         .collect();
     Ok((chunk, texts))
+}
+
+/// The texts of `STR#` `id` when it is a classic Mac resource that a `#[mac_resource]`
+/// table writes back byte for byte, else None. The original's loader byte-swaps the header
+/// of a resource without flag 0x10 and reads the rest its own way (`sims-vm`
+/// `unported_strings`); a rebuilt table of the same bytes and flags reads the same, however
+/// that is. So the chunk must be the one the map names, not deleted, with flags 0 in its
+/// header and in the map, and the table built from its texts must be its exact bytes
+/// (each text spelled back to the same bytes, no byte after the last). Never table 301:
+/// dialogs add their texts to it, so v2 writes it in the plain layout only.
+fn mac_string_table(iff: &Iff, id: u16) -> Option<Vec<String>> {
+    if id == 301 {
+        return None;
+    }
+    let mut chunks = iff
+        .chunks
+        .iter()
+        .filter(|c| &c.tag == b"STR#" && c.id == id);
+    let (Some(chunk), None) = (chunks.next(), chunks.next()) else {
+        return None;
+    };
+    if chunk.flags != 0
+        || iff.resource_flags(chunk) != 0
+        || iff.map_error().is_some()
+        || !iff
+            .get(b"STR#", id)
+            .is_some_and(|c| c.offset == chunk.offset)
+    {
+        return None;
+    }
+    let data = iff.data(chunk);
+    let table = StringTable::parse(data).ok()?;
+    if table.format != sims_formats::strings::Format::MacResource {
+        return None;
+    }
+    let texts: Vec<String> = table
+        .entries
+        .iter()
+        .map(|e| sims_formats::strings::decode_verbatim(&e.raw_text, 1))
+        .collect();
+    let rebuilt = crate::ir::StringTableChunk::new(
+        *b"STR#",
+        id,
+        chunk.label.trim(),
+        crate::ir::StringFormat::MacResource,
+        texts.iter().map(crate::ir::StringEntry::english).collect(),
+    );
+    (crate::encode::encode_string_table(&rebuilt).ok()? == data).then_some(texts)
 }
 
 /// A `strings` entry name from its text: its first words in snake case, else `s<N>`
@@ -6902,6 +6959,45 @@ fn std_global_table() -> &'static BTreeMap<u16, StdGlobal> {
             })
             .collect()
     })
+}
+
+/// Whether `text` is one comparison of two operands (`a op b`, nothing else at the top level),
+/// the form `expr(.., pad4:)` takes.
+fn is_plain_compare(text: &str) -> bool {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ' ' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    matches!(
+        parts.as_slice(),
+        [a, op, b] if !a.is_empty()
+            && !b.is_empty()
+            && !a.starts_with('!')
+            && matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "flag_test")
+    )
+}
+
+/// The operand byte 4 an Expression's pad clause writes: the only byte of an Expression the VM
+/// never reads (`canonicalize_primitive_operands`), so `pad 0xNN` fills it alone.
+fn expression_pad_byte(pad: &crate::ast::OperandPad) -> Option<u8> {
+    match pad {
+        crate::ast::OperandPad::Fill(v) => Some(*v),
+        crate::ast::OperandPad::Bytes(bytes) => match bytes.as_slice() {
+            [(4, v)] => Some(*v),
+            _ => None,
+        },
+    }
+    .filter(|&v| v != 0)
 }
 
 /// Whether `text` has a space outside brackets: a binary expression, which `!` must
@@ -8227,6 +8323,9 @@ impl Model {
                 out.line("");
             }
             for st in &self.strings {
+                if st.mac_resource {
+                    out.line("#[mac_resource]");
+                }
                 out.line(format!(
                     "strings {} \"{}\" {{",
                     st.id,
@@ -10731,7 +10830,9 @@ impl Translator<'_> {
                 pass_temps,
                 ..
             } => self.call(*id, args, *pass_temps),
-            // An `expr(..)` written for its operand padding is the plain comparison.
+            // An `expr(..)` written for its operand padding is the plain comparison, or
+            // `expr(a op b, pad4: 0xNN)` where the tree keeps its pads (strict mode, or a
+            // behavioral tree the pads make identical).
             Condition::Primitive { span, prim }
                 if let Some((lhs, code, rhs)) = expr_parts(prim)
                     && let Some(op) = compare_op_of(code) =>
@@ -10739,12 +10840,21 @@ impl Translator<'_> {
                 if !self.extra() {
                     return None;
                 }
-                self.cond(&Condition::Compare {
+                let plain = self.cond(&Condition::Compare {
                     span: *span,
                     lhs: lhs.clone(),
                     op,
                     rhs: rhs.clone(),
-                })
+                })?;
+                if let PrimitiveCall::Padded { pad, .. } = prim
+                    && is_plain_compare(&plain)
+                    && let Some(byte) = expression_pad_byte(pad)
+                    && self.wave3()
+                    && self.pads()
+                {
+                    return Some(format!("expr({plain}, pad4: {byte:#04x})"));
+                }
+                Some(plain)
             }
             Condition::Primitive { prim, .. } => self.prim_cond(prim),
             Condition::Not(inner) => {
@@ -12618,7 +12728,8 @@ object "Fable Lamp" {
             &[
                 "temp[0] = 3;",
                 "temp[1] += temp[0];",
-                "if !(temp[1] > 2) {",
+                // Strict mode keeps a padded comparison's byte 4.
+                "if !expr(temp[1] > 2, pad4: 0xff) {",
                 "notify_out_of_idle();",
             ],
         );

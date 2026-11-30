@@ -14,10 +14,29 @@ pub(crate) fn next_ignores_last_result(rest: &[Stmt]) -> bool {
                 InstKind::Assign { .. } | InstKind::Let { init: Some(_), .. } | InstKind::Return
             ) || is_scope_store(l)
         }
-        Some(Stmt::If { arms, .. }) => !arms[0].0.contains('('),
-        Some(Stmt::While { cond: Some(c), .. }) => !c.contains('('),
+        Some(Stmt::If { arms, .. }) => compare_cond(&arms[0].0),
+        Some(Stmt::While { cond: Some(c), .. }) => compare_cond(c),
         _ => false,
     }
+}
+
+/// Whether condition `c` is a comparison of plain operands, whose Expression node reads no
+/// last result: no call in it, or a padded `expr(a < b) pad(4: 0xNN)` (`pad 0xNN`) of one.
+fn compare_cond(c: &str) -> bool {
+    let bare = c.strip_prefix('!').unwrap_or(c);
+    if let Some(rest) = bare.strip_prefix("expr(")
+        && let Some(close) = rest.find(')')
+    {
+        let (inner, pad) = (&rest[..close], rest[close + 1..].trim());
+        let pad_ok = match pad.strip_prefix("pad(") {
+            Some(args) => {
+                args.ends_with(')') && args.find(')') == Some(args.len() - 1) && !args.contains('(')
+            }
+            None => pad.starts_with("pad ") && !pad.contains('('),
+        };
+        return !inner.contains('(') && pad_ok;
+    }
+    !c.contains('(')
 }
 
 /// Primitives that never write the stack object, as v2 spells them.
@@ -26,8 +45,14 @@ pub(crate) const STACK_OBJ_KEEPING_PRIMS: &[&str] =
 
 /// Each call-like `name(` in a (string-stripped) text: `call` for a subroutine call (`call N(`,
 /// `call name(`, `subroutine N(`), `subroutine` for `subroutine(N)`, the primitive's name,
-/// `scope`, or `""` for a bare parenthesis.
+/// `scope`, or `""` for a bare parenthesis. `.air`'s `expr(a op b)` and `pad(i: 0xNN)` are
+/// not calls: they spell an Expression node and its unread operand bytes, so they run nothing
+/// a plain `a op b` does not (the operands' own calls are still found).
 pub(crate) fn callees(stripped: &str) -> impl Iterator<Item = &str> {
+    callee_words(stripped).filter(|w| !matches!(*w, "expr" | "pad"))
+}
+
+fn callee_words(stripped: &str) -> impl Iterator<Item = &str> {
     stripped.match_indices('(').map(move |(at, _)| {
         let before = stripped[..at].trim_end();
         let start = before

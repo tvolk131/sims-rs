@@ -277,6 +277,22 @@ fn entry_locals(entry: &TextEntry) -> TableLocals {
         &mut all,
         string_locals(&String::from_utf8_lossy(&entry.raw_text)),
     );
+    // The original's loader turns bytes 0xa1 into `o` and 0xd5 into `'` in
+    // length-prefixed strings (0x4700f5, not ported by `sims-formats`), so
+    // `$L\xa1cal:0` reads a local there. The text is read that way too:
+    // reading more ways only finds more locals.
+    if entry.raw_text.iter().any(|&b| b == 0xa1 || b == 0xd5) {
+        let loaded: Vec<u8> = entry
+            .raw_text
+            .iter()
+            .map(|&b| match b {
+                0xa1 => b'o',
+                0xd5 => b'\'',
+                b => b,
+            })
+            .collect();
+        merge(&mut all, string_locals(&String::from_utf8_lossy(&loaded)));
+    }
     all
 }
 
@@ -376,6 +392,18 @@ mod tests {
             raw_text: text.as_bytes().to_vec(),
             raw_comment: Vec::new(),
         }
+    }
+
+    /// The loader reads byte 0xa1 as `o` and 0xd5 as `'`: `$L\xa1cal:3` reads local 3.
+    #[test]
+    fn loader_byte_changes_count() {
+        let mut e = entry(1, "");
+        e.raw_text = b"$L\xa1cal:3 and $Local:1".to_vec();
+        e.text = "$L?cal:3 and $Local:1".to_owned();
+        assert_eq!(entry_locals(&e), known(&[1, 3]));
+        e.raw_text = b"$L\xa1cal\xd5:3".to_vec();
+        e.text = "$L?cal?:3".to_owned();
+        assert_eq!(entry_locals(&e), known(&[]));
     }
 
     /// A later run of US English goes in front of the earlier one, so a string's index

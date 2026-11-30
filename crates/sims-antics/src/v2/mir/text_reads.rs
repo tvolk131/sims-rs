@@ -23,14 +23,22 @@ use super::*;
 
 pub(crate) use crate::verify::TableLocals;
 
-/// The frame words that any of `texts` may make the formatter read.
+/// The frame words that any of `texts` may make the formatter read. Each text is also read as
+/// the original's loader leaves a length-prefixed string (`#[mac_resource]` tables): byte 0xa1
+/// (`¡`) as `o` and 0xd5 (`Õ`) as `'` (0x4700f5, as `verify::text` reads it), so `$L¡cal:0`
+/// reads word 0. Reading more ways only finds more words.
 pub(crate) fn strings_read<'a>(texts: impl IntoIterator<Item = &'a str>) -> TableLocals {
     let mut all = TableLocals::Known(BTreeSet::new());
     for text in texts {
-        match (&mut all, crate::verify::string_locals(text)) {
-            (_, TableLocals::Unknown) => return TableLocals::Unknown,
-            (TableLocals::Known(set), TableLocals::Known(more)) => set.extend(more),
-            (TableLocals::Unknown, TableLocals::Known(_)) => unreachable!("returned above"),
+        let loaded = text
+            .contains(['\u{a1}', '\u{d5}'])
+            .then(|| text.replace('\u{a1}', "o").replace('\u{d5}', "'"));
+        for read in std::iter::once(text).chain(loaded.as_deref()) {
+            match (&mut all, crate::verify::string_locals(read)) {
+                (_, TableLocals::Unknown) => return TableLocals::Unknown,
+                (TableLocals::Known(set), TableLocals::Known(more)) => set.extend(more),
+                (TableLocals::Unknown, TableLocals::Known(_)) => unreachable!("returned above"),
+            }
         }
     }
     all
@@ -41,15 +49,15 @@ pub(crate) fn strings_read<'a>(texts: impl IntoIterator<Item = &'a str>) -> Tabl
 /// token (`$Local:N`) may read any word, and that is what this fact leaves out (each `$Me`
 /// counts as a space). A name without `$` can still complete a token the source starts right
 /// before it (`$Local:$Me` with the name `0` reads word 0, `$Loc$Me` with `al:0` too), so a
-/// `$Me` right after a letter, digit, `_`, `-`, `:` or `$` leaves the fact unknown.
+/// `$Me` right after a letter, digit, `_`, `-`, `:` or `$` leaves the fact unknown, and so
+/// does one after `¡`, which the loader may read as `o` ([`strings_read`]).
 pub(crate) fn strings_read_besides_me<'a>(texts: impl IntoIterator<Item = &'a str>) -> TableLocals {
     let mut neutral = Vec::new();
     for text in texts {
         let completes_a_token = text.match_indices("$Me").any(|(at, _)| {
-            text[..at]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '$'))
+            text[..at].chars().next_back().is_some_and(|c| {
+                c.is_alphanumeric() || matches!(c, '_' | '-' | ':' | '$' | '\u{a1}')
+            })
         });
         if completes_a_token {
             return TableLocals::Unknown;

@@ -1241,7 +1241,7 @@ impl Symbols {
         }
         match name.as_str() {
             // Pure: a dropped result makes the call pointless.
-            "can_afford" => Some((name, RetKind::Bool)),
+            "can_afford" | "expr" => Some((name, RetKind::Bool)),
             _ => None,
         }
     }
@@ -1728,6 +1728,8 @@ const NON_YIELDING_CALLS: &[&str] = &[
     "set_headline",
     "special_effect",
     "Some",
+    // `expr(a > b, pad4: 0xNN)`: one comparison node.
+    "expr",
 ];
 
 /// Methods that never yield: among them every bitflags method, the list forms

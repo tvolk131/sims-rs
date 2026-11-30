@@ -62,6 +62,8 @@ pub(crate) struct ItemAttrs {
     pub temp: Option<(Span, u8)>,
     /// `#[addr(N)]` or `#[bcon(T, E)]`: an encoded constant operand address.
     pub address: Option<(Span, u16)>,
+    /// `#[mac_resource]` on a `strings` table: written as a classic Mac resource.
+    pub mac_resource: Option<Span>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -150,6 +152,12 @@ impl ItemAttrs {
                     return Err(Error::at(span, "'#[inline]' takes no arguments"));
                 }
                 set_once(&mut self.inline, span, span, "#[inline]")?;
+            }
+            "mac_resource" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[mac_resource]' takes no arguments"));
+                }
+                set_once(&mut self.mac_resource, span, span, "#[mac_resource]")?;
             }
             "id" | "guard_id" => {
                 let args = needs_args(args)?;
@@ -241,7 +249,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, or bcon)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, bcon, or mac_resource)"
                     ),
                 ));
             }
