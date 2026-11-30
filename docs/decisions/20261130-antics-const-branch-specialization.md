@@ -4,11 +4,12 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-antics/src/v2/decompile.rs` (`const_branch_spellings` and helpers wired into
-    `Model::polish`, plus unit tests);
-  - `crates/sims-antics/src/v2/lint.rs` (expanded-AST `attr[Int]` index recording in
-    `Symbols::collect` so `#[slot(N)] state` declarations accessed via `const` index
-    specialization never trigger false `unused_decl` warnings);
+  - `crates/sims-antics/src/v2/decompile.rs` (`const_branch_spellings`, `keep_joint_tracked`,
+    and helpers wired into `Model::polish`, plus unit tests);
+  - `crates/sims-antics/src/v2/lint.rs` (per-scope expanded-AST `self.attr[idx]` /
+    owning-object `me.attr[idx]` index recording in `Symbols::add_specialized_attrs`,
+    resolving integer literals, in-scope `const`s, and enum variants while never crediting
+    foreign `stack_obj.attr[...]` or cross-object accesses);
   - new `crates/sims-antics/tests/integration/v2_10_const_branch_specialization.rs`.
 - **Track:** Track 8 / Track 9 (lifter readability polish + lint soundness).
 - **Builds on:**
@@ -37,11 +38,14 @@ engine (`crates/sims-antics/src/v2/specialize.rs`) expanded at block close in `p
 - `fmt.rs` already canonically formats both one-line `const K = if c { a } else { b };`
   (`Frame::InlineBlock`) and multi-line `if`/`else if`/`else` and `match` selectors.
 
-One small lint soundness gap was found in `lint.rs`: `Symbols::collect` only recorded
-`attr[Int]` indices from the unexpanded token stream, so accessing a `#[slot(N)] state` via
-`const IDX = ...; me.attr[IDX]` could emit a false `unused_decl` warning. Recording
-`attr[Int]` from the post-expansion AST in `Symbols::collect` closes that gap without changing
-compilation or existing warnings.
+One small lint soundness gap was found in `lint.rs`: `Symbols` previously only recorded
+literal `attr[Int]` indices from the unexpanded token stream, so accessing a `#[slot(N)] state`
+via `const IDX = ...; me.attr[IDX]` (with either integer literals or named constants) could
+emit a false `unused_decl` warning. Recording post-expansion `self.attr[idx]` / owning-object
+`me.attr[idx]` indices per object/template/module scope in `Symbols::add_specialized_attrs`
+(resolving literals, in-scope `const`s, and enum variants while never crediting foreign
+`stack_obj.attr[...]` or cross-object accesses) closes that gap without changing compilation
+or existing warnings.
 
 ### Pre-change corpus census (1,191 objects, behavioral + strict)
 
@@ -70,8 +74,9 @@ showed:
 `Model::polish` now runs `const_branch_spellings` right after `match_spellings` (after
 `polish_raw_builtins`, `collapse_else_if`, guard-chain/nested-`if` collapse, and `match`
 reconstruction, and before `group_imports`), over up to `CONST_BRANCH_PASSES = 3` rounds
-gated by `keep_joint` (`POLISH_CONST_BRANCH_BUILDS = 24`) against exact
-`recompiled.iff_bytes`:
+gated by `keep_joint_tracked` (`POLISH_CONST_BRANCH_BUILDS = 24`) against exact
+`recompiled.iff_bytes` (only confirmed failing singletons are recorded in `const_refused`,
+so candidates deferred by budget exhaustion still compete on a later pass):
 
 1. **Constructs covered:**
    - `if cond { ... } [else if ... { ... }] else { ... }` (2+ arms, no `if let`), and

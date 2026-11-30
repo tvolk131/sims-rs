@@ -228,32 +228,32 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
 }
 
 #[test]
-fn indexed_attr_folds_and_state_slot_lints_clean_under_const_specialization() {
+fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     let source = r#"object "Fable Counter" {
     guid: 0x7E00_0904;
 
     #[bhav(id = 4300, locals = 0)]
     fn bump() {
-        let _ = set_to_next(part, dest: stack_obj);
         if temp[0] == 1 {
-            stack_obj.attr[0] += 1;
-            temp[1] = 10;
-            stack_obj.attr[0] += 2;
+            temp[1] += 1;
+            temp[3] = 10;
+            temp[1] += 2;
         } else {
-            stack_obj.attr[1] += 1;
-            temp[1] = 20;
-            stack_obj.attr[1] += 2;
+            temp[2] += 1;
+            temp[3] = 20;
+            temp[2] += 2;
         }
     }
 }"#;
     let lifted = lift_with(source, true);
     let body = fn_body(&lifted, "fn bump");
     assert!(
-        body.contains("const (ARM_") && body.contains("stack_obj.attr[ARM_"),
-        "expected stack_obj.attr index const specialization:\n{body}"
+        body.contains("const (ARM_") && body.contains("temp[ARM_"),
+        "expected indexed cell const specialization:\n{body}"
     );
 
-    // Hand-written `const IDX` into `me.attr[IDX]` must also lint clean (no false unused_decl).
+    // Hand-written `const IDX` into `me.attr[IDX]` must also lint clean (no false unused_decl),
+    // for both integer literals and named constants.
     let hand_written = r#"object "Fable Counter Direct" {
     guid: 0x7E00_0905;
 
@@ -272,8 +272,159 @@ fn indexed_attr_folds_and_state_slot_lints_clean_under_const_specialization() {
     let lints = lint_v2_source(hand_written, "direct.antics").expect("lint");
     assert!(
         lints.is_empty(),
-        "unexpected unused_decl on attr[IDX]: {lints:?}"
+        "unexpected unused_decl on literal attr[IDX]: {lints:?}"
     );
+
+    let named_const_idx = r#"object "Fable Counter Named" {
+    guid: 0x7E00_090B;
+    const SLOT_A = 7;
+    const SLOT_B = 8;
+
+    #[slot(7)]
+    state alpha: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn bump() {
+        const IDX = if temp[0] == 1 { SLOT_A } else { SLOT_B };
+        me.attr[IDX] += 1;
+        temp[1] = IDX;
+    }
+}"#;
+    let lints = lint_v2_source(named_const_idx, "named.antics").expect("lint");
+    assert!(
+        lints.is_empty(),
+        "unexpected unused_decl on named-const attr[IDX]: {lints:?}"
+    );
+
+    // Foreign receiver `stack_obj.attr[IDX]` must NOT suppress `unused_decl` on this object's state.
+    let foreign_receiver = r#"object "Fable Foreign Attr" {
+    guid: 0x7E00_090C;
+
+    #[slot(7)]
+    state alpha: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn poke() {
+        let _ = set_to_next(part, dest: stack_obj);
+        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        stack_obj.attr[IDX] += 1;
+    }
+}"#;
+    let lints = lint_v2_source(foreign_receiver, "foreign.antics").expect("lint");
+    assert!(
+        lints
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("alpha")),
+        "foreign stack_obj.attr[IDX] must not hide unused state alpha: {lints:?}"
+    );
+
+    // One object's `me.attr[IDX]` must NOT suppress `unused_decl` on another object in the file.
+    let cross_object = r#"object "Fable Writer" {
+    guid: 0x7E00_090D;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn write_own() {
+        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        me.attr[IDX] += 1;
+    }
+}
+
+object "Fable Bystander" {
+    guid: 0x7E00_090E;
+
+    #[slot(7)]
+    state bystander_slot: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn idle_fn() {
+        temp[0] = 1;
+    }
+}"#;
+    let lints = lint_v2_source(cross_object, "cross.antics").expect("lint");
+    assert!(
+        lints
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("bystander_slot")),
+        "object A's me.attr[IDX] must not hide unused state on object B: {lints:?}"
+    );
+}
+
+#[test]
+fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
+    // Mixed-sign literal directly after `return` (`return -5;` vs `return 5;`).
+    let signed_ret = r#"object "Fable Signed Return" {
+    guid: 0x7E00_090F;
+
+    #[bhav(id = 4300, locals = 0)]
+    #[ret(temp = 7)]
+    fn score() -> i16 {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+            return -5;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+            return 5;
+        }
+    }
+}"#;
+    for behavioral in [false, true] {
+        let lifted = lift_with(signed_ret, behavioral);
+        let body = fn_body(&lifted, "fn score");
+        assert!(
+            body.contains("const (ARM_") && body.contains("(-5") || body.contains(", -5)"),
+            "expected mixed-sign return literal to unify (behavioral={behavioral}):\n{body}"
+        );
+        assert!(
+            !body.contains("} else {\n"),
+            "expected duplicated else arm to fold (behavioral={behavioral}):\n{body}"
+        );
+    }
+
+    // 3-arm match where arm 0 & arm 1 share 2 holes while `_` diverges and would blow the hole cap.
+    let subset_match = r#"object "Fable Subset Match" {
+    guid: 0x7E00_0912;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn dispatch() -> bool {
+        match temp[0] {
+            0 => {
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                return true;
+            }
+            1 => {
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                return true;
+            }
+            _ => {
+                temp[4] += 4;
+                temp[5] += 5;
+                temp[6] += 6;
+                temp[7] += 7;
+                return false;
+            }
+        }
+    }
+}"#;
+    for behavioral in [false, true] {
+        let lifted = lift_with(subset_match, behavioral);
+        let body = fn_body(&lifted, "fn dispatch");
+        assert!(
+            body.contains("const (ARM_") && body.contains("(1, 1)") && body.contains("(2, 3)"),
+            "expected arms 0 and 1 to specialize with `_` diverging (behavioral={behavioral}):\n{body}"
+        );
+        assert!(
+            body.contains("temp[7] += 7;") && body.contains("return false;"),
+            "expected diverging `_` body to stay intact:\n{body}"
+        );
+    }
 }
 
 #[test]

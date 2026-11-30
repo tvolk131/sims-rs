@@ -1928,6 +1928,46 @@ fn keep_joint_onto<T: Clone>(
     kept
 }
 
+/// Like [`keep_joint`], returning `(kept, rejected_singletons)`: only candidates that failed
+/// an individual 1-element trial are recorded in `rejected_singletons`, leaving candidates
+/// deferred by budget exhaustion unrejected so a later pass can still try them.
+fn keep_joint_tracked<T: Clone>(
+    fixes: &[T],
+    ok: &dyn Fn(&[T]) -> bool,
+    budget: usize,
+) -> (Vec<T>, Vec<T>) {
+    fn go<T: Clone>(
+        kept: &mut Vec<T>,
+        rejected: &mut Vec<T>,
+        part: &[T],
+        ok: &dyn Fn(&[T]) -> bool,
+        budget: &mut usize,
+    ) {
+        if part.is_empty() || *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let mut trial = kept.clone();
+        trial.extend_from_slice(part);
+        if ok(&trial) {
+            *kept = trial;
+            return;
+        }
+        if part.len() == 1 {
+            rejected.push(part[0].clone());
+        } else {
+            let (a, b) = part.split_at(part.len() / 2);
+            go(kept, rejected, a, ok, budget);
+            go(kept, rejected, b, ok, budget);
+        }
+    }
+    let mut kept = Vec::new();
+    let mut rejected = Vec::new();
+    let mut budget = budget;
+    go(&mut kept, &mut rejected, fixes, ok, &mut budget);
+    (kept, rejected)
+}
+
 /// The most compile rounds [`Model::flip_negations`] takes (initial joint try plus per-tree
 /// bisection of any tree that had an observable negation).
 const NEGATION_BUILDS: usize = 12;
@@ -3229,6 +3269,34 @@ fn branch_line_units(line: &str) -> Option<Vec<BranchUnit>> {
             RawKind::Ident if matches!(tok, "true" | "false") => {
                 BranchUnitKind::Const(BranchConstKind::Bool)
             }
+            RawKind::Ident
+                if matches!(
+                    tok,
+                    "return"
+                        | "if"
+                        | "else"
+                        | "while"
+                        | "loop"
+                        | "for"
+                        | "match"
+                        | "in"
+                        | "as"
+                        | "let"
+                        | "const"
+                        | "break"
+                        | "continue"
+                        | "defer"
+                        | "repeat"
+                        | "with"
+                        | "fn"
+                        | "pub"
+                        | "use"
+                        | "raw"
+                        | "animate"
+                ) =>
+            {
+                BranchUnitKind::Other
+            }
             RawKind::Ident => BranchUnitKind::Const(BranchConstKind::Ident),
             RawKind::Label | RawKind::Punct => BranchUnitKind::Other,
         };
@@ -3246,6 +3314,9 @@ struct BranchSymbols {
     used_idents: BTreeSet<String>,
     declared_consts: BTreeSet<String>,
     declared_locals: BTreeSet<String>,
+    /// `#[slot(N)] state name` slots whose field `name` is never referenced as `.name` in the
+    /// file, so `lint` relies on literal `attr[N]` tokens to keep the state declaration used.
+    unreferenced_state_slots: BTreeSet<i64>,
 }
 
 impl BranchSymbols {
@@ -3257,9 +3328,13 @@ impl BranchSymbols {
         let ast = parse_v2_file(text).ok()?;
         let tokens = tokenize(text).ok()?;
         let mut used_idents = BTreeSet::new();
-        for t in &tokens {
+        let mut field_uses = BTreeSet::new();
+        for (i, t) in tokens.iter().enumerate() {
             match &t.kind {
                 TokenKind::Ident(n) => {
+                    if i > 0 && tokens[i - 1].kind == TokenKind::Dot {
+                        field_uses.insert(n.clone());
+                    }
                     used_idents.insert(n.clone());
                 }
                 TokenKind::RawBlock(code) => {
@@ -3281,6 +3356,7 @@ impl BranchSymbols {
 
         let mut declared_consts = BTreeSet::new();
         let mut declared_locals = BTreeSet::new();
+        let mut unreferenced_state_slots = BTreeSet::new();
 
         fn collect_stmts(stmts: &[V2Stmt], locals: &mut BTreeSet<String>) {
             for s in stmts {
@@ -3390,6 +3466,15 @@ impl BranchSymbols {
                     collect_stmts(&f.body, &mut declared_locals);
                 }
                 V2Item::Object(o) => {
+                    for m in &o.members {
+                        if let ObjectMember::State(s) = m
+                            && !s.name.starts_with('_')
+                            && !field_uses.contains(&s.name)
+                            && let Some((_, slot)) = s.slot
+                        {
+                            unreferenced_state_slots.insert(i64::from(slot));
+                        }
+                    }
                     add_members(&o.members, &mut declared_consts, &mut declared_locals);
                 }
                 V2Item::Template(t) => {
@@ -3403,6 +3488,7 @@ impl BranchSymbols {
             used_idents,
             declared_consts,
             declared_locals,
+            unreferenced_state_slots,
         })
     }
 
@@ -3675,6 +3761,21 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
             if next == Some("=>") && has_bool_or_str {
                 return None;
             }
+            // Do not hide a literal `attr[N]` index on a foreign receiver (`stack_obj.attr[N]`)
+            // when the object has an unreferenced `#[slot(N)] state` whose lint cleanliness
+            // depends on that literal token (lint only credits specialized `self`/`me` attrs).
+            if prev == Some("[")
+                && ui >= 4
+                && &arm0_line[arm0_units[ui - 2].range.clone()] == "attr"
+                && &arm0_line[arm0_units[ui - 3].range.clone()] == "."
+                && !matches!(&arm0_line[arm0_units[ui - 4].range.clone()], "self" | "me")
+                && vals.iter().any(|v| {
+                    v.parse::<i64>()
+                        .is_ok_and(|n| syms.unreferenced_state_slots.contains(&n))
+                })
+            {
+                return None;
+            }
 
             let key = if prev == Some(":")
                 && ui >= 2
@@ -3739,38 +3840,94 @@ fn partition_branch_arms(
     if let Some(au) = anti_unify_bodies(&all_refs, syms) {
         return Some(((0..arm_bodies.len()).collect(), au));
     }
-    let mut tried_seeds = vec![false; arm_bodies.len()];
-    for seed in 0..arm_bodies.len() {
-        if tried_seeds[seed] || arm_bodies[seed].len() < 2 {
-            continue;
+
+    let diverging: Vec<bool> = arm_bodies
+        .iter()
+        .map(|b| is_diverging_branch_body(b))
+        .collect();
+    let must_yield: Vec<usize> = (0..arm_bodies.len()).filter(|&i| !diverging[i]).collect();
+
+    // Helper: check whether adding `cand` keeps the whole group structurally anti-unifiable
+    // (or identical if all members so far are identical).
+    let group_valid = |indices: &[usize]| -> Option<Option<AntiUnified>> {
+        if indices.len() < 2 {
+            return Some(None);
         }
-        let target_len = arm_bodies[seed].len();
-        let mut group = vec![seed];
-        for cand in seed + 1..arm_bodies.len() {
-            if arm_bodies[cand].len() != target_len {
+        if indices[1..]
+            .iter()
+            .all(|&i| arm_bodies[i] == arm_bodies[indices[0]])
+        {
+            return Some(None);
+        }
+        let refs: Vec<&[String]> = indices.iter().map(|&i| arm_bodies[i].as_slice()).collect();
+        anti_unify_bodies(&refs, syms).map(Some)
+    };
+
+    if !must_yield.is_empty() {
+        let target_len = arm_bodies[must_yield[0]].len();
+        if target_len < 2
+            || must_yield
+                .iter()
+                .any(|&i| arm_bodies[i].len() != target_len)
+        {
+            return None;
+        }
+        // Every non-diverging arm must be in the yielding group.
+        let mut best_au = group_valid(&must_yield)?;
+        let mut group = must_yield;
+        // Greedily absorb any diverging arm of the same length that keeps the whole group valid.
+        for (cand, body) in arm_bodies.iter().enumerate() {
+            if group.contains(&cand) || body.len() != target_len {
                 continue;
             }
-            let pair = [arm_bodies[seed].as_slice(), arm_bodies[cand].as_slice()];
-            if arm_bodies[seed] == arm_bodies[cand] || anti_unify_bodies(&pair, syms).is_some() {
-                group.push(cand);
-                tried_seeds[cand] = true;
+            let mut trial = group.clone();
+            trial.push(cand);
+            trial.sort_unstable();
+            if let Some(au) = group_valid(&trial) {
+                group = trial;
+                best_au = au;
             }
         }
-        if group.len() < 2 {
+        return best_au.map(|au| (group, au));
+    }
+
+    // All arms diverge: search from each seed, growing only with whole-group compatibility,
+    // and pick the largest valid yielding subset (ties broken by fewest unique holes).
+    let mut best: Option<(Vec<usize>, AntiUnified)> = None;
+    for (seed, seed_body) in arm_bodies.iter().enumerate() {
+        let target_len = seed_body.len();
+        if target_len < 2 {
             continue;
         }
-        if (0..arm_bodies.len())
-            .filter(|i| !group.contains(i))
-            .all(|i| is_diverging_branch_body(&arm_bodies[i]))
-        {
-            let grp_refs: Vec<&[String]> =
-                group.iter().map(|&i| arm_bodies[i].as_slice()).collect();
-            if let Some(au) = anti_unify_bodies(&grp_refs, syms) {
-                return Some((group, au));
+        let mut group = vec![seed];
+        let mut cur_au: Option<AntiUnified> = None;
+        for (cand, body) in arm_bodies.iter().enumerate() {
+            if cand == seed || body.len() != target_len {
+                continue;
+            }
+            let mut trial = group.clone();
+            trial.push(cand);
+            trial.sort_unstable();
+            if let Some(au) = group_valid(&trial) {
+                group = trial;
+                cur_au = au;
+            }
+        }
+        if let Some(au) = cur_au {
+            let better = match &best {
+                None => true,
+                Some((bg, bau)) => {
+                    group.len() > bg.len()
+                        || (group.len() == bg.len()
+                            && au.unique_values.len() < bau.unique_values.len())
+                }
+            };
+            if better {
+                best = Some((group, au));
             }
         }
     }
-    None
+    best
 }
 
 fn format_const_tuple(items: &[&str]) -> String {
@@ -7038,7 +7195,9 @@ impl Model {
         }
         // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
         // only in compile-time constants -> `const` branch specialization + one unified body,
-        // outermost first, byte-verified.
+        // outermost first, byte-verified. Only confirmed failing singletons are recorded in
+        // `const_refused`, so candidates deferred by budget exhaustion can still compete on a
+        // later pass.
         let mut const_refused = BTreeSet::new();
         for _ in 0..CONST_BRANCH_PASSES {
             let folds = const_branch_spellings(&text, &const_refused);
@@ -7047,11 +7206,15 @@ impl Model {
             }
             let base = text.clone();
             let ok = |f: &[Rewrite]| same(&apply_rewrites(&base, f));
-            let kept = keep_joint(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
-            for f in &folds {
-                if !kept.iter().any(|k| k.range == f.range) {
-                    const_refused.insert(text[f.range.clone()].to_owned());
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
+            let mut added_refused = false;
+            for r in &rejected {
+                if const_refused.insert(text[r.range.clone()].to_owned()) {
+                    added_refused = true;
                 }
+            }
+            if kept.is_empty() && !added_refused {
+                break;
             }
             text = apply_rewrites(&text, &kept);
         }
@@ -16712,5 +16875,83 @@ object \"V2.10 Callee Wait Verify\" {
             2,
             "both inner ifs should be proposed when outer is refused"
         );
+    }
+
+    #[test]
+    fn keep_joint_tracked_defers_untested_candidates_instead_of_refusing_them() {
+        // 32 candidates: 0..16 fail individually, 16..32 succeed together and individually.
+        let items: Vec<usize> = (0..32).collect();
+        let ok = |slice: &[usize]| slice.iter().all(|&x| x >= 16);
+        let mut refused = BTreeSet::new();
+        let mut kept_all = Vec::new();
+        for _ in 0..CONST_BRANCH_PASSES {
+            let remaining: Vec<usize> = items
+                .iter()
+                .copied()
+                .filter(|x| !refused.contains(x) && !kept_all.contains(x))
+                .collect();
+            if remaining.is_empty() {
+                break;
+            }
+            let (kept, rejected) = keep_joint_tracked(&remaining, &ok, POLISH_CONST_BRANCH_BUILDS);
+            kept_all.extend(kept);
+            refused.extend(rejected);
+        }
+        kept_all.sort_unstable();
+        assert_eq!(
+            kept_all,
+            (16..32).collect::<Vec<_>>(),
+            "all 16 valid candidates must survive budget exhaustion on the failing prefix"
+        );
+        assert_eq!(refused, (0..16).collect::<BTreeSet<_>>());
+    }
+
+    #[test]
+    fn const_branch_spellings_keeps_profitable_subset_when_third_arm_blows_hole_cap() {
+        let src = r#"object "Fable Match Subset" {
+    guid: 0x7E00_0929;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn dispatch() -> bool {
+        match temp[0] {
+            0 => {
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                return true;
+            }
+            1 => {
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                return true;
+            }
+            _ => {
+                temp[4] += 4;
+                temp[5] += 5;
+                temp[6] += 6;
+                temp[7] += 7;
+                return true;
+            }
+        }
+    }
+}
+"#;
+        let r = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(r.len(), 1, "{r:?}");
+        let out = apply_rewrites(src, &r);
+        assert!(
+            out.contains("const (ARM_1_A, ARM_1_B) = match temp[0] {")
+                && out.contains("0 => (1, 1),")
+                && out.contains("1 => (2, 3),")
+                && out.contains("_ => {"),
+            "{out}"
+        );
+        // Must compile to identical bytes as `src`.
+        let orig = compile_source(src);
+        let rewritten = compile_source(&out);
+        assert_eq!(orig.bytes, rewritten.bytes);
     }
 }
