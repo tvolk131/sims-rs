@@ -1202,6 +1202,30 @@ impl Symbols {
                 _ => {}
             }
         }
+        let record_attr_stmts = |stmts: &[V2Stmt], indices: &mut BTreeSet<i64>| {
+            fn walk_stmts(stmts: &[V2Stmt], indices: &mut BTreeSet<i64>) {
+                for s in stmts {
+                    for e in crate::v2::specialize::stmt_exprs(s) {
+                        crate::v2::specialize::visit_expr(e, &mut |x| {
+                            if let V2Expr::Index { base, index, .. } = x
+                                && let V2Expr::Int(_, n) = index.as_ref()
+                                && matches!(
+                                    base.as_ref(),
+                                    V2Expr::Field { field: name, .. } | V2Expr::Ident(_, name)
+                                        if name == "attr"
+                                )
+                            {
+                                indices.insert(*n);
+                            }
+                        });
+                    }
+                    for body in crate::v2::specialize::stmt_bodies(s) {
+                        walk_stmts(body, indices);
+                    }
+                }
+            }
+            walk_stmts(stmts, indices);
+        };
         let add_members = |members: &[ObjectMember], this: &mut Self| {
             for m in members {
                 match m {
@@ -1211,8 +1235,41 @@ impl Symbols {
                     ObjectMember::ExternBcon(b) => {
                         this.bcon_names.insert(b.name.clone());
                     }
-                    ObjectMember::Fn(f) => this.add_fn(f),
-                    ObjectMember::Tree(t) => this.add_tree(&t.ident, &t.ret),
+                    ObjectMember::Fn(f) => {
+                        this.add_fn(f);
+                        record_attr_stmts(&f.body, &mut this.attr_indices);
+                    }
+                    ObjectMember::Tree(t) => {
+                        this.add_tree(&t.ident, &t.ret);
+                        record_attr_stmts(&t.body, &mut this.attr_indices);
+                    }
+                    ObjectMember::Init(b)
+                    | ObjectMember::Main(b)
+                    | ObjectMember::Load(b)
+                    | ObjectMember::Reset(b)
+                    | ObjectMember::Cleanup(b) => {
+                        record_attr_stmts(&b.body, &mut this.attr_indices);
+                    }
+                    ObjectMember::Functional(f) => {
+                        if let Some(GuardDecl {
+                            kind: GuardBody::Block(body),
+                            ..
+                        }) = &f.guard
+                        {
+                            record_attr_stmts(body, &mut this.attr_indices);
+                        }
+                        record_attr_stmts(&f.body, &mut this.attr_indices);
+                    }
+                    ObjectMember::Interaction(i) => {
+                        if let Some(GuardDecl {
+                            kind: GuardBody::Block(body),
+                            ..
+                        }) = &i.guard
+                        {
+                            record_attr_stmts(body, &mut this.attr_indices);
+                        }
+                        record_attr_stmts(&i.run_body, &mut this.attr_indices);
+                    }
                     ObjectMember::ExternMod(m) => {
                         this.bcon_by_number = true;
                         for f in &m.fns {
@@ -1225,7 +1282,10 @@ impl Symbols {
         };
         for item in &file.items {
             match item {
-                V2Item::Fn(f) => self.add_fn(f),
+                V2Item::Fn(f) => {
+                    self.add_fn(f);
+                    record_attr_stmts(&f.body, &mut self.attr_indices);
+                }
                 V2Item::ExternMod(m) => {
                     self.bcon_by_number = true;
                     for f in &m.fns {

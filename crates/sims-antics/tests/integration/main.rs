@@ -28,6 +28,7 @@ mod open_pack_behavioral;
 mod open_pack_household_sim;
 #[cfg(feature = "install-catalog")]
 mod structured_equiv;
+mod v2_10_const_branch_specialization;
 mod v2_10_readability_guards_and_engine_words;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
