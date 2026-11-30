@@ -34,7 +34,8 @@ use sims_ui::frame::{Frame, Rect};
 use sims_ui::house;
 use sims_ui::household::{Acquaintances, Careers, Faces, Fame, Snapshot};
 use sims_ui::hud::{self, Controls, Item, Selected};
-use sims_ui::needs_history::{NeedsTrend, PanelFrame};
+use sims_ui::interface_clock::InterfaceClock;
+use sims_ui::needs_history::{Arrows, NeedsTrend, PanelFrame};
 use sims_ui::options::{self, OptionsTexts};
 use sims_ui::overhead::{self, Overhead};
 use sims_ui::pie;
@@ -332,8 +333,17 @@ pub struct Hud {
     /// The live panel's need histories and trend arrows (`0x51ce79`,
     /// `0x513b41`, `0x50c2fa`), run on the presentation clock.
     needs_trend: NeedsTrend,
+    /// The interface's clock (`[0x6e54e0]`), which the needs panel's
+    /// sampling and its arrows run on.
+    interface_clock: InterfaceClock,
     /// Whether the last frame drew the need bars (the Needs panel shown).
     needs_trend_shown: bool,
+    /// The selection the live panel's last update ran for: the bars are
+    /// pointed at it, so its arrows are the only ones to show.
+    needs_trend_owner: Option<u16>,
+    /// The arrows the last timed frame drew for the owner, which a still
+    /// frame shows again while the bars show.
+    needs_trend_drawn: [Option<Arrows>; 8],
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -818,7 +828,10 @@ impl Hud {
             pressed_portrait: None,
             job_help: None,
             needs_trend: NeedsTrend::default(),
+            interface_clock: InterfaceClock::default(),
             needs_trend_shown: false,
+            needs_trend_owner: None,
+            needs_trend_drawn: [None; 8],
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -913,6 +926,8 @@ impl Hud {
         // need histories and bars start empty.
         self.needs_trend = NeedsTrend::default();
         self.needs_trend_shown = false;
+        self.needs_trend_owner = None;
+        self.needs_trend_drawn = [None; 8];
         self.controls.trends = [None; 8];
     }
 
@@ -1296,7 +1311,10 @@ impl Hud {
         self.balloon_fade.is_animating(now_ms)
             || self.dialog_fade.is_animating(now_ms)
             || self.queue_slide.is_animating(now_ms)
-            || (self.needs_trend_shown && self.needs_trend.animating(now_ms))
+            || (self.needs_trend_shown
+                && self
+                    .needs_trend
+                    .animating(self.interface_clock.peek(now_ms)))
     }
 
     /// Shows `value` (person word 1, from the person's tick, `0x45ce61`)
@@ -1440,45 +1458,147 @@ impl Hud {
 
     /// One frame of the live panel's need sampling and its bars' draw
     /// (`0x4ce390` → `0x51ce79`, then `0x50c2fa`), at the presentation
-    /// clock: the arrows the layout shows go to `controls.trends`. Static
-    /// frames (`clock_us == 0`) neither sample nor show arrows.
-    fn step_needs_trend(&mut self, world: &World, household: &Snapshot, clock_us: u64) {
-        self.controls.trends = [None; 8];
-        self.needs_trend_shown = false;
-        if clock_us == 0 {
-            return;
-        }
-        let now = (clock_us / 1_000) as u32;
-        let members: Vec<[f32; 16]> = household.residents.iter().map(|r| r.motives).collect();
+    /// clock: the arrows the layout shows go to `controls.trends`. The
+    /// presentation clock ticks the interface's clock (`0x473509`), which
+    /// moves at most 2000 ms a frame, and the sampling and the fades run on
+    /// that.
+    ///
+    /// A still frame (`clock_us == 0`) neither samples nor draws the bars:
+    /// it shows the arrows the last timed frame drew, while the bars show
+    /// for the selection they were drawn for, and none otherwise (the bars
+    /// are pointed at a new selection only by an update). Hiding them for
+    /// one still frame does not lose them for the next.
+    ///
+    /// While a pie menu is open (`menu_open`), the interface's clock ticks
+    /// and the bars draw, but the live panel's update does not run: it
+    /// neither samples nor points the bars, so the arrows shown fade out
+    /// and none lights up. This was measured, not traced: the original's
+    /// arrows under an open pie menu are the ones of the last frame before
+    /// the press that opened it, and the menu keeps the keys the interface
+    /// would otherwise take (key p did not pause), as a modal loop would.
+    fn step_needs_trend(
+        &mut self,
+        world: &World,
+        household: &Snapshot,
+        clock_us: u64,
+        menu_open: bool,
+    ) {
         let shown = household.selected_resident();
-        let member =
-            shown.and_then(|s| household.residents.iter().position(|r| std::ptr::eq(r, s)));
         let live = self.controls.mode == Mode::Live;
         let open = self.controls.panel == Some(UiPanel::Needs);
-        self.needs_trend.update(&PanelFrame {
+        // The bars draw only while the Needs panel shows (the layout's
+        // condition in `live_strip`).
+        let showing = live && open && self.controls.expanded && shown.is_some();
+        if clock_us == 0 {
+            if showing && self.needs_trend_owner == household.selected {
+                self.controls.trends = self.needs_trend_drawn;
+            } else {
+                self.controls.trends = [None; 8];
+                self.needs_trend_shown = false;
+            }
+            return;
+        }
+        self.controls.trends = [None; 8];
+        self.needs_trend_shown = false;
+        self.needs_trend_drawn = [None; 8];
+        let now = self.interface_clock.tick((clock_us / 1_000) as u32);
+        if !menu_open {
+            let members = Self::panel_members(household);
+            self.needs_trend.update(&Self::panel_frame(
+                world, household, &members, now, live, open,
+            ));
+            self.needs_trend_owner = household.selected;
+        }
+        if showing {
+            // The bars draw (and fade) whoever they show. A menu that held
+            // the update over a new selection (a co-op player's) leaves
+            // them on the last one's trends, which this frame leaves out.
+            let drawn = self.needs_trend.draw(now);
+            self.needs_trend_shown = true;
+            if self.needs_trend_owner == household.selected {
+                self.controls.trends = drawn;
+                self.needs_trend_drawn = drawn;
+            }
+        }
+    }
+
+    /// Each household member's motives, in member order, for the live
+    /// panel's update.
+    fn panel_members(household: &Snapshot) -> Vec<[f32; 16]> {
+        household.residents.iter().map(|r| r.motives).collect()
+    }
+
+    /// What the live panel's update reads at `now`.
+    fn panel_frame<'a>(
+        world: &World,
+        household: &Snapshot,
+        members: &'a [[f32; 16]],
+        now: u32,
+        live: bool,
+        open: bool,
+    ) -> PanelFrame<'a> {
+        let shown = household.selected_resident();
+        PanelFrame {
             now,
             speed: world.speed(),
             live,
             open,
-            members: &members,
+            members,
             selected: household.selected,
-            member,
+            member: shown.and_then(|s| household.residents.iter().position(|r| std::ptr::eq(r, s))),
             motives: hud::NEEDS.map(|(_, motive)| motive),
-        });
-        // The bars draw only while the Needs panel shows (the layout's
-        // condition in `live_strip`).
-        if live && open && self.controls.expanded && shown.is_some() {
-            self.controls.trends = self.needs_trend.draw(now);
-            self.needs_trend_shown = true;
         }
+    }
+
+    /// The Needs button's press in live mode (`0x51d694`): the live panel
+    /// points its bars and samples at once, on the interface's clock as
+    /// the last frame left it, before any frame. The bars go to the Sim
+    /// the last frame drew the panel for (a co-op player's own).
+    fn needs_pressed(&mut self, world: &World, residential: bool) {
+        let household = self.household(world, residential, self.drawn_selection);
+        let members = Self::panel_members(&household);
+        let now = self.interface_clock.now();
+        if self.needs_trend.open_panel(&Self::panel_frame(
+            world, &household, &members, now, true, true,
+        )) {
+            self.needs_trend_owner = household.selected;
+        }
+    }
+
+    /// One pass of the main loop's interface update with no picture drawn
+    /// (`0x4ce390`): the panel follows the selection and the live panel
+    /// samples the needs and draws its bars at `clock_us`, as
+    /// [`Hud::draw_for_lot_at`] does. A replay of a capture runs it at each
+    /// frame the original drew, so that a still frame shows the arrows the
+    /// original's last frame did. `menu_open`: a pie menu was open over
+    /// the frame, as one of ours is while `menu` is set (see
+    /// `step_needs_trend`).
+    pub fn interface_frame(
+        &mut self,
+        world: &World,
+        residential: bool,
+        clock_us: u64,
+        menu_open: bool,
+    ) {
+        let household = self.household(world, residential, None);
+        if self.controls.follow(Selected::of(&household)) {
+            self.play(WHOOSH);
+        }
+        let menu_open = menu_open || self.menu.is_some();
+        self.step_needs_trend(world, &household, clock_us, menu_open);
     }
 
     /// Whether the live panel's next need sample is due at `clock_us`, so
     /// a frame should be drawn to take it.
+    /// Never while a pie menu holds the live panel's update.
     pub fn needs_sample_due(&self, clock_us: u64) -> bool {
         clock_us > 0
             && self.controls.mode == Mode::Live
-            && self.needs_trend.due_in((clock_us / 1_000) as u32) == Some(0)
+            && self.menu.is_none()
+            && self
+                .needs_trend
+                .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
+                == Some(0)
     }
 
     /// Current Live help-balloon fade state (`BalloonFadeState`).
@@ -2403,9 +2523,14 @@ impl Hud {
         // (`0x4ce390`). A sample already due made the advance at this clock
         // mark the frame dirty (`needs_sample_due`), so the redraw pacer owns
         // that deadline; only a later one needs a wakeup.
+        // An open pie menu holds the update, so its sample is not waited
+        // for.
         if clock_us > 0
             && self.controls.mode == Mode::Live
-            && let Some(ms) = self.needs_trend.due_in((clock_us / 1_000) as u32)
+            && self.menu.is_none()
+            && let Some(ms) = self
+                .needs_trend
+                .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
             && ms > 0
         {
             let ms = u64::from(ms);
@@ -2902,7 +3027,7 @@ impl Hud {
                 self.play(WHOOSH);
             }
         }
-        self.step_needs_trend(world, &household, clock_us);
+        self.step_needs_trend(world, &household, clock_us, self.menu.is_some());
         if self.controls.expanded && residential && self.controls.panel == Some(UiPanel::House) {
             self.kinds.learn(world, assets.index(), assets.catalog());
         }
@@ -3876,6 +4001,12 @@ impl Hud {
         }
     }
 
+    /// The live panel's need histories and bars, for tests.
+    #[cfg(test)]
+    pub(crate) fn needs_trend(&self) -> &NeedsTrend {
+        &self.needs_trend
+    }
+
     /// The HUD's artwork, for tests that add a bitmap.
     #[cfg(test)]
     pub(crate) fn art_mut(&mut self) -> &mut Art {
@@ -4114,7 +4245,15 @@ impl Hud {
             self.play(CLICK);
         }
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
+        let needs_was_open = self.controls.panel == Some(UiPanel::Needs);
         self.controls.apply(&command);
+        if command == Command::OpenPanel(UiPanel::Needs)
+            && !needs_was_open
+            && self.controls.mode == Mode::Live
+            && self.controls.panel == Some(UiPanel::Needs)
+        {
+            self.needs_pressed(world, residential);
+        }
         self.balloon_whoosh(open);
         // A job gadget's balloon is filled once, at the press (`0x530af1`),
         // from the household the press was checked against.

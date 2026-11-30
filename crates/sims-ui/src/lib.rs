@@ -49,6 +49,7 @@ pub mod help;
 pub mod house;
 pub mod household;
 pub mod hud;
+pub mod interface_clock;
 pub mod loading;
 pub mod native_sort;
 pub mod needs_history;

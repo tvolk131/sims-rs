@@ -269,8 +269,8 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-bella-mortimer-near.ppm feb76cb0e9993a802f243b3cbf502f064d22e662f8abbbb5b095a065ce6bb34e
-ours = a3c6e622e3390c1c486b6b99aea7fc739ca8ace5d644f935c53cfbf3490151ec
-floors = frame 99.87 surface 99.96 objects 99.78 people 99.09 panel 99.96
+ours = 8bcf6ee7e060b397047d1b02f7c7a647f30d618bc77db64d9f087c56fef41521
+floors = frame 99.88 surface 99.96 objects 99.78 people 99.09 panel 99.98
 
 [downtown-bella-mortimer-near-2]
 about = On lot 21, the same view later, the clock running. The original's screenshot, taken while updates 1402 to 1411 ran, shows the lot's last frame before it, drawn after update 1380 (the capture's frame watch).
@@ -285,7 +285,7 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-bella-mortimer-near-2.ppm 37457b437b5148cc93e14f6729140fec50f74ed7258e33111acdc76e75ae21cb
-ours = a4dc7a7fd493f945de15c7509fbeb1ceae72eb06380238707e1844138e346f5e
+ours = 04d9fa614c2faf60fc2d750d5837138406e735ccff7bfdb37d44f77c71d1ac67
 floors = frame 99.79 surface 99.93 objects 99.81 people 99.61 panel 99.51
 
 [downtown-post-outfit-sim]
@@ -302,11 +302,11 @@ paused = yes
 strip = yes
 tip = 251 527
 original = downtown-post-outfit-sim.ppm 0c29d546b3003d1d1bc707267cffa1b185791c874cd44fc2f514dc24b164622b
-ours = b6c88f5cb75dc708c4f2a01133fd511b38f6ceba81b861e5812a713d000fd577
+ours = 1fd3db1df7f17aeea14f3ad721637c944a9d33ea511e6946e9d8fcbff9f64fe4
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 182 244 233 313 the flower display, which the original drew through the pointer's palette as the object its pointer last picked on the lot; the recording does not hold where the pointer was before its move to the portrait, and ours drawn through that palette matches 1,697 of the display's 1,969 differing pixels exactly (86%)
-floors = frame 99.80 surface 99.99 objects 99.90 people 94.20 panel 99.59
+floors = frame 99.81 surface 99.99 objects 99.90 people 94.20 panel 99.60
 
 [downtown-home-after-return]
 about = Back on lot 5 after the cab brought the traveller home from lot 26, the clock running. The original's screenshot, taken while updates 47 to 50 ran, shows the lot's last frame before it, drawn after update 19 (the capture's frame watch); its clock (1:37 PM) is update 47's.
@@ -338,10 +338,10 @@ paused = yes
 strip = yes
 panel = needs
 original = night-interior-1.ppm b9a574c7c2817c585c05f20e6a117be8b7dd6911323ecb15a107de87cd407b5f
-ours = 3ea9ef2fa7ae035dd65f88541b0f1d96fd590e644276040c5447d9f154f472ad
+ours = 11f75d26000c108ab571fc4594efd92732743e9f7bf22f78b53c863e4868982d
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.67 surface 99.85 objects 98.63 people 59.22 panel 99.81
+floors = frame 99.67 surface 99.85 objects 98.63 people 59.22 panel 99.82
 
 [pie-open-a]
 about = 9:49 PM, the clock running (seg4h, update 350): person 16 selected, its pie menu open on the fish tank with its head in the middle. The original's screenshot, taken while ticks 116018 to 116045 ran, shows the lot's last frame before it, drawn after tick 116015 (the capture's frame watch); the pie and its head are drawn over it.
@@ -358,7 +358,7 @@ strip = yes
 panel = needs
 pie = 248 312
 original = pie-open-a.ppm 0358769938527921768a406bf812f101c4b25309c3b9e3fb7375ef06c8df7685
-ours = 35d24be026d613d776415acc89686a821d03360a7b9cd212133c372ed56ae461
+ours = ed3ada368aa51f2cea70fa8262d4935fd483ca566a634c9eb622f288f69eea6a
 floors = frame 99.13 surface 99.35 objects 97.88 people 94.05 panel 99.25
 
 [panel-job]
@@ -412,10 +412,10 @@ strip = yes
 panel = needs
 pointer = 200 290 398 466 437 548
 original = panel-needs-exact.ppm 7def76e3bd2094d8ec4a9db39199f5cde273b0b89ac7a1406725d72126e8cceb
-ours = 638b6a72f1c24b617067e639bd42e22719c43392febdf46d69fc4eea4837dee4
+ours = eed27a06624e2b955579fe0eafd3ec68b652d307ae31f92b0e99d9fa424121ca
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.12 surface 99.05 objects 98.43 people 70.00 panel 99.79
+floors = frame 99.14 surface 99.05 objects 98.43 people 70.00 panel 99.87
 
 [pet-overview]
 about = Paused, on house 69 opened from the neighborhood view (Scenario 3's seg5d, update 127): the whole lot turned three times, the person at the door; the strip closed.
@@ -449,10 +449,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-dog-near-1.ppm c4e2663aac09d5d160e6aa68a07b934432c3ea3844f3cf799d326eb05d252622
-ours = bfc3a3675dadd09d7d91f02b29b56039360f5c3a0e30f95fb9c2ef69b88290d5
+ours = dadcd627d7e271dcf1685003bdd01e544dde2e28ff62b2f75208d1efda7b3f8f
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 97.55 surface 96.78 objects 99.31 people 2.97 panel 99.39
+floors = frame 97.56 surface 96.78 objects 99.31 people 2.97 panel 99.44
 
 [pet-dog-near-3]
 about = Paused (seg5f, update 435): the dog still selected, a few steps on; the needs panel.
@@ -468,10 +468,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-dog-near-3.ppm 21ab2e0d2d173e2d238a19dd3aa04e82ad5be8384bbcbc38bddd62527747e16d
-ours = 04c2f8ca98f14df58cd6bcb541e7fa5ee7dd57de5454ca483a1eb84d5141b5c8
+ours = 5a469972b3fe9a1066ed8682676771992f7bb8dc602e9d8614e24dcbe0ba8281
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 97.65 surface 96.77 objects 99.23 people 98.73 panel 99.38
+floors = frame 97.65 surface 96.77 objects 99.23 people 98.73 panel 99.39
 
 [pet-kneel]
 about = Paused (seg5j, update 234): the person, selected again, kneels and pets the dog; the needs panel.
@@ -487,10 +487,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-kneel.ppm 91b566ff321a05ae00b8336b34d2273b0f13c61cb10078534708b4b51d10e94a
-ours = 834737f33ea3db839625c6da0c209d6b282a30fa57596f34afeac5f5bebc3569
+ours = bf1e2db2b55225740acaa476f65b0e1b20c8ecd7af344a6c314b6ce26b09aea0
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.56 surface 99.89 objects 99.00 people 74.68 panel 99.66
+floors = frame 99.57 surface 99.89 objects 99.00 people 74.68 panel 99.66
 
 [pet-kitchen]
 about = Paused (seg6e, update 475): the kitchen near and unturned, the person by the counter and the dog by the stove; the needs panel.
@@ -506,10 +506,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-kitchen.ppm 7f4e1e876223b9cf82873d5ffec0211f294fec42d45ecb463935684f38ce755e
-ours = 9e1514a9ce0edfa89d67539efc3b799f10e99318218386a64f02242a30cc4cfa
+ours = f973d97c3fd2b246641a34c148ca4a5bfb7c618887a490200c3d051bc02b54ed
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.44 surface 99.92 objects 99.57 people 53.78 panel 99.92
+floors = frame 99.44 surface 99.92 objects 99.57 people 53.78 panel 99.94
 
 [pet-groceries]
 about = Paused (seg6f, update 728): the person carries the groceries from the fridge for the meal picked at update 159; the needs panel.
@@ -525,10 +525,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-groceries.ppm f2beae2fce2e2e1481f7e2afd8ed60073c63261e1e7e1536e019d0e312f49339
-ours = 9212b938db0dc2cd31c570c9c93c24dcf89c339362f23ef3bd2ba01f078e437d
+ours = a7c5fefa9c5352341bdffc4c4ba6e1b424372c699147f735505d3238424fe388
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.60 surface 99.94 objects 99.74 people 78.43 panel 99.23
+floors = frame 99.61 surface 99.94 objects 99.74 people 78.43 panel 99.28
 
 [pet-plate]
 about = Paused (seg6h, update 543): the person eats the meal at the table; the needs panel.
@@ -544,7 +544,7 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-plate.ppm 4347c156fdc9447017aa39c58899630f6c7d16619b5dba689239ff4fb66a68ed
-ours = 93522f1811e4bce3470c35a80a1a9027d7d782359e4bc6562bd75e7e6de3e828
+ours = a19eeaa023463b084960d7e2facd1bd9602d4979c05bbbac221303ac7c4b383b
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.37 surface 99.93 objects 98.91 people 63.97 panel 99.33
+floors = frame 99.37 surface 99.93 objects 98.91 people 63.97 panel 99.35

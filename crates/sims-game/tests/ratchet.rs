@@ -1083,7 +1083,8 @@ struct Scene {
     camera: Camera,
     paused: bool,
     strip: bool,
-    /// The live-mode panel the strip shows, opened with its own button.
+    /// The live-mode panel the strip shows: opened with its own button,
+    /// or, in a replay, the one the recording opened.
     panel: Option<LivePanel>,
     /// Where the player pressed to open the selected Sim's pie menu on the
     /// object under that point, for the frame only.
@@ -1800,6 +1801,13 @@ enum Input {
     /// The panel's rotate button: the view's rotation becomes this, which
     /// the simulation reads (Find Location For's mode 5, `0x43491c`).
     Rotate(u8),
+    /// A live-mode panel's own button: that panel opens.
+    Panel(LivePanel),
+    /// The recording's pie menu opened (true) or closed (false). The
+    /// replay opens no menu of its own (a scene opens one for its frame
+    /// only); while the recording's is open, the frames' interface passes
+    /// run with the live panel held ([`Game::interface_frame`]).
+    Menu(bool),
     /// `person`'s pie menu on `object` listed as the pointer reached it
     /// (`0x48c834`), with no menu opened or entry picked.
     List {
@@ -2516,9 +2524,20 @@ const RECORDINGS: [Recording; 2] = [
                     (14433, Input::Unpause),
                     // seg4g: the portrait click on 16.
                     (14794, Input::Select { person: 16 }),
+                    // seg4h: the press on an object opened 16's pie menu,
+                    // handled by the frame after its release (seg4h 198);
+                    // seg4j's Escape closed it (its key ended at seg4j 31).
+                    (15418, Input::Menu(true)),
+                    (16155, Input::Menu(false)),
+                    // seg4j and seg4k: the panel buttons the capture pressed,
+                    // each handled by the frame after its release (seg4j 261
+                    // and 544, seg4k 667): job and house, then needs.
+                    (16365, Input::Panel(LivePanel::Job)),
+                    (16665, Input::Panel(LivePanel::House)),
                     // seg4k 331 to 420 and 782 to 871, paused.
                     (17886, Input::Pause),
                     (17976, Input::Unpause),
+                    (18247, Input::Panel(LivePanel::Needs)),
                     (18337, Input::Pause),
                     (18427, Input::Unpause),
                 ],
@@ -3222,6 +3241,13 @@ struct Replay {
     /// The leg's last pie listing, and the action the last highlight of
     /// one of its entries left, which a `Pick` chooses from.
     pie: Pie,
+    /// The system's millisecond count the interface's frames are run at
+    /// ([`Game::interface_frame`]), and the update after which the leg's
+    /// last one ran.
+    interface_ms: u64,
+    framed: Option<u32>,
+    /// Whether the recording's pie menu is open ([`Input::Menu`]).
+    menu: bool,
     // Declared before the store and the folder, so the game drops first.
     game: Game,
     install: PathBuf,
@@ -3320,6 +3346,9 @@ impl Replay {
             panelled: 0,
             asked_trip: false,
             pie: Pie::default(),
+            interface_ms: u64::from(CAPTURE_FRAME_MS),
+            framed: None,
+            menu: false,
             game,
             install: install.to_path_buf(),
             session: Some(departed.session),
@@ -3451,6 +3480,8 @@ impl Replay {
             self.panelled = 0;
             self.asked_trip = false;
             self.pie = Pie::default();
+            self.framed = None;
+            self.menu = false;
         }
         if self.leg > leg {
             return Err("the replay is past that leg".into());
@@ -3463,8 +3494,36 @@ impl Replay {
         let leg = &RECORDINGS[self.index].legs[self.leg];
         let (inputs, answers, panels) = (leg.inputs, leg.answers, leg.panels);
         let checks = leg.checks;
+        let frames = leg.frames();
+        // A leg whose frames the capture did not record (the default
+        // schedule) runs no interface passes: its frames' timing in the
+        // original, and so its needs samples, are unknown.
+        let framed_leg = leg.frames.is_some();
         let game = &mut self.game;
         let pie = &mut self.pie;
+        let (interface_ms, framed) = (&mut self.interface_ms, &mut self.framed);
+        let menu = &mut self.menu;
+        // The interface's part of each frame the original drew, after its
+        // update: the needs panel samples on it ([`Game::interface_frame`]).
+        let mut frame = |game: &mut Game, menu_open: bool| {
+            let at = game.lot().ticks();
+            if !framed_leg || *framed == Some(at) {
+                return;
+            }
+            let period = sims_sim::speed::period_ms(game.lot().world().speed());
+            for drawn in 0..frames_after(&frames, at) {
+                // The first frame after the tick ran the updates since the
+                // last; any more ran none.
+                let ran = if drawn == 0 {
+                    framed.map(|last| at.saturating_sub(last))
+                } else {
+                    Some(0)
+                };
+                *interface_ms += u64::from(pass_ms(ran, period));
+                game.interface_frame(*interface_ms, menu_open);
+                *framed = Some(at);
+            }
+        };
         while game.lot().ticks() < update {
             let next = game.lot().ticks() + 1;
             let mut options = false;
@@ -3560,8 +3619,19 @@ impl Replay {
                         lot.refresh_animator(person)
                             .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
                     }
+                    Input::Panel(panel) => {
+                        set_panel(game, Some(panel))
+                            .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
+                    }
+                    Input::Menu(open) => *menu = open,
                 }
             }
+            // The original handled the input recorded at this update in the
+            // pass that drew the frame after the last one, after its updates
+            // and before its interface's: the press on the Needs panel's
+            // button samples the needs at once, and a portrait's selection
+            // is the next frame's sample's.
+            frame(game, *menu);
             // On to the update before the next input, to the next check, or
             // to `update`.
             let before_input = inputs
@@ -3570,8 +3640,10 @@ impl Replay {
                 .filter(|at| *at > next)
                 .map(|at| at - 1);
             let checked = checks.iter().map(|(at, _)| *at).filter(|at| *at >= next);
+            let drawn = (next..update).find(|&at| frames.after(at));
             let last = before_input
                 .chain(checked)
+                .chain(drawn)
                 .min()
                 .map_or(update, |at| at.min(update));
             // The lot runs to `target`; answering a dialog runs its update
@@ -3706,9 +3778,68 @@ impl Replay {
             }
             check(game, leg)?;
         }
+        // The frame after `update` handled the input recorded at the next
+        // update first, as above. A stop here must leave the replay where
+        // running straight through would: a pie menu's recorded opening
+        // or closing only marks the frame, so it is read here and applied
+        // again on resuming; any other such input changes the lot, so the
+        // frame is left for the resume, which applies the input first.
+        let after = update + 1;
+        let mut menu_open = *menu;
+        let mut deferred = false;
+        for &(_, input) in inputs.iter().filter(|(at, _)| *at == after) {
+            match input {
+                Input::Menu(open) => menu_open = open,
+                _ => deferred = true,
+            }
+        }
+        if !deferred {
+            frame(game, menu_open);
+        }
         Ok(())
     }
 }
+
+/// How many frames the original drew after update `at`: one for each
+/// time the capture's frame watch lists it.
+fn frames_after(frames: &Frames, at: u32) -> usize {
+    let listed = frames.after.iter().filter(|&&after| after == at).count();
+    let repeating = frames
+        .every
+        .iter()
+        .any(|&(from, step)| at >= from && (at - from).is_multiple_of(step));
+    listed + usize::from(repeating && listed == 0)
+}
+
+/// The most lot updates one pass of the original's main loop runs: the
+/// cap of the lot's update pacer (`0x46ce67`, `push 0x1e`, at
+/// `0x473325`). The pacer adds the interface's clock (`0x46da12`), so a
+/// pass that ran all 30 moved that clock at least 30 periods.
+const UPDATES_A_PASS: u32 = 30;
+
+/// How far the system's millisecond count moves between two frames of
+/// the original in its captures, for a pass that ran `ran` lot updates
+/// (`None`: not known) at `period` ms an update.
+///
+/// The debugger stops the game at each update, and the guest's clock
+/// stands still while it does, so a pass's time is the guest's own. A
+/// pass that ran fewer than [`UPDATES_A_PASS`] took that many periods (to
+/// within one): the frames one update apart that the captures show
+/// (`seg4k` 420 and 421) come a few hundredths of a second apart for the
+/// lot. A full pass took 30 periods or more; the replay takes it as
+/// [`CAPTURE_FRAME_MS`], which moves the interface's clock its most, 2000
+/// ms (`sims_ui::interface_clock`): of the steps tried (1000, 1500 and
+/// 2000 ms) it is the one the arrows of the scenes' screenshots match.
+fn pass_ms(ran: Option<u32>, period: u32) -> u32 {
+    match ran {
+        Some(ran) if ran < UPDATES_A_PASS => ran * period,
+        _ => CAPTURE_FRAME_MS,
+    }
+}
+
+/// The system's millisecond count a full pass of the capture moves:
+/// anything over 2000 ms.
+const CAPTURE_FRAME_MS: u32 = 30_000;
 
 /// The last pie listing of a leg, and the action the last highlight of
 /// one of its entries left.
@@ -4185,6 +4316,10 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
         }
     }
     let mut replay: Option<Replay> = None;
+    // The strip as the replay had it before the last scene moved it: it
+    // goes back before the replay runs on, as the interface's passes read
+    // it (the needs bars draw only while it is open).
+    let mut strip_back: Option<bool> = None;
     let mut failures = Vec::new();
     println!(
         "ratchet: {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}",
@@ -4198,12 +4333,24 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             if replay.as_ref().is_none_or(|r| r.index != index) {
                 // The last replay's folder goes before the next is made.
                 drop(replay.take());
+                strip_back = None;
                 replay = Some(
                     Replay::open(install, corpus, index)
                         .map_err(|e| fail(format!("{name}: {e}")))?,
                 );
             }
             let replay = replay.as_mut().expect("the replay");
+            if let Some(open) = strip_back.take()
+                && replay.game.panel_expanded() != open
+            {
+                // A still frame finds the strip's button; the view is put
+                // back as the scene's own frame puts it back.
+                let game = &mut replay.game;
+                let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
+                set_strip(game, open).map_err(|e| fail(format!("{name}: {e}")))?;
+                game.lot_mut().set_view_rotation(rotation);
+                game.lot_mut().set_view_centre(centre);
+            }
             replay
                 .run_to(leg, scene.tick)
                 .map_err(|e| fail(format!("{name}: {e}")))?;
@@ -4233,9 +4380,22 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             // the replay goes on as recorded whatever this scene looked at.
             let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
             game.view.camera = scene.camera;
+            let strip = game.panel_expanded();
             set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            let panel = game.live_panel();
-            set_panel(game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            // The panel's buttons run the live panel's update (the Needs
+            // button samples the needs), so a replay's scene shows the
+            // panel the recording opened ([`Input::Panel`]), pressing
+            // nothing.
+            if let Some(want) = scene.panel
+                && game.live_panel() != Some(want)
+            {
+                return Err(fail(format!(
+                    "{name}: the scene shows the {want:?} panel, and the recording has the {:?} \
+                     panel open at update {}: add the recording's press (`Input::Panel`)",
+                    game.live_panel(),
+                    scene.tick
+                )));
+            }
             move_pointer(game, &scene.pointer).map_err(|e| fail(format!("{name}: {e}")))?;
             if let Some(point) = scene.tip {
                 press_portrait(game, point, scene.camera)
@@ -4254,10 +4414,11 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             // What the scene changed for its frame goes back, so a later
             // scene does not depend on which scenes came before it: the
             // pointer, which would list a pie menu at the next frame if it
-            // rested on an object (taken off before the panel's press draws
-            // one), and the panel shown.
+            // rested on an object. The strip goes back before the replay
+            // goes on (`strip_back`): its state is read with the frame's
+            // classes below.
             game.leave();
-            restore_panel(game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            strip_back = Some(strip);
             game.leave();
             game.lot_mut().set_view_rotation(rotation);
             game.lot_mut().set_view_centre(centre);
