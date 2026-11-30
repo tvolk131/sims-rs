@@ -449,8 +449,12 @@ def read_entries(m):
         raise MemoryError(f'invalid entry vector {begin:#x}..{end:#x}')
     out = []
     for q in range(begin, end, 0x28):
+        label = read_string(m, q)
+        submenu = m.byte(q + 0x14)
         action = m.word(q + 0x24)
-        out.append(dict(label=read_string(m, q), submenu=m.byte(q + 0x14), action=action))
+        if not submenu and not action:
+            raise MemoryError(f'missing action for entry {label!r}')
+        out.append(dict(label=label, submenu=submenu, action=action))
     return out
 
 
@@ -468,22 +472,28 @@ def read_pie(m):
     active = m.word(picker(m) + PICKER_ACTIVE_PIE)
     if active and active in pies:
         pies = [active]
+    err = None
     for pie in pies:
         if not pie:
             continue
-        begin, end = m.word(pie + 0x190), m.word(pie + 0x194)
-        if begin == end:
-            if begin and begin < 0x10000:
+        try:
+            begin, end = m.word(pie + 0x190), m.word(pie + 0x194)
+            if begin == end:
+                if begin and begin < 0x10000:
+                    raise MemoryError(f'invalid pie items {begin:#x}..{end:#x}')
+                continue
+            if not begin or end < begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
                 raise MemoryError(f'invalid pie items {begin:#x}..{end:#x}')
-            continue
-        if not begin or end < begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
-            raise MemoryError(f'invalid pie items {begin:#x}..{end:#x}')
-        ox, oy = signed(m.word(pie + 0x13c)), signed(m.word(pie + 0x140))
-        items = []
-        for q in range(begin, end, 0x28):
-            x, y, w, h = (signed(v) for v in m.words(q + 0x18, 4))
-            items.append(dict(label=read_string(m, q), enabled=m.byte(q + 0x10), x=ox + x, y=oy + y, w=w, h=h))
-        return dict(pointer=pie, origin=[ox, oy], highlighted=signed(m.word(pie + 0xd4)), items=items)
+            ox, oy = signed(m.word(pie + 0x13c)), signed(m.word(pie + 0x140))
+            items = []
+            for q in range(begin, end, 0x28):
+                x, y, w, h = (signed(v) for v in m.words(q + 0x18, 4))
+                items.append(dict(label=read_string(m, q), enabled=m.byte(q + 0x10), x=ox + x, y=oy + y, w=w, h=h))
+            return dict(pointer=pie, origin=[ox, oy], highlighted=signed(m.word(pie + 0xd4)), items=items)
+        except MemoryError as e:
+            err = err or e
+    if err is not None:
+        raise err
     return None
 
 
@@ -495,6 +505,8 @@ def menu_rows(m, entries):
         row = dict(label=e['label'], submenu=e['submenu'])
         if e['action']:
             row['action'] = m.action(e['action'])
+        elif not e['submenu']:
+            raise MemoryError(f'missing action for entry {e["label"]!r}')
         rows.append(row)
     return rows
 
@@ -1239,20 +1251,10 @@ class Runner:
             yield Fresh()
             if not (yield from self.wait_entries(200)):
                 raise StepFailed(f'no pie menu opened on object {oid}')
-
-            def read_open_menu(m):
-                pie, entries, first = read_pie(m), read_entries(m), first_shown(m)
-                ready = bool(pie and entries and shows_entries(pie, entries, first))
-                return dict(pie=pie, entries=entries, rows=menu_rows(m, entries) if ready else None)
-
-            ok, menu = yield from self.poll_menu(
-                read_open_menu,
-                lambda menu: not menu['entries'] or menu['rows'] is not None,
-                60,
-            )
-            if not ok or not menu['rows']:
+            pie, entries, _, _, rows = yield from self.wait_pie(60)
+            if not pie or not entries or rows is None:
                 raise StepFailed(f'no pie menu opened on object {oid}')
-            targets = self.log_pie(menu['pie'], menu['rows'])
+            targets = self.log_pie(pie, rows)
             if not targets or oid in targets:
                 return
             self.write(kind='wrong_menu', want=oid, targets=sorted(targets))
@@ -1295,10 +1297,17 @@ class Runner:
 
     def wait_pie(self, most):
         """Wait for the pie window to show the picker's current entries (from
-        first_shown on), or for the picker's entries to disappear."""
+        first_shown on, with readable actions), or for the picker's entries to
+        disappear."""
+        def read_state(m):
+            pie, entries, first, vec = read_pie(m), read_entries(m), first_shown(m), entry_vector(m)
+            ready = bool(pie and entries and shows_entries(pie, entries, first))
+            rows = menu_rows(m, entries) if ready else None
+            return pie, entries, first, vec, rows
+
         _, value = yield from self.poll_menu(
-            lambda m: (read_pie(m), read_entries(m), first_shown(m), entry_vector(m)),
-            lambda v: not v[1] or (v[0] is not None and shows_entries(v[0], v[1], v[2])),
+            read_state,
+            lambda v: not v[1] or v[4] is not None,
             most,
         )
         return value
@@ -1320,10 +1329,10 @@ class Runner:
 
     def step_choose(self, label):
         yield Fresh()
-        pie, entries, first, vector = yield from self.wait_pie(60)
+        pie, entries, first, vector, rows = yield from self.wait_pie(60)
         if not pie or not entries:
             raise StepFailed('no pie menu is open')
-        if not shows_entries(pie, entries, first):
+        if rows is None:
             raise StepFailed('pie menu does not match picker entries')
         i = match_item(pie['items'], label)
         if i is None:
@@ -1331,10 +1340,11 @@ class Runner:
         pushes = len(self.pushes)
         self.push_cursor = pushes  # expect-queued looks only at what this choice pushes
         k = i + first
+        want_action = rows[k].get('action')
         if entries[k]['submenu']:
-            yield from self.open_submenu(pie, i, label, entries, vector)
+            yield from self.open_submenu(pie, i, label, entries, first, vector, want_action, pushes)
             return
-        yield from self.press_entry(pie, i, label)
+        yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
         misses = 0
         for step in range(201):
             if len(self.pushes) > pushes:  # known without reading memory (a dialog may be up)
@@ -1353,40 +1363,69 @@ class Runner:
                 yield UntilPush(pushes)
         raise StepFailed(f'choosing {label!r} did nothing')
 
-    def press_entry(self, pie, i, label):
-        """Move onto the pie's item i, wait until the game highlights it, and press it."""
+    def press_entry(self, pie, i, label, entries, first, vector, want_action=None):
+        """Move onto the pie's item i, wait until the game highlights it on the
+        same menu, and press it."""
         item = pie['items'][i]
+        want_entry = entries[i + first]
         point = clamp((item['x'] + item['w'] // 2, item['y'] + item['h'] // 2))
         yield Job('move', move_command(*point, self.agent.window), x=point[0], y=point[1], entry=label)
         yield Fresh()
-        ok, shown = yield from self.poll_menu(
-            read_pie,
-            lambda p: p is not None and p['highlighted'] == i < len(p['items']) and p['items'][i]['label'] == item['label'],
-            60,
-        )
+
+        def read_highlight(m):
+            shown = read_pie(m)
+            if not shown or shown['pointer'] != pie['pointer']:
+                return shown, False
+            cur_entries = read_entries(m)
+            cur_first = first_shown(m)
+            cur_vec = entry_vector(m)
+            if (cur_vec != vector or cur_first != first or not shows_entries(shown, cur_entries, cur_first)
+                    or cur_entries[i + first] != want_entry):
+                return shown, False
+            if want_action is not None and m.action(cur_entries[i + first]['action']) != want_action:
+                return shown, False
+            highlighted = shown['highlighted'] == i < len(shown['items']) and shown['items'][i]['label'] == item['label']
+            return shown, highlighted
+
+        ok, last = yield from self.poll_menu(read_highlight, lambda v: v[1], 60)
         if not ok:
+            shown = last[0] if last else None
             raise StepFailed(f'entry {label!r} ({i}) is not highlighted: {shown and shown["highlighted"]}')
         yield from self.held_press(x=point[0], y=point[1], entry=label)
 
-    def open_submenu(self, pie, i, label, entries, vector):
+    def open_submenu(self, pie, i, label, entries, first, vector, want_action, pushes):
         """Press the entry i that opens a submenu ("Talk...") and wait for the
         picker's entries to become the submenu's; log that pie. The next
-        `choose` picks from it. Nothing is pushed by this press."""
+        `choose` picks from it. Nothing is pushed by this press (if a same-label
+        leaf unexpectedly pushes an action, return immediately so a modal dialog
+        is not stalled)."""
         before = (pie['pointer'], vector, [e['label'] for e in entries])
-        yield from self.press_entry(pie, i, label)
-        yield Fresh()
-
-        def read_submenu(m):
-            cur, shown, first, cur_vec = read_entries(m), read_pie(m), first_shown(m), entry_vector(m)
-            ready = (cur and shown and shows_entries(shown, cur, first)
-                     and (shown['pointer'], cur_vec, [e['label'] for e in cur]) != before)
-            return cur, shown, menu_rows(m, cur) if ready else None
-
-        ok, last = yield from self.poll_menu(read_submenu, lambda v: v[2] is not None, 200)
-        if ok:
-            self.log_pie(last[1], last[2])
-            return
-        if not (last and last[0]):
+        yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
+        misses = 0
+        last_entries = entries
+        for step in range(201):  # the menu may be empty for a moment between the two
+            if len(self.pushes) > pushes:  # known without reading memory (a dialog may be up)
+                return
+            yield Fresh()
+            try:
+                cur, shown, cur_first, cur_vec = (
+                    read_entries(self.m), read_pie(self.m), first_shown(self.m), entry_vector(self.m)
+                )
+                ready = (cur and shown and shows_entries(shown, cur, cur_first)
+                         and (shown['pointer'], cur_vec, [e['label'] for e in cur]) != before)
+                rows = menu_rows(self.m, cur) if ready else None
+                misses, last_entries = 0, cur
+                if rows is not None:
+                    self.log_pie(shown, rows)
+                    return
+            except MemoryError as e:
+                if misses == MENU_SETTLE_UPDATES or step == 200:
+                    raise
+                misses += 1
+                self.write(kind='menu_unreadable', error=str(e), miss=misses)
+            if step < 200:
+                yield UntilPush(pushes)
+        if not last_entries:
             raise StepFailed(f'the pie menu closed when {label!r} was chosen, and no submenu opened')
         raise StepFailed(f'choosing {label!r} did not open its submenu')
 
