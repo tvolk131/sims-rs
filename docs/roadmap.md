@@ -2672,6 +2672,24 @@ Progress:
 
     - #561 leaves out the lot 26 flower display's box, which the original
       drew as the pointed object: objects 98.39% → 99.90%.
+  - Batch 37:
+    - #568 adds Scenario 3's seven paused scenes on lot 69, taking the
+      ratchet from 21 scenes to 28. The 21 earlier scenes keep their
+      hashes and floors, and every scene's three streams hold in strict
+      mode:
+
+      | new scene | frame | surface | objects | people | panel |
+      |---|---:|---:|---:|---:|---:|
+      | `pet-overview` | 99.87% | 99.91% | 99.86% | 55.59% | 99.99% |
+      | `pet-dog-near-1` | 97.55% | 96.78% | 99.31% | 2.97% | 99.39% |
+      | `pet-dog-near-3` | 97.65% | 96.77% | 99.23% | 98.73% | 99.38% |
+      | `pet-kneel` | 99.56% | 99.89% | 99.00% | 74.68% | 99.66% |
+      | `pet-kitchen` | 99.44% | 99.92% | 99.57% | 53.78% | 99.92% |
+      | `pet-groceries` | 99.60% | 99.94% | 99.74% | 78.43% | 99.23% |
+      | `pet-plate` | 99.37% | 99.93% | 98.91% | 63.97% | 99.33% |
+
+      The dog standing (`pet-dog-near-3`, people 98.73%) shows the pet's
+      skeleton, coat, lighting and depth match.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5719,6 +5737,61 @@ through their public interfaces only; the simulation never depends on it.
       the cursor.
     - Both #555 "Not changed" items are closed.
   - **Follow-ups:** see Next.
+- **Done (Batch 37 — indexed trees without the trailing return, and
+  Scenario 3 in the ratchet, #567–#568):**
+  - **Indexed trees without the trailing return, and the label lint
+    (Track 8, #567,
+    `docs/decisions/20261130-antics-indexed-tail-and-label-lint.md`):**
+    all 2,382 v2.8 lifts and the open pack build the same bytes.
+    - **`#[bhav(kind = 4, no_trailing_return)]`:** v2 writes the same
+      `.air` text, `return true;` included, and only the header gains the
+      flag. The `.air` backend then leaves out that last node, so the
+      flagged tree is the plain tree less its last node, and an entry at
+      or past it clamps onto the body's last node.
+    - **Refused** when anything could reach the left-out node: a body
+      that runs on past its end, a pending `defer`'s cleanup, a body that
+      builds no node, a branch naming the left-out node, or an inline
+      call to a callee with more than four frame arguments. Also refused
+      off `kind = 4`, with `empty`, on a lifecycle block or on an inline
+      helper. Without the flag nothing changes.
+    - **The lifter** writes the flag on a standalone kind-4 tree when no
+      branch names the node after the original's last and no node calls
+      a tree. The install's one indexed tree now passes the code check
+      (it stopped at "11 vs 12 entries"), and is inconclusive only
+      because of a string table the decompiled object does not
+      reproduce.
+    - **The label lint:** #533 had already made the lint walkers follow
+      labelled blocks; the v2.7 compiler ADR's Decision 4 was never
+      updated. An audit of every walker confirms it, and six tests pin
+      the flow through `break 'b`.
+    - `expr(cmp, padN:)` stays deferred: the lifter still unwraps padded
+      comparisons first, so the form would have no writer.
+  - **Scenario 3 in the ratchet and the funds flash (Game parity wave,
+    #568, `docs/decisions/20261130-ratchet-scenario3-house69-pet.md`):**
+    - **The ratchet goes from 21 to 28 scenes**, adding seven paused
+      scenes on lot 69 (see the drawing-people track's Batch 37); no
+      floor or hash of the 21 earlier scenes moves.
+    - **`Via::Load`:** a leg can be a house opened from the neighborhood
+      view, loaded through `Lot::load_in_game` (`HeldGame`) with the
+      recording's C runtime state and the 73 saved frames' bit 15. The
+      home-lot leg now ends at update 18847 with a check there.
+    - **Stricter legs:** `Via::On` and `Via::Home` need a trip under way
+      and `Via::Load` none; nothing may come after the update a leg
+      leaves after; every input must come by the last scene (so the
+      recording's last unpause on lot 69 is left out).
+    - **`Highlight` and `Pick` inputs** name an entry by its routine in
+      the last `List`'s menu. The global stream holds throughout, since
+      the dog's listing and highlight draw from it.
+    - **The funds box's change flash (`0x53aeb4..0x53b03b`):** a funds
+      change keeps the old amount lit (RGB565 `0x07FF`) for 250 ms, then
+      shows the new amount lit for 200 ms, then unlit. It runs only under
+      the funds-update flag `0x4000`, and a change on the update that
+      ends the flash is consumed. The text is capped at 9,999,999
+      (`0x4cecf5`), now also in the port's box. Still frames (clock 0)
+      end any flash, so earlier ratchet frames are unchanged.
+    - New API: `Controls::funds`, `FundsShown`, `FUNDS_OLD_US`,
+      `FUNDS_NEW_US`, `FUNDS_LIT`. No format changes.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5813,7 +5886,22 @@ through their public interfaces only; the simulation never depends on it.
       (`0x4477ae` and others) changes no recording. Porting it would move
       the strict `OLD_TOWN_69` and `IMPORTED_69` pins, so it waits for a
       recording that tells the two apart.
-    - Ratchet (#547, #551, #553):
+    - Ratchet (#547, #551, #553, #568):
+      - the lawn's dither parity at near zoom (#568): the original clips
+        each grass column to the port rectangle (`0x49dacd`), which
+        depends on its redraw history; clipping to fixed 128-row strips
+        lowered twelve earlier scenes, so a model of which strip last drew
+        each tile is needed;
+      - the expense balloon over the person after a purchase is not
+        ported (#568; it falls inside the pause notice's left-out box);
+      - the lot 69 scenes (#568): walkers' phases (`pet-dog-near-1`
+        people 2.97%; interpolation was tried again and lowered every
+        scene), the trend arrows still frames do not draw, one- or
+        two-step RGB565 noise across the person in the kitchen scenes,
+        and the selection marker's spin phase;
+      - the ratchet cannot place a scene inside the funds flash's 450 ms,
+        since the capture does not log the original's milliseconds clock
+        (#568);
       - the floor-up button's drawn state follows the per-frame update,
         so a press in the same frame as a wall commit sees the old state
         (#558);
@@ -5983,9 +6071,10 @@ through their public interfaces only; the simulation never depends on it.
       translator spellings for pinned trees whose other statements stay
       raw (`my.data[11]` reads, inherit spellings). The local-findings
       filter is gone (#531).
-    - The 4 behavioral raw-fallback trees (#534): a kind-4 tree (needs
-      Track 8's kind-4 form, also for one without a trailing return), two
-      trees that read Global 34 (the verifier does not model the scratch
+    - The 4 behavioral raw-fallback trees (#534): a kind-4 tree (#567
+      added `no_trailing_return`, and its code check now passes; it waits
+      on the next lift rebaseline and on reproducing its string table),
+      two trees that read Global 34 (the verifier does not model the scratch
       pointer, deferred in #532), and a 193-node irreducible tree whose
       splitting passes the 245-node budget.
     - Track 8 (#532, #534): `expr(cmp, padN:)`, and unwrapping labelled
