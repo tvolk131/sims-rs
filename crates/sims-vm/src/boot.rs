@@ -1467,6 +1467,9 @@ impl Lot {
                             world
                                 .loaded_indexed_suits
                                 .insert(app_name.clone(), Some(*has_head));
+                            world
+                                .loaded_indexed_suit_catalogs
+                                .insert(app_name.clone(), file.clone());
                             if let Some(bones) = catalog_bones.and_then(|m| m.get(app_name)) {
                                 world
                                     .loaded_indexed_suit_bones

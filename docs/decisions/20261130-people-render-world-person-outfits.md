@@ -4,6 +4,10 @@
 
 - **Status:** Accepted
 - **Scope:**
+  - `crates/sims-content/src/{assets.rs, people.rs}`
+  - `crates/sims-sim/src/{lib.rs, world.rs}`
+  - `crates/sims-net/src/protocol.rs`
+  - `crates/sims-vm/src/{boot.rs, boot/save.rs, both_ways.rs, coop.rs, objects.rs, outfits.rs, people.rs, primitives/change_suit.rs, primitives/ui_effect.rs, travel.rs}`
   - `crates/sims-people/src/{appearance.rs, house.rs, lot.rs, suit.rs}`
   - `crates/sims-people/tests/integration/lot.rs`
   - `crates/sims-game/tests/ratchet.txt`
@@ -11,38 +15,42 @@
 - **Follows:**
   - `sims-vm::outfits::dress_person` (`0x58a178` / `0x58a1ed` full 61-suit jump table and `0x591a52` load binding into `World::person_outfits`).
 
-Public API changes:
+Public API and schema changes:
 
-- `sims_people::appearance::{person_outfit_has_base_slot, person_outfit_parts}`;
-- `sims_people::appearance::Outfit::{from_person_outfit, with_accessories}`;
-- `sims_people::appearance::Body::load_lenient`.
+- `sims_content::assets::Assets::{location, find_location}` and `sims_content::People::eager_suit_catalogs`;
+- `sims_sim::{BoundSlotMeta, PersonOutfitMeta}`, `World::loaded_indexed_suit_catalogs`, `BoundSlot::{order, catalog}` (`#[serde(skip)]`), `PersonOutfit::{next_attachment_order, next_order, meta, apply_meta}`;
+- `sims_vm::boot::save::FORMAT` bumped `14 -> 15` (with deterministic `v14 -> v15` migration) and `sims_net::PROTOCOL_VERSION` bumped `7 -> 8`;
+- `sims_people::appearance::{person_outfit_is_authoritative, person_outfit_ordered_slots, person_outfit_parts, load_appearance_live}`, `Outfit::{from_person_outfit, with_accessories}`, and `Body::{load_lenient, load_lenient_live}`.
 
-There are no snapshot, store, or save format changes.
+There is no change to `sims_sim::SNAPSHOT_FORMAT` (`World::encode` format 32) or travel envelope formats 1..9.
 
 ## Decision 1: Drive `sims-people` directly from `World::person_outfits`
 
 Previously, `sims-vm::outfits::dress_person` (`0x58a178`) already resolved all 61 native suits (`0..=60`), variants (`data[21]`), hand states (`data[22..23]`), `body_alt` secondary body parts, head swaps, and bound accessories into `World::person_outfits[&id]`, while `sims-people` (`People::update` in `lot.rs` -> `suit::dress`) ignored `World::person_outfits` and ran a separate resolver that only handled `{0..=5, 17, 18}` and fell back to everyday clothes for suits `6..=16` and `19..=60`.
 
-`People::update` now treats `World::person_outfits.get(&id)` as authoritative whenever it has at least one renderable base slot (`person_outfit_has_base_slot`: `body`, `body_alt`, `extra_left`, `extra_right`, or `head` passing case-insensitive `names_a_part`, skipping empty strings and `"NONE"`/`"none"`):
+`People::update` now treats `World::person_outfits.get(&id)` as authoritative whenever `person_outfit_is_authoritative` is true — that is, whenever `last_dressed != [-1; 4]` or any attachment slot (`body`, `body_alt`, `extra_left`, `extra_right`, `head`, or `accessories`) is bound:
 
-- **Canonical slot order:** `Outfit::from_person_outfit` emits `(suit, texture)` pairs in the order `body`, `body_alt`, `extra_left`, `extra_right`, `head`, then `accessories` (matching `cTSPerson::Read` at `0x591a52` and `Outfit::from_person` / `Clothes::wear`).
-- **Cache invalidation:** `Key` in `lot.rs` tracks `OutfitKey::Authoritative(Outfit)` vs `OutfitKey::Fallback { appearance, accessories, suit }` alongside `(guid, written)`. On steady-state frames, `Key::matches` compares the cached `Outfit` against `person_outfit_parts(po)` without heap allocation, immediately reloading the cached `Body` on any suit, variant, hand, `body_alt`, head, or accessory change while ignoring non-visual metadata (`last_dressed`, `workwear_cache`, `has_head`).
-- **Placeholder fallback:** When `World::person_outfits` has no entry for `id` (raw snapshots, standalone viewers) or holds an undressed placeholder with no base slots (such as a `GROWN` object before tick 0's frame draw or a `def_flags & 8` type with `suit <= 0`), `People::update` falls back to `self.dress` / `resident.outfit`.
-- **Pie-menu 3D head parity:** `People::pie_head`, `People::pie_head_in_viewport`, and `sims-game`'s animated pie-head renderer all read from `People`'s cached `Body`, so costume head swaps automatically apply to the pie-menu head as well.
+- **Live attachment order (`0x599427` / `0x583559`):** Each `BoundSlot` records a monotonic `order` allocated on successful bind in `cTSPerson::Read` (`0x591a52`), `cTSPerson::Dress` (`0x58a178`), and `ChangeSuit` (`0x58d88f`). `person_outfit_ordered_slots` sorts stably by `order`, matching `0x599427` append-on-attach and `0x583559` detach-replaced semantics (so rebinding a head after attaching overlapping headwear places the new head after the headwear, matching `0x462290`), while `order == 0` on migrated or hand-built fixtures preserves `cTSPerson::Read` canonical order.
+- **No sentinel filtering on live slots:** `0x583559` looks up every non-empty suit name byte-for-byte via `0x5a044d`, so a registered lowercase `"none"` appearance bound by the VM is honored on both lot bodies and pie-menu heads. `names_a_part` sentinel filtering (`""` / `"NONE"`) remains only on raw fallback strings.
+- **Exact VM catalog resolution:** `sims-content::People::eager_suit_catalogs` and `World::loaded_indexed_suit_catalogs` track the winning catalog location for every eager and runtime `.ndx`-loaded appearance, propagated onto `BoundSlot::catalog`. `Body::load_lenient_live` (`load_appearance_live`) resolves directly against that catalog via `Assets::find_location` and byte-exact appearance matching (`0x5a044d`), avoiding disagreements between `AvatarRegistry` runtime `.ndx` precedence and `Assets`'s fallback folder index.
+- **Cache invalidation:** `Key` in `lot.rs` tracks `OutfitKey::Authoritative(Vec<LiveSlotKey>)` (in live attachment order, keyed on `(suit, texture, catalog)`) vs `OutfitKey::Fallback { appearance, accessories, suit }` alongside `(guid, written)`. Accessory-only live outfits stay on the authoritative path so live accessory mutations invalidate even when the saved `Person` record is unchanged. Non-visual metadata (`last_dressed`, `workwear_cache`, `has_head`) does not spuriously invalidate the cached `Body`.
+- **Placeholder fallback:** Only when `World::person_outfits` has no entry for `id` (raw snapshots, standalone viewers) or holds a completely empty undressed `PersonOutfit::new()` placeholder (`last_dressed == [-1; 4]` and no bound slots) does `People::update` fall back to `self.dress` / `resident.outfit`.
+- **Pie-menu 3D head parity:** `People::pie_head`, `People::pie_head_in_viewport`, and `sims-game`'s animated pie-head renderer all read from `People`'s cached `Body`, so costume head swaps and attachment ordering automatically apply to the pie-menu head.
 
-## Decision 2: Per-slot and per-binding resilience (`0x583559`, `0x595629`, `0x599955`, `0x599e87`)
+## Decision 2: Per-slot, per-binding, and texture resilience (`0x583559`, `0x595629`, `0x599955`, `0x599e87`, `0x5d1486`)
 
-Decompiling `Sims.exe` confirmed that `0x583559` (slot attachment), `0x595629` (appearance binding loop), `0x599e87` (texture override lookup), and `0x599955` -> `0x5c5f00` (texture registration) handle failures per slot and per binding:
+Decompiling `Sims.exe` confirmed that `0x583559` (slot attachment), `0x595629` (appearance binding loop), `0x599e87` (texture override lookup), `0x599955` (texture selection), and `0x5d1486` (material lookup) handle failures per slot and per binding:
 
-- An unresolved appearance skips only that slot; a missing bone or mesh skips only that binding.
-- `0x599e87` splits the texture string on the first `=` (`0x3d`), checks case-sensitive substring containment against the mesh name (`0x4558a0`), and falls back to the mesh's own texture when unmatched.
-- A missing texture leaves the mesh attached rather than hiding the entire person.
+- An unresolved appearance skips only that slot; a missing bone or mesh skips only that binding; duplicate valid bindings are each appended (`0x595629`).
+- `0x599e87` splits the texture string on the first `=` (`0x3d`) and checks case-sensitive substring containment against the mesh name (`0x4558a0`). `0x599955` selects that non-empty override when matched, or else the mesh's own texture.
+- Once a single texture name is selected, `0x5d1486` looks up that name and falls back only to `"Flesh"` (never back to the mesh's default texture when a matched override fails) before leaving the mesh untextured while still attaching it.
 
-`Body::load` remains strict for direct callers, while `Body::load_lenient` mirrors `0x583559` / `0x595629` / `0x599955` for `People::update`: missing optional appearances, bones, or meshes are skipped with diagnostics pushed to `problems`, missing override textures fall back to the mesh's own texture or solid grey, and `Err` is returned only if the skeleton fails to load or every part fails.
+`Body::load` remains strict for direct callers, while `Body::load_lenient` and `Body::load_lenient_live` mirror `0x583559` / `0x595629` / `0x599955` / `0x5d1486` for `People::update`, returning `Err` only if the skeleton fails to load or every attempted part fails.
 
-## Decision 3: Preserve `person.accessories` when `person.appearance[0]` is empty
+## Decision 3: Saved-record fallback completeness (`body_alt` and empty-appearance accessories)
 
-Spawned and traveling visitors often have an empty saved `person.appearance[0]`. Previously, both `Cast::residents` / `Cast::residents_in` (`Outfit::from_body_strings`) and `suit::Clothes::wear` (in its `unchosen` branch) dropped `person.accessories` on that fallback path. Both paths now append renderable `person.accessories` (`Outfit::with_accessories` and chaining in `Clothes::wear`), ensuring dynamic accessories stay visible whether or not `World::person_outfits` is present.
+- **Empty `appearance[0]` accessories:** Spawned and traveling visitors often have an empty saved `person.appearance[0]`. Both `Cast::residents` / `Cast::residents_in` (`Outfit::from_body_strings` + `Outfit::with_accessories`) and `suit::Clothes::wear` now preserve renderable `person.accessories` on that fallback path.
+- **Saved `body_alt` (`appearance[2..4]`):** `Outfit::from_person` now includes saved `appearance[2..4]` in `cTSPerson::Read` order (`[0..2], [2..4], [4..6], [6..8], [8..10]`), and `Clothes::wear` constructs slots explicitly so a generated workwear `extra` replaces saved `body_alt` without duplicating it while a suit without `extra` preserves saved `body_alt`.
 
 ## Ratchet Impact (28 scenes)
 
@@ -51,10 +59,10 @@ Spawned and traveling visitors often have an empty saved `person.appearance[0]`.
 - **First lot-21 near date scene:** `frame` `99.87% -> 99.88%`, `people` `99.09% -> 99.65%` (+0.56%; live `data[22..23]` hand poses from `World::person_outfits` now match 1.91).
 - **`lot96-fair-1016`:** `frame` `99.82% -> 99.83%`, `people` `65.11% -> 66.49%` (+1.38%).
 - **`home-1002-after-portal`:** `people` `82.84% -> 83.40%` (+0.56%).
-- **`lot96-vendor-1031`:** `surface` `99.78% -> 99.80%`, `objects` `99.73% -> 99.83%`; `frame` `99.61% -> 99.57%`, `people` `38.25% -> 32.00%` (temporary floor dip: the 3D ride-cart accessories attached to spawned riders with empty `appearance[0]` now render accurately instead of being invisible, unmasking the un-offset container-slot placement until `0x454ceb` / `0x5921f0` lands in the follow-up PR).
-- **`lot96-vendor-1046`:** `surface` `99.88% -> 99.89%`; `frame` `99.45% -> 99.41%`, `people` `25.95% -> 23.67%` (same temporary container-slot placement unmasking on the newly-rendered ride-cart accessory).
+- **`lot96-vendor-1031`:** `surface` `99.78% -> 99.80%`, `objects` `99.73% -> 99.83%`; `frame` `99.61% -> 99.57%`, `people` `38.25% -> 32.00%` (net 156 fewer matching pixels, concentrated around the displaced ride-cart accessories that now render for spawned riders with empty `appearance[0]` instead of being invisible, unmasking the un-offset container-slot placement until `0x454ceb` / `0x5921f0` lands in the follow-up PR).
+- **`lot96-vendor-1046`:** `surface` `99.88% -> 99.89%`; `frame` `99.45% -> 99.41%`, `people` `25.95% -> 23.67%` (net 194 fewer matching pixels from the same displaced ride-cart accessory).
 
 ## Roadmap
 
-- Apply the rotated container-slot animator offset (`0x454ceb` / `0x5921f0`) to `sims-people` person placement in the immediate follow-up PR, which will move the newly-rendered ride-cart accessories onto their exact 1.91 track slots and lift `lot96-vendor-1031` and `lot96-vendor-1046` past their prior floors.
+- Apply the rotated container-slot animator offset (`0x454ceb` / `0x5921f0`) to `sims-people` person placement in the immediate follow-up PR, and re-measure `lot96-vendor-1031` and `lot96-vendor-1046` once the ride-cart accessories move onto their native container slots.
 - Continue closing remaining HUD/presentation parity items against the 28-scene ratchet and 1.91 captures.

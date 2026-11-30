@@ -128,6 +128,10 @@ pub struct People {
     /// startup (`0x59f844`, already loaded so later `.ndx` loads cannot
     /// override them at `0x59f34c`).
     pub eager_suits: BTreeSet<String>,
+    /// Winning startup catalog location (`Resource::location`) for each eager
+    /// appearance in [`People::eager_suits`], matching first-registration
+    /// precedence (`0x59f844` / `0x59f34c`).
+    pub eager_suit_catalogs: BTreeMap<String, String>,
     /// Still-unloaded `.ndx`-indexed appearances (`0x584562` → `0x59fc48`),
     /// keyed by lowercased appearance name: `Ok(catalog_location)` pointing
     /// into [`People::indexed_suit_catalogs`], or `Err(reason)` if its catalog
@@ -253,6 +257,7 @@ pub struct AvatarRegistry {
     used_indexed_skeleton: bool,
     suits: BTreeSet<String>,
     eager_suits: BTreeSet<String>,
+    eager_suit_catalogs: BTreeMap<String, String>,
     indexed_suits: BTreeMap<String, std::result::Result<String, String>>,
     indexed_catalogs: BTreeMap<String, IndexedCatalog>,
     indexed_suit_catalogs: BTreeMap<String, IndexedSuitCatalog>,
@@ -285,6 +290,7 @@ impl AvatarRegistry {
         let mut skeletons: BTreeMap<String, (usize, SkeletonEntry)> = BTreeMap::new();
         let mut first_skeleton_error: Option<(usize, String)> = None;
         let mut suits = BTreeSet::new();
+        let mut eager_suit_catalogs: BTreeMap<String, String> = BTreeMap::new();
         let mut suit_table = SuitTable::default();
         let mut head_bindings: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut suit_errors = BTreeMap::new();
@@ -292,11 +298,14 @@ impl AvatarRegistry {
 
         let register_eager_suit =
             |name: String,
+             location: &str,
              meshes: Vec<String>,
              suits: &mut BTreeSet<String>,
+             eager_suit_catalogs: &mut BTreeMap<String, String>,
              suit_table: &mut SuitTable,
              head_bindings: &mut BTreeMap<String, Vec<String>>| {
                 if suits.insert(name.clone()) {
+                    eager_suit_catalogs.insert(name.clone(), location.to_owned());
                     let key = encode_name(&name).unwrap_or_else(|| name.as_bytes().to_vec());
                     if !suit_table.contains(&key) {
                         suit_table.insert_name(key);
@@ -349,8 +358,10 @@ impl AvatarRegistry {
             for (name, meshes) in local_appearances {
                 register_eager_suit(
                     name,
+                    &location,
                     meshes,
                     &mut suits,
+                    &mut eager_suit_catalogs,
                     &mut suit_table,
                     &mut head_bindings,
                 );
@@ -458,8 +469,10 @@ impl AvatarRegistry {
             for (name, meshes) in local_appearances {
                 register_eager_suit(
                     name,
+                    &location,
                     meshes,
                     &mut suits,
+                    &mut eager_suit_catalogs,
                     &mut suit_table,
                     &mut head_bindings,
                 );
@@ -842,6 +855,7 @@ impl AvatarRegistry {
             used_indexed_skeleton: false,
             suits,
             eager_suits,
+            eager_suit_catalogs,
             indexed_suits,
             indexed_catalogs,
             indexed_suit_catalogs,
@@ -1406,6 +1420,7 @@ impl People {
                 profiles,
                 suits: registry.suits,
                 eager_suits: registry.eager_suits,
+                eager_suit_catalogs: registry.eager_suit_catalogs,
                 indexed_suits: registry.indexed_suits,
                 indexed_suit_catalogs: registry.indexed_suit_catalogs,
                 indexed_suit_head_bones: registry.indexed_suit_head_bones,
@@ -1442,6 +1457,7 @@ impl People {
                 profiles,
                 suits: registry.suits.clone(),
                 eager_suits: registry.eager_suits.clone(),
+                eager_suit_catalogs: registry.eager_suit_catalogs.clone(),
                 indexed_suits: registry.indexed_suits.clone(),
                 indexed_suit_catalogs: registry.indexed_suit_catalogs.clone(),
                 indexed_suit_head_bones: registry.indexed_suit_head_bones.clone(),

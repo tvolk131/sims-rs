@@ -286,6 +286,7 @@ impl Interpreter<'_> {
             loaded_skeletons: world.loaded_indexed_skeletons.clone(),
             loaded_suits: world.loaded_indexed_suits.clone(),
             loaded_suit_bones: world.loaded_indexed_suit_bones.clone(),
+            loaded_suit_catalogs: world.loaded_indexed_suit_catalogs.clone(),
             runtime_added_suits: world.runtime_added_suits.clone(),
         };
         let expansions = world.globals.get(20).copied().unwrap_or(0);
@@ -340,45 +341,80 @@ impl Interpreter<'_> {
                 person_outfits.insert(id, outfit);
                 continue;
             }
-            let mut bind = |suit: &str, texture: &str| -> Option<sims_sim::BoundSlot> {
-                if suit.is_empty() {
-                    return None;
-                }
-                // 0x591af3 / 0x591bf3 pass serialized names directly to
-                // `0x5a044d` -> `0x5a27f2` (byte-exact, no case folding).
-                let mut reg = crate::people::RegistryMut {
-                    loaded_skeletons: &mut registry.loaded_skeletons,
-                    loaded_suits: &mut registry.loaded_suits,
-                    loaded_suit_bones: &mut registry.loaded_suit_bones,
-                    runtime_added_suits: &mut registry.runtime_added_suits,
-                    draws: &mut registry.draws,
-                    files: &mut registry.files,
+            let mut bind =
+                |suit: &str, texture: &str, next_order: &mut u64| -> Option<sims_sim::BoundSlot> {
+                    if suit.is_empty() {
+                        return None;
+                    }
+                    // 0x591af3 / 0x591bf3 pass serialized names directly to
+                    // `0x5a044d` -> `0x5a27f2` (byte-exact, no case folding).
+                    let mut reg = crate::people::RegistryMut {
+                        loaded_skeletons: &mut registry.loaded_skeletons,
+                        loaded_suits: &mut registry.loaded_suits,
+                        loaded_suit_bones: &mut registry.loaded_suit_bones,
+                        loaded_suit_catalogs: &mut registry.loaded_suit_catalogs,
+                        runtime_added_suits: &mut registry.runtime_added_suits,
+                        draws: &mut registry.draws,
+                        files: &mut registry.files,
+                    };
+                    let alloc_order = |next_order: &mut u64| {
+                        let seq = (*next_order).max(1);
+                        *next_order = seq.saturating_add(1);
+                        seq
+                    };
+                    match crate::people::resolve_suit_into(people, suit, &mut reg) {
+                        crate::people::ResolvedSuit::Found(has_head, catalog) => {
+                            Some(sims_sim::BoundSlot {
+                                suit: suit.to_owned(),
+                                texture: texture.to_owned(),
+                                has_head: Some(has_head),
+                                order: alloc_order(next_order),
+                                catalog,
+                            })
+                        }
+                        crate::people::ResolvedSuit::Missing => None,
+                        crate::people::ResolvedSuit::Unknown => Some(sims_sim::BoundSlot {
+                            suit: suit.to_owned(),
+                            texture: texture.to_owned(),
+                            has_head: None,
+                            order: alloc_order(next_order),
+                            catalog: None,
+                        }),
+                    }
                 };
-                match crate::people::resolve_suit_into(people, suit, &mut reg) {
-                    crate::people::ResolvedSuit::Found(has_head) => Some(sims_sim::BoundSlot {
-                        suit: suit.to_owned(),
-                        texture: texture.to_owned(),
-                        has_head: Some(has_head),
-                    }),
-                    crate::people::ResolvedSuit::Missing => None,
-                    crate::people::ResolvedSuit::Unknown => Some(sims_sim::BoundSlot {
-                        suit: suit.to_owned(),
-                        texture: texture.to_owned(),
-                        has_head: None,
-                    }),
-                }
-            };
             // 0x591a52..0x591aff: 5 slot pairs in exact native order:
             // body [0..2], body_alt [2..4], extra_left [4..6], extra_right [6..8], head [8..10].
-            outfit.body = bind(&person.appearance[0], &person.appearance[1]);
-            outfit.body_alt = bind(&person.appearance[2], &person.appearance[3]);
-            outfit.extra_left = bind(&person.appearance[4], &person.appearance[5]);
-            outfit.extra_right = bind(&person.appearance[6], &person.appearance[7]);
-            outfit.head = bind(&person.appearance[8], &person.appearance[9]);
+            outfit.body = bind(
+                &person.appearance[0],
+                &person.appearance[1],
+                &mut outfit.next_attachment_order,
+            );
+            outfit.body_alt = bind(
+                &person.appearance[2],
+                &person.appearance[3],
+                &mut outfit.next_attachment_order,
+            );
+            outfit.extra_left = bind(
+                &person.appearance[4],
+                &person.appearance[5],
+                &mut outfit.next_attachment_order,
+            );
+            outfit.extra_right = bind(
+                &person.appearance[6],
+                &person.appearance[7],
+                &mut outfit.next_attachment_order,
+            );
+            outfit.head = bind(
+                &person.appearance[8],
+                &person.appearance[9],
+                &mut outfit.next_attachment_order,
+            );
             // 0x591b66..0x591bf8: bind each serialized accessory via 0x583541
             // (byte-exact); only successfully bound entries attach to `[ebx + 0x274]`.
             for acc in &person.accessories {
-                if let Some(bound) = bind(&acc.name, &acc.binding) {
+                if let Some(bound) =
+                    bind(&acc.name, &acc.binding, &mut outfit.next_attachment_order)
+                {
                     outfit.accessories.push(bound);
                 }
             }
@@ -456,6 +492,7 @@ impl Interpreter<'_> {
             loaded_skeletons,
             loaded_suits,
             loaded_suit_bones,
+            loaded_suit_catalogs,
             runtime_added_suits,
         } = registry;
         let count = draws.count;
@@ -464,6 +501,7 @@ impl Interpreter<'_> {
         world.loaded_indexed_skeletons = loaded_skeletons;
         world.loaded_indexed_suits = loaded_suits;
         world.loaded_indexed_suit_bones = loaded_suit_bones;
+        world.loaded_indexed_suit_catalogs = loaded_suit_catalogs;
         world.runtime_added_suits = runtime_added_suits;
         world.person_outfits.extend(person_outfits);
         for guid in dirtied_portraits {
@@ -619,6 +657,7 @@ struct SavedPersonRegistry<'a> {
     loaded_skeletons: BTreeMap<String, Option<String>>,
     loaded_suits: BTreeMap<String, Option<bool>>,
     loaded_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    loaded_suit_catalogs: BTreeMap<String, String>,
     runtime_added_suits: Vec<String>,
 }
 
@@ -701,6 +740,7 @@ pub(crate) fn reread_people(
         loaded_indexed_skeletons,
         loaded_indexed_suits,
         loaded_indexed_suit_bones,
+        loaded_indexed_suit_catalogs,
         runtime_added_suits,
         suit_scan_cache,
         ..
@@ -710,6 +750,7 @@ pub(crate) fn reread_people(
     world.loaded_indexed_skeletons = loaded_indexed_skeletons;
     world.loaded_indexed_suits = loaded_indexed_suits;
     world.loaded_indexed_suit_bones = loaded_indexed_suit_bones;
+    world.loaded_indexed_suit_catalogs = loaded_indexed_suit_catalogs;
     world.runtime_added_suits = runtime_added_suits;
     world.suit_scan_cache = suit_scan_cache;
     Ok(())
@@ -734,6 +775,7 @@ fn construct_person(
             loaded_skeletons: &mut registry.loaded_skeletons,
             loaded_suits: &mut registry.loaded_suits,
             loaded_suit_bones: &mut registry.loaded_suit_bones,
+            loaded_suit_catalogs: &mut registry.loaded_suit_catalogs,
             runtime_added_suits: &mut registry.runtime_added_suits,
             draws: &mut registry.draws,
             files: &mut registry.files,

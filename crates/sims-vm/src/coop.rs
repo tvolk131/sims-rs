@@ -951,6 +951,10 @@ struct CoopWorldFingerprintTail<'a> {
     dialog_texts: BTreeMap<u16, Vec<String>>,
     /// The non-modal prompt table ([`NonModalPrompts`]).
     non_modal_prompts: Option<&'a NonModalPrompts>,
+    /// Live outfit attachment order & winning catalog metadata and
+    /// runtime-loaded `.ndx` suit catalog locations (`Saved` format 15).
+    loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
+    person_outfit_meta: BTreeMap<u16, sims_sim::PersonOutfitMeta>,
 }
 
 /// Writes fixed session globals (`Free Will` 30, `Machine Level` 33,
@@ -3174,6 +3178,12 @@ impl Lot {
             // Each record's own, whatever removals left since the prune.
             dialog_texts: w.dialogs.aligned_texts(),
             non_modal_prompts: self.coop.as_ref().map(|c| &c.non_modal_prompts),
+            loaded_indexed_suit_catalogs: &w.loaded_indexed_suit_catalogs,
+            person_outfit_meta: w
+                .person_outfits
+                .iter()
+                .map(|(&id, outfit)| (id, outfit.meta()))
+                .collect(),
         };
         let mut hasher = Sha256::new();
         hasher.update(COOP_WORLD_HASH_DOMAIN);

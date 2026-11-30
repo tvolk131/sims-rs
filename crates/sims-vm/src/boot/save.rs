@@ -27,13 +27,13 @@ use super::Lot;
 use crate::{Answer, Answers, SpecialPanelResponse, SpecialPanels};
 use serde::{Deserialize, Serialize};
 use sims_sim::{
-    MigrationError, MigrationRegistry, MigrationReport, MigrationStep, PersonOutfit, PortraitFile,
-    World, decode_postcard_exact,
+    MigrationError, MigrationRegistry, MigrationReport, MigrationStep, PersonOutfit,
+    PersonOutfitMeta, PortraitFile, World, decode_postcard_exact,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Earliest [`Saved::encode`] layout version supported by the explicit forward
-/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 14`).
+/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 15`).
 pub const MIN_FORMAT: u32 = 6;
 
 /// The version of [`Saved::encode`]'s layout: the fields of [`Saved`],
@@ -69,14 +69,16 @@ pub const MIN_FORMAT: u32 = 6;
 /// (`World::highest_freed`), the length of the registry's table of objects
 /// a scheduler pass runs to; layout 14 keeps the text of each text-entry
 /// dialog answered and not yet read by its caller
-/// (`sims_sim::Dialogs::texts`).
+/// (`sims_sim::Dialogs::texts`); layout 15 keeps live outfit attachment order
+/// and winning catalog metadata (`PersonOutfitMeta`) plus runtime-loaded `.ndx`
+/// suit catalog locations (`World::loaded_indexed_suit_catalogs`).
 ///
 /// **A new format also bumps `sims_net::PROTOCOL_VERSION`.** A co-op host
 /// sends the lot as a [`Saved`], so a joiner on an older format would
 /// reject it after the handshake; the protocol bump turns it away at the
 /// handshake with a message instead. The same holds for a change to what
 /// the co-op world fingerprint covers (`crate::coop`).
-pub const FORMAT: u32 = 14;
+pub const FORMAT: u32 = 15;
 
 /// Historical `Answers` layout in [`Saved`] format 6 (before `choices_after`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -719,6 +721,52 @@ struct SavedV13 {
     trip_request_tail: Option<sims_sim::TripTail>,
     highest_freed: u16,
 }
+/// Historical [`Saved`] layout 14 (before format-15 `person_outfit_meta` and
+/// `loaded_indexed_suit_catalogs`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedV14 {
+    world: World,
+    ticks: u32,
+    start: u32,
+    answers: Answers,
+    fresh: BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: [u8; 32],
+    view_centre: Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: String,
+    character_names: BTreeMap<u32, String>,
+    lot_name: String,
+    lot_description: String,
+    deletion_epoch: u64,
+    generated_portrait_2002: BTreeSet<PortraitFile>,
+    made_portrait_head: BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: BTreeSet<u32>,
+    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: BTreeSet<u16>,
+    scratch_ptr_set_to_next: BTreeSet<u16>,
+    scratch_ptr_expression: BTreeSet<u16>,
+    scratch_ptr_arg_slot: BTreeSet<u16>,
+    runtime_added_suits: Vec<String>,
+    suit_scan_cache: Option<Vec<String>>,
+    special_panels: SpecialPanels,
+    special_panel_responses: VecDeque<SpecialPanelResponse>,
+    family_flags: Option<BTreeMap<i32, u32>>,
+    indicator_queues: sims_sim::IndicatorQueues,
+    trip_request: Option<sims_sim::TripRequest>,
+    trip_request_tail: Option<sims_sim::TripTail>,
+    highest_freed: u16,
+    dialog_texts: BTreeMap<u16, Vec<String>>,
+}
+
 /// A layout-13 save kept the text of a text-entry dialog (kind 3) in the
 /// lot's global as the answer came, before its caller read it. Each record
 /// still waiting for its caller to read a first-button answer
@@ -735,7 +783,7 @@ fn migrate_v13_to_v14(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
                 .push(v13.last_dialog_text.clone());
         }
     }
-    let v14 = Saved {
+    let v14 = SavedV14 {
         world: v13.world,
         ticks: v13.ticks,
         start: v13.start,
@@ -781,6 +829,60 @@ fn migrate_v13_to_v14(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         record: record.to_owned(),
         from: 13,
         to: 14,
+        detail: error.to_string(),
+    })
+}
+
+fn migrate_v14_to_v15(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
+    let v14: SavedV14 = decode_postcard_exact(record, 14, body)?;
+    let v15 = Saved {
+        world: v14.world,
+        ticks: v14.ticks,
+        start: v14.start,
+        answers: v14.answers,
+        fresh: v14.fresh,
+        view_rotation: v14.view_rotation,
+        answered: v14.answered,
+        house: v14.house,
+        family: v14.family,
+        loaded: v14.loaded,
+        view_centre: v14.view_centre,
+        floor_rotation: v14.floor_rotation,
+        replay_view: v14.replay_view,
+        last_dialog_text: v14.last_dialog_text,
+        character_names: v14.character_names,
+        lot_name: v14.lot_name,
+        lot_description: v14.lot_description,
+        deletion_epoch: v14.deletion_epoch,
+        generated_portrait_2002: v14.generated_portrait_2002,
+        made_portrait_head: v14.made_portrait_head,
+        ambiguous_portraits: v14.ambiguous_portraits,
+        loaded_indexed_skeletons: v14.loaded_indexed_skeletons,
+        loaded_indexed_suits: v14.loaded_indexed_suits,
+        loaded_indexed_suit_bones: v14.loaded_indexed_suit_bones,
+        made_outfits: v14.made_outfits,
+        person_outfits: v14.person_outfits,
+        scratch_ptr_set: v14.scratch_ptr_set,
+        scratch_ptr_set_to_next: v14.scratch_ptr_set_to_next,
+        scratch_ptr_expression: v14.scratch_ptr_expression,
+        scratch_ptr_arg_slot: v14.scratch_ptr_arg_slot,
+        runtime_added_suits: v14.runtime_added_suits,
+        suit_scan_cache: v14.suit_scan_cache,
+        special_panels: v14.special_panels,
+        special_panel_responses: v14.special_panel_responses,
+        family_flags: v14.family_flags,
+        indicator_queues: v14.indicator_queues,
+        trip_request: v14.trip_request,
+        trip_request_tail: v14.trip_request_tail,
+        highest_freed: v14.highest_freed,
+        dialog_texts: v14.dialog_texts,
+        loaded_indexed_suit_catalogs: BTreeMap::new(),
+        person_outfit_meta: BTreeMap::new(),
+    };
+    postcard::to_allocvec(&v15).map_err(|error| MigrationError::StepFailed {
+        record: record.to_owned(),
+        from: 14,
+        to: 15,
         detail: error.to_string(),
     })
 }
@@ -838,6 +940,12 @@ static SAVED_STEPS: &[MigrationStep] = &[
         to: 14,
         description: "add format-14 World::dialogs texts (a waiting kind-3 answer takes the last text)",
         apply: migrate_v13_to_v14,
+    },
+    MigrationStep {
+        from: 14,
+        to: 15,
+        description: "add format-15 live outfit attachment order/catalog metadata and loaded_indexed_suit_catalogs",
+        apply: migrate_v14_to_v15,
     },
 ];
 
@@ -934,6 +1042,11 @@ pub struct Saved {
     /// and not yet read by its caller (`sims_sim::Dialogs::texts`),
     /// omitted from [`World::encode`].
     pub(crate) dialog_texts: BTreeMap<u16, Vec<String>>,
+    /// Format 15 on: winning `.bcf` catalog locations for runtime-loaded `.ndx`
+    /// suits (`World::loaded_indexed_suit_catalogs`) and per-person live
+    /// attachment order / catalog metadata (`PersonOutfitMeta`).
+    loaded_indexed_suit_catalogs: BTreeMap<String, String>,
+    person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
 }
 
 /// Why a lot could not be saved or restored.
@@ -1071,7 +1184,15 @@ impl Saved {
         self.world.loaded_indexed_skeletons = self.loaded_indexed_skeletons.clone();
         self.world.loaded_indexed_suits = self.loaded_indexed_suits.clone();
         self.world.loaded_indexed_suit_bones = self.loaded_indexed_suit_bones.clone();
+        self.world.loaded_indexed_suit_catalogs = self.loaded_indexed_suit_catalogs.clone();
         self.world.made_outfits = self.made_outfits.clone();
+        for (&id, outfit) in &mut self.person_outfits {
+            if let Some(meta) = self.person_outfit_meta.get(&id) {
+                outfit.apply_meta(meta);
+            } else {
+                outfit.next_attachment_order = outfit.next_attachment_order.max(1);
+            }
+        }
         self.world.person_outfits = self.person_outfits.clone();
         self.world.scratch_ptrs = sims_sim::ScratchPtrs::from_btreesets(
             &self.scratch_ptr_set,
@@ -1330,8 +1451,14 @@ impl Lot {
         let loaded_indexed_skeletons = world.loaded_indexed_skeletons.clone();
         let loaded_indexed_suits = world.loaded_indexed_suits.clone();
         let loaded_indexed_suit_bones = world.loaded_indexed_suit_bones.clone();
+        let loaded_indexed_suit_catalogs = world.loaded_indexed_suit_catalogs.clone();
         let made_outfits = world.made_outfits.clone();
         let person_outfits = world.person_outfits.clone();
+        let person_outfit_meta = world
+            .person_outfits
+            .iter()
+            .map(|(&id, outfit)| (id, outfit.meta()))
+            .collect();
         let scratch_ptr_set = world.scratch_ptrs.to_btreeset(sims_sim::SCRATCH_PTR_SET);
         let scratch_ptr_set_to_next = world
             .scratch_ptrs
@@ -1393,6 +1520,8 @@ impl Lot {
             trip_request_tail,
             highest_freed,
             dialog_texts,
+            loaded_indexed_suit_catalogs,
+            person_outfit_meta,
         })
     }
 
@@ -1507,8 +1636,14 @@ mod tests {
             loaded_indexed_skeletons: world.loaded_indexed_skeletons.clone(),
             loaded_indexed_suits: world.loaded_indexed_suits.clone(),
             loaded_indexed_suit_bones: world.loaded_indexed_suit_bones.clone(),
+            loaded_indexed_suit_catalogs: world.loaded_indexed_suit_catalogs.clone(),
             made_outfits: world.made_outfits.clone(),
             person_outfits: world.person_outfits.clone(),
+            person_outfit_meta: world
+                .person_outfits
+                .iter()
+                .map(|(&id, outfit)| (id, outfit.meta()))
+                .collect(),
             scratch_ptr_set: world.scratch_ptrs.to_btreeset(sims_sim::SCRATCH_PTR_SET),
             scratch_ptr_set_to_next: world
                 .scratch_ptrs
@@ -1683,7 +1818,7 @@ mod tests {
         let (migrated_v6, report_v6) = Saved::decode_with_report(&bytes_v6_replay).unwrap();
         assert_eq!(report_v6.original_version, 6);
         assert_eq!(report_v6.final_version, FORMAT);
-        assert_eq!(report_v6.steps_applied, 8);
+        assert_eq!(report_v6.steps_applied, 9);
         assert!(report_v6.was_migrated());
         assert_eq!(migrated_v6.ticks, 123);
         assert_eq!(migrated_v6.start, 10);
@@ -1756,7 +1891,7 @@ mod tests {
         let (migrated_v7, report_v7) = Saved::decode_with_report(&bytes_v7).unwrap();
         assert_eq!(report_v7.original_version, 7);
         assert_eq!(report_v7.final_version, FORMAT);
-        assert_eq!(report_v7.steps_applied, 7);
+        assert_eq!(report_v7.steps_applied, 8);
         assert_eq!(migrated_v7.answers, v7_answers);
         assert_eq!(migrated_v7.deletion_epoch, 19);
         assert_eq!(migrated_v7.lot_name(), "7 Sim Lane");
@@ -1790,7 +1925,7 @@ mod tests {
         let direct_v6 = SAVED_MIGRATIONS.migrate_bytes("test", &raw_v6).unwrap();
         assert_eq!(direct_v6.original_version, 6);
         assert_eq!(direct_v6.final_version, FORMAT);
-        assert_eq!(direct_v6.steps_applied, 8);
+        assert_eq!(direct_v6.steps_applied, 9);
 
         let mut raw_v8 = FORMAT.to_le_bytes().to_vec();
         raw_v8.extend_from_slice(&canonical_v8[8..]);
@@ -1867,8 +2002,8 @@ mod tests {
 
         let (dec_v6, rep_v6) = Saved::decode_with_report(&v6_bytes).unwrap();
         let (dec_v7, rep_v7) = Saved::decode_with_report(&v7_bytes).unwrap();
-        assert_eq!(rep_v6.steps_applied, 8);
-        assert_eq!(rep_v7.steps_applied, 7);
+        assert_eq!(rep_v6.steps_applied, 9);
+        assert_eq!(rep_v7.steps_applied, 8);
 
         let mut from_v6 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
         let mut from_v7 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
@@ -1964,7 +2099,7 @@ mod tests {
         let (dec6, rep6) = Saved::decode_with_report(&raw_2ddea688).unwrap();
         assert_eq!(rep6.original_version, 6);
         assert_eq!(rep6.final_version, FORMAT);
-        assert_eq!(rep6.steps_applied, 8);
+        assert_eq!(rep6.steps_applied, 9);
         assert_eq!(dec6.ticks, 777);
         assert_eq!(dec6.start, 33);
         assert_eq!(
@@ -2029,7 +2164,7 @@ mod tests {
         let (dec7, rep7) = Saved::decode_with_report(&raw_50106efb).unwrap();
         assert_eq!(rep7.original_version, 7);
         assert_eq!(rep7.final_version, FORMAT);
-        assert_eq!(rep7.steps_applied, 7);
+        assert_eq!(rep7.steps_applied, 8);
         let mut expected_ans7 = Answers::replay(&[Answer::from(2)]);
         expected_ans7.extend_choices_after(&[3, 4]);
         assert_eq!(dec7.ticks, 888);
@@ -2085,7 +2220,7 @@ mod tests {
         let (mut dec8, rep8) = Saved::decode_with_report(&raw_v8).unwrap();
         assert_eq!(rep8.original_version, 8);
         assert_eq!(rep8.final_version, FORMAT);
-        assert_eq!(rep8.steps_applied, 6);
+        assert_eq!(rep8.steps_applied, 7);
         assert_eq!(dec8.ticks, 999);
         assert_eq!(dec8.deletion_epoch, 77);
         assert_eq!(dec8.special_panels, SpecialPanels::default());
@@ -2183,7 +2318,7 @@ mod tests {
         let (from10, rep) = Saved::decode_with_report(&raw_v10).unwrap();
         assert_eq!(rep.original_version, 10);
         assert_eq!(rep.final_version, FORMAT);
-        assert_eq!(rep.steps_applied, 4);
+        assert_eq!(rep.steps_applied, 5);
         assert_eq!(from10.world.hash(), with_stars.hash());
         assert_eq!(from10.world.family_flags, dec10.world.family_flags);
         assert_eq!(from10.special_panels, dec10.special_panels);
@@ -2302,7 +2437,7 @@ mod tests {
         let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (11, FORMAT, 3)
+            (11, FORMAT, 4)
         );
         assert_eq!(
             (from11.trip_request, from11.trip_request_tail),
@@ -2411,7 +2546,7 @@ mod tests {
         let (from13, rep) = Saved::decode_with_report(&raw_v13).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (13, FORMAT, 1)
+            (13, FORMAT, 2)
         );
         let last = BTreeMap::from([
             (10, vec!["read before".to_owned()]),
@@ -2463,6 +2598,107 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn format_15_round_trips_outfit_meta_and_migrates_v14() {
+        let mut world = World::empty();
+        let mut outfit = PersonOutfit::new();
+        let o1 = outfit.next_order();
+        let o2 = outfit.next_order();
+        outfit.accessories.push(sims_sim::BoundSlot {
+            suit: "acc_hat".into(),
+            texture: String::new(),
+            has_head: Some(true),
+            order: o1,
+            catalog: Some("GameData/Skins/hat.cmx".into()),
+        });
+        outfit.head = Some(sims_sim::BoundSlot {
+            suit: "head_swap".into(),
+            texture: "HEAD-HEAD=h".into(),
+            has_head: Some(true),
+            order: o2,
+            catalog: Some("ExpansionPack/ExpansionPack.far/Skins\\head.cmx.bcf".into()),
+        });
+        world.person_outfits.insert(7, outfit.clone());
+        world.loaded_indexed_suit_catalogs.insert(
+            "head_swap".into(),
+            "ExpansionPack/ExpansionPack.far/Skins\\head.cmx.bcf".into(),
+        );
+
+        let mut saved = bare_saved(world.clone());
+        saved.person_outfits = world.person_outfits.clone();
+        saved.loaded_indexed_suit_catalogs = world.loaded_indexed_suit_catalogs.clone();
+        saved.person_outfit_meta = world
+            .person_outfits
+            .iter()
+            .map(|(&id, o)| (id, o.meta()))
+            .collect();
+
+        let bytes = saved.encode();
+        let decoded = Saved::decode(&bytes).unwrap();
+        assert_eq!(decoded.world().person_outfits[&7], outfit);
+        assert_eq!(
+            decoded.world().loaded_indexed_suit_catalogs,
+            world.loaded_indexed_suit_catalogs
+        );
+
+        let v14 = SavedV14 {
+            world: saved.world.clone(),
+            ticks: saved.ticks,
+            start: saved.start,
+            answers: saved.answers.clone(),
+            fresh: saved.fresh.clone(),
+            view_rotation: saved.view_rotation,
+            answered: saved.answered,
+            house: saved.house,
+            family: saved.family,
+            loaded: saved.loaded,
+            view_centre: saved.view_centre,
+            floor_rotation: saved.floor_rotation,
+            replay_view: saved.replay_view,
+            last_dialog_text: saved.last_dialog_text.clone(),
+            character_names: saved.character_names.clone(),
+            lot_name: saved.lot_name.clone(),
+            lot_description: saved.lot_description.clone(),
+            deletion_epoch: saved.deletion_epoch,
+            generated_portrait_2002: saved.generated_portrait_2002.clone(),
+            made_portrait_head: saved.made_portrait_head.clone(),
+            ambiguous_portraits: saved.ambiguous_portraits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
+            made_outfits: saved.made_outfits.clone(),
+            person_outfits: saved.person_outfits.clone(),
+            scratch_ptr_set: saved.scratch_ptr_set.clone(),
+            scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
+            scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
+            scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
+            runtime_added_suits: saved.runtime_added_suits.clone(),
+            suit_scan_cache: saved.suit_scan_cache.clone(),
+            special_panels: saved.special_panels.clone(),
+            special_panel_responses: saved.special_panel_responses.clone(),
+            family_flags: saved.family_flags.clone(),
+            indicator_queues: saved.indicator_queues.clone(),
+            trip_request: saved.trip_request.clone(),
+            trip_request_tail: saved.trip_request_tail,
+            highest_freed: saved.highest_freed,
+            dialog_texts: saved.dialog_texts.clone(),
+        };
+        let mut raw_v14 = Vec::new();
+        raw_v14.extend_from_slice(&14u32.to_le_bytes());
+        raw_v14.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+        raw_v14.extend_from_slice(&postcard::to_allocvec(&v14).unwrap());
+        let (from14, rep) = Saved::decode_with_report(&raw_v14).unwrap();
+        assert_eq!(
+            (rep.original_version, rep.final_version, rep.steps_applied),
+            (14, FORMAT, 1)
+        );
+        let migrated = &from14.world().person_outfits[&7];
+        assert_eq!(migrated.head.as_ref().unwrap().order, 0);
+        assert_eq!(migrated.head.as_ref().unwrap().catalog, None);
+        assert_eq!(migrated.next_attachment_order, 1);
+        assert!(from14.world().loaded_indexed_suit_catalogs.is_empty());
+    }
+
     fn bare_saved(world: World) -> Saved {
         Saved {
             generated_portrait_2002: BTreeSet::new(),
@@ -2505,6 +2741,8 @@ mod tests {
             trip_request_tail: None,
             highest_freed: 0,
             dialog_texts: BTreeMap::new(),
+            loaded_indexed_suit_catalogs: BTreeMap::new(),
+            person_outfit_meta: BTreeMap::new(),
         }
     }
 }

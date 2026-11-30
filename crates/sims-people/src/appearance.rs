@@ -25,11 +25,13 @@
 use crate::assets::Assets;
 use crate::rig;
 use crate::texture::{Texture, read_bmp};
+use sims_formats::avatar::catalog::{Asset, Binary};
+use sims_formats::avatar::index::Kind;
 use sims_formats::avatar::{
-    Appearance, Catalog, Mesh, Skeleton, read_bcf, read_bmf, read_cmx, read_skn,
+    Appearance, Catalog, Cmx, Mesh, Skeleton, read_bcf, read_bmf, read_cmx, read_skn,
 };
 use sims_formats::saved_objects::{Accessory, Person};
-use sims_sim::PersonOutfit;
+use sims_sim::{BoundSlot, PersonOutfit};
 use std::collections::BTreeMap;
 
 /// The appearances a person wears, each with its texture string.
@@ -52,31 +54,42 @@ pub fn names_a_part(name: &str) -> bool {
     !name.is_empty() && !name.eq_ignore_ascii_case(NO_APPEARANCE)
 }
 
-/// Whether `outfit` has at least one renderable base slot (`body`, `body_alt`,
-/// `extra_left`, `extra_right`, or `head`) passing [`names_a_part`].
+/// Whether `outfit` holds authoritative live simulation attachment state rather
+/// than an undressed `PersonOutfit::new()` placeholder.
 ///
-/// A freshly constructed `PersonOutfit::new()` placeholder (such as a `GROWN`
-/// object on load before tick 0's frame draw or a `def_flags & 8` type with
-/// `suit <= 0`) has no base slots bound yet; callers fall back to the saved
-/// record or default body strings in that case.
-pub fn person_outfit_has_base_slot(outfit: &PersonOutfit) -> bool {
-    [
-        outfit.body.as_ref(),
-        outfit.body_alt.as_ref(),
-        outfit.extra_left.as_ref(),
-        outfit.extra_right.as_ref(),
-        outfit.head.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .any(|slot| names_a_part(&slot.suit))
+/// A freshly constructed placeholder has all attachment slots empty (`head`,
+/// `body`, `body_alt`, `extra_left`, `extra_right`, `accessories`) AND
+/// `last_dressed == [-1; 4]`. Once `cTSPerson::Read` binds any slot (including
+/// accessory-only outfits) or `cTSPerson::Dress` runs (`last_dressed != [-1; 4]`),
+/// `World::person_outfits` is authoritative.
+pub fn person_outfit_is_authoritative(outfit: &PersonOutfit) -> bool {
+    outfit.last_dressed != [-1; 4]
+        || [
+            outfit.body.as_ref(),
+            outfit.body_alt.as_ref(),
+            outfit.extra_left.as_ref(),
+            outfit.extra_right.as_ref(),
+            outfit.head.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(outfit.accessories.iter())
+        .any(|slot| !slot.suit.is_empty())
 }
 
-/// Iterates the renderable `(appearance, texture)` pairs of `outfit` in
-/// canonical slot order: `body`, `body_alt`, `extra_left`, `extra_right`,
-/// `head`, then `accessories`, skipping empty or [`NO_APPEARANCE`] suit names.
-pub fn person_outfit_parts(outfit: &PersonOutfit) -> impl Iterator<Item = (&str, &str)> {
-    [
+/// Non-empty bound slots of `outfit` in live attachment order (`0x599427`
+/// appends each newly attached slot; `0x583559` removes the replaced entry).
+///
+/// Ties (such as `order == 0` on migrated saves or hand-constructed fixtures)
+/// preserve `cTSPerson::Read` canonical slot order: `body`, `body_alt`,
+/// `extra_left`, `extra_right`, `head`, then `accessories`.
+///
+/// Unlike raw fallback strings, already-bound live slots are NOT filtered
+/// against [`NO_APPEARANCE`]: `0x583559` passes every non-empty suit name
+/// (including a registered lowercase `"none"` appearance) byte-for-byte to
+/// `0x5a044d`.
+pub fn person_outfit_ordered_slots(outfit: &PersonOutfit) -> Vec<&BoundSlot> {
+    let mut slots: Vec<&BoundSlot> = [
         outfit.body.as_ref(),
         outfit.body_alt.as_ref(),
         outfit.extra_left.as_ref(),
@@ -86,30 +99,44 @@ pub fn person_outfit_parts(outfit: &PersonOutfit) -> impl Iterator<Item = (&str,
     .into_iter()
     .flatten()
     .chain(outfit.accessories.iter())
-    .filter(|slot| names_a_part(&slot.suit))
-    .map(|slot| (slot.suit.as_str(), slot.texture.as_str()))
+    .filter(|slot| !slot.suit.is_empty())
+    .collect();
+    // `sort_by_key` is a stable sort, so equal `order` values (including 0)
+    // keep their canonical `Read` order above.
+    slots.sort_by_key(|slot| slot.order);
+    slots
+}
+
+/// Iterates the non-empty `(appearance, texture)` pairs of `outfit` in live
+/// attachment order ([`person_outfit_ordered_slots`]).
+pub fn person_outfit_parts(outfit: &PersonOutfit) -> Vec<(&str, &str)> {
+    person_outfit_ordered_slots(outfit)
+        .into_iter()
+        .map(|slot| (slot.suit.as_str(), slot.texture.as_str()))
+        .collect()
 }
 
 impl Outfit {
     /// The appearances bound on a live simulation [`PersonOutfit`]
     /// (`World::person_outfits`, written by `cTSPerson::Dress` at `0x58a178`
-    /// and `cTSPerson::Read` at `0x591a52`): body, secondary body (`body_alt`),
-    /// left hand, right hand, head, then bound accessories. Empty names and
-    /// [`NO_APPEARANCE`] are skipped.
+    /// and `cTSPerson::Read` at `0x591a52`), in live attachment order
+    /// ([`person_outfit_ordered_slots`]).
     pub fn from_person_outfit(outfit: &PersonOutfit) -> Self {
         Self {
-            parts: person_outfit_parts(outfit)
-                .map(|(suit, tex)| (suit.to_owned(), tex.to_owned()))
+            parts: person_outfit_ordered_slots(outfit)
+                .into_iter()
+                .map(|slot| (slot.suit.clone(), slot.texture.clone()))
                 .collect(),
         }
     }
 
-    /// The appearances a saved person record names, in its order: body,
-    /// left hand, right hand, head, then the accessories. Empty names and
+    /// The appearances a saved person record names, in `cTSPerson::Read` order:
+    /// body `[0..2]`, secondary body `[2..4]`, left hand `[4..6]`, right hand
+    /// `[6..8]`, head `[8..10]`, then the accessories. Empty names and
     /// [`NO_APPEARANCE`] are skipped.
     pub fn from_person(person: &Person) -> Self {
         let a = &person.appearance;
-        let mut parts: Vec<(String, String)> = [(0, 1), (4, 5), (6, 7), (8, 9)]
+        let mut parts: Vec<(String, String)> = [(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]
             .into_iter()
             .map(|(m, t)| (a[m].clone(), a[t].clone()))
             .collect();
@@ -189,6 +216,11 @@ pub struct Body {
     pub parts: Vec<Part>,
 }
 
+/// Native fallback texture name (`0x5d1486`: `s_Flesh_006d63bc`) tried when the
+/// single texture selected by `0x599955` (override if matched & non-empty, else
+/// mesh default) fails to load.
+const FALLBACK_TEXTURE: &str = "Flesh";
+
 impl Body {
     /// Loads the skeleton named `skeleton` ([`load_skeleton`], such as
     /// `adult`) and every part of `outfit`.
@@ -236,22 +268,69 @@ impl Body {
     }
 
     /// Like [`Body::load`], matching `Sims.exe`'s per-slot and per-binding
-    /// resilience (`0x583559`, `0x595629`, `0x599955`): an unresolved optional
-    /// appearance, bone, or mesh is skipped with a warning rather than hiding
-    /// the entire person, and a missing override/mesh texture falls back to
-    /// the mesh's own texture or untextured solid grey. Returns `Err` only
-    /// when the skeleton itself cannot load or when every part fails to load.
+    /// resilience (`0x583559`, `0x595629`, `0x599955`, `0x5d1486`): an
+    /// unresolved appearance, bone, or mesh is skipped with a warning rather
+    /// than hiding the entire person, and when the selected texture (matched
+    /// non-empty override, or else the mesh's own texture) fails to load,
+    /// `0x5d1486` tries `"Flesh"` before leaving the mesh untextured. Returns
+    /// `Err` only when the skeleton itself cannot load or when every attempted
+    /// part fails to load.
     pub fn load_lenient(
         assets: &Assets,
         skeleton: &str,
         outfit: &Outfit,
     ) -> Result<(Self, Vec<String>), String> {
+        Self::load_lenient_with(
+            assets,
+            skeleton,
+            outfit
+                .parts
+                .iter()
+                .map(|(name, textures)| (name.as_str(), textures.as_str(), None, false)),
+        )
+    }
+
+    /// Loads a live [`PersonOutfit`] in exact attachment order
+    /// ([`person_outfit_ordered_slots`]), resolving each bound slot against
+    /// its VM-selected catalog (`BoundSlot::catalog`) and exact byte name
+    /// (`0x5a044d`), with `0x583559` / `0x595629` / `0x599955` / `0x5d1486`
+    /// resilience.
+    pub fn load_lenient_live(
+        assets: &Assets,
+        skeleton: &str,
+        outfit: &PersonOutfit,
+    ) -> Result<(Self, Vec<String>), String> {
+        let slots = person_outfit_ordered_slots(outfit);
+        Self::load_lenient_with(
+            assets,
+            skeleton,
+            slots.into_iter().map(|slot| {
+                (
+                    slot.suit.as_str(),
+                    slot.texture.as_str(),
+                    slot.catalog.as_deref(),
+                    true,
+                )
+            }),
+        )
+    }
+
+    fn load_lenient_with<'a>(
+        assets: &Assets,
+        skeleton: &str,
+        slots: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a str>, bool)>,
+    ) -> Result<(Self, Vec<String>), String> {
         let skeleton = load_skeleton(assets, skeleton)?;
         let mut parts = Vec::new();
         let mut warnings = Vec::new();
         let mut first_slot_error: Option<String> = None;
-        for (name, textures) in &outfit.parts {
-            let appearance = match load_appearance(assets, name) {
+        for (name, textures, catalog, exact_live) in slots {
+            let appearance = if exact_live {
+                load_appearance_live(assets, name, catalog)
+            } else {
+                load_appearance(assets, name)
+            };
+            let appearance = match appearance {
                 Ok(appearance) => appearance,
                 Err(e) => {
                     if first_slot_error.is_none() {
@@ -303,38 +382,27 @@ impl Body {
                         continue;
                     }
                 };
-                let override_tex = texture_for(&binding.mesh, textures);
-                let mesh_tex = (!mesh.texture.is_empty()).then(|| mesh.texture.clone());
-                let (texture_name, texture) = match override_tex {
+                // 0x599955 picks one texture name: a matched non-empty override
+                // from 0x599e87, or else the mesh's own texture. Once chosen,
+                // 0x5d1486 looks up that name and falls back only to "Flesh"
+                // (never back to mesh.texture) before leaving the mesh untextured.
+                let selected_tex = texture_for(&binding.mesh, textures)
+                    .or_else(|| (!mesh.texture.is_empty()).then(|| mesh.texture.clone()));
+                let (texture_name, texture) = match selected_tex {
                     Some(t) => match load_texture(assets, &t) {
                         Ok(tex) => (Some(t), tex),
                         Err(e) => {
                             warnings.push(e);
-                            match mesh_tex {
-                                Some(fallback) => match load_texture(assets, &fallback) {
-                                    Ok(tex) => (Some(fallback), tex),
-                                    Err(e2) => {
-                                        warnings.push(e2);
-                                        (None, Texture::solid([200, 200, 200, 255]))
-                                    }
-                                },
-                                None => (None, Texture::solid([200, 200, 200, 255])),
+                            match load_texture(assets, FALLBACK_TEXTURE) {
+                                Ok(tex) => (Some(FALLBACK_TEXTURE.to_owned()), tex),
+                                Err(_) => (None, Texture::solid([200, 200, 200, 255])),
                             }
                         }
                     },
-                    None => match mesh_tex {
-                        Some(t) => match load_texture(assets, &t) {
-                            Ok(tex) => (Some(t), tex),
-                            Err(e) => {
-                                warnings.push(e);
-                                (None, Texture::solid([200, 200, 200, 255]))
-                            }
-                        },
-                        None => (None, Texture::solid([200, 200, 200, 255])),
-                    },
+                    None => (None, Texture::solid([200, 200, 200, 255])),
                 };
                 parts.push(Part {
-                    appearance: name.clone(),
+                    appearance: name.to_owned(),
                     bone,
                     bones,
                     mesh,
@@ -522,6 +590,103 @@ pub fn load_appearance(assets: &Assets, name: &str) -> Result<Appearance, String
         .into_iter()
         .find(|a| a.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| format!("{file} no longer holds the appearance {name:?}"))
+}
+
+/// Resolves a live simulation appearance slot (`BoundSlot`), honoring the
+/// VM-selected catalog location (`catalog`, from `AvatarRegistry` / runtime
+/// `.ndx` loads) when present and matching appearance names byte-for-byte
+/// (`0x5a044d`, against `0x594d73`/`0x5950f5`-lowercased catalog entries).
+pub fn load_appearance_live(
+    assets: &Assets,
+    name: &str,
+    catalog: Option<&str>,
+) -> Result<Appearance, String> {
+    if let Some(loc) = catalog
+        && let Some(resource) = assets.find_location(loc)
+    {
+        let bytes = resource.read().map_err(|e| format!("{loc}: {e}"))?;
+        return parse_vm_appearances(loc, &bytes)?
+            .into_iter()
+            .find(|a| a.name == name)
+            .ok_or_else(|| format!("{loc} holds no appearance named {name:?}"));
+    }
+    if name.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(format!("no catalog holds the appearance {name:?}"));
+    }
+    let (file, resource) = appearance_index(assets)
+        .get(name)
+        .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
+    let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
+    parse_vm_appearances(file, &bytes)?
+        .into_iter()
+        .find(|a| a.name == name)
+        .ok_or_else(|| format!("{file} holds no appearance named {name:?}"))
+}
+
+/// Parses all appearance records from a `.cmx` or `.bcf` catalog using the
+/// exact VM readers (`Cmx` / `Binary`: lowercasing appearance names per
+/// `0x594d73`/`0x5950f5`, tolerating mixed skeleton/appearance/animation `.bcf`
+/// catalogs, and keeping records decoded before any trailing error).
+fn parse_vm_appearances(file: &str, bytes: &[u8]) -> Result<Vec<Appearance>, String> {
+    let mut out = Vec::new();
+    if file.to_ascii_lowercase().ends_with(".bcf") {
+        let mut binary = Binary::new(bytes);
+        let skel_count = binary
+            .count(Kind::Skeleton)
+            .map_err(|e| format!("{file}: {e}"))?
+            .ok_or_else(|| format!("{file}: missing BCF skeleton count"))?;
+        for _ in 0..skel_count {
+            binary
+                .read(Kind::Skeleton)
+                .map_err(|e| format!("{file}: {e}"))?;
+        }
+        let app_count = binary
+            .count(Kind::Appearance)
+            .map_err(|e| format!("{file}: {e}"))?
+            .ok_or_else(|| format!("{file}: missing BCF appearance count"))?;
+        for _ in 0..app_count {
+            match binary.read(Kind::Appearance) {
+                Ok(Asset::Appearance(a)) => out.push(a),
+                Ok(_) => {}
+                Err(e) => {
+                    if out.is_empty() {
+                        return Err(format!("{file}: {e}"));
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    } else {
+        let mut cmx = Cmx::new(bytes).map_err(|e| format!("{file}: {e}"))?;
+        let skel_count = cmx
+            .count(Kind::Skeleton)
+            .map_err(|e| format!("{file}: {e}"))?
+            .ok_or_else(|| format!("{file}: missing CMX skeleton count"))?;
+        if skel_count > 0 {
+            cmx.read(Kind::Skeleton)
+                .map_err(|e| format!("{file}: {e}"))?;
+        }
+        let Some(app_count) = cmx
+            .count(Kind::Appearance)
+            .map_err(|e| format!("{file}: {e}"))?
+        else {
+            return Ok(out);
+        };
+        for _ in 0..app_count {
+            match cmx.read(Kind::Appearance) {
+                Ok(Asset::Appearance(a)) => out.push(a),
+                Ok(_) => {}
+                Err(e) => {
+                    if out.is_empty() {
+                        return Err(format!("{file}: {e}"));
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// The name of every appearance the install's catalogs give, in
@@ -780,55 +945,466 @@ mod tests {
     }
 
     #[test]
-    fn person_outfit_builds_canonical_slot_order_and_skips_empty_or_none() {
-        let slot = |suit: &str, texture: &str| sims_sim::BoundSlot {
+    fn person_outfit_builds_live_attachment_order_and_preserves_none() {
+        let slot = |suit: &str, texture: &str, order: u64| sims_sim::BoundSlot {
             suit: suit.into(),
             texture: texture.into(),
             has_head: None,
+            order,
+            catalog: None,
         };
         let empty = sims_sim::PersonOutfit::new();
-        assert!(!person_outfit_has_base_slot(&empty));
+        assert!(!person_outfit_is_authoritative(&empty));
         assert!(Outfit::from_person_outfit(&empty).parts.is_empty());
 
-        // Accessories-only placeholder has no base slots bound yet.
+        // Accessory-only live outfit IS authoritative (not discarded as placeholder).
         let mut acc_only = sims_sim::PersonOutfit::new();
-        acc_only.accessories.push(slot("prop_item", ""));
-        assert!(!person_outfit_has_base_slot(&acc_only));
+        acc_only.accessories.push(slot("prop_item", "", 1));
+        assert!(person_outfit_is_authoritative(&acc_only));
+        assert_eq!(
+            Outfit::from_person_outfit(&acc_only).parts,
+            [("prop_item".to_owned(), String::new())]
+        );
 
-        // Lowercase "none" and uppercase "NONE" are skipped identically.
-        let mut none_only = sims_sim::PersonOutfit::new();
-        none_only.body = Some(slot("none", ""));
-        none_only.head = Some(slot("NONE", ""));
-        assert!(!person_outfit_has_base_slot(&none_only));
+        // Dressed outfit with all slots unbound IS authoritative.
+        let mut dressed_empty = sims_sim::PersonOutfit::new();
+        dressed_empty.last_dressed = [0, 0, 0, 0];
+        assert!(person_outfit_is_authoritative(&dressed_empty));
+        assert!(Outfit::from_person_outfit(&dressed_empty).parts.is_empty());
 
-        let po = sims_sim::PersonOutfit {
-            head: Some(slot("head_a", "HEAD-HEAD=htex")),
-            body: Some(slot("body_a", "BODY=btex")),
-            body_alt: Some(slot("alt_a", "")),
-            extra_left: Some(slot("hand_l", "HAND=hltex")),
-            extra_right: Some(slot("none", "HAND=ignored")),
+        // Registered lowercase "none" bound by the VM is preserved (not filtered).
+        let mut none_head = sims_sim::PersonOutfit::new();
+        none_head.head = Some(slot("none", "HEAD-HEAD=n", 1));
+        assert!(person_outfit_is_authoritative(&none_head));
+        assert_eq!(
+            Outfit::from_person_outfit(&none_head).parts,
+            [("none".to_owned(), "HEAD-HEAD=n".to_owned())]
+        );
+
+        // Equal `order == 0` preserves `cTSPerson::Read` canonical order.
+        let po_read = sims_sim::PersonOutfit {
+            head: Some(slot("head_a", "HEAD-HEAD=htex", 0)),
+            body: Some(slot("body_a", "BODY=btex", 0)),
+            body_alt: Some(slot("alt_a", "", 0)),
+            extra_left: Some(slot("hand_l", "HAND=hltex", 0)),
+            extra_right: Some(slot("hand_r", "HAND=hrtex", 0)),
             accessories: vec![
-                slot("", ""),
-                slot("NONE", ""),
-                slot("acc_one", ""),
-                slot("acc_two", "PROP=ptex"),
+                slot("", "", 0),
+                slot("acc_one", "", 0),
+                slot("acc_two", "PROP=ptex", 0),
             ],
             last_dressed: [41, 0, 1, 2],
             workwear_cache: None,
+            next_attachment_order: 1,
         };
-        assert!(person_outfit_has_base_slot(&po));
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
         assert_eq!(
-            Outfit::from_person_outfit(&po).parts,
+            Outfit::from_person_outfit(&po_read).parts,
             [
                 pair("body_a", "BODY=btex"),
                 pair("alt_a", ""),
                 pair("hand_l", "HAND=hltex"),
+                pair("hand_r", "HAND=hrtex"),
                 pair("head_a", "HEAD-HEAD=htex"),
                 pair("acc_one", ""),
                 pair("acc_two", "PROP=ptex"),
             ]
         );
+
+        // Monotonic live `order` places rebound head AFTER earlier headwear.
+        let po_rebound = sims_sim::PersonOutfit {
+            body: Some(slot("body_a", "BODY=btex", 2)),
+            accessories: vec![slot("hat_acc", "", 5)],
+            head: Some(slot("head_new", "HEAD-HEAD=h2", 7)),
+            ..sims_sim::PersonOutfit::new()
+        };
+        assert_eq!(
+            Outfit::from_person_outfit(&po_rebound).parts,
+            [
+                pair("body_a", "BODY=btex"),
+                pair("hat_acc", ""),
+                pair("head_new", "HEAD-HEAD=h2"),
+            ]
+        );
+    }
+
+    /// Minimal temporary install directory, removed unconditionally on `Drop`.
+    struct ScratchInstall(std::path::PathBuf);
+
+    impl ScratchInstall {
+        fn new(tag: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "sims-people-appearance-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, rel: &str, bytes: &[u8]) {
+            let path = self.0.join(rel);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    impl Drop for ScratchInstall {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn bcf_string(out: &mut Vec<u8>, s: &str) {
+        out.push(s.len() as u8);
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    fn synthetic_skeleton_bcf(skel_name: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&1u32.to_le_bytes()); // 1 skeleton
+        bcf_string(&mut out, skel_name);
+        out.extend_from_slice(&2u32.to_le_bytes()); // 2 bones: ROOT, HEAD
+        for (name, parent) in [("ROOT", "NULL"), ("HEAD", "ROOT")] {
+            bcf_string(&mut out, name);
+            bcf_string(&mut out, parent);
+            out.extend_from_slice(&0u32.to_le_bytes()); // 0 property lists
+            for f in [0.0f32, 0.0, 0.0] {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for f in [0.0f32, 0.0, 0.0, 1.0] {
+                out.extend_from_slice(&f.to_le_bytes());
+            }
+            for flag in [1u32, 0, 0] {
+                out.extend_from_slice(&flag.to_le_bytes());
+            }
+            out.extend_from_slice(&0i32.to_le_bytes()); // wiggle scale
+            out.extend_from_slice(&0.0f32.to_le_bytes()); // wiggle amp
+        }
+        out.extend_from_slice(&0u32.to_le_bytes()); // 0 appearances
+        out.extend_from_slice(&0u32.to_le_bytes()); // 0 animations
+        out
+    }
+
+    fn synthetic_cmx(appearances: &[(&str, &[(&str, &str)])]) -> Vec<u8> {
+        let mut text = format!("// Synthetic CMX\nversion 300\n0\n{}\n", appearances.len());
+        for (name, bindings) in appearances {
+            text.push_str(&format!("{name}\n0\n0\n{}\n", bindings.len()));
+            for (bone, mesh) in *bindings {
+                text.push_str(&format!("{bone}\n{mesh}\n0\n0\n"));
+            }
+        }
+        text.push_str("0\n");
+        text.into_bytes()
+    }
+
+    fn synthetic_skn(name: &str, texture: &str, bone: &str, z: f32) -> Vec<u8> {
+        format!(
+            "{name}\n{texture}\n1\n{bone}\n1\n0 1 2\n1\n0 0 3 0 0\n\
+             3\n0.0 0.0\n1.0 0.0\n0.5 1.0\n0\n3\n\
+             -0.5 -0.5 {z} 0.0 0.0 1.0\n\
+             0.5 -0.5 {z} 0.0 0.0 1.0\n\
+             0.0 0.5 {z} 0.0 0.0 1.0\n"
+        )
+        .into_bytes()
+    }
+
+    fn synthetic_bmp_rgb(rgb: [u8; 3]) -> Vec<u8> {
+        // Minimal 1x1 24-bit uncompressed Windows BMP (58 bytes).
+        let mut out = Vec::with_capacity(58);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&58u32.to_le_bytes()); // file size
+        out.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        out.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+        out.extend_from_slice(&40u32.to_le_bytes()); // DIB header size
+        out.extend_from_slice(&1i32.to_le_bytes()); // width
+        out.extend_from_slice(&1i32.to_le_bytes()); // height
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&24u16.to_le_bytes()); // bpp
+        out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB
+        out.extend_from_slice(&4u32.to_le_bytes()); // image size
+        out.extend_from_slice(&0i32.to_le_bytes()); // x ppm
+        out.extend_from_slice(&0i32.to_le_bytes()); // y ppm
+        out.extend_from_slice(&0u32.to_le_bytes()); // colors used
+        out.extend_from_slice(&0u32.to_le_bytes()); // important colors
+        out.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0]); // BGR + pad
+        out
+    }
+
+    #[test]
+    fn live_none_appearance_binds_and_renders_on_body_and_pie_head() {
+        let dir = ScratchInstall::new("live_none");
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        dir.write(
+            "GameData/Skins/none_head.cmx",
+            &synthetic_cmx(&[("none", &[("HEAD", "xskin-none-HEAD-HEAD")])]),
+        );
+        dir.write(
+            "GameData/Skins/xskin-none-HEAD-HEAD.skn",
+            &synthetic_skn("xskin-none-HEAD-HEAD", "tex_none", "HEAD", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/tex_none.bmp",
+            &synthetic_bmp_rgb([180, 120, 80]),
+        );
+        let assets = Assets::scan(&dir.0).unwrap();
+        let mut po = sims_sim::PersonOutfit::new();
+        let order = po.next_order();
+        po.head = Some(sims_sim::BoundSlot {
+            suit: "none".into(),
+            texture: "HEAD-HEAD=tex_none".into(),
+            has_head: Some(true),
+            order,
+            catalog: Some("GameData/Skins/none_head.cmx".into()),
+        });
+        let (body, warnings) = Body::load_lenient_live(&assets, "test", &po).unwrap();
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(body.parts.len(), 1);
+        assert_eq!(body.parts[0].appearance, "none");
+        let pie = crate::pie_head::draw_body(&body, [64, 64], crate::pie_head::Look::neutral())
+            .expect("registered lowercase 'none' head renders in pie menu");
+        assert!(
+            pie.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "pie head must draw visible pixels for registered 'none' appearance"
+        );
+    }
+
+    #[test]
+    fn live_attachment_order_places_rebound_head_after_headwear() {
+        let dir = ScratchInstall::new("attach_order");
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        dir.write(
+            "GameData/Skins/parts.cmx",
+            &synthetic_cmx(&[
+                ("head_mesh", &[("HEAD", "xskin-h-HEAD-HEAD")]),
+                ("hat_mesh", &[("HEAD", "xskin-hat-HEAD-HAT")]),
+            ]),
+        );
+        dir.write(
+            "GameData/Skins/xskin-h-HEAD-HEAD.skn",
+            &synthetic_skn("xskin-h-HEAD-HEAD", "tex_head", "HEAD", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/xskin-hat-HEAD-HAT.skn",
+            &synthetic_skn("xskin-hat-HEAD-HAT", "tex_hat", "HEAD", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/tex_head.bmp",
+            &synthetic_bmp_rgb([220, 40, 40]),
+        );
+        dir.write(
+            "GameData/Skins/tex_hat.bmp",
+            &synthetic_bmp_rgb([40, 40, 220]),
+        );
+        let assets = Assets::scan(&dir.0).unwrap();
+
+        let mut po = sims_sim::PersonOutfit::new();
+        let o_hat = po.next_order();
+        let o_head = po.next_order();
+        po.accessories.push(sims_sim::BoundSlot {
+            suit: "hat_mesh".into(),
+            texture: String::new(),
+            has_head: Some(true),
+            order: o_hat,
+            catalog: Some("GameData/Skins/parts.cmx".into()),
+        });
+        po.head = Some(sims_sim::BoundSlot {
+            suit: "head_mesh".into(),
+            texture: String::new(),
+            has_head: Some(true),
+            order: o_head,
+            catalog: Some("GameData/Skins/parts.cmx".into()),
+        });
+        let (body, warnings) = Body::load_lenient_live(&assets, "test", &po).unwrap();
+        assert!(warnings.is_empty());
+        let apps: Vec<&str> = body.parts.iter().map(|p| p.appearance.as_str()).collect();
+        assert_eq!(apps, ["hat_mesh", "head_mesh"]);
+    }
+
+    #[test]
+    fn lenient_missing_override_texture_tries_flesh_not_mesh_default() {
+        let dir = ScratchInstall::new("tex_fallback");
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        dir.write(
+            "GameData/Skins/body.cmx",
+            &synthetic_cmx(&[("body_app", &[("ROOT", "xskin-b-ROOT-BODY")])]),
+        );
+        dir.write(
+            "GameData/Skins/xskin-b-ROOT-BODY.skn",
+            &synthetic_skn("xskin-b-ROOT-BODY", "mesh_default", "ROOT", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/mesh_default.bmp",
+            &synthetic_bmp_rgb([10, 200, 10]),
+        );
+
+        // 1. Without Flesh.bmp: matched missing override falls back to untextured
+        //    grey (NOT mesh_default); unmatched override uses mesh_default.
+        let assets_no_flesh = Assets::scan(&dir.0).unwrap();
+        let matched_missing = Outfit {
+            parts: vec![("body_app".into(), "BODY=missing_override".into())],
+        };
+        let (body, warnings) =
+            Body::load_lenient(&assets_no_flesh, "test", &matched_missing).unwrap();
+        assert!(warnings.iter().any(|w| w.contains("missing_override")));
+        assert_eq!(body.parts.len(), 1);
+        assert_eq!(
+            body.parts[0].texture_name, None,
+            "matched missing override must NOT fall back to mesh_default"
+        );
+
+        let unmatched = Outfit {
+            parts: vec![("body_app".into(), "OTHER=missing_override".into())],
+        };
+        let (body_unmatched, warnings_unmatched) =
+            Body::load_lenient(&assets_no_flesh, "test", &unmatched).unwrap();
+        assert!(warnings_unmatched.is_empty());
+        assert_eq!(
+            body_unmatched.parts[0].texture_name.as_deref(),
+            Some("mesh_default")
+        );
+
+        // 2. With Flesh.bmp present: 0x5d1486 falls back to "Flesh".
+        dir.write(
+            "GameData/Skins/Flesh.bmp",
+            &synthetic_bmp_rgb([210, 160, 130]),
+        );
+        let assets_with_flesh = Assets::scan(&dir.0).unwrap();
+        let (body_flesh, warnings_flesh) =
+            Body::load_lenient(&assets_with_flesh, "test", &matched_missing).unwrap();
+        assert!(
+            warnings_flesh
+                .iter()
+                .any(|w| w.contains("missing_override"))
+        );
+        assert_eq!(
+            body_flesh.parts[0].texture_name.as_deref(),
+            Some("Flesh"),
+            "0x5d1486 must fall back to Flesh when a matched override is missing"
+        );
+    }
+
+    #[test]
+    fn live_slot_honors_vm_catalog_identity_and_exact_case() {
+        let dir = ScratchInstall::new("catalog_id");
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        // Earlier folder defines `shared_suit` with mesh A; later folder defines
+        // `shared_suit` with mesh B.
+        dir.write(
+            "GameData/Skins/cat_a.cmx",
+            &synthetic_cmx(&[("shared_suit", &[("ROOT", "xskin-a-ROOT-BODY")])]),
+        );
+        dir.write(
+            "ExpansionPack/Skins/cat_b.cmx",
+            &synthetic_cmx(&[("shared_suit", &[("ROOT", "xskin-b-ROOT-BODY")])]),
+        );
+        dir.write(
+            "GameData/Skins/xskin-a-ROOT-BODY.skn",
+            &synthetic_skn("xskin-a-ROOT-BODY", "tex_a", "ROOT", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/xskin-b-ROOT-BODY.skn",
+            &synthetic_skn("xskin-b-ROOT-BODY", "tex_a", "ROOT", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/tex_a.bmp",
+            &synthetic_bmp_rgb([100, 150, 200]),
+        );
+        let assets = Assets::scan(&dir.0).unwrap();
+
+        // Default `load_appearance` picks `cat_a.cmx` (GameData/Skins).
+        assert_eq!(
+            load_appearance(&assets, "shared_suit").unwrap().bindings[0].mesh,
+            "xskin-a-ROOT-BODY"
+        );
+
+        // Live slot carrying VM's catalog identity picks `cat_b.cmx`.
+        let mut po = sims_sim::PersonOutfit::new();
+        let order = po.next_order();
+        po.body = Some(sims_sim::BoundSlot {
+            suit: "shared_suit".into(),
+            texture: String::new(),
+            has_head: Some(false),
+            order,
+            catalog: Some("ExpansionPack/Skins/cat_b.cmx".into()),
+        });
+        let (body, warnings) = Body::load_lenient_live(&assets, "test", &po).unwrap();
+        assert!(warnings.is_empty());
+        assert_eq!(body.parts[0].mesh.name, "xskin-b-ROOT-BODY");
+
+        // Exact-case live lookup without catalog refuses uppercase mismatch.
+        assert!(load_appearance_live(&assets, "SHARED_SUIT", None).is_err());
+    }
+
+    #[test]
+    fn lenient_binding_resilience_skips_bad_keeps_valid_duplicates_and_errors_when_empty() {
+        let dir = ScratchInstall::new("binding_resilience");
+        dir.write(
+            "GameData/Skins/test-skeleton.cmx.bcf",
+            &synthetic_skeleton_bcf("test"),
+        );
+        dir.write(
+            "GameData/Skins/mixed.cmx",
+            &synthetic_cmx(&[
+                (
+                    "bad_then_dup",
+                    &[
+                        ("NO_SUCH_BONE", "xskin-ok-ROOT-BODY"),
+                        ("ROOT", "xskin-missing-ROOT-BODY"),
+                        ("ROOT", "xskin-ok-ROOT-BODY"),
+                        ("ROOT", "xskin-ok-ROOT-BODY"),
+                    ],
+                ),
+                ("all_bad", &[("NO_SUCH_BONE", "xskin-ok-ROOT-BODY")]),
+            ]),
+        );
+        dir.write(
+            "GameData/Skins/xskin-ok-ROOT-BODY.skn",
+            &synthetic_skn("xskin-ok-ROOT-BODY", "tex_ok", "ROOT", 0.0),
+        );
+        dir.write(
+            "GameData/Skins/tex_ok.bmp",
+            &synthetic_bmp_rgb([120, 140, 160]),
+        );
+        let assets = Assets::scan(&dir.0).unwrap();
+
+        // Bad bindings warn and skip; BOTH duplicate valid bindings attach (0x595629).
+        let outfit = Outfit {
+            parts: vec![("bad_then_dup".into(), String::new())],
+        };
+        let (body, warnings) = Body::load_lenient(&assets, "test", &outfit).unwrap();
+        assert_eq!(
+            warnings.len(),
+            2,
+            "expected 2 bad-binding warnings: {warnings:?}"
+        );
+        assert_eq!(
+            body.parts.len(),
+            2,
+            "0x595629 must append each successful binding including duplicates"
+        );
+
+        // Zero usable geometry returns Err.
+        let empty_geom = Outfit {
+            parts: vec![("all_bad".into(), String::new())],
+        };
+        assert!(Body::load_lenient(&assets, "test", &empty_geom).is_err());
     }
 
     #[test]

@@ -6312,6 +6312,8 @@ pub(crate) struct AvatarCaches {
     skeletons: BTreeMap<String, Option<String>>,
     suits: BTreeMap<String, Option<bool>>,
     suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    #[serde(skip)]
+    suit_catalogs: BTreeMap<String, String>,
     added_suits: Vec<String>,
     suit_scan: Option<Vec<String>>,
 }
@@ -6322,6 +6324,7 @@ impl AvatarCaches {
             skeletons: world.loaded_indexed_skeletons.clone(),
             suits: world.loaded_indexed_suits.clone(),
             suit_bones: world.loaded_indexed_suit_bones.clone(),
+            suit_catalogs: world.loaded_indexed_suit_catalogs.clone(),
             added_suits: world.runtime_added_suits.clone(),
             suit_scan: world.suit_scan_cache.clone(),
         }
@@ -6332,6 +6335,7 @@ impl AvatarCaches {
         world.loaded_indexed_skeletons = self.skeletons.clone();
         world.loaded_indexed_suits = self.suits.clone();
         world.loaded_indexed_suit_bones = self.suit_bones.clone();
+        world.loaded_indexed_suit_catalogs = self.suit_catalogs.clone();
         world.runtime_added_suits = self.added_suits.clone();
         world.suit_scan_cache = self.suit_scan.clone();
     }
@@ -9094,6 +9098,7 @@ mod tests {
                     skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))]),
                     suits: BTreeMap::from([("suit".to_owned(), None)]),
                     suit_bones: BTreeMap::new(),
+                    suit_catalogs: BTreeMap::new(),
                     added_suits: vec!["added".to_owned()],
                     suit_scan: Some(vec![]),
                 }),

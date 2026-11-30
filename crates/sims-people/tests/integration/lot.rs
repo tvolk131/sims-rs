@@ -25,6 +25,10 @@ fn install() -> Option<PathBuf> {
     }
 }
 
+fn fixture_house(root: &std::path::Path) -> PathBuf {
+    root.join("UserData/Houses/House05.iff")
+}
+
 const BACKGROUND: [u8; 4] = [0, 0, 0, 255];
 
 /// Ticks between the states drawn.
@@ -37,7 +41,7 @@ const LAST: u32 = 3000;
 #[test]
 fn the_people_of_a_running_lot_are_drawn_from_its_state() {
     let Some(root) = install() else { return };
-    let house = root.join("UserData/Houses/House05.iff");
+    let house = fixture_house(&root);
     let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
     let cast = Cast::of_house(&root, &house).unwrap();
     let assets = Assets::scan(&root).unwrap();
@@ -271,23 +275,43 @@ fn the_people_of_a_running_lot_are_drawn_in_the_lot_renderers_view() {
     // People who change clothes are dressed again; people who leave are
     // forgotten.
     let mut world = lot.world().clone();
-    let ids: Vec<u16> = world
-        .objects
-        .iter()
-        .filter(|(_, o)| o.person.is_some())
-        .map(|(&id, _)| id)
-        .collect();
-    let bodies = |people: &mut People, world: &World| -> Vec<(u16, String)> {
-        people
-            .posed(world, 2)
-            .0
+    let body_mesh_of = |people: &mut People, world: &World, id: u16| -> String {
+        let expected_body = world
+            .person_outfits
+            .get(&id)
+            .and_then(|po| po.body.as_ref())
+            .map(|slot| slot.suit.as_str())
+            .or_else(|| {
+                world.objects[&id]
+                    .person
+                    .as_ref()
+                    .map(|p| p.appearance[0].as_str())
+            })
+            .expect("person has a body appearance");
+        let (posed, problems) = people.posed(world, 2);
+        assert!(problems.is_empty(), "{problems:?}");
+        let body = posed
             .iter()
-            .map(|p| (p.id, p.body.parts[0].mesh.name.clone()))
-            .collect()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("person {id} must be posed"))
+            .body;
+        body.parts
+            .iter()
+            .find(|part| part.appearance.eq_ignore_ascii_case(expected_body))
+            .unwrap_or_else(|| panic!("person {id} must render body appearance {expected_body:?}"))
+            .mesh
+            .name
+            .clone()
     };
-    people.update(&world);
-    let before = bodies(&mut people, &world);
-    let (&[first, second], _) = ids.split_first_chunk::<2>().unwrap();
+    assert_eq!(people.update(&world), Vec::<String>::new());
+    let posed_ids: Vec<u16> = people.posed(&world, 2).0.iter().map(|p| p.id).collect();
+    let (&[first, second], _) = posed_ids.split_first_chunk::<2>().unwrap();
+    let first_before = body_mesh_of(&mut people, &world, first);
+    let second_before = body_mesh_of(&mut people, &world, second);
+    assert_ne!(
+        first_before, second_before,
+        "test requires two posed residents with distinct body meshes"
+    );
     // Authoritative `world.person_outfits` change invalidates and re-dresses.
     let second_outfit = world
         .person_outfits
@@ -296,18 +320,19 @@ fn the_people_of_a_running_lot_are_drawn_in_the_lot_renderers_view() {
         .clone();
     world.person_outfits.insert(first, second_outfit);
     assert_eq!(people.update(&world), Vec::<String>::new());
-    let after = bodies(&mut people, &world);
-    let body_of = |list: &[(u16, String)], id| list.iter().find(|(i, _)| *i == id).cloned();
-    if let (Some(a), Some(b)) = (body_of(&after, first), body_of(&before, second)) {
-        assert_eq!(a.1, b.1, "person {first} wears person {second}'s body");
-    }
+    assert_eq!(
+        body_mesh_of(&mut people, &world, first),
+        second_before,
+        "person {first} wears person {second}'s body via authoritative person_outfits"
+    );
     // Fallback path when `world.person_outfits` is absent follows `person.appearance`.
     world.person_outfits.remove(&first);
     assert_eq!(people.update(&world), Vec::<String>::new());
-    let restored = bodies(&mut people, &world);
-    if let (Some(a), Some(b)) = (body_of(&restored, first), body_of(&before, first)) {
-        assert_eq!(a.1, b.1, "fallback restores person {first}'s saved body");
-    }
+    assert_eq!(
+        body_mesh_of(&mut people, &world, first),
+        first_before,
+        "fallback restores person {first}'s saved body"
+    );
     let theirs = world.objects[&second]
         .person
         .as_ref()
@@ -323,17 +348,14 @@ fn the_people_of_a_running_lot_are_drawn_in_the_lot_renderers_view() {
         .unwrap()
         .appearance = theirs;
     assert_eq!(people.update(&world), Vec::<String>::new());
-    let after_fallback = bodies(&mut people, &world);
-    if let (Some(a), Some(b)) = (body_of(&after_fallback, first), body_of(&before, second)) {
-        assert_eq!(a.1, b.1, "fallback re-dresses person {first}");
-    }
+    assert_eq!(
+        body_mesh_of(&mut people, &world, first),
+        second_before,
+        "fallback re-dresses person {first}"
+    );
     world.objects.remove(&first);
     people.update(&world);
-    assert!(
-        bodies(&mut people, &world)
-            .iter()
-            .all(|(id, _)| *id != first)
-    );
+    assert!(people.posed(&world, 2).0.iter().all(|p| p.id != first));
 }
 
 /// How many pixels of `canvas` differ from `base`, within `area` (left,
@@ -1589,7 +1611,7 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
     let Some(root) = install() else {
         return;
     };
-    let house = root.join("UserData/Houses/House05.iff");
+    let house = fixture_house(&root);
     let frames = Frames::parse("0+1").unwrap();
     let mut lot = Lot::load(&root, &house, &[3, 3], frames).expect("load house");
     lot.wait_for_answers();
@@ -1609,6 +1631,21 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
         })
         .expect("placed adult resident");
 
+    // Derive the selected resident's skeleton name from the house cast rather
+    // than hardcoding a skeleton name.
+    let cast = Cast::of_house(&root, &house).expect("cast");
+    let sim_obj = &lot.world().objects[&sim_id];
+    let sim_skeleton = cast
+        .residents_in(
+            lot.world(),
+            [(sim_id, sim_obj.guid, sim_obj.person.as_ref().unwrap())],
+        )
+        .expect("resident skeleton")
+        .into_iter()
+        .next()
+        .expect("resident entry")
+        .skeleton;
+
     let mut people = People::open(&root, &house).expect("open People");
     let mut camera = LotCamera {
         zoom: Zoom::Near,
@@ -1618,13 +1655,17 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
         walls: Walls::Up,
         focus: Default::default(),
     };
+    // Render ONLY `sim_id` (removing other animators from a cloned world) so
+    // every drawn pixel on `canvas` is owned strictly by `sim_id`.
     let render_sim = |people: &mut People, world: &World, cam: &mut LotCamera| {
-        let pos = world.objects[&sim_id].position;
+        let mut isolated = world.clone();
+        isolated.animators.retain(|&id, _| id == sim_id);
+        let pos = isolated.objects[&sim_id].position;
         cam.center_on([pos[0], pos[1]], [256, 256]);
         let mut canvas = sims_render::Canvas::new(256, 256, [0, 0, 0]);
-        let drawn = people.draw_on_lot(world, cam, &mut canvas);
-        assert!(drawn.people >= 1);
-        let (posed, problems) = people.posed(world, 2);
+        let drawn = people.draw_on_lot(&isolated, cam, &mut canvas);
+        assert_eq!(drawn.people, 1, "isolated render must draw target resident");
+        let (posed, problems) = people.posed(&isolated, 2);
         assert!(problems.is_empty(), "{problems:?}");
         let body = posed
             .iter()
@@ -1671,12 +1712,36 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
     // Baseline everyday suit (0).
     apply_suit(&mut lot, 0, 0);
     assert!(people.update(lot.world()).is_empty());
+    let base_body = lot
+        .world()
+        .person_outfits
+        .get(&sim_id)
+        .and_then(|po| po.body.as_ref())
+        .expect("everyday suit binds body slot")
+        .suit
+        .clone();
     let (base_canvas, base_apps, base_heads) = render_sim(&mut people, lot.world(), &mut camera);
-    assert!(!base_apps.is_empty());
+    assert!(
+        base_apps.iter().any(|a| a == &base_body),
+        "everyday suit must render bound body {base_body:?}, got {base_apps:?}"
+    );
     assert!(!base_heads.is_empty());
+    let base_pie = people
+        .pie_head(sim_id, [128, 128], sims_people::pie_head::Look::neutral())
+        .expect("everyday pie head");
+    let base_pie_vp = people
+        .pie_head_in_viewport(
+            sim_id,
+            [256, 256],
+            [128, 128],
+            Zoom::Near,
+            sims_people::pie_head::Look::neutral(),
+        )
+        .expect("everyday pie head in viewport");
 
     // Costume suits (6, 41, 42, 55 variants 0 and 3) must dress into distinct
-    // rendered appearances and pixels rather than falling back to suit 0.
+    // bound body appearances and target-owned pixels, and head-swapping suits
+    // must update both lot head geometry and pie-menu 3D head entry points.
     let mut costume_bodies = Vec::new();
     for (suit, variant, expect_head_swap) in [
         (6, 0, true),
@@ -1693,28 +1758,53 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             .expect("dressed person_outfits entry");
         assert_eq!(po.last_dressed[0], i32::from(suit));
         assert_eq!(po.last_dressed[1], i32::from(variant));
+        let bound_body = po
+            .body
+            .as_ref()
+            .unwrap_or_else(|| panic!("suit {suit} v{variant} must bind body slot"))
+            .suit
+            .clone();
         let problems = people.update(lot.world());
         let (canvas, apps, heads) = render_sim(&mut people, lot.world(), &mut camera);
         assert!(
-            !apps.is_empty(),
-            "suit {suit} v{variant} must render parts (problems: {problems:?})"
+            apps.iter().any(|a| a == &bound_body),
+            "suit {suit} v{variant} must render bound body {bound_body:?}, got {apps:?} (problems: {problems:?})"
         );
         assert_ne!(
-            apps[0], base_apps[0],
-            "suit {suit} v{variant} must not fall back to everyday body {}",
-            base_apps[0]
+            bound_body, base_body,
+            "suit {suit} v{variant} must not fall back to everyday body {base_body:?}"
         );
         assert!(
             changed(&base_canvas, &canvas, None) > 0,
-            "suit {suit} v{variant} must render visibly distinct pixels"
+            "suit {suit} v{variant} must render visibly distinct target-owned pixels"
         );
         if expect_head_swap {
             assert_ne!(
                 heads, base_heads,
                 "suit {suit} v{variant} must swap the rendered head mesh"
             );
+            let pie = people
+                .pie_head(sim_id, [128, 128], sims_people::pie_head::Look::neutral())
+                .expect("costume pie head");
+            assert_ne!(
+                pie.rgba, base_pie.rgba,
+                "suit {suit} v{variant} must update People::pie_head pixels"
+            );
+            let pie_vp = people
+                .pie_head_in_viewport(
+                    sim_id,
+                    [256, 256],
+                    [128, 128],
+                    Zoom::Near,
+                    sims_people::pie_head::Look::neutral(),
+                )
+                .expect("costume pie head in viewport");
+            assert_ne!(
+                pie_vp.canvas.rgba, base_pie_vp.canvas.rgba,
+                "suit {suit} v{variant} must update People::pie_head_in_viewport pixels"
+            );
         }
-        costume_bodies.push((suit, variant, apps[0].clone()));
+        costume_bodies.push((suit, variant, bound_body));
     }
     // Variants 0 and 3 of suit 55 resolve distinct body meshes.
     assert_ne!(
@@ -1725,6 +1815,7 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
     // Restore everyday suit 0 (whose body mesh contains `BODY`) for the
     // resilience and empty-appearance accessory checks below.
     apply_suit(&mut lot, 0, 0);
+    let assets = Assets::scan(&root).expect("scan assets");
 
     // Resilience: an unresolvable optional accessory in `person_outfits` emits
     // a warning without hiding the rest of the Sim.
@@ -1739,6 +1830,8 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
                 suit: "nonexistent_optional_slot_xyz".into(),
                 texture: String::new(),
                 has_head: Some(false),
+                order: 999,
+                catalog: None,
             });
         let warnings = people.update(&world);
         assert!(
@@ -1755,13 +1848,21 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             .body;
         assert!(!body.parts.is_empty());
 
-        // Missing override texture warns and falls back without hiding the Sim.
+        // Missing matched override texture warns and follows `0x5d1486`
+        // ("Flesh" if present, else untextured — never mesh default) without
+        // hiding the Sim.
         world
             .person_outfits
             .get_mut(&sim_id)
             .unwrap()
             .accessories
             .pop();
+        let body_suit = world.person_outfits[&sim_id]
+            .body
+            .as_ref()
+            .unwrap()
+            .suit
+            .clone();
         world
             .person_outfits
             .get_mut(&sim_id)
@@ -1783,32 +1884,45 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             .find(|p| p.id == sim_id)
             .expect("Sim still renders despite missing override texture")
             .body;
-        assert!(!body.parts.is_empty());
+        let body_part = body
+            .parts
+            .iter()
+            .find(|p| p.appearance == body_suit)
+            .expect("body part still attached despite missing override texture");
+        let expected_fallback = assets.contains("Flesh.bmp").then(|| "Flesh".to_owned());
+        assert_eq!(
+            body_part.texture_name, expected_fallback,
+            "missing matched override must follow 0x5d1486 Flesh/untextured fallback, not mesh default"
+        );
     }
 
-    // Bug #2 regression: dynamically discover a real renderable accessory
-    // appearance from the install catalog (no hardcoded asset names) and attach
-    // it to a Sim whose `person.appearance[0]` is empty.
-    let assets = Assets::scan(&root).expect("scan assets");
-    let adult_skel = sims_people::appearance::load_skeleton(&assets, "adult").expect("adult skel");
-    let acc_name = sims_people::appearance::appearance_names(&assets)
-        .find(|name| {
-            if !name.starts_with("suit-") {
-                return false;
-            }
-            let Ok(app) = sims_people::appearance::load_appearance(&assets, name) else {
-                return false;
-            };
-            if app.bindings.is_empty() {
-                return false;
-            }
-            let outfit = sims_people::Outfit {
-                parts: vec![((*name).to_owned(), String::new())],
-            };
-            Body::load(&assets, &adult_skel.name, &outfit).is_ok()
-        })
-        .expect("install has at least one renderable suit-* accessory")
-        .to_owned();
+    // Bug #2 & P1 regression: dynamically discover two real renderable
+    // accessory appearances from the install catalog (no hardcoded asset names)
+    // and test authoritative, accessory-only live, and fallback paths on a Sim
+    // whose `person.appearance[0]` is empty.
+    let skel =
+        sims_people::appearance::load_skeleton(&assets, &sim_skeleton).expect("resident skel");
+    let mut acc_names = sims_people::appearance::appearance_names(&assets).filter_map(|name| {
+        if !name.starts_with("suit-") {
+            return None;
+        }
+        let app = sims_people::appearance::load_appearance(&assets, name).ok()?;
+        if app.bindings.is_empty() {
+            return None;
+        }
+        let outfit = sims_people::Outfit {
+            parts: vec![(name.to_owned(), String::new())],
+        };
+        Body::load(&assets, &skel.name, &outfit)
+            .ok()
+            .map(|_| name.to_owned())
+    });
+    let acc_name = acc_names
+        .next()
+        .expect("install has at least one renderable suit-* accessory");
+    let acc_name_2 = acc_names
+        .next()
+        .expect("install has at least two renderable suit-* accessories");
 
     let mut world = lot.world().clone();
     {
@@ -1838,6 +1952,8 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             suit: acc_name.clone(),
             texture: String::new(),
             has_head: Some(false),
+            order: 999,
+            catalog: None,
         });
     assert!(people.update(&world).is_empty());
     let (auth_with, auth_apps, _) = render_sim(&mut people, &world, &mut camera);
@@ -1850,7 +1966,39 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
         "authoritative path accessory {acc_name:?} must change rendered pixels"
     );
 
-    // 2. Fallback path (`world.person_outfits` absent) with empty `person.appearance[0]`.
+    // 2. Accessory-only live `person_outfits` (no base slots, saved
+    //    `person.accessories` unchanged) renders the live accessory and
+    //    invalidates cleanly when the live accessory changes.
+    {
+        let mut acc_only = sims_sim::PersonOutfit::new();
+        let o1 = acc_only.next_order();
+        acc_only.accessories.push(sims_sim::BoundSlot {
+            suit: acc_name.clone(),
+            texture: String::new(),
+            has_head: Some(false),
+            order: o1,
+            catalog: None,
+        });
+        world.person_outfits.insert(sim_id, acc_only);
+        assert!(people.update(&world).is_empty());
+        let (_, acc_only_apps_1, _) = render_sim(&mut people, &world, &mut camera);
+        assert_eq!(acc_only_apps_1, std::slice::from_ref(&acc_name));
+
+        let po = world.person_outfits.get_mut(&sim_id).unwrap();
+        let o2 = po.next_order();
+        po.accessories = vec![sims_sim::BoundSlot {
+            suit: acc_name_2.clone(),
+            texture: String::new(),
+            has_head: Some(false),
+            order: o2,
+            catalog: None,
+        }];
+        assert!(people.update(&world).is_empty());
+        let (_, acc_only_apps_2, _) = render_sim(&mut people, &world, &mut camera);
+        assert_eq!(acc_only_apps_2, std::slice::from_ref(&acc_name_2));
+    }
+
+    // 3. Fallback path (`world.person_outfits` absent) with empty `person.appearance[0]`.
     world.person_outfits.remove(&sim_id);
     assert!(people.update(&world).is_empty());
     let (fb_without, _, _) = render_sim(&mut people, &world, &mut camera);

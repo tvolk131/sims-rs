@@ -175,6 +175,20 @@ impl Assets {
         self.files.get(&key(name)).map_or(&[], Vec::as_slice)
     }
 
+    /// Canonical install-relative location of `resource`
+    /// (`Resource::location(&self.root)`), matching `sims_content::People`
+    /// catalog locations.
+    pub fn location(&self, resource: &Resource) -> String {
+        resource.location(&self.root)
+    }
+
+    /// The exact scanned resource whose [`Assets::location`] equals `location`.
+    pub fn find_location(&self, location: &str) -> Option<&Resource> {
+        self.sources(location)
+            .iter()
+            .find(|resource| resource.location(&self.root) == location)
+    }
+
     /// The folder `resource` is in as the original sees it: its directory
     /// under the install, and for an archive member the directory its name
     /// holds, added to the archive's own directory (an archive's members

@@ -499,43 +499,33 @@ impl Clothes {
         }
     }
 
-    /// The outfit `person` wears with its body and hands replaced by
-    /// these: the body, the extra part, the hands, then the head and
-    /// accessories of the record ([`Outfit::from_person`]), or for a record
-    /// that names no body the head of the type's body strings `rows` (row
-    /// 2, as [`Outfit::from_body_strings`] gives it).
+    /// The outfit `person` wears with its body, secondary body (when
+    /// `self.extra` is non-empty), and hands replaced by these: the body, the
+    /// extra/secondary body part, the hands, then the head and accessories of
+    /// the record (`person.appearance[8..10]` and `person.accessories`), or
+    /// for a record that names no body the head of the type's body strings
+    /// `rows` (row 2, as [`Outfit::from_body_strings`] gives it).
     pub fn wear(&self, person: &Person, rows: &[String]) -> Outfit {
-        let rest: Vec<Worn> = if unchosen(person) {
-            rows.get(2)
-                .map(|s| body_string(s))
-                .into_iter()
-                .chain(
-                    person
-                        .accessories
-                        .iter()
-                        .map(|x| (x.name.clone(), x.binding.clone())),
-                )
-                .collect()
-        } else {
-            let a = &person.appearance;
-            // Every part after the record's body and hands, whichever of
-            // those it names.
-            let skip = [&a[0], &a[4], &a[6]]
-                .iter()
-                .filter(|n| names_a_part(n))
-                .count();
-            Outfit::from_person(person)
-                .parts
-                .into_iter()
-                .skip(skip)
-                .collect()
-        };
         let mut parts = vec![self.body.clone()];
         if !self.extra.is_empty() {
             parts.push((self.extra.clone(), String::new()));
+        } else if !unchosen(person) {
+            parts.push((person.appearance[2].clone(), person.appearance[3].clone()));
         }
         parts.extend(self.hands.iter().cloned());
-        parts.extend(rest);
+        if unchosen(person) {
+            if let Some(head) = rows.get(2) {
+                parts.push(body_string(head));
+            }
+        } else {
+            parts.push((person.appearance[8].clone(), person.appearance[9].clone()));
+        }
+        parts.extend(
+            person
+                .accessories
+                .iter()
+                .map(|x| (x.name.clone(), x.binding.clone())),
+        );
         parts.retain(|(name, _)| names_a_part(name));
         Outfit { parts }
     }
@@ -730,6 +720,77 @@ mod tests {
                 pair("hand_r", "HAND=rtex"),
                 pair("head_01", "HEAD-HEAD=headtex"),
                 pair("carried_prop", "PROP=ptex"),
+            ]
+        );
+    }
+
+    /// Saved `body_alt` (`appearance[2..4]`) is preserved by `Outfit::from_person`
+    /// and by `Clothes::wear` when no generated extra is set, and is replaced
+    /// (never duplicated) when `Clothes::extra` provides a new secondary piece.
+    #[test]
+    fn saved_body_alt_is_preserved_or_replaced_without_duplication() {
+        let mut person = crate::person::tests::blank_person();
+        person.appearance = [
+            "saved_body".into(),
+            "BODY=sb".into(),
+            "saved_alt".into(),
+            "ALT=sa".into(),
+            "saved_hl".into(),
+            "HAND=hl".into(),
+            "saved_hr".into(),
+            "HAND=hr".into(),
+            "saved_head".into(),
+            "HEAD-HEAD=sh".into(),
+        ];
+        person.accessories = vec![sims_formats::saved_objects::Accessory {
+            name: "saved_acc".into(),
+            binding: String::new(),
+        }];
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            Outfit::from_person(&person).parts,
+            [
+                pair("saved_body", "BODY=sb"),
+                pair("saved_alt", "ALT=sa"),
+                pair("saved_hl", "HAND=hl"),
+                pair("saved_hr", "HAND=hr"),
+                pair("saved_head", "HEAD-HEAD=sh"),
+                pair("saved_acc", ""),
+            ]
+        );
+
+        let body_rows = rows();
+        let with_extra = Clothes {
+            body: pair("work_body", "BODY=wb"),
+            extra: "work_hat".into(),
+            hands: [pair("work_hl", "HAND=whl"), pair("work_hr", "HAND=whr")],
+        };
+        assert_eq!(
+            with_extra.wear(&person, &body_rows).parts,
+            [
+                pair("work_body", "BODY=wb"),
+                pair("work_hat", ""),
+                pair("work_hl", "HAND=whl"),
+                pair("work_hr", "HAND=whr"),
+                pair("saved_head", "HEAD-HEAD=sh"),
+                pair("saved_acc", ""),
+            ]
+        );
+
+        let without_extra = Clothes {
+            body: pair("swim_body", "BODY=sw"),
+            extra: String::new(),
+            hands: [pair("swim_hl", "HAND=shl"), pair("swim_hr", "HAND=shr")],
+        };
+        assert_eq!(
+            without_extra.wear(&person, &body_rows).parts,
+            [
+                pair("swim_body", "BODY=sw"),
+                pair("saved_alt", "ALT=sa"),
+                pair("swim_hl", "HAND=shl"),
+                pair("swim_hr", "HAND=shr"),
+                pair("saved_head", "HEAD-HEAD=sh"),
+                pair("saved_acc", ""),
             ]
         );
     }

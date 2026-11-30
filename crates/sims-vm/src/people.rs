@@ -299,6 +299,7 @@ pub(crate) struct RegistryMut<'a, 'b> {
     pub loaded_skeletons: &'a mut std::collections::BTreeMap<String, Option<String>>,
     pub loaded_suits: &'a mut std::collections::BTreeMap<String, Option<bool>>,
     pub loaded_suit_bones: &'a mut std::collections::BTreeMap<String, Vec<Vec<String>>>,
+    pub loaded_suit_catalogs: &'a mut std::collections::BTreeMap<String, String>,
     pub runtime_added_suits: &'a mut Vec<String>,
     pub draws: &'a mut crate::objects::Draws<'b>,
     pub files: &'a mut BTreeSet<String>,
@@ -341,6 +342,8 @@ fn load_indexed_bcf_catalog_into(people: &People, loc: &str, reg: &mut RegistryM
         for (app_name, has_head) in catalog_heads {
             if !people.eager_suits.contains(app_name) && !reg.loaded_suits.contains_key(app_name) {
                 reg.loaded_suits.insert(app_name.clone(), Some(*has_head));
+                reg.loaded_suit_catalogs
+                    .insert(app_name.clone(), loc.to_owned());
                 if let Some(bones) = catalog_bones.and_then(|m| m.get(app_name)) {
                     reg.loaded_suit_bones
                         .insert(app_name.clone(), bones.clone());
@@ -445,6 +448,7 @@ pub(crate) fn resolve_skeleton_by_name<'p>(
         loaded_skeletons: &mut world.loaded_indexed_skeletons,
         loaded_suits: &mut world.loaded_indexed_suits,
         loaded_suit_bones: &mut world.loaded_indexed_suit_bones,
+        loaded_suit_catalogs: &mut world.loaded_indexed_suit_catalogs,
         runtime_added_suits: &mut world.runtime_added_suits,
         draws: &mut draws,
         files: &mut world.skeleton_files,
@@ -521,10 +525,11 @@ pub(crate) fn resolve_skeleton<'p>(
 
 /// Result of looking up lowercased appearance `suit` via `0x5a044d` →
 /// `0x5a38da` → `0x59e60e` → `0x59f087`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedSuit {
-    /// Appearance exists; `bool` is whether it binds `"HEAD"` with a valid mesh.
-    Found(bool),
+    /// Appearance exists; `bool` is whether it binds `"HEAD"` with a valid
+    /// mesh, and `Option<String>` is the winning catalog location when known.
+    Found(bool, Option<String>),
     /// Appearance is confirmed absent (or previously attempted and failed cleanly at `0x5a3965`).
     Missing,
     /// An earlier decode error prevented knowing whether `suit` exists / binds `"HEAD"`.
@@ -552,11 +557,17 @@ fn failed_indexed_suit_is_unknown(people: &People, suit: &str) -> bool {
 /// dressing without triggering new `.ndx` catalog loads).
 pub(crate) fn peek_suit_head(people: &People, world: &World, suit: &str) -> ResolvedSuit {
     if people.eager_suits.contains(suit) {
-        return ResolvedSuit::Found(people.head_suits.contains(suit));
+        return ResolvedSuit::Found(
+            people.head_suits.contains(suit),
+            people.eager_suit_catalogs.get(suit).cloned(),
+        );
     }
     if let Some(&slot) = world.loaded_indexed_suits.get(suit) {
         return match slot {
-            Some(has_head) => ResolvedSuit::Found(has_head),
+            Some(has_head) => ResolvedSuit::Found(
+                has_head,
+                world.loaded_indexed_suit_catalogs.get(suit).cloned(),
+            ),
             None if failed_indexed_suit_is_unknown(people, suit) => ResolvedSuit::Unknown,
             None => ResolvedSuit::Missing,
         };
@@ -565,9 +576,9 @@ pub(crate) fn peek_suit_head(people: &People, world: &World, suit: &str) -> Reso
         return ResolvedSuit::Missing;
     }
     if people.head_suits.contains(suit) {
-        ResolvedSuit::Found(true)
+        ResolvedSuit::Found(true, people.eager_suit_catalogs.get(suit).cloned())
     } else if people.suits.contains(suit) {
-        ResolvedSuit::Found(false)
+        ResolvedSuit::Found(false, people.eager_suit_catalogs.get(suit).cloned())
     } else if !people.suit_errors.is_empty() {
         ResolvedSuit::Unknown
     } else {
@@ -584,11 +595,16 @@ pub(crate) fn resolve_suit_into(
     reg: &mut RegistryMut<'_, '_>,
 ) -> ResolvedSuit {
     if people.eager_suits.contains(suit) {
-        return ResolvedSuit::Found(people.head_suits.contains(suit));
+        return ResolvedSuit::Found(
+            people.head_suits.contains(suit),
+            people.eager_suit_catalogs.get(suit).cloned(),
+        );
     }
     if let Some(&slot) = reg.loaded_suits.get(suit) {
         return match slot {
-            Some(has_head) => ResolvedSuit::Found(has_head),
+            Some(has_head) => {
+                ResolvedSuit::Found(has_head, reg.loaded_suit_catalogs.get(suit).cloned())
+            }
             None if failed_indexed_suit_is_unknown(people, suit) => ResolvedSuit::Unknown,
             None => ResolvedSuit::Missing,
         };
@@ -602,7 +618,10 @@ pub(crate) fn resolve_suit_into(
                     // and registers appearances (`0x59f34c`).
                     load_indexed_bcf_catalog_into(people, loc, reg);
                     if let Some(&Some(has_head)) = reg.loaded_suits.get(suit) {
-                        return ResolvedSuit::Found(has_head);
+                        return ResolvedSuit::Found(
+                            has_head,
+                            reg.loaded_suit_catalogs.get(suit).cloned(),
+                        );
                     }
                     // 0x5a3965: mark the requested entry attempted (`None`)
                     // BEFORE returning even on a decode error, so later
@@ -632,9 +651,9 @@ pub(crate) fn resolve_suit_into(
         }
     }
     if people.head_suits.contains(suit) {
-        ResolvedSuit::Found(true)
+        ResolvedSuit::Found(true, people.eager_suit_catalogs.get(suit).cloned())
     } else if people.suits.contains(suit) {
-        ResolvedSuit::Found(false)
+        ResolvedSuit::Found(false, people.eager_suit_catalogs.get(suit).cloned())
     } else if !people.suit_errors.is_empty() {
         ResolvedSuit::Unknown
     } else {
@@ -651,6 +670,7 @@ pub(crate) fn resolve_suit(people: &People, world: &mut World, suit: &str) -> Re
         loaded_skeletons: &mut world.loaded_indexed_skeletons,
         loaded_suits: &mut world.loaded_indexed_suits,
         loaded_suit_bones: &mut world.loaded_indexed_suit_bones,
+        loaded_suit_catalogs: &mut world.loaded_indexed_suit_catalogs,
         runtime_added_suits: &mut world.runtime_added_suits,
         draws: &mut draws,
         files: &mut world.skeleton_files,
