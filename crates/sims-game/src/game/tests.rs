@@ -2029,10 +2029,15 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
 
     // Open Help Topics (`0x4f6b95` -> `0x5dab4b` `DoModal`): `0x4ce390` is
     // skipped, so no new sample is taken even across 20 s of wall clock,
-    // `needs_sample_due` / `needs_sample_ready` stay false, and `second`'s
-    // unset sign stays 0 across the modal draw.
+    // `needs_sample_due` / `needs_sample_ready` / `next_blink_us` suppress
+    // needs-sample wakeups, and `second`'s unset sign stays 0 across the modal draw.
     assert!(game.open_help().redraw);
     assert!(!game.hud.needs_sample_due(game.clock_us + 20_000_000));
+    assert_eq!(
+        game.hud.next_blink_us(game.clock_us),
+        None,
+        "Help Topics DoModal must suppress future needs-sample wakeups"
+    );
     game.advance_while(20_000_000, 0, |_| true);
     game.render();
     assert_eq!(
@@ -2325,6 +2330,8 @@ fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
 
 #[test]
 fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
+    use sims_ui::dialog_timer::AUTO_ANSWER_US;
+
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
@@ -2338,33 +2345,41 @@ fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
         .find(|(_, o)| o.guid == 0x7F00_0030)
         .expect("open-pack phone object")
         .0;
-    // Inject a blocking (modal) simulation dialog record (`operands[7] = 0`,
-    // `status = 0`) so the next tick stops in `StepError::Asking`.
-    let saved = game.lot.save().expect("save");
-    let body = saved.world().encode();
-    let encoded = saved.encode();
-    let tail = encoded[8..]
-        .strip_prefix(body.as_slice())
-        .expect("world first");
-    let mut world = saved.world().clone();
-    if let Some(obj) = world.objects.get_mut(&phone) {
-        obj.set_flags(1, false);
-    }
-    world.dialogs.records.push(sims_sim::Dialog {
-        caller: phone,
-        operands: [0, 0, 2, 0, 0, 1, 0, 0],
-        status: 0,
-    });
-    let mut rebuilt = encoded[..8].to_vec();
-    rebuilt.extend_from_slice(&world.encode());
-    rebuilt.extend_from_slice(tail);
-    game.lot
-        .restore(Saved::decode(&rebuilt).expect("decode"))
-        .expect("restore");
+    let inject_pair = |game: &mut Game, kind: u8| {
+        let saved = game.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        // Two identical blocking records (`operands[7] = 0`, `status = 0`) so
+        // answering the first directly replays into an identical second prompt
+        // in the same tick (`Err(StepError::Asking)`), and answering the second
+        // finishes the tick (`Ok(update)`).
+        for _ in 0..2 {
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller: phone,
+                operands: [0, 0, 2, 0, 0, kind, 0, 0],
+                status: 0,
+            });
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.lot
+            .restore(Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+    };
 
-    assert_eq!(game.run(1), 0, "tick pauses on the blocking dialog");
+    // Part 1: identical kind-1 (Yes/No) prompts — direct `Lot::answer` must
+    // reset the 40 s auto-answer timer for prompt #2 and drop the hold on exit.
+    inject_pair(&mut game, 1);
+    assert_eq!(game.run(1), 0, "tick pauses on blocking prompt #1");
     assert!(game.asking().is_some());
-    // Render once so `Hud::dialog` caches the laid-out modal dialog widget.
     game.render();
     assert!(
         game.dialog().is_some(),
@@ -2373,11 +2388,28 @@ fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
     assert!(game.has_dialog());
     assert!(game.hud.do_modal_held());
 
-    // Answer directly via `Lot::answer` (bypassing `Game::answer`) and step
-    // once without rendering again: both `Hud::message` and the stale
-    // `Hud::dialog` layout must clear immediately so the hold ends before the
-    // next redraw.
-    game.lot.answer(2).expect("direct lot answer");
+    // Advance 10 s while prompt #1 is open.
+    game.advance_while(10_000_000, 10_000_000, |_| true);
+    assert_eq!(
+        game.hud.auto_answer_remaining_us(game.clock_us),
+        Some(AUTO_ANSWER_US - 10_000_000)
+    );
+
+    // Direct answer #1 -> same-tick replay hits identical prompt #2 with a
+    // fresh 40 s timer rather than reusing prompt #1's remaining 30 s.
+    game.lot.answer(2).expect("direct lot answer #1");
+    assert_eq!(game.run(1), 0, "replayed tick pauses on blocking prompt #2");
+    assert!(game.asking().is_some());
+    assert!(game.hud.do_modal_held());
+    assert_eq!(
+        game.hud.auto_answer_remaining_us(game.clock_us),
+        Some(AUTO_ANSWER_US),
+        "consecutive identical prompt after direct Lot::answer must get a fresh 40 s timer"
+    );
+
+    // Direct answer #2 -> tick finishes; stale modal layout and hold clear
+    // before the next redraw.
+    game.lot.answer(2).expect("direct lot answer #2");
     assert_eq!(game.run(1), 1);
     assert!(game.asking().is_none());
     assert!(
@@ -2392,6 +2424,38 @@ fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
         !game.hud.do_modal_held(),
         "DoModal hold must clear before redraw after direct Lot::answer"
     );
+
+    // Part 2: identical kind-3 (text-entry) prompts — direct `Lot::answer` must
+    // reset typed entry text back to the prompt's initial text before identical
+    // prompt #2 opens.
+    inject_pair(&mut game, 3);
+    assert_eq!(game.run(1), 0, "tick pauses on text-entry prompt #1");
+    game.render();
+    let initial_entry = game
+        .dialog_entry()
+        .expect("kind-3 prompt has entry text")
+        .to_owned();
+    assert_ne!(initial_entry, "draft");
+    assert!(game.dialog_paste(Some("draft")));
+    assert_eq!(game.dialog_entry(), Some("draft"));
+
+    game.lot.answer(2).expect("direct lot answer text #1");
+    assert_eq!(
+        game.run(1),
+        0,
+        "replayed tick pauses on text-entry prompt #2"
+    );
+    assert_eq!(
+        game.dialog_entry(),
+        Some(initial_entry.as_str()),
+        "consecutive identical text-entry prompt after direct Lot::answer must reset entry text"
+    );
+
+    game.lot.answer(2).expect("direct lot answer text #2");
+    assert_eq!(game.run(1), 1);
+    assert!(!game.hud.has_dialog());
+    assert!(!game.has_dialog());
+    assert!(!game.hud.do_modal_held());
 }
 
 #[test]

@@ -33,11 +33,12 @@ In the 1.91 executable, the normal main loop (`0x604a64..0x604af0`) dispatches W
 - Modal UI dialogs, blocking simulation dialogs (`0x436e32` → `0x4f6b95`, where `0x4f6bf1` calls `DoModal`), and modal special panels similarly run inside `DoModal` and skip `0x4ce390`.
 - Non-modal simulation dialogs (`0x4f6c0e`) are regular child windows in the main tree, not `DoModal`, so `0x4ce390` keeps running while they are open.
 
-The port generalizes the previous pie-menu-only hold (`menu_open`) into `Hud::do_modal_held()` (combining `menu`, `has_dialog()`, and `Game`-synced `external_modal` for Help Topics, blocking prompts, special panels, shop/book/phonebook, destination picker, co-op lobby, and shell modals). While `do_modal_held()` is true:
+The port generalizes the previous pie-menu-only hold (`menu_open`) into `Hud::do_modal_held()` (combining `menu`, `has_dialog()`, and `Game`-synced `external_modal` for Help Topics, blocking prompts, special panels, shop/book/phonebook, destination picker, co-op lobby, and shell overlays). While `do_modal_held()` is true:
 
 - `update_needs_trend` and `sign_to_save` do not run (`0x4ce390` is skipped);
-- `needs_sample_due` and `needs_sample_ready` return `false` so the window does not wake for skipped samples;
-- the interface clock still ticks and visible need-bar arrows still fade while latched meters stay frozen;
+- `needs_sample_due`, `needs_sample_ready`, and `Hud::next_blink_us` (via `next_blink_us_with_modal`) suppress needs-sample wakeups so the window does not wake for skipped samples;
+- for native `DoModal` loops (pie menu, Help Topics, modal UI dialogs, blocking simulation prompts, and special panels), the interface clock still ticks and visible need-bar arrows still fade while latched meters stay frozen;
+- port-owned shell overlays (Save Manager, Photo Album, and travel confirmation dialogs) intentionally suspend `Game::advance_while` in single-player (holding the lot clock and timers beneath the shell overlay) while continuing co-op lockstep with `shell_modal` synced before `advance_while` so `external_modal` holds `0x4ce390`;
 - non-modal simulation dialogs do not set `do_modal_held()`.
 
 ## Decision 2: Help Topics does not hold the 40-second simulation dialog auto-answer timer

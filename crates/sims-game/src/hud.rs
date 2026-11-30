@@ -2734,6 +2734,17 @@ impl Hud {
     /// text-entry caret, or cheat-console caret) needs a wakeup, or `None`
     /// when no blink is active.
     pub fn next_blink_us(&self, clock_us: u64) -> Option<u64> {
+        self.next_blink_us_with_modal(clock_us, false)
+    }
+
+    /// Like [`Hud::next_blink_us`], also suppressing future needs-sample
+    /// wakeups while `external_modal` reports a `Game`-level `DoModal` loop
+    /// (`0x5dab4b`).
+    pub(crate) fn next_blink_us_with_modal(
+        &self,
+        clock_us: u64,
+        external_modal: bool,
+    ) -> Option<u64> {
         let mut best: Option<u64> = None;
         let mut consider = |us: u64| {
             best = Some(best.map_or(us, |prev| prev.min(us)));
@@ -2759,11 +2770,12 @@ impl Hud {
         // (`0x4ce390`). A sample already due made the advance at this clock
         // mark the frame dirty (`needs_sample_due`), so the redraw pacer owns
         // that deadline; only a later one needs a wakeup.
-        // An open pie menu holds the update, so its sample is not waited
-        // for.
+        // Any `cGZWinMgr::DoModal` loop (`0x5dab4b`) holds `0x4ce390`, so its
+        // future sample deadline is not waited for.
         if clock_us > 0
             && self.controls.mode == Mode::Live
-            && self.menu.is_none()
+            && !self.do_modal_held()
+            && !external_modal
             && let Some(ms) = self
                 .needs_trend
                 .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))

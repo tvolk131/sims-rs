@@ -304,7 +304,10 @@ impl Game {
                     consider(anim_interval_us.max(1_000));
                 }
             }
-            if let Some(us) = self.hud.next_blink_us(self.clock_us) {
+            if let Some(us) = self
+                .hud
+                .next_blink_us_with_modal(self.clock_us, self.external_modal_active())
+            {
                 consider(us);
             }
             // When the last frame ticked the interface clock past the next
@@ -578,6 +581,17 @@ impl Game {
             // in play mode, as the original does. Set before every step: no
             // save holds it, so a restore or a trip turns it off.
             self.lot.present_non_modal_dialogs(self.play);
+            // A blocking dialog answered directly through `Lot::answer` cleared
+            // `self.lot.asking()` without going through `Game::answer`; drop
+            // the outgoing modal widget before replaying the tick so both
+            // `Ok(update)` and a second identical prompt in the same tick
+            // (`Err(StepError::Asking)`) start clean with fresh entry text and
+            // a fresh 40 s auto-answer timer (`0x523825`).
+            let cleared_direct_answer =
+                self.lot.asking().is_none() && self.hud.has_modal_vm_dialog();
+            if cleared_direct_answer {
+                self.hud.clear_vm_dialog();
+            }
             let step = if self.play {
                 self.lot.step_play()
             } else {
@@ -587,13 +601,7 @@ impl Game {
                 Ok(update) => {
                     ran += 1;
                     self.commit_tick_outfits();
-                    if self.hud.has_modal_vm_dialog() {
-                        // A blocking dialog answered directly through `Lot::answer`
-                        // finished when this tick stepped; clear the outgoing modal
-                        // widget and layout, then refresh any remaining non-modal
-                        // dialog so a stale modal never holds `has_dialog()` until
-                        // the next redraw.
-                        self.hud.clear_vm_dialog();
+                    if cleared_direct_answer {
                         self.hud.read_dialog(self.lot.world(), &self.assets);
                     }
                     self.sync_do_modal();
