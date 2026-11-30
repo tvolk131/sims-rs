@@ -199,6 +199,20 @@ fn tip_delay_us(quick_tips: bool) -> u64 {
     if quick_tips { 250_000 } else { 333_000 }
 }
 
+/// The HUD state snapshot that a pre-tick [`Hud::prepare_needs_trend_pass`]
+/// (or [`Hud::interface_update`]) ran under. If interactive input changes
+/// mode, panel, selected Sim, or pie-menu state before the pass's draw runs,
+/// `step_needs_trend` sees the mismatch and runs `update_needs_trend` with the
+/// updated state so mode transitions (`NeedsTrend::live`) and re-pointing are
+/// never skipped or deferred.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct PreparedNeedsPass {
+    mode: Mode,
+    panel: Option<UiPanel>,
+    selected: Option<u16>,
+    menu_open: bool,
+}
+
 pub struct Hud {
     pub art: Art,
     faces: Faces,
@@ -351,10 +365,16 @@ pub struct Hud {
     /// The latched meter integers (`[esi + 0x194]`) the last timed frame drew
     /// for the owner, which a still frame shows again while the bars show.
     needs_trend_meters_drawn: Option<[i32; 8]>,
-    /// Whether `update_needs_trend` already ran ahead of this pass's lot
-    /// updates (`0x604ae6` before `0x46d9d6`), so the pass's draw step should
-    /// tick the clock and draw without re-sampling the post-tick world.
-    needs_trend_pass_updated: bool,
+    /// The HUD state under which `update_needs_trend` already ran ahead of
+    /// this pass's lot updates (`0x604ae6` before `0x46d9d6`), so a matching
+    /// draw step ticks the clock and draws without re-sampling the post-tick
+    /// world.
+    needs_trend_pass_updated: Option<PreparedNeedsPass>,
+    /// One-shot flag set before an internal redraw within the same
+    /// [`Game::render`] call so the second draw reuses the first draw's
+    /// arrows, latched meters, and interface clock without re-sampling or
+    /// double-ticking.
+    needs_trend_reuse_redraw: bool,
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -846,7 +866,8 @@ impl Hud {
             needs_trend_drawn_owner: None,
             needs_trend_drawn: [None; 8],
             needs_trend_meters_drawn: None,
-            needs_trend_pass_updated: false,
+            needs_trend_pass_updated: None,
+            needs_trend_reuse_redraw: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -1369,7 +1390,8 @@ impl Hud {
         self.needs_trend_drawn_owner = None;
         self.needs_trend_drawn = [None; 8];
         self.needs_trend_meters_drawn = None;
-        self.needs_trend_pass_updated = false;
+        self.needs_trend_pass_updated = None;
+        self.needs_trend_reuse_redraw = false;
         self.controls.trends = [None; 8];
         self.controls.meters = None;
     }
@@ -1507,7 +1529,7 @@ impl Hud {
     /// or `+0x134` pet) draws at the new clock, and the latched meter integers
     /// (`[esi + 0x194]`) from the last `update_needs_trend` are shown.
     fn draw_needs_trend(&mut self, household: &Snapshot, clock_us: u64) {
-        self.needs_trend_pass_updated = false;
+        self.needs_trend_pass_updated = None;
         let shown = household.selected_resident();
         let live = self.controls.mode == Mode::Live;
         let open = self.controls.panel == Some(UiPanel::Needs);
@@ -1563,13 +1585,14 @@ impl Hud {
         clock_us: u64,
         menu_open: bool,
     ) {
+        let reuse_redraw = std::mem::take(&mut self.needs_trend_reuse_redraw);
         let shown = household.selected_resident();
         let live = self.controls.mode == Mode::Live;
         let open = self.controls.panel == Some(UiPanel::Needs);
         // The bars draw only while the Needs panel shows (the layout's
         // condition in `live_strip`).
         let showing = live && open && self.controls.expanded && shown.is_some();
-        if clock_us == 0 {
+        if clock_us == 0 || reuse_redraw {
             if showing && self.needs_trend_drawn_owner == household.selected {
                 self.controls.trends = self.needs_trend_drawn;
                 self.controls.meters = self.needs_trend_meters_drawn;
@@ -1580,10 +1603,23 @@ impl Hud {
             }
             return;
         }
-        if !self.needs_trend_pass_updated {
+        let key = PreparedNeedsPass {
+            mode: self.controls.mode,
+            panel: self.controls.panel,
+            selected: household.selected,
+            menu_open,
+        };
+        if self.needs_trend_pass_updated != Some(key) {
             self.update_needs_trend(world, household, menu_open);
         }
         self.draw_needs_trend(household, clock_us);
+    }
+
+    /// Marks the next `step_needs_trend` inside an internal redraw of the same
+    /// [`Game::render`] call to reuse the first draw's arrows, latched meters,
+    /// and interface clock instead of re-sampling the post-tick world.
+    pub(crate) fn reuse_needs_trend_for_redraw(&mut self) {
+        self.needs_trend_reuse_redraw = true;
     }
 
     /// Each household member's object ID and motives, in member order, for
@@ -1628,16 +1664,22 @@ impl Hud {
         residential: bool,
         selected_override: Option<Option<u16>>,
     ) {
-        if self.needs_trend_pass_updated {
-            return;
-        }
         let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
         let menu_open = self.menu.is_some();
+        let key = PreparedNeedsPass {
+            mode: self.controls.mode,
+            panel: self.controls.panel,
+            selected: household.selected,
+            menu_open,
+        };
+        if self.needs_trend_pass_updated == Some(key) {
+            return;
+        }
         self.update_needs_trend(world, &household, menu_open);
-        self.needs_trend_pass_updated = true;
+        self.needs_trend_pass_updated = Some(key);
     }
 
     /// The Needs button's press in live mode (`0x51d694`): the live panel
@@ -1652,6 +1694,7 @@ impl Hud {
             world, &household, &members, now, true, true,
         )) {
             self.needs_trend_owner = household.selected;
+            self.needs_trend_pass_updated = None;
         }
     }
 
@@ -1672,7 +1715,12 @@ impl Hud {
         }
         let menu_open = menu_open || self.menu.is_some();
         self.update_needs_trend(world, &household, menu_open);
-        self.needs_trend_pass_updated = true;
+        self.needs_trend_pass_updated = Some(PreparedNeedsPass {
+            mode: self.controls.mode,
+            panel: self.controls.panel,
+            selected: household.selected,
+            menu_open,
+        });
     }
 
     /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`

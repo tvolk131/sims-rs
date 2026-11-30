@@ -1811,3 +1811,150 @@ fn options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample(
         "following Live pass must take the forced sample"
     );
 }
+
+#[test]
+fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let selected = game.lot.world().selected().expect("selected Sim");
+    let other = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != selected)
+        .expect("second household Sim");
+    let read_motives = |game: &Game| -> [i32; 8] {
+        let m = game.lot.world().objects[&selected]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Prime the live panel with one timed render (interface clock = 1_000 ms).
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+
+    // Advance until a batch crosses an integer rounding boundary, then force
+    // Game::render() to execute its internal second draw() by changing what is
+    // pointed between the first draw and follow(). Because the clock advances
+    // by 1_000 ms on the first draw, a naive second draw would re-sample the
+    // post-tick motives and replace the pre-tick latch.
+    let mut checked = false;
+    for _ in 0..200 {
+        let before = read_motives(&game);
+        let (ran, _) = game.advance_while(1_000_000, 1_000_000, |_| true);
+        let after = read_motives(&game);
+        if ran > 0 && before != after {
+            game.pointer = Some([4, 4]);
+            game.reached = Some(other);
+            game.listed = Some((
+                selected,
+                other,
+                Ok(Listing {
+                    entries: vec![menu::Entry {
+                        menu: 0,
+                        label: "Talk".into(),
+                        action: None,
+                    }],
+                    sounds: Vec::new(),
+                    unchecked: None,
+                }),
+            ));
+            assert_eq!(game.pointed(), Some(other));
+            let samples_before = game.hud.needs_trend().histories()[0][0].samples().len();
+            game.render();
+            assert_eq!(
+                game.pointed(),
+                None,
+                "follow() must have changed pointed() to trigger Game::render()'s internal redraw"
+            );
+            assert_eq!(
+                game.hud.controls.meters,
+                Some(before),
+                "internal redraw inside render() must keep pre-tick meters (not post-tick {after:?})"
+            );
+            assert_eq!(
+                game.hud.needs_trend().histories()[0][0].samples().len(),
+                samples_before,
+                "internal redraw inside render() must not take a second post-tick sample"
+            );
+            checked = true;
+            break;
+        }
+        game.render();
+    }
+    assert!(
+        checked,
+        "expected a batch to cross at least one integer meter boundary"
+    );
+}
+
+#[test]
+fn prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render() {
+    use sims_ui::command::{Mode, Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let first = game.lot.world().selected().expect("selected Sim");
+    let second = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second household Sim");
+
+    // Prime Live mode so histories have 1 sample.
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(game.hud.needs_trend().histories()[0][0].samples().len(), 1);
+
+    // 1. Tick prepares a Live pass, then interactive input switches to Options
+    //    before render(). render() must still run update_needs_trend in Options
+    //    mode so NeedsTrend::live becomes false, and returning to Live < 1000 ms
+    //    later takes the forced sample.
+    game.advance_while(100_000, 100_000, |_| true);
+    game.set_mode(Mode::Options);
+    game.render();
+    let samples_in_options = game.hud.needs_trend().histories()[0][0].samples().len();
+    game.set_mode(Mode::Live);
+    game.advance_while(100_000, 0, |_| true);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_in_options + 1,
+        "returning to Live after a single Options frame must trigger the forced sample"
+    );
+
+    // 2. Tick prepares a Live pass for `first`, then interactive input selects
+    //    `second` before render(). render() must re-point immediately for
+    //    `second` rather than deferring to the next frame.
+    let samples_before_select = game.hud.needs_trend().histories()[0][0].samples().len();
+    game.advance_while(100_000, 100_000, |_| true);
+    game.select(second);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_before_select + 1,
+        "selection change between prepare and render must run the selection-change update"
+    );
+    assert!(
+        game.hud.controls.meters.is_some(),
+        "selection change between prepare and render must publish meters for the new owner"
+    );
+}

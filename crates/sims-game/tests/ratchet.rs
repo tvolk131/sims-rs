@@ -2524,14 +2524,19 @@ const RECORDINGS: [Recording; 2] = [
                     (14433, Input::Unpause),
                     // seg4g: the portrait click on 16.
                     (14794, Input::Select { person: 16 }),
-                    // seg4h: the press on an object opened 16's pie menu,
-                    // handled by the frame after its release (seg4h 198);
-                    // seg4j's Escape closed it (its key ended at seg4j 31).
+                    // seg4h: the press on an object opened 16's pie menu after
+                    // frame 15417 (seg4h 197, still in the normal main loop
+                    // 0x5d6018); pass 15418..=15447 (seg4h 227) is the first
+                    // frame in the pie menu's modal loop (0x48d0a3 -> 0x5eba8d).
+                    // seg4j's Escape closed it after frame 16154 (seg4j 30,
+                    // still in 0x48d0a3 -> 0x5eba8d); pass 16155..=16184
+                    // (seg4j 60) returns to 0x5d6018.
                     (15418, Input::Menu(true)),
                     (16155, Input::Menu(false)),
-                    // seg4j and seg4k: the panel buttons the capture pressed,
-                    // each handled by the frame after its release (seg4j 261
-                    // and 544, seg4k 667): job and house, then needs.
+                    // seg4j and seg4k: the panel buttons the capture pressed
+                    // (job at seg4j 261, house at seg4j 544, and needs after
+                    // frame 18246 / seg4k 661, releasing at seg4k 667 so pass
+                    // 18247..=18276 / seg4k 691 handles the Needs press).
                     (16365, Input::Panel(LivePanel::Job)),
                     (16665, Input::Panel(LivePanel::House)),
                     // seg4k 331 to 420 and 782 to 871, paused.

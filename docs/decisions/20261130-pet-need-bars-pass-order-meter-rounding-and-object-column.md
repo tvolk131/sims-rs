@@ -89,10 +89,11 @@ On the previous baseline, two bugs cancelled on this scene:
 Fixing the Options-pass mode transition on lot 21 ruled out pass-1 sampling
 as a cause. Because the capture's frame watch records only which updates
 ended with a frame and not the guest's `timeGetTime()` delta on each pass,
-an unrecorded guest-clock step below the uniform `2000 ms` replay constant
-(`CAPTURE_FRAME_MS`) is a plausible explanation for the single fade-step
-difference on lot 21, near (first), though not directly measured by the frame
-watch. Meanwhile, 16 other scenes improve by more than 3,800 pixels total.
+an unrecorded guest-clock step below the interface clock's `2000 ms` per-tick
+cap (reached by `CAPTURE_FRAME_MS = 30_000 ms` on full 30-update passes) is a
+plausible explanation for the single fade-step difference on lot 21, near
+(first), though not directly measured by the frame watch. Meanwhile, 16 other
+scenes improve by more than 3,800 pixels total.
 
 ## Decision 1: Pets' second need-bar set (`+0x134`)
 
@@ -168,8 +169,11 @@ selection override via `Game::panel_selected_override()`). In interactive play,
 `Game::advance_while` (before standalone `run_while`) and
 `Game::advance_coop_while` (via `CoopController::step_next_batch_with` before
 the first ready co-op batch mutates the lot) call `Hud::prepare_needs_trend_pass`
-once ahead of the tick batch so `draw_for_lot_at` publishes the pre-tick latch
-without re-sampling the post-tick world. `Hud` also tracks
+once ahead of the tick batch, recording `(mode, panel, selected, menu_open)` so
+`draw_for_lot_at` publishes the pre-tick latch when unchanged and re-updates if
+interactive input changed mode, panel, selection, or menu state before redraw
+(and `Game::render` reuses the first draw's needs pass on any internal redraw
+triggered by `follow()` / `pointed()` changing). `Hud` also tracks
 `needs_trend_drawn_owner` and `needs_trend_meters_drawn` separately from
 `needs_trend_owner`, so stopping mid-pass (on a paused scene between two
 recorded frames) renders the exact arrows and latched meters from the last
@@ -253,6 +257,8 @@ both `Hud::forget()` and `Game::sync_after_coop_snapshot_restore()`.
   - `coop_snapshot_restore_clears_needs_trend_and_latched_meters`;
   - `split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_menu`;
   - `interactive_advance_while_and_render_latch_pre_tick_meters_across_rounding_boundary`;
+  - `render_internal_redraw_reuses_pre_tick_meters_without_resampling`;
+  - `prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render`;
   - `split_hud_interface_methods_honor_coop_local_selection_override`;
   - `options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample`;
   - updated `money_shows_over_the_person_for_100_ticks` to use
@@ -264,12 +270,14 @@ both `Hud::forget()` and `Game::sync_after_coop_snapshot_restore()`.
 
 - **Unrecorded guest-CPU frame durations:** the capture harness records which
   updates ended with a frame, not the guest's `timeGetTime()` delta on each
-  pass. Under the uniform `2000 ms` full-pass / `ran * period` partial-pass
+  pass. Under the replay's `CAPTURE_FRAME_MS` (`30_000 ms`, clamped to the
+  `2000 ms` interface-clock cap) full-pass / `ran * period` partial-pass
   approximation, four framed scenes retain small 26–27 px arrow-fade residuals
   (lot 21 near first/second, `pie-open-a`, and `pet-kneel`).
 - **Pie-menu modal loop:** still modeled via the measured `menu_open` hold on
   `0x4ce390` (now also keeping latched `[esi + 0x194]` meters frozen, raising
-  `pie-open-a` panel match from `99.25%` to `99.97%`).
+  `pie-open-a` panel match from `99.25%` to `99.97%`; capture call stacks show
+  the modal loop running through `0x48d0a3` → `0x5eba8d` instead of `0x5d6018`).
 - **Unframed legs:** lot 96 and the home leg after the portal still run no
   interface passes because their captures did not record frame hooks; their
   panel improvements here come from `0x513c39` meter rounding and `f32` color

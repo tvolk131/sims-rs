@@ -44,6 +44,7 @@ impl Game {
         if self.follow() || self.pointed() != pointed_before {
             self.prev_steady_key = None;
             self.present_damage = None;
+            self.hud.reuse_needs_trend_for_redraw();
             self.draw();
         }
         &self.canvas
