@@ -815,6 +815,10 @@ impl Game {
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
+        // The snapshot's objects replace ours, so an id may now be someone
+        // else: the follow ends, as a load ends it (`0x5880c9`).
+        self.set_followed(None);
+        self.hud.cancel_portrait_tip();
         self.hud.clear_vm_dialog();
         self.hud.forget_non_modal_text();
         self.hud.sync_character_names(self.lot.character_names());

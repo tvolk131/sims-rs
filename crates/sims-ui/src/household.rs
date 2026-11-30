@@ -140,6 +140,9 @@ pub struct Resident {
     /// Person data 86 and 87, which choose the portrait's badge
     /// ([`Resident::portrait_badge`]).
     pub portrait_words: [i16; 2],
+    /// Person data 70 as saved ([`ZODIAC`]), which the portrait's balloon
+    /// reads as it is, with no sign worked out ([`Resident::balloon_sign`]).
+    pub sign_word: i16,
 }
 
 impl Resident {
@@ -151,6 +154,12 @@ impl Resident {
         superstar_pack && self.fame_score > 0 && !self.has_career
     }
 
+    /// The sign the portrait's balloon names (`0x51b951..0x51b98e`): 0 when
+    /// person data 70 is not above 0, else the sign held to 12.
+    pub fn balloon_sign(&self) -> u8 {
+        self.sign_word.clamp(0, 12) as u8
+    }
+
     /// The badge over the portrait (`0x51ec75..0x51eea6`, for each
     /// portrait in turn):
     /// - person data 87 above 0 (`0x4ea78c`): a career icon. A child's
@@ -160,9 +169,9 @@ impl Resident {
     ///   portrait's last badge (`0x51ed28`, `0x51ed85`); here it shows none;
     /// - otherwise person data 86 above 0 (`0x4ea7ac`): the picture that
     ///   replaces the face;
-    /// - otherwise none. The original puts its follow marker (art 4601) on
-    ///   the portrait of the Sim the camera follows (`0x51eecc..0x51ef0f`,
-    ///   global `0x6f6bac`); following is not ported.
+    /// - otherwise none, or the follow marker ([`PortraitBadge::Followed`])
+    ///   on the portrait of the person the camera follows, which the HUD
+    ///   adds from [`crate::hud::Controls::followed`] (`0x51eecc..0x51ef0f`).
     ///
     /// The career row needs [`Snapshot::with_careers`] to know the career.
     pub fn portrait_badge(&self) -> PortraitBadge {
@@ -343,7 +352,11 @@ const GROWN: i16 = 18;
 /// Person data words 86 (`+0x638`, read by `0x4ea7ac`) and 87 (`+0x63a`,
 /// read by `0x4ea78c`): above 0, the portrait shows a badge
 /// ([`Resident::portrait_badge`]).
-const PORTRAIT_WORDS: [usize; 2] = [86, 87];
+const PORTRAIT_WORDS: [usize; 2] = [REPLACEMENT_WORD, 87];
+/// Person data word 86 (`+0x638`): above 0, the ID of the object that
+/// stands in for the person; the portrait shows the replacement picture,
+/// and following them centres on that object instead (`0x51c525`).
+pub const REPLACEMENT_WORD: usize = 86;
 /// The rows of the career icons ([`crate::hud`]'s art 4902) the
 /// portraits' badges are cut from (`0x51eb32`: 22).
 pub const BADGE_ROWS: i16 = 22;
@@ -363,6 +376,10 @@ pub enum PortraitBadge {
     Career(i16),
     /// The picture that replaces the face ([`crate::hud`]'s art 4908).
     Transformed,
+    /// The follow marker (art 4601) at the portrait's top left
+    /// (`0x51eeec..0x51ef0a`): the person the camera follows
+    /// (`[0x6f6bac]`), when neither of the others applies.
+    Followed,
 }
 
 /// Fallback text when `0x4ea722` finds no school career object (`0x532dce`, `0x6ccde8`).
@@ -617,6 +634,7 @@ impl Snapshot {
                     work: Work::default(),
                     interests: INTEREST_WORDS.map(data),
                     portrait_words: PORTRAIT_WORDS.map(data),
+                    sign_word: data(ZODIAC),
                 });
             }
         }
@@ -1477,6 +1495,7 @@ pub struct Faces {
     moods: BTreeMap<u32, Image>,
     thumbnails: BTreeMap<u32, Image>,
     names: BTreeMap<u32, String>,
+    bios: BTreeMap<u32, String>,
 }
 
 impl Faces {
@@ -1500,6 +1519,7 @@ impl Faces {
             Option<(
                 u32,
                 Option<String>,
+                Option<String>,
                 Option<Image>,
                 Option<Image>,
                 Option<Image>,
@@ -1515,6 +1535,7 @@ impl Faces {
             let iff = Iff::parse(resource.read_with(pool).map_err(Error::Content)?)
                 .map_err(Error::Format)?;
             let name = first_name(&iff, object.chunk);
+            let bio = catalog_string(&iff, object.chunk, BIO);
             let mood = match iff.get(b"BMP_", MOODS) {
                 Some(chunk) => Some(bitmap::bmp(iff.data(chunk)).map_err(Error::Format)?),
                 None => None,
@@ -1536,7 +1557,7 @@ impl Faces {
                 }
                 None => None,
             };
-            Ok(Some((guid, name, mood, face, thumbnail)))
+            Ok(Some((guid, name, bio, mood, face, thumbnail)))
         };
         let workers = if guids.len() <= 2 {
             1
@@ -1569,10 +1590,14 @@ impl Faces {
         let mut moods = BTreeMap::new();
         let mut thumbnails = BTreeMap::new();
         let mut names = BTreeMap::new();
+        let mut bios = BTreeMap::new();
         for row in rows {
-            let Some((guid, name, mood, face, thumbnail)) = row? else {
+            let Some((guid, name, bio, mood, face, thumbnail)) = row? else {
                 continue;
             };
+            if let Some(bio) = bio {
+                bios.insert(guid, bio);
+            }
             if let Some(thumbnail) = thumbnail {
                 thumbnails.insert(guid, thumbnail);
             }
@@ -1591,6 +1616,7 @@ impl Faces {
             moods,
             thumbnails,
             names,
+            bios,
         })
     }
 
@@ -1601,6 +1627,17 @@ impl Faces {
 
     pub fn insert_name(&mut self, guid: u32, name: &str) {
         self.names.insert(guid, name.to_owned());
+    }
+
+    /// What `guid`'s character file says of the person, if it says
+    /// anything: its catalog strings' second string, which the portrait's
+    /// balloon shows (`0x4e9a81` → `0x457d3b`, the string at `+0xc`).
+    pub fn bio(&self, guid: u32) -> Option<&str> {
+        self.bios.get(&guid).map(String::as_str)
+    }
+
+    pub fn insert_bio(&mut self, guid: u32, bio: &str) {
+        self.bios.insert(guid, bio.to_owned());
     }
 
     pub fn insert(&mut self, guid: u32, face: Image) {
@@ -1658,12 +1695,22 @@ impl Faces {
 /// definition `OBJD` `chunk` of `iff` names. None if any of it is missing
 /// or the string is empty.
 fn first_name(iff: &Iff, chunk: u16) -> Option<String> {
+    catalog_string(iff, chunk, 0)
+}
+
+/// The catalog strings' entry the portrait's balloon reads: the second,
+/// after the name (`0x457d3b` reads both, the second to `+0xc`).
+const BIO: usize = 1;
+
+/// Entry `n` of the catalog strings of the definition in `chunk`, in
+/// English, if it is there and not empty.
+fn catalog_string(iff: &Iff, chunk: u16, n: usize) -> Option<String> {
     let definition = iff.data(iff.get(b"OBJD", chunk)?);
     let at = CATALOG_STRINGS * 2;
     let id = u16::from_le_bytes(definition.get(at..at + 2)?.try_into().ok()?);
     let table = StringTable::parse(iff.data(iff.get(b"CTSS", id)?)).ok()?;
-    let name = table.get(0, sims_content::ui_graphics::US_ENGLISH)?;
-    (!name.is_empty()).then(|| name.to_owned())
+    let text = table.get(n, sims_content::ui_graphics::US_ENGLISH)?;
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 #[cfg(test)]
@@ -2003,6 +2050,7 @@ mod tests {
             work: Work::default(),
             interests: [0; 19],
             portrait_words: [0; 2],
+            sign_word: 0,
         };
         let mut s = snapshot(0, 0, 0);
         s.residents = vec![resident([9, 0]), resident([9, 1]), resident([0, 0])];
@@ -2075,6 +2123,7 @@ mod tests {
             work: Work::default(),
             interests: [0; 19],
             portrait_words: [0; 2],
+            sign_word: 0,
         };
         let mut s = snapshot(0, 0, 0);
         s.residents = vec![
@@ -2523,6 +2572,7 @@ mod tests {
             work: Work::default(),
             interests: [0; 19],
             portrait_words: words,
+            sign_word: 0,
         };
         use PortraitBadge::{Career, None as Nothing, Transformed};
         for (words, career, has_career, child, badge) in [

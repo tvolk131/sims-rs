@@ -246,7 +246,7 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
-        hud::fit(&mut self.items, &self.art, &self.texts);
+        hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         let balloon_guids: Vec<u32> = hud::balloon_objects(&self.items).collect();
         for guid in balloon_guids {
             let _ = self

@@ -124,7 +124,10 @@ enum Pane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
     Close,
+    /// A held scrollbar arrow: its pane and direction.
     Arrow(Pane, i32),
+    /// A held scrollbar track: its pane, and -1 above the thumb or 1 below.
+    Page(Pane, i32),
     /// A held thumb: its pane, and the pointer's y, the pane's offset and
     /// the thumb's place on its track when it was pressed.
     Thumb(Pane, i32, i32, i32),
@@ -300,7 +303,19 @@ pub struct HelpDialog {
     capture: Option<Capture>,
     pointer: Option<[i32; 2]>,
     open: bool,
+    /// The held arrow's or track's stopwatch (scrollbar `+0x130`): the time
+    /// of its last step. A press leaves it unset for the next
+    /// [`HelpDialog::tick`] to start, since the clock before the press can
+    /// be an idle wakeup's, long stale.
+    stepped_us: Option<u64>,
+    /// A press landed on a row or the OK button since the last
+    /// [`HelpDialog::take_click`].
+    clicked: bool,
 }
+
+/// How long a held scrollbar arrow or track waits, strictly longer, before
+/// stepping again (0x5f6dc8 compares the stopwatch against 0xc8 ms).
+pub const REPEAT_US: u64 = 200_000;
 
 impl HelpDialog {
     /// A dialog listing `topics`, measured with `art`'s fonts, its button
@@ -477,6 +492,12 @@ impl HelpDialog {
         self.scroll_by_hand(pane, delta, &layout)
     }
 
+    /// A mouse-down at `point`. The OK button and the rows are the generic
+    /// button (0x5e4478), whose press sounds the interface click (mask 9,
+    /// event 1, 0x5e4855); see [`HelpDialog::take_click`]. The scrollbars
+    /// (0x5f6eb1) are silent: an arrow or the track steps once here, then
+    /// again on [`HelpDialog::tick`] while it is held. Returns whether the
+    /// dialog changed.
     pub fn press(&mut self, point: [i32; 2], size: [i32; 2], art: &Art) -> bool {
         let [x, y] = point;
         let layout = self.layout(size);
@@ -485,6 +506,7 @@ impl HelpDialog {
         self.capture = None;
         if layout.close.contains(x, y) {
             self.capture = Some(Capture::Close);
+            self.clicked = true;
             return true;
         }
         for pane in [Pane::Topics, Pane::Article] {
@@ -498,22 +520,91 @@ impl HelpDialog {
                 return true;
             }
             let page = Self::page(pane, &layout, self.metrics);
-            let delta = if bar.up.contains(x, y) {
-                self.capture = Some(Capture::Arrow(pane, -1));
-                -1
+            let (capture, delta) = if bar.up.contains(x, y) {
+                (Capture::Arrow(pane, -1), -1)
             } else if bar.down.contains(x, y) {
-                self.capture = Some(Capture::Arrow(pane, 1));
-                1
+                (Capture::Arrow(pane, 1), 1)
             } else if bar.track.contains(x, y) {
-                if y < bar.thumb.y { -page } else { page }
+                if y < bar.thumb.y {
+                    (Capture::Page(pane, -1), -page)
+                } else {
+                    (Capture::Page(pane, 1), page)
+                }
             } else {
                 continue;
             };
+            self.capture = Some(capture);
+            self.stepped_us = None;
             self.scroll(pane, delta, &layout);
             return true;
         }
-        self.row_at(point, &layout)
-            .is_some_and(|index| self.select(index))
+        let row = self.row_at(point, &layout);
+        self.clicked |= row.is_some();
+        row.is_some_and(|index| self.select(index))
+    }
+
+    /// Whether a press sounded the interface click since the last call.
+    pub fn take_click(&mut self) -> bool {
+        std::mem::take(&mut self.clicked)
+    }
+
+    /// The frame's clock, `now_us` in microseconds. A held arrow or track
+    /// steps again once its stopwatch is past [`REPEAT_US`] while the
+    /// pointer is on the part that was pressed, and the stopwatch restarts
+    /// (0x5f6dc8); off that part it waits (0x5f6fd5), and steps as soon as
+    /// the pointer is back. A track stops once the thumb reaches the
+    /// pointer. Returns whether the dialog changed.
+    pub fn tick(&mut self, now_us: u64, size: [i32; 2], art: &Art) -> bool {
+        if !matches!(self.capture, Some(Capture::Arrow(..) | Capture::Page(..))) {
+            return false;
+        }
+        let stepped = *self.stepped_us.get_or_insert(now_us);
+        if now_us.saturating_sub(stepped) <= REPEAT_US {
+            return false;
+        }
+        let layout = self.layout(size);
+        self.sync(&layout, art);
+        let Some((pane, delta)) = self.held_step(&layout) else {
+            return false;
+        };
+        self.stepped_us = Some(now_us);
+        self.scroll(pane, delta, &layout)
+    }
+
+    /// Microseconds from `now_us` until a held arrow or track steps again
+    /// (0 while its press still needs a [`HelpDialog::tick`] to start the
+    /// stopwatch), or `None` when nothing would: no part held, or the
+    /// pointer off it.
+    pub fn next_step_us(&self, now_us: u64, size: [i32; 2]) -> Option<u64> {
+        self.held_step(&self.layout(size))?;
+        let Some(stepped) = self.stepped_us else {
+            return Some(0);
+        };
+        Some((REPEAT_US + 1).saturating_sub(now_us.saturating_sub(stepped)))
+    }
+
+    /// The step of the held arrow or track while the pointer is on it.
+    fn held_step(&self, layout: &Layout) -> Option<(Pane, i32)> {
+        let [x, y] = self.pointer?;
+        let (pane, delta, on) = match self.capture? {
+            Capture::Arrow(pane, direction) => {
+                let bar = self.bar(pane, layout)?;
+                let arrow = if direction < 0 { bar.up } else { bar.down };
+                (pane, direction, arrow.contains(x, y))
+            }
+            Capture::Page(pane, direction) => {
+                let bar = self.bar(pane, layout)?;
+                let side = if direction < 0 {
+                    y < bar.thumb.y
+                } else {
+                    y >= bar.thumb.y + bar.thumb.height
+                };
+                let page = Self::page(pane, layout, self.metrics);
+                (pane, direction * page, bar.track.contains(x, y) && side)
+            }
+            Capture::Close | Capture::Thumb(..) => return None,
+        };
+        on.then_some((pane, delta))
     }
 
     /// Moves the pointer: drags a held thumb, and updates the hover colours.
@@ -977,6 +1068,105 @@ mod tests {
         assert_eq!(dialog.held_arrow(Pane::Topics, &layout), Some(1));
         assert!(dialog.drag(point(bar.up), SIZE, &art));
         assert_eq!(dialog.held_arrow(Pane::Topics, &layout), None);
+    }
+
+    #[test]
+    fn rows_and_ok_click_on_the_press_and_scrollbars_are_silent() {
+        let art = Art::clean_room_procedural();
+        let mut dialog = dialog(30, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        for part in [bar.up, bar.down, bar.thumb] {
+            dialog.press(point(part), SIZE, &art);
+            dialog.release(None, SIZE);
+            assert!(!dialog.take_click());
+        }
+        dialog.press(
+            [bar.track.x, bar.track.y + bar.track.height - 1],
+            SIZE,
+            &art,
+        );
+        dialog.release(None, SIZE);
+        assert!(!dialog.take_click());
+        // The selected row clicks too: the press is the button's.
+        let row = [layout.topics.x + 6, layout.topics.y + 6];
+        dialog.press(row, SIZE, &art);
+        assert!(dialog.take_click());
+        assert!(!dialog.press(row, SIZE, &art));
+        assert!(dialog.take_click());
+        assert!(!dialog.take_click());
+        dialog.press(point(layout.close), SIZE, &art);
+        assert!(dialog.take_click());
+        // The release says nothing more.
+        assert!(dialog.release(Some(point(layout.close)), SIZE));
+        assert!(!dialog.take_click());
+    }
+
+    #[test]
+    fn held_arrows_and_tracks_step_again_after_more_than_200_ms_on_their_part() {
+        let art = Art::clean_room_procedural();
+        let mut dialog = dialog(60, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        assert!(dialog.press(point(bar.down), SIZE, &art));
+        assert_eq!(dialog.first_topic, 1);
+        // The first frame after the press starts the stopwatch, however
+        // long the dialog sat idle before it.
+        assert_eq!(dialog.next_step_us(0, SIZE), Some(0));
+        assert!(!dialog.tick(1_000_000, SIZE, &art));
+        assert_eq!(dialog.next_step_us(1_000_000, SIZE), Some(REPEAT_US + 1));
+        // Exactly 200 ms is not enough; the frame after it steps.
+        assert!(!dialog.tick(1_000_000 + REPEAT_US, SIZE, &art));
+        assert!(dialog.tick(1_000_000 + REPEAT_US + 1, SIZE, &art));
+        assert_eq!(dialog.first_topic, 2);
+        // The stopwatch restarts from that frame, not from the deadline.
+        let stepped = 1_000_000 + REPEAT_US + 1;
+        assert!(!dialog.tick(stepped + REPEAT_US, SIZE, &art));
+        // Off the arrow it waits, still held...
+        assert!(dialog.drag(point(bar.up), SIZE, &art));
+        assert_eq!(
+            dialog.next_step_us(stepped + REPEAT_US + 50_000, SIZE),
+            None
+        );
+        assert!(!dialog.tick(stepped + REPEAT_US + 50_000, SIZE, &art));
+        assert_eq!(dialog.first_topic, 2);
+        // ...and steps on the first frame back on it.
+        dialog.drag(point(bar.down), SIZE, &art);
+        assert_eq!(
+            dialog.next_step_us(stepped + REPEAT_US + 60_000, SIZE),
+            Some(0)
+        );
+        assert!(dialog.tick(stepped + REPEAT_US + 60_000, SIZE, &art));
+        assert_eq!(dialog.first_topic, 3);
+        // The release ends it.
+        assert!(!dialog.release(Some(point(bar.down)), SIZE));
+        assert!(!dialog.tick(u64::MAX, SIZE, &art));
+        assert_eq!(dialog.next_step_us(u64::MAX, SIZE), None);
+
+        // The track pages while held below the thumb, and stops once the
+        // thumb reaches the pointer.
+        dialog.first_topic = 0;
+        let bottom = [bar.track.x + 1, bar.track.y + bar.track.height - 1];
+        let mut now = 2_000_000;
+        assert!(dialog.press(bottom, SIZE, &art));
+        assert!(!dialog.tick(now, SIZE, &art));
+        assert_eq!(dialog.capture, Some(Capture::Page(Pane::Topics, 1)));
+        assert_eq!(dialog.first_topic, ROWS);
+        let mut pages = 1;
+        while dialog.next_step_us(now, SIZE).is_some() {
+            now += REPEAT_US + 1;
+            assert!(dialog.tick(now, SIZE, &art));
+            pages += 1;
+            assert!(pages < 20);
+        }
+        let thumb = dialog.bar(Pane::Topics, &layout).unwrap().thumb;
+        assert!(
+            dialog.first_topic == dialog.max_scroll(Pane::Topics, &layout)
+                || thumb.y + thumb.height > bottom[1]
+        );
+        assert!(!dialog.tick(now + 10 * REPEAT_US, SIZE, &art));
     }
 
     #[test]

@@ -286,7 +286,7 @@ ours = 23fae92e174428c86578533abb2c3ee24d47f7da46efc233d6df6cad2e3c3372
 floors = frame 98.53 surface 99.34 objects 99.61 people 34.90 panel 98.95
 
 [downtown-post-outfit-sim]
-about = Paused on lot 26 (the clothing shop) 1482 updates after the trip on from lot 21, Bella back from the outfit editor in her new formal wear. The pointer rests on her portrait (the click at (251, 527)).
+about = Paused on lot 26 (the clothing shop) 1482 updates after the trip on from lot 21, the traveller back from the outfit editor in new formal wear. The pointer rests on the traveller's portrait after the click at (251, 527), which opened its tip balloon.
 recording = downtown-date-outfit 26
 streams = 278807 4092536843 4169853076 2856882063
 tick = 1482
@@ -297,12 +297,13 @@ origin = -145 -128
 walls = cutaway
 paused = yes
 strip = yes
+tip = 251 527
 original = downtown-post-outfit-sim.ppm 0c29d546b3003d1d1bc707267cffa1b185791c874cd44fc2f514dc24b164622b
-ours = 0e24cd42b966f29c3e9ab58573e4c4344b0e736874d7a1c2f744e6ca1b32882f
+ours = 13cfd2500fd921e06207ed4d0567a3cd072fa4936ffd7b33aed94309fc95a0ae
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-leave_out = 241 373 800 500 the original's tooltip for the portrait under the pointer (Bella's description); ours draws no portrait tooltips
-floors = frame 99.28 surface 99.99 objects 98.39 people 94.20 panel 99.31
+leave_out = 261 389 314 403 the sign in the portrait balloon's title: the original wrote the person's sign into their data 70 when a panel showed it earlier in the session (0x51cd44, 0x528c9c), which the replay does not; with that word set the balloon matches pixel for pixel
+floors = frame 99.38 surface 99.99 objects 98.39 people 94.20 panel 99.59
 
 [downtown-home-after-return]
 about = Back at the Goth house 47 updates after the cab brought Bella home from lot 26, the clock running. The original's screenshot was taken while updates 47 to 50 ran; its clock (1:37 PM) is update 47's.

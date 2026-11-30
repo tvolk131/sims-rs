@@ -274,6 +274,13 @@ impl Game {
         {
             consider(us.max(1));
         }
+        // A held help scrollbar arrow or track steps on its own.
+        if let Some(us) = self
+            .help_dialog()
+            .and_then(|dialog| dialog.next_step_us(self.clock_us, self.view.size))
+        {
+            consider(us.max(1_000));
+        }
         if can_draw {
             if let Some(picker) = &self.destination_picker {
                 if let Some(us) = picker.next_wake_us(self.clock_us, anim_interval_us) {
@@ -306,6 +313,13 @@ impl Game {
             }
             if let Some(us) = self.hud.next_blink_us(self.clock_us) {
                 consider(us);
+            }
+            // A portrait's tip opens on a drawn frame; until then a due
+            // one waits on the redraw pacer, not a spin.
+            if let Some(us) = self.hud.portrait_tip_due_us()
+                && (us > 0 || !frame_dirty)
+            {
+                consider(us.max(1_000));
             }
             if let Some(us) = self.coop_lobby.next_blink_us(self.clock_us) {
                 consider(us);
@@ -380,6 +394,16 @@ impl Game {
         self.hud.set_clock_us(self.clock_us);
         if self.help_dialog().is_some() && !self.coop.is_active_or_starting() {
             self.hud.delay_auto_answer(clock_elapsed_us);
+        }
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
+            && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
+        {
+            self.blink_dirty = true;
+        }
+        // A portrait's tip opens on the frame its timer runs out; anything
+        // in front of the panel that takes the pointer drops it.
+        if !self.drop_blocked_portrait_tip() && self.hud.portrait_tip_due_us() == Some(0) {
+            self.blink_dirty = true;
         }
         if self.step_camera_pan() {
             self.blink_dirty = true;

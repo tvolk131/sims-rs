@@ -146,11 +146,14 @@ pub mod id {
     /// person data 86 is positive (43×43, loaded at `0x51ec49`, set on the
     /// portrait at `0x51ede9..0x51ee80`).
     pub const REPLACEMENT_PORTRAIT: i32 = 4908;
+    /// The follow marker on the followed person's portrait (loaded at
+    /// `0x51a082` into the panel's `+0x318`).
+    pub const FOLLOW_MARKER: i32 = 4601;
 }
 
 /// Optional / expansion-gated panel and help-balloon artwork loaded with
 /// [`Art::load_optional`] so installs without later expansions still open cleanly.
-pub const OPTIONAL_RESOURCES: [i32; 34] = [
+pub const OPTIONAL_RESOURCES: [i32; 35] = [
     balloon::BACKGROUND,
     id::SOCIAL_POPUP,
     id::JOB_POPUP,
@@ -185,6 +188,7 @@ pub const OPTIONAL_RESOURCES: [i32; 34] = [
     id::INVENTORY_MAGIC_SORT,
     id::INVENTORY_OTHER_SORT,
     id::REPLACEMENT_PORTRAIT,
+    id::FOLLOW_MARKER,
 ];
 
 /// Every resource the panel needs, for [`Art::load`]. The help
@@ -398,6 +402,9 @@ pub struct Controls {
     /// `0x4d3d98` around the Help Topics dialog at 0x53ab01..0x53ab2e):
     /// unpaused in Live mode, the pause button then shows state 1.
     pub modal_pause: bool,
+    /// The person the camera follows (`[0x6f6bac]`), whose portrait shows
+    /// the follow marker ([`PortraitBadge::Followed`]).
+    pub followed: Option<u16>,
 }
 
 /// What the camera buttons show. The host's camera owns it.
@@ -455,6 +462,7 @@ impl Default for Controls {
             pressed_options_action: None,
             trends: [None; 8],
             modal_pause: false,
+            followed: None,
         }
     }
 }
@@ -735,9 +743,6 @@ pub enum Kind {
     },
     /// The house panel's ratings and facts, in `rect`, the subpanel.
     House { house: House },
-    /// The first name of the person of type `guid`, in a box centered
-    /// over `rect`'s bottom edge, while the pointer is on their portrait.
-    Name { guid: u32 },
     /// The personality panel's sign of the zodiac, which opens its help
     /// balloon when pressed. [`fit`] sizes `rect` to the name; until
     /// then it is empty. The name itself is drawn with
@@ -1195,6 +1200,14 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
     if !help.is_valid() {
         return false;
     }
+    // A portrait's balloon stays while its person is in the family,
+    // whoever is selected and whatever panel is open.
+    if let Help::Portrait { object, guid, .. } = help {
+        return snapshot
+            .residents
+            .iter()
+            .any(|r| r.object == object && r.guid == guid);
+    }
     let Some(resident) = snapshot.selected_resident() else {
         return false;
     };
@@ -1218,6 +1231,7 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
         Help::JobSkill(_) => {
             panel == Some(Panel::Job) && resident.job_panel(snapshot.superstar) == JobPanel::Adult
         }
+        Help::Portrait { .. } => false,
     }
 }
 
@@ -1225,9 +1239,10 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
 /// texts: sizes the sign of the zodiac's press area to its name, as the
 /// personality panel sizes its control (0x51cd7f..0x51cdfe), sizes the
 /// Report Card grade button (`0x532c20..0x532c4a`), and lays out the help
-/// balloon. Hosts call it after [`layout`]; without it the sign and grade
-/// button cannot be pressed and no balloon shows.
-pub fn fit(items: &mut [Item], art: &Art, texts: &Texts) {
+/// balloon, a portrait's from `faces`' bio of the person. Hosts call it
+/// after [`layout`]; without it the sign and grade button cannot be
+/// pressed and no balloon shows.
+pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
     for item in items {
         match &item.kind {
             Kind::Sign { sign, panel } => {
@@ -1252,6 +1267,15 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts) {
                         line,
                     );
                 }
+            }
+            Kind::Help {
+                help: Help::Portrait { guid, sign, .. },
+                owner,
+            } => {
+                let text = texts.portrait(*sign, faces.bio(*guid).unwrap_or_default());
+                let laid = balloon::lay_out(art, &text, *owner);
+                item.rect = laid.rect;
+                item.kind = Kind::Balloon(laid);
             }
             Kind::Help { help, owner } => {
                 if let Some(text) = texts.get(*help) {
@@ -1312,7 +1336,6 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
     // four columns at 800 by 600, so a family of eight fits. The second
     // row is **unverified**; people past the two rows are left out.
     let columns = ((gadget.x - strip.x - 9) / 45).max(1);
-    let mut named = None;
     let selected = snapshot.selected_resident();
     for (n, resident) in snapshot.residents.iter().enumerate() {
         let n = i32::try_from(n).unwrap_or(i32::MAX);
@@ -1325,18 +1348,20 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
         // neighbor/GUID at 0x51c5ef -> 0x4e97dc).
         let is_selected = selected.is_some_and(|s| s.object == resident.object);
         let rect = Rect::new(x, y, 45, 45);
-        if controls
-            .pointer
-            .is_some_and(|[px, py]| rect.contains(px, py))
-        {
-            named = Some((rect, resident.guid));
-        }
+        // 0x51eecc: with no other badge, the person the camera follows
+        // gets the follow marker.
+        let badge = match resident.portrait_badge() {
+            PortraitBadge::None if controls.followed == Some(resident.object) => {
+                PortraitBadge::Followed
+            }
+            badge => badge,
+        };
         items.push(Item {
             rect,
             kind: Kind::Portrait {
                 guid: resident.guid,
                 selected: is_selected,
-                badge: resident.portrait_badge(),
+                badge,
             },
             command: Some(Command::Select {
                 sim: resident.object,
@@ -1658,26 +1683,52 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
             command: None,
         });
     }
-    // The name of the person whose portrait the pointer is on, over the
-    // strip above the portrait. Ours: where and how the original shows a
-    // name there is **unverified**.
-    if let Some((rect, guid)) = named {
+    // A portrait's balloon (0x51b9dd..0x51ba00): its owner is the live
+    // panel itself, 150 high, which the balloon takes as 50 lower
+    // (0x50fc30), so the strip's top. [`fit`] lays it out.
+    if let Some(help @ Help::Portrait { object, guid, .. }) = controls.help
+        && snapshot
+            .residents
+            .iter()
+            .any(|r| r.object == object && r.guid == guid)
+    {
         items.push(Item {
-            rect: Rect::new(rect.x, strip.y - NAME_HEIGHT - 2, rect.width, NAME_HEIGHT),
-            kind: Kind::Name { guid },
+            rect: Rect::new(strip.x + strip.width, strip.y, 0, 0),
+            kind: Kind::Help { help, owner: strip },
             command: None,
         });
     }
 }
 
-/// The name item's height, the font size, the room around the name in
-/// its box (across, then down), and the box's colors: the needs panel's label color on
-/// black. The box drawn is as tall as the font's line needs; its bottom
-/// is the item's.
-const NAME_HEIGHT: i32 = 16;
-const NAME_SIZE: u8 = 8;
-const NAME_PAD: [i32; 2] = [4, 2];
-const NAME_BACK: [u8; 3] = [0, 0, 0];
+/// Where the portraits' balloon stays open: the portraits' block, from
+/// (9, 55) to (189, 150) in the 150-high live panel (`0x517f64..0x517f82`,
+/// read at `0x51f29d..0x51f2ca`), so from the first portrait's corner, 180
+/// across and 95 down. The pointer leaving it closes the balloon.
+const PORTRAIT_BLOCK: [i32; 2] = [180, 95];
+
+/// The portraits' block ([`PORTRAIT_BLOCK`]) in the laid-out `items`; none
+/// without portraits.
+pub fn portrait_block(items: &[Item]) -> Option<Rect> {
+    let first = items
+        .iter()
+        .find(|i| matches!(i.kind, Kind::Portrait { .. }))?;
+    Some(Rect::new(
+        first.rect.x,
+        first.rect.y,
+        PORTRAIT_BLOCK[0],
+        PORTRAIT_BLOCK[1],
+    ))
+}
+
+/// The person whose portrait is at `point`, and the portrait's place.
+pub fn portrait_at(items: &[Item], [x, y]: [i32; 2]) -> Option<(u16, Rect)> {
+    items.iter().find_map(|i| match (&i.kind, &i.command) {
+        (Kind::Portrait { .. }, Some(Command::Select { sim })) if i.rect.contains(x, y) => {
+            Some((*sim, i.rect))
+        }
+        _ => None,
+    })
+}
 
 /// The personality's labels in the panel's order (Live.iff STR# 131).
 const TRAITS: [&str; 5] = ["Neat", "Outgoing", "Active", "Playful", "Nice"];
@@ -2270,6 +2321,9 @@ const BADGE_STATE: u32 = 2;
 /// (`0x51ee5d`, `0x51ee5e`).
 const CAREER_BADGE_INSET: i32 = 4;
 const REPLACEMENT_INSET: i32 = 1;
+/// The width of the frame drawn for the follow marker when the art has
+/// none (ours, not the original's).
+const FOLLOW_FALLBACK_EDGE: i32 = 2;
 
 /// The badge drawn over the bottom-right of a portrait in `rect` as the
 /// original sets it on the portrait each time the panel draws (0x51eafd →
@@ -2304,6 +2358,25 @@ fn draw_portrait_badge(frame: &mut Frame, art: &Art, badge: PortraitBadge, rect:
                 frame.draw_all(image, corner(image, REPLACEMENT_INSET));
             }
         }
+        // 0x51eeec..0x51ef0a: at the portrait's origin, whole. Without the
+        // art (the open pack), a frame round the portrait in the label
+        // colour, so the follow still shows.
+        PortraitBadge::Followed => match art.image(id::FOLLOW_MARKER) {
+            Some(image) => frame.draw_all(image, [rect.x, rect.y]),
+            None => {
+                let Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } = rect;
+                let edge = FOLLOW_FALLBACK_EDGE;
+                frame.fill(Rect::new(x, y, width, edge), LABEL);
+                frame.fill(Rect::new(x, y + height - edge, width, edge), LABEL);
+                frame.fill(Rect::new(x, y, edge, height), LABEL);
+                frame.fill(Rect::new(x + width - edge, y, edge, height), LABEL);
+            }
+        },
     }
 }
 
@@ -3368,11 +3441,6 @@ pub fn draw_with_thumbnails(
                     font.draw(frame, text, [x, r.y], *rgb);
                 }
             }
-            Kind::Name { guid } => {
-                if let (Some(name), Some(font)) = (faces.name(*guid), art.font(NAME_SIZE)) {
-                    draw_name(frame, font, name, r);
-                }
-            }
             Kind::Personality {
                 traits,
                 zodiac,
@@ -3455,33 +3523,6 @@ pub fn draw_with_thumbnails(
     }
 }
 
-/// Draws `name` in a box centred over `r`, its bottom on `r`'s bottom,
-/// as tall as the font's line with [`NAME_PAD`] around it, and kept
-/// inside the frame; a name wider than the frame is cut short.
-fn draw_name(frame: &mut Frame, font: &Font, name: &str, r: Rect) {
-    let (right, bottom) = (i64::from(frame.width()), i64::from(frame.height()));
-    let [pad_x, pad_y] = NAME_PAD.map(i64::from);
-    let room = right - 2 * pad_x;
-    if room <= 0 {
-        return;
-    }
-    let mut text = name.to_owned();
-    while i64::from(font.width(&text)) > room {
-        text.pop();
-    }
-    let width = i64::from(font.width(&text)) + 2 * pad_x;
-    let height = i64::from(font.line_height.max(0)) + 2 * pad_y;
-    let x = i64::from(r.x) + (i64::from(r.width) - width).div_euclid(2);
-    let y = i64::from(r.y) + i64::from(r.height) - height;
-    let x = x.clamp(0, (right - width).max(0));
-    let y = y.clamp(0, (bottom - height).max(0));
-    // Inside the frame now, so each fits.
-    let [x, y, width, height] = [x, y, width, height].map(|v| i32::try_from(v).unwrap_or(i32::MAX));
-    frame.fill(Rect::new(x, y, width, height), LABEL);
-    frame.fill(Rect::new(x + 1, y + 1, width - 2, height - 2), NAME_BACK);
-    font.draw(frame, &text, [x + NAME_PAD[0], y + NAME_PAD[1]], LABEL);
-}
-
 impl Item {
     /// Whether the item stops a press from reaching what is under it.
     /// Text, mood bars and meters are drawn over the art and let presses
@@ -3496,7 +3537,6 @@ impl Item {
                     | Kind::Meter(_)
                     | Kind::Trend(_)
                     | Kind::Needs { .. }
-                    | Kind::Name { .. }
                     | Kind::Personality { .. }
                     | Kind::Skills { .. }
                     | Kind::PetSkills { .. }
@@ -3602,7 +3642,7 @@ pub fn covers(items: &[Item], point: [i32; 2]) -> bool {
     // `4918` (`kTallSubpanel`, 150 px) extends 50 px transparently above the
     // 100 px Buy strip; only its bottom `STRIP` pixels belong to the panel.
     items.iter().any(|i| match i.kind {
-        Kind::Name { .. } | Kind::OptionsTooltip(_) => false,
+        Kind::OptionsTooltip(_) => false,
         Kind::Stretched(4918) => {
             let strip = Rect::new(
                 i.rect.x,
@@ -3713,6 +3753,7 @@ mod tests {
                     work: Work::default(),
                     interests: [0; 19],
                     portrait_words: [0; 2],
+                    sign_word: 0,
                 })
                 .collect(),
             selected: Some(21),
@@ -3968,31 +4009,121 @@ mod tests {
     }
 
     #[test]
-    fn the_pointer_on_a_portrait_shows_that_persons_name_over_it() {
-        let on = |pointer| Controls {
+    fn the_pointer_on_a_portrait_shows_no_name_box() {
+        // The original's hover over a portrait shows nothing until a press
+        // arms its balloon (0x5e46bb with the portraits' tooltip mode 2).
+        let controls = Controls {
             expanded: true,
-            pointer: Some(pointer),
+            pointer: Some([280, 520]),
             ..Controls::default()
         };
-        let names = |items: &[Item]| -> Vec<(Rect, u32)> {
-            items
-                .iter()
-                .filter_map(|i| match i.kind {
-                    Kind::Name { guid } => Some((i.rect, guid)),
-                    _ => None,
-                })
-                .collect()
+        let items = layout([800, 600], &snapshot(), &controls);
+        assert!(!items.iter().any(|i| matches!(i.kind, Kind::Help { .. })));
+        assert_eq!(portrait_at(&items, [280, 520]).map(|p| p.0), Some(18));
+        assert_eq!(portrait_at(&items, [400, 300]), None);
+        // The block the balloon stays open in: from the first portrait,
+        // 180 across and 95 down.
+        assert_eq!(portrait_block(&items), Some(Rect::new(229, 505, 180, 95)));
+    }
+
+    #[test]
+    fn a_portraits_balloon_is_the_sign_and_the_bio_over_the_strip() {
+        let mut snapshot = snapshot();
+        let (object, guid) = (snapshot.residents[1].object, snapshot.residents[1].guid);
+        snapshot.residents[1].sign_word = 4;
+        assert_eq!(snapshot.residents[1].balloon_sign(), 4);
+        let help = Help::Portrait {
+            object,
+            guid,
+            sign: snapshot.residents[1].balloon_sign(),
         };
-        // The second portrait, from x 274: its name over the strip.
-        let items = layout([800, 600], &snapshot(), &on([280, 520]));
-        assert_eq!(names(&items), [(Rect::new(274, 482, 45, 16), 18)]);
-        // The box takes nothing from the lot under it.
-        assert!(!covers(&items, [290, 490]));
-        assert_eq!(press(&items, [290, 490]), None);
-        // Off the portraits, no name.
-        for pointer in [[400, 300], [90, 555], [320, 560]] {
-            assert!(names(&layout([800, 600], &snapshot(), &on(pointer))).is_empty());
-        }
+        let controls = Controls {
+            expanded: true,
+            help: Some(help),
+            ..Controls::default()
+        };
+        assert!(help_matches_snapshot(help, &snapshot, None));
+        let mut items = layout([800, 600], &snapshot, &controls);
+        let names: Vec<String> = ["A", "B", "C", "D"].map(String::from).to_vec();
+        let texts = Texts::signs(&[], &names, &[]);
+        let mut faces = Faces::default();
+        faces.insert_bio(guid, "words");
+        let art = Art::default();
+        fit(&mut items, &art, &texts, &faces);
+        let balloon = items
+            .iter()
+            .find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b.clone()),
+                _ => None,
+            })
+            .expect("a balloon");
+        assert_eq!(balloon.title, " (D)");
+        // 559 wide and at least 127 high, right on the strip's right end
+        // and bottom on its top, as the original's at (241, 373).
+        assert_eq!(balloon.rect, Rect::new(241, 373, 559, 127));
+        // Its person gone, it goes.
+        let mut gone = snapshot.clone();
+        gone.residents.remove(1);
+        assert!(!help_matches_snapshot(help, &gone, None));
+        assert!(
+            !layout([800, 600], &gone, &controls)
+                .iter()
+                .any(|i| matches!(i.kind, Kind::Help { .. }))
+        );
+    }
+
+    #[test]
+    fn the_followed_persons_portrait_gets_the_follow_marker() {
+        let snapshot = snapshot();
+        let followed = snapshot.residents[0].object;
+        let controls = Controls {
+            expanded: true,
+            followed: Some(followed),
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &snapshot, &controls);
+        let badges: Vec<PortraitBadge> = items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Portrait { badge, .. } => Some(badge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(badges[0], PortraitBadge::Followed);
+        assert!(badges[1..].iter().all(|&b| b == PortraitBadge::None));
+        // The replacement picture wins over the marker (0x51ee1b before 0x51eecc).
+        let mut transformed = snapshot.clone();
+        transformed.residents[0].portrait_words = [1, 0];
+        let items = layout([800, 600], &transformed, &controls);
+        assert!(items.iter().any(|i| matches!(
+            i.kind,
+            Kind::Portrait {
+                badge: PortraitBadge::Transformed,
+                ..
+            }
+        )));
+        // Drawn whole at the portrait's top left.
+        let mut art = Art::default();
+        art.insert(id::FOLLOW_MARKER, solid(10, 6, [0, 200, 0]));
+        let rect = Rect::new(20, 10, 45, 45);
+        let mut frame = Frame::new(80, 80, [9; 3]);
+        draw_portrait_badge(&mut frame, &art, PortraitBadge::Followed, rect);
+        assert_eq!(frame.pixel(20, 10), Some([0, 200, 0]));
+        assert_eq!(frame.pixel(29, 15), Some([0, 200, 0]));
+        assert_eq!(frame.pixel(30, 10), Some([9; 3]));
+        assert_eq!(frame.pixel(19, 10), Some([9; 3]));
+        // Without the art, a frame round the portrait.
+        let mut frame = Frame::new(80, 80, [9; 3]);
+        draw_portrait_badge(
+            &mut frame,
+            &Art::clean_room_procedural(),
+            PortraitBadge::Followed,
+            rect,
+        );
+        assert_eq!(frame.pixel(20, 10), Some(LABEL));
+        assert_eq!(frame.pixel(64, 54), Some(LABEL));
+        assert_eq!(frame.pixel(30, 30), Some([9; 3]));
+        assert_eq!(frame.pixel(19, 10), Some([9; 3]));
     }
 
     #[test]
@@ -4024,6 +4155,7 @@ mod tests {
                 work: Work::default(),
                 interests: [0; 19],
                 portrait_words: [0; 2],
+                sign_word: 0,
             })
             .collect();
         let controls = Controls {
@@ -4296,7 +4428,7 @@ mod tests {
     fn art_with_a_font() -> Art {
         let mut art = Art::default();
         art.insert_font(
-            NAME_SIZE,
+            8,
             Font::new(sims_formats::ffn::Font {
                 flags: 0,
                 glyphs: vec![sims_formats::ffn::Glyph {
@@ -4315,49 +4447,6 @@ mod tests {
             }),
         );
         art
-    }
-
-    #[test]
-    fn a_name_keeps_inside_its_box_and_the_frame() {
-        let art = art_with_a_font();
-        let mut faces = Faces::default();
-        faces.insert_name(1, &"M".repeat(24));
-        let name = |rect| Item {
-            rect,
-            kind: Kind::Name { guid: 1 },
-            command: None,
-        };
-        // Above the top and wider than the frame: the box comes down to
-        // the top and the name is cut to the frame's width.
-        let mut frame = Frame::new(40, 30, [9; 3]);
-        let item = name(Rect::new(30, -50, 45, NAME_HEIGHT));
-        draw(&mut frame, &art, &faces, &[item], &Controls::default());
-        // The box: the line's 4 rows and 2 above and below, and the ten
-        // glyphs that fit (30 pixels) with 4 each side, from x 2.
-        for (x, y) in [(2, 0), (39, 0), (2, 7), (39, 7)] {
-            assert_eq!(frame.pixel(x, y), Some(LABEL), "({x}, {y})");
-        }
-        assert_eq!(frame.pixel(3, 1), Some(NAME_BACK));
-        assert_eq!(frame.pixel(6, 2), Some(LABEL));
-        assert_eq!(frame.pixel(6, 5), Some(LABEL));
-        assert_eq!(frame.pixel(6, 6), Some(NAME_BACK));
-        assert_eq!(frame.pixel(36, 2), Some(NAME_BACK));
-        assert_eq!(frame.pixel(1, 0), Some([9; 3]));
-        assert_eq!(frame.pixel(20, 8), Some([9; 3]));
-        // At the edges of i32, nothing overflows.
-        let mut frame = Frame::new(2, 2, [0; 3]);
-        let items: Vec<Item> = [i32::MIN, i32::MAX]
-            .into_iter()
-            .flat_map(|v| {
-                [
-                    Rect::new(v, 0, i32::MAX, 1),
-                    Rect::new(0, v, 1, i32::MAX),
-                    Rect::new(v, v, i32::MAX, i32::MAX),
-                ]
-            })
-            .map(name)
-            .collect();
-        draw(&mut frame, &art, &faces, &items, &Controls::default());
     }
 
     #[test]
@@ -4982,7 +5071,7 @@ mod tests {
         let mut items = layout([800, 600], &s, &controls);
         let bottom_left = [525, 600 - 5 - line];
         assert_eq!(press(&items, bottom_left), None);
-        fit(&mut items, &art, &texts);
+        fit(&mut items, &art, &texts, &Faces::default());
         let sign = items
             .iter()
             .find(|i| matches!(i.kind, Kind::Sign { .. }))
@@ -4998,7 +5087,7 @@ mod tests {
         controls.apply(&command);
         assert_eq!(controls.help, Some(Help::Sign(1)));
         let mut items = layout([800, 600], &s, &controls);
-        fit(&mut items, &art, &texts);
+        fit(&mut items, &art, &texts, &Faces::default());
         let last = items.last().unwrap();
         assert!(matches!(last.kind, Kind::Balloon(_)));
         assert_eq!(last.rect, Rect::new(241, 373, 559, 127));
@@ -5353,7 +5442,7 @@ mod tests {
         }
         let (salary, rating, friends) = ([3, 3, 3], [4, 4, 4], [5, 5, 5]);
         let mut art = art_with_a_font();
-        let font = art.font(NAME_SIZE).unwrap().clone();
+        let font = art.font(8).unwrap().clone();
         art.insert_font(7, font.clone());
         art.insert_font(8, font.clone());
         art.insert(id::CAREERS, careers);
@@ -6389,7 +6478,7 @@ mod tests {
         s.residents[0].child = true;
         s.residents[0].school_grade = "A+".into();
         let mut items = layout([800, 600], &s, &controls);
-        fit(&mut items, &art, &texts);
+        fit(&mut items, &art, &texts, &Faces::default());
         let btn = items
             .iter()
             .find(|i| matches!(i.kind, Kind::ReportCardButton { .. }))
@@ -6401,7 +6490,7 @@ mod tests {
         );
         controls.apply(&Command::Help(Help::ReportCard));
         let mut items = layout([800, 600], &s, &controls);
-        fit(&mut items, &art, &texts);
+        fit(&mut items, &art, &texts, &Faces::default());
         let balloon = items
             .iter()
             .find_map(|i| match &i.kind {
@@ -6606,7 +6695,7 @@ mod tests {
             ..Controls::default()
         };
         let mut rc_1024 = layout([1024, 768], &rc_snap, &rc_controls);
-        fit(&mut rc_1024, &art, &texts);
+        fit(&mut rc_1024, &art, &texts, &Faces::default());
         let rc_btn_1024 = rc_1024
             .iter()
             .find(|i| matches!(i.kind, Kind::ReportCardButton { .. }))

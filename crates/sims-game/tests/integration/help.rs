@@ -6,6 +6,7 @@ use sims_ui::command::{Command, Mode};
 use sims_ui::frame::Rect;
 use sims_ui::help::Key;
 use sims_ui::hud::Kind;
+use sims_vm::SoundEvent;
 use sims_vm::boot::Frames;
 
 const SIZE: [i32; 2] = [800, 600];
@@ -70,9 +71,19 @@ fn help_opens_without_an_install_and_holds_single_player_ticks() {
     assert_eq!(game.lot().ticks(), ticks);
     assert_eq!(game.speed(), speed);
     let ok = center(game.help_dialog().unwrap().layout(SIZE).close);
+    game.take_sounds();
+    // The OK button clicks on the press (0x5e4478); the release is silent.
     assert!(game.press(ok).redraw);
+    assert_eq!(
+        game.take_sounds(),
+        [SoundEvent::Play {
+            object: -4,
+            name: "UI_click".into(),
+        }]
+    );
     game.release_outside();
     game.release(ok);
+    assert!(game.take_sounds().is_empty());
     assert!(game.has_dialog());
     assert!(game.press(ok).redraw);
     assert!(game.release(ok).redraw);

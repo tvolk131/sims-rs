@@ -13,7 +13,7 @@ use sims_content::{ArchivePool, BuyLabels, Catalog, Index, Install, Neighborhood
 use sims_render::{Assets, Canvas, Walls, Zoom};
 use sims_sim::World;
 use sims_ui::art::Art;
-use sims_ui::balloon::{self, Balloon, BalloonFadeState, Texts};
+use sims_ui::balloon::{self, Balloon, BalloonFadeState, Help, Texts};
 use sims_ui::build::{
     self, BuildCatalog, BuildLayout, BuildState, BuildSubtoolAction, BuildSwatches,
     BuildWidgetKind, TerrainSubtool,
@@ -173,6 +173,30 @@ pub enum OptionsDialog {
 /// `0x5e8c93..0x5e8e10`).
 pub const DIALOG_FADE_DURATION_MS: u32 = 200;
 
+/// A family portrait's armed tip timer (`0x5e4510`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PortraitTip {
+    /// The person whose portrait was pressed.
+    object: u16,
+    /// Where the pointer was: the press's point, or the move's that
+    /// queued a swap. The tip opens only while the pointer, or this point
+    /// if no move was seen, is still on the portrait.
+    point: [i32; 2],
+    /// The presentation clock at the press: the first clock after it
+    /// ([`Hud::set_clock_us`]), since the one before can be an idle
+    /// wakeup's, long stale.
+    armed_us: Option<u64>,
+    /// Due at the next layout: the pointer moved to another portrait while
+    /// a portrait's balloon was shown.
+    now: bool,
+}
+
+/// How long after the press a tip opens (`[0x6d7520]`, set at
+/// `0x4e62b7`): 250 ms with `quick_tips` on, 333 ms otherwise.
+fn tip_delay_us(quick_tips: bool) -> u64 {
+    if quick_tips { 250_000 } else { 333_000 }
+}
+
 pub struct Hud {
     pub art: Art,
     faces: Faces,
@@ -296,6 +320,11 @@ pub struct Hud {
     dialog_fade: DialogFadeState,
     /// Last presentation clock timestamp in microseconds (`0` for static/headless frames).
     last_clock_us: u64,
+    /// A family portrait's tip timer, armed by a press on it.
+    portrait_tip: Option<PortraitTip>,
+    /// The portrait the last press landed on, for a double-click
+    /// ([`Hud::pressed_portrait`]).
+    pressed_portrait: Option<u16>,
     /// The live panel's need histories and trend arrows (`0x51ce79`,
     /// `0x513b41`, `0x50c2fa`), run on the presentation clock.
     needs_trend: NeedsTrend,
@@ -775,6 +804,8 @@ impl Hud {
             drawn_selection: None,
             dialog_fade: DialogFadeState::hidden(),
             last_clock_us: 0,
+            portrait_tip: None,
+            pressed_portrait: None,
             needs_trend: NeedsTrend::default(),
             needs_trend_shown: false,
             clock_blink: ClockBlink::default(),
@@ -839,6 +870,8 @@ impl Hud {
         self.roof_view = false;
         self.controls.pressed_options_action = None;
         self.controls.help = None;
+        self.portrait_tip = None;
+        self.pressed_portrait = None;
         self.controls.options.tab = None;
         self.controls.options.help = None;
         self.items.clear();
@@ -1177,7 +1210,54 @@ impl Hud {
     /// Updates the HUD's cached presentation clock in microseconds (`0` for
     /// static/headless deterministic frames).
     pub fn set_clock_us(&mut self, clock_us: u64) {
+        // A redraw at the clock the press saw is no time after it: the
+        // tip's timer starts on the first clock that moved on.
+        let moved = clock_us > self.last_clock_us;
         self.last_clock_us = clock_us;
+        if moved && let Some(tip) = &mut self.portrait_tip {
+            tip.armed_us.get_or_insert(clock_us);
+        }
+    }
+
+    /// Microseconds from the last clock until an armed portrait tip is due
+    /// (0 when it is, or when its press still needs a clock), or `None`
+    /// with nothing armed.
+    pub fn portrait_tip_due_us(&self) -> Option<u64> {
+        let tip = self.portrait_tip?;
+        if tip.now {
+            return Some(0);
+        }
+        let Some(armed) = tip.armed_us else {
+            return Some(0);
+        };
+        let delay = tip_delay_us(self.controls.options.play.quick_tips);
+        Some((armed + delay + 1).saturating_sub(self.last_clock_us))
+    }
+
+    /// Drops an armed portrait tip and the portrait the last press named:
+    /// something in front took the pointer, or the world was replaced.
+    pub fn cancel_portrait_tip(&mut self) {
+        self.portrait_tip = None;
+        self.pressed_portrait = None;
+    }
+
+    /// Makes an armed portrait tip due at the next layout, as on a still
+    /// frame, where no clock runs (for the ratchet's replays).
+    #[doc(hidden)]
+    pub fn portrait_tip_now(&mut self) {
+        if let Some(tip) = &mut self.portrait_tip {
+            tip.now = true;
+        }
+    }
+
+    /// The portrait the last press reached the panel on; a press that
+    /// something in front took clears it ([`Hud::forget_pressed_portrait`]).
+    pub fn pressed_portrait(&self) -> Option<u16> {
+        self.pressed_portrait
+    }
+
+    pub fn forget_pressed_portrait(&mut self) {
+        self.pressed_portrait = None;
     }
 
     /// Records the screen click origin of a pie-menu interaction choice so the
@@ -1405,7 +1485,7 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
-        hud::fit(&mut self.items, &self.art, &self.texts);
+        hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(size);
         self.layout_buy_for_lot(size, world, lot_zoning, assets, sell);
         self.layout_build(size, world, assets, false, false);
@@ -2667,6 +2747,7 @@ impl Hud {
                     .read(assets.index(), assets.catalog(), entry.guid);
             }
         }
+        self.open_portrait_tip(&snapshot, clock_us);
         if let Some(help) = self.controls.help
             && !hud::help_matches_snapshot(help, &snapshot, self.controls.panel)
         {
@@ -2681,7 +2762,7 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
-        hud::fit(&mut self.items, &self.art, &self.texts);
+        hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(view.size);
         // A job panel that blinks starts its timer the frame it is first laid
         // out, not at the next clock sync.
@@ -3433,9 +3514,7 @@ impl Hud {
             over_saves(self.controls.pointer),
         ) != before
             || camera_hover_changed;
-        let dismissed_live = self.controls.help.is_some()
-            && !hud::in_subpanel(&self.items, point)
-            && self.dismiss_live_help();
+        let dismissed_live = self.hover_portraits(point);
         // `0x517957..0x5179cd`: Options help balloons also dismiss when the
         // pointer leaves the Options panel (`cWinOptions`).
         let dismissed_options = self.controls.options.help.is_some()
@@ -3452,6 +3531,7 @@ impl Hud {
         let left = self.controls.pointer.take().is_some();
         let cam_hovered = self.camera_panel.hovered().is_some();
         self.camera_panel.clear_pointer();
+        self.portrait_tip = None;
         let dismissed = self.dismiss_help();
         left || cam_hovered || dismissed
     }
@@ -3523,6 +3603,94 @@ impl Hud {
         }
     }
 
+    /// What the pointer at `point` does to the live help balloon and to a
+    /// portrait's tip; true if the frame changes.
+    ///
+    /// - An armed tip disarms when the pointer leaves its portrait
+    ///   (`0x5e475c`).
+    /// - A portrait's balloon stays while the pointer is in the portraits'
+    ///   block and closes when it leaves (`0x51f268..0x51f39f` ->
+    ///   `0x50fb7f`). The pointer on another portrait swaps the balloon
+    ///   to that person at once (`0x51f401`).
+    /// - Any other live balloon closes when the pointer leaves the
+    ///   subpanel (`0x51d2ee..0x51d359`).
+    fn hover_portraits(&mut self, point: [i32; 2]) -> bool {
+        let at = hud::portrait_at(&self.items, point).map(|(object, _)| object);
+        if let Some(tip) = self.portrait_tip
+            && !tip.now
+            && at != Some(tip.object)
+        {
+            self.portrait_tip = None;
+        }
+        match self.controls.help {
+            Some(Help::Portrait { object, .. }) => {
+                let [x, y] = point;
+                if !hud::portrait_block(&self.items).is_some_and(|block| block.contains(x, y)) {
+                    self.portrait_tip = None;
+                    self.dismiss_live_help()
+                } else if let Some(other) = at
+                    && other != object
+                {
+                    self.portrait_tip = Some(PortraitTip {
+                        object: other,
+                        point,
+                        armed_us: None,
+                        now: true,
+                    });
+                    true
+                } else {
+                    // Back on the shown portrait, or between portraits: a
+                    // swap queued by an earlier move is dropped.
+                    if self.portrait_tip.is_some_and(|tip| tip.now) {
+                        self.portrait_tip = None;
+                    }
+                    false
+                }
+            }
+            Some(_) => !hud::in_subpanel(&self.items, point) && self.dismiss_live_help(),
+            None => false,
+        }
+    }
+
+    /// Opens an armed portrait tip that is due at `clock_us` (`0x5e3e8d`:
+    /// once the time since the press is over the tip delay, or at once for
+    /// a swap), while the pointer is still on that portrait. The balloon
+    /// (`0x51b891..0x51ba17`) is the person's sign and biography; it
+    /// replaces an open balloon in place (`0x50fbdf`) or opens with the
+    /// fade (`0x50fa95`).
+    fn open_portrait_tip(&mut self, snapshot: &Snapshot, clock_us: u64) {
+        let Some(tip) = self.portrait_tip else {
+            return;
+        };
+        let delay = tip_delay_us(self.controls.options.play.quick_tips);
+        let due = tip.now
+            || tip
+                .armed_us
+                .is_some_and(|armed| clock_us.saturating_sub(armed) > delay);
+        if !due {
+            return;
+        }
+        self.portrait_tip = None;
+        let on_it = hud::portrait_at(&self.items, self.controls.pointer.unwrap_or(tip.point))
+            .is_some_and(|(at, _)| at == tip.object);
+        let Some(resident) = snapshot
+            .residents
+            .iter()
+            .find(|r| r.object == tip.object)
+            .filter(|_| on_it)
+        else {
+            return;
+        };
+        let open = self.controls.help.is_some() || self.controls.options.help.is_some();
+        self.controls.options.help = None;
+        self.controls.help = Some(Help::Portrait {
+            object: tip.object,
+            guid: resident.guid,
+            sign: resident.balloon_sign(),
+        });
+        self.balloon_whoosh(open);
+    }
+
     /// Dismisses any open Options help balloon (`0x517995..0x5179bd` -> `0x50fb7f`)
     /// and plays `UI_whoosh`.
     pub(crate) fn dismiss_options_help(&mut self) -> bool {
@@ -3582,6 +3750,10 @@ impl Hud {
     /// is, `sims_vm::Lot::residential`) as they are at the press, not as
     /// the frame drew them ([`hud::check_press`]).
     pub fn press(&mut self, point: [i32; 2], world: &World, residential: bool) -> Option<Command> {
+        // Any press disarms a portrait's tip timer; a press on a portrait
+        // arms it again below.
+        self.portrait_tip = None;
+        self.pressed_portrait = None;
         // A non-modal dialog takes only the presses on it; any other goes on
         // to what is under it.
         let non_modal = self.has_non_modal_dialog();
@@ -3763,6 +3935,19 @@ impl Hud {
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
         self.controls.apply(&command);
         self.balloon_whoosh(open);
+        // 0x5e4478 -> 0x5e4510: a press on a portrait (tooltip flag 2,
+        // 0x51f0cf) arms its tip timer; hovering alone never does.
+        if let Command::Select { sim } = command
+            && hud::portrait_at(&self.items, point).is_some_and(|(at, _)| at == sim)
+        {
+            self.portrait_tip = Some(PortraitTip {
+                object: sim,
+                point,
+                armed_us: None,
+                now: false,
+            });
+            self.pressed_portrait = Some(sim);
+        }
         Some(command)
     }
 

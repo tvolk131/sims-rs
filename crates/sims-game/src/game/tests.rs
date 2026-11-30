@@ -1051,3 +1051,226 @@ fn the_tutorial_marker_follows_highlights_and_hides_for_clears_modals_and_escape
     game.render();
     assert_eq!(game.marker_cell_drawn, None);
 }
+
+/// The open pack's first family portrait: its person and a point on it.
+fn first_portrait(game: &Game) -> (u16, [i32; 2]) {
+    let item = game
+        .hud
+        .items()
+        .iter()
+        .find(|i| matches!(i.kind, sims_ui::hud::Kind::Portrait { .. }))
+        .expect("a family portrait");
+    let at = [item.rect.x + 10, item.rect.y + 10];
+    let (person, _) = sims_ui::hud::portrait_at(game.hud.items(), at).expect("its person");
+    (person, at)
+}
+
+fn portrait_help(game: &Game) -> Option<u16> {
+    match game.hud.controls.help {
+        Some(sims_ui::balloon::Help::Portrait { object, .. }) => Some(object),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_portraits_tip_opens_once_the_delay_after_a_press_is_over() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    let (person, at) = first_portrait(&game);
+    // Hovering never arms it.
+    game.hover(at);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(portrait_help(&game), None);
+    for (quick, delay_ms) in [(false, 333), (true, 250)] {
+        game.hud.controls.options.play.quick_tips = quick;
+        let _ = game.press(at);
+        let _ = game.release(at);
+        // The press asks for a wakeup to start its timer: the clock before
+        // it can be an idle one's.
+        assert_eq!(game.hud.portrait_tip_due_us(), Some(0));
+        game.advance_while(1, 0, |_| true);
+        let delay = delay_ms * 1_000;
+        assert_eq!(game.hud.portrait_tip_due_us(), Some(delay + 1));
+        assert!(
+            game.next_wake_us(false, 1_000_000)
+                .is_some_and(|us| us <= delay + 1),
+            "the event loop wakes for the tip"
+        );
+        game.advance_while(delay, 0, |_| true);
+        game.render();
+        assert_eq!(portrait_help(&game), None, "open at {delay_ms} ms");
+        assert!(!game.blink_due());
+        game.advance_while(1, 0, |_| true);
+        assert!(game.blink_due(), "the tip's frame is not drawn");
+        game.render();
+        assert_eq!(
+            portrait_help(&game),
+            Some(person),
+            "shut after {delay_ms} ms"
+        );
+        assert!(
+            game.hud
+                .items()
+                .iter()
+                .any(|i| matches!(i.kind, sims_ui::hud::Kind::Balloon(_))),
+            "no balloon drawn"
+        );
+        // The pointer leaving the portraits' block closes it.
+        game.hover([400, 100]);
+        assert_eq!(portrait_help(&game), None);
+        game.hover(at);
+    }
+    // Leaving the portrait before the delay disarms the tip.
+    let _ = game.press(at);
+    let _ = game.release(at);
+    game.hover([400, 100]);
+    game.hover(at);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(portrait_help(&game), None);
+    // So does a dialog in front of the panel, before the timer runs out.
+    let _ = game.press(at);
+    let _ = game.release(at);
+    game.advance_while(1, 0, |_| true);
+    let _ = game.open_help();
+    game.advance_while(1_000_000, 0, |_| true);
+    assert_eq!(game.hud.portrait_tip_due_us(), None);
+    let _ = game.close_help();
+    game.render();
+    assert_eq!(portrait_help(&game), None);
+}
+
+#[test]
+fn a_portraits_tip_times_from_the_first_clock_after_the_press_with_or_without_a_hover() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.hud.controls.options.play.quick_tips = false;
+    game.render();
+    let (person, at) = first_portrait(&game);
+    // A press with no move before it (a touch, or a click as the window
+    // gains focus) still opens its tip.
+    assert_eq!(game.hud.controls.pointer, None);
+    let _ = game.press(at);
+    let _ = game.release(at);
+    // A redraw at the press's clock starts nothing; the first clock that
+    // moves on does, so a long first step is not time after the press.
+    game.render();
+    assert_eq!(game.hud.portrait_tip_due_us(), Some(0));
+    game.advance_while(10_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(portrait_help(&game), None);
+    game.advance_while(333_001, 0, |_| true);
+    game.render();
+    assert_eq!(portrait_help(&game), Some(person));
+}
+
+#[test]
+fn a_swap_queued_between_portraits_is_dropped_back_on_the_shown_one() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.render();
+    let portraits: Vec<(u16, [i32; 2])> = game
+        .hud
+        .items()
+        .iter()
+        .filter(|i| matches!(i.kind, sims_ui::hud::Kind::Portrait { .. }))
+        .map(|i| [i.rect.x + 10, i.rect.y + 10])
+        .filter_map(|at| sims_ui::hud::portrait_at(game.hud.items(), at).map(|(p, _)| (p, at)))
+        .collect();
+    let [(first, a), (second, b), ..] = portraits[..] else {
+        panic!("the open pack's family has fewer than two portraits");
+    };
+    game.hover(a);
+    let _ = game.press(a);
+    let _ = game.release(a);
+    game.advance_while(1, 0, |_| true);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(portrait_help(&game), Some(first));
+    // A to B to A before a frame: B's swap is dropped.
+    game.hover(b);
+    game.hover(a);
+    game.render();
+    assert_eq!(portrait_help(&game), Some(first));
+    // A to B: it swaps at once.
+    game.hover(b);
+    game.render();
+    assert_eq!(portrait_help(&game), Some(second));
+}
+
+#[test]
+fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.render();
+    let selected = game.local_selected_sim().expect("a selected Sim");
+    assert_eq!(game.followed(), None);
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), Some(selected));
+    game.render();
+    let followed_badge = game.hud.items().iter().any(|i| {
+        matches!(
+            i.kind,
+            sims_ui::hud::Kind::Portrait {
+                badge: sims_ui::household::PortraitBadge::Followed,
+                ..
+            }
+        ) && i.command == Some(sims_ui::command::Command::Select { sim: selected })
+    });
+    assert!(followed_badge, "no follow marker on the followed portrait");
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), None, "Enter again stops following");
+    // Someone without a portrait is never followed.
+    assert!(!game.toggle_follow(u16::MAX));
+    assert_eq!(game.followed(), None);
+    // A double-click on a portrait follows that person; a scroll ends it.
+    // Its second press must have reached the portrait.
+    let (person, at) = first_portrait(&game);
+    assert!(!game.double_click(at), "no press reached the portrait");
+    let _ = game.press(at);
+    let _ = game.release(at);
+    assert!(game.double_click(at));
+    assert_eq!(game.followed(), Some(person));
+    let _ = game.apply(Move::Scroll([8, 0]));
+    assert_eq!(game.followed(), None);
+    // A followed person who is gone is no longer followed.
+    game.set_followed(Some(u16::MAX));
+    game.follow_camera();
+    assert_eq!(game.followed(), None);
+    assert_eq!(game.hud.controls.followed, None);
+    // A press something in front took names no portrait.
+    let _ = game.press(at);
+    let _ = game.release(at);
+    let _ = game.open_help();
+    let _ = game.press(at);
+    let _ = game.release(at);
+    let _ = game.close_help();
+    assert!(!game.double_click(at));
+    assert_eq!(game.followed(), None);
+    // Nor does a press a shell window took, which the host marks by
+    // forgetting the last one before it.
+    let _ = game.press(at);
+    let _ = game.release(at);
+    game.forget_pressed_portrait();
+    assert!(!game.double_click(at));
+    assert_eq!(game.followed(), None);
+    // Going back to a save ends the follow: its people are new objects.
+    let saved = game.save().expect("a save");
+    assert!(game.toggle_follow_selected());
+    assert!(game.followed().is_some());
+    game.restore(saved).expect("restored");
+    assert_eq!(game.followed(), None);
+    assert_eq!(game.hud.controls.followed, None);
+}

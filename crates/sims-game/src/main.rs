@@ -1590,7 +1590,7 @@ impl App {
                 }
             }
             LotHotkey::CentreSelectedSim => {
-                if game.centre_on_selected() {
+                if game.toggle_follow_selected() {
                     self.changed(true, true);
                 }
             }
@@ -3148,7 +3148,7 @@ impl ApplicationHandler for App {
                             Session::Starting(_) => {}
                             Session::Standalone { game, .. } => {
                                 let mut out = game.press(point);
-                                if is_double && game.dialog_double_click(point) {
+                                if is_double && game.double_click(point) {
                                     out.redraw = true;
                                 }
                                 self.handle_standalone_outcome(event_loop, out);
@@ -3157,11 +3157,14 @@ impl ApplicationHandler for App {
                                 let out = if is_double && shell.screen() == ScreenKind::FamilyBin {
                                     shell.double_click(point)
                                 } else {
+                                    // Only this press, if it reaches the
+                                    // lot, names a portrait to follow.
+                                    if let Some(g) = shell.game_mut() {
+                                        g.forget_pressed_portrait();
+                                    }
                                     let out = shell.press(point);
                                     let word = is_double
-                                        && shell
-                                            .game_mut()
-                                            .is_some_and(|g| g.dialog_double_click(point));
+                                        && shell.game_mut().is_some_and(|g| g.double_click(point));
                                     if word {
                                         self.handle_shell_outcome(event_loop, out);
                                         self.changed(true, true);

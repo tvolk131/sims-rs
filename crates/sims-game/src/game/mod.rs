@@ -620,6 +620,9 @@ pub struct Game {
     smooth_camera_pan: bool,
     /// Active smooth camera pan toward a Sim's centred origin, if any.
     camera_pan: Option<CameraPan>,
+    /// The person the camera follows (`[0x6f6bac]`, set by `0x586db2`),
+    /// whose portrait shows the follow marker.
+    followed: Option<u16>,
     /// Set whenever `step_camera_pan` advances the camera origin, consumed by
     /// the desktop host loop so the final landing frame always redraws.
     camera_pan_moved: bool,
