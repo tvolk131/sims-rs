@@ -665,6 +665,12 @@ impl Game {
         self.hud.controls.expanded
     }
 
+    /// The live-mode panel the strip shows (`Panel::Needs`, `Panel::Job`,
+    /// etc.), if any.
+    pub fn live_panel(&self) -> Option<sims_ui::command::Panel> {
+        self.hud.controls.panel
+    }
+
     /// Active wall display mode (`Walls::Up`, `Walls::Cutaway`, `Walls::Down`).
     pub fn walls(&self) -> Walls {
         self.view.camera.walls

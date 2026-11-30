@@ -339,12 +339,14 @@ impl House {
     /// Works the panel's numbers out from `world` (0x416622).
     ///
     /// - It walks the rooms by ID and counts those that are indoors
-    ///   (0x46876f) and still marked to be counted (room +0x34,
-    ///   [`sims_sim::rooms::Room::dirty`]); a room the last update
-    ///   counted and left unmarked is left out. Each such room adds its
-    ///   half tiles halved, rounded toward zero (0x46810a), times 9 to
-    ///   the square feet; it is a bedroom if it counted an object of
-    ///   category 4 (room +0x58) and a bathroom if one of 5 to 7 (+0x5c).
+    ///   (0x46876f), whether or not they are marked to be counted again
+    ///   ([`sims_sim::rooms::Room::dirty`], room byte +0x70). The word it
+    ///   tests first (room +0x34) is set when a room is made (0x467077)
+    ///   and again whenever the update counts it (0x466d0a), so every
+    ///   room the lot holds passes. Each room adds its half tiles halved,
+    ///   rounded toward zero (0x46810a), times 9 to the square feet; it is
+    ///   a bedroom if it counted an object of category 4 (room +0x58) and
+    ///   a bathroom if one of 5 to 7 (+0x5c).
     /// - Size is the square feet over the lot family's members (global
     ///   9's family, lot +0x10), through the size curve, or 0 with no
     ///   members (0x4167af).
@@ -368,7 +370,7 @@ impl House {
     pub fn read(world: &World, tuning: &Tuning, kinds: &Kinds) -> Self {
         let mut house = Self::default();
         for room in world.rooms.rooms.values() {
-            if room.outdoors || !room.dirty {
+            if room.outdoors {
                 continue;
             }
             let tiles = room.half_tiles / 2;
@@ -1026,12 +1028,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_facts_count_the_marked_indoor_rooms() {
+    fn the_facts_count_every_indoor_room() {
         let mut world = World::empty();
         world.rooms.rooms.insert(1, room(21, false, true, 1, 0));
         // Halved toward zero: -1 tile.
         world.rooms.rooms.insert(2, room(-3, false, true, 0, 2));
-        // Counted by the last update and not marked again: left out.
+        // Counted by the last update and not marked again: still counted
+        // (the original tests room +0x34, which every live room has set,
+        // not the mark at +0x70).
         world.rooms.rooms.insert(3, room(100, false, false, 1, 1));
         world.rooms.rooms.insert(4, room(100, true, true, 1, 1));
         world.size = 40;
@@ -1053,16 +1057,17 @@ pub(crate) mod tests {
                 house.bathrooms,
                 house.lot
             ),
-            (81, 1, 1, 1)
+            (531, 2, 2, 1)
         );
-        // 81 / 2 = 40.5 square feet a member, 20.25 on the curve; the
+        // 531 / 2 = 265.5 square feet a member, past the curve's end: 50;
+        // the
         // yard's 132 is kept to 100.
         // Nothing counts for Upkeep: 0.
         // No objects: Furnishings weighs 100 on a missing curve, 0.
         // No usage samples: Layout 100 (`0x4166ee`).
         assert_eq!(
             house.ratings,
-            [Some(20), Some(0), Some(100), Some(0), Some(100)]
+            [Some(50), Some(0), Some(100), Some(0), Some(100)]
         );
 
         // No family: Size 0. A negative or unordered yard score: 0.
