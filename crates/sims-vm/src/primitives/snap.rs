@@ -239,7 +239,7 @@ pub(crate) fn place_by_offset(position: [i32; 2], offset: [u32; 2], dir: i32) ->
 }
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("Snap {what} ({at}), which is not ported"))
+    Trap::unsupported(format!("Snap {what} ({at}), which is not ported"))
 }
 
 impl Machine<'_, '_> {
@@ -468,7 +468,7 @@ impl Machine<'_, '_> {
             .get(FACING)
             .copied()
             .map(i32::from)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} has no data word {FACING}")))
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no data word {FACING}")))
     }
 
     /// Flag bit 2's wall test for a place in a slot of `target` (0x45522c
@@ -486,7 +486,7 @@ impl Machine<'_, '_> {
             .data
             .get(FACING)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("object {me} has no data word {FACING}")))?
+            .ok_or_else(|| Trap::invalid(format!("object {me} has no data word {FACING}")))?
             .rem_euclid(8);
         let at = self
             .world
@@ -523,13 +523,13 @@ impl Machine<'_, '_> {
         let room = *me
             .data
             .get(ROOM)
-            .ok_or_else(|| Trap::Invalid(format!("object {} has no data word {ROOM}", self.me)))?;
+            .ok_or_else(|| Trap::invalid(format!("object {} has no data word {ROOM}", self.me)))?;
         let map = usize::try_from(level - 1)
             .ok()
             .and_then(|l| world.rooms.map.get(l))
             .filter(|map| map.len() == 64 * 64)
             .ok_or_else(|| {
-                Trap::Invalid(format!("Snap to level {level}, which has no room map"))
+                Trap::invalid(format!("Snap to level {level}, which has no room map"))
             })?;
         if map[a as usize * 64 + b as usize] != room {
             return Ok(Some(0));

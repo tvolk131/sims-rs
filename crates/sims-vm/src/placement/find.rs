@@ -133,7 +133,7 @@ fn wall_side(world: &World, id: u16) -> Result<u16, Trap> {
     let rules = datum(world, id, word::WALL_RULES)?;
     let facing = datum(world, id, data::FACING)?;
     side_of(rules, facing).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "object {id}'s facing {facing} turns its wall side past the table's four turns \
              (0x4358f1)"
         ))
@@ -286,10 +286,10 @@ fn array(world: &World, id: u16, stride: usize) -> Result<&[u8], Trap> {
     let array = world
         .arrays
         .get(&id)
-        .ok_or_else(|| Trap::Unsupported(format!("the lot has no array {id}")))?;
+        .ok_or_else(|| Trap::unsupported(format!("the lot has no array {id}")))?;
     let size = FULL as usize * FULL as usize * stride;
     if array.stride != stride || array.data.len() != size {
-        return Err(Trap::Invalid(format!("lot array {id} has the wrong shape")));
+        return Err(Trap::invalid(format!("lot array {id} has the wrong shape")));
     }
     Ok(&array.data)
 }
@@ -358,7 +358,7 @@ fn turn(bits: i32, count: u32) -> i32 {
 fn cell(a: i8, b: i8) -> Result<usize, Trap> {
     let (a, b) = (i32::from(a), i32::from(b));
     if !(0..FULL).contains(&a) || !(0..FULL).contains(&b) {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "tile ({a}, {b}) is outside the lot's arrays"
         )));
     }
@@ -378,7 +378,7 @@ fn level_index(level: i32) -> Result<usize, Trap> {
     usize::try_from(level - 1)
         .ok()
         .filter(|&l| l < 2)
-        .ok_or_else(|| Trap::Unsupported(format!("placing an object on level {level}")))
+        .ok_or_else(|| Trap::unsupported(format!("placing an object on level {level}")))
 }
 
 /// A tile's flags, from the level's flag array (arrays 8 and 108; the
@@ -416,7 +416,7 @@ pub(super) fn room(world: &World, a: i8, b: i8, level: i32) -> Result<i16, Trap>
     let map = &world.rooms.map[level_index(level)?];
     map.get(cell(a, b)?)
         .copied()
-        .ok_or_else(|| Trap::Invalid("the lot has no room map".into()))
+        .ok_or_else(|| Trap::invalid("the lot has no room map".into()))
 }
 
 /// The tile the search starts from (0x4349e5 to 0x434a3b): the tile of
@@ -640,7 +640,7 @@ impl Interpreter<'_> {
         };
         let size = i32::from(world.size);
         if size > FULL {
-            return Err(fail(Trap::Unsupported(format!("a lot {size} tiles wide"))));
+            return Err(fail(Trap::unsupported(format!("a lot {size} tiles wide"))));
         }
         let start = start_tile(size, from);
         let start_room = room(world, start[0], start[1], level).map_err(fail)?;
@@ -671,7 +671,7 @@ impl Interpreter<'_> {
         };
         let size = i32::from(world.size);
         if size > FULL {
-            return Err(fail(Trap::Unsupported(format!("a lot {size} tiles wide"))));
+            return Err(fail(Trap::unsupported(format!("a lot {size} tiles wide"))));
         }
         let anywhere = Rules {
             same_room: false,
@@ -1142,7 +1142,7 @@ impl Interpreter<'_> {
         let mode = *world
             .globals
             .get(MODE)
-            .ok_or_else(|| Trap::Invalid(format!("the simulator has no global {MODE}")))?;
+            .ok_or_else(|| Trap::invalid(format!("the simulator has no global {MODE}")))?;
         // Code 3.
         if !person && unlinked && mode == 2 && !target.centre && slots.len() > 1 {
             return Ok(Err(Refusal::Other));
@@ -1161,7 +1161,7 @@ impl Interpreter<'_> {
                     .ok()
                     .filter(|o| world.objects.contains_key(o))
                     .ok_or_else(|| {
-                        Trap::Invalid(format!(
+                        Trap::invalid(format!(
                             "a slot of object {container} holds object {}, which is not there",
                             other.occupant
                         ))
@@ -1188,7 +1188,7 @@ impl Interpreter<'_> {
                 return Ok(Err(Refusal::Collision(None)));
             }
             if !seen.insert(holder) {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "the containers around object {container} form a loop"
                 )));
             }
@@ -1240,7 +1240,7 @@ impl Interpreter<'_> {
             &[]
         };
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::Invalid("object has no definition".into()))?;
+            .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
         let entries: Vec<_> = self
             .program
             .slots(definition.resource, definition.chunk)
@@ -1248,7 +1248,7 @@ impl Interpreter<'_> {
             .filter(|entry| entry.kind == CONTAINER)
             .collect();
         if entries.len() + own.len() + 1 != object.slots.len() {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object {container} keeps {} slots, but its SLOT has {} containers and it \
                  adds {} of its own",
                 object.slots.len(),
@@ -1331,7 +1331,7 @@ impl Interpreter<'_> {
                 return Ok(None);
             }
             if bit(PERSON_CARRIED) {
-                return Err(fail(Trap::Unsupported(
+                return Err(fail(Trap::unsupported(
                     "the collision test of a person whose person word 84 has bit 0 (0x43383f) \
                      is not ported"
                         .into(),
@@ -1365,7 +1365,7 @@ impl Interpreter<'_> {
             while let Some(other) = current {
                 seen += 1;
                 if seen > world.objects.len() {
-                    return Err(fail(Trap::Invalid(
+                    return Err(fail(Trap::invalid(
                         "the objects on a tile link in a loop".into(),
                     )));
                 }
@@ -1432,7 +1432,7 @@ impl Interpreter<'_> {
         let object = world.objects.get(&other).ok_or_else(|| fail(missing()))?;
         if let Some(person) = &object.person {
             let no_room = person.data.get(PERSON_NO_ROOM).copied().ok_or_else(|| {
-                fail(Trap::Invalid(format!(
+                fail(Trap::invalid(format!(
                     "a person has no data word {PERSON_NO_ROOM}"
                 )))
             })?;

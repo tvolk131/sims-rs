@@ -42,7 +42,7 @@ fn changeable(motive: u8) -> bool {
 impl Machine<'_, '_> {
     pub(crate) fn set_motive_change(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Set Motive Change on an object that is not a person: the general primitive \
                  table's handler runs, not the person's (0x45a16f), and it is not ported"
                     .into(),
@@ -74,7 +74,7 @@ impl Machine<'_, '_> {
         self.me_mut()?
             .person
             .as_mut()
-            .ok_or_else(|| Trap::Invalid("a person with no person record".into()))
+            .ok_or_else(|| Trap::invalid("a person with no person record".into()))
     }
 }
 

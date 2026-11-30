@@ -97,7 +97,7 @@ impl Machine<'_, '_> {
                 .locals
                 .get(i)
                 .map(drop)
-                .ok_or_else(|| Trap::Invalid(format!("word {i} out of range"))),
+                .ok_or_else(|| Trap::invalid(format!("word {i} out of range"))),
             _ => self.value(cell).map(drop),
         }
     }

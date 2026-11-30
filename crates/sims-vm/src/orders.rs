@@ -177,10 +177,10 @@ impl Interpreter<'_> {
         let visitor = world
             .objects
             .get(&person)
-            .ok_or_else(|| fail(Trap::Invalid(format!("no object {person}"))))?
+            .ok_or_else(|| fail(Trap::invalid(format!("no object {person}"))))?
             .person
             .as_ref()
-            .ok_or_else(|| fail(Trap::Invalid(format!("object {person} is not a person"))))?
+            .ok_or_else(|| fail(Trap::invalid(format!("object {person} is not a person"))))?
             .data
             .get(person::VISITOR)
             .is_some_and(|&word| word != 0);
@@ -190,7 +190,7 @@ impl Interpreter<'_> {
             .menu_action(person, target, menu, visitor)
             .map_err(fail)?
             .ok_or_else(|| {
-                fail(Trap::Invalid(format!(
+                fail(Trap::invalid(format!(
                     "object {target} has no interaction with menu number {menu}"
                 )))
             })?;
@@ -269,7 +269,7 @@ impl Interpreter<'_> {
             let target = u16::try_from(action.target)
                 .ok()
                 .filter(|t| *t != 0)
-                .ok_or_else(|| Trap::Invalid("a picked action has no target".into()))?;
+                .ok_or_else(|| Trap::invalid("a picked action has no target".into()))?;
             // No entry: the action is not queued (0x45d22a).
             let at_once = machine
                 .table(target)?
@@ -398,7 +398,7 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Invalid(format!("object {me} is not a person")))?
+            .ok_or_else(|| Trap::invalid(format!("object {me} is not a person")))?
             .data;
         let word = |index: usize| data.get(index).copied().unwrap_or(0);
         let pet = word(person::KIND) & 6 != 0;
@@ -477,7 +477,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .and_then(|o| o.person.as_ref())
-            .ok_or_else(|| Trap::Invalid(format!("object {id} is not a person")))?
+            .ok_or_else(|| Trap::invalid(format!("object {id} is not a person")))?
             .data
             .get(person::VISITOR)
             .is_some_and(|&word| word != 0))
@@ -493,7 +493,7 @@ impl Machine<'_, '_> {
             .person
             .as_ref()
             .map(|p| p.active.clone())
-            .ok_or_else(|| Trap::Invalid(format!("object {me} is not a person")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {me} is not a person")))?;
         // The running interaction's entry, in its target's own table
         // (0x41f0ff), read as autonomy reads it.
         let joinable = u16::try_from(running.target)

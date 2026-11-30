@@ -51,7 +51,7 @@ impl Machine<'_, '_> {
         let facing = *object
             .data
             .get(DIRECTION)
-            .ok_or_else(|| Trap::Invalid(format!("object {me} has no data word {DIRECTION}")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {me} has no data word {DIRECTION}")))?;
         // The step's first word goes to +0xf4, which is position[1].
         let [first, second] = step(i32::from(facing));
         let position = [p0.wrapping_add(second), p1.wrapping_add(first)];

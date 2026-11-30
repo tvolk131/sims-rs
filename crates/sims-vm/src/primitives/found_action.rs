@@ -68,7 +68,7 @@ impl Machine<'_, '_> {
         let words = &object
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Unsupported("Gosub Found Action on a non-person".into()))?
+            .ok_or_else(|| Trap::unsupported("Gosub Found Action on a non-person".into()))?
             .data;
         let visitor = words.get(person::VISITOR).is_some_and(|&w| w != 0);
         let menu = i32::from(object.data.get(data::CHOSEN).copied().unwrap_or(0));
@@ -93,7 +93,7 @@ impl Machine<'_, '_> {
         let tree = action.action;
         self.wake(me)?;
         self.enter_on(target, tree, &[0; 4]).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "Gosub Found Action could not push tree {tree:#06x} of object {target}, where \
                  the original yields: {fault}"
             ))

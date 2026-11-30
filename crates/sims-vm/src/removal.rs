@@ -99,7 +99,7 @@ impl Machine<'_, '_> {
             && object.position[..2] == [OFF_LOT, OFF_LOT]
             && leaves_quietly;
         if !simple {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "removing object {id} needs the lot's placement and callback services"
             )));
         }
@@ -170,7 +170,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: id,
                 at: None,
-                trap: Trap::Invalid("an object outside the registration list".into()),
+                trap: Trap::invalid("an object outside the registration list".into()),
             });
         }
         world.empty_table();
@@ -324,7 +324,7 @@ impl Interpreter<'_> {
                 world.room_at([OFF_LOT, OFF_LOT, 1]),
                 Err(RoomError::NoRooms)
             ) {
-                return Err(fail(Trap::Unsupported(
+                return Err(fail(Trap::unsupported(
                     "removing a person before the load has worked the lot's rooms out is not \
                      ported"
                         .into(),
@@ -344,7 +344,7 @@ impl Interpreter<'_> {
                 world.room_at([OFF_LOT, OFF_LOT, 1]),
                 Err(RoomError::NoRooms)
             ) {
-                return Err(fail(Trap::Unsupported(
+                return Err(fail(Trap::unsupported(
                     "removing a tile of a group (0x422d86, from 0x4412a4) before the load has \
                      worked the lot's rooms out is not ported"
                         .into(),
@@ -489,7 +489,7 @@ impl Interpreter<'_> {
                 .and_then(|o| o.multipart.as_ref())
                 .is_none_or(|p| p.parent != 0)
             {
-                return Err(fail(Trap::Invalid(format!(
+                return Err(fail(Trap::invalid(format!(
                     "object {id}'s lead tile {lead} is no lead of a group"
                 ))));
             }
@@ -562,7 +562,7 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get(&id)
-            .ok_or_else(|| fail(Trap::Invalid("the object's Reset deleted it".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("the object's Reset deleted it".into())))?;
         // 0x4410e7: the count is taken once; each slot is read as the walk
         // reaches it.
         for slot in 1..object.slots.len() {
@@ -651,7 +651,7 @@ impl Interpreter<'_> {
         let target = i32::from(id as i16);
         for &other in &world.order {
             let object = world.objects.get_mut(&other).ok_or_else(|| {
-                fail(Trap::Invalid(format!(
+                fail(Trap::invalid(format!(
                     "relationship cleanup (0x44120f) found missing registered object {other}"
                 )))
             })?;
@@ -660,7 +660,7 @@ impl Interpreter<'_> {
             let mut found = None;
             for (place, row) in object.relationships.iter().enumerate() {
                 if row.present == 0 {
-                    return Err(fail(Trap::Invalid(format!(
+                    return Err(fail(Trap::invalid(format!(
                         "object {other}'s relationship row {place} is empty, which the \
                          cleanup (0x464fb1) would read through"
                     ))));
@@ -715,7 +715,7 @@ impl Interpreter<'_> {
             .get(&id)
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
         if object.person.is_some() {
-            return Err(fail(Trap::Unsupported(
+            return Err(fail(Trap::unsupported(
                 "a person resets in its own way (Interpreter::reset_person); this is an \
                  object's reset"
                     .into(),
@@ -1180,10 +1180,10 @@ fn leave_group(world: &mut World, id: u16) -> Result<(), Trap> {
         .objects
         .get(&id)
         .and_then(|o| o.multipart.as_ref())
-        .ok_or_else(|| Trap::Invalid(format!("object {id} is no tile of a group")))?
+        .ok_or_else(|| Trap::invalid(format!("object {id} is no tile of a group")))?
         .parent;
     if parent != 0 {
-        return Err(Trap::Invalid(format!(
+        return Err(Trap::invalid(format!(
             "tile {id} is deleted before its lead {parent}"
         )));
     }
@@ -1192,7 +1192,7 @@ fn leave_group(world: &mut World, id: u16) -> Result<(), Trap> {
     let mut step = || {
         steps = steps
             .checked_sub(1)
-            .ok_or_else(|| Trap::Invalid("the tiles of a group form a loop".into()))?;
+            .ok_or_else(|| Trap::invalid("the tiles of a group form a loop".into()))?;
         Ok::<_, Trap>(())
     };
     let set_lead = |world: &mut World, tile: u16, lead: u16| {
@@ -1200,7 +1200,7 @@ fn leave_group(world: &mut World, id: u16) -> Result<(), Trap> {
             .objects
             .get_mut(&tile)
             .and_then(|o| o.multipart.as_mut())
-            .ok_or_else(|| Trap::Invalid(format!("object {tile} is no tile of a group")))
+            .ok_or_else(|| Trap::invalid(format!("object {tile} is no tile of a group")))
             .map(|part| part.parent = lead as i16)
     };
     if let Some(next) = next {

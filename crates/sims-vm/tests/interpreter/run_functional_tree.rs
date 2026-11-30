@@ -4,7 +4,7 @@
 
 use crate::support::*;
 use sims_formats::execution::ObjectFunction;
-use sims_vm::{Interpreter, Status, Trap};
+use sims_vm::{Interpreter, Status};
 
 /// The lamp's action for function 0 (callback 0x12): sleeps once, then
 /// returns true.
@@ -196,7 +196,10 @@ fn a_missing_stack_object_is_error_0x15() {
     fx.sim_mut().stack[0].stack_object = 77;
     let fault = turn(&mut fx).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Native { code: 0x15, .. }),
+        matches!(
+            fault.trap.kind(),
+            sims_vm::TrapKind::Native { code: 0x15, .. }
+        ),
         "{fault:?}"
     );
 }

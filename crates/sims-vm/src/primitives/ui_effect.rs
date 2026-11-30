@@ -322,7 +322,7 @@ pub(crate) fn can_render_person_portrait(
     }
 
     if overall.is_none() && !defer_unknown_head {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "{caller} of type 0x{guid:08X} (0x4e7824): whether its suit binds HEAD is unknown"
         )));
     }
@@ -386,7 +386,7 @@ impl Machine<'_, '_> {
                 .scratch_ptrs
                 .has(self.me, sims_sim::SCRATCH_PTR_SET)
         {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "UI Effect reading global 34 (0x45412b -> 0x4541d5 writes through null or \
                  stack-corrupting object +0x128)"
                     .into(),
@@ -558,7 +558,7 @@ impl Machine<'_, '_> {
     /// binding.
     pub(crate) fn can_render_portrait(&self, guid: u32, caller: &str) -> Result<bool, Trap> {
         self.portrait_head_status(guid).ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "{caller} of runtime-made type 0x{guid:08X} (0x4e7824): whether the wardrobe \
                  pick binds HEAD is unknown"
             ))
@@ -679,7 +679,7 @@ impl Machine<'_, '_> {
         // 0x440b2d (no household-membership guard in native code).
         let interpreter = self.interpreter();
         let unsupported = |fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "making a person of type 0x{guid:08X} for {caller} (0x4e9652): {fault}"
             ))
         };
@@ -696,7 +696,7 @@ impl Machine<'_, '_> {
             // 0x4e96b7, and 0x4e96c3 returns null without removing it.
             let _ = built.try_create(&mut copy, guid).map_err(unsupported)?;
             if !cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making an object of type 0x{guid:08X} for {caller} (0x4e9652) changed the \
                      refresh pending, which is not ported"
                 )));
@@ -711,7 +711,7 @@ impl Machine<'_, '_> {
             // 0x4e969d: factory returned 0 (e.g. refused pet). Keep any
             // side effects, leave portrait uncached, return.
             if !cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making a person of type 0x{guid:08X} for {caller} (0x4e9652) changed the \
                      refresh pending, which is not ported"
                 )));
@@ -788,7 +788,7 @@ impl Machine<'_, '_> {
             // side effects.
             run.remove_now(&mut lot, id).map_err(unsupported)?;
             if !run_cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making a person of type 0x{guid:08X} for {caller} (0x4e9652) changed the \
                      refresh pending, which is not ported"
                 )));
@@ -809,7 +809,7 @@ impl Machine<'_, '_> {
                     if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
                         || !first.1.same(&next.1)
                     {
-                        return Err(Trap::Unsupported(format!(
+                        return Err(Trap::unsupported(format!(
                             "{caller} puts a person on a tile searched for from the house view's \
                              centre (0x4e96dd, 0x4347f0, 0x4a677c; `Lot::set_view_centre`), and \
                              with no view centre given the placement outcome depends on which tile \
@@ -820,7 +820,7 @@ impl Machine<'_, '_> {
                 first
             }
             crate::placement::PortraitPutPlan::Starts { starts, reason } => {
-                let run_start = |from: [i32; 2]| {
+                let run_start = |from: [i32; 2]| -> Result<_, Trap> {
                     let mut lot = copy.clone();
                     let run_cells = cells.copy();
                     let tile = run_cells
@@ -850,12 +850,12 @@ impl Machine<'_, '_> {
                 let first_lot = crate::both_ways::LotSnapshot::of(&first.0);
                 for &from in &starts[1..] {
                     let Ok(next) = run_start(from) else {
-                        return Err(Trap::Unsupported(reason));
+                        return Err(Trap::unsupported(reason));
                     };
                     if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
                         || !first.1.same(&next.1)
                     {
-                        return Err(Trap::Unsupported(reason));
+                        return Err(Trap::unsupported(reason));
                     }
                 }
                 first

@@ -81,6 +81,135 @@ impl F32 {
     pub const fn is_nan(self) -> bool {
         self.0 == CANONICAL_NAN_BITS
     }
+
+    #[inline]
+    const fn is_subnormal(self) -> bool {
+        (self.0 & 0x7f80_0000) == 0 && (self.0 & 0x007f_ffff) != 0
+    }
+
+    /// Exact conversion from an `i32` when `|value| <= 2^24` (lossless in a
+    /// 24-bit significand); returns `None` when `Ext::from_i32` would keep
+    /// more than 24 significant bits.
+    #[inline]
+    pub const fn try_from_i32(value: i32) -> Option<Self> {
+        if value.unsigned_abs() <= (1 << 24) {
+            Some(Self::from_bits((value as f32).to_bits()))
+        } else {
+            None
+        }
+    }
+
+    /// Absolute value matching `self.ext().abs().to_f32()` (NaN stays canonical).
+    #[inline]
+    pub const fn abs(self) -> Self {
+        if self.is_nan() {
+            Self(CANONICAL_NAN_BITS)
+        } else {
+            Self(self.0 & 0x7fff_ffff)
+        }
+    }
+
+    /// Hardware single-precision square root, bit-exact with
+    /// `self.ext().sqrt().to_f32()`.
+    #[inline]
+    pub fn sqrt(self) -> Self {
+        if self.is_subnormal() {
+            return self.ext().sqrt().to_f32();
+        }
+        let res = Self::from_f32(self.to_f32().sqrt());
+        if res.is_subnormal() {
+            return self.ext().sqrt().to_f32();
+        }
+        res
+    }
+
+    /// Truncates toward zero like [`Ext::to_i32_truncate`] (MSVC `__ftol`).
+    #[inline]
+    pub fn to_i32_truncate(self) -> i32 {
+        let f = self.to_f32();
+        if (-2_147_483_648.0..2_147_483_648.0).contains(&f) {
+            f as i32
+        } else {
+            self.ext().to_i32_truncate()
+        }
+    }
+}
+
+impl Neg for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn neg(self) -> Self {
+        if self.is_nan() {
+            Self(CANONICAL_NAN_BITS)
+        } else {
+            Self(self.0 ^ 0x8000_0000)
+        }
+    }
+}
+
+impl Add for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() + other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() + other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() + other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Sub for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() - other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() - other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() - other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Mul for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() * other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() * other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() * other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Div for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() / other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() / other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() / other.ext()).to_f32();
+        }
+        res
+    }
 }
 
 impl From<u32> for F32 {

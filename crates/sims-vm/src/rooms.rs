@@ -98,6 +98,6 @@ fn room_fault(error: RoomError) -> Fault {
     Fault {
         object: 0,
         at: None,
-        trap: Trap::Invalid(error.to_string()),
+        trap: Trap::invalid(error.to_string()),
     }
 }

@@ -623,7 +623,7 @@ impl Interpreter<'_> {
                             fault: Fault {
                                 object: 0,
                                 at: None,
-                                trap: Trap::Unsupported(msg),
+                                trap: Trap::unsupported(msg),
                             },
                             in_thread: false,
                             then: None,
@@ -737,7 +737,7 @@ impl Interpreter<'_> {
                     let fault = Fault {
                         object: id,
                         at: None,
-                        trap: Trap::Unsupported(format!(
+                        trap: Trap::unsupported(format!(
                             "object {id} has a deferred thread error (0x46d5da -> 0x439a6f)"
                         )),
                     };
@@ -973,7 +973,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: id,
                 at: None,
-                trap: Trap::Unsupported(format!(
+                trap: Trap::unsupported(format!(
                     "person {other} queued for removal in person {id}'s tick outside the \
                      scheduler's pass: its animator's refresh (0x58da12) waits for its own \
                      tick, which no pass here runs"
@@ -1009,7 +1009,7 @@ impl Interpreter<'_> {
                 .taken_off
                 .and_then(|taken_off| taken_off.borrow_mut().remove(&id));
             if pending.is_none() && catch.is_none() {
-                return Err(fail(Trap::Unsupported(format!(
+                return Err(fail(Trap::unsupported(format!(
                     "person {id} starts its tick while queued for removal, with no animator's \
                      refresh worked out as it left the lot: that refresh (0x58da12) depends on \
                      whether the view drew it (animator byte +0x109), which is not kept"
@@ -1035,7 +1035,7 @@ impl Interpreter<'_> {
         let pending = refreshing.into_inner().pending;
         if !ticked {
             if pending.is_some() {
-                return Err(fail(Trap::Unsupported(
+                return Err(fail(Trap::unsupported(
                     "a person that left the lot ends its tick before its \
                      animator's: its animator's refresh at the take-off (0x58da12) is then not \
                      redone at the same clock"
@@ -1136,7 +1136,7 @@ impl Interpreter<'_> {
         let request = word(&person.data, person::REQUEST);
         if request != 0 {
             if (STING..MONEY).contains(&request) {
-                return Err(fail(Trap::Unsupported(format!(
+                return Err(fail(Trap::unsupported(format!(
                     "person word 1 is {request}, which 0x4a69aa shows with the sound \
                      \"sting_char_winner\" (0x4a6a56); not ported"
                 ))));
@@ -1397,7 +1397,7 @@ impl Interpreter<'_> {
                         fault: Fault {
                             object: caller,
                             at: None,
-                            trap: Trap::Unsupported(msg),
+                            trap: Trap::unsupported(msg),
                         },
                         in_thread: false,
                         then: None,
@@ -1449,7 +1449,7 @@ impl Interpreter<'_> {
                         fault: Fault {
                             object: caller,
                             at: None,
-                            trap: Trap::Unsupported(msg),
+                            trap: Trap::unsupported(msg),
                         },
                         in_thread: false,
                         then: None,
@@ -1534,7 +1534,7 @@ impl Interpreter<'_> {
                         let fault = Fault {
                             object: id,
                             at: None,
-                            trap: Trap::Invalid(format!("no definition for GUID 0x{guid:08X}")),
+                            trap: Trap::invalid(format!("no definition for GUID 0x{guid:08X}")),
                         };
                         if let Some(play) = play.as_deref_mut() {
                             update.errors.push(ScriptError {

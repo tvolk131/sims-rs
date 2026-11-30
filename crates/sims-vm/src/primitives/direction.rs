@@ -78,7 +78,7 @@ impl Machine<'_, '_> {
         let to = position(self.frame()?.stack_object, 0x15)?;
         let value = (direction(from, to) as i16).wrapping_add(8) % 8;
         if !writable || matches!(destination, Cell::Motive(..)) {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Get Direction To into a destination with no word behind it, which the \
                  original writes through a null pointer (0x4520c9)"
                     .into(),

@@ -834,32 +834,34 @@ mod tests {
     fn only_what_is_not_ported_falls_back_to_every_entry() {
         // A check tree's fault, as the simulation reports it: the fault
         // inside keeps its trap.
-        let check = |trap: Trap, at: Option<Location>| Trap::CheckTree {
-            routine: None,
-            tree: 0x1012,
-            object: 118,
-            fault: Box::new(sims_vm::Fault {
-                object: 21,
-                at,
-                trap,
-            }),
+        let check = |trap: Trap, at: Option<Location>| {
+            Trap::check_tree(
+                None,
+                0x1012,
+                118,
+                sims_vm::Fault {
+                    object: 21,
+                    at,
+                    trap,
+                },
+            )
         };
         let at = Some(Location {
             tree: 0x1012,
             node: 5,
         });
         let not_ported = [
-            Trap::Unsupported("negative indexed BHAV entry".into()),
-            Trap::Unsupported("check tree 0x2000, which names a primitive".into()),
-            Trap::UnsupportedScope { scope: 12 },
-            Trap::Unimplemented { opcode: 0x50 },
+            Trap::unsupported("negative indexed BHAV entry".into()),
+            Trap::unsupported("check tree 0x2000, which names a primitive".into()),
+            Trap::unsupported_scope(12),
+            Trap::unimplemented(0x50),
         ];
         let failures = [
-            Trap::ErrorBranch,
-            Trap::BudgetExhausted { budget: 1 },
-            Trap::Invalid("object 5 is not a person".into()),
-            Trap::MissingTree { id: 0x1012 },
-            Trap::StackOverflow,
+            Trap::error_branch(),
+            Trap::budget_exhausted(1),
+            Trap::invalid("object 5 is not a person".into()),
+            Trap::missing_tree(0x1012),
+            Trap::stack_overflow(),
         ];
         for trap in not_ported.clone() {
             assert!(unported(&trap), "{trap:?}");

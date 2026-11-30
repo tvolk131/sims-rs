@@ -47,7 +47,7 @@ impl Machine<'_, '_> {
                     .get(&id)
                     .ok_or(Trap::native(10, "missing object"))?;
                 let room = *object.data.get(ROOM).ok_or_else(|| {
-                    Trap::Invalid(format!("object {id} has {} data words", object.data.len()))
+                    Trap::invalid(format!("object {id} has {} data words", object.data.len()))
                 })?;
                 if room == NO_ROOM {
                     return Ok(true);

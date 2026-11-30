@@ -74,7 +74,7 @@ impl Interpreter<'_> {
         let mut seen = std::collections::BTreeSet::new();
         while let Some(current) = tile {
             if !seen.insert(current) {
-                return Err(fail(Trap::Invalid("a group's tiles link in a loop".into())));
+                return Err(fail(Trap::invalid("a group's tiles link in a loop".into())));
             }
             self.tell_neighbours(world, current)?;
             tile = world.next_parts.get(&current).copied();
@@ -109,7 +109,7 @@ impl Interpreter<'_> {
             let facing = *object
                 .data
                 .get(1)
-                .ok_or_else(|| fail(Trap::Invalid(format!("object {id} has no data word 1"))))?;
+                .ok_or_else(|| fail(Trap::invalid(format!("object {id} has no data word 1"))))?;
             let dir = (i32::from(facing) + d) % 8;
             let tile = World::tile(beside(object.position, dir));
             let mut cursor = Cursor::on_tile(world, tile);
@@ -150,7 +150,7 @@ impl Interpreter<'_> {
             .multipart
             .as_ref()
             .ok_or_else(|| {
-                fail(Trap::Invalid(format!(
+                fail(Trap::invalid(format!(
                     "object {id} is not a tile of a group"
                 )))
             })?
@@ -373,7 +373,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
             .objects
             .get_mut(&tile)
             .and_then(|o| o.multipart.as_mut())
-            .ok_or_else(|| Trap::Invalid(format!("object {tile} is not a tile of a group")))?
+            .ok_or_else(|| Trap::invalid(format!("object {tile} is not a tile of a group")))?
             .parent = parent as i16;
         Ok(())
     };
@@ -381,7 +381,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
         .objects
         .get(&id)
         .and_then(|o| o.multipart.as_ref())
-        .ok_or_else(|| Trap::Invalid(format!("object {id} is not a tile of a group")))?
+        .ok_or_else(|| Trap::invalid(format!("object {id} is not a tile of a group")))?
         .parent;
     let mut seen = std::collections::BTreeSet::new();
     if parent == 0 {
@@ -390,7 +390,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
         let mut tile = Some(id);
         while let Some(current) = tile {
             if !seen.insert(current) {
-                return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+                return Err(Trap::invalid("a group's tiles link in a loop".into()));
             }
             if world
                 .objects
@@ -398,7 +398,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
                 .and_then(|o| o.multipart.as_ref())
                 .is_none()
             {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "object {current} is not a tile of a group"
                 )));
             }
@@ -422,7 +422,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
                 .and_then(|o| o.multipart.as_ref())
                 .is_none()
             {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "object {tile} is not a tile of a group"
                 )));
             }
@@ -441,7 +441,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
             if after == id {
                 match id_next {
                     Some(next) if next == id => {
-                        return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+                        return Err(Trap::invalid("a group's tiles link in a loop".into()));
                     }
                     other => {
                         patches.push((before, other));
@@ -450,7 +450,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
                         if let Some(next) = other {
                             require_tile(next)?;
                             if !seen.insert(next) {
-                                return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+                                return Err(Trap::invalid("a group's tiles link in a loop".into()));
                             }
                             before = next;
                             continue;
@@ -460,7 +460,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
                 }
             }
             if !seen.insert(after) {
-                return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+                return Err(Trap::invalid("a group's tiles link in a loop".into()));
             }
             before = after;
         }
@@ -501,7 +501,7 @@ fn unlink_tile(world: &mut World, id: u16) -> Result<(), Trap> {
 /// [`Multipart::offset`]: sims_formats::saved_objects::Multipart::offset
 /// [`Multipart::group`]: sims_formats::saved_objects::Multipart::group
 fn join_group(world: &mut World, other: u16, joining: u16) -> Result<(), Trap> {
-    let not_group = |id: u16| Trap::Invalid(format!("object {id} is not a tile of a group"));
+    let not_group = |id: u16| Trap::invalid(format!("object {id} is not a tile of a group"));
     let lead_of = |world: &World, id: u16| -> Result<u16, Trap> {
         let part = world
             .objects
@@ -523,7 +523,7 @@ fn join_group(world: &mut World, other: u16, joining: u16) -> Result<(), Trap> {
     let mut last = other;
     while let Some(&next) = world.next_parts.get(&last) {
         if !seen.insert(next) {
-            return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+            return Err(Trap::invalid("a group's tiles link in a loop".into()));
         }
         last = next;
     }
@@ -533,7 +533,7 @@ fn join_group(world: &mut World, other: u16, joining: u16) -> Result<(), Trap> {
     let facing = *head
         .data
         .get(1)
-        .ok_or_else(|| Trap::Invalid(format!("object {lead} has no data word 1")))?;
+        .ok_or_else(|| Trap::invalid(format!("object {lead} has no data word 1")))?;
     let base = head
         .multipart
         .as_ref()
@@ -543,7 +543,7 @@ fn join_group(world: &mut World, other: u16, joining: u16) -> Result<(), Trap> {
     let mut seen = std::collections::BTreeSet::new();
     while let Some(current) = tile {
         if !seen.insert(current) {
-            return Err(Trap::Invalid("a group's tiles link in a loop".into()));
+            return Err(Trap::invalid("a group's tiles link in a loop".into()));
         }
         let object = world
             .objects
@@ -555,7 +555,7 @@ fn join_group(world: &mut World, other: u16, joining: u16) -> Result<(), Trap> {
         *object
             .data
             .get_mut(1)
-            .ok_or_else(|| Trap::Invalid(format!("object {current} has no data word 1")))? = facing;
+            .ok_or_else(|| Trap::invalid(format!("object {current} has no data word 1")))? = facing;
         let part = object
             .multipart
             .as_mut()

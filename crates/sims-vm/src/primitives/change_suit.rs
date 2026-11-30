@@ -40,7 +40,7 @@ const ACCESSORIES: u16 = 0x130;
 impl Machine<'_, '_> {
     pub(crate) fn change_suit(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Change Suit/Accessory on an object that is not a person: the general \
                  primitive table handles it, which is not ported"
                     .into(),
@@ -105,7 +105,7 @@ impl Machine<'_, '_> {
         for (i, value) in [(VARIANT, variant), (SUIT, i16::from(index))] {
             *data
                 .get_mut(i)
-                .ok_or_else(|| Trap::Invalid(format!("person data has no word {i}")))? = value;
+                .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))? = value;
         }
         for i in [VARIANT, SUIT] {
             self.world.routing.unknown_words.remove(&(me, i));
@@ -118,7 +118,7 @@ impl Machine<'_, '_> {
     fn known_word(&self, i: usize) -> Result<i16, Trap> {
         let me = self.me;
         if self.world.routing.unknown_words.contains(&(me, i)) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Change Suit reads person {me}'s data word {i}, which is not known"
             )));
         }
@@ -129,7 +129,7 @@ impl Machine<'_, '_> {
             .data
             .get(i)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {i}")))
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))
     }
 
     /// The accessory named by string `index` of table 304 in the global
@@ -172,7 +172,7 @@ pub(crate) fn put_on(
             crate::people::ResolvedSuit::Missing => None,
             crate::people::ResolvedSuit::Unknown => {
                 let errors = &people.suit_errors;
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "accessory {name:?} is put on, but no decoded avatar file names it. {} avatar \
                      files stopped decoding ({})",
                     errors.len(),

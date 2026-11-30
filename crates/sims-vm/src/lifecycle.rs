@@ -1100,10 +1100,7 @@ fn remove_person_cleanly(
     }
     match interpreter.remove_now(world, id) {
         Ok(()) => Ok(()),
-        Err(crate::fault::Fault {
-            trap: crate::fault::Trap::Unsupported(_),
-            ..
-        }) => {
+        Err(ref err) if matches!(err.trap.kind(), crate::fault::TrapKind::Unsupported(_)) => {
             let (people_to_reset, objects_to_reset) =
                 purge_orphaned_person(interpreter, world, id)?;
             for other in people_to_reset {

@@ -3,14 +3,14 @@
 //!
 //! All live-install tests skip cleanly when `SIMS_INSTALL` is unset.
 //! Set `SIMS_SWEEP_REPORT=/path/to/report.md` when running the full sweep to
-//! write a ranked Markdown breakdown of every distinct `Trap::Unsupported` hit.
+//! write a ranked Markdown breakdown of every distinct `sims_vm::TrapKind::Unsupported` hit.
 
 use sims_sim::World;
 use sims_vm::boot::{Frames, Lot, StepError};
 use sims_vm::play::Play;
 use sims_vm::{
     Answer, Interpreter, Player, Shown, ShownSpecialPanel, SpecialPanelRequest,
-    SpecialPanelResponse, SpecialPanels, Stream, TickError, Trap, selected,
+    SpecialPanelResponse, SpecialPanels, Stream, TickError, selected,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -205,7 +205,7 @@ struct LotSweepStats {
     skipped_reason: Option<String>,
 }
 
-/// Normalizes dynamic object IDs in `Trap::Unsupported` messages so identical
+/// Normalizes dynamic object IDs in `sims_vm::TrapKind::Unsupported` messages so identical
 /// root causes group together cleanly.
 fn normalize_unsupported(msg: &str) -> String {
     let mut out = String::with_capacity(msg.len());
@@ -391,7 +391,7 @@ fn sweep_one_lot(
         let entries = match menu_interp.pie_menu(&mut menu_world, actor, obj_id) {
             Ok(entries) => entries,
             Err(fault) => {
-                if let Trap::Unsupported(msg) = &fault.trap {
+                if let sims_vm::TrapKind::Unsupported(msg) = fault.trap.kind() {
                     stats.pie_menu_unsupported += 1;
                     record_unsupported(
                         format!("[pie_menu] {}", normalize_unsupported(msg)),
@@ -454,15 +454,15 @@ fn sweep_one_lot(
                     interp.character_names = Some(&character_names);
 
                     if let Err(fault) = interp.pick(&mut world, actor, entry.action.clone()) {
-                        match &fault.trap {
-                            Trap::Unsupported(msg) => {
+                        match fault.trap.kind() {
+                            sims_vm::TrapKind::Unsupported(msg) => {
                                 res.unsupported_hits += 1;
                                 res.unsupported_events.push((
                                     format!("[pick] {}", normalize_unsupported(msg)),
                                     format!("{label} | {obj_name} | {entry_label} | {fault}"),
                                 ));
                             }
-                            Trap::Native { .. } => res.native_faults += 1,
+                            sims_vm::TrapKind::Native { .. } => res.native_faults += 1,
                             _ => res.invalid_faults += 1,
                         }
                         continue;
@@ -481,8 +481,8 @@ fn sweep_one_lot(
                             Some(&mut play),
                         );
                         for err in &update.errors {
-                            match &err.fault.trap {
-                                Trap::Unsupported(msg) => {
+                            match err.fault.trap.kind() {
+                                sims_vm::TrapKind::Unsupported(msg) => {
                                     hit_unsupported = true;
                                     res.unsupported_hits += 1;
                                     res.unsupported_events.push((
@@ -494,7 +494,7 @@ fn sweep_one_lot(
                                     ));
                                     break;
                                 }
-                                Trap::Native { .. } => hit_native = true,
+                                sims_vm::TrapKind::Native { .. } => hit_native = true,
                                 _ => hit_invalid = true,
                             }
                         }
@@ -504,8 +504,8 @@ fn sweep_one_lot(
                         match tick_res {
                             Ok(_) => {}
                             Err(TickError::Fault(fault)) => {
-                                match &fault.trap {
-                                    Trap::Unsupported(msg) => {
+                                match fault.trap.kind() {
+                                    sims_vm::TrapKind::Unsupported(msg) => {
                                         hit_unsupported = true;
                                         res.unsupported_hits += 1;
                                         res.unsupported_events.push((
@@ -515,7 +515,7 @@ fn sweep_one_lot(
                                             ),
                                         ));
                                     }
-                                    Trap::Native { .. } => hit_native = true,
+                                    sims_vm::TrapKind::Native { .. } => hit_native = true,
                                     _ => hit_invalid = true,
                                 }
                                 break;
@@ -770,8 +770,8 @@ fn goth_magic_hole_opens_kind13_special_panel_cleanly() {
             Ok(u) => {
                 for err in &u.errors {
                     assert!(
-                        !matches!(err.fault.trap, Trap::Unsupported(_)),
-                        "Magic Hole must not hit Trap::Unsupported at tick {tick}: {}",
+                        !matches!(err.fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+                        "Magic Hole must not hit sims_vm::TrapKind::Unsupported at tick {tick}: {}",
                         err.fault
                     );
                 }
@@ -924,8 +924,8 @@ fn core_interactive_objects_on_goth_and_newbies_avoid_unsupported() {
                         interp.lot_update_kept(&mut world, &tuning, &mut player, Some(&mut play));
                     for err in &u.errors {
                         assert!(
-                            !matches!(err.fault.trap, Trap::Unsupported(_)),
-                            "{rel_house} {label} '{entry_label}' hit Trap::Unsupported at tick {tick}: {}",
+                            !matches!(err.fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+                            "{rel_house} {label} '{entry_label}' hit sims_vm::TrapKind::Unsupported at tick {tick}: {}",
                             err.fault
                         );
                     }
@@ -945,7 +945,7 @@ fn core_interactive_objects_on_goth_and_newbies_avoid_unsupported() {
         "expected broad coverage on Goth + Newbies; tested {objects_tested} objects, {entries_tested} entries"
     );
     eprintln!(
-        "Verified {objects_tested} clickable catalog objects ({entries_tested} interactions) on Goth + Newbies with 0 Trap::Unsupported (special panels triggered: {special_panels_seen:?})"
+        "Verified {objects_tested} clickable catalog objects ({entries_tested} interactions) on Goth + Newbies with 0 sims_vm::TrapKind::Unsupported (special panels triggered: {special_panels_seen:?})"
     );
 }
 
@@ -1037,8 +1037,8 @@ fn studio_town_house81_celebrity_pooled_stars_and_downtown_house21_bar_avoid_uns
                 interp.lot_update_kept(&mut world, &tuning, &mut player, Some(&mut play));
             for err in &u.errors {
                 assert!(
-                    !matches!(err.fault.trap, Trap::Unsupported(_)),
-                    "House81 0xFD4FB8E4 hit Trap::Unsupported at tick {tick}: {}",
+                    !matches!(err.fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+                    "House81 0xFD4FB8E4 hit sims_vm::TrapKind::Unsupported at tick {tick}: {}",
                     err.fault
                 );
             }
@@ -1172,8 +1172,8 @@ fn studio_town_house81_celebrity_pooled_stars_and_downtown_house21_bar_avoid_uns
                     interp.lot_update_kept(&mut world, &tuning, &mut player, Some(&mut play));
                 for err in &u.errors {
                     assert!(
-                        !matches!(err.fault.trap, Trap::Unsupported(_)),
-                        "House21 bar 0x{guid:08X} hit Trap::Unsupported at tick {tick}: {}",
+                        !matches!(err.fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+                        "House21 bar 0x{guid:08X} hit sims_vm::TrapKind::Unsupported at tick {tick}: {}",
                         err.fault
                     );
                 }
@@ -1329,7 +1329,7 @@ fn run_sweep_suite(
 
     let _ = writeln!(
         report,
-        "\n## Ranked Distinct `Trap::Unsupported` Hits ({} distinct)\n",
+        "\n## Ranked Distinct `sims_vm::TrapKind::Unsupported` Hits ({} distinct)\n",
         ranked.len()
     );
     for (rank, (msg, bucket)) in ranked.iter().enumerate() {
@@ -1421,15 +1421,15 @@ fn complete_collection_interactive_object_sweep() {
     );
     assert_eq!(
         tot_unsup, 0,
-        "expected 0 Trap::Unsupported hits across all swept Complete Collection lots; see report"
+        "expected 0 sims_vm::TrapKind::Unsupported hits across all swept Complete Collection lots; see report"
     );
     assert_eq!(
         tot_pie, 0,
-        "expected 0 pie_menu Trap::Unsupported hits across all swept Complete Collection lots"
+        "expected 0 pie_menu sims_vm::TrapKind::Unsupported hits across all swept Complete Collection lots"
     );
     assert!(
         buckets.is_empty(),
-        "expected 0 distinct Trap::Unsupported buckets across all swept Complete Collection lots"
+        "expected 0 distinct sims_vm::TrapKind::Unsupported buckets across all swept Complete Collection lots"
     );
 }
 
@@ -1488,11 +1488,11 @@ fn deep_expansion_600_tick_sweep() {
         .sum();
     assert_eq!(
         tot_pie, 0,
-        "expected 0 pie_menu Trap::Unsupported hits across 600-tick deep expansion sweep"
+        "expected 0 pie_menu sims_vm::TrapKind::Unsupported hits across 600-tick deep expansion sweep"
     );
     assert_eq!(
         non_presentation_unsupported, 0,
-        "expected 0 non-presentation Trap::Unsupported hits across 600-tick deep expansion sweep; see report"
+        "expected 0 non-presentation sims_vm::TrapKind::Unsupported hits across 600-tick deep expansion sweep; see report"
     );
     assert!(
         tot_unsup <= 10,

@@ -3,7 +3,6 @@
 
 use crate::support::*;
 use sims_formats::behavior::{Behavior, Instruction, Interaction, InteractionTable};
-use sims_vm::Trap;
 
 pub const WIDGET: u32 = 0x3333;
 /// The widget's Init and Main trees.
@@ -336,7 +335,10 @@ fn types_with_factories_of_their_own_are_refused() {
         let (mut fx, file) = widgets();
         change(fx.words(file));
         let fault = create(&mut fx, WIDGET).unwrap_err();
-        assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+            "{fault}"
+        );
         // Nothing was registered.
         assert_eq!(fx.world.order, [LAMP, SIM]);
         assert_eq!(fx.world.objects.len(), 2);
@@ -355,8 +357,8 @@ fn types_with_factories_of_their_own_are_refused() {
     // A GUID with no definition.
     let (mut fx, _) = widgets();
     assert!(matches!(
-        create(&mut fx, 0x7777).unwrap_err().trap,
-        Trap::Invalid(_)
+        create(&mut fx, 0x7777).unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Invalid(_)
     ));
 }
 
@@ -379,7 +381,10 @@ fn a_type_needs_a_main_tree_that_takes_at_most_four_arguments() {
         ),
     );
     let fault = create(&mut fx, WIDGET).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
 }
 
 /// Create New Object Instance (opcode 42) of the widget, off the lot

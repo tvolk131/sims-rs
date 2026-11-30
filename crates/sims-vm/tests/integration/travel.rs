@@ -62,9 +62,9 @@ fn step_strict(lot: &mut sims_vm::boot::Lot, ticks: u32, label: &str) {
 /// verifying:
 /// 1. Every tick succeeds without halting (`step_play` returns `Ok`).
 /// 2. Any caught per-object script error is strictly an unported VM trap
-///    (`Trap::unported()`, i.e. `Trap::Unsupported`, `Trap::UnsupportedScope`
-///    such as Studio Town scope 38, or `Trap::Unimplemented`), with ZERO
-///    `Trap::Invalid`, `Trap::Native`, `Trap::BudgetExhausted`, or corrupted-
+///    (`Trap::unported()`, i.e. `sims_vm::TrapKind::Unsupported`, `sims_vm::TrapKind::UnsupportedScope`
+///    such as Studio Town scope 38, or `sims_vm::TrapKind::Unimplemented`), with ZERO
+///    `sims_vm::TrapKind::Invalid`, `sims_vm::TrapKind::Native`, `sims_vm::TrapKind::BudgetExhausted`, or corrupted-
 ///    object faults.
 /// 3. Both `lot.ticks()` and `lot.world().ticks` advance cleanly.
 fn step_community(lot: &mut sims_vm::boot::Lot, ticks: u32, label: &str) {

@@ -339,7 +339,7 @@ impl Machine<'_, '_> {
             .data
             .get(ROOM)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("object {id} has no data word {ROOM}")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no data word {ROOM}")))?;
         Ok(Some(StackObject {
             id,
             position: object.position,
@@ -432,7 +432,7 @@ impl Machine<'_, '_> {
         let dynamic = self.dynamic_group(created)?;
         let position = if let Some(container) = dst.container {
             let Some(host) = self.world.objects.get(&container) else {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Create New Object Instance mode {mode}: object {created}'s Init removed its \
                      container {container}, which the original reads after it is freed"
                 )));
@@ -495,7 +495,7 @@ impl Machine<'_, '_> {
                 if let Some(tree) = self
                     .program
                     .named_tree(owner, INIT_VISITOR_TREE)
-                    .map_err(Trap::Unsupported)?
+                    .map_err(Trap::unsupported)?
                     && let Err(fault) = self.interpreter().call_as(
                         self.world,
                         created,
@@ -521,8 +521,8 @@ impl Machine<'_, '_> {
                     // the failed "init visitor" frame can never resume.
                     let flag_conflict = flags & (PASS_ME_AND_STACK | TEMP_0_TO_NEW)
                         == (PASS_ME_AND_STACK | TEMP_0_TO_NEW);
-                    let native_error =
-                        !fault.trap.unported() && !matches!(fault.trap, Trap::Invalid(_));
+                    let native_error = !fault.trap.unported()
+                        && !matches!(fault.trap.kind(), crate::fault::TrapKind::Invalid(_));
                     if !(flag_conflict && native_error) {
                         return Err(fault.unsupported_in(format!(
                             "Create New Object Instance: the \"init visitor\" tree \
@@ -560,7 +560,7 @@ impl Machine<'_, '_> {
                 let word = match bottom.parameters.first_mut() {
                     Some(word) => word,
                     None => bottom.locals.first_mut().ok_or_else(|| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "Create New Object Instance flag 0x02 writing past the bottom \
                              frame of object {created}, which has no argument or local \
                              (0x44e8d1)"
@@ -576,7 +576,7 @@ impl Machine<'_, '_> {
                 .me()?
                 .temps
                 .first()
-                .ok_or(Trap::Invalid("an object with no temps".into()))?;
+                .ok_or(Trap::invalid("an object with no temps".into()))?;
             let object = self
                 .world
                 .objects
@@ -588,7 +588,7 @@ impl Machine<'_, '_> {
                 let word = match bottom.parameters.first_mut() {
                     Some(word) => word,
                     None => bottom.locals.first_mut().ok_or_else(|| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "Create New Object Instance flag 0x10 writing past the bottom \
                              frame of object {created}, which has no argument or local \
                              (0x44e90c)"
@@ -670,7 +670,7 @@ impl Machine<'_, '_> {
         let mut seen = BTreeSet::new();
         while let Some(id) = cursor.current() {
             if !seen.insert(id) {
-                return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+                return Err(Trap::invalid("the objects on a tile link in a loop".into()));
             }
             let object = self
                 .world
@@ -717,7 +717,7 @@ impl Machine<'_, '_> {
             .and_then(|map| map.get(a as usize * 64 + b as usize))
             .copied()
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Create New Object Instance reading the room of tile ({a}, {b}) on level \
                      {level}, which has no room map"
                 ))

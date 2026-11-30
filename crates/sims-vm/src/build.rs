@@ -1629,7 +1629,7 @@ fn apply_cell_diffs(
         return Err(Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid(format!("invalid build level {level}")),
+            trap: Trap::invalid(format!("invalid build level {level}")),
         });
     }
     let level_idx = usize::from(level - 1);
@@ -1637,7 +1637,7 @@ fn apply_cell_diffs(
         let walls = world.arrays.get_mut(&WALLS[level_idx]).ok_or(Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid("missing wall array".into()),
+            trap: Trap::invalid("missing wall array".into()),
         })?;
         for &(idx, before, after) in wall_changes {
             let off = idx * WALL_CELL;
@@ -1651,7 +1651,7 @@ fn apply_cell_diffs(
         let floors = world.arrays.get_mut(&FLOORS[level_idx]).ok_or(Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid("missing floor array".into()),
+            trap: Trap::invalid("missing floor array".into()),
         })?;
         for &(idx, before, after) in floor_changes {
             let off = idx * 2;
@@ -1678,7 +1678,7 @@ impl Interpreter<'_> {
         };
         let id = (1..=i16::MAX as u16)
             .find(|id| !world.objects.contains_key(id))
-            .ok_or_else(|| fail(0, Trap::Unsupported("no unused object ID".into())))?;
+            .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
         let mut machine = self.machine(world, id, 0, false);
         let words = machine
             .construct_tile_cursor(WALL_CURSOR_GUID, None)
@@ -1787,7 +1787,7 @@ impl Interpreter<'_> {
         world.rebuild_rooms().map_err(|e| Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid(e.to_string()),
+            trap: Trap::invalid(e.to_string()),
         })?;
         self.assign_rooms(world)?;
         self.update_rooms(world, 0)?;
@@ -4112,7 +4112,7 @@ fn apply_terrain_diffs(
         let heights = world.arrays.get_mut(&HEIGHTS_ARRAY).ok_or(Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid("missing terrain heights array".into()),
+            trap: Trap::invalid("missing terrain heights array".into()),
         })?;
         for &(idx, before, after) in height_changes {
             let off = idx * 4;
@@ -4126,7 +4126,7 @@ fn apply_terrain_diffs(
         let grass = world.arrays.get_mut(&GRASS_ARRAY).ok_or(Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid("missing grass array".into()),
+            trap: Trap::invalid("missing grass array".into()),
         })?;
         for &(idx, before, after) in grass_changes {
             let val = if forward { after as u8 } else { before as u8 };
@@ -4281,7 +4281,7 @@ fn apply_byte_array_diffs(
     let arr = world.arrays.get_mut(&array_id).ok_or(Fault {
         object: 0,
         at: None,
-        trap: Trap::Invalid(format!("missing lot array {array_id}")),
+        trap: Trap::invalid(format!("missing lot array {array_id}")),
     })?;
     for &(idx, before, after) in changes {
         let val = if forward { after } else { before };

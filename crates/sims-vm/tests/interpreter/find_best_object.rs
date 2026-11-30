@@ -248,7 +248,7 @@ fn a_check_tree_that_changes_the_object_list_traps_even_when_it_fails() {
     set_check(&mut fx, file, 0x12, CREATE);
     let fault = run(&mut fx, find(0, 0, 0)).unwrap_err();
     assert!(
-        matches!(fault.trap, sims_vm::Trap::Unsupported(ref m) if m.contains("object list")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("object list")),
         "{fault}"
     );
 }

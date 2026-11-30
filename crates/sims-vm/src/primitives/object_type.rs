@@ -34,7 +34,7 @@ impl Machine<'_, '_> {
             .program
             .libraries
             .get(&definition.resource)
-            .ok_or_else(|| Trap::Invalid("the object's file is not linked".into()))?;
+            .ok_or_else(|| Trap::invalid("the object's file is not linked".into()))?;
         let master = library
             .definition_order
             .iter()
@@ -43,7 +43,7 @@ impl Machine<'_, '_> {
             .ok_or_else(|| {
                 // The old prototype failed here too; what the original does
                 // with a group that has no catalog master is unverified.
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "multi-tile group {group} of GUID 0x{:08X} has no catalog master",
                     object.guid
                 ))

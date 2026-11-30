@@ -128,7 +128,7 @@ impl Interpreter<'_> {
             .get(&id)
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| fail(Trap::Invalid("object has no definition".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
         let tree = self
             .program
             .libraries
@@ -149,7 +149,7 @@ impl Interpreter<'_> {
             && !(crate::both_ways::same_lot(&lot, world)
                 && cells.same(&crate::both_ways::Cells::of(self)))
         {
-            return Err(fail(Trap::Unsupported(format!(
+            return Err(fail(Trap::unsupported(format!(
                 "object {id}'s function {function} (tree {tree}) changed the lot or the machine's \
                  cells while a dialog's portrait searched for a tile from every start (0x4347f0): \
                  which the original runs depends on the house view's centre (0x4a677c)"
@@ -217,7 +217,7 @@ impl Interpreter<'_> {
                     .ok_or_else(|| Fault {
                         object: id,
                         at: None,
-                        trap: Trap::Unsupported("an object was deleted during its visit".into()),
+                        trap: Trap::unsupported("an object was deleted during its visit".into()),
                     })
             });
             match result {

@@ -12,7 +12,6 @@ use crate::factory::WIDGET;
 use crate::find_location::{create as create_at_local, placeable};
 use crate::support::*;
 use sims_formats::execution::Slot;
-use sims_vm::Trap;
 
 const CREATE: u16 = 42;
 /// The lamp's SLOT chunk.
@@ -597,7 +596,9 @@ fn flag_0x10_with_no_argument_writes_the_first_local_or_fails_loudly() {
     assert!(bottom.parameters.is_empty());
     assert_eq!(bottom.locals, [42, 0]);
     let (_, _, result) = run(0);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x44e90c")),);
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x44e90c")),
+    );
 }
 
 /// Gives the lamp `count` empty container slots at its centre, height 1.
@@ -866,7 +867,9 @@ fn flag_0x02_passes_me_and_caller_stack_object_to_new_bottom_frame() {
         ),
     );
     let result = create(&mut fx, 6, 0x02, SIM as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x44e8d1")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x44e8d1"))
+    );
 
     // Combined with flag 0x10: raises native error 0x36 (0x44e88c) AFTER
     // creation and placement without overwriting the caller's stack object,
@@ -919,7 +922,7 @@ fn flag_0x02_passes_me_and_caller_stack_object_to_new_bottom_frame() {
     fx.add(file, 4099, yielding_init_visitor());
     let fault = create_guid(&mut fx, 0, 5, 0x04, record).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x44f")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x44f")),
         "{fault}"
     );
     // With 0x16, caller receives 0x36 and the visitor is marked CHECK_ERROR
@@ -1096,7 +1099,9 @@ fn mode_4_with_person_or_multitile_group_follows_common_tail() {
     fx.words(file)[9] = 2;
     let before = ids(&fx);
     let result = create(&mut fx, 4, 0, LAMP as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("skeleton")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("skeleton"))
+    );
     assert_eq!(ids(&fx), before);
 
     // A multi-tile group master created in a container slot is refused by
@@ -1265,7 +1270,10 @@ fn mode_9_facing_minus_one_skips_wall_check() {
         );
         fx.run_with(LAMP, 4096, 0, &[], 1000)
     };
-    assert!(matches!(trap(run_level_3(-4)), Trap::Unsupported(_)));
+    assert!(matches!(
+        trap(run_level_3(-4)),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
     assert_eq!(run_level_3(-5), Ok(false));
 }
 
@@ -1278,7 +1286,7 @@ fn flag_0x01_stops_at_first_matching_object_before_malformed_links() {
     assert_eq!(create(&mut fx, 5, 0, 0), Ok(true));
     let first = new_object(&fx, &before);
     // Corrupt the link chain *after* `first` so walking past `first` would
-    // fail with Trap::Invalid (a slot-0 child with no back-link).
+    // fail with sims_vm::TrapKind::Invalid (a slot-0 child with no back-link).
     fx.world.objects.get_mut(&first).unwrap().slots[0].object = SIM as i16;
     fx.sim_mut().data[26] = 0;
     let after_first = ids(&fx);

@@ -175,7 +175,7 @@ impl Machine<'_, '_> {
             49 => self.notify()?.into(),
             50 => self.action_string(operands)?.into(),
             51 => self.manage_inventory(operands)?.into(),
-            opcode => return Err(Trap::Unimplemented { opcode }),
+            opcode => return Err(Trap::unimplemented(opcode)),
         })
     }
 }

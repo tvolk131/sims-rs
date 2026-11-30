@@ -114,7 +114,7 @@ impl Interpreter<'_> {
         {
             return Err(fail(
                 0,
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "0x440dd5: the person type 0x{guid:08X} is a pet ({:?}) and the \
                      installed-expansions mask 0x{:04X} has neither Unleashed (0x20) nor \
                      Makin' Magic (0x80), so the factory makes no person; what its caller does \
@@ -142,7 +142,7 @@ impl Interpreter<'_> {
         {
             return Err(fail(
                 0,
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "0x440dd5: the person type 0x{guid:08X} is a pet ({:?}) and the \
                      installed-expansions mask 0x{:04X} has neither Unleashed (0x20) nor \
                      Makin' Magic (0x80), so the factory makes no person; what its caller does \
@@ -303,7 +303,7 @@ impl Interpreter<'_> {
         };
         let id = (1..=i16::MAX as u16)
             .find(|id| !world.objects.contains_key(id))
-            .ok_or_else(|| fail(0, Trap::Unsupported("no unused object ID".into())))?;
+            .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
         let factory = Interpreter {
             making_person: Some(id),
             ..inner
@@ -336,7 +336,7 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get_mut(&id)
-            .ok_or_else(|| fail(id, Trap::Invalid("the new person was deleted".into())))?;
+            .ok_or_else(|| fail(id, Trap::invalid("the new person was deleted".into())))?;
         object.data[41] = words[word::PRICE];
         object.set_flags(1, true);
         // The factory's end announces the new object (signal 0xe2,
@@ -434,7 +434,7 @@ impl Interpreter<'_> {
         let tuning = self
             .program
             .motive_tuning()
-            .map_err(|e| fail(Trap::Unsupported(e.to_string())))?;
+            .map_err(|e| fail(Trap::unsupported(e.to_string())))?;
         let guid = world
             .objects
             .get(&id)
@@ -486,7 +486,7 @@ impl Interpreter<'_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or_else(|| fail(Trap::Invalid("the new person's Init deleted it".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("the new person's Init deleted it".into())))?;
         if person.data[person::NO_ATTACH] == 0x7ae {
             person.data[person::NO_ATTACH] = 0;
         } else {
@@ -507,9 +507,9 @@ impl Interpreter<'_> {
         }
         if !world
             .reset_animator(id)
-            .map_err(|e| fail(Trap::Unsupported(e)))?
+            .map_err(|e| fail(Trap::unsupported(e)))?
         {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "a new person without an animator".into(),
             )));
         }
@@ -553,7 +553,7 @@ pub(crate) fn visitor_pass(
     let family = i32::from(world.globals.get(9).copied().unwrap_or(0));
     let members: Vec<u32> = if family == 0 {
         let Some(members) = family_zero_members(active_family, world) else {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "0x42a2b4: the visitor pass with global 9 at 0: which family the game holds \
                  (game +0x10) is not kept"
                     .into(),
@@ -567,7 +567,7 @@ pub(crate) fn visitor_pass(
             .find(|f| f.id == family)
             .map(|f| f.members.clone())
             .ok_or_else(|| {
-                Trap::Invalid(format!("global 9 names family {family}, which is gone"))
+                Trap::invalid(format!("global 9 names family {family}, which is gone"))
             })?
     };
     let residential = residential(program, world);

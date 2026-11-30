@@ -171,7 +171,7 @@ fn upstairs_the_head_is_measured_from_the_raised_model() {
 fn upstairs_with_the_view_turned_fails_loudly() {
     let fault = heading_on(2, 1).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Unsupported(m) if m.contains("0x5c3a20")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x5c3a20")),
         "{fault}"
     );
 }
@@ -285,7 +285,7 @@ fn a_bone_no_layer_turns_fails_loudly() {
         .insert("test", clip("clip", &[("ARM", AT_REST)]));
     let fault = draw(fx).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Unsupported(m) if m.contains("turned by no layer")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("turned by no layer")),
         "{fault}"
     );
 }
@@ -307,7 +307,7 @@ fn a_bone_no_layer_moves_is_at_rest_until_a_layer_has_moved_it() {
         .insert(SIM, ["HEAD".to_owned()].into());
     let fault = draw(fx).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Unsupported(m)
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m)
             if m.contains("0x598226") && m.contains("\"HEAD\"")),
         "{fault}"
     );
@@ -357,7 +357,7 @@ fn a_filled_base_slot_with_no_layer_kept_is_a_broken_state() {
     fx.world.base_layers.clear();
     let fault = draw(fx).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Invalid(m) if m.contains("base slot")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(m) if m.contains("base slot")),
         "{fault}"
     );
 }
@@ -377,7 +377,7 @@ fn a_head_looking_at_a_person_queued_for_removal_fails_loudly() {
     fx.world.removals.push(OTHER);
     let fault = draw(fx).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Unsupported(m) if m.contains("queued for removal")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("queued for removal")),
         "{fault}"
     );
 }
@@ -431,7 +431,7 @@ fn a_head_looking_at_itself_queued_for_removal_fails_loudly() {
     fx.world.removals.push(SIM);
     let fault = draw(fx).unwrap_err();
     assert!(
-        matches!(&fault.trap, sims_vm::Trap::Unsupported(m)
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m)
             if m.contains("looks at itself") && m.contains("0x58da12")),
         "{fault}"
     );

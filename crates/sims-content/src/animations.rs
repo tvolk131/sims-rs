@@ -125,12 +125,28 @@ impl Track {
 type StridesKey = (String, String, usize, String);
 type StridesEntry = (u64, Vec<Bone>, [u32; 2]);
 
+#[derive(Debug, Clone)]
+enum ResolvedClip {
+    /// Winning clip on the search path whose `.cfp` sample file is present.
+    Ready(Arc<Clip>),
+    /// Winning clip on the search path, but its `.cfp` sample file is missing.
+    MissingSamples { skill: String },
+    /// Two files define the clip differently and search-path order cannot decide.
+    Conflict { file: String, other: String },
+    /// Key exists with an empty definition map.
+    Empty,
+}
+
 /// Every clip of the animation files, by name.
 #[derive(Debug, Default)]
 pub struct Animations {
     /// Each name's definitions, one per file that defines it, by the file's
     /// location relative to the install.
-    clips: BTreeMap<String, BTreeMap<String, Clip>>,
+    clips: BTreeMap<String, BTreeMap<String, Arc<Clip>>>,
+    /// Pre-resolved clip lookup per exact clip name, built once at load time
+    /// so [`Animations::clip`] avoids per-tick search-path resolution, deep
+    /// `Clip`/`Channel` equality checks, and sample presence lookups.
+    resolved: BTreeMap<String, ResolvedClip>,
     /// ASCII-lowercase index over `clips` keys (kept sorted in `BTreeMap` key
     /// order) so case-insensitive fallback in [`Animations::clip`] is `O(log n)`
     /// instead of scanning every clip linearly.
@@ -152,6 +168,7 @@ impl Clone for Animations {
     fn clone(&self) -> Self {
         Self {
             clips: self.clips.clone(),
+            resolved: self.resolved.clone(),
             by_lower: self.by_lower.clone(),
             samples: self.samples.clone(),
             revision: self.revision,
@@ -370,14 +387,49 @@ impl Animations {
                             .clips
                             .entry(clip.name.clone())
                             .or_default()
-                            .insert(location.clone(), clip);
+                            .insert(location.clone(), Arc::new(clip));
                     }
                 }
                 Decoded::Skip => {}
             }
         }
+        animations.rebuild_resolved();
         animations.revision = animations.revision.wrapping_add(1);
         Ok(animations)
+    }
+
+    fn resolve_definitions(&self, definitions: &BTreeMap<String, Arc<Clip>>) -> ResolvedClip {
+        match Self::first_on_search_path(definitions) {
+            Ok(Some(clip)) => {
+                if with_ascii_lowercase(&clip.skill, |lower| self.samples.contains_key(lower)) {
+                    ResolvedClip::Ready(Arc::clone(clip))
+                } else {
+                    ResolvedClip::MissingSamples {
+                        skill: clip.skill.clone(),
+                    }
+                }
+            }
+            Ok(None) => ResolvedClip::Empty,
+            Err((file, other)) => ResolvedClip::Conflict {
+                file: file.clone(),
+                other: other.clone(),
+            },
+        }
+    }
+
+    fn rebuild_resolved(&mut self) {
+        self.resolved = self
+            .clips
+            .iter()
+            .map(|(name, definitions)| (name.clone(), self.resolve_definitions(definitions)))
+            .collect();
+    }
+
+    fn refresh_resolved_clip(&mut self, name: &str) {
+        if let Some(definitions) = self.clips.get(name) {
+            let entry = self.resolve_definitions(definitions);
+            self.resolved.insert(name.to_owned(), entry);
+        }
     }
 
     fn index_clip_name(&mut self, name: &str) {
@@ -429,17 +481,20 @@ impl Animations {
 
     /// Adds a clip, defined by `file`. For tests.
     pub fn insert(&mut self, file: &str, clip: Clip) {
-        self.index_clip_name(&clip.name);
+        let name = clip.name.clone();
+        self.index_clip_name(&name);
         self.clips
-            .entry(clip.name.clone())
+            .entry(name.clone())
             .or_default()
-            .insert(file.to_owned(), clip);
+            .insert(file.to_owned(), Arc::new(clip));
+        self.refresh_resolved_clip(&name);
         self.revision = self.revision.wrapping_add(1);
     }
 
     /// Notes a sample file, by its name without the extension. For tests.
     pub fn insert_samples(&mut self, skill: &str) {
         self.samples.entry(skill.to_ascii_lowercase()).or_default();
+        self.rebuild_resolved();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -450,6 +505,7 @@ impl Animations {
             .entry(skill.to_ascii_lowercase())
             .or_default()
             .insert(bytes);
+        self.rebuild_resolved();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -503,15 +559,15 @@ impl Animations {
     /// directory not on it), or two that differ in one directory, are
     /// still refused.
     fn first_on_search_path(
-        definitions: &BTreeMap<String, Clip>,
-    ) -> std::result::Result<Option<&Clip>, (&String, &String)> {
+        definitions: &BTreeMap<String, Arc<Clip>>,
+    ) -> std::result::Result<Option<&Arc<Clip>>, (&String, &String)> {
         let Some(first) = definitions.iter().next() else {
             return Ok(None);
         };
         let Some(other) = definitions.iter().find(|(_, clip)| *clip != first.1) else {
             return Ok(Some(first.1));
         };
-        let ranked: Option<Vec<(usize, (&String, &Clip))>> = definitions
+        let ranked: Option<Vec<_>> = definitions
             .iter()
             .map(|entry| Self::search_path_rank(entry.0).map(|rank| (rank, entry)))
             .collect();
@@ -582,12 +638,12 @@ impl Animations {
     /// when the clip's sample file is missing.
     pub fn clip(&self, name: &str) -> std::result::Result<&Clip, Error> {
         let unsupported = |message: String| Err(Error::Unsupported(message));
-        let definitions = match self.clips.get(name) {
-            Some(definitions) => definitions,
+        let resolved = match self.resolved.get(name) {
+            Some(entry) => entry,
             None => match with_ascii_lowercase(name, |lower| self.by_lower.get(lower)) {
                 Some(keys) => match keys.as_slice() {
-                    [only] => match self.clips.get(only) {
-                        Some(definitions) => definitions,
+                    [only] => match self.resolved.get(only) {
+                        Some(entry) => entry,
                         None => {
                             return unsupported(format!(
                                 "no animation file defines the clip {name:?}"
@@ -610,25 +666,19 @@ impl Animations {
                 }
             },
         };
-        let clip = match Self::first_on_search_path(definitions) {
-            Ok(Some(clip)) => clip,
-            Ok(None) => {
-                return unsupported(format!("no animation file defines the clip {name:?}"));
+        match resolved {
+            ResolvedClip::Ready(clip) => Ok(clip),
+            ResolvedClip::Empty => {
+                unsupported(format!("no animation file defines the clip {name:?}"))
             }
-            Err((file, other)) => {
-                return unsupported(format!(
-                    "the clip {name:?} is defined differently by {file} and by {other}; choosing \
-                     between them needs the original's animation library, which is not ported"
-                ));
-            }
-        };
-        if !with_ascii_lowercase(&clip.skill, |lower| self.samples.contains_key(lower)) {
-            return unsupported(format!(
-                "the samples of the clip {name:?} ({}.cfp) are missing",
-                clip.skill
-            ));
+            ResolvedClip::Conflict { file, other } => unsupported(format!(
+                "the clip {name:?} is defined differently by {file} and by {other}; choosing \
+                 between them needs the original's animation library, which is not ported"
+            )),
+            ResolvedClip::MissingSamples { skill } => unsupported(format!(
+                "the samples of the clip {name:?} ({skill}.cfp) are missing"
+            )),
         }
-        Ok(clip)
     }
 }
 
@@ -712,5 +762,32 @@ mod tests {
         let twin = "ExpansionPack7/Animations/a2o-clip.cmx.bcf";
         let refused = duration(&library(&[(twin, 1), (pack7, 7)])).unwrap_err();
         assert!(refused.contains("defined differently"), "{refused}");
+    }
+
+    #[test]
+    fn pre_resolved_clip_preserves_missing_samples_and_case_collision_errors() {
+        let mut animations = Animations::default();
+        let pack7 = "ExpansionPack7/ExpansionPack7.far/Animations\\a2o-clip.cmx.bcf";
+        animations.insert(pack7, clip(7));
+
+        // Missing samples error keeps requested clip name and skill filename.
+        let err = animations.clip("A2O-CLIP").unwrap_err().to_string();
+        assert!(
+            err.contains("the samples of the clip \"A2O-CLIP\" (xskill-a2o-clip.cfp) are missing"),
+            "{err}"
+        );
+
+        // Adding samples promotes the pre-resolved entry to Ready.
+        animations.insert_samples("XSKILL-A2O-CLIP");
+        assert_eq!(animations.clip("A2O-CLIP").unwrap().duration, 7);
+
+        // Case collision between two distinct clip spellings is still refused for a third casing.
+        let mut upper = clip(9);
+        upper.name = "A2o-Clip".into();
+        animations.insert(pack7, upper);
+        assert_eq!(animations.clip("a2o-clip").unwrap().duration, 7);
+        assert_eq!(animations.clip("A2o-Clip").unwrap().duration, 9);
+        let err = animations.clip("A2O-CLIP").unwrap_err().to_string();
+        assert!(err.contains("differ from it only in case"), "{err}");
     }
 }

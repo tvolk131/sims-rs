@@ -70,7 +70,7 @@ impl Machine<'_, '_> {
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Drop Onto by object {me}: its slot {mine} names object {held}, which does \
                      not exist, and the original calls through a null pointer (0x44ea78)"
                 ))

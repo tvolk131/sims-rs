@@ -273,7 +273,7 @@ impl Interpreter<'_> {
         if let Some((&id, _)) = world.objects.first_key_value() {
             return Err(fail(
                 id,
-                Trap::Unsupported("reading saved objects onto a lot that holds objects".into()),
+                Trap::unsupported("reading saved objects onto a lot that holds objects".into()),
             ));
         }
         let mut crt = world.crt_rng;
@@ -309,7 +309,7 @@ impl Interpreter<'_> {
                 )
                 .map_err(|trap| fail(id, trap))?;
             if objects.insert(id, object).is_some() {
-                return Err(fail(id, Trap::Invalid("a saved ID is listed twice".into())));
+                return Err(fail(id, Trap::invalid("a saved ID is listed twice".into())));
             }
             order.push(id);
         }
@@ -425,7 +425,7 @@ impl Interpreter<'_> {
             if index == 0 {
                 return Err(fail(
                     id,
-                    Trap::Invalid("0x4750fc clears the first frame's arena tree bit".into()),
+                    Trap::invalid("0x4750fc clears the first frame's arena tree bit".into()),
                 ));
             }
             let frame = objects
@@ -434,7 +434,7 @@ impl Interpreter<'_> {
                 .ok_or_else(|| {
                     fail(
                         id,
-                        Trap::Invalid(format!("no saved frame at index {index}")),
+                        Trap::invalid(format!("no saved frame at index {index}")),
                     )
                 })?;
             frame.tree |= Frame::TREE_FLAG;
@@ -477,7 +477,7 @@ impl Interpreter<'_> {
             let frames = usize::try_from(person.routing_frames).map_err(|_| {
                 fail(
                     id,
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "the person's saved route context count is {} (0x460443)",
                         person.routing_frames
                     )),
@@ -547,24 +547,24 @@ impl Interpreter<'_> {
         let definition = self
             .catalog
             .object(saved.guid)
-            .ok_or_else(|| Trap::Invalid(format!("no definition for GUID 0x{:08X}", saved.guid)))?;
+            .ok_or_else(|| Trap::invalid(format!("no definition for GUID 0x{:08X}", saved.guid)))?;
         let words = self
             .program
             .definition(definition.resource, definition.chunk)
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "the program does not hold the definition of GUID 0x{:08X}",
                     saved.guid
                 ))
             })?;
         let person = words[word::TYPE] == 2;
         if person != saved.person.is_some() {
-            return Err(Trap::Invalid(
+            return Err(Trap::invalid(
                 "the save and the definition disagree on whether this is a person".into(),
             ));
         }
         if words[102] & 1 != 0 && !person {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "an object with graphics of its own (definition byte 0xcc bit 0); its \
                  constructor is not ported"
                     .into(),
@@ -573,7 +573,7 @@ impl Interpreter<'_> {
         // The base constructor (0x43189d).
         let attributes = usize::try_from(words[word::ATTRIBUTES]).unwrap_or(0).max(8);
         let sprites = usize::try_from(words[word::DYNAMIC_SPRITES]).map_err(|_| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "negative dynamic sprite count {}",
                 words[word::DYNAMIC_SPRITES]
             ))
@@ -592,7 +592,7 @@ impl Interpreter<'_> {
         // house read (0x4400a7) asks only for the types in `GROWN`.
         let attributes = if saved.attributes.len() > attributes {
             if !grows(saved.guid, expansions) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "{} saved attributes of type 0x{:08X}, more than the {attributes} the \
                      constructor allocates: the original reads them past the array's end \
                      (0x43437b)",
@@ -794,7 +794,7 @@ fn construct_person(
 /// first record of its type, in slot order, holds none.
 pub(crate) fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Result<bool, Trap> {
     let record = neighbors.first_of(guid).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "the person type 0x{guid:08X} has no neighborhood record; making one during a \
              load is not ported"
         ))
@@ -805,7 +805,7 @@ pub(crate) fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Resul
     if record.revision >= 1 {
         for field in INTERESTS {
             let value = record.data.get(field).ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "neighborhood record {} has no person data word {field}",
                     record.id
                 ))
@@ -886,7 +886,7 @@ pub(crate) fn build_skeleton(
     files: &mut BTreeSet<String>,
 ) -> Result<(), Trap> {
     let own = skeleton.scales.get(skeleton.place).ok_or_else(|| {
-        Trap::Invalid(format!(
+        Trap::invalid(format!(
             "the skeleton {:?} is not in its file",
             skeleton.name
         ))
@@ -921,7 +921,7 @@ fn link_parts(
         if objects.get(&lead).is_none_or(|o| o.multipart.is_none()) {
             return Err((
                 id,
-                Trap::Invalid(format!("the lead tile {lead} is not a multi-tile object")),
+                Trap::invalid(format!("the lead tile {lead} is not a multi-tile object")),
             ));
         }
         let mut last = lead;
@@ -930,11 +930,11 @@ fn link_parts(
             last = following;
             steps += 1;
             if last == id || steps > order.len() {
-                return Err((id, Trap::Invalid("the tiles of a group form a loop".into())));
+                return Err((id, Trap::invalid("the tiles of a group form a loop".into())));
             }
         }
         if last == id {
-            return Err((id, Trap::Invalid("a tile names itself as its lead".into())));
+            return Err((id, Trap::invalid("a tile names itself as its lead".into())));
         }
         next.insert(last, id);
     }

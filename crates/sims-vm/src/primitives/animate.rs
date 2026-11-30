@@ -97,7 +97,7 @@ const PERSON_TYPE: i16 = 2;
 impl Machine<'_, '_> {
     pub(crate) fn animate_sim(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Animate Sim on an object that is not a person: the general primitive table \
                  handles it, which is not ported"
                     .into(),
@@ -247,7 +247,7 @@ impl Machine<'_, '_> {
             .data;
         *words
             .get_mut(PICKUP_WORD)
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {PICKUP_WORD}")))? = 0;
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {PICKUP_WORD}")))? = 0;
         self.world.routing.unknown_words.remove(&(me, PICKUP_WORD));
         Ok(())
     }
@@ -508,7 +508,7 @@ impl Machine<'_, '_> {
                 (self.definition(guid)?.resource, table)
             }
             _ => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Animate Sim naming its clip from source {source} (0x58944b), which is not \
                      ported"
                 )));
@@ -525,7 +525,7 @@ impl Machine<'_, '_> {
             })
             .filter(|name| !name.is_empty())
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "clip {id} is not listed in string table {table} of its source {source}: \
                      the original reports a missing animation and plays its stand-in \
                      (0x4f6e5b), which is not ported"
@@ -535,7 +535,7 @@ impl Machine<'_, '_> {
             .program
             .animations
             .clip(name)
-            .map_err(|e| Trap::Unsupported(format!("Animate Sim: {e}")))?;
+            .map_err(|e| Trap::unsupported(format!("Animate Sim: {e}")))?;
         Ok((
             name.clone(),
             sims_core::F32::from_bits(clip.duration),
@@ -567,7 +567,7 @@ impl Machine<'_, '_> {
             .ok_or(Trap::native(0x1c, "object is not a person"))?;
         Ok(match person.object_uses.last() {
             Some(last) => u16::try_from(last.target)
-                .map_err(|_| Trap::Invalid(format!("an object use of object {}", last.target)))?,
+                .map_err(|_| Trap::invalid(format!("an object use of object {}", last.target)))?,
             None => self.me,
         })
     }

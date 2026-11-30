@@ -7,7 +7,7 @@ use crate::visits::{lot, stand};
 use sims_core::F32;
 use sims_formats::saved_objects::Slot;
 use sims_formats::tuning::{Constant, Constants};
-use sims_vm::{Asked, INDICATORS, Interpreter, Trap, selected};
+use sims_vm::{Asked, INDICATORS, Interpreter, selected};
 use std::cell::{Cell, RefCell};
 
 /// The person the tests add, and the tile it stands on, inside the
@@ -302,7 +302,10 @@ fn a_famous_sim_deselected_takes_and_releases_a_star_marker() {
     asking(&mut fx, |i, world| i.announce_house(world).unwrap());
     asking(&mut fx, |i, world| i.select(world, Some(PERSON)).unwrap());
     let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(LAMP)));
-    assert!(matches!(result.unwrap_err().trap, Trap::Invalid(_)));
+    assert!(matches!(
+        result.unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Invalid(_)
+    ));
 }
 
 const STAR_MARKER: u32 = 0xE933_7020;
@@ -564,7 +567,10 @@ fn selecting_nobody_or_a_sim_that_is_off_the_lot() {
     // Only a person can be selected.
     let mut fx = lot_with_person();
     let (result, _) = asking(&mut fx, |i, world| i.select(world, Some(LAMP)));
-    assert!(matches!(result.unwrap_err().trap, Trap::Invalid(_)));
+    assert!(matches!(
+        result.unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Invalid(_)
+    ));
 }
 
 #[test]

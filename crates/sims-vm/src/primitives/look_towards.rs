@@ -57,7 +57,7 @@ fn camera_point([x, y]: [i32; 2], rotation: u8) -> [i32; 2] {
 impl Machine<'_, '_> {
     pub(crate) fn look_towards(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Look Towards on an object that is not a person: the general primitive table \
                  handles it, which is not ported"
                     .into(),
@@ -76,7 +76,7 @@ impl Machine<'_, '_> {
                     .data;
                 let slots = data
                     .get_mut(HEAD_TARGET..HEAD_TARGET + words.len())
-                    .ok_or_else(|| Trap::Invalid("person data too short for the head".into()))?;
+                    .ok_or_else(|| Trap::invalid("person data too short for the head".into()))?;
                 slots.copy_from_slice(&words);
                 for index in HEAD_TARGET..HEAD_TARGET + words.len() {
                     self.world.routing.unknown_words.remove(&(me, index));
@@ -152,7 +152,7 @@ impl Machine<'_, '_> {
                 }
                 Ok(Flow::Yield)
             }
-            other => Err(Trap::Unsupported(format!(
+            other => Err(Trap::unsupported(format!(
                 "Look Towards with the animator's route result {other}"
             ))),
         }

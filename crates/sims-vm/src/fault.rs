@@ -3,10 +3,14 @@
 use crate::memory::scope_name;
 use crate::primitives::primitive_name;
 use std::fmt;
+use std::ops::Deref;
 
 /// Why an instruction could not complete.
+///
+/// Boxed inside [`Trap`] so `Result<T, Trap>` stays register-sized on the hot
+/// interpreter path instead of passing a 40-byte error enum on every call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trap {
+pub enum TrapKind {
     /// An error the original raises itself. `code` is its native error
     /// number, as the old prototype recovered it.
     Native { code: u16, message: &'static str },
@@ -49,11 +53,126 @@ pub enum Trap {
     Within { context: String, fault: Box<Fault> },
 }
 
+/// Boxed error payload for a VM trap.
+///
+/// Keeps `size_of::<Trap>() == size_of::<usize>()` so hot-path `Result<T, Trap>`
+/// returns fit in machine registers and cold allocation stays out of line.
+/// Derefs to [`TrapKind`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Trap(Box<TrapKind>);
+
 impl Trap {
-    pub(crate) fn native(code: u16, message: &'static str) -> Self {
-        Self::Native { code, message }
+    #[cold]
+    #[inline(never)]
+    pub fn from_kind(kind: TrapKind) -> Self {
+        Self(Box::new(kind))
     }
 
+    #[inline]
+    pub fn kind(&self) -> &TrapKind {
+        &self.0
+    }
+
+    #[inline]
+    pub fn into_kind(self) -> TrapKind {
+        *self.0
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn native(code: u16, message: &'static str) -> Self {
+        Self(Box::new(TrapKind::Native { code, message }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn unsupported_scope(scope: u8) -> Self {
+        Self(Box::new(TrapKind::UnsupportedScope { scope }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn unimplemented(opcode: u16) -> Self {
+        Self(Box::new(TrapKind::Unimplemented { opcode }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn missing_tree(id: u16) -> Self {
+        Self(Box::new(TrapKind::MissingTree { id }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn error_branch() -> Self {
+        Self(Box::new(TrapKind::ErrorBranch))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn invalid_branch(target: u8, count: usize) -> Self {
+        Self(Box::new(TrapKind::InvalidBranch { target, count }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn stack_overflow() -> Self {
+        Self(Box::new(TrapKind::StackOverflow))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn budget_exhausted(budget: usize) -> Self {
+        Self(Box::new(TrapKind::BudgetExhausted { budget }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn unsupported(message: String) -> Self {
+        Self(Box::new(TrapKind::Unsupported(message)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn invalid(message: String) -> Self {
+        Self(Box::new(TrapKind::Invalid(message)))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn check_tree(routine: Option<&'static str>, tree: u16, object: u16, fault: Fault) -> Self {
+        Self(Box::new(TrapKind::CheckTree {
+            routine,
+            tree,
+            object,
+            fault: Box::new(fault),
+        }))
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn within(context: String, fault: Fault) -> Self {
+        Self(Box::new(TrapKind::Within {
+            context,
+            fault: Box::new(fault),
+        }))
+    }
+
+    /// The native error code, for errors the original raises itself.
+    pub fn code(&self) -> Option<u16> {
+        self.0.code()
+    }
+
+    /// Whether this is something the simulation has not ported (a scope,
+    /// a primitive, or anything else it reports as unsupported), rather
+    /// than a failure of the script or a wrong caller. A check tree's
+    /// fault is what its own trap is, wherever it is held.
+    pub fn unported(&self) -> bool {
+        self.0.unported()
+    }
+}
+
+impl TrapKind {
     /// The native error code, for errors the original raises itself.
     pub fn code(&self) -> Option<u16> {
         match self {
@@ -77,7 +196,55 @@ impl Trap {
     }
 }
 
+impl Deref for Trap {
+    type Target = TrapKind;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl AsRef<TrapKind> for Trap {
+    #[inline]
+    fn as_ref(&self) -> &TrapKind {
+        &self.0
+    }
+}
+
+impl From<TrapKind> for Trap {
+    #[cold]
+    #[inline(never)]
+    fn from(kind: TrapKind) -> Self {
+        Self(Box::new(kind))
+    }
+}
+
+impl PartialEq<TrapKind> for Trap {
+    fn eq(&self, other: &TrapKind) -> bool {
+        *self.0 == *other
+    }
+}
+
+impl PartialEq<Trap> for TrapKind {
+    fn eq(&self, other: &Trap) -> bool {
+        *self == *other.0
+    }
+}
+
+impl fmt::Debug for Trap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
 impl fmt::Display for Trap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&*self.0, f)
+    }
+}
+
+impl fmt::Display for TrapKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Native { code, message } => write!(f, "{message} (native error {code:#04x})"),
@@ -149,25 +316,25 @@ impl std::error::Error for Fault {}
 
 impl Fault {
     /// Whether the fault is a check tree's, held as it is
-    /// ([`Trap::CheckTree`], [`Trap::Within`]).
+    /// ([`TrapKind::CheckTree`], [`TrapKind::Within`]).
     pub(crate) fn holds_check(&self) -> bool {
-        matches!(self.trap, Trap::CheckTree { .. } | Trap::Within { .. })
+        matches!(
+            self.trap.kind(),
+            TrapKind::CheckTree { .. } | TrapKind::Within { .. }
+        )
     }
 
     /// The trap for work that failed on this fault, which the work reports
     /// as unsupported, "`context`: fault". A check tree's fault is kept
-    /// whole instead ([`Trap::Within`], with the same text), so that
+    /// whole instead ([`TrapKind::Within`], with the same text), so that
     /// whether the check met something not ported can still be told
     /// ([`Trap::unported`]).
     pub(crate) fn unsupported_in(self, context: impl Into<String>) -> Trap {
         let context = context.into();
         if self.holds_check() {
-            Trap::Within {
-                context,
-                fault: Box::new(self),
-            }
+            Trap::within(context, self)
         } else {
-            Trap::Unsupported(format!("{context}: {self}"))
+            Trap::unsupported(format!("{context}: {self}"))
         }
     }
 
@@ -176,26 +343,23 @@ impl Fault {
     /// names only `me` and no frame, and otherwise one that keeps the
     /// object, tree and node the fault happened at. An unsupported trap
     /// stays unsupported, and a check tree's fault is kept whole
-    /// ([`Trap::Within`]); any other becomes invalid state with the whole
+    /// ([`TrapKind::Within`]); any other becomes invalid state with the whole
     /// fault as its message.
     pub(crate) fn nested(self, me: u16) -> Trap {
         if self.object == me && self.at.is_none() {
             return self.trap;
         }
         if self.holds_check() {
-            return Trap::Within {
-                context: String::new(),
-                fault: Box::new(self),
-            };
+            return Trap::within(String::new(), self);
         }
         let mut place = format!("object {}", self.object);
         if let Some(at) = self.at {
             place.push_str(&format!(", tree {:#06x} node {}", at.tree, at.node));
         }
-        match self.trap {
-            Trap::Unsupported(message) => Trap::Unsupported(format!("{message} (in {place})")),
-            trap if trap.unported() => Trap::Unsupported(format!("{trap} (in {place})")),
-            trap => Trap::Invalid(format!("{place}: {trap}")),
+        match self.trap.into_kind() {
+            TrapKind::Unsupported(message) => Trap::unsupported(format!("{message} (in {place})")),
+            trap if trap.unported() => Trap::unsupported(format!("{trap} (in {place})")),
+            trap => Trap::invalid(format!("{place}: {trap}")),
         }
     }
 }
@@ -211,50 +375,64 @@ mod tests {
                 tree: 0x1002,
                 node: 4,
             }),
-            trap: Trap::CheckTree {
-                routine: None,
-                tree: 0x1012,
-                object: 7,
-                fault: Box::new(Fault {
+            trap: Trap::check_tree(
+                None,
+                0x1012,
+                7,
+                Fault {
                     object: 3,
                     at: Some(Location {
                         tree: 0x1012,
                         node: 1,
                     }),
                     trap,
-                }),
-            },
+                },
+            ),
         }
+    }
+
+    #[test]
+    fn trap_and_result_sizes_stay_register_sized() {
+        assert_eq!(std::mem::size_of::<Trap>(), std::mem::size_of::<usize>());
+        assert_eq!(
+            std::mem::size_of::<Result<(), Trap>>(),
+            std::mem::size_of::<usize>()
+        );
+        assert!(
+            std::mem::size_of::<Result<crate::interpreter::Flow, Trap>>()
+                <= 2 * std::mem::size_of::<usize>()
+        );
+        assert!(std::mem::size_of::<Fault>() <= 2 * std::mem::size_of::<usize>());
     }
 
     #[test]
     fn work_that_meets_a_check_trees_fault_keeps_it_whole() {
         // A check that failed stays failed through the work, and one that
         // met something not ported stays unported.
-        let failed = check(Trap::ErrorBranch).unsupported_in("creating an object");
-        assert!(matches!(&failed, Trap::Within { .. }));
+        let failed = check(Trap::error_branch()).unsupported_in("creating an object");
+        assert!(matches!(failed.kind(), TrapKind::Within { .. }));
         assert!(!failed.unported());
-        let unported = check(Trap::Unsupported("x".into())).unsupported_in("creating an object");
+        let unported = check(Trap::unsupported("x".into())).unsupported_in("creating an object");
         assert!(unported.unported());
         // The text is what the unsupported trap's was.
-        let fault = check(Trap::ErrorBranch);
+        let fault = check(Trap::error_branch());
         let text = format!("creating an object: {fault}");
         assert_eq!(fault.unsupported_in("creating an object").to_string(), text);
         // Any other fault is turned into text as before.
         let other = Fault {
             object: 3,
             at: None,
-            trap: Trap::ErrorBranch,
+            trap: Trap::error_branch(),
         };
         let text = format!("creating an object: {other}");
         assert_eq!(
             other.unsupported_in("creating an object"),
-            Trap::Unsupported(text)
+            Trap::unsupported(text)
         );
         // In another object's work it keeps where it happened, and a
         // second wrapping keeps it too.
-        let nested = check(Trap::ErrorBranch).nested(5);
-        assert_eq!(nested.to_string(), check(Trap::ErrorBranch).to_string());
+        let nested = check(Trap::error_branch()).nested(5);
+        assert_eq!(nested.to_string(), check(Trap::error_branch()).to_string());
         assert!(!nested.unported());
         let twice = Fault {
             object: 5,
@@ -262,13 +440,10 @@ mod tests {
             trap: nested,
         }
         .unsupported_in("Grab");
-        assert!(matches!(&twice, Trap::Within { .. }) && !twice.unported());
+        assert!(matches!(twice.kind(), TrapKind::Within { .. }) && !twice.unported());
 
         // Framed Unimplemented and UnsupportedScope stay unported through `nested`.
-        for trap in [
-            Trap::Unimplemented { opcode: 34 },
-            Trap::UnsupportedScope { scope: 38 },
-        ] {
+        for trap in [Trap::unimplemented(34), Trap::unsupported_scope(38)] {
             let fault = Fault {
                 object: 3,
                 at: Some(Location {

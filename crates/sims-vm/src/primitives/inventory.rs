@@ -110,7 +110,7 @@ impl Machine<'_, '_> {
             .ok_or(Trap::native(0x1c, "Manage Inventory owner is not a person"))?
             .guid;
         let neighbor = self.linked_record(owner)?.ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "Manage Inventory: the person type 0x{owner:08X} has no neighborhood record, \
                  which the original does not expect"
             ))
@@ -125,7 +125,7 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
                 .ok_or_else(|| {
-                    Trap::Unsupported(
+                    Trap::unsupported(
                         "Manage Inventory names the stack object's GUID, and there is no stack \
                          object"
                             .into(),
@@ -281,7 +281,7 @@ impl Machine<'_, '_> {
                     .neighbors
                     .get(slot)
                     .ok_or_else(|| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "Manage Inventory operation {operation}: temp 0 names neighbor \
                              slot {slot}, which has no record (original dereferences null at {at})"
                         ))
@@ -354,7 +354,7 @@ impl Machine<'_, '_> {
             if crate::interpreter::object_definition(self.catalog, self.world, record.guid)
                 .is_none()
             {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "neighbor {} has the GUID 0x{:08X}, which no definition has; the original \
                      compares the GUID of the definition the record is linked to",
                     record.id, record.guid

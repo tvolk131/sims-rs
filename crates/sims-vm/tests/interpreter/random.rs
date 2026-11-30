@@ -3,7 +3,7 @@
 
 use crate::support::*;
 use sims_core::GameRng;
-use sims_vm::{Stream, Trap};
+use sims_vm::Stream;
 
 /// Random Number operands: destination scope and index, range scope and
 /// index.
@@ -99,7 +99,7 @@ fn faults_come_before_the_draw() {
     // A destination whose store is unsupported.
     assert!(matches!(
         trap(random(&mut fx, 3, 11, 7, 10)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     // Out-of-bounds destination and range.
     assert_eq!(code(random(&mut fx, 8, 8, 7, 10)), Some(2));
@@ -127,7 +127,7 @@ fn a_draw_of_the_value_an_object_word_holds_is_stored() {
     let mut fx = Fixture::new();
     assert!(matches!(
         trap(random(&mut fx, 3, 11, 7, 16817)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     assert_eq!(fx.world.lot_rng, GameRng::from_state(1));
 }

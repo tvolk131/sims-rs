@@ -179,7 +179,7 @@ pub(crate) fn head_slot_redraw(world: &World, id: u16) -> Result<(), Trap> {
         return Ok(());
     };
     if held.person.is_some() || held.multipart.is_some() {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "person {id}'s animator refresh (0x58da12, at its taking itself off the lot or its \
              deselection) redraws {} {} in its head slot through that class's functions \
              (0x58dc08 to 0x58dc52), which are not read",
@@ -445,7 +445,7 @@ fn write_head(world: &mut World, position: [i32; 2], level: i32, id: u16) -> Res
         .arrays
         .get_mut(&array)
         .and_then(|a| a.data.get_mut(cell..cell + 2))
-        .ok_or_else(|| Trap::Invalid(format!("the lot has no object grid (array {array})")))?;
+        .ok_or_else(|| Trap::invalid(format!("the lot has no object grid (array {array})")))?;
     bytes.copy_from_slice(&id.to_le_bytes());
     Ok(())
 }
@@ -465,7 +465,7 @@ fn slot(world: &World, parent: u16, slot: i32) -> Result<Option<u16>, Trap> {
     let entry = usize::try_from(slot)
         .ok()
         .and_then(|i| object.slots.get(i))
-        .ok_or_else(|| Trap::Invalid(format!("object {parent} has no slot {slot}")))?;
+        .ok_or_else(|| Trap::invalid(format!("object {parent} has no slot {slot}")))?;
     Ok(registered(world, entry.object))
 }
 
@@ -474,7 +474,7 @@ fn write_slot(world: &mut World, parent: u16, slot: i32, id: u16) -> Result<(), 
     let entry = usize::try_from(slot)
         .ok()
         .and_then(|i| object.slots.get_mut(i))
-        .ok_or_else(|| Trap::Invalid(format!("object {parent} has no slot {slot}")))?;
+        .ok_or_else(|| Trap::invalid(format!("object {parent} has no slot {slot}")))?;
     entry.object = id as i16;
     Ok(())
 }
@@ -501,7 +501,7 @@ pub(crate) fn capture(world: &mut World, id: u16) -> Result<Place, Trap> {
     let mut seen = BTreeSet::new();
     loop {
         if !seen.insert(root) {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "the objects before object {id} on its tile form a loop"
             )));
         }
@@ -540,7 +540,7 @@ pub(crate) fn container(world: &World, id: u16) -> Result<Option<u16>, Trap> {
     let mut seen = BTreeSet::new();
     loop {
         if !seen.insert(root) {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "the objects before object {id} on its tile form a loop"
             )));
         }
@@ -814,13 +814,13 @@ impl Cursor {
         let mut ascended = BTreeSet::new();
         loop {
             if !ascended.insert(node) {
-                return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+                return Err(Trap::invalid("the objects on a tile link in a loop".into()));
             }
             let object = world.objects.get(&node).ok_or_else(missing)?;
             for entry in object.slots.iter().skip(from) {
                 if let Some(child) = registered(world, entry.object) {
                     if !self.visited.insert(child) {
-                        return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+                        return Err(Trap::invalid("the objects on a tile link in a loop".into()));
                     }
                     self.current = Some(child);
                     return Ok(());
@@ -831,9 +831,9 @@ impl Cursor {
                 return Ok(());
             }
             let before = registered(world, datum(world, node, data::BEFORE)?)
-                .ok_or_else(|| Trap::Invalid(format!("object {node} is linked from no object")))?;
+                .ok_or_else(|| Trap::invalid(format!("object {node} is linked from no object")))?;
             from = usize::try_from(i32::from(datum(world, node, data::SLOT)?) + 1)
-                .map_err(|_| Trap::Invalid(format!("object {node} is linked from no slot")))?;
+                .map_err(|_| Trap::invalid(format!("object {node} is linked from no slot")))?;
             node = before;
         }
     }
@@ -861,7 +861,7 @@ pub(crate) fn standing_on(world: &World, at: [u8; 3]) -> Result<Vec<u16>, Trap> 
     let mut chain = Vec::new();
     while let Some(current) = cursor.current {
         if chain.contains(&current) {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         chain.push(current);
         cursor.advance(world)?;
@@ -896,7 +896,7 @@ pub(crate) fn first_kept_on(world: &World, at: [i32; 2], level: i32) -> Result<O
     let mut seen = BTreeSet::new();
     while let Some(id) = next {
         if !seen.insert(id) {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         let flags = datum(world, id, data::FLAGS)?;
         let passed = if flags & 4 != 0 {
@@ -920,7 +920,7 @@ pub(crate) fn on_tile(world: &World, id: u16) -> Result<Option<Vec<u16>>, Trap> 
     let mut seen = BTreeSet::new();
     while let Some(before) = registered(world, datum(world, root, data::BEFORE)?) {
         if !seen.insert(root) {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         root = before;
     }
@@ -932,7 +932,7 @@ pub(crate) fn on_tile(world: &World, id: u16) -> Result<Option<Vec<u16>>, Trap> 
     let mut chain = Vec::new();
     while let Some(current) = cursor.current {
         if chain.contains(&current) {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         chain.push(current);
         cursor.advance(world)?;
@@ -958,7 +958,7 @@ fn footprint(
             Some(data) => data
                 .get(index)
                 .map(|&word| word as u16)
-                .ok_or_else(|| Trap::Invalid(format!("a person has no data word {index}"))),
+                .ok_or_else(|| Trap::invalid(format!("a person has no data word {index}"))),
         }
     };
     let width = if person.is_some() {
@@ -993,7 +993,7 @@ fn footprint(
     // and would index before the stack array in the original.
     let i = (8 - i32::from(facing)) / 2;
     if i < 0 {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "the footprint of an object facing {facing}"
         )));
     }
@@ -1030,12 +1030,12 @@ impl Interpreter<'_> {
         let words = self.words(world, id)?;
         let object = world.objects.get(&id).ok_or_else(missing)?;
         if object.person.is_some() != person.is_some() {
-            return Err(Trap::Invalid(
+            return Err(Trap::invalid(
                 "person data given for an object that is not a person, or none for one".into(),
             ));
         }
         if person.is_some() != (words[word::TYPE] == 2) {
-            return Err(Trap::Invalid(
+            return Err(Trap::invalid(
                 "an object and its definition disagree on whether it is a person".into(),
             ));
         }
@@ -1059,12 +1059,12 @@ impl Interpreter<'_> {
     ) -> Result<&[i16; DEFINITION_WORDS], Trap> {
         let object = world.objects.get(&id).ok_or_else(missing)?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} has no definition")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition")))?;
         self.program
             .master_definition(definition.resource, definition.chunk)
-            .map_err(Trap::Invalid)?
+            .map_err(Trap::invalid)?
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "object {id}'s group has no master definition in its file, and {site} \
                      reads through a null pointer (0x45728d)"
                 ))
@@ -1085,7 +1085,7 @@ impl Interpreter<'_> {
         let object = world.objects.get(&id).ok_or_else(missing)?;
         let person = object.person.as_ref().map(|p| p.data.as_slice());
         if person.is_some() != (words[word::TYPE] == 2) {
-            return Err(Trap::Invalid(
+            return Err(Trap::invalid(
                 "an object and its definition disagree on whether it is a person".into(),
             ));
         }
@@ -1095,10 +1095,10 @@ impl Interpreter<'_> {
     pub(crate) fn words(&self, world: &World, id: u16) -> Result<&[i16; DEFINITION_WORDS], Trap> {
         let object = world.objects.get(&id).ok_or_else(missing)?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::Invalid("object has no definition".into()))?;
+            .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
         self.program
             .definition(definition.resource, definition.chunk)
-            .ok_or_else(|| Trap::Invalid("the program holds no definition for an object".into()))
+            .ok_or_else(|| Trap::invalid("the program holds no definition for an object".into()))
     }
 
     /// Whether an object's callback table names a tree for a function.
@@ -1142,12 +1142,12 @@ impl Interpreter<'_> {
     pub(crate) fn move_tree(&self, world: &mut World, root: u16, to: [i32; 3]) -> Result<(), Trap> {
         let room = world
             .room_at(to)
-            .map_err(|error| Trap::Unsupported(error.to_string()))?;
+            .map_err(|error| Trap::unsupported(error.to_string()))?;
         let mut pending = vec![root];
         let mut seen = BTreeSet::new();
         while let Some(id) = pending.pop() {
             if !seen.insert(id) {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "the objects object {root} holds form a loop"
                 )));
             }
@@ -1155,7 +1155,7 @@ impl Interpreter<'_> {
             let object = world.objects.get(&id).ok_or_else(missing)?;
             let person = object.person.as_ref().map(|p| p.data.as_slice());
             if person.is_some() != (words[word::TYPE] == 2) {
-                return Err(Trap::Invalid(
+                return Err(Trap::invalid(
                     "an object and its definition disagree on whether it is a person".into(),
                 ));
             }
@@ -1211,7 +1211,7 @@ impl Interpreter<'_> {
             let mut seen = BTreeSet::new();
             while let Some(id) = current {
                 if !seen.insert(id) {
-                    return Err(fail(Trap::Invalid(
+                    return Err(fail(Trap::invalid(
                         "the objects on a tile link in a loop".into(),
                     )));
                 }
@@ -1233,7 +1233,7 @@ impl Interpreter<'_> {
         let mut seen = BTreeSet::new();
         while let Some(id) = cursor.current {
             if !seen.insert(id) {
-                return Err(fail(Trap::Invalid(
+                return Err(fail(Trap::invalid(
                     "the objects on a tile link in a loop".into(),
                 )));
             }
@@ -1267,7 +1267,7 @@ impl Interpreter<'_> {
         let level = usize::try_from(p[2] - 1)
             .ok()
             .filter(|&l| l < 2)
-            .ok_or_else(|| fail(Trap::Unsupported(format!("an object on level {}", p[2]))))?;
+            .ok_or_else(|| fail(Trap::unsupported(format!("an object on level {}", p[2]))))?;
         let [x, y, _] = tile(p);
         let mut flags = old as u16 & 0xffc0;
         if tile_inside_lot(world, [x, y, 0]) {
@@ -1309,13 +1309,13 @@ impl Interpreter<'_> {
         let level = usize::try_from(i32::from(at[2]) - 1)
             .ok()
             .filter(|&l| l < 2)
-            .ok_or_else(|| Trap::Unsupported(format!("a door on level {}", at[2])))?;
+            .ok_or_else(|| Trap::unsupported(format!("a door on level {}", at[2])))?;
         let cell = (i32::from(at[0]) * FULL + i32::from(at[1])) as usize;
         let flags = world
             .arrays
             .get_mut(&FLAGS[level])
             .and_then(|a| a.data.get_mut(cell))
-            .ok_or_else(|| Trap::Invalid("the lot has no tile flags".into()))?;
+            .ok_or_else(|| Trap::invalid("the lot has no tile flags".into()))?;
         *flags = (*flags & !PORTAL_TILE) | if set { PORTAL_TILE } else { 0 };
         Ok(())
     }
@@ -1549,13 +1549,13 @@ impl Interpreter<'_> {
 /// so the tile pick determines the start tile losslessly.
 pub(crate) fn portrait_start(size: i32, rotation: u8, pick: [i8; 2]) -> Result<[i32; 2], Trap> {
     if size < 1 {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "a dialog's portrait search on a lot {size} tiles wide: the rotated bounds \
              table (0x4791a6, 0x434f58) requires a positive lot size"
         )));
     }
     if size > FULL && rotation & 3 != 0 {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "a dialog's portrait search on a lot {size} tiles wide, turned: its corners \
              are past the table of turns (0x434f58)"
         )));
@@ -1631,7 +1631,7 @@ impl Interpreter<'_> {
                     return Err(Fault {
                         object: id,
                         at: None,
-                        trap: Trap::Invalid(format!(
+                        trap: Trap::invalid(format!(
                             "co-op portrait anchor ({tx}, {ty}) is outside lot bounds 1..{}",
                             size - 1
                         )),
@@ -1673,8 +1673,8 @@ impl Interpreter<'_> {
                     Ok(ends) => ends,
                     Err(fault)
                         if matches!(
-                            &fault.trap,
-                            Trap::Unsupported(msg)
+                            fault.trap.kind(),
+                            crate::fault::TrapKind::Unsupported(msg)
                                 if msg.contains(
                                     "while a dialog's portrait searched for a tile from every start"
                                 )
@@ -1863,7 +1863,7 @@ impl Interpreter<'_> {
         let person = object.person.as_ref().ok_or_else(|| Fault {
             object: id,
             at: None,
-            trap: Trap::Invalid("a person stopped being one".into()),
+            trap: Trap::invalid("a person stopped being one".into()),
         })?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         let (date, fame) = (word(77), word(81));
@@ -1988,7 +1988,7 @@ impl Interpreter<'_> {
         }
         let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| fail(Trap::Invalid("object has no definition".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
         let own = self
             .program
             .slots(definition.resource, definition.chunk)
@@ -1996,7 +1996,7 @@ impl Interpreter<'_> {
             .filter(|entry| entry.kind == CONTAINER_SLOT)
             .count();
         if own != 0 {
-            return Err(fail(Trap::Unsupported(format!(
+            return Err(fail(Trap::unsupported(format!(
                 "famous Sim {id} comes onto the lot with {own} container slots of its \
                  own: its slot 1 (0x447b96) is then one of them, whose flags are not read"
             ))));
@@ -2098,7 +2098,7 @@ impl Interpreter<'_> {
             return Ok(());
         }
         let Some(held) = self.head_slot(world, id)? else {
-            return Err(fail(Trap::Invalid(format!("object {id} has no head slot"))));
+            return Err(fail(Trap::invalid(format!("object {id} has no head slot"))));
         };
         if let Some(held) = registered(world, held) {
             self.release_from_head(world, held)?;
@@ -2130,7 +2130,7 @@ impl Interpreter<'_> {
         };
         let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| fail(Trap::Invalid("object has no definition".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("object has no definition".into())))?;
         let own = self
             .program
             .slots(definition.resource, definition.chunk)
@@ -2138,7 +2138,7 @@ impl Interpreter<'_> {
             .filter(|entry| entry.kind == CONTAINER_SLOT)
             .count();
         if own != 0 {
-            return Err(fail(Trap::Unsupported(format!(
+            return Err(fail(Trap::unsupported(format!(
                 "object {id} has {own} container slots of its own: its slot 1 (0x4476a2, and \
                  for a date 0x446a4a, 0x4478d0) is then one of them, whose flags are not read"
             ))));
@@ -2207,13 +2207,13 @@ impl Interpreter<'_> {
         let mut last = lead;
         while let Some(&next) = world.next_parts.get(&last) {
             if parts.contains(&next) {
-                return Err(Trap::Invalid("the tiles of a group form a loop".into()));
+                return Err(Trap::invalid("the tiles of a group form a loop".into()));
             }
             parts.push(next);
             last = next;
         }
         if !parts.contains(&id) || parts.iter().any(|p| !world.objects.contains_key(p)) {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object {id} is not among the tiles of its group"
             )));
         }
@@ -2235,7 +2235,7 @@ impl Interpreter<'_> {
         };
         let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
         if object.person.is_some() {
-            return Err(fail(Trap::Unsupported(
+            return Err(fail(Trap::unsupported(
                 "taking a person off the lot other than to remove it is not ported: its \
                  animator is then refreshed (0x58da12, from 0x4332ed) if the house view found \
                  it on screen at its last draw (animator byte +0x109, 0x590b8b), which is not \
@@ -2312,7 +2312,7 @@ impl Interpreter<'_> {
     pub(crate) fn refresh_before_removal(&self, world: &World, id: u16) -> Result<Pending, Trap> {
         let object = world.objects.get(&id).ok_or_else(missing)?;
         if object.slots.get(1).is_some_and(|slot| slot.object != 0) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "person {id}, whose hand holds something, taken off the lot on its way to \
                  removal other than by its own Remove Object Instance that yields: its \
                  animator's refresh (0x58da12), made only if the house view drew it, is taken \
@@ -2373,7 +2373,7 @@ impl Interpreter<'_> {
         };
         let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
         if object.multipart.is_some() {
-            return Err(fail(Trap::Invalid("a person with several tiles".into())));
+            return Err(fail(Trap::invalid("a person with several tiles".into())));
         }
         // The refresh comes after the callbacks below, so its head slot
         // redraw reads the slot there ([`head_slot_redraw`]); it is read
@@ -2383,7 +2383,7 @@ impl Interpreter<'_> {
         let holding = |world: &World| {
             let object = world.objects.get(&id).ok_or_else(|| fail(missing()))?;
             if object.slots.get(1).is_some_and(|slot| slot.object != 0) {
-                return Err(fail(Trap::Unsupported(
+                return Err(fail(Trap::unsupported(
                     "a person whose hand holds something taking itself off the lot: its \
                      animator's refresh, if the house view drew it, is taken to read only its \
                      head slot (0x58dae5 to 0x58dc55)"
@@ -2428,7 +2428,7 @@ impl Interpreter<'_> {
     ) -> Result<(), Trap> {
         let person = world.objects.get(&id).ok_or_else(missing)?;
         if person.slots.get(1).is_some_and(|slot| slot.object != 0) {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "a person whose hand holds something leaving the lot a second time before its \
                  animator's tick: its animator's refresh, if the house view drew it, is taken \
                  to read only its head slot (0x58dae5 to 0x58dc55)"
@@ -2504,7 +2504,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: id,
                 at: None,
-                trap: Trap::Invalid("a person with several tiles".into()),
+                trap: Trap::invalid("a person with several tiles".into()),
             });
         }
         self.take_off_one(world, id, notify)
@@ -2531,7 +2531,7 @@ impl Interpreter<'_> {
             return self.put_one(world, id, to, notify);
         };
         if object.person.is_some() {
-            return Err(fail(Trap::Invalid("a person with several tiles".into())));
+            return Err(fail(Trap::invalid("a person with several tiles".into())));
         }
         let was_outside = !on_lot([object.position[0], object.position[1]]);
         let parts = self.parts(world, id).map_err(fail)?;
@@ -2727,7 +2727,7 @@ pub(crate) fn wall_sides(
         .arrays
         .get(&[2u16, 102][level])
         .filter(|a| a.stride == 14 && a.data.len() == (FULL * FULL * 14) as usize)
-        .ok_or_else(|| Trap::Invalid("the lot has no wall array".into()))?;
+        .ok_or_else(|| Trap::invalid("the lot has no wall array".into()))?;
     let cell = |x: i32, y: i32| {
         let at = ((x * FULL + y) * 14) as usize;
         &walls.data[at..at + 14]
@@ -2750,7 +2750,7 @@ pub(crate) fn wall_sides(
             continue;
         }
         let style = styles[source].ok_or_else(|| {
-            Trap::Unsupported("a wall segment its neighbouring tile does not mirror".into())
+            Trap::unsupported("a wall segment its neighbouring tile does not mirror".into())
         })?;
         sides[(source + rotation as usize) % 4] = Some(style);
     }
@@ -2789,7 +2789,7 @@ fn forward(at: [i8; 3], facing: i16) -> Result<[i8; 3], Trap> {
     let (first, second) = usize::try_from(facing)
         .ok()
         .and_then(|facing| STEPS.get(facing))
-        .ok_or_else(|| Trap::Unsupported(format!("an object facing {facing}")))?;
+        .ok_or_else(|| Trap::unsupported(format!("an object facing {facing}")))?;
     Ok([
         at[0].wrapping_add(*first),
         at[1].wrapping_add(*second),
@@ -2893,12 +2893,12 @@ pub(crate) mod tests {
         assert!(portrait_start(2, 0, [7, 7]).is_ok());
         assert!(portrait_start(2, 1, [7, 7]).is_ok());
         assert!(matches!(
-            portrait_start(0, 0, [1, 1]),
-            Err(Trap::Unsupported(_))
+            portrait_start(0, 0, [1, 1]).map_err(|t| t.into_kind()),
+            Err(crate::fault::TrapKind::Unsupported(_))
         ));
         assert!(matches!(
-            portrait_start(65, 1, [1, 1]),
-            Err(Trap::Unsupported(_))
+            portrait_start(65, 1, [1, 1]).map_err(|t| t.into_kind()),
+            Err(crate::fault::TrapKind::Unsupported(_))
         ));
     }
 }

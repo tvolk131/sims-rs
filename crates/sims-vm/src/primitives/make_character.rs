@@ -131,12 +131,13 @@ impl Machine<'_, '_> {
                 .get(index)
                 .copied()
                 .ok_or(Trap::native(8, "Make New Character local out of range"))?;
-            self.check_local(index).map_err(|trap| match trap {
-                Trap::Unsupported(message) => {
-                    Trap::Unsupported(format!("Make New Character (0x{at:x}) {message}"))
-                }
-                other => other,
-            })?;
+            self.check_local(index)
+                .map_err(|trap| match trap.into_kind() {
+                    crate::fault::TrapKind::Unsupported(message) => {
+                        Trap::unsupported(format!("Make New Character (0x{at:x}) {message}"))
+                    }
+                    other => Trap::from_kind(other),
+                })?;
             Ok(value)
         };
         let skin = local(0, 0x44ae23)?;
@@ -171,7 +172,7 @@ impl Machine<'_, '_> {
             1 => 2 + usize::from(female),
             2 => 4 + usize::from(female),
             _ => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Make New Character with template byte {species} passes an undefined \
                      gender code to the Character helper (0x44afa6)"
                 )));
@@ -191,7 +192,7 @@ impl Machine<'_, '_> {
             .characters
             .made
             .get_mut(&guid)
-            .ok_or(Trap::Invalid("a made person type went missing".into()))?;
+            .ok_or(Trap::invalid("a made person type went missing".into()))?;
         // 0x40cc2a: writes age, and writes skeleton only when dst is not
         // already a pet (0x40cee4). Then 0x40d02f writes skin tone, and
         // 0x40ce41 writes gender (and overwrites skeleton for codes 2..=5).
@@ -397,7 +398,7 @@ impl Machine<'_, '_> {
             .object(self_def)
             .is_some_and(|object| object.kind == 2)
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character with negative age: running object {} (GUID 0x{self_guid:08X}) \
                  is not a person definition; 0x457f76 returns null and 0x40934b dereferences it",
                 self.me
@@ -418,7 +419,7 @@ impl Machine<'_, '_> {
             Some(g) if g.eq_ignore_ascii_case("male") => "male",
             Some(g) if g.eq_ignore_ascii_case("female") => "female",
             other => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Make New Character with negative age: running object {} has gender \
                      {other:?}; 0x40d408 dereferences a null head list for pet/unknown genders \
                      (0x40d42e)",
@@ -436,7 +437,7 @@ impl Machine<'_, '_> {
             .characters
             .made
             .get_mut(&guid)
-            .ok_or(Trap::Invalid("a made person type went missing".into()))?;
+            .ok_or(Trap::invalid("a made person type went missing".into()))?;
         made.strings.insert(
             characters::AGE,
             if src_child { "9" } else { "27" }.to_owned(),
@@ -780,7 +781,7 @@ impl Machine<'_, '_> {
             .values()
             .any(|object| object.guid == guid)
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character cleanup (0x426fcd): deleting live lot objects of newly \
                  cloned GUID 0x{guid:08X} is not ported"
             )));
@@ -839,14 +840,14 @@ impl Machine<'_, '_> {
     ///   none, so that is the new one.
     fn clone_template(&mut self, template: u32) -> Result<(u32, i16), Trap> {
         let missing = || {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "Make New Character's template 0x{template:08X} is not registered; the clone \
                  fails (0x426335) and the original reads an undefined pointer (0x44aec1)"
             ))
         };
         let definition = self.catalog.object(template).ok_or_else(missing)?;
         if self.world.neighbors.first_of(template).is_none() {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character's template 0x{template:08X} has no neighbour record; the \
                  clone fails (0x426335) and the original reads an undefined pointer (0x44aec1)"
             )));
@@ -858,7 +859,7 @@ impl Machine<'_, '_> {
             .filter(|o| o.guid == template)
             .count();
         if registered != 1 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character's template 0x{template:08X} has {registered} definitions; \
                  which one its record links to (0x42571f) is not ported"
             )));
@@ -870,7 +871,7 @@ impl Machine<'_, '_> {
             .filter(|o| o.resource == definition.resource)
             .count();
         if definitions != 1 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character's template 0x{template:08X} shares its file with \
                  {definitions} definitions, each of which the copy gives a new GUID (0x47249d)"
             )));
@@ -880,7 +881,7 @@ impl Machine<'_, '_> {
         let file = loop {
             if characters.next_file >= FILES {
                 characters.next_file = 0;
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "Make New Character found every character file number taken; the clone \
                      fails (0x4262c0) and the original reads an undefined pointer (0x44aec1)"
                         .into(),
@@ -898,7 +899,7 @@ impl Machine<'_, '_> {
         let draw = u32::from(self.world.crt_rng.next_u15());
         let guid = ((self.world.ticks & 0xffff) << 16) ^ draw;
         if self.catalog.object(guid).is_some() || self.world.characters.made.contains_key(&guid) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character's new GUID 0x{guid:08X} is another type's; the original \
                  registers it over that type (0x43bda9), which is not ported"
             )));
@@ -931,7 +932,7 @@ impl Machine<'_, '_> {
             .world
             .neighbors
             .make_record(guid)
-            .map_err(|error| Trap::Invalid(error.to_string()))?;
+            .map_err(|error| Trap::invalid(error.to_string()))?;
         Ok((guid, record))
     }
 
@@ -943,7 +944,7 @@ impl Machine<'_, '_> {
         let ordered = match &self.program.ordered_wardrobe {
             Some(Ok(ordered)) => ordered.clone(),
             Some(Err(reason)) => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Make New Character needs the install's native-ordered wardrobe ({reason})"
                 )));
             }
@@ -965,19 +966,19 @@ impl Machine<'_, '_> {
         if let Some(ordered) = self.live_ordered_wardrobe()? {
             let count = |head| {
                 u32::try_from(ordered.count(head, female, child, tone))
-                    .map_err(|_| Trap::Invalid("more suits than a count holds".into()))
+                    .map_err(|_| Trap::invalid("more suits than a count holds".into()))
             };
             return Ok((count(false)?, count(true)?));
         }
         let wardrobe = self.program.wardrobe.as_ref().ok_or_else(|| {
-            Trap::Unsupported(
+            Trap::unsupported(
                 "Make New Character needs the install's suit and texture names, which were \
                  not read"
                     .into(),
             )
         })?;
         if let Some((file, error)) = wardrobe.errors.first_key_value() {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character counts the suits, and the catalog {file} could not be read \
                  ({error})"
             )));
@@ -987,7 +988,7 @@ impl Machine<'_, '_> {
         let _ = crate::outfits::suit_scan_order(self.program, self.world);
         let count = |head| {
             u32::try_from(wardrobe.count(head, female, child, tone))
-                .map_err(|_| Trap::Invalid("more suits than a count holds".into()))
+                .map_err(|_| Trap::invalid("more suits than a count holds".into()))
         };
         Ok((count(false)?, count(true)?))
     }
@@ -997,24 +998,24 @@ impl Machine<'_, '_> {
     fn pet_body_count(&mut self, cat: bool) -> Result<u32, Trap> {
         if let Some(ordered) = self.live_ordered_wardrobe()? {
             return u32::try_from(ordered.count_pet(cat))
-                .map_err(|_| Trap::Invalid("more suits than a count holds".into()));
+                .map_err(|_| Trap::invalid("more suits than a count holds".into()));
         }
         let wardrobe = self.program.wardrobe.as_ref().ok_or_else(|| {
-            Trap::Unsupported(
+            Trap::unsupported(
                 "Make New Character needs the install's suit and texture names, which were \
                  not read"
                     .into(),
             )
         })?;
         if let Some((file, error)) = wardrobe.errors.first_key_value() {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Make New Character counts the suits, and the catalog {file} could not be read \
                  ({error})"
             )));
         }
         let _ = crate::outfits::suit_scan_order(self.program, self.world);
         u32::try_from(wardrobe.count_pet(cat))
-            .map_err(|_| Trap::Invalid("more suits than a count holds".into()))
+            .map_err(|_| Trap::invalid("more suits than a count holds".into()))
     }
 
     /// Picks the `index`-th human wardrobe entry (`0x44b151`, `0x44b167`),

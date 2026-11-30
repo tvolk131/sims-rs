@@ -3,7 +3,7 @@
 
 use crate::support::*;
 use sims_sim::neighbors::{Neighbor, Neighbors};
-use sims_vm::{Fault, Trap};
+use sims_vm::Fault;
 
 /// A neighborhood whose record vector holds `guids` in order; None is an
 /// empty slot. Each record's ID is its place plus one.
@@ -76,7 +76,7 @@ fn mode_7_walks_the_records_of_one_person_type() {
     // compares the GUID of the definition the record is linked to.
     fx.world.neighbors = neighborhood(&[Some(0x5555), Some(SIM_GUID)]);
     fx.lamp_mut().temps[0] = 0;
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
 }
 
 /// Operands with the cursor in temp `temp`.
@@ -179,14 +179,14 @@ fn modes_1_and_12_walk_the_person_vector_not_registration_order() {
     fx.world.people.push(1);
     let fault = step(&mut fx, 1, 0).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Invalid(ref m) if m.contains("not a person")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(m) if m.contains("not a person")),
         "{fault}"
     );
     fx.world.people.pop();
     fx.world.people.push(9);
     let fault = step(&mut fx, 1, 0).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Invalid(ref m) if m.contains("gone")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(m) if m.contains("gone")),
         "{fault}"
     );
 }
@@ -201,7 +201,7 @@ fn registration_order_is_validated_before_cursor_or_mode_6_parameter() {
     for cursor in [0i16, 40] {
         let fault = step(&mut fx, 0, cursor).unwrap_err();
         assert!(
-            matches!(fault.trap, Trap::Invalid(ref m) if m.contains("registered object 99 does not exist")),
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(m) if m.contains("registered object 99 does not exist")),
             "cursor {cursor}: {fault}"
         );
     }
@@ -215,7 +215,7 @@ fn registration_order_is_validated_before_cursor_or_mode_6_parameter() {
     );
     let fault = fx.run_with(LAMP, 4096, 0, &[], 10).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Invalid(ref m) if m.contains("registered object 99 does not exist")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(m) if m.contains("registered object 99 does not exist")),
         "{fault}"
     );
 }
@@ -262,7 +262,7 @@ fn mode_6_needs_a_parameter_only_with_objects_left() {
             vec![ins(31, RETURN_TRUE, RETURN_FALSE, in_temp(6, 0))],
         ),
     );
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
     // From the last object nothing is compared.
     fx.lamp_mut().temps[0] = SIM as i16;
     assert_eq!(fx.run(), Ok(false));
@@ -328,7 +328,9 @@ fn mode_3_follows_the_group_s_links() {
     // An object of a type with word 10 that is no tile: the original reads
     // through the null cast (0x44ecaa).
     fx.world.objects.get_mut(&12).unwrap().multipart = None;
-    assert!(matches!(trap(step(&mut fx, 3, 12)), Trap::Unsupported(m) if m.contains("0x44ecaa")));
+    assert!(
+        matches!(trap(step(&mut fx, 3, 12)), sims_vm::TrapKind::Unsupported(m) if m.contains("0x44ecaa"))
+    );
 }
 
 #[test]
@@ -409,7 +411,7 @@ fn an_object_s_container_slot_and_id_words_are_refused_before_any_mode() {
             let result = fx.run();
             assert_eq!(fx.world.instances, instances, "mode {mode} word {word}");
             assert!(
-                matches!(trap(result), Trap::Unsupported(_)),
+                matches!(trap(result), sims_vm::TrapKind::Unsupported(_)),
                 "mode {mode} word {word}"
             );
             assert_eq!(fx.lamp().data, data);

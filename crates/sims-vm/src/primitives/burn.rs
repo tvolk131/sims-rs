@@ -126,7 +126,7 @@ impl Machine<'_, '_> {
             return Ok(false);
         }
         if self.catalog.object(FIRE).is_none() {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Burn with no fire type (0x{FIRE:08X}) in the content"
             )));
         }
@@ -203,12 +203,12 @@ impl Machine<'_, '_> {
         let level_index = usize::try_from(level - 1)
             .ok()
             .filter(|&l| l < 2)
-            .ok_or_else(|| Trap::Unsupported(format!("Burn reading the walls of level {level}")))?;
+            .ok_or_else(|| Trap::unsupported(format!("Burn reading the walls of level {level}")))?;
         let array = self.world.arrays.get(&WALLS[level_index]).ok_or_else(|| {
-            Trap::Unsupported(format!("the lot has no wall array {}", WALLS[level_index]))
+            Trap::unsupported(format!("the lot has no wall array {}", WALLS[level_index]))
         })?;
         if array.stride != WALL_CELL || array.data.len() != FULL * FULL * WALL_CELL {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "lot array {} has the wrong shape",
                 WALLS[level_index]
             )));
@@ -225,7 +225,7 @@ impl Machine<'_, '_> {
             // 0x43517c with 0: the style of the wall's bit.
             let index = mask.trailing_zeros() as usize;
             let style = wall.styles[index].ok_or_else(|| {
-                Trap::Unsupported(
+                Trap::unsupported(
                     "Burn reading the style of a wall whose neighbour does not own it; the \
                      original reads a style it never set (0x4795c5)"
                         .into(),
@@ -313,7 +313,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Burn: object {id} went away while fire {fire} was made, and the original \
                      reads it after it is freed"
                 ))
@@ -351,21 +351,25 @@ impl Machine<'_, '_> {
         let me = self.me;
         let nested = |fault: crate::fault::Fault| {
             let context = format!("Burn moving person {id} to its tile's centre");
-            match fault.nested(me) {
-                Trap::Unsupported(message) => Trap::Unsupported(format!("{context}: {message}")),
-                Trap::Invalid(message) => Trap::Invalid(format!("{context}: {message}")),
-                Trap::Within {
+            match fault.nested(me).into_kind() {
+                crate::fault::TrapKind::Unsupported(message) => {
+                    Trap::unsupported(format!("{context}: {message}"))
+                }
+                crate::fault::TrapKind::Invalid(message) => {
+                    Trap::invalid(format!("{context}: {message}"))
+                }
+                crate::fault::TrapKind::Within {
                     context: inner,
                     fault,
-                } => Trap::Within {
-                    context: if inner.is_empty() {
+                } => Trap::within(
+                    if inner.is_empty() {
                         context
                     } else {
                         format!("{context}: {inner}")
                     },
-                    fault,
-                },
-                trap => trap,
+                    *fault,
+                ),
+                kind => Trap::from_kind(kind),
             }
         };
         interpreter
@@ -428,7 +432,7 @@ impl Machine<'_, '_> {
                     .objects
                     .get(&id)
                     .ok_or_else(|| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "Burn: object {id} went away while fire {fire} was place-tested, \
                              and the original reads its level after it is freed (0x44e06f)"
                         ))
@@ -468,7 +472,7 @@ fn facing_wall(facing: i16) -> Result<u32, Trap> {
     // cdq, sub, sar: halved toward zero.
     let turns = facing / 2;
     if !(0..4).contains(&turns) {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "Burn in front of an object facing {facing}, past the wall table (0x6f4690)"
         )));
     }
@@ -490,7 +494,7 @@ fn walk(world: &World, at: [i8; 3]) -> Result<Vec<u16>, Trap> {
     let mut objects = Vec::new();
     while let Some(id) = cursor.current() {
         if objects.contains(&id) {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         objects.push(id);
         cursor.advance(world)?;
@@ -503,7 +507,7 @@ fn datum(object: &sims_sim::Object, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object {} has no data word {index}", object.id)))
+        .ok_or_else(|| Trap::invalid(format!("object {} has no data word {index}", object.id)))
 }
 
 #[cfg(test)]

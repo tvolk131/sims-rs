@@ -7,7 +7,6 @@ use crate::factory::WIDGET;
 use crate::find_location::{create as create_at_local, placeable};
 use crate::person_factory::equip;
 use crate::support::*;
-use sims_vm::Trap;
 
 const CREATE: u16 = 42;
 const REMOVE: u16 = 18;
@@ -280,7 +279,9 @@ fn what_mode_6_making_a_person_does_not_port_fails_loudly() {
         )]),
     );
     let result = create(&mut fx, 0, 6, FROM_RECORD, record);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("init visitor")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("init visitor"))
+    );
 }
 
 /// A visitor made by mode 8 on the lamp's tile, the lamp's tree 4200,
@@ -324,7 +325,7 @@ fn another_object_takes_a_person_off_and_nothing_reads_its_animator_after() {
         .tick_person(&mut fx.world, id, ticks, &tuning)
         .unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Unsupported(ref m) if m.contains("queued for removal")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("queued for removal")),
         "{fault}"
     );
     fx.world = queued.clone();
@@ -336,7 +337,7 @@ fn another_object_takes_a_person_off_and_nothing_reads_its_animator_after() {
     let result = fx.run_with(id, 4201, 0, &[], 1000);
     let t = trap(result);
     assert!(
-        matches!(t, Trap::Unsupported(ref m) if m.contains("queued for removal")),
+        matches!(t, sims_vm::TrapKind::Unsupported(ref m) if m.contains("queued for removal")),
         "{t}"
     );
     fx.world = queued;
@@ -382,7 +383,7 @@ fn a_person_removed_in_a_persons_tick_outside_the_schedulers_pass_fails_loudly()
         .tick_person(&mut fx.world, id, ticks, &tuning)
         .unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Unsupported(ref m) if m.contains("outside the scheduler's pass")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("outside the scheduler's pass")),
         "{fault}"
     );
 }
@@ -398,7 +399,7 @@ fn another_object_taking_off_a_person_whose_hand_holds_something_fails_loudly() 
     let result = fx.run_with(LAMP, 4200, id as i16, &[], 1000);
     let t = trap(result);
     assert!(
-        matches!(t, Trap::Unsupported(ref m) if m.contains("hand")),
+        matches!(t, sims_vm::TrapKind::Unsupported(ref m) if m.contains("hand")),
         "{t}"
     );
 }
@@ -728,7 +729,7 @@ fn a_cancellation_callback_may_not_remove_the_person_with_the_refresh_pending() 
         panic!("{error}");
     };
     assert!(
-        matches!(fault.trap, Trap::Unsupported(ref m)
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m)
             if m.contains("opcode 18") && m.contains(&format!("thread of object {LAMP}"))),
         "{fault}"
     );

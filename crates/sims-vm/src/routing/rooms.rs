@@ -63,9 +63,9 @@ fn array(world: &World, id: u16, stride: usize) -> Result<&[u8], Trap> {
     let array = world
         .arrays
         .get(&id)
-        .ok_or_else(|| Trap::Unsupported(format!("the lot has no array {id}")))?;
+        .ok_or_else(|| Trap::unsupported(format!("the lot has no array {id}")))?;
     if array.stride != stride || array.data.len() != FULL * FULL * stride {
-        return Err(Trap::Invalid(format!("lot array {id} has the wrong shape")));
+        return Err(Trap::invalid(format!("lot array {id} has the wrong shape")));
     }
     Ok(&array.data)
 }
@@ -97,7 +97,7 @@ pub(crate) fn walls_cross(world: &World, footprint: [i32; 4], level: i32) -> Res
         .ok()
         .filter(|&f| f < WALLS.len())
         .ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a wall test on level {level}, whose walls the original reads past its arrays \
                  (0x4795c5)"
             ))
@@ -112,7 +112,7 @@ pub(crate) fn walls_cross(world: &World, footprint: [i32; 4], level: i32) -> Res
             let (x, y) = (b as i8, a as i8);
             let inside = |n: i8| (0..FULL as i8).contains(&n);
             if !inside(x) || !inside(y) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "a wall test over tile ({x}, {y}), off the lot's arrays (0x4795c5)"
                 )));
             }
@@ -198,7 +198,7 @@ impl Interpreter<'_> {
                 found
             } else {
                 if parts.len() < 2 {
-                    return Err(Trap::Unsupported(
+                    return Err(Trap::unsupported(
                         "a door of one tile: the original's partner search reads through a null \
                          pointer (0x463705)"
                             .into(),
@@ -210,7 +210,7 @@ impl Interpreter<'_> {
             // The original casts each part to its door class (0x635abe);
             // every part of a door's group is taken to be one.
             if self.kind(world, next)? != DOOR {
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "a door's group has a part of another type; the original's class cast \
                      (0x463724) is not modeled"
                         .into(),
@@ -224,7 +224,7 @@ impl Interpreter<'_> {
             }
             current = next;
         }
-        Err(Trap::Unsupported(
+        Err(Trap::unsupported(
             "a door's partner search (0x4636ae) cycled without finding a door tile".into(),
         ))
     }
@@ -233,7 +233,7 @@ impl Interpreter<'_> {
     /// partner pointer without a null check (`0x463750` returning null).
     pub(crate) fn require_partner(&self, world: &World, door: u16) -> Result<u16, Trap> {
         self.partner(world, door)?.ok_or_else(|| {
-            Trap::Unsupported(
+            Trap::unsupported(
                 "a door has no partner tile: the original's partner search returns null \
                  (0x463750), which this caller dereferences"
                     .into(),
@@ -257,7 +257,7 @@ impl Interpreter<'_> {
         let primary = map
             .get(x * FULL + y)
             .copied()
-            .ok_or_else(|| Trap::Invalid("the lot has no room map".into()))?;
+            .ok_or_else(|| Trap::invalid("the lot has no room map".into()))?;
         let mut connected = primary == room || primary == NO_ROOM;
         if !connected {
             for id in standing_on(world, [x as u8, y as u8, level as u8])? {
@@ -267,7 +267,7 @@ impl Interpreter<'_> {
                         .objects
                         .get(&partner)
                         .and_then(|o| o.data.get(ROOM).copied())
-                        .ok_or_else(|| Trap::Invalid("a door's other side has no room".into()))?;
+                        .ok_or_else(|| Trap::invalid("a door's other side has no room".into()))?;
                     if other == room {
                         connected = true;
                     }
@@ -287,7 +287,7 @@ impl Interpreter<'_> {
                     .objects
                     .get(&id)
                     .and_then(|o| o.data.get(OBJECT_FLAGS).copied())
-                    .ok_or_else(|| Trap::Invalid(format!("object {id} has no data word 8")))?;
+                    .ok_or_else(|| Trap::invalid(format!("object {id} has no data word 8")))?;
                 if flags & ON_WATER != 0 {
                     return Ok(true);
                 }
@@ -310,7 +310,7 @@ impl Interpreter<'_> {
         // 0x4795ea); the lot has two.
         let level = room_level(room);
         if level > 2 {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "room {room} is on level {level}, and the lot has two"
             )));
         }
@@ -318,10 +318,10 @@ impl Interpreter<'_> {
         let size = usize::try_from(world.size)
             .ok()
             .filter(|s| (3..=FULL).contains(s))
-            .ok_or_else(|| Trap::Invalid("the lot's size is out of range".into()))?;
+            .ok_or_else(|| Trap::invalid("the lot's size is out of range".into()))?;
         let map = &world.rooms.map[floor];
         if map.len() != FULL * FULL {
-            return Err(Trap::Invalid("the lot has no room map".into()));
+            return Err(Trap::invalid("the lot has no room map".into()));
         }
         let walls = array(world, WALLS[floor], WALL_CELL)?;
         let floors = array(world, FLOORS, 2)?;
@@ -331,7 +331,7 @@ impl Interpreter<'_> {
             .rooms
             .rooms
             .get(&room)
-            .ok_or_else(|| Trap::Invalid(format!("room {room} is not on the lot")))?
+            .ok_or_else(|| Trap::invalid(format!("room {room} is not on the lot")))?
             .outdoors;
         // 0x4818e0: terrain counts only when asked for, on the ground,
         // outdoors, on a residential lot (the lot's zoning, 0x40745f).
@@ -362,7 +362,7 @@ impl Interpreter<'_> {
             }
         }
         let [left, top, right, bottom] = bounds.ok_or_else(|| {
-            Trap::Unsupported("a room with no tile of its own in the room map".into())
+            Trap::unsupported("a room with no tile of its own in the room map".into())
         })?;
         let (left, top) = (left.saturating_sub(1).max(1), top.saturating_sub(1).max(1));
         let (right, bottom) = ((right + 1).min(size - 2), (bottom + 1).min(size - 2));
@@ -439,7 +439,7 @@ impl Interpreter<'_> {
                     if (segments & 8 != 0 && south.is_none())
                         || (segments & 4 != 0 && east.is_none())
                     {
-                        return Err(Trap::Unsupported(
+                        return Err(Trap::unsupported(
                             "a wall segment whose neighbour has no matching segment; the \
                              original reads a style it never set (0x4795c5)"
                                 .into(),
@@ -713,12 +713,14 @@ mod tests {
         for level in [0, 3] {
             let result = walls_cross(&lot, footprint([21, 27], [45, 51]), level);
             assert!(
-                matches!(&result, Err(Trap::Unsupported(m)) if m.contains("0x4795c5")),
+                matches!(result.as_ref().map_err(Trap::kind), Err(crate::fault::TrapKind::Unsupported(m)) if m.contains("0x4795c5")),
                 "{level}: {result:?}"
             );
         }
         let result = walls_cross(&lot, footprint([-5, 3], [45, 51]), 1);
-        assert!(matches!(&result, Err(Trap::Unsupported(m)) if m.contains("off the lot")));
+        assert!(
+            matches!(result.as_ref().map_err(Trap::kind), Err(crate::fault::TrapKind::Unsupported(m)) if m.contains("off the lot"))
+        );
     }
 
     /// A world with water on tile (5, 5), and, when `flags` is given, an
@@ -878,8 +880,8 @@ mod tests {
         // Tile 11 has no other tile with graphic 200 in the group: 0x463750 returns null.
         assert_eq!(interpreter.partner(&w, 11), Ok(None));
         assert!(matches!(
-            interpreter.require_partner(&w, 11),
-            Err(Trap::Unsupported(msg)) if msg.contains("0x463750")
+            interpreter.require_partner(&w, 11).map_err(|t| t.into_kind()),
+            Err(crate::fault::TrapKind::Unsupported(msg)) if msg.contains("0x463750")
         ));
     }
 

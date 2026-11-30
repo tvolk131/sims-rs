@@ -196,6 +196,9 @@ struct CowMapInner<K, V> {
     pages: Vec<Option<Arc<Page<V>>>>,
     overflow: BTreeMap<K, Arc<V>>,
     len: usize,
+    /// Monotonic counter incremented whenever a key is added or removed.
+    /// Excluded from `PartialEq`, `Eq`, serialization, and world hashes.
+    keys_version: u64,
 }
 
 impl<K, V> CowMapInner<K, V> {
@@ -205,6 +208,7 @@ impl<K, V> CowMapInner<K, V> {
             pages: Vec::new(),
             overflow: BTreeMap::new(),
             len: 0,
+            keys_version: 0,
         }
     }
 
@@ -223,6 +227,7 @@ impl<K: Clone, V> Clone for CowMapInner<K, V> {
             pages: self.pages.clone(),
             overflow: self.overflow.clone(),
             len: self.len,
+            keys_version: self.keys_version,
         }
     }
 }
@@ -249,6 +254,14 @@ impl<K, V> CowMap<K, V> {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.len == 0
+    }
+
+    /// Returns a monotonic version counter that advances whenever a new key is
+    /// inserted or an existing key is removed (value-only updates do not change
+    /// it). Excluded from equality, hashing, and serialization.
+    #[inline]
+    pub fn keys_version(&self) -> u64 {
+        self.0.keys_version
     }
 
     /// Returns `true` if `self` and `other` share the exact same root allocation.
@@ -813,27 +826,88 @@ impl<K: CowKey, V: Clone> ExactSizeIterator for CowMapIterMut<'_, K, V> {
     }
 }
 
+#[inline]
+fn is_unique<T>(arc: &Arc<T>) -> bool {
+    Arc::strong_count(arc) == 1 && Arc::weak_count(arc) == 0
+}
+
+#[cold]
+#[inline(never)]
+fn clone_arc_mut<T: Clone>(arc: &mut Arc<T>) -> &mut T {
+    Arc::make_mut(arc)
+}
+
 impl<K: CowKey, V: Clone> CowMap<K, V> {
     #[inline]
     pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
         if let Some(idx) = key.dense_index() {
             let p = idx >> PAGE_SHIFT;
             let s = idx & (PAGE_SIZE - 1);
-            if !self.contains_key(key) {
-                return None;
+            if is_unique(&self.0) {
+                let inner = Arc::get_mut(&mut self.0)?;
+                let page_arc = inner.pages.get_mut(p)?.as_mut()?;
+                if is_unique(page_arc) {
+                    let page = Arc::get_mut(page_arc)?;
+                    let slot = page.slots[s].as_mut()?;
+                    return if is_unique(slot) {
+                        Arc::get_mut(slot)
+                    } else {
+                        Some(clone_arc_mut(slot))
+                    };
+                }
+                return Self::get_mut_shared_page(page_arc, s);
             }
-            let inner = Arc::make_mut(&mut self.0);
-            let page = Arc::make_mut(inner.pages[p].as_mut()?);
-            page.slots[s].as_mut().map(Arc::make_mut)
-        } else {
-            if Arc::strong_count(&self.0) > 1 && !self.0.overflow.contains_key(key) {
-                return None;
-            }
-            Arc::make_mut(&mut self.0)
-                .overflow
-                .get_mut(key)
-                .map(Arc::make_mut)
+            return self.get_mut_shared_dense(p, s);
         }
+        self.get_mut_overflow(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_mut_shared_dense(&mut self, p: usize, s: usize) -> Option<&mut V> {
+        if !self
+            .0
+            .pages
+            .get(p)
+            .and_then(Option::as_ref)
+            .is_some_and(|page| (page.present & (1u64 << s)) != 0)
+        {
+            return None;
+        }
+        let inner = Arc::make_mut(&mut self.0);
+        let page = Arc::make_mut(inner.pages[p].as_mut()?);
+        page.slots[s].as_mut().map(Arc::make_mut)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_mut_shared_page(page_arc: &mut Arc<Page<V>>, s: usize) -> Option<&mut V> {
+        if (page_arc.present & (1u64 << s)) == 0 {
+            return None;
+        }
+        let page = Arc::make_mut(page_arc);
+        page.slots[s].as_mut().map(Arc::make_mut)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn get_mut_overflow(&mut self, key: &K) -> Option<&mut V> {
+        if is_unique(&self.0) {
+            let inner = Arc::get_mut(&mut self.0)?;
+            let slot = inner.overflow.get_mut(key)?;
+            return if is_unique(slot) {
+                Arc::get_mut(slot)
+            } else {
+                Some(clone_arc_mut(slot))
+            };
+        }
+        if !self.0.overflow.contains_key(key) {
+            return None;
+        }
+        Arc::make_mut(&mut self.0)
+            .overflow
+            .get_mut(key)
+            .map(Arc::make_mut)
     }
 
     #[inline]
@@ -851,12 +925,14 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
             if prev.is_none() {
                 page.present |= 1u64 << s;
                 inner.len += 1;
+                inner.keys_version = inner.keys_version.wrapping_add(1);
             }
             prev.map(Arc::unwrap_or_clone)
         } else {
             let prev = inner.overflow.insert(key, Arc::new(value));
             if prev.is_none() {
                 inner.len += 1;
+                inner.keys_version = inner.keys_version.wrapping_add(1);
             }
             prev.map(Arc::unwrap_or_clone)
         }
@@ -876,6 +952,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
             let prev = page.slots[s].take()?;
             page.present &= !(1u64 << s);
             inner.len -= 1;
+            inner.keys_version = inner.keys_version.wrapping_add(1);
             if page.present == 0 {
                 inner.pages[p] = None;
                 inner.trim_pages();
@@ -884,6 +961,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
         } else {
             let prev = inner.overflow.remove(key)?;
             inner.len -= 1;
+            inner.keys_version = inner.keys_version.wrapping_add(1);
             Some(Arc::unwrap_or_clone(prev))
         }
     }
@@ -891,13 +969,15 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
     #[inline]
     pub fn clear(&mut self) {
         if self.0.len != 0 {
-            if Arc::strong_count(&self.0) == 1 {
-                let inner = Arc::make_mut(&mut self.0);
+            if let Some(inner) = Arc::get_mut(&mut self.0) {
                 inner.pages.clear();
                 inner.overflow.clear();
                 inner.len = 0;
+                inner.keys_version = inner.keys_version.wrapping_add(1);
             } else {
-                self.0 = Arc::new(CowMapInner::new());
+                let mut empty = CowMapInner::new();
+                empty.keys_version = self.0.keys_version.wrapping_add(1);
+                self.0 = Arc::new(empty);
             }
         }
     }
@@ -928,6 +1008,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
                         page.slots[s] = None;
                         page.present &= !(1u64 << s);
                         inner.len -= 1;
+                        inner.keys_version = inner.keys_version.wrapping_add(1);
                     }
                 }
                 if page.present == 0 {
@@ -942,7 +1023,11 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
         }
         impl<K, V> Drop for OverflowLenGuard<'_, K, V> {
             fn drop(&mut self) {
-                self.inner.len -= self.before - self.inner.overflow.len();
+                let removed = self.before - self.inner.overflow.len();
+                if removed != 0 {
+                    self.inner.len -= removed;
+                    self.inner.keys_version = self.inner.keys_version.wrapping_add(1);
+                }
             }
         }
         let before = inner.overflow.len();
@@ -981,6 +1066,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
             let inner = Arc::make_mut(&mut self.0);
             CowEntry::Overflow {
                 len: &mut inner.len,
+                keys_version: &mut inner.keys_version,
                 entry: inner.overflow.entry(key),
             }
         }
@@ -995,6 +1081,7 @@ pub enum CowEntry<'a, K: 'a, V: 'a> {
     },
     Overflow {
         len: &'a mut usize,
+        keys_version: &'a mut u64,
         entry: Entry<'a, K, Arc<V>>,
     },
 }
@@ -1021,13 +1108,19 @@ impl<'a, K: CowKey, V: Clone> CowEntry<'a, K, V> {
                     page.slots[s] = Some(Arc::new(default()));
                     page.present |= 1u64 << s;
                     inner.len += 1;
+                    inner.keys_version = inner.keys_version.wrapping_add(1);
                 }
                 Arc::make_mut(page.slots[s].as_mut().expect("just inserted"))
             }
-            CowEntry::Overflow { len, entry } => match entry {
+            CowEntry::Overflow {
+                len,
+                keys_version,
+                entry,
+            } => match entry {
                 Entry::Occupied(o) => Arc::make_mut(o.into_mut()),
                 Entry::Vacant(v) => {
                     *len += 1;
+                    *keys_version = keys_version.wrapping_add(1);
                     Arc::make_mut(v.insert(Arc::new(default())))
                 }
             },
@@ -1337,5 +1430,65 @@ mod tests {
         let map_nan: CowMap<u16, f32> = CowMap::from([(1, f32::NAN)]);
         let map_clone = map_nan.clone();
         assert_ne!(map_nan, map_clone);
+    }
+
+    #[test]
+    fn cow_map_keys_version_tracks_key_changes_without_affecting_equality_or_wire() {
+        let mut map: CowMap<u16, i32> = CowMap::from([(1, 10), (5000, 20)]);
+        let v0 = map.keys_version();
+
+        // Value-only updates do not bump keys_version.
+        *map.get_mut(&1).unwrap() = 11;
+        *map.get_mut(&5000).unwrap() = 21;
+        assert_eq!(map.insert(1, 12), Some(11));
+        assert_eq!(map.insert(5000, 22), Some(21));
+        assert_eq!(map.remove(&99), None);
+        assert_eq!(map.remove(&9999), None);
+        map.retain(|_, _| true);
+        assert_eq!(map.keys_version(), v0);
+
+        // Dense & overflow inserts/removes/entries/retain/clear bump keys_version.
+        assert_eq!(map.insert(2, 30), None);
+        let v1 = map.keys_version();
+        assert_ne!(v1, v0);
+        assert_eq!(map.insert(5001, 40), None);
+        let v2 = map.keys_version();
+        assert_ne!(v2, v1);
+        *map.entry(3).or_insert(50) += 1;
+        let v3 = map.keys_version();
+        assert_ne!(v3, v2);
+        *map.entry(3).or_insert(99) += 1;
+        assert_eq!(map.keys_version(), v3);
+        *map.entry(5002).or_insert(60) += 1;
+        let v4 = map.keys_version();
+        assert_ne!(v4, v3);
+        assert_eq!(map.remove(&2), Some(30));
+        let v5 = map.keys_version();
+        assert_ne!(v5, v4);
+        assert_eq!(map.remove(&5001), Some(40));
+        let v6 = map.keys_version();
+        assert_ne!(v6, v5);
+        map.retain(|&k, _| k == 1 || k == 5000);
+        let v7 = map.keys_version();
+        assert_ne!(v7, v6);
+
+        // Equal contents with different keys_version compare equal and serialize identically.
+        let fresh: CowMap<u16, i32> = CowMap::from([(1, 12), (5000, 22)]);
+        assert_ne!(map.keys_version(), fresh.keys_version());
+        assert_eq!(map, fresh);
+        assert_eq!(
+            postcard::to_allocvec(&map).unwrap(),
+            postcard::to_allocvec(&fresh).unwrap()
+        );
+
+        // Shared clear advances keys_version monotonically rather than resetting to 0.
+        let shared = map.clone();
+        let before_clear = map.keys_version();
+        map.clear();
+        assert_ne!(map.keys_version(), before_clear);
+        assert_eq!(shared.keys_version(), before_clear);
+        let after_clear = map.keys_version();
+        map.clear();
+        assert_eq!(map.keys_version(), after_clear);
     }
 }

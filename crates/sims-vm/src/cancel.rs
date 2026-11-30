@@ -82,7 +82,7 @@ pub(crate) fn cancel_running(machine: &mut Machine<'_, '_>, person: u16) -> Resu
     let priority = me
         .data
         .get_mut(PRIORITY)
-        .ok_or_else(|| Trap::Invalid(format!("person data has no word {PRIORITY}")))?;
+        .ok_or_else(|| Trap::invalid(format!("person data has no word {PRIORITY}")))?;
     *priority = 0;
     me.active.flags |= CANCELLED;
     let visitor = me.data.get(VISITOR).is_some_and(|&word| word != 0);

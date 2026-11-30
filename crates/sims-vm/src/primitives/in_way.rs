@@ -89,7 +89,7 @@ const NAME_FROM_RUNNING: u32 = 0x40;
 const CANCELLED: usize = 4;
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("a route {what} ({at}), which is not ported"))
+    Trap::unsupported(format!("a route {what} ({at}), which is not ported"))
 }
 
 /// The points 0x45ba28 and 0x45bf2e test along one segment of a path,
@@ -345,7 +345,7 @@ impl Machine<'_, '_> {
             .get(&ctx.person)
             .and_then(|o| o.person.as_ref())
             .and_then(|p| p.data.get(PRIORITY).copied())
-            .ok_or_else(|| Trap::Invalid("the routing person has no data word 33".into()))?;
+            .ok_or_else(|| Trap::invalid("the routing person has no data word 33".into()))?;
         let Some(uid) = self.queue_move(asked, marker, i32::from(priority), wrap)? else {
             return Ok(false);
         };
@@ -428,7 +428,7 @@ impl Machine<'_, '_> {
             .get(&asked)
             .and_then(|o| o.person.as_ref())
             .and_then(|p| p.data.get(person::VISITOR).copied())
-            .ok_or_else(|| Trap::Invalid("the asked person has no data word 32".into()))?
+            .ok_or_else(|| Trap::invalid("the asked person has no data word 32".into()))?
             != 0;
         let entry = self.table(marker)?.and_then(|t| find(t, MOVE as u32));
         let constants = self.program.autonomy_constants();
@@ -702,7 +702,7 @@ impl Machine<'_, '_> {
             .ok()
             .filter(|t| self.world.objects.contains_key(t))
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "an action run at once has no target object ({})",
                     action.target
                 ))
@@ -737,7 +737,7 @@ impl Machine<'_, '_> {
                 self.write_mark()?;
             }
             crate::program::Tree::Primitive(id) => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "an action run at once whose tree {id:#06x} names a primitive"
                 )));
             }
@@ -797,7 +797,7 @@ impl Machine<'_, '_> {
             .data
             .get(index)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))
     }
 
     /// Sets person data word `index` of person `id`.
@@ -810,7 +810,7 @@ impl Machine<'_, '_> {
             .ok_or(Trap::native(0x1c, "object is not a person"))?
             .data
             .get_mut(index)
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))?;
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
         *word = value;
         Ok(())
     }

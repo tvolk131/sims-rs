@@ -70,7 +70,7 @@ fn value(bits: u32) -> Ext {
 }
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("{what} ({at}), which is not ported"))
+    Trap::unsupported(format!("{what} ({at}), which is not ported"))
 }
 
 fn word(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
@@ -81,7 +81,7 @@ fn word(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
 }
 
 fn set_word(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), Trap> {
@@ -91,7 +91,7 @@ fn set_word(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), 
         .ok_or(Trap::native(10, "missing object"))?
         .data
         .get_mut(index)
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))?;
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))?;
     *slot = value;
     Ok(())
 }

@@ -5,7 +5,7 @@
 
 use crate::support::*;
 use sims_formats::execution::ObjectFunction;
-use sims_vm::{DEFINITION_WORDS, Library, Trap};
+use sims_vm::{DEFINITION_WORDS, Library};
 use std::collections::BTreeMap;
 
 /// The group's catalog master, which scripts ask for.
@@ -137,7 +137,7 @@ fn only_a_catalog_master_with_a_lead_makes_a_group() {
     group(&mut fx);
     let fault = create(&mut fx, ALONG).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x440b90")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x440b90")),
         "{fault}"
     );
     // A group with no tile at its origin and none marked lead (0x440c9b).
@@ -155,7 +155,7 @@ fn only_a_catalog_master_with_a_lead_makes_a_group() {
     let before = fx.world.objects.len();
     let fault = create(&mut fx, MASTER).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x440c9b")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x440c9b")),
         "{fault}"
     );
     assert_eq!(fx.world.objects.len(), before);
@@ -330,7 +330,7 @@ fn a_group_removed_before_the_rooms_are_worked_out_fails_loudly() {
     let before = fx.world.clone();
     let fault = remove_now(&mut fx, 4).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x4412a4")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x4412a4")),
         "{fault}"
     );
     assert_eq!(fx.world.hash(), before.hash());

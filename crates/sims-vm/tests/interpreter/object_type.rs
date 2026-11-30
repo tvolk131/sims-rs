@@ -2,7 +2,7 @@
 //! master's. The lamp runs; its stack object is the Sim.
 
 use crate::support::*;
-use sims_vm::{Fault, Trap};
+use sims_vm::Fault;
 
 const MASTER_GUID: u32 = 0xcafe_0001;
 
@@ -79,7 +79,7 @@ fn a_group_without_a_master_fails_loudly() {
     group(&mut fx, &[(129, 6, -1, MASTER_GUID)]);
     assert!(matches!(
         trap(test(&mut fx, MASTER_GUID, scope::LITERAL, LAMP as i16)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     // The object's own GUID is checked first.
     assert_eq!(

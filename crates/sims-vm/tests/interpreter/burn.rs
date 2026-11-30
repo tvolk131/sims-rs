@@ -15,7 +15,6 @@ use crate::support::*;
 use crate::visits::stand;
 use sims_formats::execution::ObjectFunction;
 use sims_formats::saved_objects::Multipart;
-use sims_vm::Trap;
 
 const BURN: u16 = 9;
 const FIRE: u32 = 0x24c9_5f99;
@@ -247,7 +246,7 @@ fn a_person_around_counts_two_units_wider_and_is_not_moved() {
         if gathered {
             let trap = trap(result);
             assert!(
-                matches!(&trap, Trap::Unsupported(m) if m.contains("moving person 2")),
+                matches!(&trap, sims_vm::TrapKind::Unsupported(m) if m.contains("moving person 2")),
                 "{trap:?}"
             );
         } else {
@@ -337,7 +336,7 @@ fn a_person_burning_itself_fails_loudly() {
     );
     let trap = trap(fx.run_with(PERSON, 4310, PERSON as i16, &[], 1000));
     assert!(
-        matches!(&trap, Trap::Unsupported(m) if m.contains(&format!("restarted the thread of object {PERSON}"))),
+        matches!(&trap, sims_vm::TrapKind::Unsupported(m) if m.contains(&format!("restarted the thread of object {PERSON}"))),
         "{trap:?}"
     );
 }
@@ -381,7 +380,7 @@ fn a_person_burning_itself_from_the_start_of_its_main_tree_fails_loudly() {
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     let fault = interpreter.step(&mut fx.world, PERSON).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains(&format!("restarted the thread of object {PERSON}"))),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains(&format!("restarted the thread of object {PERSON}"))),
         "{fault:?}"
     );
     // The reset happened: the new frame is at the start of Main.
@@ -451,7 +450,7 @@ fn a_burned_person_whose_reset_resets_the_burner_fails_loudly() {
     let trap = trap(fx.run_with(burner, 4401, PERSON as i16, &[], 1000));
     let running = format!("restarted the thread of object {burner}");
     assert!(
-        matches!(&trap, Trap::Unsupported(m) if m.contains(&running)),
+        matches!(&trap, sims_vm::TrapKind::Unsupported(m) if m.contains(&running)),
         "{trap:?}"
     );
 }
@@ -517,7 +516,7 @@ fn a_content_without_the_fire_type_fails_loudly() {
     let w = widget(&mut fx, [3, 3], true);
     let trap = trap(burn(&mut fx, w, 0, 0));
     assert!(
-        matches!(&trap, Trap::Unsupported(m) if m.contains("fire type")),
+        matches!(&trap, sims_vm::TrapKind::Unsupported(m) if m.contains("fire type")),
         "{trap:?}"
     );
 }

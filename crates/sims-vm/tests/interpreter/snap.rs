@@ -10,7 +10,6 @@ use crate::find_location::{create, person_widget};
 use crate::support::*;
 use sims_core::F32;
 use sims_formats::execution::Slot;
-use sims_vm::Trap;
 
 const SNAP: u16 = 46;
 /// The person's tree that runs Snap.
@@ -658,7 +657,9 @@ fn what_snap_does_not_port_fails_loudly() {
     set_slots(&mut fx, vec![slot(SKIP_CHECKS)]);
     let start = unmoved(&fx, me);
     let result = snap(&mut fx, me, LAMP as i16, 0, 3, 1);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x454c7a")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x454c7a"))
+    );
     assert_eq!(unmoved(&fx, me), start);
 }
 
@@ -792,7 +793,7 @@ fn a_slot_named_past_its_table_or_from_no_table_fails() {
     // bound; that fails loudly.
     let fault = go_to(4, 0, &[]).0.unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("parameter 4 of 4")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("parameter 4 of 4")),
         "{fault}"
     );
 }
@@ -1337,5 +1338,5 @@ fn mode_1_puts_me_into_the_objects_first_container_slot() {
     fx.lamp_mut().position = [56, 56, 1];
     fx.lamp_mut().slots.truncate(1);
     let result = snap(&mut fx, me, LAMP as i16, 0, 1, 0);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("mode 1")));
+    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("mode 1")));
 }

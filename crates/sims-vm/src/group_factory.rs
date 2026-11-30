@@ -116,7 +116,7 @@ impl Interpreter<'_> {
         for tile in plan {
             let id = (1..=i16::MAX as u16)
                 .find(|id| !world.objects.contains_key(id))
-                .ok_or_else(|| fail(0, Trap::Unsupported("no unused object ID".into())))?;
+                .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
             self.machine(world, id, 0, false)
                 .construct_tile(tile, parts.first().copied())
                 .map_err(|trap| fail(id, trap))?;
@@ -176,12 +176,12 @@ impl Interpreter<'_> {
     pub(crate) fn group_plan(&self, guid: u32) -> Result<Vec<u32>, Trap> {
         match self.try_group_plan(guid)? {
             GroupPlan::Tiles(tiles) => Ok(tiles),
-            GroupPlan::NotMaster => Err(Trap::Unsupported(format!(
+            GroupPlan::NotMaster => Err(Trap::unsupported(format!(
                 "making 0x{guid:08X}, which is not a multi-tile group's catalog master: the \
                  original makes nothing and returns 0 (0x440b90), and what its caller does \
                  with that is not ported"
             ))),
-            GroupPlan::NoLead => Err(Trap::Unsupported(format!(
+            GroupPlan::NoLead => Err(Trap::unsupported(format!(
                 "the multi-tile group of 0x{guid:08X} names no lead tile: the original \
                  makes nothing and returns 0 (0x440c9b), and what its caller does with \
                  that is not ported"
@@ -195,14 +195,14 @@ impl Interpreter<'_> {
         let definition = self
             .catalog
             .object(guid)
-            .ok_or_else(|| Trap::Invalid(format!("no definition for GUID 0x{guid:08X}")))?;
+            .ok_or_else(|| Trap::invalid(format!("no definition for GUID 0x{guid:08X}")))?;
         let library = self
             .program
             .libraries
             .get(&definition.resource)
-            .ok_or_else(|| Trap::Invalid("the object's file is not linked".into()))?;
+            .ok_or_else(|| Trap::invalid("the object's file is not linked".into()))?;
         let master = library.definitions.get(&definition.chunk).ok_or_else(|| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "the program holds no definition for GUID 0x{guid:08X}"
             ))
         })?;
@@ -228,7 +228,7 @@ impl Interpreter<'_> {
             return Ok(GroupPlan::NoLead);
         };
         if lead.1[word::SUB_INDEX] == -1 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "the multi-tile group of 0x{guid:08X} names its catalog master as its lead \
                  tile (0x43acf5), which is not ported"
             )));
@@ -250,7 +250,7 @@ impl Interpreter<'_> {
                     {
                         Ok(tile)
                     }
-                    _ => Err(Trap::Unsupported(format!(
+                    _ => Err(Trap::unsupported(format!(
                         "the tile OBJD #{chunk} of 0x{guid:08X} has GUID 0x{tile:08X}, which the \
                          catalog does not resolve to it"
                     ))),

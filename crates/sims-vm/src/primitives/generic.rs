@@ -122,7 +122,7 @@ impl Machine<'_, '_> {
                 let temps = &mut self.me_mut()?.temps;
                 let lot = temps
                     .first_mut()
-                    .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+                    .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
                 *lot = match *lot {
                     0 | 90..=92 => 0,
                     93..=98 => 1,
@@ -156,7 +156,7 @@ impl Machine<'_, '_> {
                     .me_mut()?
                     .temps
                     .first_mut()
-                    .ok_or_else(|| Trap::Invalid("object has no temps".into()))? = depth;
+                    .ok_or_else(|| Trap::invalid("object has no temps".into()))? = depth;
                 Ok(true)
             }
             14 => {
@@ -166,12 +166,12 @@ impl Machine<'_, '_> {
                     .me()?
                     .temps
                     .first()
-                    .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+                    .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
                 *self
                     .world
                     .globals
                     .get_mut(31)
-                    .ok_or_else(|| Trap::Invalid("world has no global 31".into()))? = value;
+                    .ok_or_else(|| Trap::invalid("world has no global 31".into()))? = value;
                 Ok(true)
             }
             15 => {
@@ -257,7 +257,7 @@ impl Machine<'_, '_> {
                 }
                 Ok(true)
             }
-            routine => Err(Trap::Unsupported(format!(
+            routine => Err(Trap::unsupported(format!(
                 "Generic Sims Call routine {routine}"
             ))),
         }
@@ -359,7 +359,7 @@ impl Machine<'_, '_> {
             let Some(members) =
                 crate::person_factory::family_zero_members(self.active_family, self.world)
             else {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Generic Sims Call {routine} with global 9 at 0: which family the game holds \
                      (game +0x10) is not kept"
                 )));
@@ -372,7 +372,7 @@ impl Machine<'_, '_> {
                 .iter()
                 .find(|f| f.id == i32::from(family_id))
                 .ok_or_else(|| {
-                    Trap::Invalid(format!("global 9 names family {family_id}, which is gone"))
+                    Trap::invalid(format!("global 9 names family {family_id}, which is gone"))
                 })?;
             family.members.first().copied()
         };
@@ -398,7 +398,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
         let Some(guid) = u16::try_from(id)
             .ok()
             .filter(|&id| id != 0)
@@ -442,7 +442,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .temps
             .first_mut()
-            .ok_or_else(|| Trap::Invalid("object has no temps".into()))? = result;
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))? = result;
         Ok(())
     }
 
@@ -455,7 +455,7 @@ impl Machine<'_, '_> {
         };
         let (temp0, temp1) = if family_id == 0 {
             let person_id = self.first_on_lot_person(guid).ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Generic Sims Call 26 (0x450764): active family 0's first member \
                      0x{guid:08X} is not on the lot, where the original dereferences null"
                 ))
@@ -466,7 +466,7 @@ impl Machine<'_, '_> {
         };
         let temps = &mut self.me_mut()?.temps;
         if temps.len() < 2 {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object has {} temps, need at least 2",
                 temps.len()
             )));
@@ -519,7 +519,7 @@ pub(crate) fn turn_tile([x, y]: [i8; 2], rotation: u8) -> Result<[i8; 2], Trap> 
         return Ok([x, y]);
     }
     if !(0..64).contains(&x) || !(0..64).contains(&y) {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "turning tile ({x}, {y}) by the view's rotation {rotation} (0x434f58) reads outside \
              its table, which is not ported"
         )));
@@ -528,7 +528,7 @@ pub(crate) fn turn_tile([x, y]: [i8; 2], rotation: u8) -> Result<[i8; 2], Trap> 
         1 => Ok([63 - y, x]),
         2 => Ok([63 - x, 63 - y]),
         3 => Ok([y, 63 - x]),
-        _ => Err(Trap::Invalid(format!("the view's rotation {rotation}"))),
+        _ => Err(Trap::invalid(format!("the view's rotation {rotation}"))),
     }
 }
 
@@ -546,7 +546,7 @@ impl Machine<'_, '_> {
         let temp = *object
             .temps
             .first()
-            .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
         let mut data = object
             .person
             .as_ref()
@@ -556,7 +556,7 @@ impl Machine<'_, '_> {
         for (word, value) in [(COPIED, temp), (CLEARED, 0)] {
             *data
                 .get_mut(word)
-                .ok_or_else(|| Trap::Invalid(format!("a person has no data word {word}")))? = value;
+                .ok_or_else(|| Trap::invalid(format!("a person has no data word {word}")))? = value;
         }
         let footprint = if temp == 0 {
             Some(
@@ -633,7 +633,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or_else(|| Trap::Invalid("object has no temps".into()))?;
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
         let not_person = || Trap::native(0x1c, "object is not a person");
         let person = u16::try_from(temp)
             .ok()
@@ -652,7 +652,7 @@ impl Machine<'_, '_> {
             .data
             .get(31)
             .copied()
-            .ok_or_else(|| Trap::Invalid("a person has no data word 31".into()))?;
+            .ok_or_else(|| Trap::invalid("a person has no data word 31".into()))?;
         Ok((person, neighbor))
     }
 
@@ -662,7 +662,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .temps
             .first_mut()
-            .ok_or_else(|| Trap::Invalid("object has no temps".into()))? = value;
+            .ok_or_else(|| Trap::invalid("object has no temps".into()))? = value;
         Ok(())
     }
 
@@ -781,7 +781,7 @@ impl Machine<'_, '_> {
                 .me_mut()?
                 .temps
                 .get_mut(temp)
-                .ok_or_else(|| Trap::Invalid(format!("object has no temp {temp}")))? = count;
+                .ok_or_else(|| Trap::invalid(format!("object has no temp {temp}")))? = count;
             trip::take_token(
                 &mut self.world.neighbors.inventories[inventory].items,
                 place,
@@ -896,7 +896,7 @@ impl Machine<'_, '_> {
                         .and_then(|object| object.person.as_mut())
                         .and_then(|data| data.data.get_mut(word))
                         .ok_or_else(|| {
-                            Trap::Invalid(format!("a person has no data word {word}"))
+                            Trap::invalid(format!("a person has no data word {word}"))
                         })? = count;
                 }
             }

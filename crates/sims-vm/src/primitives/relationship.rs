@@ -43,7 +43,7 @@ impl Machine<'_, '_> {
     /// 0. Ported from the old prototype's `legacy_relationship`.
     pub(crate) fn old_relationship(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if (operands[1] as i8) < 0 {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Old Relationship with a negative column".into(),
             ));
         }
@@ -107,7 +107,7 @@ impl Machine<'_, '_> {
                     .data
                     .get(NEIGHBOR)
                     .copied()
-                    .ok_or_else(|| Trap::Invalid("the person has no neighbor ID".into()))
+                    .ok_or_else(|| Trap::invalid("the person has no neighbor ID".into()))
             };
             let (source, target) = match direction {
                 0 => (neighbor(me)?, stack_object),
@@ -144,7 +144,7 @@ impl Machine<'_, '_> {
                         p.data
                             .get(NEIGHBOR)
                             .copied()
-                            .ok_or_else(|| Trap::Invalid("the person has no neighbor ID".into()))
+                            .ok_or_else(|| Trap::invalid("the person has no neighbor ID".into()))
                     };
                     let (source, target) = (word(from)?, word(to)?);
                     self.records(source, target)?;
@@ -163,7 +163,7 @@ impl Machine<'_, '_> {
             }
             add_row(self.world, table, key)?;
             values(self.world, table, key)
-                .ok_or_else(|| Trap::Invalid("a relationship row vanished".into()))?
+                .ok_or_else(|| Trap::invalid("a relationship row vanished".into()))?
                 .resize(column + 1, 0);
         }
         // 0x44d513: Relationship (opcode 26) binds `[edi + 0x128]` to the
@@ -177,7 +177,7 @@ impl Machine<'_, '_> {
         }
         // The operand is resolved for writing in both directions.
         let (cell, writable) = self.resolve(operands[4], word(operands, 6), true)?;
-        let vanished = || Trap::Invalid("a relationship row vanished".into());
+        let vanished = || Trap::invalid("a relationship row vanished".into());
         if writing {
             let value = self.value(cell)?;
             *values(self.world, table, key)

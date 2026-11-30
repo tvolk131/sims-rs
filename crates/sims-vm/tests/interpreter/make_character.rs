@@ -6,7 +6,6 @@ use sims_content::{Profile, Wardrobe};
 use sims_core::CrtRng;
 use sims_sim::characters::{self, Character};
 use sims_sim::neighbors::{Inventory, Item, Row};
-use sims_vm::Trap;
 use std::collections::BTreeMap;
 
 const TEMPLATE_PERSON: u32 = 0x7fd9_6b54;
@@ -91,9 +90,9 @@ fn expected_guid() -> u32 {
     (0x3456 << 16) ^ u32::from(crt.next_u15())
 }
 
-fn unsupported(trap: Trap, address: &str) {
+fn unsupported(trap: sims_vm::TrapKind, address: &str) {
     assert!(
-        matches!(&trap, Trap::Unsupported(m) if m.contains(address)),
+        matches!(&trap, sims_vm::TrapKind::Unsupported(m) if m.contains(address)),
         "{trap:?}"
     );
 }

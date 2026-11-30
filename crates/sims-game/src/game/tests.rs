@@ -277,7 +277,7 @@ fn fault(object: u16) -> Fault {
             tree: 0x1002,
             node: 7,
         }),
-        trap: Trap::Unimplemented { opcode: 0x2a },
+        trap: Trap::unimplemented(0x2a),
     }
 }
 

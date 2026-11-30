@@ -75,7 +75,7 @@ impl Machine<'_, '_> {
             return Err(Trap::native(code, "Push Interaction names no such word"));
         }
         let Some(&value) = values.get(index) else {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Push Interaction reading {what} {index}, one past the frame's last, which the \
                  original's bound lets through (0x44cd5a)"
             )));
@@ -117,7 +117,7 @@ impl Machine<'_, '_> {
         let priority = match operands[2] {
             0 => match &self.me()?.person {
                 Some(me) => i32::from(me.data.get(RUNNING_PRIORITY).copied().ok_or_else(|| {
-                    Trap::Invalid("the running person has no data word 33".into())
+                    Trap::invalid("the running person has no data word 33".into())
                 })?),
                 None => 1,
             },

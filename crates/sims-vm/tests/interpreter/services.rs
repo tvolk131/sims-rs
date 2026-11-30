@@ -4,7 +4,6 @@
 
 use crate::support::*;
 use sims_sim::{MagicHistory, TypeAttributes};
-use sims_vm::Trap;
 use std::collections::BTreeMap;
 
 fn generic(fx: &mut Fixture, routine: u8) -> Result<bool, sims_vm::Fault> {
@@ -309,17 +308,17 @@ fn generic_call_18_and_26_report_controlled_family_state() {
     fx.world.people.clear();
     assert!(matches!(
         trap(run_generic(&mut fx, 26, Some(&members))),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 
     // Global 9 == 0 with active_family = None traps Unsupported for both.
     assert!(matches!(
         trap(run_generic(&mut fx, 18, None)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     assert!(matches!(
         trap(run_generic(&mut fx, 26, None)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -591,7 +590,7 @@ fn mode_4_needs_one_definition_for_the_guid() {
     fx.add_type(0x4444, 4, 0, 0);
     assert!(matches!(
         trap(next(&mut fx, 4, 0x4444, 0)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -716,6 +715,6 @@ fn generic_call_12_puts_the_stack_objects_tile_depth_in_temp_0() {
     assert_eq!(fx.sim().temps[0], 2);
     assert!(matches!(
         trap(generic_as_sim(&mut fx, 12, LAMP as i16, 1)),
-        Trap::Unsupported(m) if m.contains("0x434f58")
+        sims_vm::TrapKind::Unsupported(m) if m.contains("0x434f58")
     ));
 }

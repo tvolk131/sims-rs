@@ -5,7 +5,7 @@ use crate::factory::{WIDGET, widgets};
 use crate::support::*;
 use sims_formats::execution::ObjectFunction;
 use sims_formats::lot::Array;
-use sims_vm::{Interpreter, Roomed, Trap};
+use sims_vm::{Interpreter, Roomed};
 
 /// The widget's function 7 tree.
 const ROOMS_CHANGED: u16 = 4200;
@@ -196,7 +196,10 @@ fn rooms_must_be_worked_out_first() {
     fx.lamp_mut().position = [40, 40, 1];
     let fault = assign_rooms(&mut fx).unwrap_err();
     assert_eq!(fault.object, LAMP);
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
     // An object on a level the lot does not have.
     build(&mut fx);
     fx.lamp_mut().position = [40, 40, 3];

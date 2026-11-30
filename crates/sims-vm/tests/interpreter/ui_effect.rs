@@ -14,7 +14,6 @@ use crate::support::*;
 use sims_content::{Object as CatalogObject, Wardrobe};
 use sims_sim::PortraitFile;
 use sims_sim::neighbors::{Family, Neighbor};
-use sims_vm::Trap;
 use std::collections::BTreeMap;
 
 /// UI Effect (opcode 34).
@@ -941,7 +940,7 @@ fn modes_0_to_2_validate_variable_reads_and_guard_global_34_while_modes_3_and_up
         let mut fx = Fixture::new();
         let res = run_ui_effect(&mut fx, LAMP, LAMP_FILE, mode, scope::GLOBAL, 34, 1);
         assert!(
-            matches!(trap(res), Trap::Unsupported(ref m) if m.contains("0x45412b")),
+            matches!(trap(res), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x45412b")),
             "global 34 mode {mode}"
         );
     }
@@ -6545,7 +6544,7 @@ fn round_22_clothing_commit_pet_fallback_placed_callback_and_global_34() {
             .run_with(LAMP, 4096, 0, &[], 1000)
             .expect_err("fresh object reading global 34 on Expression RHS must trap");
         assert!(
-            matches!(err.trap, Trap::Unsupported(_)),
+            matches!(err.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
             "expected Unsupported trap, got {err}"
         );
     }
@@ -7118,7 +7117,10 @@ fn round_25_mixed_camera_starts_neighbor_clamp_and_arg_slot() {
         );
         let err = fx.run_with(SIM, 4096, record, &[], 1000).unwrap_err();
         assert!(
-            matches!(err.trap, sims_vm::Trap::Native { code: 0x13, .. }),
+            matches!(
+                err.trap.kind(),
+                sims_vm::TrapKind::Native { code: 0x13, .. }
+            ),
             "Neighbor[0] += Global[34] after Expression must raise native 0x13, got {err}"
         );
         assert_eq!(fx.world.globals[34], 37);

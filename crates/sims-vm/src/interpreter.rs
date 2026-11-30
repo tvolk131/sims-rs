@@ -337,7 +337,7 @@ impl<'a> Interpreter<'a> {
                 Err(trap) => return Err(machine.fault(trap)),
             }
         }
-        Err(machine.fault(Trap::BudgetExhausted { budget }))
+        Err(machine.fault(Trap::budget_exhausted(budget)))
     }
 
     /// Pushes a frame for `tree` on `object`'s stack and runs until that
@@ -543,7 +543,7 @@ fn run(
             Err(trap) => return Err(machine.fault(trap)),
         }
     }
-    Err(machine.fault(Trap::BudgetExhausted { budget }))
+    Err(machine.fault(Trap::budget_exhausted(budget)))
 }
 
 /// The catalog's object a GUID is looked up as: for a person type made
@@ -712,9 +712,9 @@ impl<'a> Machine<'a, '_> {
             return Ok(cached);
         }
         let id = u16::try_from(code_owner_type)
-            .map_err(|_| Trap::Invalid(format!("negative code owner type {code_owner_type}")))?;
+            .map_err(|_| Trap::invalid(format!("negative code owner type {code_owner_type}")))?;
         let guid = *self.world.types.get(&id).ok_or_else(|| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "code owner type {id} is not in the lot's type table"
             ))
         })?;
@@ -739,7 +739,7 @@ impl<'a> Machine<'a, '_> {
     fn behavior_from_owner(&self, owner: CachedOwner<'a>, id: u16) -> Result<&'a Behavior, Trap> {
         let lib = match TreeScope::of(id) {
             None => {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "tree ID {id} names a primitive, not a BHAV"
                 )));
             }
@@ -748,7 +748,7 @@ impl<'a> Machine<'a, '_> {
             Some(TreeScope::SemiGlobal) => owner.semi_lib.map(|(_, l)| l),
         };
         lib.and_then(|l| l.behaviors.get(&id))
-            .ok_or(Trap::MissingTree { id })
+            .ok_or(Trap::missing_tree(id))
     }
 
     /// Reads a BCON constant for `frame` using cached library references when
@@ -779,7 +779,7 @@ impl<'a> Machine<'a, '_> {
         let frame = me
             .stack
             .last()
-            .ok_or_else(|| Trap::Invalid("empty stack".into()))?;
+            .ok_or_else(|| Trap::invalid("empty stack".into()))?;
         let code_owner_type = frame.code_owner_type;
         let tree_id = frame.tree_id();
         let node = frame.node;
@@ -814,7 +814,7 @@ impl<'a> Machine<'a, '_> {
             .instructions
             .get(usize::from(node))
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "node {} is outside the tree's {} instructions",
                     node,
                     behavior.instructions.len()
@@ -886,27 +886,27 @@ impl<'a> Machine<'a, '_> {
         self.me()?
             .stack
             .last()
-            .ok_or_else(|| Trap::Invalid("empty stack".into()))
+            .ok_or_else(|| Trap::invalid("empty stack".into()))
     }
 
     pub fn frame_mut(&mut self) -> Result<&mut Frame, Trap> {
         self.me_mut()?
             .stack
             .last_mut()
-            .ok_or_else(|| Trap::Invalid("empty stack".into()))
+            .ok_or_else(|| Trap::invalid("empty stack".into()))
     }
 
     /// The resource whose private and semi-global trees a frame resolves:
     /// the file of the object its code owner type names.
     pub fn owner(&self, frame: &Frame) -> Result<usize, Trap> {
         let id = u16::try_from(frame.code_owner_type).map_err(|_| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "negative code owner type {}",
                 frame.code_owner_type
             ))
         })?;
         let guid = *self.world.types.get(&id).ok_or_else(|| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "code owner type {id} is not in the lot's type table"
             ))
         })?;
@@ -915,7 +915,7 @@ impl<'a> Machine<'a, '_> {
 
     pub fn definition(&self, guid: u32) -> Result<&'a sims_content::Object, Trap> {
         crate::interpreter::object_definition(self.catalog, self.world, guid)
-            .ok_or_else(|| Trap::Invalid(format!("no definition for GUID 0x{guid:08X}")))
+            .ok_or_else(|| Trap::invalid(format!("no definition for GUID 0x{guid:08X}")))
     }
 
     /// Word `index` of the object definition a GUID resolves to, as a
@@ -931,7 +931,7 @@ impl<'a> Machine<'a, '_> {
         words
             .get(index)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("definition word {index} out of range")))
+            .ok_or_else(|| Trap::invalid(format!("definition word {index} out of range")))
     }
 
     /// The words of the object definition a GUID resolves to.
@@ -940,7 +940,7 @@ impl<'a> Machine<'a, '_> {
         self.program
             .definition(definition.resource, definition.chunk)
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "the program holds no definition for GUID 0x{guid:08X}"
                 ))
             })
@@ -949,8 +949,8 @@ impl<'a> Machine<'a, '_> {
     fn behavior(&self, owner: usize, id: u16) -> Result<&'a Behavior, Trap> {
         match self.program.tree(owner, id) {
             Tree::Behavior(_, behavior) => Ok(behavior),
-            Tree::Missing => Err(Trap::MissingTree { id }),
-            Tree::Primitive(_) => Err(Trap::Invalid(format!(
+            Tree::Missing => Err(Trap::missing_tree(id)),
+            Tree::Primitive(_) => Err(Trap::invalid(format!(
                 "tree ID {id} names a primitive, not a BHAV"
             ))),
         }
@@ -988,20 +988,20 @@ impl<'a> Machine<'a, '_> {
             .ok_or(Trap::native(0x15, "missing object"))?
             .guid;
         let owner_type = self.world.type_id_for_guid(guid).ok_or_else(|| {
-            Trap::Invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
+            Trap::invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
         })?;
         let code_owner_type = i16::try_from(owner_type)
-            .map_err(|_| Trap::Invalid(format!("type ID {owner_type} does not fit a frame")))?;
+            .map_err(|_| Trap::invalid(format!("type ID {owner_type} does not fit a frame")))?;
         let owner = self.definition(guid)?.resource;
         let behavior = self.behavior(owner, tree)?;
         let (argc, locals) = dimensions(behavior)?;
         if args.len() > 255 {
-            return Err(Trap::Invalid(
+            return Err(Trap::invalid(
                 "entry arguments exceed the native limit of 255".into(),
             ));
         }
         if argc > most {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "tree {tree:#06x} takes {argc} arguments; its caller supplies {most}"
             )));
         }
@@ -1009,7 +1009,7 @@ impl<'a> Machine<'a, '_> {
         let mut parameters = args.to_vec();
         parameters.resize(argc, 0);
         if self.me()?.stack.len() >= MAX_STACK {
-            return Err(Trap::StackOverflow);
+            return Err(Trap::stack_overflow());
         }
         self.push_frame(
             Frame {
@@ -1047,7 +1047,7 @@ impl<'a> Machine<'a, '_> {
             Tree::Behavior(_, behavior) => behavior,
             Tree::Missing => return Ok(false),
             Tree::Primitive(_) => {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "tree ID {tree} names a primitive, not a BHAV"
                 )));
             }
@@ -1071,18 +1071,18 @@ impl<'a> Machine<'a, '_> {
             .ok_or(Trap::native(0x15, "missing object"))?
             .guid;
         let owner_type = self.world.type_id_for_guid(guid).ok_or_else(|| {
-            Trap::Invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
+            Trap::invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
         })?;
         let owner = self.definition(guid)?.resource;
         let behavior = self.behavior(owner, tree)?;
         let (argc, locals) = dimensions(behavior)?;
         let parameters = args
             .get(..argc)
-            .ok_or_else(|| Trap::Unsupported("a named tree with more than eight arguments".into()))?
+            .ok_or_else(|| Trap::unsupported("a named tree with more than eight arguments".into()))?
             .to_vec();
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
         if self.me()?.stack.len() >= MAX_STACK {
-            return Err(Trap::StackOverflow);
+            return Err(Trap::stack_overflow());
         }
         self.push_frame(
             Frame {
@@ -1124,7 +1124,7 @@ impl<'a> Machine<'a, '_> {
             storage
         });
         if storage.offsets.len() != object.stack.len() {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object {me} has {} frames and storage for {}",
                 object.stack.len(),
                 storage.offsets.len()
@@ -1154,7 +1154,7 @@ impl<'a> Machine<'a, '_> {
             return self.sync_frames();
         };
         if existing.offsets.len() != stack_len {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object {me} has {} frames and storage for {}",
                 stack_len,
                 existing.offsets.len()
@@ -1219,7 +1219,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .frame_storage
             .get_mut(&self.me)
-            .ok_or_else(|| Trap::Invalid("no frame storage".into()))?;
+            .ok_or_else(|| Trap::invalid("no frame storage".into()))?;
         if storage.words.len() < start + 8 {
             storage.words.resize(start + 8, Some(0));
         }
@@ -1251,7 +1251,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .frame_storage
             .get_mut(&me)
-            .ok_or_else(|| Trap::Invalid("no frame storage".into()))?;
+            .ok_or_else(|| Trap::invalid("no frame storage".into()))?;
         let (args, locals) = (frame.parameters.len(), frame.locals.len());
         let end = start + frame_words(args, locals);
         if storage.words.len() < end {
@@ -1302,7 +1302,7 @@ impl<'a> Machine<'a, '_> {
             .as_ref()
             .is_some_and(|p| !p.object_uses.is_empty())
         {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "dropping the frames of a person that is using an object".into(),
             ));
         }
@@ -1329,7 +1329,7 @@ impl<'a> Machine<'a, '_> {
             .get(&self.me)
             .is_some_and(|s| s.unknown.contains(&(depth, local as u32)))
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "reading local {local}, which starts as half of a pointer the original left \
                  in the frame storage"
             )));
@@ -1374,7 +1374,7 @@ impl<'a> Machine<'a, '_> {
                 .map(|_| refreshing.borrow().person)
             && opcode != 18
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{} (opcode {opcode}) after person {person} left the lot and before its \
                  animator's tick: the animator's refresh at the take-off (0x58da12), if the \
                  house view drew the person, may have written what it reads",
@@ -1390,7 +1390,7 @@ impl<'a> Machine<'a, '_> {
             .refreshing
             .is_some_and(|r| r.borrow().both_ways && r.borrow().person == self.me);
         if self.world.removals.contains(&self.me) && self.me()?.person.is_some() && !both_ways {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{} (opcode {opcode}) on the thread of person {}, which is queued for removal: its \
                  animator's refresh as it left the lot (0x58da12), if the house view drew it, \
                  may have written what it reads",
@@ -1414,7 +1414,7 @@ impl<'a> Machine<'a, '_> {
         if instruction_refused(instruction.opcode) {
             // The separate instruction-flag hook writes to the shared
             // BHAV resource (0x474bf4 -> 0x474b33).
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "flagged instruction {:#06x} (0x474bf4)",
                 instruction.opcode
             )));
@@ -1462,7 +1462,7 @@ impl<'a> Machine<'a, '_> {
         // Special Effect keeps its step (0x44aaa6), and Reach its
         // (0x45c9ba).
         if state != 0 && !matches!(instruction.opcode, 17 | 22 | 27 | 35 | 45 | 47) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "resuming primitive {} with saved state {state:#x}",
                 instruction.opcode
             )));
@@ -1503,7 +1503,7 @@ impl<'a> Machine<'a, '_> {
             // thread; what the original does then was not seen. The work
             // the primitive did stays, as for any fault partway through.
             let (tree, node) = place.and_then(|place| place.top).unwrap_or_default();
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{} (opcode {}) at tree {tree:#06x} node {node} restarted the thread of object \
                  {}, which runs it, so its branch would land on the new thread",
                 crate::primitives::primitive_name(instruction.opcode),
@@ -1525,10 +1525,10 @@ impl<'a> Machine<'a, '_> {
             let frame = me
                 .stack
                 .last_mut()
-                .ok_or_else(|| Trap::Invalid("empty stack".into()))?;
+                .ok_or_else(|| Trap::invalid("empty stack".into()))?;
             frame.primitive_state = 0;
             if usize::from(target) >= count {
-                return Err(Trap::InvalidBranch { target, count });
+                return Err(Trap::invalid_branch(target, count));
             }
             frame.node = u16::from(target);
             return Ok(Status::Running);
@@ -1538,7 +1538,7 @@ impl<'a> Machine<'a, '_> {
             me.last_result = result;
             me.stack
                 .last_mut()
-                .ok_or_else(|| Trap::Invalid("empty stack".into()))?
+                .ok_or_else(|| Trap::invalid("empty stack".into()))?
                 .primitive_state = 0;
         }
         self.branch(target)
@@ -1566,7 +1566,7 @@ impl<'a> Machine<'a, '_> {
             let parent = me
                 .stack
                 .last()
-                .ok_or_else(|| Trap::Invalid("empty stack".into()))?;
+                .ok_or_else(|| Trap::invalid("empty stack".into()))?;
             (
                 me.stack.len(),
                 parent.node,
@@ -1576,7 +1576,7 @@ impl<'a> Machine<'a, '_> {
             )
         };
         if stack_len >= MAX_STACK {
-            return Err(Trap::StackOverflow);
+            return Err(Trap::stack_overflow());
         }
         let owner = self.resolve_owner(parent_code_owner_type)?;
         let callee = self.behavior_from_owner(owner, instruction.opcode)?;
@@ -1588,7 +1588,7 @@ impl<'a> Machine<'a, '_> {
                 .temps
                 .get(..argc)
                 .ok_or_else(|| {
-                    Trap::Unsupported("native argument read beyond eight temporaries".into())
+                    Trap::unsupported("native argument read beyond eight temporaries".into())
                 })?
                 .to_vec()
         } else {
@@ -1621,7 +1621,7 @@ impl<'a> Machine<'a, '_> {
                     len += 12;
                 }
                 if len < need {
-                    return Err(Trap::Unsupported(
+                    return Err(Trap::unsupported(
                         "native call argument read past the end of the BHAV resource".into(),
                     ));
                 }
@@ -1648,7 +1648,7 @@ impl<'a> Machine<'a, '_> {
                 bytes
                     .get(..need)
                     .ok_or_else(|| {
-                        Trap::Unsupported(
+                        Trap::unsupported(
                             "native call argument read past the end of the BHAV resource".into(),
                         )
                     })?
@@ -1660,7 +1660,7 @@ impl<'a> Machine<'a, '_> {
             }
         };
         let entry = if from_temps {
-            first_temp.ok_or_else(|| Trap::Invalid("object has no temps".into()))?
+            first_temp.ok_or_else(|| Trap::invalid("object has no temps".into()))?
         } else {
             word(&instruction.operands, 0)
         };
@@ -1688,7 +1688,7 @@ impl<'a> Machine<'a, '_> {
         let base = self.base;
         loop {
             match target {
-                ERROR => return Err(Trap::ErrorBranch),
+                ERROR => return Err(Trap::error_branch()),
                 RETURN_TRUE | RETURN_FALSE => {
                     let value = target == RETURN_TRUE;
                     // The original writes every branch target, a return
@@ -1732,7 +1732,7 @@ impl<'a> Machine<'a, '_> {
                         // (Idle For Input and others) resumes instead of
                         // branching (legacy lib.rs:1737). Run Functional
                         // Tree keeps none, so its call branches below.
-                        return Err(Trap::Unsupported(format!(
+                        return Err(Trap::unsupported(format!(
                             "return into a primitive with saved state {state:#x}"
                         )));
                     }
@@ -1746,7 +1746,7 @@ impl<'a> Machine<'a, '_> {
                     let (_, behavior, _) = self.resolve_active_frame()?;
                     let count = behavior.instructions.len();
                     if usize::from(target) >= count {
-                        return Err(Trap::InvalidBranch { target, count });
+                        return Err(Trap::invalid_branch(target, count));
                     }
                     self.frame_mut()?.node = u16::from(target);
                     return Ok(Status::Running);
@@ -1816,9 +1816,9 @@ pub(crate) fn mark_frame_dirty(world: &mut World, object_id: u16, depth: usize) 
 /// ([`Behavior::frame_dimensions`]).
 fn dimensions(behavior: &Behavior) -> Result<(usize, usize), Trap> {
     behavior.frame_dimensions().map_err(|e| match e {
-        FrameDimensionsError::Empty => Trap::Invalid("BHAV has no instructions".into()),
+        FrameDimensionsError::Empty => Trap::invalid("BHAV has no instructions".into()),
         FrameDimensionsError::Format(format) => {
-            Trap::Unsupported(format!("BHAV format {format:#06x}"))
+            Trap::unsupported(format!("BHAV format {format:#06x}"))
         }
     })
 }
@@ -1836,7 +1836,7 @@ fn entry_node(behavior: &Behavior, entry: i16) -> Result<u16, Trap> {
         return Ok(0);
     }
     let entry = u16::try_from(entry)
-        .map_err(|_| Trap::Unsupported("negative indexed BHAV entry".into()))?;
+        .map_err(|_| Trap::unsupported("negative indexed BHAV entry".into()))?;
     let last = behavior.instructions.len().saturating_sub(1);
     Ok(entry.min(u16::try_from(last).unwrap_or(u16::MAX)))
 }

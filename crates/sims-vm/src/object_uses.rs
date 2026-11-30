@@ -95,7 +95,7 @@ impl Machine<'_, '_> {
         let users = object
             .data
             .get_mut(USERS)
-            .ok_or_else(|| Trap::Invalid("an object without data word 62".into()))?;
+            .ok_or_else(|| Trap::invalid("an object without data word 62".into()))?;
         *users = users.wrapping_add(1);
         let person = self
             .me_mut()?
@@ -150,12 +150,12 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get_mut(&id))
                 .ok_or_else(|| {
-                    Trap::Invalid(format!("the object {target} a person uses is gone"))
+                    Trap::invalid(format!("the object {target} a person uses is gone"))
                 })?;
             let users = object
                 .data
                 .get_mut(USERS)
-                .ok_or_else(|| Trap::Invalid("an object without data word 62".into()))?;
+                .ok_or_else(|| Trap::invalid("an object without data word 62".into()))?;
             *users = users.wrapping_sub(1);
             let person = self
                 .me_mut()?
@@ -219,7 +219,7 @@ impl Machine<'_, '_> {
             .clone();
         let wide = data
             .get_mut(person::WIDE)
-            .ok_or_else(|| Trap::Invalid(format!("a person has no data word {}", person::WIDE)))?;
+            .ok_or_else(|| Trap::invalid(format!("a person has no data word {}", person::WIDE)))?;
         let footprint = if *wide != 0 {
             *wide = 0;
             Some(

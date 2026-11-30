@@ -499,7 +499,7 @@ impl<'a> Machine<'a, '_> {
             (r.person, r.pending.clone().expect("a refresh pending"))
         };
         let differ = |what: &str| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "{} (opcode {opcode}) after person {person} left the lot and before its \
                  animator's tick {what} whether or not the animator's refresh at the take-off \
                  (0x58da12) was made, which depends on whether the house view drew the person \
@@ -854,7 +854,10 @@ mod tests {
         let err = probe
             .step(&mut world, 1)
             .expect_err("Spellbook under both_ways must trap Unsupported rather than skipping");
-        assert!(matches!(err.trap, crate::Trap::Unsupported(_)), "{err:?}");
+        assert!(
+            matches!(err.trap.kind(), crate::TrapKind::Unsupported(_)),
+            "{err:?}"
+        );
     }
 
     #[test]

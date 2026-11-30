@@ -2330,7 +2330,7 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: person,
                 at: None,
-                trap: crate::fault::Trap::Invalid(format!(
+                trap: crate::fault::Trap::invalid(format!(
                     "object {person} is not a person on the lot"
                 )),
             }));
@@ -2427,7 +2427,7 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(
+                trap: crate::Trap::invalid(
                     "cannot invoke local add_funds cheat while co-op session is attached".into(),
                 ),
             }));
@@ -2442,7 +2442,7 @@ impl Lot {
             OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(error.to_string()),
+                trap: crate::Trap::invalid(error.to_string()),
             })
         })?;
         Ok(self.world.budget.funds)
@@ -2461,7 +2461,7 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(
+                trap: crate::Trap::invalid(
                     "cannot invoke local set_hour cheat while co-op session is attached".into(),
                 ),
             }));
@@ -2470,14 +2470,14 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(format!("hour {hour} out of range 0..24")),
+                trap: crate::Trap::invalid(format!("hour {hour} out of range 0..24")),
             }));
         }
         if self.world.globals.len() <= 6 {
             return Err(OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(format!(
+                trap: crate::Trap::invalid(format!(
                     "lot has only {} globals; cannot set hour",
                     self.world.globals.len()
                 )),
@@ -3173,7 +3173,7 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: cursor.held,
                 at: None,
-                trap: crate::Trap::Invalid("cannot commit stale cursor for detached object".into()),
+                trap: crate::Trap::invalid("cannot commit stale cursor for detached object".into()),
             }));
         }
         let sounds = RefCell::new(Vec::new());

@@ -105,7 +105,7 @@ impl Machine<'_, '_> {
             return Ok(true);
         }
         if self.synchronous {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Add/Change Action String in a tree run at once other than an entry's check \
                  tree or an action run at once; the synchronous run clears 0x6c4d6c (0x474a37), but which of these \
                  runs are the original's 0x4749b5 is not checked"
@@ -130,7 +130,7 @@ impl Machine<'_, '_> {
             .and_then(|strings| strings.get(usize::from(index).checked_sub(1)?))
             .cloned()
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "Add/Change Action String names string {index} of table {table}, which the \
                      running code's file lacks (0x4704fa returns null, passed to strlen at \
                      0x5b882d)"

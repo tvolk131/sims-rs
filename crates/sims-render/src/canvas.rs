@@ -26,7 +26,6 @@
 
 pub use crate::depth::EMPTY;
 use crate::light::{self, Light};
-use std::sync::OnceLock;
 
 /// The faintest alpha drawn: 8 of the files' 31 steps (8 * 255 / 31,
 /// rounded down). The original's SPR2 object blitters (`0x4bbab8` at
@@ -1594,44 +1593,10 @@ pub(crate) fn lift_luma([r, g, b]: [u8; 3], scale: f32, offset: f32) -> [u8; 3] 
 }
 
 /// The original's 32 × 32 × 32 5-bit alpha-blend table (`0x6e5eac`),
-/// filled once at start-up by `0x49a315..0x49a41c`.
-///
-/// For each 5-bit `(alpha5, src5, dst5)`, it averages over the 8 × 8 × 8
-/// 8-bit triples in `[dst5<<3..+8) × [src5<<3..+8) × [alpha5<<3..+8)`:
-/// `blended = (d + (s - d) * (a * (1.0f32 / 255.0f32)) + 0.5) as u8`,
-/// sums the 512 bytes, multiplies by `1/512`, adds `0.5`, truncates and
-/// shifts right by 3.
+/// precomputed in `sims-formats` to match `0x49a315..0x49a41c`.
+#[inline]
 pub(crate) fn blend_table() -> &'static [u8; 32 * 32 * 32] {
-    static TABLE: OnceLock<Box<[u8; 32 * 32 * 32]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let inv255 = f64::from(f32::from_bits(0x3b80_8081));
-        let mut table = Box::new([0u8; 32 * 32 * 32]);
-        for dst5 in 0..32usize {
-            let dst_base = dst5 << 3;
-            for src5 in 0..32usize {
-                let src_base = src5 << 3;
-                for alpha5 in 0..32usize {
-                    let alpha_base = alpha5 << 3;
-                    let mut sum = 0.0f64;
-                    for i in 0..8 {
-                        let d = (dst_base + i) as f64;
-                        for j in 0..8 {
-                            let s = (src_base + j) as f64;
-                            let diff = s - d;
-                            for k in 0..8 {
-                                let a = (alpha_base + k) as f64;
-                                let blended = (d + diff * (a * inv255) + 0.5) as i32;
-                                sum += f64::from(blended as u8);
-                            }
-                        }
-                    }
-                    let avg = (sum * (1.0 / 512.0) + 0.5) as i32;
-                    table[(alpha5 << 10) | (src5 << 5) | dst5] = (avg >> 3) as u8;
-                }
-            }
-        }
-        table
-    })
+    sims_formats::blend_table::blend_table()
 }
 
 /// Clips a `[at, at + size)` span in `i64` to `[0, limit)`.

@@ -41,14 +41,14 @@ fn step_destination_lot(rel_house: &str, ticks: u32, select_first_person: bool) 
             .unwrap_or_else(|err| panic!("{rel_house} halted at tick {tick}: {err}"));
         for error in &update.errors {
             assert!(
-                matches!(error.fault.trap, sims_vm::Trap::Native { .. }),
+                matches!(error.fault.trap.kind(), sims_vm::TrapKind::Native { .. }),
                 "{rel_house} hit non-native trap at tick {tick}: object {}: {}",
                 error.object,
                 error.fault
             );
             if let Some(then) = &error.then {
                 assert!(
-                    matches!(then.trap, sims_vm::Trap::Native { .. }),
+                    matches!(then.trap.kind(), sims_vm::TrapKind::Native { .. }),
                     "{rel_house} hit non-native follow-up trap at tick {tick}: object {}: {then}",
                     error.object,
                 );

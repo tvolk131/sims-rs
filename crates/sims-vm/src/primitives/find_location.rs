@@ -200,7 +200,7 @@ impl Machine<'_, '_> {
         // with its own graphics is not expected here.
         let guid = self.world.objects[&target].guid;
         if self.definition_words(guid)?[GRAPHICS] & 1 != 0 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Find Location For placed object {target}, which has its own graphics; \
                  refreshing them (0x433bb3) is not ported"
             )));
@@ -246,7 +246,7 @@ impl Machine<'_, '_> {
         let rotation = self.effective_view_rotation();
         if [x, y] == [1, 1] {
             if size <= 0 {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Find Location For mode 5 on a lot {size} tiles wide: the random start \
                      from (1, 1) divides by {size} (0x434ab3)"
                 )));
@@ -255,13 +255,13 @@ impl Machine<'_, '_> {
             y = (self.draw() % size as u32) as i32;
         } else {
             if size < 3 {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Find Location For mode 5 on a lot {size} tiles wide: no tile is inside its \
                      bounds, so the random start never ends (0x434951)"
                 )));
             }
             if size > 64 && rotation & 3 != 0 {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Find Location For mode 5 on a lot {size} tiles wide, turned: its corners are \
                      past the table of turns (0x434f58)"
                 )));
@@ -369,7 +369,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&reference)
-            .ok_or_else(|| Trap::Invalid(format!("missing object {reference}")))?;
+            .ok_or_else(|| Trap::invalid(format!("missing object {reference}")))?;
         let position = [ref_object.position[0], ref_object.position[1]];
         let ref_facing = i32::from(ref_object.data[1]);
         let target_object = &self.world.objects[&target];
@@ -393,7 +393,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&reference)
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Find Location For mode 2 removed reference object {reference} while turning {target}"
                 ))
             })?
@@ -409,7 +409,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&reference)
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Find Location For mode 2 removed reference object {reference} while testing {target}"
                 ))
             })?

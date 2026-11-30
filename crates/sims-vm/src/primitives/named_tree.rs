@@ -59,7 +59,7 @@ impl Machine<'_, '_> {
         let target = frame.stack_object;
         let table = word(operands, 0) as u16;
         if table != TREE_NAMES {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Run Tree By Name from string table {table}"
             )));
         }
@@ -92,7 +92,7 @@ impl Machine<'_, '_> {
         let Some(tree) = self
             .program
             .named_tree(owner, name)
-            .map_err(Trap::Unsupported)?
+            .map_err(Trap::unsupported)?
         else {
             return Ok(Flow::Branch(false));
         };

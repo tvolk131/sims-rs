@@ -76,7 +76,7 @@ impl Interpreter<'_> {
         layer: &mut Layer,
         now: i32,
     ) -> Result<(), Trap> {
-        match layer.update(now).map_err(Trap::Unsupported)? {
+        match layer.update(now).map_err(Trap::unsupported)? {
             Advance::Unbound => return Ok(()),
             Advance::Silent => {}
             Advance::Events if layer.cursors.is_empty() => {}
@@ -85,9 +85,9 @@ impl Interpreter<'_> {
                     .program
                     .animations
                     .clip(&layer.clip)
-                    .map_err(|e| Trap::Unsupported(format!("a layer's clip: {e}")))?;
+                    .map_err(|e| Trap::unsupported(format!("a layer's clip: {e}")))?;
                 if clip.tracks.len() != layer.cursors.len() {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "the layer of {:?} has {} cursors for {} motions with events",
                         layer.clip,
                         layer.cursors.len(),
@@ -100,7 +100,7 @@ impl Interpreter<'_> {
                         .iter()
                         .map(|e| (e.time, !e.properties.is_empty()))
                         .collect();
-                    for due in layer.due(track, &times).map_err(Trap::Unsupported)? {
+                    for due in layer.due(track, &times).map_err(Trap::unsupported)? {
                         self.timed_event(world, id, a, layer, &motion.events[due].properties)?;
                     }
                 }
@@ -186,7 +186,7 @@ impl Interpreter<'_> {
                 .data;
             *data
                 .get_mut(word)
-                .ok_or_else(|| Trap::Invalid(format!("person data has no word {word}")))? =
+                .ok_or_else(|| Trap::invalid(format!("person data has no word {word}")))? =
                 number as i16;
             world.routing.unknown_words.remove(&(id, word));
         }

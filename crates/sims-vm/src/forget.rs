@@ -79,7 +79,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: id,
                 at: None,
-                trap: Trap::Unsupported(format!(
+                trap: Trap::unsupported(format!(
                     "people letting go of object {id} while the factory makes person {making}; \
                      when in the making the original appends a person is not read (0x444306)"
                 )),

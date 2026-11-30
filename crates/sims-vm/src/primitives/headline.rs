@@ -142,7 +142,7 @@ impl Machine<'_, '_> {
                 .me()?
                 .temps
                 .first()
-                .ok_or_else(|| Trap::Invalid("the running object has no temp 0".into()))?;
+                .ok_or_else(|| Trap::invalid("the running object has no temp 0".into()))?;
             index += i32::from(temp);
         }
         let frames = if kind == PICTURE {
@@ -201,7 +201,7 @@ impl Machine<'_, '_> {
                     return Err(Trap::native(0x33, "local out of range"));
                 }
                 let Ok(local) = usize::try_from(local) else {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "Set Balloon/Headline reading local {local} (0x44b84b): a negative \
                          local reads before the frame's locals"
                     )));
@@ -224,13 +224,13 @@ impl Machine<'_, '_> {
             .icon_frames
             .as_ref()
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Set Balloon/Headline showing sprite {sprite}, but the headlines' \
                      sprites ({ICON_FILE}) were not read"
                 ))
             })?
             .get(&u16::try_from(sprite).map_err(|_| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Set Balloon/Headline showing sprite {sprite}: looking up a negative \
                      sprite ID (0x4c8deb) is not ported"
                 ))

@@ -112,8 +112,13 @@ fn center(r: Region) -> Point {
 
 /// The distance between two points, in single precision.
 fn length(a: Point, b: Point) -> Ext {
-    let x = Ext::from_i32(a[0].wrapping_sub(b[0]));
-    let y = Ext::from_i32(a[1].wrapping_sub(b[1]));
+    let dx = a[0].wrapping_sub(b[0]);
+    let dy = a[1].wrapping_sub(b[1]);
+    if let (Some(x), Some(y)) = (F32::try_from_i32(dx), F32::try_from_i32(dy)) {
+        return (x * x + y * y).sqrt().ext();
+    }
+    let x = Ext::from_i32(dx);
+    let y = Ext::from_i32(dy);
     ((x * x).single() + (y * y).single())
         .single()
         .sqrt()
@@ -132,7 +137,7 @@ fn edge(a: Region, b: Region) -> Region {
 }
 
 fn limit(what: &str) -> Trap {
-    Trap::Unsupported(format!(
+    Trap::unsupported(format!(
         "the route search passed its safety limit on {what}; the original has none"
     ))
 }
@@ -244,7 +249,7 @@ impl Graph<'_> {
                     } else {
                         let mut r = seed;
                         if !self.space().expand(&mut r) {
-                            return Err(Trap::Unsupported(
+                            return Err(Trap::unsupported(
                                 "the route search could not grow a free seed beside a \
                                  rectangle (0x469eba); the original's next step is not ported"
                                     .into(),

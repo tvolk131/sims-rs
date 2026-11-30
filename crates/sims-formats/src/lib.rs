@@ -1,5 +1,6 @@
 //! Checked readers for the original Sims data. No windowing or GPU dependencies.
 pub mod behavior;
+pub mod blend_table;
 pub mod career;
 pub mod execution;
 pub mod family_file;

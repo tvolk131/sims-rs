@@ -2,43 +2,12 @@
 //! and `cargo test` can check it.
 
 use sims_formats::bitmap::Image;
-use std::sync::OnceLock;
 
 /// The original's 32x32x32 5-bit alpha blend table (`0x6e5eac`, built once
-/// at `0x49a315`), shared by 16-bit 565 alpha sprites (`0x4986c6`) and
-/// antialiased font glyphs (`0x4999ea`). Each entry averages the 8x8x8
-/// 8-bit sub-bucket `d + (s - d) * (a / 255.0f)` and keeps the top 5 bits.
+/// at `0x49a315`), shared with `sims-render` via `sims-formats`.
+#[inline]
 fn blend_table() -> &'static [u8; 32_768] {
-    static TABLE: OnceLock<Box<[u8; 32_768]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table = vec![0u8; 32_768].into_boxed_slice();
-        let inv255 = f64::from(f32::from_bits(0x3b80_8081)); // 0x6682d8 (1.0f / 255.0f)
-        let inv512 = f64::from(f32::from_bits(0x3b00_0000)); // 0x6682d4 (1.0f / 512.0f)
-        for d5 in 0..32usize {
-            for s5 in 0..32usize {
-                for a5 in 0..32usize {
-                    let mut sum = 0.0f64;
-                    for dd in 0..8usize {
-                        let d = (d5 * 8 + dd) as i32;
-                        for ds in 0..8usize {
-                            let diff = (s5 * 8 + ds) as i32 - d;
-                            for da in 0..8usize {
-                                let a = (a5 * 8 + da) as i32;
-                                let v = (f64::from(d)
-                                    + f64::from(diff) * (f64::from(a) * inv255)
-                                    + 0.5)
-                                    .trunc() as i32;
-                                sum += f64::from(v & 0xff);
-                            }
-                        }
-                    }
-                    let avg = (sum * inv512 + 0.5).trunc() as i32;
-                    table[(a5 << 10) | (s5 << 5) | d5] = (avg >> 3) as u8;
-                }
-            }
-        }
-        table.try_into().expect("32768-byte blend table")
-    })
+    sims_formats::blend_table::blend_table()
 }
 
 /// A rectangle in pixels. Width and height are never negative.

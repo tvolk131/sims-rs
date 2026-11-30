@@ -72,7 +72,7 @@ const SEAT_STEP: [[i32; 2]; 8] = [
 ];
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("{what} ({at}), which is not ported"))
+    Trap::unsupported(format!("{what} ({at}), which is not ported"))
 }
 
 /// A slot record as the object's slot table holds it: the type's entry
@@ -191,7 +191,7 @@ fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
 }
 
 fn set_datum(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), Trap> {
@@ -201,7 +201,7 @@ fn set_datum(world: &mut World, id: u16, index: usize, value: i16) -> Result<(),
         .ok_or_else(|| Trap::native(10, "missing object"))?
         .data
         .get_mut(index)
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))?;
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))?;
     *word = value;
     Ok(())
 }
@@ -215,7 +215,7 @@ fn person_word(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))
 }
 
 fn set_person_word(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), Trap> {
@@ -226,7 +226,7 @@ fn set_person_word(world: &mut World, id: u16, index: usize, value: i16) -> Resu
         .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         .data
         .get_mut(index)
-        .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))?;
+        .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
     *word = value;
     Ok(())
 }
@@ -559,7 +559,7 @@ impl Interpreter<'_> {
             let map = usize::try_from(level - 1)
                 .ok()
                 .and_then(|l| world.rooms.map.get(l))
-                .ok_or_else(|| fail(Trap::Invalid("the person is on no level".into())))?;
+                .ok_or_else(|| fail(Trap::invalid("the person is on no level".into())))?;
             let cell = (a as usize) * 64 + b as usize;
             if map.get(cell).copied() != Some(room) {
                 return Ok(2);
@@ -579,7 +579,7 @@ impl Interpreter<'_> {
                 .arrays
                 .get(&HEIGHTS)
                 .filter(|a| a.stride == 4 && a.data.len() == 64 * 64 * 4)
-                .ok_or_else(|| fail(Trap::Invalid("the lot has no height array".into())))?;
+                .ok_or_else(|| fail(Trap::invalid("the lot has no height array".into())))?;
             let target = world
                 .objects
                 .get(&ctx.target)
@@ -1063,7 +1063,7 @@ impl Interpreter<'_> {
         Ok(i32::from(
             crate::interpreter::object_definition(self.catalog, world, object.guid)
                 .and_then(|d| self.program.definition(d.resource, d.chunk))
-                .ok_or_else(|| Trap::Invalid(format!("seat {seat} has no definition")))?
+                .ok_or_else(|| Trap::invalid(format!("seat {seat} has no definition")))?
                 [SEAT_ENTRIES],
         ))
     }
@@ -1201,7 +1201,7 @@ impl Interpreter<'_> {
             .ok()
             .and_then(|i| ctx.candidates.get(i))
             .copied()
-            .ok_or_else(|| fail(Trap::Invalid("the planner chose no candidate".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("the planner chose no candidate".into())))?;
         // 0x45c418: person word 37 takes the candidate's word +0xe, which
         // the slot search never wrote.
         match chosen.word_e {

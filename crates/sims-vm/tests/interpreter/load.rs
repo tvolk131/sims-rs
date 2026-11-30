@@ -4,7 +4,7 @@
 use crate::factory::{WIDGET, widgets};
 use crate::support::*;
 use sims_formats::lot::Array;
-use sims_vm::{INDICATORS, Interpreter, Reconciled, Trap};
+use sims_vm::{INDICATORS, Interpreter, Reconciled};
 
 /// Adds a type with word 42 (the global word) set as given, whose Main
 /// sleeps and which has no Init.
@@ -288,7 +288,10 @@ fn a_person_lets_go_of_a_duplicate_and_one_using_it_fails() {
         let fault = interpreter
             .reconcile_controllers(&mut fx.world)
             .unwrap_err();
-        assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+            "{fault}"
+        );
         let text = fault.to_string();
         assert!(
             text.contains("no profile") || text.contains("left as many uses"),
@@ -320,7 +323,10 @@ fn every_catalog_definition_must_be_linked() {
     let fault = interpreter
         .reconcile_controllers(&mut fx.world)
         .unwrap_err();
-    assert!(matches!(fault.trap, Trap::Invalid(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(_)),
+        "{fault}"
+    );
 }
 
 fn resize(fx: &mut Fixture) -> Result<Vec<u16>, sims_vm::Fault> {
@@ -367,7 +373,10 @@ fn resizes_that_are_not_ported_fail_and_change_nothing() {
         prepare(&mut fx);
         let before = fx.world.hash();
         let fault = resize(&mut fx).unwrap_err();
-        assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+            "{fault}"
+        );
         assert_eq!(fx.world.hash(), before);
         fault.to_string()
     };
@@ -490,7 +499,10 @@ fn reading_the_type_table_replaces_it_and_marks_the_changed_types() {
     assert_eq!(world.objects[&1].stack[0].code_owner_type, 40);
     // With an object on the lot the table cannot be replaced.
     let fault = interpreter.read_types(&mut world, &table).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
 }
 
 #[test]

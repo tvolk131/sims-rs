@@ -37,7 +37,7 @@ impl Machine<'_, '_> {
         if rhs_is_global_34
             && prev_scratch & (sims_sim::SCRATCH_PTR_SET | sims_sim::SCRATCH_PTR_SET_TO_NEXT) == 0
         {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Expression reading global 34 before [object + 0x128] is initialized \
                  (0x452c76 -> 0x4541db) dereferences null"
                     .into(),
@@ -100,7 +100,7 @@ impl Machine<'_, '_> {
                 return self.motive_arithmetic(id, index, operator, rhs);
             }
             if matches!(operator, 11 | 17) {
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "the original's motive increment/decrement dereferences a null integer cell"
                         .into(),
                 ));
@@ -192,7 +192,7 @@ impl Machine<'_, '_> {
             19 => lhs ^ rhs,
             20 if rhs >= 0 => (rhs as u32).isqrt() as i32,
             20 => {
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "square root of a negative number needs the original's x87 exception policy"
                         .into(),
                 ));

@@ -113,7 +113,7 @@ pub(crate) fn pick(
             .data
             .get(w)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {w}")))
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {w}")))
     };
     let me = id as i16;
     let play = |object: i16, name: &str| {
@@ -292,7 +292,7 @@ pub(crate) fn surface(
         .ok()
         .and_then(|l| FLOORS.get(l))
         .ok_or_else(|| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "a footstep (0x4330b7) on level {level}, which has no floor"
             ))
         })?;
@@ -318,13 +318,13 @@ pub(crate) fn surface(
 /// without a test; a tile off them fails here.
 fn cell(world: &World, array: u16, stride: usize, tile: [i8; 3]) -> Result<&[u8], Trap> {
     let off = || {
-        Trap::Invalid(format!(
+        Trap::invalid(format!(
             "a footstep reads tile ({}, {}) of lot array {array}, off the array",
             tile[0], tile[1]
         ))
     };
     let a = world.arrays.get(&array).ok_or_else(|| {
-        Trap::Invalid(format!(
+        Trap::invalid(format!(
             "a footstep reads lot array {array}, which the lot has not"
         ))
     })?;

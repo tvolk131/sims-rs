@@ -363,7 +363,7 @@ impl Machine<'_, '_> {
         let profile = profile.as_ref();
         if !wearer.human() && !wearer.pet() {
             // 0x40d0a4 and the commit's 0x40a5a1 read the null body list.
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Generic Sims Call 30 for a person of gender code {}: it reads a null body \
                  list (0x40d0a4)",
                 wearer.gender
@@ -430,7 +430,7 @@ impl Machine<'_, '_> {
         let me = self.me()?;
         match me.temps[..] {
             [number, index, ..] => Ok((number, index)),
-            _ => Err(Trap::Invalid(format!(
+            _ => Err(Trap::invalid(format!(
                 "object has {} temps, need at least 2",
                 me.temps.len()
             ))),
@@ -453,7 +453,7 @@ impl Machine<'_, '_> {
         let profile = profile.as_ref();
         if !wearer.human() && !wearer.pet() {
             // 0x40a5a1 → 0x40d0a4 reads the body list 0x408bf5 left null.
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Generic Sims Call {routine} for a person of gender code {}: the commit reads a \
                  null body list (0x40d0a4)",
                 wearer.gender

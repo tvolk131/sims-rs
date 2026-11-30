@@ -314,7 +314,7 @@ impl Machine<'_, '_> {
                     .first_of(guid)
                     .map(|n| n.id)
                     .ok_or_else(|| {
-                        Trap::Invalid(format!(
+                        Trap::invalid(format!(
                             "family member 0x{guid:08X} has no neighbor record \
                              (0x45a662 reads through a null record)"
                         ))
@@ -339,7 +339,7 @@ impl Machine<'_, '_> {
                         .first_of(person_guid)
                         .map(|n| n.id)
                         .ok_or_else(|| {
-                            Trap::Invalid(format!(
+                            Trap::invalid(format!(
                                 "the companion 0x{person_guid:08X} has no neighbor record \
                                  (0x45a3c3 reads through a null record)"
                             ))
@@ -421,11 +421,11 @@ impl Machine<'_, '_> {
                 match field {
                     SavedField::Motive(motive) => {
                         ftol_word(data.motives.get(motive).copied().ok_or_else(|| {
-                            Trap::Invalid(format!("a person has no motive {motive}"))
+                            Trap::invalid(format!("a person has no motive {motive}"))
                         })?)
                     }
                     SavedField::Word(word) => data.data.get(word).copied().ok_or_else(|| {
-                        Trap::Invalid(format!("a person has no data word {word}"))
+                        Trap::invalid(format!("a person has no data word {word}"))
                     })?,
                 };
             *slot = (guid, count);
@@ -448,7 +448,7 @@ impl Machine<'_, '_> {
             .data
             .get(word)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("a person has no data word {word}")))
+            .ok_or_else(|| Trap::invalid(format!("a person has no data word {word}")))
     }
 
     /// The family with `id` (0x425d69). The original reads through the null
@@ -459,7 +459,7 @@ impl Machine<'_, '_> {
             .iter()
             .find(|f| f.id == i32::from(id))
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "no family {id} (0x425d69 returns null and 0x45a22d reads through it)"
                 ))
             })

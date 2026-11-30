@@ -205,10 +205,10 @@ impl Machine<'_, '_> {
                         let instruction = behavior
                             .instructions
                             .get(usize::from(frame.node))
-                            .ok_or_else(|| Trap::Invalid("woken frame is past its tree".into()))?;
+                            .ok_or_else(|| Trap::invalid("woken frame is past its tree".into()))?;
                         instruction.opcode & 0x7fff == 0
                     }
-                    _ => return Err(Trap::MissingTree { id: tree }),
+                    _ => return Err(Trap::missing_tree(tree)),
                 }
             }
             None => false,
@@ -219,7 +219,7 @@ impl Machine<'_, '_> {
             *object.stack[depth - 1]
                 .parameters
                 .first_mut()
-                .ok_or_else(|| Trap::Invalid("woken Sleep frame has no parameter".into()))? =
+                .ok_or_else(|| Trap::invalid("woken Sleep frame has no parameter".into()))? =
                 countdown;
             crate::interpreter::mark_frame_dirty(self.world, id, depth - 1);
         }
@@ -292,7 +292,7 @@ impl Machine<'_, '_> {
             0 => {
                 let guid = record.guid;
                 if self.is_duplicate_guid(guid) {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "scope 24 field 0 (0x425baa) for a record of the GUID 0x{guid:08X}, \
                          which more than one definition has: which one the record is linked \
                          to (+8) is not kept"
@@ -301,7 +301,7 @@ impl Machine<'_, '_> {
                 let mut found = 0;
                 for &id in &self.world.people {
                     let person = self.world.objects.get(&id).ok_or_else(|| {
-                        Trap::Invalid(format!("person {id} in the list of people is gone"))
+                        Trap::invalid(format!("person {id} in the list of people is gone"))
                     })?;
                     if person.guid == guid {
                         found = id as i16;
@@ -316,7 +316,7 @@ impl Machine<'_, '_> {
                 let members = if selected == 0 {
                     crate::person_factory::family_zero_members(self.active_family, self.world)
                         .ok_or_else(|| {
-                            Trap::Unsupported(
+                            Trap::unsupported(
                                 "scope 24 field 1 (0x425be2) with global 9 at 0 and no family \
                                  0 kept: the selected family (game +0x10) is not known"
                                     .into(),
@@ -327,7 +327,7 @@ impl Machine<'_, '_> {
                         .iter()
                         .find(|f| f.id == i32::from(selected))
                         .ok_or_else(|| {
-                            Trap::Invalid(format!(
+                            Trap::invalid(format!(
                                 "global 9 names family {selected}, which is gone"
                             ))
                         })?
@@ -337,7 +337,7 @@ impl Machine<'_, '_> {
                 if crate::interpreter::object_definition(self.catalog, self.world, record.guid)
                     .is_none()
                 {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "scope 24 field 1 (0x425be2) for a record of the GUID 0x{:08X}, which \
                          no definition has: the original reads through a null pointer",
                         record.guid
@@ -352,7 +352,7 @@ impl Machine<'_, '_> {
                 let characters = &self.program.characters;
                 self.world
                     .record_friends(stack_object, threshold, characters)
-                    .ok_or_else(|| Trap::Invalid("record vanished".into()))? as i16
+                    .ok_or_else(|| Trap::invalid("record vanished".into()))? as i16
             }
             6 => families
                 .iter()
@@ -385,7 +385,7 @@ impl Machine<'_, '_> {
                     let threshold = self.program.autonomy_constants().friendship_threshold;
                     self.world
                         .family_friends(place, threshold)
-                        .ok_or_else(|| Trap::Invalid("family vanished".into()))?
+                        .ok_or_else(|| Trap::invalid("family vanished".into()))?
                         as i16
                 }
                 None => 0,
@@ -404,7 +404,7 @@ impl Machine<'_, '_> {
             me.temps
                 .get(i)
                 .copied()
-                .ok_or_else(|| Trap::Invalid(format!("object has {} temps", me.temps.len())))
+                .ok_or_else(|| Trap::invalid(format!("object has {} temps", me.temps.len())))
         };
         let attribute = |id: i16, index: i16| -> Result<Cell, Trap> {
             let (id, object) = self.object(id, 10)?;
@@ -422,7 +422,7 @@ impl Machine<'_, '_> {
             let index = bounded(index, 256, 0x21)?;
             if index >= person.data.len() {
                 // Older saves keep 80 person data words, not 256.
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "person data word {index} is not in the save's {} words",
                     person.data.len()
                 )));
@@ -440,7 +440,7 @@ impl Machine<'_, '_> {
             Ok(Cell::Literal(object.slots[i + 1].object))
         };
         let me_id = i16::try_from(self.me).map_err(|_| {
-            Trap::Invalid(format!("object ID {} does not fit a script word", self.me))
+            Trap::invalid(format!("object ID {} does not fit a script word", self.me))
         })?;
         let cell = match scope {
             0 => attribute(me_id, index)?,
@@ -450,7 +450,7 @@ impl Machine<'_, '_> {
                 let (id, object) =
                     self.object(if scope == 3 { me_id } else { stack_object }, 10)?;
                 if index >= object.data.len() {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "object {id} has {} data words",
                         object.data.len()
                     )));
@@ -461,7 +461,7 @@ impl Machine<'_, '_> {
                 let index = bounded(index, 64, 0x3f)?;
                 if index >= self.world.globals.len() {
                     // Saves before SIMI version 0x41 keep 32 globals.
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "global {index} is not in the lot's {} globals",
                         self.world.globals.len()
                     )));
@@ -536,7 +536,7 @@ impl Machine<'_, '_> {
                     // counted the room.
                     3 => room.map_or(0, |room| (room.half_tiles / 2) as i16),
                     _ => {
-                        return Err(Trap::Unsupported(format!(
+                        return Err(Trap::unsupported(format!(
                             "room field {index} is not ported"
                         )));
                     }
@@ -547,7 +547,7 @@ impl Machine<'_, '_> {
                 // Tables 0..64 are the owner's own BCONs, 64..128 its
                 // semi-global file's and 128..192 the global ones.
                 Cell::Literal(self.frame_constant(frame, index as u16)?.ok_or_else(|| {
-                    Trap::Invalid(format!(
+                    Trap::invalid(format!(
                         "no tuning constant at address {:#06x}",
                         index as u16
                     ))
@@ -584,7 +584,7 @@ impl Machine<'_, '_> {
                     .get(&definition.resource)
                     .and_then(|l| l.callbacks.get(&definition.chunk))
                     .ok_or_else(|| {
-                        Trap::Invalid(format!("no callback table for GUID 0x{:08X}", object.guid))
+                        Trap::invalid(format!("no callback table for GUID 0x{:08X}", object.guid))
                     })?;
                 Cell::Literal(i16::from(
                     usize::try_from(index)
@@ -621,7 +621,7 @@ impl Machine<'_, '_> {
                     .ok_or(Trap::native(0x37, "missing neighbor"))?;
                 let index = bounded(index, 256, 0x21)?;
                 Cell::Literal(*record.data.get(index).ok_or_else(|| {
-                    Trap::Invalid(format!(
+                    Trap::invalid(format!(
                         "neighbor {stack_object} has {} person data words",
                         record.data.len()
                     ))
@@ -652,7 +652,7 @@ impl Machine<'_, '_> {
             // [`crate::Program::careers`]) it fails loudly.
             33 => {
                 let careers = self.program.careers.as_ref().ok_or_else(|| {
-                    Trap::Unsupported(
+                    Trap::unsupported(
                         "job data (0x4531fb) with no career table: the install has no \
                          work.iff, or has a Careers.txt, whose loader (0x4036e8) is not ported"
                             .into(),
@@ -670,7 +670,7 @@ impl Machine<'_, '_> {
                 )
             }
             NEIGHBOR => {
-                return Err(Trap::Invalid(
+                return Err(Trap::invalid(
                     "scope 24 is resolved before it is located".into(),
                 ));
             }
@@ -698,7 +698,7 @@ impl Machine<'_, '_> {
                     .ok_or(Trap::native(0x37, "missing neighbor"))?;
                 let index = bounded(index, DEFINITION_WORDS, 0x23)?;
                 if self.is_duplicate_guid(record.guid) {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "scope 38 (0x454304) for neighbor GUID 0x{:08X}, which more than one \
                          definition names: the neighbor's linked definition pointer is not kept",
                         record.guid
@@ -734,7 +734,7 @@ impl Machine<'_, '_> {
             words
                 .get(i)
                 .copied()
-                .ok_or_else(|| Trap::Invalid(format!("word {i} out of range")))
+                .ok_or_else(|| Trap::invalid(format!("word {i} out of range")))
         };
         match cell {
             Cell::Literal(value) => Ok(value),
@@ -742,7 +742,7 @@ impl Machine<'_, '_> {
             Cell::Data(id, i) => get(&object(id)?.data, i),
             Cell::Person(id, i) => {
                 if self.world.routing.unknown_words.contains(&(id, i)) {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "reading person word {i} of object {id}, which Go To Routing Slot set \
                          from a word the original never wrote (0x45c418)"
                     )));
@@ -767,7 +767,7 @@ impl Machine<'_, '_> {
                 .world
                 .type_attributes
                 .get(record)
-                .ok_or_else(|| Trap::Invalid(format!("no type attribute record {record}")))
+                .ok_or_else(|| Trap::invalid(format!("no type attribute record {record}")))
                 .and_then(|r| get(&r.values, i)),
             Cell::Parameter(i) => get(&self.frame()?.parameters, i),
             Cell::Local(i) => {
@@ -781,13 +781,13 @@ impl Machine<'_, '_> {
                 .unwrap_or_default()
                 .get(i)
                 .map(|ad| ad.field(field))
-                .ok_or_else(|| Trap::Invalid("no advertisement".into())),
+                .ok_or_else(|| Trap::invalid("no advertisement".into())),
             Cell::Motive(id, i) => {
                 let value = self.motive(id, i)?;
                 let register = value.ext();
                 let low = Ext::from_i32(i32::MIN);
                 if register.is_nan() || register < low || register >= -low {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "motive {i} holds {:?}, which needs an unvalidated x87 conversion",
                         value
                     )));
@@ -850,7 +850,7 @@ impl Machine<'_, '_> {
                 .advertisement_record
                 .get_or_insert_default()
                 .get_mut(i)
-                .ok_or_else(|| Trap::Invalid("no advertisement".into()))?;
+                .ok_or_else(|| Trap::invalid("no advertisement".into()))?;
             *ad.field_mut(field) = value;
             return Ok(true);
         }
@@ -878,7 +878,7 @@ impl Machine<'_, '_> {
                     .world
                     .globals
                     .get_mut(3)
-                    .ok_or_else(|| Trap::Invalid("word out of range".into()))?;
+                    .ok_or_else(|| Trap::invalid("word out of range".into()))?;
                 *slot = host_selected.map_or(0, |id| id as i16);
             }
             return Ok(true);
@@ -928,7 +928,7 @@ impl Machine<'_, '_> {
             Cell::Local(i) => top_mut(world, me)?.locals.get_mut(i),
             Cell::StackObject => Some(&mut top_mut(world, me)?.stack_object),
         };
-        *target.ok_or_else(|| Trap::Invalid("word out of range".into()))? = value;
+        *target.ok_or_else(|| Trap::invalid("word out of range".into()))? = value;
         // 0x4538fd..0x4539cf: writing person data words 68, 74, or 84 calls
         // 0x45810c(1) on `[esi+0x11c]` — the running object's definition
         // (`self.me`, even for scope 19 Stack Person Data writes targeting
@@ -990,7 +990,7 @@ fn top_mut(world: &mut World, me: u16) -> Result<&mut Frame, Trap> {
     object_mut(world, me)?
         .stack
         .last_mut()
-        .ok_or_else(|| Trap::Invalid("empty stack".into()))
+        .ok_or_else(|| Trap::invalid("empty stack".into()))
 }
 
 fn person_data(object: &Object) -> Result<&sims_formats::saved_objects::Person, Trap> {
@@ -1002,7 +1002,7 @@ fn person_data(object: &Object) -> Result<&sims_formats::saved_objects::Person, 
 
 /// The fault for a store that changes object data word 2, 3 or 11.
 fn guarded_data_word(index: usize) -> Trap {
-    Trap::Unsupported(format!(
+    Trap::unsupported(format!(
         "writing object data word {index} has a native side effect"
     ))
 }

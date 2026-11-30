@@ -7,7 +7,7 @@ use sims_content::{Profile, Skeleton};
 use sims_core::CrtRng;
 use sims_formats::tuning::{Constant, Constants};
 use sims_sim::neighbors::Neighbor;
-use sims_vm::{Interpreter, Trap};
+use sims_vm::Interpreter;
 
 const ADULT: u32 = 0x6001;
 const DOG: u32 = 0x6002;
@@ -115,7 +115,7 @@ fn a_walk_of_the_person_vector_while_a_person_is_made_traps() {
     );
     let fault = create(&mut fx, ADULT).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Unsupported(ref m) if m.contains("person vector")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("person vector")),
         "{fault}"
     );
     // A walk once the person is made sees it at the end.
@@ -212,7 +212,9 @@ fn what_the_person_factory_does_not_port_fails_loudly() {
     let mut fx = lot(11);
     fx.program.people.skeletons.remove(&ADULT);
     let fault = create(&mut fx, ADULT).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(ref m) if m.contains("skeleton")));
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("skeleton"))
+    );
     // No neighborhood record: the original makes one.
     let mut fx = lot(11);
     fx.world.neighbors.slots[0] = None;
@@ -294,14 +296,17 @@ fn the_visitor_pass_without_a_known_family_fails_loudly() {
     fx.world.globals[9] = 0;
     let fault = create(&mut fx, ADULT).unwrap_err();
     assert!(
-        matches!(fault.trap, Trap::Unsupported(ref m) if m.contains("0x42a2b4")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x42a2b4")),
         "{fault}"
     );
     // A global 9 that names no family.
     let mut fx = lot(11);
     fx.world.families.clear();
     let fault = create(&mut fx, ADULT).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Invalid(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(_)),
+        "{fault}"
+    );
 }
 
 #[test]
