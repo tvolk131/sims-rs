@@ -120,6 +120,9 @@ impl Game {
         self.edge_scroll_rem = [0, 0];
         self.camera_pan = None;
         self.camera_pan_moved = false;
+        // A new world's objects are new people: loading destroys the old
+        // ones, which ends the follow (`0x5880c9`).
+        self.set_followed(None);
         // `0x517c21`, `0x46d8c9`: edit mode and the §999,999 edit budget both
         // read `[lot + 0x50]` (`global[32]`), so keep `edit_mode` synced with
         // the restored snapshot's global 32.
@@ -213,12 +216,20 @@ impl Game {
                     self.apply(Move::Rotate(false));
                     Outcome::redraw()
                 }
+                // 0x53a2e5..0x53a342: a floor button for another floor
+                // than the one shown ends the follow (0x51ea7a).
                 UiCamera::FloorUp => {
-                    self.apply(Move::LevelUp);
+                    let level = self.view.camera.level;
+                    if self.apply(Move::LevelUp) && self.view.camera.level != level {
+                        self.set_followed(None);
+                    }
                     Outcome::redraw()
                 }
                 UiCamera::FloorDown => {
-                    self.apply(Move::LevelDown);
+                    let level = self.view.camera.level;
+                    if self.apply(Move::LevelDown) && self.view.camera.level != level {
+                        self.set_followed(None);
+                    }
                     Outcome::redraw()
                 }
                 UiCamera::Walls(w) => {
@@ -828,21 +839,90 @@ impl Game {
         true
     }
 
-    /// Centres the camera on the currently selected Sim (`Enter` in
-    /// `OnKeyDown`, `0x4d1330 -> 0x4d14d2..0x4d1507`).
-    pub fn centre_on_selected(&mut self) -> bool {
+    /// The person the camera follows (`[0x6f6bac]`), if any.
+    pub fn followed(&self) -> Option<u16> {
+        self.followed
+    }
+
+    /// Enter (`OnKeyDown`, `0x4d1330 -> 0x4d14d2..0x4d1507`): toggles the
+    /// camera's follow of the selected Sim's first person in registry
+    /// order (`0x4e986d -> 0x4e9608`), as [`Game::toggle_follow`] does.
+    pub fn toggle_follow_selected(&mut self) -> bool {
         let Some(sim) = self.local_selected_sim() else {
             return false;
         };
         let world = self.lot.world();
-        let target = world
+        let person = world
             .objects
             .get(&sim)
             .and_then(|o| sims_ui::household::first_person_for_guid(world, o.guid))
             .map_or(sim, |o| o.id);
+        self.toggle_follow(person)
+    }
+
+    /// Toggles the camera's follow of `person` (`0x51c4c3`). True if
+    /// anything changed or the camera moved.
+    ///
+    /// - The followed person stops being followed (`0x586db2(0)`); the
+    ///   camera stays.
+    /// - Anyone without a family portrait is ignored (`0x4e9784`,
+    ///   `0x4e981b`).
+    /// - A person with a replacement object (word 86 above 0, as the
+    ///   portrait badge reads it) centres the camera on that object
+    ///   (`0x40743b`, `0x434ced`); who is followed does not change.
+    /// - Anyone else is followed, and the camera centres on them.
+    pub fn toggle_follow(&mut self, person: u16) -> bool {
+        if self.followed == Some(person) {
+            self.set_followed(None);
+            return true;
+        }
+        let world = self.lot.world();
+        if !self.hud.resident_object_ids(world).contains(&person) {
+            return false;
+        }
+        let replacement = world
+            .objects
+            .get(&person)
+            .and_then(|o| o.person.as_ref())
+            .and_then(|p| p.data.get(sims_ui::household::REPLACEMENT_WORD).copied())
+            .unwrap_or(0);
         let smooth = self.smooth_pan_active();
-        self.centre_on_with_pan(target, smooth);
+        if replacement > 0 {
+            if let Ok(object) = u16::try_from(replacement) {
+                self.centre_on_with_pan(object, smooth);
+            }
+            return true;
+        }
+        self.set_followed(Some(person));
+        self.centre_on_with_pan(person, smooth);
         true
+    }
+
+    /// Sets who the camera follows, and the portrait the marker goes on.
+    pub(super) fn set_followed(&mut self, person: Option<u16>) {
+        self.followed = person;
+        self.hud.controls.followed = person;
+    }
+
+    /// Keeps the camera on the followed person each frame (`0x4a7d43`),
+    /// unless a smooth pan is still on its way. A followed person who is
+    /// gone is no longer followed (`0x5880c9..0x5880d8`).
+    pub(super) fn follow_camera(&mut self) {
+        let Some(person) = self.followed else {
+            return;
+        };
+        let world = self.lot.world();
+        if !world
+            .objects
+            .get(&person)
+            .is_some_and(|o| o.person.is_some())
+        {
+            self.set_followed(None);
+            return;
+        }
+        if self.camera_pan.is_none() {
+            self.centre_on_with_pan(person, false);
+        }
     }
 
     /// Steps wall display mode upward (`Home`: `Down → Cutaway → Up`, `0x4d135b`)

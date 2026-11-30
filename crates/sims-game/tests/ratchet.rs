@@ -1053,6 +1053,9 @@ struct Scene {
     /// Where the player pressed to open the selected Sim's pie menu on the
     /// object under that point, for the frame only.
     pie: Option<[i32; 2]>,
+    /// Where the player pressed the selected person's family portrait, so
+    /// that its tip balloon shows, for the frame only.
+    tip: Option<[i32; 2]>,
     /// The points the pointer moves to, in order, before the frame, so the
     /// cutaway holds the rooms the original's pointer passed over. The
     /// scene's camera starts with none.
@@ -1160,7 +1163,7 @@ fn hundredths(word: &str) -> Option<u32> {
 }
 
 fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
-    const KEYS: [&str; 19] = [
+    const KEYS: [&str; 20] = [
         "about",
         "recording",
         "streams",
@@ -1175,6 +1178,7 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         "strip",
         "panel",
         "pie",
+        "tip",
         "pointer",
         "original",
         "ours",
@@ -1374,6 +1378,27 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         }
         None => None,
     };
+    let tip = match fields.iter().find(|f| f.1 == "tip") {
+        Some((_, _, value)) => {
+            let words: Vec<i64> = value
+                .split_whitespace()
+                .map(|w| number("tip", w))
+                .collect::<Result<_, _>>()?;
+            let [x, y] = words[..] else {
+                return Err(format!("{name}: `tip` is two numbers"));
+            };
+            if !(0..WIDTH as i64).contains(&x) || !(0..HEIGHT as i64).contains(&y) {
+                return Err(format!("{name}: `tip` ({x}, {y}) is outside the frame"));
+            }
+            if recording.is_none() {
+                return Err(format!(
+                    "{name}: `tip` is only for a scene a recording reaches"
+                ));
+            }
+            Some([x as i32, y as i32])
+        }
+        None => None,
+    };
     let pointer = match fields.iter().find(|f| f.1 == "pointer") {
         Some((_, _, value)) => {
             let words: Vec<i64> = value
@@ -1412,6 +1437,7 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         strip,
         panel,
         pie,
+        tip,
         pointer,
         file: file.to_string(),
         original_sha256: original_sha256.to_string(),
@@ -1508,6 +1534,29 @@ fn restore_panel(game: &mut Game, panel: Option<LivePanel>) -> Result<(), String
     if panel.is_some() {
         set_panel(game, panel)?;
     }
+    Ok(())
+}
+
+/// Presses the selected person's family portrait at `point`, as the
+/// player did, so its tip balloon opens at the next frame (on a static
+/// frame, at once). The press on the selected person's portrait centres
+/// the camera on them; the scene's `camera` is put back, as the original
+/// had it when the screenshot was taken.
+fn press_portrait(game: &mut Game, point: [i32; 2], camera: Camera) -> Result<(), String> {
+    game.render();
+    let (person, _) = sims_ui::hud::portrait_at(game.panel(), point)
+        .ok_or(format!("no family portrait is at {point:?}"))?;
+    if game.local_selected_sim() != Some(person) {
+        return Err(format!(
+            "the portrait at {point:?} is person {person}'s, who is not selected: the press would select them"
+        ));
+    }
+    game.hover(point);
+    let _ = game.press(point);
+    let _ = game.release(point);
+    // A still frame runs no clock, so the tip's timer is taken as run out.
+    game.portrait_tip_now();
+    game.view.camera = camera;
     Ok(())
 }
 
@@ -1784,6 +1833,12 @@ struct Recording {
     action_serial: Option<i32>,
     host_clock: u32,
     crt_at_departure: u32,
+    /// The home objects whose types' instance lists the home lot is given
+    /// as it loads, before the departure (`Lot::hold_instance_lists`): the
+    /// game the archive was saved in had made them, and the game, not the
+    /// lot, keeps them. Each trip carries them on to the next lot
+    /// (docs/decisions/20261130-travel-carry-instance-lists.md).
+    held_lists: &'static [u16],
     /// The lots the recording runs, in order: the destination first,
     /// then, after each trip home, the next lot. Scenes name a leg by its
     /// house.
@@ -1826,11 +1881,6 @@ struct Leg {
     /// the default schedule. A frame's first draw snaps a walker's
     /// animation, so the lot's streams follow them.
     frames: Option<&'static [u32]>,
-    /// The objects whose types' instance lists the lot is given as the
-    /// original's game kept them (`Lot::hold_instance_lists`), as the lot
-    /// loads: the game, not the lot, keeps them, and a trip does not carry
-    /// them yet (docs/decisions/20261129-scenario4-goth-night-parity.md).
-    held_lists: &'static [u16],
     /// The player's input, by update from the lot's load.
     inputs: &'static [(u32, Input)],
     /// The answer to every dialog the lot shows, notices included, in
@@ -1988,12 +2038,12 @@ const RECORDINGS: [Recording; 2] = [
         // skeleton across the trip, so lot 96's load does not read its catalog
         // again (1,392 draws the value before counted in the load).
         crt_at_departure: 314_505_820,
+        held_lists: &[],
         legs: &[
             Leg {
                 house: 96,
                 via: Via::Depart,
                 frames: None,
-                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     (488, Input::Pause),
@@ -2030,7 +2080,6 @@ const RECORDINGS: [Recording; 2] = [
                 house: 5,
                 via: Via::Home,
                 frames: None,
-                held_lists: &[],
                 inputs: &[(373, Input::Pause), (463, Input::Unpause)],
                 answers: &[
                     // The Help System's question, No.
@@ -2096,12 +2145,14 @@ const RECORDINGS: [Recording; 2] = [
         action_serial: Some(122),
         host_clock: 7_787_115,
         crt_at_departure: 1_915_592_654,
+        // The portal's list (Set To Next mode 4), which the home leg's
+        // night needs in the order the original's game kept it.
+        held_lists: &[6],
         legs: &[
             Leg {
                 house: 21,
                 via: Via::Depart,
                 frames: Some(&DOWNTOWN_21_FRAMES),
-                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     // The date's kiss (action 134), and its cancel.
@@ -2159,7 +2210,6 @@ const RECORDINGS: [Recording; 2] = [
                     host_clock: 8_846_399,
                 },
                 frames: Some(&DOWNTOWN_26_FRAMES),
-                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     // Buy... Formalwear twice: the first walk ends without
@@ -2251,9 +2301,6 @@ const RECORDINGS: [Recording; 2] = [
                 house: 5,
                 via: Via::Home,
                 frames: Some(&HOME_5_FRAMES),
-                // The portal's list, in the order the original's game
-                // kept it across the trip.
-                held_lists: &[6],
                 inputs: &[
                     // seg4a 2693: 21's animator refresh, which no input explains.
                     (2745, Input::Refresh { person: 21 }),
@@ -2578,6 +2625,7 @@ impl Replay {
                 recording.home, recording.traveler
             ))?
             .guid;
+        hold_lists(&mut home, recording)?;
         home.set_crt_rng(sims_core::CrtRng::from_state(recording.crt_at_departure));
         home.set_host_clock(Some(recording.host_clock));
         if let Some(serial) = recording.action_serial {
@@ -2610,8 +2658,7 @@ impl Replay {
         )
         .map_err(|e| format!("the trip to house {destination} fails: {e}"))?;
         let family = departed.session.home_family;
-        let mut destination_lot = departed.destination_lot;
-        hold_lists(&mut destination_lot, &recording.legs[0])?;
+        let destination_lot = departed.destination_lot;
         let game = wrap(
             install,
             &store,
@@ -2691,8 +2738,6 @@ impl Replay {
                     return Err(format!("house {}: only the first leg departs", next.house));
                 }
             };
-            let mut arrived = arrived;
-            hold_lists(&mut arrived, next)?;
             let reached = arrived.load_report().house;
             if reached != next.house {
                 return Err(format!(
@@ -2943,11 +2988,11 @@ impl Replay {
     }
 }
 
-/// Gives the lot of `leg`, as loaded and before its first update, the
-/// instance lists of its `held_lists` objects' types as the original's
+/// Gives the recording's home lot, as loaded and before the departure,
+/// the instance lists of its `held_lists` objects' types as the original's
 /// game kept them.
-fn hold_lists(lot: &mut sims_vm::boot::Lot, leg: &Leg) -> Result<(), String> {
-    let types = leg
+fn hold_lists(lot: &mut sims_vm::boot::Lot, recording: &Recording) -> Result<(), String> {
+    let types = recording
         .held_lists
         .iter()
         .map(|id| {
@@ -2957,7 +3002,7 @@ fn hold_lists(lot: &mut sims_vm::boot::Lot, leg: &Leg) -> Result<(), String> {
                 .map(|object| object.guid)
                 .ok_or(format!(
                     "house {}: no object {id} to hold the list of",
-                    leg.house
+                    recording.home
                 ))
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -3373,6 +3418,10 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             let panel = game.live_panel();
             set_panel(game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             move_pointer(game, &scene.pointer).map_err(|e| fail(format!("{name}: {e}")))?;
+            if let Some(point) = scene.tip {
+                press_portrait(game, point, scene.camera)
+                    .map_err(|e| fail(format!("{name}: {e}")))?;
+            }
             if let Some(point) = scene.pie {
                 open_pie(game, point).map_err(|e| fail(format!("{name}: {e}")))?;
             }

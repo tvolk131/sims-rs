@@ -703,7 +703,8 @@ fn a_snack_is_chosen_from_the_fridges_pie() {
     assert!(running.yellow);
     assert_ne!(fed.clock, start.clock);
     assert_ne!(fed.hunger, start.hunger);
-    // The pointer on Mortimer's portrait shows his name over it.
+    // The pointer on the selected person's portrait shows nothing over
+    // it: the portrait's tip needs a press (tooltip flag 2, 0x51f0cf).
     let (portrait, guid) = game
         .panel()
         .iter()
@@ -717,20 +718,29 @@ fn a_snack_is_chosen_from_the_fridges_pie() {
         })
         .expect("the selected Sim's portrait");
     assert_eq!(guid, game.lot().world().objects[&person].guid);
-    assert_eq!(game.name(guid), Some("Mortimer"));
-    game.hover([portrait.x + 20, portrait.y + 20]);
+    let balloon = |game: &Game| {
+        game.panel()
+            .iter()
+            .any(|i| matches!(i.kind, Kind::Balloon(_)))
+    };
+    let at = [portrait.x + 20, portrait.y + 20];
+    game.hover(at);
     game.render();
-    assert!(
-        game.panel().iter().any(|i| i.kind == Kind::Name { guid }),
-        "no name over the portrait"
-    );
-    // The pointer leaving the window takes the name away.
+    assert!(!balloon(&game), "a balloon from hovering alone");
+    // A press arms the tip; it opens once the delay after it is over,
+    // over the strip, with the person's biography.
+    let _ = game.press(at);
+    let _ = game.release(at);
+    game.render();
+    assert!(!balloon(&game), "a balloon before the tip's delay");
+    game.advance_while(1, 0, |_| false);
+    game.advance_while(400_000, 0, |_| false);
+    game.render();
+    assert!(balloon(&game), "no balloon after a press on the portrait");
+    // The pointer leaving the window takes it away.
     assert!(game.leave(), "leaving does not redraw");
     game.render();
-    assert!(
-        !game.panel().iter().any(|i| i.kind == Kind::Name { guid }),
-        "the name stays after the pointer left"
-    );
+    assert!(!balloon(&game), "the balloon stays after the pointer left");
 }
 
 /// What the panel shows of the lot, as text, and the selected Sim's

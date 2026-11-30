@@ -46,6 +46,11 @@ impl Game {
         if command == Move::LevelUp && !self.floor_up_enabled() {
             return false;
         }
+        // Scrolling, by the arrow keys (0x4d4f4c..0x4d4f62) or the
+        // pointer (0x4d4e57..0x4d4e70), ends the follow (0x51ea7a).
+        if matches!(command, Move::Scroll(_)) {
+            self.set_followed(None);
+        }
         let cancelled_pan = self.camera_pan.take().is_some();
         let cleared_roof = matches!(command, Move::Walls(_)) && self.roof_view;
         if cleared_roof {
@@ -194,10 +199,20 @@ impl Game {
     /// (0x5eb3d1 with `+0x170` clear); the entry is chosen, or the menu
     /// closed, on the matching [`Game::release`] (0x5eb433).
     pub fn press(&mut self, point: [i32; 2]) -> Outcome {
+        // Only a press that reaches the panel's portraits names one for a
+        // double-click ([`Game::double_click`]).
+        self.hud.forget_pressed_portrait();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = Some(point);
+            let redraw = dialog.press(point, self.view.size, &self.hud.art);
+            // The OK button and the rows click on the press (0x5e4478); the
+            // scrollbars are silent.
+            if dialog.take_click() {
+                self.hud.play(crate::hud::CLICK);
+                self.flush_hud_sounds();
+            }
             return Outcome {
-                redraw: dialog.press(point, self.view.size, &self.hud.art),
+                redraw,
                 ..Outcome::default()
             };
         }
@@ -539,9 +554,6 @@ impl Game {
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = Some(point);
             return if dialog.release(Some(point), self.view.size) {
-                self.hud.play(crate::hud::CLICK);
-                let sounds = self.hud.take_sounds();
-                self.keep_sounds(sounds);
                 self.close_help()
             } else {
                 Outcome::redraw()
@@ -1624,6 +1636,11 @@ impl Game {
                 .get(&sim)
                 .and_then(|o| sims_ui::household::first_person_for_guid(world, o.guid))
                 .map_or(sim, |o| o.id);
+            // 0x4cfa16..0x4cfa3a: centring on anyone but the followed
+            // person ends the follow.
+            if self.followed != Some(target) {
+                self.set_followed(None);
+            }
             let smooth = self.smooth_pan_active();
             self.centre_on_with_pan(target, smooth);
             self.hud.play(crate::hud::CLICK);

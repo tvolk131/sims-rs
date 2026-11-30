@@ -506,6 +506,58 @@ impl Game {
         !self.ui_modal_in_front() && self.hud.dialog_double_click(point)
     }
 
+    /// A double-click at `point`: selects the word under it in the active
+    /// dialog's text field ([`Game::dialog_double_click`]), or on a family
+    /// portrait toggles the camera's follow of that person (the portrait's
+    /// message `0x1b`, sent by `0x5e4bd6`, at `0x51b83d` -> `0x51c4c3`).
+    /// The portrait must be the one the press just before it reached
+    /// ([`Game::press`]), so a press something in front took follows no
+    /// one. True if the frame changes.
+    pub fn double_click(&mut self, point: [i32; 2]) -> bool {
+        if self.dialog_double_click(point) {
+            return true;
+        }
+        if self.ui_modal_in_front() || self.hud.has_dialog() || self.hud.menu.is_some() {
+            return false;
+        }
+        match sims_ui::hud::portrait_at(self.hud.items(), point) {
+            Some((person, _)) if self.hud.pressed_portrait() == Some(person) => {
+                self.toggle_follow(person)
+            }
+            _ => false,
+        }
+    }
+
+    /// Drops an armed portrait tip while a modal in front of the panel
+    /// (the help reader, a special window, a blocking dialog, a special
+    /// panel the lot asks for) or the co-op lobby takes the pointer. True
+    /// if one is in front.
+    pub(super) fn drop_blocked_portrait_tip(&mut self) -> bool {
+        let blocked = self.ui_modal_in_front()
+            || self.coop_lobby.is_open()
+            || self.hud.has_dialog()
+            || self.lot.asking_special_panel().is_some();
+        if blocked {
+            self.hud.cancel_portrait_tip();
+        }
+        blocked
+    }
+
+    /// Forgets the portrait the last press reached, for a host whose press
+    /// may not reach the lot at all (a shell window in front): only a
+    /// press that does names one for [`Game::double_click`].
+    pub fn forget_pressed_portrait(&mut self) {
+        self.hud.forget_pressed_portrait();
+    }
+
+    /// Makes a portrait tip armed by a press due at the next draw, as if
+    /// its timer had run out: a still frame runs no clock (for the
+    /// ratchet's replays).
+    #[doc(hidden)]
+    pub fn portrait_tip_now(&mut self) {
+        self.hud.portrait_tip_now();
+    }
+
     /// Submits the active modal dialog via Enter (activates button 0 if enabled).
     pub fn dialog_submit(&mut self) -> Outcome {
         // The foreground modal takes Enter first, so it never reaches a VM

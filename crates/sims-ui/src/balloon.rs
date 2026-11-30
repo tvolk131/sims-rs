@@ -242,6 +242,12 @@ pub enum Help {
     /// pictures `0x6f4290`, the same as the Superstar skill's
     /// ([`Help::FameSkill`], `0x6f3cb8`).
     JobSkill(u8),
+    /// A family portrait's balloon (`0x51b8de..0x51ba17`, the live panel's
+    /// message `0x13`, which the portrait sends once its tooltip timer runs
+    /// out). `object` is the person's, `guid` the type whose character file
+    /// gives the body, and `sign` person data 70 as the balloon reads it:
+    /// 0 for none, else 1 to 12.
+    Portrait { object: u16, guid: u32, sign: u8 },
 }
 
 impl Help {
@@ -256,6 +262,7 @@ impl Help {
     ///   (6 skill buttons, 1 fame-level button regardless of level, 1 friends
     ///   starpower button).
     /// - Job panel skills (`0x530825..0x5309aa`): compares the clicked label.
+    /// - Portraits (`0x51ba11`, `0x51f447`): the portrait it was opened for.
     pub fn balloon(self) -> u8 {
         match self {
             Self::Sign(_) => 0,
@@ -268,6 +275,7 @@ impl Help {
             Self::FameLevel(_) => 30,
             Self::FameFriends => 31,
             Self::JobSkill(index) => 32 + index.min(5),
+            Self::Portrait { .. } => 38,
         }
     }
 
@@ -280,6 +288,7 @@ impl Help {
             Self::ReportCard | Self::FameFriends => true,
             Self::FameSkill(index) | Self::JobSkill(index) => index < 6,
             Self::FameLevel(level) => level <= 10,
+            Self::Portrait { sign, .. } => sign <= 12,
         }
     }
 }
@@ -313,7 +322,15 @@ pub struct Texts {
     fame_levels: Vec<Text>,
     /// Superstar friends starpower popup (`fame.iff STR# 1` strings 37 and 38).
     fame_friends: Option<Text>,
+    /// The signs' names in table order (`UIText.iff STR# 164`), for the
+    /// portraits' balloons.
+    sign_names: Vec<String>,
 }
+
+/// The portrait balloon's title around the sign's name (`0x6ccb0c`,
+/// `0x6c3ce4`).
+const SIGN_OPEN: &str = " (";
+const SIGN_CLOSE: &str = ")";
 
 /// UIText.iff's tables the sign balloons read (`0x519e68..0x51a00f`): the
 /// signs' titles and bodies, two entries a sign; the signs' names; and
@@ -556,7 +573,29 @@ impl Texts {
             .collect();
         Self {
             signs,
+            sign_names: names.iter().take(12).cloned().collect(),
             ..Self::default()
+        }
+    }
+
+    /// A family portrait's balloon (`0x51b8de..0x51b9d8`), for a person whose
+    /// person data 70 is `sign` and whose character file's catalog strings
+    /// give `bio` (`0x4e9a81` → `0x457d3b`: the second string).
+    ///
+    /// The original first copies the person's name into the title, then
+    /// replaces it with an empty string (`0x51b963`), so the title is only
+    /// the sign: `" (Sign)"`, the sign held to 12 (`0x4842de`), when it is
+    /// above 0 (`0x51b96f`), and empty otherwise. Ours leaves the sign out
+    /// when the install's table has no name for it.
+    pub fn portrait(&self, sign: u8, bio: &str) -> Text {
+        let name = (sign > 0)
+            .then(|| self.sign_names.get(usize::from(sign.min(12)) - 1))
+            .flatten()
+            .filter(|name| !name.is_empty());
+        Text {
+            title: name.map_or_else(String::new, |name| format!("{SIGN_OPEN}{name}{SIGN_CLOSE}")),
+            body: bio.to_owned(),
+            pictures: [None, None],
         }
     }
 
@@ -670,6 +709,8 @@ impl Texts {
             }
             Help::FameLevel(level) => self.fame_levels.get(usize::from(level)),
             Help::FameFriends => self.fame_friends.as_ref(),
+            // Made for the person: [`Texts::portrait`].
+            Help::Portrait { .. } => None,
         }
     }
 }
@@ -705,8 +746,11 @@ impl Balloon {
 /// [`MIN_HEIGHT`]. Its right edge is the owner's and its bottom the
 /// owner's top.
 ///
-/// **Not ported:** the 50 pixels more an East Asian language takes, and
-/// the owner 50 lower when it is 150 tall (no live-mode panel is).
+/// The owner is taken 50 lower when it is 150 tall: only the live panel,
+/// the portraits' owner, is, and that caller passes the rect already
+/// moved (the strip), so this does not move it again.
+///
+/// **Not ported:** the 50 pixels more an East Asian language takes.
 pub fn lay_out(art: &Art, text: &Text, owner: Rect) -> Balloon {
     let text_left = if text.pictures[0].is_some() {
         SLOT_WIDTH

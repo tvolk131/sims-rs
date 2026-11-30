@@ -67,7 +67,7 @@ fn native_hotkeys_control_pause_speed_modes_sim_cycling_walls_and_floors() {
     );
 
     // 3. Enter: centre camera on selected Sim.
-    assert!(game.centre_on_selected());
+    assert!(game.toggle_follow_selected());
 
     // 4. Home / End: step walls Up (Down -> Cutaway -> Up) and Down (Up -> Cutaway -> Down).
     let _ = game.apply(sims_game::view::Move::Walls(Walls::Down));

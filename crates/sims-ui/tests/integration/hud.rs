@@ -165,13 +165,23 @@ fn the_goths_sign_balloon() {
         ..Controls::default()
     };
     let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
-    hud::fit(&mut items, &opened.art, &texts);
+    hud::fit(
+        &mut items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     // The sign's name, at the panel's bottom left.
     let command = hud::press(&items, [413 + 108 + 10, 600 - 12]);
     assert_eq!(command, Some(Command::Help(Help::Sign(2))));
     controls.apply(&command.unwrap());
     let mut items = hud::layout([800, 600], &opened.snapshot, &controls);
-    hud::fit(&mut items, &opened.art, &texts);
+    hud::fit(
+        &mut items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     let mut frame = Frame::new(800, 600, [0, 0, 0]);
     hud::draw(&mut frame, &opened.art, &opened.faces, &items, &controls);
     // The balloon from 241 to the right edge and up from the strip, as
@@ -481,7 +491,12 @@ fn report_card_superstar_and_needs_pet_balloons_from_install() {
         ..Controls::default()
     };
     let mut items = hud::layout([800, 600], &cass_snap, &controls);
-    hud::fit(&mut items, &opened.art, &texts);
+    hud::fit(
+        &mut items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     assert!(items.iter().any(|i| matches!(
         &i.kind,
         hud::Kind::ReportCard { grade } if grade == "B"
@@ -497,7 +512,12 @@ fn report_card_superstar_and_needs_pet_balloons_from_install() {
     );
     controls.apply(&Command::Help(Help::ReportCard));
     let mut items = hud::layout([800, 600], &cass_snap, &controls);
-    hud::fit(&mut items, &opened.art, &texts);
+    hud::fit(
+        &mut items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     let rc_balloon = items
         .iter()
         .find_map(|i| match &i.kind {
@@ -596,7 +616,12 @@ fn report_card_superstar_and_needs_pet_balloons_from_install() {
         ..Controls::default()
     };
     let mut need_items = hud::layout([800, 600], &opened.snapshot, &need_controls);
-    hud::fit(&mut need_items, &opened.art, &texts);
+    hud::fit(
+        &mut need_items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     let mut frame_need_empty = Frame::new(800, 600, [0, 0, 0]);
     hud::draw_with_thumbnails(
         &mut frame_need_empty,
@@ -662,7 +687,12 @@ fn report_card_superstar_and_needs_pet_balloons_from_install() {
         ..Controls::default()
     };
     let mut fame_items = hud::layout([800, 600], &star_snap, &fame_controls);
-    hud::fit(&mut fame_items, &opened.art, &texts);
+    hud::fit(
+        &mut fame_items,
+        &opened.art,
+        &texts,
+        &sims_ui::household::Faces::default(),
+    );
     assert!(fame_items.iter().any(|i| matches!(
         &i.kind,
         hud::Kind::Fame {

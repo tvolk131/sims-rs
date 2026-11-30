@@ -123,6 +123,7 @@ impl Game {
     pub(super) fn draw_frame(&mut self, photo: bool) {
         // The panel's update runs before the frame is drawn.
         self.drop_to_ground_floor();
+        self.follow_camera();
         let [w, h] = self.view.size.map(|n| n.max(1) as usize);
         if (self.canvas.width, self.canvas.height) != (w, h) {
             self.canvas = Canvas::new(w, h, [0, 0, 0]);
@@ -374,6 +375,9 @@ impl Game {
         self.log_debug_note_if_new();
         self.hud.set_clock_us(self.clock_us);
         self.sync_special_panel();
+        // No portrait tip opens under a modal (checked again below for a
+        // dialog this frame reads).
+        self.drop_blocked_portrait_tip();
         let status = self.debug.then(|| self.status()).flatten();
         let world = self.lot.world();
         // A dialog the lot waits on is in the lot as the tick left it when
@@ -382,6 +386,9 @@ impl Game {
         // the menu.
         let dialogs = self.lot.asking().map_or(world, |a| &a.world);
         self.hud.read_dialog(dialogs, &self.assets);
+        if self.hud.has_dialog() {
+            self.hud.cancel_portrait_tip();
+        }
         // The pie menu shades the house viewport behind it (0x4a94ec →
         // 0x4ac8ff) and renders the Sim's 3D head tracking the pointer
         // (0x4a953e → 0x462290 → 0x462985) directly into the house viewport
