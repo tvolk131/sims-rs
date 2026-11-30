@@ -191,6 +191,8 @@ impl Game {
             self.lot.save_sign(person, sign);
         }
         if !self.hud.do_modal_held() {
+            self.hud
+                .clamp_live_pages(self.lot.world(), self.lot.residential(), self.view.size);
             self.save_relation_sign();
         }
     }

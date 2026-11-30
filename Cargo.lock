@@ -3689,7 +3689,6 @@ name = "sims-viewer"
 version = "0.1.0"
 dependencies = [
  "sims-content",
- "sims-formats",
  "sims-render",
  "sims-sim",
  "sims-ui",

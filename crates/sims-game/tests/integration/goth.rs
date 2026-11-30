@@ -2271,10 +2271,62 @@ fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
     game.press(centre(rel_btn));
     game.render();
 
-    // Press the first relationship card (slot 0) and verify `Kind::Balloon`
-    // renders `Live.iff STR# 132` text + `"Name (Sign) -- Bio"` and writes
-    // `data[70]` when it was 0 (`0x528c9c`).
-    let card0 = game
+    // Clear slot 0's target `data[70]` to 0 before pressing so a preexisting
+    // saved sign cannot satisfy the assertion, then verify `0x528c9c` writes
+    // its computed zodiac sign synchronously on press before rendering and
+    // `Kind::Balloon` renders `Live.iff STR# 132` + `"Name (Sign) -- Bio"`.
+    let target_guid = game
+        .panel()
+        .iter()
+        .find_map(|item| match (&item.kind, &item.command) {
+            (
+                Kind::Relation { relation, .. },
+                Some(sims_ui::command::Command::Help(sims_ui::balloon::Help::Relation(0))),
+            ) => Some(relation.guid),
+            _ => None,
+        })
+        .expect("slot 0 relationship card");
+    {
+        let saved = game.save().expect("save lot");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        for obj in world.objects.values_mut() {
+            if obj.guid == target_guid
+                && let Some(p) = obj.person.as_mut()
+            {
+                p.data[sims_ui::household::ZODIAC] = 0;
+            }
+        }
+        for n in world.neighbors.slots.iter_mut().flatten() {
+            if n.guid == target_guid {
+                n.data[sims_ui::household::ZODIAC] = 0;
+            }
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore lot");
+    }
+    game.render();
+    let rel_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Relationships,
+                ))
+        })
+        .expect("Relationships button after restore")
+        .rect;
+    game.press(centre(rel_btn));
+    game.render();
+    let card_rect = game
         .panel()
         .iter()
         .find(|item| {
@@ -2283,13 +2335,27 @@ fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
                     sims_ui::balloon::Help::Relation(0),
                 ))
         })
-        .expect("slot 0 relationship card");
-    let target_guid = match &card0.kind {
-        Kind::Relation { relation, .. } => relation.guid,
-        _ => unreachable!(),
-    };
-    let card0_rect = card0.rect;
-    assert!(game.press(centre(card0_rect)).redraw);
+        .expect("slot 0 relationship card after restore")
+        .rect;
+    let before_data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
+        .expect("target person data");
+    assert_eq!(
+        before_data[sims_ui::household::ZODIAC],
+        0,
+        "target data[70] must start at 0 before pressing its Relationships card"
+    );
+    let expected_sign = i16::from(sims_ui::household::nearest_zodiac_sign(|n| {
+        before_data.get(n).copied().unwrap_or(0)
+    }));
+    assert!(game.press(centre(card_rect)).redraw);
+    let data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
+        .expect("target person data");
+    assert_eq!(
+        data[sims_ui::household::ZODIAC],
+        expected_sign,
+        "0x528c9c must write computed zodiac sign synchronously on press"
+    );
+    assert!((1..=12).contains(&data[sims_ui::household::ZODIAC]));
     game.render();
 
     let balloon = game
@@ -2310,16 +2376,9 @@ fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
         full_body.contains('(') && full_body.contains(')'),
         "balloon body must include zodiac sign in parens: {full_body}"
     );
-    let data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
-        .expect("target person data");
-    assert!(
-        (1..=12).contains(&data[sims_ui::household::ZODIAC]),
-        "0x528c9c must ensure target data[70] is populated in 1..=12, got {}",
-        data[sims_ui::household::ZODIAC]
-    );
 
-    // Re-pressing slot 0 toggles the balloon closed.
-    assert!(game.press(centre(card0_rect)).redraw);
+    // Re-pressing the card toggles the balloon closed.
+    assert!(game.press(centre(card_rect)).redraw);
     game.render();
     assert!(
         !game

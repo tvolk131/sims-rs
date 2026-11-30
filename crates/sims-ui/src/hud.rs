@@ -532,7 +532,7 @@ impl Controls {
             Command::Help(help) if !help.is_valid() => {}
             Command::Help(help) => {
                 self.help = match self.help {
-                    Some(open) if open.balloon() == help.balloon() => None,
+                    Some(open) if open.same_balloon(*help) => None,
                     _ => Some(*help),
                 };
             }
@@ -570,8 +570,17 @@ impl Controls {
                 self.help = None;
                 self.options.help = None;
             }
-            Command::Select { .. }
-            | Command::SetSpeed(_)
+            // `0x51bd8f` -> `0x51c5a6`: a portrait press refreshes an open
+            // live-panel balloon (`0x51cb04`, `0x51cb76`) rather than clearing
+            // it upfront; pointer motion off the subpanel dismisses it
+            // independently (`0x51d2ee`). Only a portrait tooltip itself clears.
+            Command::Select { .. } => {
+                if matches!(self.help, Some(Help::Portrait { .. })) {
+                    self.help = None;
+                }
+                self.options.help = None;
+            }
+            Command::SetSpeed(_)
             | Command::TogglePause
             | Command::Camera(_)
             | Command::OpenHelp
@@ -2955,6 +2964,61 @@ const ADULT_INTERESTS: [usize; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16
 /// Child interest indices in `cWinInterests` order (`0x51e26a..0x51e293`: 8 items).
 const CHILD_INTERESTS: [usize; 8] = [8, 9, 10, 11, 4, 5, 6, 7];
 
+/// Computes `(per_page, pages)` for `cWinInterests` at `panel_width`
+/// (`0x519251`, `0x519274`, `0x51e1cc`).
+fn interests_grid_in_width(list_len: usize, panel_width: i32) -> (usize, usize) {
+    let arrow_w = 9;
+    let cell_w = 120;
+    let col_stride = cell_w + 3;
+    let rows = 3usize;
+    let left = arrow_w + 6;
+    let right = panel_width - arrow_w - 4;
+    // 0x519251 / 0x519274: 2 columns (6/page) at 800 px (`panel.width == 280`),
+    // 3 columns (9/page) at 1024 px (`panel.width == 504`), never exceeding
+    // the columns that fit strictly inside `left..right` at intermediate widths
+    // such as 880 px.
+    let max_fit = ((right - left + 3) / col_stride).max(1) as usize;
+    let cols = if panel_width <= 520 {
+        max_fit.min(3)
+    } else {
+        max_fit
+    };
+    let per_page = (cols * rows).max(1);
+    let pages = list_len.div_ceil(per_page).max(1);
+    (per_page, pages)
+}
+
+/// Commits clamped `relations_page` (`0x51db4b`) and `interests_page`
+/// (`0x51e1cc`) back into `controls` so switching from a longer list to a
+/// shorter list and back does not jump back to the old out-of-range page.
+pub fn clamp_pages(controls: &mut Controls, snapshot: &Snapshot, size: [i32; 2]) {
+    if !controls.expanded || controls.mode != Mode::Live {
+        return;
+    }
+    match controls.panel {
+        Some(Panel::Relationships) => {
+            let (_, page, _) = visible_relations(snapshot, controls, size);
+            controls.relations_page = page as u32;
+        }
+        Some(Panel::Interests) => {
+            if let Some(resident) = snapshot.selected_resident()
+                && !resident.pet
+            {
+                let list_len = if resident.school_age {
+                    CHILD_INTERESTS.len()
+                } else {
+                    ADULT_INTERESTS.len()
+                };
+                let extra = size[0].saturating_sub(800).max(0);
+                let panel_width = SUBPANEL_WIDTH + extra;
+                let (_, pages) = interests_grid_in_width(list_len, panel_width);
+                controls.interests_page = (controls.interests_page as usize).min(pages - 1) as u32;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Lays out the Interests subpanel (`Panel::Interests`, `4505`, `0x50f3c0..0x50f6f0`,
 /// `0x51e260..0x51e342`) with native `Interest*.bmp` icons, `InterestBars.BMP`
 /// meters, and left/right paging arrows.
@@ -2986,19 +3050,7 @@ fn interests(
     let row_stride = cell_h + 2;
     let rows = 3usize;
     let left = arrow_w + 6;
-    let right = panel.width - arrow_w - 4;
-    // 0x519251 / 0x519274: 2 columns (6/page) at 800 px (`panel.width == 280`),
-    // 3 columns (9/page) at 1024 px (`panel.width == 504`), never exceeding
-    // the columns that fit strictly inside `left..right` at intermediate widths
-    // such as 880 px.
-    let max_fit = ((right - left + 3) / col_stride).max(1) as usize;
-    let cols = if panel.width <= 520 {
-        max_fit.min(3)
-    } else {
-        max_fit
-    };
-    let per_page = (cols * rows).max(1);
-    let pages = list.len().div_ceil(per_page).max(1);
+    let (per_page, pages) = interests_grid_in_width(list.len(), panel.width);
     let page = (controls.interests_page as usize).min(pages - 1);
     let arrow_y = (panel.height - arrow_h) / 2;
     if page > 0 {
@@ -3454,7 +3506,7 @@ fn relationships(items: &mut Vec<Item>, panel: Rect, snapshot: &Snapshot, contro
     for (idx, relation) in visible.into_iter().enumerate() {
         let x = left.saturating_add(w.saturating_mul(i32::try_from(idx).unwrap_or(0)));
         let rect = panel.offset(x, RELATIONS_TOP).with_size(w, h);
-        let card_help = Help::Relation(idx as u8);
+        let card_help = Help::Relation(u16::try_from(idx).unwrap_or(u16::MAX));
         // 0x5285c7: a card draws its bright bars when hovered (`+0x169`) or
         // toggled open (`+0xe0`).
         let lit = controls.help == Some(card_help)
@@ -7937,5 +7989,118 @@ mod tests {
             .expect("interest balloon laid out");
         assert_eq!(int_balloon.title, "IT1");
         assert_eq!(int_balloon.lines.join(" "), "IB1");
+    }
+
+    #[test]
+    fn wide_relationships_layout_does_not_alias_slots_190_191_or_256() {
+        let mut s = snapshot();
+        s.relations = (0u32..270)
+            .map(|i| Relation {
+                guid: 0x7F00_1000 + i,
+                daily: 50,
+                lifetime: 50,
+                sign: 1,
+                ..Relation::default()
+            })
+            .collect();
+        let mut controls = Controls {
+            expanded: true,
+            mode: Mode::Live,
+            panel: Some(Panel::Relationships),
+            relations: Relations::Everyone,
+            ..Controls::default()
+        };
+        let wide = [16_000, 600];
+        let items = layout(wide, &s, &controls);
+        let rect_of = |items: &[Item], slot: u16| {
+            items
+                .iter()
+                .find(|i| i.command == Some(Command::Help(Help::Relation(slot))))
+                .unwrap_or_else(|| panic!("missing wide slot {slot}"))
+                .rect
+        };
+        let r0 = rect_of(&items, 0);
+        let r190 = rect_of(&items, 190);
+        let r191 = rect_of(&items, 191);
+        let r256 = rect_of(&items, 256);
+        assert_ne!(r0, r256);
+        assert_eq!(
+            press(&items, [r190.x + 2, r190.y + 2]),
+            Some(Command::Help(Help::Relation(190)))
+        );
+        assert_eq!(
+            press(&items, [r191.x + 2, r191.y + 2]),
+            Some(Command::Help(Help::Relation(191)))
+        );
+        assert_eq!(
+            press(&items, [r256.x + 2, r256.y + 2]),
+            Some(Command::Help(Help::Relation(256)))
+        );
+
+        // 190 -> 191 switches in place (never aliases and toggles closed).
+        controls.apply(&Command::Help(Help::Relation(190)));
+        assert_eq!(controls.help, Some(Help::Relation(190)));
+        controls.apply(&Command::Help(Help::Relation(191)));
+        assert_eq!(controls.help, Some(Help::Relation(191)));
+        // 256 -> 0 switches in place (256 never wraps to 0).
+        controls.apply(&Command::Help(Help::Relation(256)));
+        assert_eq!(controls.help, Some(Help::Relation(256)));
+        let lit_slots: Vec<u16> = layout(wide, &s, &controls)
+            .iter()
+            .filter_map(|i| match (i.kind.clone(), i.command.clone()) {
+                (Kind::Relation { lit: true, .. }, Some(Command::Help(Help::Relation(slot)))) => {
+                    Some(slot)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lit_slots, [256]);
+        controls.apply(&Command::Help(Help::Relation(0)));
+        assert_eq!(controls.help, Some(Help::Relation(0)));
+    }
+
+    #[test]
+    fn clamp_pages_commits_relations_and_interests_pages_on_roster_shrink() {
+        let mut long_rel = snapshot();
+        long_rel.relations = (0u32..12)
+            .map(|i| Relation {
+                guid: 0x7F00_2000 + i,
+                ..Relation::default()
+            })
+            .collect();
+        let mut short_rel = snapshot();
+        short_rel.relations = long_rel.relations[..2].to_vec();
+
+        let mut controls = Controls {
+            expanded: true,
+            mode: Mode::Live,
+            panel: Some(Panel::Relationships),
+            relations: Relations::Everyone,
+            relations_page: 2,
+            help: Some(Help::Relation(0)),
+            ..Controls::default()
+        };
+        clamp_pages(&mut controls, &long_rel, [800, 600]);
+        assert_eq!(controls.relations_page, 2);
+        // Switching to a shorter roster commits page 0 (`0x51db4b`).
+        clamp_pages(&mut controls, &short_rel, [800, 600]);
+        assert_eq!(controls.relations_page, 0);
+        // Switching back to the long roster stays on page 0.
+        clamp_pages(&mut controls, &long_rel, [800, 600]);
+        assert_eq!(controls.relations_page, 0);
+
+        // Interests: adult page 2 (3 pages at 800 px) -> child (2 pages) -> adult stays on page 1.
+        let adult = snapshot();
+        let mut child = snapshot();
+        child.residents[0].school_age = true;
+        controls.panel = Some(Panel::Interests);
+        controls.interests_page = 2;
+        controls.help = Some(Help::Interest(0));
+        clamp_pages(&mut controls, &adult, [800, 600]);
+        assert_eq!(controls.interests_page, 2);
+        clamp_pages(&mut controls, &child, [800, 600]);
+        assert_eq!(controls.interests_page, 1);
+        clamp_pages(&mut controls, &adult, [800, 600]);
+        assert_eq!(controls.interests_page, 1);
     }
 }

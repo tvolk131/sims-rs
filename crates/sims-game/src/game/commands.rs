@@ -653,8 +653,14 @@ impl Game {
             Command::Help(sims_ui::balloon::Help::Relation(_)) => {
                 // `0x51c0c5` / `0x51c0dd` -> `0x528bdd` -> `0x528c9c`: opening
                 // or switching to a Relationships card balloon immediately
-                // writes `data[70]` if `0` (skipped on toggle-close and co-op).
-                self.save_relation_sign();
+                // writes `data[70]` if `0` for the exact card resolved from the
+                // hit layout (skipped on toggle-close and co-op).
+                let target = self.hud.take_pressed_relation_sign();
+                if !self.coop.is_active_or_starting()
+                    && let Some((guid, sign)) = target
+                {
+                    self.lot.save_sign_for_guid(guid, sign);
+                }
                 Outcome::redraw()
             }
             Command::OpenPanel(_)
@@ -845,6 +851,7 @@ impl Game {
         };
         self.close_menu();
         self.select(next);
+        self.save_selected_sign();
         self.flush_hud_sounds();
         true
     }

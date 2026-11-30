@@ -14,8 +14,6 @@
 use crate::view::{Command as ViewCommand, View};
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_content::{Install, Neighborhood};
-use sims_formats::iff::Iff;
-use sims_formats::strings::StringTable;
 use sims_render::{Assets, Canvas, Walls, Zoom};
 use sims_ui::balloon::{Help, Texts};
 use sims_ui::command::{Camera, Command, Mode, Panel, Walls as UiWalls};
@@ -127,19 +125,11 @@ impl Hud {
         let careers = Careers::load(assets.index()).map_err(|e| e.to_string())?;
         let house =
             house::Tuning::load(assets.index(), assets.catalog()).map_err(|e| e.to_string())?;
-        let mut family_names = BTreeMap::new();
-        if let Ok(iff) = Iff::parse(neighborhood_file) {
-            for chunk in iff.all(b"FAMs") {
-                if let Ok(table) = StringTable::parse(iff.data(chunk))
-                    && let Some(surname) = table
-                        .get(0, US_ENGLISH)
-                        .or_else(|| table.get(0, 1))
-                        .filter(|s| !s.is_empty())
-                {
-                    family_names.insert(i32::from(chunk.id), surname.to_owned());
-                }
-            }
-        }
+        let family_names: BTreeMap<i32, String> = neighborhood
+            .family_surnames_from_file(&neighborhood_file)
+            .into_iter()
+            .map(|(id, name)| (i32::from(id), name))
+            .collect();
         let known = Acquaintances::read(
             assets.index(),
             assets.catalog(),
@@ -251,6 +241,7 @@ impl Hud {
                     self.family_names.get(&fam_id).map(String::as_str)
                 });
         }
+        hud::clamp_pages(&mut self.controls, &snapshot, view.size);
         let relation_slot_missing = matches!(
             self.controls.help,
             Some(Help::Relation(slot))

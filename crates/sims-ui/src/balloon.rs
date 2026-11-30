@@ -263,7 +263,7 @@ pub enum Help {
     /// slot's neighbor ([`Texts::relation`]) and refreshes in place across
     /// selected-Sim switches (`0x51cb04..0x51cb23`) and score updates
     /// (`0x528e9b`).
-    Relation(u8),
+    Relation(u16),
 }
 
 /// The job panel's left-column gadgets, in the panel's order: the career
@@ -301,22 +301,45 @@ impl Help {
     /// - Job panel skills (`0x530825..0x5309aa`): compares the clicked label.
     /// - Portraits (`0x51ba11`, `0x51f447`): the portrait it was opened for.
     /// - Job panel gadgets (`0x530a0c..0x530a45`): the clicked gadget.
-    pub fn balloon(self) -> u8 {
+    pub fn balloon(self) -> u32 {
         match self {
             Self::Sign(_) => 0,
-            Self::Need { pet: false, index } => 1 + index.min(7),
-            Self::Need { pet: true, index } => 9 + index.min(7),
-            Self::PetSkill { cat: false, index } => 17 + index.min(2),
-            Self::PetSkill { cat: true, index } => 20 + index.min(2),
+            Self::Need { pet: false, index } => 1 + u32::from(index.min(7)),
+            Self::Need { pet: true, index } => 9 + u32::from(index.min(7)),
+            Self::PetSkill { cat: false, index } => 17 + u32::from(index.min(2)),
+            Self::PetSkill { cat: true, index } => 20 + u32::from(index.min(2)),
             Self::ReportCard => 23,
-            Self::FameSkill(index) => 24 + index.min(5),
+            Self::FameSkill(index) => 24 + u32::from(index.min(5)),
             Self::FameLevel(_) => 30,
             Self::FameFriends => 31,
-            Self::JobSkill(index) => 32 + index.min(5),
+            Self::JobSkill(index) => 32 + u32::from(index.min(5)),
             Self::Portrait { .. } => 38,
-            Self::JobGadget(gadget) => 39 + gadget.index(),
-            Self::Interest(index) => 43 + index.min(18),
-            Self::Relation(slot) => 62 + slot.min(190),
+            Self::JobGadget(gadget) => 39 + u32::from(gadget.index()),
+            Self::Interest(index) => 43 + u32::from(index.min(18)),
+            Self::Relation(slot) => 62 + u32::from(slot),
+        }
+    }
+
+    /// Whether `self` and `other` belong to the same toggle button (`0x50fa95`
+    /// / `0x50fb7f`): pressing the same button toggles the balloon closed,
+    /// while pressing any distinct button replaces it in place.
+    pub fn same_balloon(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Sign(_), Self::Sign(_))
+            | (Self::ReportCard, Self::ReportCard)
+            | (Self::FameLevel(_), Self::FameLevel(_))
+            | (Self::FameFriends, Self::FameFriends)
+            | (Self::Portrait { .. }, Self::Portrait { .. }) => true,
+            (Self::Need { pet: a, index: i }, Self::Need { pet: b, index: j }) => a == b && i == j,
+            (Self::PetSkill { cat: a, index: i }, Self::PetSkill { cat: b, index: j }) => {
+                a == b && i == j
+            }
+            (Self::FameSkill(a), Self::FameSkill(b))
+            | (Self::JobSkill(a), Self::JobSkill(b))
+            | (Self::Interest(a), Self::Interest(b)) => a == b,
+            (Self::JobGadget(a), Self::JobGadget(b)) => a == b,
+            (Self::Relation(a), Self::Relation(b)) => a == b,
+            _ => false,
         }
     }
 
@@ -996,12 +1019,11 @@ impl Texts {
 }
 
 /// Formats a neighbor's full name for a Relationships card balloon (`0x4e9af8`):
-/// first name, optionally followed by `" "` and the family surname when both
-/// are non-empty.
+/// first name, optionally followed by `" "` and the family surname (`0x4e9b8b`)
+/// whenever an eligible non-empty surname is present (preserving the leading
+/// space even when the first name is empty, as `0x4e9b8b` does).
 pub fn format_relation_full_name(first: &str, surname: &str) -> String {
-    if first.is_empty() {
-        surname.to_owned()
-    } else if surname.is_empty() {
+    if surname.is_empty() {
         first.to_owned()
     } else {
         format!("{first} {surname}")
@@ -1822,7 +1844,7 @@ mod tests {
         );
 
         // A distinct balloon for each gadget, apart from every other help.
-        let ids: Vec<u8> = JobGadget::ALL
+        let ids: Vec<u32> = JobGadget::ALL
             .map(|gadget| Help::JobGadget(gadget).balloon())
             .to_vec();
         assert_eq!(ids, [39, 40, 41, 42]);
@@ -1968,8 +1990,22 @@ mod tests {
         assert_eq!(Help::Interest(18).balloon(), 61);
         assert_eq!(Help::Relation(0).balloon(), 62);
         assert_eq!(Help::Relation(4).balloon(), 66);
+        assert_eq!(Help::Relation(190).balloon(), 252);
+        assert_eq!(Help::Relation(191).balloon(), 253);
+        assert_eq!(Help::Relation(256).balloon(), 318);
+        assert!(!Help::Relation(190).same_balloon(Help::Relation(191)));
+        assert!(!Help::Relation(0).same_balloon(Help::Relation(256)));
+        assert!(Help::Relation(256).same_balloon(Help::Relation(256)));
         assert_eq!(format_relation_full_name("Alex", "Doe"), "Alex Doe");
         assert_eq!(format_relation_full_name("Rex", ""), "Rex");
+        assert_eq!(format_relation_full_name("", "Doe"), " Doe");
         assert_eq!(format_relation_full_name("", ""), "");
+        assert_eq!(
+            texts
+                .relation(&rel, &format_relation_full_name("", "Doe"), 3, "Bio")
+                .unwrap()
+                .body,
+            " Doe (Sign3) -- Bio"
+        );
     }
 }
