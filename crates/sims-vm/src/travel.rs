@@ -139,7 +139,13 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   state the arrival was built with ([`AvatarCaches`]) and the game's
 ///   action serial, `None` when the inputs are. A version 7 trip's resume
 ///   keeps the arrival lot's own registry state and serial, as before.
-const TRAVEL_ENVELOPE_VERSION: u32 = 8;
+/// - Version 9: the avatar state is followed by the types whose instance
+///   lists the game had made on the lot the leg left
+///   ([`PersistedTravelRecord::instance_types`]), in key order, each once.
+///   Unlike the inputs, a resume after the neighborhood changed keeps
+///   them. A version 8 trip's resume gives the arrival lot the lists its
+///   own load makes, as before.
+const TRAVEL_ENVELOPE_VERSION: u32 = 9;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -163,6 +169,9 @@ const ARRIVAL_INPUTS_ENVELOPE_VERSION: u32 = 7;
 /// The first envelope version that records the avatar registry's state
 /// with the arrival inputs ([`ArrivalInputs::avatar`]).
 const AVATAR_CACHES_ENVELOPE_VERSION: u32 = 8;
+/// The first envelope version that records the game's instance list types
+/// ([`PersistedTravelRecord::instance_types`]).
+const INSTANCE_LISTS_ENVELOPE_VERSION: u32 = 9;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1653,6 +1662,14 @@ struct PersistedTravelRecord {
     /// rebuilds the same arrival.
     #[serde(skip)]
     departure_inputs: Option<ArrivalInputs>,
+    /// The types whose instance lists the game had made on the lot the leg
+    /// left ([`instance_types`]), written after the avatar state from
+    /// version 9 on; `None` for an older trip. Unlike
+    /// [`PersistedTravelRecord::departure_inputs`], a resume after the
+    /// neighborhood changed keeps them: they are the game's, whatever the
+    /// destination now holds.
+    #[serde(skip)]
+    instance_types: Option<BTreeSet<u32>>,
 }
 
 impl PersistedTravelRecord {
@@ -1782,6 +1799,15 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= INSTANCE_LISTS_ENVELOPE_VERSION {
+        let types: Option<Vec<u32>> = record
+            .instance_types
+            .as_ref()
+            .map(|types| types.iter().copied().collect());
+        let tail = postcard::to_allocvec(&types)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -1841,6 +1867,21 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
                 ));
             }
         }
+        rest = after;
+    }
+    if version >= INSTANCE_LISTS_ENVELOPE_VERSION {
+        let (types, after) = postcard::take_from_bytes::<Option<Vec<u32>>>(rest)
+            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        // Written in key order, each type once: anything else was not
+        // written by this build, and is refused rather than read as a set.
+        if let Some(types) = &types
+            && !types.windows(2).all(|pair| pair[0] < pair[1])
+        {
+            return Err(TravelError::SessionMismatch(
+                "corrupt travel envelope: instance list types out of order".into(),
+            ));
+        }
+        record.instance_types = types.map(BTreeSet::from_iter);
         rest = after;
     }
     if !rest.is_empty() {
@@ -2594,6 +2635,7 @@ fn depart(
     )?;
     // What the arrival reads from the running game, kept for a resume.
     let departure_inputs = ArrivalInputs::of(home_lot);
+    let departure_types = instance_types(&home_lot.world);
     let (mut dest_lot, traveler_records) = boot_destination_lot(
         runtime,
         store.store_id(),
@@ -2617,6 +2659,7 @@ fn depart(
         dest_snapshot.base_house,
         departure_inputs.host_clock,
         Some(departure_inputs.game()),
+        Some(&departure_types),
     )?;
 
     let mut session = TravelSession {
@@ -2662,6 +2705,7 @@ fn depart(
         departure_tokens,
         departure_tail,
         departure_inputs: Some(departure_inputs),
+        instance_types: Some(departure_types),
     })?;
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -2918,6 +2962,8 @@ fn resume_active_trip_in(
             .as_ref()
             .and_then(|inputs| inputs.host_clock),
         persisted.departure_inputs.as_ref().map(ArrivalInputs::game),
+        // The game's instance lists, from version 9 on, even then.
+        persisted.instance_types.as_ref(),
     )?;
 
     persisted.trip_id = new_trip_id;
@@ -3105,6 +3151,8 @@ fn abort_active_trip_in(
         &persisted.frozen_home_bytes,
         auth_session.funds_at_arrival,
         &persisted.departure_snapshots,
+        None,
+        // Never left, so the frozen lot keeps its own lists.
         None,
         answers,
         frames,
@@ -4904,6 +4952,7 @@ fn return_home(
         funds_at_return,
         &returning_states,
         Some(GameThread::of(&destination_lot.world)),
+        Some(&instance_types(&destination_lot.world)),
         answers,
         frames,
         tail_traveler,
@@ -5624,6 +5673,7 @@ fn travel_on(
     )?;
     // What the arrival reads from the running game, kept for a resume.
     let departure_inputs = ArrivalInputs::of(destination_lot);
+    let departure_types = instance_types(&destination_lot.world);
     let (mut dest_lot, travelers) = boot_destination_lot(
         runtime,
         store.store_id(),
@@ -5647,6 +5697,7 @@ fn travel_on(
         dest_snapshot.base_house,
         departure_inputs.host_clock,
         Some(departure_inputs.game()),
+        Some(&departure_types),
     )?;
 
     // The MagiCoins the next lot holds, from the merged neighborhood the
@@ -5683,6 +5734,7 @@ fn travel_on(
         // The home lot is the departure's, frozen with its caller's tail.
         departure_tail: persisted.departure_tail,
         departure_inputs: Some(departure_inputs),
+        instance_types: Some(departure_types),
     })?;
     let visited = visited_lot_without_rows(
         store,
@@ -5989,6 +6041,7 @@ fn boot_destination_for_edit(
         base_house,
         None,
         None,
+        None,
     )?;
     let interpreter = Interpreter {
         view_rotation,
@@ -6097,6 +6150,31 @@ pub(crate) struct GameThread<'a> {
     /// numbers the date's kiss 134, not 12 (`goth-downtown-date-outfit-
     /// 20261127`, seg2t).
     pub(crate) action_serial: Option<i32>,
+}
+
+/// The types whose instance lists `world`'s game has made (Set To Next
+/// mode 4 and the like). The original keeps the lists in its registry by
+/// definition (`+0x70`, made on first use by 0x445857), not the lot: a
+/// lot's clear (0x44279a) deletes the objects without dropping them, so
+/// the next lot's read appends its objects to them in registration order.
+/// A trip carries them apart from the [`GameThread`], so that a resume
+/// that starts the game thread afresh keeps them
+/// ([`PersistedTravelRecord::instance_types`]).
+fn instance_types(world: &World) -> BTreeSet<u32> {
+    world.instances.keys().copied().collect()
+}
+
+/// Gives `world`, the next lot as loaded, exactly the game's instance lists
+/// (`types`): each holds `world`'s objects as the read appends them, in
+/// registration order, but for those in `stripped`, which the load strips
+/// before its read ([`World::reread_instance_lists`]). A world not read
+/// yet gets them empty, for its read to fill
+/// (`read_objects_with_frame_tree_bits`). Lists `world` held of its own (a
+/// saved snapshot's, from the game it was saved in) are not the running
+/// game's and are dropped.
+fn carry_instance_lists(world: &mut World, types: &BTreeSet<u32>, stripped: &[u16]) {
+    world.instances.clear();
+    world.reread_instance_lists(types.iter().copied(), stripped);
 }
 
 impl<'a> GameThread<'a> {
@@ -6228,6 +6306,7 @@ fn load_destination_world(
     base_house: Option<Vec<u8>>,
     host_clock: Option<u32>,
     game: Option<GameThread<'_>>,
+    instance_types: Option<&BTreeSet<u32>>,
 ) -> Result<
     (
         World,
@@ -6304,6 +6383,9 @@ fn load_destination_world(
                 })
             })
             .collect();
+        if let Some(types) = instance_types {
+            carry_instance_lists(&mut world, types, &orphaned);
+        }
         if let Some(game) = &game {
             // The read draws as the home lot's reread does
             // (`crate::objects::reread_people`): the snapshot keeps
@@ -6437,6 +6519,9 @@ fn load_destination_world(
     // do the catalogs its registry loaded ([`AvatarCaches`]).
     if let Some(game) = &game {
         game.carry_into(&mut world, &[]);
+    }
+    if let Some(types) = instance_types {
+        carry_instance_lists(&mut world, types, &[]);
     }
     let content_nh = stored.to_content_neighborhood();
     let reg = neighborhood_registry(
@@ -6715,6 +6800,7 @@ fn boot_destination_lot(
     base_house: Option<Vec<u8>>,
     host_clock: Option<u32>,
     game: Option<GameThread<'_>>,
+    instance_types: Option<&BTreeSet<u32>>,
 ) -> Result<(Lot, Vec<TravelerRecord>), TravelError> {
     let StoreRuntime {
         install,
@@ -6774,6 +6860,7 @@ fn boot_destination_lot(
         base_house,
         host_clock,
         game,
+        instance_types,
     )?;
     if arrival_clears_lot(dest_house, &stored.zoning) {
         let interpreter = Interpreter {
@@ -7287,6 +7374,7 @@ fn reconcile_frozen_home_lot(
     final_funds: i32,
     returning_states: &[LiveTravelerSnapshot],
     game: Option<GameThread<'_>>,
+    instance_types: Option<&BTreeSet<u32>>,
     answers: &[u8],
     frames: Frames,
     tail_traveler: Option<u32>,
@@ -7414,18 +7502,6 @@ fn reconcile_frozen_home_lot(
             active_family: Some(&family_members),
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
-        let _ = interpreter
-            .ensure_indicators(&mut world)
-            .map_err(|e| TravelError::Lot(e.to_string()))?;
-
-        // Purge any orphaned/deleted non-traveling visitors (e.g. a neighbor
-        // whose home lot was bulldozed while this household was away) BEFORE
-        // re-attaching surviving persons, matching `lifecycle::boot_from_saved_lot`.
-        let returning_household_guids: BTreeSet<u32> = returning_states
-            .iter()
-            .filter(|s| s.is_household_member)
-            .map(|s| s.guid)
-            .collect();
         // A member of the household who left the family on the trip
         // (routine 6), whether it came home with the trip or stayed on an
         // earlier lot, is no member the home lot makes any more: its frozen
@@ -7453,6 +7529,26 @@ fn reconcile_frozen_home_lot(
                                 .is_some_and(|&del| lot_epoch < del))
                 })
             })
+            .collect();
+        // The game's instance lists, before the indicators are made again
+        // (a replacement is appended to its type's list after the lot's
+        // own, as the factory appends it). The frozen home's own lists are
+        // the same game's, made before the trip: kept, for a trip from
+        // before envelope version 9 that did not carry them.
+        if let Some(types) = instance_types {
+            world.reread_instance_lists(types.iter().copied(), &orphaned_home);
+        }
+        let _ = interpreter
+            .ensure_indicators(&mut world)
+            .map_err(|e| TravelError::Lot(e.to_string()))?;
+
+        // Purge any orphaned/deleted non-traveling visitors (e.g. a neighbor
+        // whose home lot was bulldozed while this household was away) BEFORE
+        // re-attaching surviving persons, matching `lifecycle::boot_from_saved_lot`.
+        let returning_household_guids: BTreeSet<u32> = returning_states
+            .iter()
+            .filter(|s| s.is_household_member)
+            .map(|s| s.guid)
             .collect();
         // The outfit rows of a deleted visitor, and of any character
         // deleted since the home lot froze, go too; one who only left the
@@ -8907,6 +9003,7 @@ mod tests {
                 }),
                 action_serial: Some(189),
             }),
+            instance_types: Some(BTreeSet::from([0x0000_7001, 0x0000_7002])),
         };
         let keys = |record: &PersistedTravelRecord| {
             record
@@ -8919,22 +9016,54 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 8u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 9u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 8);
+        assert_eq!(now.version, 9);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
         assert_eq!(now.departure_tail, Some(0x1001));
         assert_eq!(now.departure_inputs, record.departure_inputs);
+        assert_eq!(now.instance_types, record.instance_types);
         // A trip resumed after a commit keeps no inputs, and so no avatar
-        // state.
+        // state, but keeps the game's instance list types.
         let without = PersistedTravelRecord {
             departure_inputs: None,
             ..record.clone()
         };
         let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-        assert_eq!((none.version, none.departure_inputs), (8, None));
+        assert_eq!((none.version, none.departure_inputs), (9, None));
+        assert_eq!(none.instance_types, record.instance_types);
+        // The types are written in key order, each once; anything else is
+        // corrupt.
+        let types_len = postcard::to_allocvec(&record.instance_types).unwrap().len();
+        for unsorted in [vec![0x7002u32, 0x7001], vec![0x7001, 0x7001]] {
+            let mut bad = bytes.clone();
+            bad.truncate(bad.len() - types_len);
+            bad.extend(postcard::to_allocvec(&Some(unsorted)).unwrap());
+            assert!(decode_travel_envelope(&bad).is_err());
+        }
+
+        // Version 8 has no instance list types after the avatar state.
+        bytes.truncate(bytes.len() - types_len);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 9 envelope without its instance list types is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&8u32.to_le_bytes());
+        let v8 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v8.version, 8);
+        assert_eq!(
+            v8.instance_types, None,
+            "a version 8 trip has no instance list types"
+        );
+        assert_eq!(
+            v8.departure_inputs.as_ref().unwrap().action_serial,
+            Some(189)
+        );
+        // A version 8 trip written again (a resume) stays version 8.
+        assert_eq!(encode_travel_envelope(&v8).unwrap(), bytes);
+        let record = v8;
 
         // Version 7 has no avatar state or serial after the inputs.
         let avatar = record.departure_inputs.as_ref().and_then(|inputs| {
@@ -9070,6 +9199,46 @@ mod tests {
             z.insert(lot, 2);
         }
         z
+    }
+
+    #[test]
+    fn a_trip_carries_the_games_instance_lists_in_registration_order() {
+        // The lot left made lists for two types; the next lot's read gives
+        // them its objects in registration order, not ID order, all but a
+        // stripped person's, and makes no list for a third type.
+        let mut left = World::empty();
+        left.instances = BTreeMap::from([(0x7001, vec![9]), (0x7002, vec![])]);
+        let types = instance_types(&left);
+        assert_eq!(types, BTreeSet::from([0x7001, 0x7002]));
+
+        let mut next = World::empty();
+        for (id, guid) in [
+            (3, 0x7001),
+            (5, 0x7001),
+            (4, 0x7002),
+            (7, 0x7003),
+            (8, 0x7001),
+        ] {
+            next.objects
+                .insert(id, make_person_obj(id, guid, 0, 0, 0, 0));
+        }
+        next.order = vec![5, 8, 3, 7, 4];
+        // A list the lot held of its own (a snapshot saved in another
+        // game) is not the running game's.
+        next.instances = BTreeMap::from([(0x7003, vec![7])]);
+        carry_instance_lists(&mut next, &types, &[8]);
+        assert_eq!(
+            next.instances,
+            BTreeMap::from([(0x7001, vec![5, 3]), (0x7002, vec![4])])
+        );
+
+        // A lot not read yet gets the lists empty, for its read to fill.
+        let mut fresh = World::empty();
+        carry_instance_lists(&mut fresh, &types, &[]);
+        assert_eq!(
+            fresh.instances,
+            BTreeMap::from([(0x7001, vec![]), (0x7002, vec![])])
+        );
     }
 
     fn make_person_obj(

@@ -822,11 +822,12 @@ impl Lot {
     /// those types' instances (Set To Next mode 4). The original keeps the
     /// lists in the game, not the lot ([`World::reread_instance_lists`]): a
     /// load appends the objects it reads to them, in registration order,
-    /// where a list made afresh holds them in ID order. A trip does not
-    /// carry them yet ([`crate::travel`] loads each lot with lists made
-    /// afresh), so a host replaying a recording of the original across a
-    /// trip names the types here. A recording shows them only by what its
-    /// scripts pick.
+    /// where a list made afresh holds them in ID order. A trip carries the
+    /// lists the game has made to every lot after ([`crate::travel`]), but
+    /// a house file holds none, so a host replaying a recording of the
+    /// original that starts from one names the types the play before it
+    /// made lists of here, on the lot it loads. A recording shows them only by what its scripts
+    /// pick.
     ///
     /// Call it on the lot as loaded, before its first step: the lists are
     /// built from the registration order, where an object made since the

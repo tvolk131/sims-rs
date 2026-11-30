@@ -425,9 +425,20 @@ fn goth_night_matches_the_recording() {
     }
     let frames = home_frames(&capture).unwrap();
     // The game, not the lot, keeps the portal's instance list, and the
-    // trip does not carry it yet (the decision record), so the home lot is
-    // given it as it loads.
-    let mut trip = scenario2::trip_home(frames, true).unwrap();
+    // trip carries it home (docs/decisions/20261130-travel-carry-instance-
+    // lists.md): the return's read appends the portals in registration
+    // order, so Set To Next mode 4 picks the original's.
+    let mut trip = scenario2::trip_home(frames).unwrap();
+    let portal = trip.home.world().objects[&6].guid;
+    let portals: Vec<u16> = trip
+        .home
+        .world()
+        .order
+        .iter()
+        .copied()
+        .filter(|id| trip.home.world().objects[id].guid == portal)
+        .collect();
+    assert_eq!(trip.home.world().instances.get(&portal), Some(&portals));
     let lot = &mut trip.home;
     assert_eq!(lot.world().ticks, 101_280);
     lot.replay_dialogs(&CLOSED.map(Answer::from)).unwrap();

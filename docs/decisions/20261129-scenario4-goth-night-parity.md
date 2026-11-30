@@ -2,7 +2,7 @@
 
 *Decided 2026-11-29.*
 
-- **Status:** Accepted
+- **Status:** Accepted. Decision 3 is superseded by `20261130-travel-carry-instance-lists.md`: the trip now carries the lists.
 - **Scope:**
   - `crates/sims-sim/src/world.rs` (`World::reread_instance_lists`)
   - `crates/sims-vm/src/boot.rs` (`Lot::hold_instance_lists`, `Lot::refresh_animator`)
