@@ -113,6 +113,10 @@ const EFFECT_SHOWN: usize = 11;
 
 const VIEW_LEVEL: i8 = 1;
 
+/// Person data 70: the person's sign of the zodiac, 1 to 12, or 0 until
+/// the interface works it out.
+const SIGN: usize = 70;
+
 /// When the house view draws a frame, as far as drawing writes the
 /// simulation's state (`frame.rs`). The game's main loop and the window
 /// system decide that, not the simulation, so it is an input here. Tick 0
@@ -4142,6 +4146,27 @@ impl Lot {
         self.lot_description = description;
     }
 
+    /// Writes `sign` into person `person`'s data 70, the sign of the zodiac,
+    /// where the word is 0, as the live panel does when it shows the person
+    /// (`0x51cd2d..0x51cd44`). Returns whether it wrote. The interface does
+    /// this between updates, whatever the lot is doing, so it is no order.
+    pub fn save_sign(&mut self, person: u16, sign: i16) -> bool {
+        let Some(word) = self
+            .world
+            .objects
+            .get_mut(&person)
+            .and_then(|o| o.person.as_mut())
+            .and_then(|p| p.data.get_mut(SIGN))
+        else {
+            return false;
+        };
+        if *word != 0 {
+            return false;
+        }
+        *word = sign;
+        true
+    }
+
     /// The current lot number (`world.globals[10]`, house `+0x24`).
     pub fn lot_id(&self) -> i16 {
         self.world.globals.get(10).copied().unwrap_or(0)
@@ -5308,5 +5333,90 @@ mod tests {
         lot.halted = true;
         assert!(matches!(lot.add_funds(10), Err(OrderError::Halted)));
         assert!(matches!(lot.set_hour(10), Err(OrderError::Halted)));
+    }
+
+    /// The live panel's write of a person's sign (`0x51cd44`) goes into
+    /// person data 70 only where it is 0, and only for a person.
+    #[test]
+    fn a_sign_is_saved_only_over_none() {
+        use sims_formats::saved_objects::{Interaction, Person, Slot};
+        use sims_sim::Object;
+        let interaction = Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let object = |id: u16, person: Option<Person>| Object {
+            id,
+            guid: 1,
+            footprint: [0; 4],
+            position: [0; 3],
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: vec![0; 8],
+            data: vec![0; 72],
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: vec![Slot {
+                unknown: 0,
+                object: 0,
+            }],
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person,
+            registry_word: None,
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        };
+        let person = |sign: i16| {
+            let mut data = vec![0; 256];
+            data[70] = sign;
+            Person {
+                animation_events: 0,
+                engaged: 0,
+                appearance: Default::default(),
+                accessories: Vec::new(),
+                animations: Default::default(),
+                routing_state: 0,
+                floats: [0.0; 9],
+                previous_motives: [0.0; 16],
+                motives: [0.0; 16],
+                data,
+                routing_frames: 0,
+                active: interaction.clone(),
+                last: interaction.clone(),
+                queue: Vec::new(),
+                object_uses: Vec::new(),
+                motive_deltas: Vec::new(),
+            }
+        };
+        let mut world = World::empty();
+        world.objects.insert(1, object(1, Some(person(0))));
+        world.objects.insert(2, object(2, Some(person(4))));
+        world.objects.insert(3, object(3, None));
+        let mut lot = lot(world, true, Frames::parse("none").unwrap());
+        let sign = |lot: &Lot, id: u16| lot.world.objects[&id].person.as_ref().unwrap().data[70];
+        assert!(lot.save_sign(1, 9));
+        assert_eq!(sign(&lot, 1), 9);
+        assert!(!lot.save_sign(1, 3), "a sign once saved stays");
+        assert_eq!(sign(&lot, 1), 9);
+        assert!(!lot.save_sign(2, 7));
+        assert_eq!(sign(&lot, 2), 4);
+        assert!(!lot.save_sign(3, 7), "not a person");
+        assert!(!lot.save_sign(4, 7), "no such object");
+        assert_eq!(lot.world.objects[&3].data[..], [0; 72][..]);
     }
 }

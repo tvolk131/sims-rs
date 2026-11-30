@@ -75,7 +75,9 @@ use crate::fault::Trap;
 use crate::interpreter::{Machine, word};
 use sims_sim::PortraitFile;
 
-/// A HUD highlight change requested by UI Effect (opcode 34, `0x44acff`).
+/// A HUD highlight change requested by UI Effect (opcode 34, `0x44acff`),
+/// or another request from the simulation to the interface
+/// ([`UiEffectEvent::Overhead`]).
 ///
 /// Like [`crate::SoundEvent`], highlight requests are recorded in a sink
 /// ([`crate::Interpreter::ui_effects`], returned in [`crate::Update::ui_effects`])
@@ -94,6 +96,14 @@ pub enum UiEffectEvent {
     /// `cWinRelationship` for neighbor `guid`, emitted whenever the neighbor
     /// record exists (`0x476997`).
     Relationship { guid: u32, highlight: bool },
+    /// Not from UI Effect: a person's tick found person word 1 nonzero
+    /// (`0x45ce61`) and handed it to the interface (`0x4a69aa`) before
+    /// clearing it. Below -20000 the interface shows -20000 less the
+    /// value as a number; from -10000 up it shows the value as money
+    /// (the sound kind between fails in the tick instead). The game draws
+    /// it over the person ([`Overhead`](UiEffectEvent::Overhead)'s
+    /// reader in `sims-game`).
+    Overhead { person: u16, value: i16 },
 }
 
 /// Scope 6: global words.

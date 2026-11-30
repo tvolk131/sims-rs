@@ -308,6 +308,13 @@ impl<'a> Interpreter<'a> {
         }
     }
 
+    /// Notes a request to the interface ([`UiEffectEvent`]).
+    pub(crate) fn emit_ui_effect(&self, event: UiEffectEvent) {
+        if let Some(ui_effects) = self.ui_effects {
+            ui_effects.borrow_mut().push(event);
+        }
+    }
+
     /// Executes the instruction at the top of `object`'s stack. Returning
     /// from the bottom frame empties the stack and gives
     /// [`Status::Returned`]. On a fault the stack is left as it was at the

@@ -1313,3 +1313,79 @@ fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
     assert_eq!(game.followed(), None);
     assert_eq!(game.hud.controls.followed, None);
 }
+
+/// `0x45ce61` -> `0x4a69aa` -> `0x4d322c`, drawn at `0x437e68`: the money a
+/// person's tick hands the interface shows over the person for 100 ticks,
+/// and a second amount within them leaves the first in the box.
+#[test]
+fn money_shows_over_the_person_for_100_ticks() {
+    use sims_ui::overhead::{self, Overhead};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let place = |game: &Game, text: &str| {
+        let font = game.hud.art.font(overhead::FONT).expect("font 7");
+        let shown = Overhead {
+            text: text.into(),
+            ..Overhead::of(1).unwrap()
+        };
+        let position = game.lot.world().objects[&person].position;
+        let [x, y] = sims_render::object_screen(&game.view.camera, &game.lot_shape, position);
+        let point = [x + overhead::POINT_RIGHT, y];
+        shown.rect(font, point, game.view.camera.zoom.level())
+    };
+    let fill = |game: &Game, r: sims_ui::frame::Rect| {
+        game.canvas.pixel_rgb(r.x as usize, r.y as usize) == overhead::MONEY_FILL
+            && game
+                .canvas
+                .pixel_rgb((r.x + r.width - 1) as usize, (r.y + r.height - 1) as usize)
+                == overhead::MONEY_FILL
+    };
+    // The open pack's Sims are saved with person word 1 set (500 and
+    // 600), which their first tick shows; those boxes go 100 ticks on.
+    game.render();
+    let first = place(&game, "$500");
+    assert!(fill(&game, first), "the saved word's box");
+    assert_eq!(game.run(100), 100);
+    game.render();
+    let rect = place(&game, "$10");
+    assert!(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= 800);
+    assert!(!fill(&game, first) && !fill(&game, rect), "nothing shown");
+
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: 10 }]);
+    game.render();
+    assert!(fill(&game, rect), "the box over the person");
+    // A box wider than "$10" would cover more: the text is kept.
+    assert_eq!(game.run(50), 50);
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead {
+        person,
+        value: 12_345,
+    }]);
+    game.render();
+    let rect = place(&game, "$10");
+    assert!(fill(&game, rect), "still the first box");
+    let wide = place(&game, "$12,345");
+    assert!(
+        game.canvas.pixel_rgb(wide.x as usize, wide.y as usize) != overhead::MONEY_FILL,
+        "not the second amount's box"
+    );
+    // A sound kind or zero shows nothing and changes nothing.
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead {
+        person,
+        value: -15_000,
+    }]);
+    assert_eq!(game.run(49), 49);
+    game.render();
+    let rect = place(&game, "$10");
+    assert!(fill(&game, rect), "99 ticks on");
+    assert_eq!(game.run(1), 1);
+    game.render();
+    assert!(!fill(&game, rect), "gone 100 ticks on");
+    // Then a new amount shows.
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: 7 }]);
+    game.render();
+    let rect = place(&game, "$7");
+    assert!(fill(&game, rect), "a new box");
+}

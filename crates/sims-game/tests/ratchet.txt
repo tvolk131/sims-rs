@@ -233,10 +233,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = c1ea1d56179383e5e63b6ec61519f75747521d626eb0480735015cfdcd5820e0
+ours = 219059d5d5d79608d0a2e6bafaf5ca088891b433df56440af22f1fe8a034c266
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.37 surface 99.75 objects 99.61 people 25.95 panel 99.43
+floors = frame 99.43 surface 99.88 objects 99.61 people 25.95 panel 99.43
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
@@ -302,10 +302,9 @@ paused = yes
 strip = yes
 tip = 251 527
 original = downtown-post-outfit-sim.ppm 0c29d546b3003d1d1bc707267cffa1b185791c874cd44fc2f514dc24b164622b
-ours = 13cfd2500fd921e06207ed4d0567a3cd072fa4936ffd7b33aed94309fc95a0ae
+ours = b6c88f5cb75dc708c4f2a01133fd511b38f6ceba81b861e5812a713d000fd577
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-leave_out = 261 389 314 403 the sign in the portrait balloon's title: the original wrote the person's sign into their data 70 when a panel showed it earlier in the session (0x51cd44, 0x528c9c), which the replay does not; with that word set the balloon matches pixel for pixel
 leave_out = 182 244 233 313 the flower display, which the original drew through the pointer's palette as the object its pointer last picked on the lot; the recording does not hold where the pointer was before its move to the portrait, and ours drawn through that palette matches 1,697 of the display's 1,969 differing pixels exactly (86%)
 floors = frame 99.80 surface 99.99 objects 99.90 people 94.20 panel 99.59
 
@@ -526,7 +525,7 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-groceries.ppm f2beae2fce2e2e1481f7e2afd8ed60073c63261e1e7e1536e019d0e312f49339
-ours = fbddc743a39b10bc5f7e4c0d3761251729390cc48e97315ea2c6dc0bb6763af5
+ours = 9212b938db0dc2cd31c570c9c93c24dcf89c339362f23ef3bd2ba01f078e437d
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.60 surface 99.94 objects 99.74 people 78.43 panel 99.23

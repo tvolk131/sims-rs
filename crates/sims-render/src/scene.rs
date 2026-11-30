@@ -5377,6 +5377,18 @@ fn wall_draw_key(camera: &Camera, from: [i32; 2], to: [i32; 2]) -> ((i32, i32), 
     if va <= vb { (va, vb) } else { (vb, va) }
 }
 
+/// Where on the screen an unheld object at `position` (fine x, fine y,
+/// level) stands: the point its draw is placed from (`0x4b9613` ->
+/// `0x4b97ea`, as [`place_base`] places an object), which the interface
+/// draws a person's overhead text from (`[ebx + 0x10]`, `[ebx + 0x14]` at
+/// `0x437ea8`).
+pub fn object_screen(camera: &Camera, lot: &Lot, position: [i32; 3]) -> [i32; 2] {
+    let [x, y, level] = position;
+    let altitude = lot.altitude_at([x, y]);
+    let steps = (altitude + 0.5).trunc().clamp(0.0, 255.0) as u8;
+    project_fine_terrain(camera, lot, camera.rotate_fine([x, y]), level, Some(steps))
+}
+
 /// Base screen position and depth anchor for an unheld object at unrotated
 /// fine position `fine` on `level` with terrain `altitude` (`0x4b9613` ->
 /// `0x4b97ea`): projects at the rounded whole terrain step `steps`, then
