@@ -206,6 +206,7 @@ impl Game {
     /// wakeups.
     pub fn is_edge_scrolling(&self, dragging: bool) -> bool {
         if dragging
+            || self.camera_dragging
             || self.edge_scroll_blocked()
             || (self.edge_scroll_rem.is_some()
                 && (self.camera_pan.is_some() || self.follow_holds_camera()))

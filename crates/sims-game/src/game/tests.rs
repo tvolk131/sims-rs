@@ -4470,3 +4470,319 @@ fn relationships_round2_regressions_stale_page_press_modal_resize_missing_slot_a
     assert_eq!(fams[&7].name, "StoredFamily");
     assert_eq!(fams[&7].assets, 4000);
 }
+
+fn find_two_pickable_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {
+    let mut found: Vec<(u16, [i32; 2])> = Vec::new();
+    for y in (40..460).step_by(8) {
+        for x in (40..760).step_by(8) {
+            let pt = [x, y];
+            if game.over_panel(pt) {
+                continue;
+            }
+            let Some(id) = game.under(pt) else {
+                continue;
+            };
+            if found.iter().any(|&(seen, _)| seen == id) {
+                continue;
+            }
+            if game
+                .lot
+                .world()
+                .objects
+                .get(&id)
+                .is_none_or(|o| o.person.is_some())
+            {
+                continue;
+            }
+            game.hover(pt);
+            if game.pointed() == Some(id) {
+                found.push((id, pt));
+                if found.len() == 2 {
+                    return (found[0], found[1]);
+                }
+            }
+        }
+    }
+    panic!(
+        "expected at least two interactive non-person objects on the open-pack lot, found {}",
+        found.len()
+    );
+}
+
+#[test]
+fn right_drag_suppresses_live_hover_picking_and_restores_on_release() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+
+    let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
+    assert_ne!(obj_a, obj_b);
+
+    // Hover object A and confirm it is listed and highlighted.
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.listed().map(|(_, o)| o), Some(obj_a));
+    assert_eq!(game.pointed(), Some(obj_a));
+    assert!(game.pointed_objects().contains(&obj_a));
+
+    // Start right-click camera drag: clears stale pointer, listing, and highlight.
+    assert!(game.can_camera_drag());
+    assert!(game.set_camera_dragging(true));
+    assert!(game.camera_dragging());
+    assert_eq!(game.pointer, None);
+    assert_eq!(game.listed(), None);
+    assert_eq!(game.pointed(), None);
+    assert!(
+        !game.hover(pt_a),
+        "hover must be ignored while camera dragging"
+    );
+
+    // Pan the camera so object B slides directly under the drag-start pixel `pt_a`.
+    let delta = [pt_a[0] - pt_b[0], pt_a[1] - pt_b[1]];
+    assert!(game.apply(Move::Scroll(delta)));
+    game.render();
+    assert_eq!(
+        game.under(pt_a),
+        Some(obj_b),
+        "panning must bring object B underneath the drag-start pixel"
+    );
+    assert_eq!(
+        game.listed(),
+        None,
+        "panning must not list objects sliding under the drag-start pixel"
+    );
+    assert_eq!(game.pointed(), None);
+    assert!(game.pointed_objects().is_empty());
+    assert_eq!(game.pointed_person(), None);
+
+    // Release right-click at `pt_a` (now over object B): hover updates cleanly.
+    let _ = game.set_camera_dragging(false);
+    assert!(!game.camera_dragging());
+    assert!(game.hover(pt_a));
+    game.render();
+    assert_eq!(game.listed().map(|(_, o)| o), Some(obj_b));
+    assert_eq!(game.pointed(), Some(obj_b));
+    assert!(game.pointed_objects().contains(&obj_b));
+}
+
+#[test]
+fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+
+    let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
+
+    game.set_mode(Mode::Buy);
+    game.apply(Move::Walls(sims_render::Walls::Cutaway));
+    game.render();
+
+    // Empty-hand Buy hover over object A highlights it.
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.pointed(), Some(obj_a));
+    assert!(game.pointed_objects().contains(&obj_a));
+
+    // Starting camera drag suppresses Buy hover.
+    assert!(game.set_camera_dragging(true));
+    assert_eq!(game.pointed(), None);
+
+    // Pan so object B slides under `pt_a` and render: object B must stay unhighlighted.
+    let delta = [pt_a[0] - pt_b[0], pt_a[1] - pt_b[1]];
+    assert!(game.apply(Move::Scroll(delta)));
+    game.render();
+    assert_eq!(game.under(pt_a), Some(obj_b));
+    assert_eq!(game.pointed(), None);
+    assert!(game.pointed_objects().is_empty());
+
+    // End drag and hover at `pt_a`: object B highlights cleanly.
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    game.render();
+    assert_eq!(game.pointed(), Some(obj_b));
+    assert!(game.pointed_objects().contains(&obj_b));
+
+    // Arm an affordable catalog object and hover the house view so a held Buy preview is active.
+    let buy_guid = game
+        .lot
+        .world()
+        .objects
+        .values()
+        .find(|o| {
+            o.person.is_none()
+                && o.multipart.is_none()
+                && game
+                    .lot
+                    .catalog()
+                    .object(o.guid)
+                    .is_some_and(|c| c.kind == 4 && c.master == 0)
+        })
+        .map(|o| o.guid)
+        .expect("a single-tile catalog object on the open-pack lot");
+    game.buy_selected = Some(buy_guid);
+    game.buy_in_house = false;
+    assert!(game.hover(pt_a));
+    let held_id = game
+        .buy_cursor()
+        .expect("hovering the house with a catalog item selected starts buy_cursor")
+        .held;
+    assert!(game.buy_in_house);
+    assert!(game.can_camera_drag());
+
+    // Right-dragging while carrying a Buy item must keep `buy_cursor` intact (not hidden/recreated).
+    assert!(game.set_camera_dragging(true));
+    assert_eq!(game.buy_cursor().map(|c| c.held), Some(held_id));
+    assert!(game.buy_in_house);
+    assert!(game.apply(Move::Scroll([20, 12])));
+    game.render();
+    assert_eq!(game.buy_cursor().map(|c| c.held), Some(held_id));
+    assert!(game.buy_in_house);
+
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    assert_eq!(
+        game.buy_cursor().map(|c| c.held),
+        Some(held_id),
+        "releasing right-drag must preserve the same held Buy object without recreating it"
+    );
+
+    // Build mode with Wallpaper cutaway tool: right-drag suppresses `focus.pointer`.
+    let _ = game.cancel_buy();
+    game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Wallpaper);
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(
+        game.drawn_camera.focus.tool,
+        Some(sims_render::Tool::Wallpaper)
+    );
+    assert_eq!(game.drawn_camera.focus.pointer, Some(pt_a));
+
+    assert!(game.set_camera_dragging(true));
+    assert_eq!(game.view.camera.focus.pointer, None);
+    assert!(game.apply(Move::Scroll([-16, 8])));
+    game.render();
+    assert_eq!(game.drawn_camera.focus.pointer, None);
+
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    game.render();
+    assert_eq!(game.drawn_camera.focus.pointer, Some(pt_a));
+}
+
+#[test]
+fn right_drag_preserves_open_pie_menu_and_help_balloon_while_clearing_hud_hover() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.hud.controls.panel = Some(sims_ui::command::Panel::Personality);
+    game.render();
+
+    // Open a Live help balloon and hover a button inside the live subpanel so hover keeps it open.
+    let sign_rect = game
+        .panel()
+        .iter()
+        .find(|i| {
+            matches!(
+                i.command,
+                Some(Command::Help(sims_ui::balloon::Help::Sign(_)))
+            )
+        })
+        .expect("zodiac sign button in Personality panel")
+        .rect;
+    let btn_pt = [sign_rect.x + 2, sign_rect.y + 2];
+    game.hud.controls.help = Some(sims_ui::balloon::Help::Sign(1));
+    game.hover(btn_pt);
+    game.take_sounds();
+    assert_eq!(game.hud.controls.pointer, Some(btn_pt));
+    assert_eq!(
+        game.hud.controls.help,
+        Some(sims_ui::balloon::Help::Sign(1))
+    );
+
+    // Starting camera drag clears HUD hover without dismissing the open balloon or playing whoosh.
+    assert!(game.set_camera_dragging(true));
+    assert_eq!(game.hud.controls.pointer, None);
+    assert_eq!(
+        game.hud.controls.help,
+        Some(sims_ui::balloon::Help::Sign(1)),
+        "right-drag must not dismiss an open help balloon"
+    );
+    assert!(
+        !game
+            .take_sounds()
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == crate::hud::WHOOSH)),
+        "clearing HUD hover on right-drag must not play UI_whoosh"
+    );
+    let _ = game.set_camera_dragging(false);
+
+    // Open pie menu safety: `can_camera_drag` is false, and even direct `set_camera_dragging(true)`
+    // leaves the open pie menu and its pointed object intact.
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let target = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != person)
+        .expect("other starter Sim");
+    let entries = vec![menu::Entry {
+        menu: 0,
+        label: "Talk".into(),
+        action: None,
+    }];
+    game.hud.menu = Some(Menu::new(
+        person,
+        target,
+        entries,
+        [400, 200],
+        &game.hud.art,
+        game.view.size,
+    ));
+    assert!(!game.can_camera_drag());
+    let _ = game.set_camera_dragging(true);
+    assert!(game.hud.menu.is_some());
+    assert_eq!(game.pointed_person(), Some(target));
+}
+
+#[test]
+fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_edge_scroll() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+
+    let ((obj_a, pt_a), _) = find_two_pickable_objects(&mut game);
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.pointed(), Some(obj_a));
+
+    // Start drag: edge scrolling is suppressed even if pointer had been at an edge.
+    assert!(game.set_camera_dragging(true));
+    assert!(!game.is_edge_scrolling(false));
+    assert!(!game.edge_scroll(50_000));
+
+    // Modal opening mid-drag blocks camera drag; cancelling drag without a follow-up hover
+    // must leave `pointer == None` so the stale drag-start pixel is never resurrected.
+    game.show_notice("Notice", "Modal opened mid-drag");
+    assert!(!game.can_camera_drag());
+    let _ = game.set_camera_dragging(false);
+    assert!(!game.camera_dragging());
+    assert_eq!(game.pointer, None);
+    let _ = game.dialog_confirm_key(crate::hud::DialogKey::Enter);
+    game.render();
+    assert_eq!(game.pointer, None);
+    assert_eq!(game.pointed(), None);
+    assert_eq!(game.listed(), None);
+
+    // Restoring a lot while dragging resets `camera_dragging`.
+    let saved = game.save().expect("save open-pack lot");
+    let _ = game.set_camera_dragging(true);
+    assert!(game.camera_dragging());
+    game.restore(saved).expect("restore open-pack lot");
+    assert!(!game.camera_dragging());
+}

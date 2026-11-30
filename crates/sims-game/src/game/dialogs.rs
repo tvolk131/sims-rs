@@ -619,7 +619,7 @@ impl Game {
     /// viewport in any mode with no modal dialog or pie menu open. Returns
     /// whether the camera moved or the follow ended.
     pub fn edge_scroll(&mut self, elapsed_us: u64) -> bool {
-        if self.edge_scroll_blocked() {
+        if self.camera_dragging || self.edge_scroll_blocked() {
             self.edge_scroll_rem = None;
             return false;
         }

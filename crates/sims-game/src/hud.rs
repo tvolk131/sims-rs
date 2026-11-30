@@ -4141,6 +4141,53 @@ impl Hud {
         moved_for_pie || dragged || hovered_changed || dismissed_live || dismissed_options
     }
 
+    /// Clears transient pointer hover state (hovered control, card highlight,
+    /// camera-strip hover, and any armed portrait tooltip) without dismissing
+    /// open help balloons — used when a right-click camera drag starts.
+    pub fn clear_hover(&mut self) -> bool {
+        let pointer = self.controls.pointer.take();
+        let cam_hovered = self.camera_panel.hovered().is_some();
+        self.camera_panel.clear_pointer();
+        self.portrait_tip = None;
+        let Some(point) = pointer else {
+            return cam_hovered;
+        };
+        let [x, y] = point;
+        let over_button = self
+            .dialog
+            .as_ref()
+            .is_some_and(|l| l.buttons.iter().any(|b| b.contains(x, y)));
+        let over_menu = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.hovered(point).1.is_some());
+        let over_buy = self
+            .buy_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y));
+        let over_build = self
+            .build_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y))
+            || self
+                .build_layout
+                .subtools
+                .iter()
+                .any(|w| w.rect.contains(x, y));
+        let over_saves = self.saves_button_rect.is_some_and(|r| r.contains(x, y))
+            || self.coop_button_rect.is_some_and(|r| r.contains(x, y));
+        cam_hovered
+            || hud::hovered(&self.items, Some(point)).is_some()
+            || hud::lit_relation(&self.items, Some(point)).is_some()
+            || over_button
+            || over_menu
+            || over_buy
+            || over_build
+            || over_saves
+    }
+
     /// The pointer left the window: no button is hovered, no name shows, and
     /// any open Live or Options help balloon is dismissed (`0x51d2ee..0x51d317`,
     /// `0x517995..0x5179bd`). Active slider drag capture (`0x5f6245..0x5f625b`)

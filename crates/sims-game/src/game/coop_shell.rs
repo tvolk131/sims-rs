@@ -837,6 +837,7 @@ impl Game {
         self.reached = None;
         self.listed = None;
         self.highlighted = None;
+        self.camera_dragging = false;
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;

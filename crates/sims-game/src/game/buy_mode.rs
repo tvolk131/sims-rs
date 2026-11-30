@@ -346,7 +346,8 @@ impl Game {
             return;
         }
         self.shift_held = held;
-        if self.hud.controls.mode == Mode::Build
+        if !self.camera_dragging
+            && self.hud.controls.mode == Mode::Build
             && let Some(pt) = self.pointer
             && !self.over_panel(pt)
         {
@@ -361,7 +362,8 @@ impl Game {
             return;
         }
         self.ctrl_held = held;
-        if self.hud.controls.mode == Mode::Build
+        if !self.camera_dragging
+            && self.hud.controls.mode == Mode::Build
             && let Some(pt) = self.pointer
             && !self.over_panel(pt)
         {

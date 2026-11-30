@@ -107,6 +107,66 @@ impl Game {
             && point[1] < self.view.size[1]
     }
 
+    /// Whether a right-click camera drag is currently active.
+    pub fn camera_dragging(&self) -> bool {
+        self.camera_dragging
+    }
+
+    /// Whether the lot is in a state that permits starting or continuing a
+    /// right-click camera drag (no modal dialog, shop, co-op lobby, shell
+    /// overlay, cheat console, open pie menu, or active left-button drag).
+    pub fn can_camera_drag(&self) -> bool {
+        !self.has_dialog()
+            && !self.shop_dialog.is_open()
+            && !self.coop_lobby.is_open()
+            && !self.shell_modal
+            && !self.cheat_console_open()
+            && self.hud.menu.is_none()
+            && self.buy_dragging.is_none()
+            && self.build_drag.is_none()
+            && !self.hud.dragging_slider()
+            && !self.hud.dragging_dialog_entry()
+    }
+
+    /// Sets whether a right-click camera drag is active in the host window.
+    ///
+    /// Starting a drag clears `self.pointer`, live-mode hover listings
+    /// (`reached`/`listed`), edge scrolling, cutaway tool pointer, and
+    /// transient HUD hover — without dismissing open help balloons or hiding
+    /// or cancelling open pie menus or held Buy/Build items — so panning never
+    /// picks, highlights, or lists objects sliding under the drag-start pixel.
+    /// Ending a drag clears the flag; the host should follow with
+    /// [`Game::hover`] or [`Game::leave`] at the release position.
+    pub fn set_camera_dragging(&mut self, dragging: bool) -> bool {
+        if self.camera_dragging == dragging {
+            return false;
+        }
+        let pointed_before = self.pointed();
+        self.camera_dragging = dragging;
+        if !dragging {
+            return self.pointed() != pointed_before;
+        }
+        let had_coop_overlay_hover = self
+            .pointer
+            .is_some_and(|p| self.coop_overlay_buttons.contains(p));
+        self.pointer = None;
+        self.reached = None;
+        self.listed = None;
+        self.highlighted = None;
+        self.end_edge_scroll();
+        let hud_changed = self.hud.clear_hover();
+        let had_cutaway_pointer = self.drawn_camera.walls == Walls::Cutaway
+            && self.drawn_camera.focus.tool.is_some()
+            && self.drawn_camera.focus.pointer.is_some();
+        if had_cutaway_pointer {
+            self.view.camera.focus.pointer = None;
+        }
+        hud_changed
+            || had_coop_overlay_hover
+            || had_cutaway_pointer
+            || self.pointed() != pointed_before
+    }
+
     /// Moves the pointer to `point`. When it first reaches an object on
     /// the lot in Live mode, the selected Sim's pie menu on it is listed, as
     /// the original lists it then (0x48c834); listing changes the lot. In Buy
@@ -115,6 +175,9 @@ impl Game {
     /// panel hides it (`0x487d4e`). A point outside the canvas is treated as
     /// [`Game::leave`].
     pub fn hover(&mut self, point: [i32; 2]) -> bool {
+        if self.camera_dragging {
+            return false;
+        }
         let in_view = self.in_view(point);
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = in_view.then_some(point);
@@ -995,7 +1058,8 @@ impl Game {
         if let Some(menu) = &self.hud.menu {
             return Some(menu.object);
         }
-        if self.hud.controls.mode != Mode::Live
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Live
             || self.shell_modal
             || self.shop_dialog.is_open()
             || self.cheat_console_open()
@@ -1028,7 +1092,10 @@ impl Game {
             // pointer is over the house no longer.
             return (self.buy_in_house && self.pointer.is_some()).then_some(cursor.held);
         }
-        if self.hud.controls.mode != Mode::Buy || self.buy_selected.is_some() {
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Buy
+            || self.buy_selected.is_some()
+        {
             return None;
         }
         let point = self.pointer?;
@@ -1048,10 +1115,15 @@ impl Game {
     /// it changes to an object, lists the selected Sim's pie menu on it.
     /// Nothing is listed while the pointer is over the panel, a dialog or
     /// a menu, while a modal is up (the lot behind a modal takes no
-    /// pointer, and listing runs check trees that change the world), or
-    /// once the lot has stopped. True if a listing may have changed the lot.
+    /// pointer, and listing runs check trees that change the world), while
+    /// right-click camera dragging, or once the lot has stopped. True if a
+    /// listing may have changed the lot.
     pub(super) fn follow(&mut self) -> bool {
-        if self.hud.controls.mode != Mode::Live || self.has_dialog() || self.shop_dialog.is_open() {
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Live
+            || self.has_dialog()
+            || self.shop_dialog.is_open()
+        {
             self.reached = None;
             self.listed = None;
             return false;

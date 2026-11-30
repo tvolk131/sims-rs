@@ -232,7 +232,10 @@ impl Game {
         let tool = self.cutaway_tool();
         self.view.camera.focus.tool = tool;
         if tool.is_some() {
-            self.view.camera.focus.pointer = self.pointer.filter(|&point| !self.over_panel(point));
+            self.view.camera.focus.pointer = (!self.camera_dragging)
+                .then_some(self.pointer)
+                .flatten()
+                .filter(|&point| !self.over_panel(point));
         }
         self.people.set_pointed(self.pointed_person());
         let highlights = self.frame_highlights();

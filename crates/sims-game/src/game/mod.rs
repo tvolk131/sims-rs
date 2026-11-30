@@ -415,6 +415,10 @@ pub struct Game {
     note: Option<String>,
     /// Where the pointer is on the canvas, while it is over the window.
     pointer: Option<[i32; 2]>,
+    /// Whether a right-click camera drag is active in the host window.
+    /// While true, pointer hover/picking is suppressed so panning never
+    /// highlights or lists objects sliding under the drag-start pixel.
+    camera_dragging: bool,
     /// Where the last Camera Mode lot click was (`0x4ab80d` records the
     /// pointer at `+0x4c4`/`+0x4c8`), for [`Game::take_photo`]'s frame.
     photo_point: Option<[i32; 2]>,

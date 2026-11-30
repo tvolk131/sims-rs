@@ -1140,6 +1140,19 @@ impl App {
         self.drag.is_some() || self.session.is_actively_interacting()
     }
 
+    fn camera_drag_allowed(&self) -> bool {
+        !self.session.has_dialog()
+            && !self.session.coop_lobby_open()
+            && self.session.game().is_some_and(Game::can_camera_drag)
+    }
+
+    fn cancel_camera_drag(&mut self) -> bool {
+        self.drag = None;
+        self.session
+            .game_mut()
+            .is_some_and(|g| g.set_camera_dragging(false))
+    }
+
     fn window_drawable(&self) -> bool {
         self.window
             .as_ref()
@@ -1254,7 +1267,7 @@ impl App {
                 self.send_sound(sound::Input::Events(vec![sims_audio::SoundEvent::StopAll]));
             }
             self.sound_feed.reset_for_lot();
-            self.drag = None;
+            let _ = self.cancel_camera_drag();
             self.printed = 0;
             self.reported = false;
             self.wake_clock.reset(Instant::now());
@@ -1311,11 +1324,13 @@ impl App {
             match canvas_point(cursor, size, scale) {
                 None => {
                     self.cursor = None;
-                    let _ = match &mut self.session {
-                        Session::Starting(_) => false,
-                        Session::Standalone { game, .. } => game.leave(),
-                        Session::Shell(shell) => shell.leave(),
-                    };
+                    if self.drag.is_none() {
+                        let _ = match &mut self.session {
+                            Session::Starting(_) => false,
+                            Session::Standalone { game, .. } => game.leave(),
+                            Session::Shell(shell) => shell.leave(),
+                        };
+                    }
                 }
                 Some(point) if resized && self.drag.is_none() => {
                     let _ = match &mut self.session {
@@ -1763,14 +1778,20 @@ impl App {
         if let Some(game) = self.session.game_mut() {
             game.set_shell_modal(shell_modal_open);
         }
+        let cancelled_drag = if self.drag.is_some() && !self.camera_drag_allowed() {
+            self.cancel_camera_drag()
+        } else {
+            false
+        };
         if shell_modal_open {
             if let Some(game) = self.session.game_mut() {
                 game.end_edge_scroll();
             }
-            let mut redraw = match &mut self.session {
-                Session::Shell(shell) => shell.tick_shell(clock_us),
-                Session::Standalone { .. } | Session::Starting(_) => false,
-            };
+            let mut redraw = cancelled_drag
+                || match &mut self.session {
+                    Session::Shell(shell) => shell.tick_shell(clock_us),
+                    Session::Standalone { .. } | Session::Starting(_) => false,
+                };
             // Keep co-op lockstep & peer ACKs running beneath presentation
             // modals (Save Manager / Photo Album) so neither side stalls.
             if let Some(game) = self.session.game_mut()
@@ -1809,7 +1830,11 @@ impl App {
         });
         self.wake_clock.finish(now, Instant::now(), capped);
         let asking_now = game.asking().is_some() || game.asking_special_panel().is_some();
-        let mut redraw = ran > 0 || (!waited && asking_now);
+        let mut redraw = cancelled_drag || ran > 0 || (!waited && asking_now);
+        if self.drag.is_some() && !game.can_camera_drag() {
+            self.drag = None;
+            redraw |= game.set_camera_dragging(false);
+        }
         let scrolled = if self.drag.is_none() {
             game.edge_scroll(clock_us)
         } else {
@@ -2358,6 +2383,10 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Focused(focused) => {
+                if !focused && self.drag.is_some() {
+                    let changed = self.cancel_camera_drag();
+                    self.changed(changed, false);
+                }
                 if !focused
                     && let Some(game) = self.session.game_mut()
                     && game.help_dialog().is_some()
@@ -3148,6 +3177,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
+                    if self.drag.is_some() {
+                        return;
+                    }
                     if let Some(point) = self.live_point() {
                         let now = Instant::now();
                         let is_double = self.last_left_press.is_some_and(|(prev_t, prev_p)| {
@@ -3216,17 +3248,21 @@ impl ApplicationHandler for App {
                     }
                 }
                 (MouseButton::Right, ElementState::Pressed) => {
-                    if self.session.game().is_some()
-                        && !self.session.has_dialog()
-                        && !self.session.coop_lobby_open()
+                    if self.camera_drag_allowed()
+                        && let Some(pos) = self.live_point().and(self.cursor)
                     {
-                        self.drag = self.live_point().and(self.cursor);
+                        self.drag = Some(pos);
+                        let redraw = self
+                            .session
+                            .game_mut()
+                            .is_some_and(|g| g.set_camera_dragging(true));
+                        self.changed(redraw, true);
                     }
                 }
                 (MouseButton::Right, ElementState::Released) => {
-                    self.drag = None;
+                    let mut redraw = self.cancel_camera_drag();
                     let pt = self.live_point();
-                    let redraw = match (&mut self.session, pt) {
+                    redraw |= match (&mut self.session, pt) {
                         (Session::Starting(_), _) => false,
                         (Session::Standalone { game, .. }, Some(p)) => game.hover(p),
                         (Session::Standalone { game, .. }, None) => game.leave(),
@@ -3239,15 +3275,21 @@ impl ApplicationHandler for App {
             },
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = None;
-                let redraw = match &mut self.session {
-                    Session::Starting(_) => false,
-                    Session::Standalone { game, .. } => game.leave(),
-                    Session::Shell(shell) => shell.leave(),
-                };
-                self.changed(redraw, true);
+                if self.drag.is_none() {
+                    let redraw = match &mut self.session {
+                        Session::Starting(_) => false,
+                        Session::Standalone { game, .. } => game.leave(),
+                        Session::Shell(shell) => shell.leave(),
+                    };
+                    self.changed(redraw, true);
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor = Some(position);
+                if self.drag.is_some() && !self.camera_drag_allowed() {
+                    let redraw = self.cancel_camera_drag();
+                    self.changed(redraw, true);
+                }
                 let scale = self.scale.get();
                 let (point, unclamped) = self
                     .window
@@ -3300,12 +3342,6 @@ impl ApplicationHandler for App {
                         }
                     }
                     self.changed(redraw, true);
-                }
-                if self.session.has_dialog()
-                    || self.session.coop_lobby_open()
-                    || self.session.game().is_none()
-                {
-                    self.drag = None;
                 }
                 if let Some(start) = self.drag {
                     let scale = f64::from(self.scale.get().max(1));

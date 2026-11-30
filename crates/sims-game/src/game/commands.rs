@@ -92,6 +92,7 @@ impl Game {
         self.reached = None;
         self.listed = None;
         self.highlighted = None;
+        self.camera_dragging = false;
         self.buy_selected = None;
         self.buy_cursor = None;
         self.buy_in_house = false;
