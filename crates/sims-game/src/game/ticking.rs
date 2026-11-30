@@ -208,6 +208,7 @@ impl Game {
         if dragging
             || !self.hud.controls.options.play.edge_scrolling
             || self.hud.has_ui_dialog()
+            || self.help_dialog().is_some()
             || self.lot.asking().is_some()
             || self.lot.asking_special_panel().is_some()
             || self.shop_dialog.is_open()
@@ -255,6 +256,7 @@ impl Game {
         }
         let ticks_active = self.hud.controls.mode == Mode::Live
             && !self.hud.has_ui_dialog()
+            && self.help_dialog().is_none()
             && !self.book_dialog.is_open()
             && !self.phonebook_dialog.is_open()
             && self.destination_picker.is_none()
@@ -376,6 +378,9 @@ impl Game {
     ) -> (u32, bool) {
         self.clock_us = self.clock_us.saturating_add(clock_elapsed_us);
         self.hud.set_clock_us(self.clock_us);
+        if self.help_dialog().is_some() && !self.coop.is_active_or_starting() {
+            self.hud.delay_auto_answer(clock_elapsed_us);
+        }
         if self.step_camera_pan() {
             self.blink_dirty = true;
         }
@@ -434,6 +439,7 @@ impl Game {
         }
         if self.hud.controls.mode != Mode::Live
             || self.hud.has_ui_dialog()
+            || self.help_dialog().is_some()
             || self.lot.asking().is_some()
             || self.lot.asking_special_panel().is_some()
             || self.trip_request().is_some()
@@ -524,7 +530,7 @@ impl Game {
     ) -> (u32, bool) {
         let mut ran = 0;
         let mut capped = false;
-        while ran < ticks && self.stopped.is_none() {
+        while ran < ticks && self.stopped.is_none() && self.help_dialog().is_none() {
             // A trip a script asked for is carried out between ticks: the
             // host leaves the lot before the next one.
             if self.trip_request().is_some() {

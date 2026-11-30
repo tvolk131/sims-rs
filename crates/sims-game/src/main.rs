@@ -2347,6 +2347,13 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Focused(focused) => {
+                if !focused
+                    && let Some(game) = self.session.game_mut()
+                    && game.help_dialog().is_some()
+                {
+                    let changed = game.release_outside().redraw;
+                    self.changed(changed, false);
+                }
                 if focused {
                     self.refresh_monitor_rate();
                     if let Session::Shell(shell) = &mut self.session
@@ -2405,6 +2412,28 @@ impl ApplicationHandler for App {
                     && self.ctrl_or_cmd_held
                     && self.shift_held
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
+                if let Some(game) = self.session.game_mut()
+                    && game.help_dialog().is_some()
+                {
+                    use sims_ui::help::Key as HelpKey;
+                    let changed = match &event.logical_key {
+                        Key::Named(NamedKey::ArrowUp) => game.help_key(HelpKey::Up),
+                        Key::Named(NamedKey::ArrowDown) => game.help_key(HelpKey::Down),
+                        Key::Named(NamedKey::PageUp) => game.help_key(HelpKey::PageUp),
+                        Key::Named(NamedKey::PageDown) => game.help_key(HelpKey::PageDown),
+                        Key::Named(NamedKey::Enter) if !event.repeat => {
+                            game.dialog_confirm_key(sims_game::hud::DialogKey::Enter)
+                                .redraw
+                        }
+                        Key::Named(NamedKey::Escape) if !event.repeat => {
+                            game.dialog_confirm_key(sims_game::hud::DialogKey::Escape)
+                                .redraw
+                        }
+                        _ => false,
+                    };
+                    self.changed(changed, true);
+                    return;
+                }
                 let is_coop_toggle = !event.repeat
                     && (event.logical_key == Key::Named(NamedKey::F6)
                         || (self.ctrl_or_cmd_held
@@ -3066,6 +3095,13 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(game) = self.session.game_mut()
+                    && game.help_dialog().is_some()
+                {
+                    let redraw = game.help_wheel(y);
+                    self.changed(redraw, true);
+                    return;
+                }
+                if let Some(game) = self.session.game_mut()
                     && game.book_open()
                 {
                     let redraw = game.book_wheel(y);
@@ -3231,6 +3267,11 @@ impl ApplicationHandler for App {
                     if self.drag.is_none()
                         && let Some(game) = self.session.game_mut()
                     {
+                        if game.help_dialog().is_some()
+                            && let Some(point) = unclamped
+                        {
+                            redraw |= game.hover(point);
+                        }
                         if game.dragging_slider()
                             && let Some([x, _]) = unclamped
                         {

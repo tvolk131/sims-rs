@@ -845,3 +845,59 @@ fn decode_png_rgb(
     }
     Ok((width, height, rgb))
 }
+
+const DEFAULT_HELP_TOPICS_ORACLE: &str =
+    "/Users/tommyvolk/Desktop/sims-rs/cache/goth-night-ui-chrome-20261127/seg4j-lot5/manual-shots";
+
+/// The Help Topics dialog (`0x50e8d3`) as first opened, drawn over the 1.91
+/// capture of it on the Goths' house at 800 by 600: its bounds are the
+/// original's, and all but the 16 pixels at the top corners of the list's
+/// down arrow match as RGB565 codes. The bounds start as a colour the
+/// capture does not have there, so every pixel counted is one the dialog
+/// drew; the house around them is the capture's.
+#[test]
+fn the_help_topics_dialog_matches_the_191_capture() {
+    let Some(install) = install() else {
+        return;
+    };
+    let Some(dir) = oracle_dir("SIMS_HELP_TOPICS_ORACLE", DEFAULT_HELP_TOPICS_ORACLE) else {
+        eprintln!("skipping: no Help Topics capture");
+        return;
+    };
+    let (width, height, want) = load_png(&dir, "help-topics-house-panel.png");
+    let ui = UiGraphics::open(&install).expect("open UIGraphics");
+    let art = Art::load_with_optional(
+        &ui,
+        US_ENGLISH,
+        &sims_ui::dialog::RESOURCES,
+        &sims_ui::help::RESOURCES,
+    )
+    .expect("load the dialog art");
+    let topics = sims_ui::help::Topic::load(&install, US_ENGLISH).expect("help topics");
+    let labels = sims_ui::dialog::Labels::load(&install).expect("labels");
+    let mut dialog = sims_ui::help::HelpDialog::new(topics, labels.label(1), &art);
+    dialog.open();
+    let layout = dialog.layout([800, 600]);
+    assert_eq!(
+        layout.panel,
+        sims_ui::frame::Rect::new(111, 101, 577, 398),
+        "the original's bounds"
+    );
+    let mut frame = Frame::from_rgb(width as u32, height as u32, want.clone()).expect("frame");
+    frame.fill(layout.panel, [255, 0, 255]);
+    dialog.draw(&mut frame, &art);
+    let got = frame.rgb();
+    let rect = layout.panel;
+    let mut differ = 0;
+    for y in rect.y..rect.y + rect.height {
+        for x in rect.x..rect.x + rect.width {
+            let at = y as usize * width + x as usize;
+            differ += usize::from(pack_565(got[at]) != pack_565(want[at]));
+        }
+    }
+    assert!(
+        differ <= 16,
+        "{differ} of {} pixels differ as RGB565",
+        rect.width * rect.height
+    );
+}

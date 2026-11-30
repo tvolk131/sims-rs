@@ -45,6 +45,7 @@ pub mod dialog_timer;
 pub mod family_bin;
 pub mod font;
 pub mod frame;
+pub mod help;
 pub mod house;
 pub mod household;
 pub mod hud;

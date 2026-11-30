@@ -498,6 +498,7 @@ pub struct Game {
     purchased_shop_items: BTreeSet<String>,
     /// Native paginated Spellbook (kind 12) & Cookbook (kind 15) reference modal.
     book_dialog: ReferenceBookDialog,
+    help_dialog: Option<sims_ui::help::HelpDialog>,
     book_art: Option<Art>,
     book_strings: Option<BookStrings>,
     book_snapshot: Option<ReferenceBookSnapshot>,
@@ -890,6 +891,7 @@ mod commands;
 mod coop_shell;
 mod dialogs;
 mod drawing;
+mod help_dialog;
 mod highlights;
 mod opening;
 mod pointer;

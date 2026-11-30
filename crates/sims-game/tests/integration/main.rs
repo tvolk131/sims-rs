@@ -12,6 +12,7 @@ mod coop_soak;
 mod dialog_timer;
 mod downtown_arrival;
 mod goth;
+mod help;
 mod magic_town_arrival;
 mod native_hotkeys;
 mod neighborhood_shell;

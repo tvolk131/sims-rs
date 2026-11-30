@@ -406,6 +406,7 @@ impl HudStatic {
                     .chain(&options::HELP_RESOURCES)
                     .chain(&camera::RESOURCES)
                     .chain(&camera::HELP_RESOURCES)
+                    .chain(&sims_ui::help::RESOURCES)
                     .chain(&[
                         options::id::SAVE_CARD,
                         sims_ui::neighborhood::art_id::POPUP_TILER,
@@ -998,6 +999,11 @@ impl Hud {
     /// The Build Mode catalog, once loaded.
     pub fn build_catalog(&self) -> Option<&BuildCatalog> {
         self.build_catalog.as_ref()
+    }
+
+    /// The standard OK label (`STR# 142` entry 1), if the install has it.
+    pub fn ok_label(&self) -> Option<&str> {
+        self.labels.label(1)
     }
 
     /// Install handle owned by the HUD (used for lazy `RoofCatalog` and shop strings).
@@ -2375,6 +2381,10 @@ impl Hud {
             // starts the whole 40 s (`0x524a13`).
             self.auto_answer.restart(self.last_clock_us);
         }
+    }
+
+    pub(crate) fn delay_auto_answer(&mut self, elapsed_us: u64) {
+        self.auto_answer.delay(elapsed_us);
     }
 
     /// Whether the simulation dialog shown has its 40 s timer running.
