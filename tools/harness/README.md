@@ -371,7 +371,10 @@ How the checks work (the addresses are in `input.py`):
   window keeping its items. The step waits for the picker's window or
   entries to change, logs that `pie`, and the next `choose` picks from it.
   `choose @N` picks the N-th item (from 0), for a submenu whose labels are
-  not known ahead; the logged pie names it.
+  not known ahead; the logged pie names it. A pie menu is built across a few
+  updates, so a menu read that follows an unset or unmapped pointer logs
+  `menu_unreadable` and is retried on the next update (up to 10 times before
+  failing the step).
 - **Confirming.** capture.py logs the chosen action at the pie menu's queue
   call (`0x48ddcb`) and reads the result and the assigned UID at its return
   (`0x48ddd0`). `expect-queued` checks the first push on the requested
@@ -432,8 +435,9 @@ outcome. The other
 rows log the steps, each guest command and when it ended, the hover
 readings and the pie menus.
 
-**Unverified.** The projection was checked only in the house's starting
-view (zoom 1, no rotation). The dialog, panel and catalog places
+**Unverified.** Projection rotates by `0x6f00dc` on the 64x64 tile array
+(`0x407704`), but does not subtract terrain elevation or upper-floor height
+(aiming confirms through the picker). The dialog, panel and catalog places
 are fixed in the scenario, not read from the screen. What the catalog shows
 depends on the panel's last state: after a fresh boot, Seating opens on
 chairs. A press that lands on the wrong spot of the buy panel can sell an

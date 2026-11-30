@@ -93,6 +93,7 @@ class Game:
         self.pies = [m.alloc(0x1a0), m.alloc(0x1a0)]
         m.put_words(self.panel + 0xdc, *self.pies)
         m.put_words(inp.VIEW_ZOOM, 1)
+        m.put_words(inp.VIEW_ROTATION, 0)
         m.put_words(inp.VIEW_X0, 368, -130)
 
     def add_object(self, oid, position, person=False, selected=False):
@@ -228,6 +229,31 @@ class GeometryTest(unittest.TestCase):
         self.assertEqual(inp.project([0x2a8, 0x2b8], view), (368 + 16 * (43.5 - 42.5), -130 + 8 * 86))
         self.assertEqual(inp.project([16, 16], dict(zoom=2, x0=0, y0=0)), (0, 32))
 
+    def test_project_rotates_all_four_quarter_turns(self):
+        # Fine position (b=+0xf4, a=+0xf8) = (200, 760); m = 64 * 16 = 1024.
+        self.assertEqual(inp.rotate_fine(760, 200, 0), (760, 200))
+        self.assertEqual(inp.rotate_fine(760, 200, 1), (824, 760))
+        self.assertEqual(inp.rotate_fine(760, 200, 2), (264, 824))
+        self.assertEqual(inp.rotate_fine(760, 200, 3), (200, 264))
+        self.assertEqual(inp.rotate_fine(760, 200, 4), (760, 200))
+        # Four quarter-turn views rotating around fine center (b=472, a=512) -> screen (400, 251).
+        views = [
+            dict(zoom=1, rotation=0, x0=360, y0=-241),
+            dict(zoom=1, rotation=1, x0=360, y0=-281),
+            dict(zoom=1, rotation=2, x0=440, y0=-281),
+            dict(zoom=1, rotation=3, x0=440, y0=-241),
+        ]
+        for view in views:
+            self.assertEqual(inp.project([472, 512], view), (400, 251))
+        # Check an off-center object across all four rotations at zoom 1.
+        self.assertEqual(inp.project([200, 760], dict(zoom=1, rotation=1, x0=144, y0=-391)), (208, 401))
+        self.assertEqual(inp.project([200, 760], dict(zoom=1, rotation=2, x0=440, y0=-281)), (-120, 263))
+        self.assertEqual(inp.project([200, 760], dict(zoom=1, rotation=3, x0=440, y0=-241)), (376, -9))
+        # Half-pixel Y at zoom 1 uses Euclidean floor division (matching Camera::project_fine).
+        self.assertEqual(inp.project([201, 760], dict(zoom=1, rotation=1, x0=-3, y0=0)), (60, 791))
+        self.assertEqual(inp.project([1, 0], dict(zoom=1, rotation=0, x0=0, y0=0)), (-1, 0))
+        self.assertEqual(inp.project([-1, 0], dict(zoom=1, rotation=0, x0=0, y0=0)), (1, -1))
+
     def test_aim_points_start_above_the_anchor_and_scale_with_zoom(self):
         near = inp.aim_points(100, 200, 1)
         self.assertEqual(near[0], (100, 192))
@@ -260,7 +286,7 @@ class ReadTest(unittest.TestCase):
         g.add_object(21, [0x198, 0x198], person=True, selected=True)
         g.hover(173)
         self.assertEqual(inp.read_hover(g.m), 173)
-        self.assertEqual(inp.read_view(g.m), dict(zoom=1, x0=368, y0=-130))
+        self.assertEqual(inp.read_view(g.m), dict(zoom=1, rotation=0, x0=368, y0=-130))
         self.assertEqual(inp.find_object(g.m, g.sim, 173), bench)
         self.assertEqual(inp.find_object(g.m, g.sim, 5), 0)
         self.assertEqual(inp.object_position(g.m, bench), [0x1a8, 0x198])
@@ -586,6 +612,389 @@ class RunnerTest(RunnerBase):
         self.tick_until(r, lambda: self.rows('wrong_menu'))
         self.assertEqual(self.rows('pie')[-1]['entries'][0]['label'], 'Go Here')
         self.assertEqual(self.rows('wrong_menu')[0]['targets'], [29])
+
+    def entry_words(self, i=0):
+        """The address of the picker's entry i (its label words, its action at +0x24)."""
+        m = self.g.m
+        return m.word(m.word(self.g.picker + 0x58)) + 0x28 * i
+
+    def test_click_object_rereads_a_half_built_menu(self):
+        g = self.g
+        g.hover(173)
+        r = self.runner('click-object 173\nwait 1')
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        entry = self.entry_words()
+        label = g.m.words(entry, 2)
+        g.m.put_words(entry, 0x80000000, 0x80000010)  # the label is not set yet: its page is unmapped
+        self.tick(r, 4)
+        self.assertIsNone(r.failed)
+        self.assertTrue(self.rows('menu_unreadable'))
+        self.assertIn('0x80000000', self.rows('menu_unreadable')[0]['error'])
+        self.assertFalse(self.rows('pie'))
+        g.m.put_words(entry, *label)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['label'], 'Sit')
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['action']['target'], 173)
+
+    def test_click_object_rereads_an_action_not_yet_set(self):
+        g = self.g
+        g.hover(173)
+        r = self.runner('click-object 173\nwait 1')
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        entry = self.entry_words()
+        action = g.m.word(entry + 0x24)
+        g.m.put_words(entry + 0x24, 0x111)  # a pointer below 0x10000, as a half-built entry held one
+        self.tick(r, 3)
+        self.assertIsNone(r.failed)
+        g.m.put_words(entry + 0x24, action)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['action']['target'], 173)
+
+    def test_choose_rereads_a_half_built_pie_window(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        item = g.m.word(g.pies[0] + 0x190)
+        label = g.m.words(item, 2)
+        g.m.put_words(item, 0x2d6f3000, 0x2d6f3008)  # the item's label is not set yet
+        r = self.runner('choose Sit\nwait 1')
+        self.tick(r, 3)
+        self.assertIsNone(r.failed)
+        g.m.put_words(item, *label)
+        g.highlight(0)
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        self.assertIsNone(r.failed)
+
+    def test_a_menu_that_stays_unreadable_fails_the_step(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        g.m.put_words(self.entry_words(), 0x53550000, 0x53550008)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick_until(r, lambda: r.finished, most=40)
+        self.assertIn('0x53550000', r.failed)
+        self.assertEqual(len(self.rows('menu_unreadable')), inp.MENU_SETTLE_UPDATES)
+
+    def test_choose_wakes_on_push_and_dialog_while_menu_is_unreadable(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        g.highlight(0)
+        r = self.runner('choose Sit\nanswer-dialog 400 378\nwait 1')
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        # Menu entries become unreadable while teardown runs; before the next update returns,
+        # the choice pushes an action and opens a modal dialog (blocking lot updates).
+        g.m.put_words(self.entry_words(), 0x53550000, 0x53550008)
+        self.tick(r, 1)
+        self.assertTrue(self.rows('menu_unreadable'))
+        self.assertIsNone(r.failed)
+        action = g.m.alloc(0x44)
+        g.m.put_words(action + 4, self.person, self.bench)
+        r.on_queue_push(self.update + 1, False, g.m, dict(edi=self.person, esi=action, ebp=0x80000))
+        r.on_dialog('dialog_show', self.update + 1)
+        # choose must return on the dialog stop so answer-dialog submits its press.
+        self.assertIn('400 378', self.last_command())
+        r.on_dialog('dialog_result', self.update + 1)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_open_submenu_rereads_a_half_built_submenu_action(self):
+        g = self.g
+        g.open_pie(['Talk...'], target=self.person, caller=self.person, submenus=('Talk...',), window=0)
+        g.highlight(0)
+        r = self.runner('choose Talk...\nwait 1')
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        # Stale action pointer on the old parent menu while waiting must not trigger menu_unreadable.
+        g.m.put_words(self.entry_words() + 0x24, 0x111)
+        self.tick(r, 2)
+        self.assertFalse(self.rows('menu_unreadable'))
+        # Submenu opens in the other window with its action pointer not set yet.
+        g.open_pie(['Chat'], target=self.person, caller=self.person, window=1)
+        entry = self.entry_words()
+        action = g.m.word(entry + 0x24)
+        g.m.put_words(entry + 0x24, 0x222)
+        self.tick(r, 3)
+        self.assertIsNone(r.failed)
+        self.assertTrue(self.rows('menu_unreadable'))
+        self.assertFalse(self.rows('pie'))
+        g.m.put_words(entry + 0x24, action)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['label'], 'Chat')
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['action']['target'], 21)
+
+    def test_click_object_aims_with_camera_rotation(self):
+        g = self.g
+        g.m.put_words(inp.VIEW_ROTATION, 1)
+        g.m.put_words(inp.VIEW_X0, 144, -391)
+        booth = g.add_object(36, [200, 760])
+        g.hover(36)
+        r = self.runner('click-object 36')
+        self.tick(r, 1)
+        move = self.rows('command')[0]
+        self.assertEqual(move['anchor'], [208, 401])
+        self.assertEqual((move['x'], move['y']), inp.clamp(inp.aim_points(208, 401, 1)[0]))
+        g.open_pie(['Call'], target=booth, caller=self.person)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_choose_waits_for_matching_entries_before_using_submenu_flag(self):
+        g = self.g
+        # Pie window 1 shows leaf 'Sit', while picker entries still hold stale submenu 'Talk...'.
+        g.open_pie(['Sit'], target=self.bench, caller=self.person, window=1)
+        leaf_vec = g.m.word(g.picker + 0x58)
+        g.open_pie(['Talk...'], target=self.person, caller=self.person, submenus=('Talk...',), window=0)
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        r = self.runner('choose Sit\nanswer-dialog 400 378\nwait 1')
+        self.tick(r, 3)
+        self.assertIsNone(r.failed)
+        self.assertFalse(self.agent.commands)  # did not misclassify 'Sit' as a submenu
+        # Picker entries catch up to the visible leaf menu.
+        g.m.put_words(g.picker + 0x58, leaf_vec)
+        g.highlight(0)
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        action = g.m.alloc(0x44)
+        g.m.put_words(action + 4, self.person, self.bench)
+        r.on_queue_push(self.update + 1, False, g.m, dict(edi=self.person, esi=action, ebp=0x80000))
+        r.on_dialog('dialog_show', self.update + 1)
+        self.assertIn('400 378', self.last_command())
+        r.on_dialog('dialog_result', self.update + 1)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_choose_fails_when_pie_never_matches_picker_entries(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person, window=1)
+        g.open_pie(['Talk...'], target=self.person, caller=self.person, submenus=('Talk...',), window=0)
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        r = self.runner('choose Sit')
+        self.tick_until(r, lambda: r.finished, most=70)
+        self.assertIn('does not match', r.failed)
+        self.assertFalse(self.agent.commands)
+
+    def test_malformed_vector_and_zeroed_label_retry_instead_of_false_close(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        # Zeroed item label header retries instead of failing with empty label ''.
+        item = g.m.word(g.pies[0] + 0x190)
+        item_label = g.m.words(item, 2)
+        g.m.put_words(item, 0, 0)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick(r, 2)
+        self.assertIsNone(r.failed)
+        self.assertTrue(self.rows('menu_unreadable'))
+        g.m.put_words(item, *item_label)
+        g.highlight(0)
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        # Malformed entry vector (end < begin) retries instead of reporting false closure.
+        vec = g.m.word(g.picker + 0x58)
+        begin, end = g.m.words(vec, 2)
+        g.m.put_words(vec, end, begin)
+        before_misses = len(self.rows('menu_unreadable'))
+        self.tick(r, 2)
+        self.assertFalse(r.finished)
+        self.assertIsNone(r.failed)
+        self.assertGreater(len(self.rows('menu_unreadable')), before_misses)
+        # Genuine empty vector (begin == end == 0) closes the menu cleanly.
+        g.m.put_words(vec, 0, 0)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_alternating_unreadable_menu_respects_wait_budget(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        items_begin, items_end = g.m.words(g.pies[0] + 0x190, 2)
+        r = self.runner('choose Sit')
+        # Alternate between malformed pie items (unreadable) and empty pie items (readable, unready).
+        for step in range(70):
+            if step % 2 == 0:
+                g.m.put_words(g.pies[0] + 0x190, items_end, items_begin)
+            else:
+                g.m.put_words(g.pies[0] + 0x190, 0, 0)
+            self.tick(r, 1)
+            if r.finished:
+                break
+        self.assertTrue(r.finished)
+        self.assertLessEqual(self.update, 62)
+
+    def test_choose_rereads_on_final_retry_update(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        g.highlight(0)
+        r = self.runner('choose Sit')
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        # step 0 already ran at mouseup; advance through steps 1..198.
+        self.tick(r, 198)
+        self.assertFalse(r.finished)
+        # On step 199 (the last retryable check), entries are unreadable -> logs menu_unreadable and waits.
+        g.m.put_words(self.entry_words(), 0x53550000, 0x53550008)
+        self.tick(r, 1)
+        self.assertFalse(r.finished)
+        self.assertEqual(len(self.rows('menu_unreadable')), 1)
+        # On the promised retry update (step 200), the menu closes -> choose succeeds.
+        g.close_pie()
+        self.tick(r, 1)
+        self.assertTrue(r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_press_entry_refuses_same_label_replacement_menu(self):
+        g = self.g
+        other = g.add_object(29, [0x1a8, 0x198])
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick_until(r, lambda: 'mousemove' in self.last_command())
+        # Another menu with the exact same label replaces it while the move settles.
+        g.open_pie(['Sit'], target=other, caller=self.person)
+        g.highlight(0)
+        self.tick_until(r, lambda: r.finished, most=100)
+        self.assertIn('not highlighted', r.failed)
+        self.assertFalse(any('mousedown' in c for c in self.agent.commands))
+
+    def test_press_entry_refuses_in_place_target_change(self):
+        g = self.g
+        other = g.add_object(29, [0x1a8, 0x198])
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        action = g.m.word(self.entry_words() + 0x24)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick_until(r, lambda: 'mousemove' in self.last_command())
+        # Same pie pointer, same vector, same action pointer, but target mutated in place.
+        g.m.put_words(action + 8, other)
+        g.highlight(0)
+        self.tick_until(r, lambda: r.finished, most=100)
+        self.assertIn('not highlighted', r.failed)
+        self.assertFalse(any('mousedown' in c for c in self.agent.commands))
+
+    def test_open_submenu_wakes_on_push_and_dialog_for_same_label_leaf(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person, submenus=('Sit',))
+        g.highlight(0)
+        r = self.runner('choose Sit\nanswer-dialog 400 378\nwait 1')
+        self.tick_until(r, lambda: 'mouseup' in self.last_command())
+        # The visible item was actually a leaf: it pushes an action and opens a modal dialog.
+        action = g.m.alloc(0x44)
+        g.m.put_words(action + 4, self.person, self.bench)
+        r.on_queue_push(self.update + 1, False, g.m, dict(edi=self.person, esi=action, ebp=0x80000))
+        r.on_dialog('dialog_show', self.update + 1)
+        self.assertIn('400 378', self.last_command())
+        r.on_dialog('dialog_result', self.update + 1)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_read_pie_falls_back_to_second_window_when_first_is_malformed(self):
+        g = self.g
+        g.open_pie(['Sit'], target=self.bench, caller=self.person, window=1)
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, 0)  # picker names neither window
+        # First window has malformed reversed bounds; second window holds a valid menu.
+        g.m.put_words(g.pies[0] + 0x190, 0x200028, 0x200000)
+        pie = inp.read_pie(g.m)
+        self.assertIsNotNone(pie)
+        self.assertEqual(pie['pointer'], g.pies[1])
+        self.assertEqual([it['label'] for it in pie['items']], ['Sit'])
+        # If the second window is empty too, the first window's malformed bounds raise MemoryError.
+        g.m.put_words(g.pies[1] + 0x190, 0, 0)
+        with self.assertRaises(MemoryError):
+            inp.read_pie(g.m)
+
+    def test_click_object_rereads_a_zero_action_pointer(self):
+        g = self.g
+        wrong = g.add_object(29, [0x1a8, 0x198])
+        g.hover(173)
+        r = self.runner('click-object 173\nwait 1')
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        # Menu for the wrong object opens with its leaf action pointer temporarily zero.
+        g.open_pie(['Go Here'], target=wrong, caller=self.person)
+        entry = self.entry_words()
+        action = g.m.word(entry + 0x24)
+        g.m.put_words(entry + 0x24, 0)
+        self.tick(r, 3)
+        self.assertIsNone(r.failed)
+        self.assertTrue(self.rows('menu_unreadable'))
+        self.assertFalse(self.rows('pie'))  # did not accept empty target set
+        # Action resolves to wrong object -> wrong_menu logged and Escape pressed.
+        g.m.put_words(entry + 0x24, action)
+        self.tick_until(r, lambda: 'Escape' in self.last_command())
+        self.assertEqual(self.rows('wrong_menu')[0]['targets'], [29])
+        g.close_pie()
+        self.tick_until(r, lambda: sum('mousedown' in c for c in self.agent.commands) == 2)
+        g.open_pie(['Sit'], target=self.bench, caller=self.person)
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+        self.assertEqual(self.rows('pie')[-1]['entries'][0]['action']['target'], 173)
+
+    def test_same_label_submenu_waits_for_both_window_and_entries(self):
+        g = self.g
+        r = self.runner('choose Talk...\nchoose Talk...\nwait 1')
+        self.open_talk(r)
+        parent_vec = g.m.word(g.picker + 0x58)
+        # Submenu has the exact same labels as the parent (but Talk... is now a leaf in window 1).
+        g.open_pie(['Dance...', 'Talk...'], target=self.bench, caller=self.person, window=1)
+        sub_vec = g.m.word(g.picker + 0x58)
+        # Race 1: new entries published while parent window (window 0) is still active.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[0])
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        self.assertEqual(sum('mousedown' in c for c in self.agent.commands), 1)
+        # Race 2: submenu window (window 1) active while parent entries are still published.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        g.m.put_words(g.picker + 0x58, parent_vec)
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        # Both submenu window and submenu entries in place -> first choose finishes, second presses window 1.
+        g.m.put_words(g.picker + 0x58, sub_vec)
+        self.tick_until(r, lambda: len(self.rows('step')) > 2)
+        g.highlight(1)
+        self.tick_until(r, lambda: sum('mousedown' in c for c in self.agent.commands) == 2)
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_press_entry_survives_briefly_shortened_menu(self):
+        g = self.g
+        g.open_pie(['Dance', 'Sit'], target=self.bench, caller=self.person)
+        vec = g.m.word(g.picker + 0x58)
+        entries_begin, entries_end = g.m.words(vec, 2)
+        items_begin, items_end = g.m.words(g.pies[0] + 0x190, 2)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick_until(r, lambda: 'mousemove' in self.last_command())
+        # Briefly shorten both entries and items to 1 element while moving to item 1.
+        g.m.put_words(vec, entries_begin, entries_begin + 0x28)
+        g.m.put_words(g.pies[0] + 0x190, items_begin, items_begin + 0x28)
+        self.tick(r, 1)
+        self.assertIsNone(r.failed)
+        # Full 2-element menu returns and highlights item 1 -> presses cleanly.
+        g.m.put_words(vec, entries_begin, entries_end)
+        g.m.put_words(g.pies[0] + 0x190, items_begin, items_end)
+        g.highlight(1)
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_paged_parent_same_label_submenu_waits_for_window_switch(self):
+        g = self.g
+        # Paged parent shows only ['Talk...'] (first=1) in window 0.
+        g.open_pie(['Invite Downtown', 'Talk...'], target=self.bench, caller=self.person,
+                   submenus=('Talk...',), window=0, first=1)
+        r = self.runner('choose Talk...\nchoose Talk...\nwait 1')
+        self.tick(r, 2)
+        g.highlight(0)
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        self.tick(r, 3)
+        # Submenu has only ['Talk...'] (first=0) in window 1, but parent window 0 stays active briefly.
+        g.open_pie(['Talk...'], target=self.bench, caller=self.person, window=1, first=0)
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[0])
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        self.assertEqual(sum('mousedown' in c for c in self.agent.commands), 1)
+        # Switching active pie to window 1 completes step 0 and lets step 1 press window 1.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        self.tick_until(r, lambda: len(self.rows('step')) > 2)
+        g.highlight(0)
+        self.tick_until(r, lambda: sum('mousedown' in c for c in self.agent.commands) == 2)
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
 
     def test_choose_presses_only_the_item_it_moved_to(self):
         g = self.g

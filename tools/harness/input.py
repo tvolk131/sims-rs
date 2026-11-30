@@ -77,9 +77,10 @@ Ghidra on the decrypted image and checked in the running game):
   the walls-down flag and +0x49 the cutaway flag (`read_camera`). 0x4b3c88 puts a tile (a, b, level) at
   x = (a - b) * (8 << zoom) + x0, y = (a + b) * (4 << zoom) + y0, minus a
   level height above level 1. An object's position is at +0xf4 and +0xf8
-  in sixteenths of a tile; a = (+0xf8) / 16, b = (+0xf4) / 16.
-  **Unverified:** rotation. The formula was checked only in the house's
-  starting view; aiming always confirms through the picker.
+  in sixteenths of a tile; a = (+0xf8) / 16, b = (+0xf4) / 16, rotated on
+  the 64x64 tile array (0x407704) by the quarter turns at 0x6f00dc.
+  Terrain elevation and upper-floor height are not subtracted here; aiming
+  always confirms through the picker.
 - The lot (the lot update's ecx at entry, ebx at return): +0x36 the mode
   (0 live, 1 build, 2 buy), +0x90 the budget, signed, +0xb0 the registry,
   whose +0x18..+0x1c are the object slots. In build and buy modes the lot
@@ -230,6 +231,12 @@ def move_command(x, y, window=WINDOW):
 # HOLD_UPDATES - 1 whole updates run with the button down.
 HOLD_UPDATES = 3
 
+# A pie menu is built over a few updates, and a read in the middle can follow
+# one of its pointers before the game has set it (an unmapped page, or an
+# address below 0x10000). Such a read is retried at the next update, up to
+# this many times, before the step fails with its error.
+MENU_SETTLE_UPDATES = 10
+
 
 def press_down_command():
     return 'xdotool mousedown 1'
@@ -288,12 +295,29 @@ def tar_digests(path):
 
 # Projection and aiming.
 
+LOT_TILES = 64  # the lot's rotation array is 64x64 tiles (0x407704)
+
+
+def rotate_fine(a, b, rotation):
+    """Rotate fine tile coordinates (a = +0xf8, b = +0xf4, 16 units per tile)
+    by quarter turns `rotation` (0..3) on the 64x64 lot array (0x407704)."""
+    m = LOT_TILES * 16
+    r = rotation & 3
+    if r == 1:
+        return m - b, a
+    if r == 2:
+        return m - a, m - b
+    if r == 3:
+        return b, m - a
+    return a, b
+
+
 def project(position, view):
     """The screen point of an object's position (the +0xf4, +0xf8 words), in the
-    house view described by view = dict(zoom, x0, y0)."""
-    b, a = position[0] / 16, position[1] / 16
+    house view described by view = dict(zoom, x0, y0[, rotation])."""
+    a, b = rotate_fine(position[1], position[0], view.get('rotation', 0))
     z = view['zoom']
-    return round((a - b) * (8 << z) + view['x0']), round((a + b) * (4 << z) + view['y0'])
+    return ((a - b) * (8 << z)) // 16 + view['x0'], ((a + b) * (4 << z)) // 16 + view['y0']
 
 
 def aim_points(x, y, zoom):
@@ -321,12 +345,16 @@ def read_string(m, p):
     """A label: three words (begin, end, capacity) of single-byte characters."""
     begin, end = m.word(p), m.word(p + 4)
     if not begin or end <= begin or end - begin > 256:
-        return ''
-    return m.read(begin, end - begin).split(b'\0')[0].decode('latin-1')
+        raise MemoryError(f'invalid label {begin:#x}..{end:#x}')
+    label = m.read(begin, end - begin).split(b'\0')[0].decode('latin-1')
+    if not label:
+        raise MemoryError(f'empty label at {begin:#x}')
+    return label
 
 
 def read_view(m):
-    return dict(zoom=m.word(VIEW_ZOOM), x0=signed(m.word(VIEW_X0)), y0=signed(m.word(VIEW_Y0)))
+    return dict(zoom=m.word(VIEW_ZOOM), rotation=m.word(VIEW_ROTATION),
+                x0=signed(m.word(VIEW_X0)), y0=signed(m.word(VIEW_Y0)))
 
 
 def wall_mode(walls_down, cutaway):
@@ -338,7 +366,7 @@ def read_camera(m):
     """The house view's camera as the game holds it: zoom, rotation, the screen
     position of tile (0, 0) (`origin`), the floor shown and the wall flags."""
     view = read_view(m)
-    out = dict(zoom=view['zoom'], rotation=m.word(VIEW_ROTATION), origin=[view['x0'], view['y0']])
+    out = dict(zoom=view['zoom'], rotation=view['rotation'], origin=[view['x0'], view['y0']])
     viewer = m.word(m.word(GAME) + 4)
     if not viewer:
         return dict(out, level=None, walls_down=None, cutaway=None, wall_mode=None)
@@ -395,6 +423,8 @@ def entry_vector(m):
 def shows_entries(pie, entries, first):
     """Whether the pie window shows these entries (from `first` on): its
     items are drawn from the picker's entries, under the same labels."""
+    if first < 0:
+        return False
     labels = [it['label'] for it in pie['items']]
     return labels == [e['label'] for e in entries[first:first + len(labels)]]
 
@@ -411,12 +441,20 @@ def read_entries(m):
     if not vec:
         return []
     begin, end = m.word(vec), m.word(vec + 4)
-    if end < begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
+    if begin == end:
+        if begin and begin < 0x10000:
+            raise MemoryError(f'invalid entry vector {begin:#x}..{end:#x}')
         return []
+    if not begin or end < begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
+        raise MemoryError(f'invalid entry vector {begin:#x}..{end:#x}')
     out = []
     for q in range(begin, end, 0x28):
+        label = read_string(m, q)
+        submenu = m.byte(q + 0x14)
         action = m.word(q + 0x24)
-        out.append(dict(label=read_string(m, q), submenu=m.byte(q + 0x14), action=action))
+        if not submenu and not action:
+            raise MemoryError(f'missing action for entry {label!r}')
+        out.append(dict(label=label, submenu=submenu, action=action))
     return out
 
 
@@ -434,19 +472,43 @@ def read_pie(m):
     active = m.word(picker(m) + PICKER_ACTIVE_PIE)
     if active and active in pies:
         pies = [active]
+    err = None
     for pie in pies:
         if not pie:
             continue
-        begin, end = m.word(pie + 0x190), m.word(pie + 0x194)
-        if not begin or end <= begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
-            continue
-        ox, oy = signed(m.word(pie + 0x13c)), signed(m.word(pie + 0x140))
-        items = []
-        for q in range(begin, end, 0x28):
-            x, y, w, h = (signed(v) for v in m.words(q + 0x18, 4))
-            items.append(dict(label=read_string(m, q), enabled=m.byte(q + 0x10), x=ox + x, y=oy + y, w=w, h=h))
-        return dict(pointer=pie, origin=[ox, oy], highlighted=signed(m.word(pie + 0xd4)), items=items)
+        try:
+            begin, end = m.word(pie + 0x190), m.word(pie + 0x194)
+            if begin == end:
+                if begin and begin < 0x10000:
+                    raise MemoryError(f'invalid pie items {begin:#x}..{end:#x}')
+                continue
+            if not begin or end < begin or (end - begin) % 0x28 or end - begin > 0x28 * 64:
+                raise MemoryError(f'invalid pie items {begin:#x}..{end:#x}')
+            ox, oy = signed(m.word(pie + 0x13c)), signed(m.word(pie + 0x140))
+            items = []
+            for q in range(begin, end, 0x28):
+                x, y, w, h = (signed(v) for v in m.words(q + 0x18, 4))
+                items.append(dict(label=read_string(m, q), enabled=m.byte(q + 0x10), x=ox + x, y=oy + y, w=w, h=h))
+            return dict(pointer=pie, origin=[ox, oy], highlighted=signed(m.word(pie + 0xd4)), items=items)
+        except MemoryError as e:
+            err = err or e
+    if err is not None:
+        raise err
     return None
+
+
+def menu_rows(m, entries):
+    """The pie's entries as logged: label, submenu flag and the action each
+    entry would push (read from the guest)."""
+    rows = []
+    for e in entries:
+        row = dict(label=e['label'], submenu=e['submenu'])
+        if e['action']:
+            row['action'] = m.action(e['action'])
+        elif not e['submenu']:
+            raise MemoryError(f'missing action for entry {e["label"]!r}')
+        rows.append(row)
+    return rows
 
 
 def find_object(m, sim, oid):
@@ -664,6 +726,9 @@ class Runner:
       hover    the object under the pointer after a move during aiming.
       pie      the pie menu after it opened or before a choice: its items
                and the picker's entries (label, submenu, action).
+      menu_unreadable  a pie-menu memory read hit an unmapped or low address
+               mid-build and will be retried at the next lot update (up to
+               MENU_SETTLE_UPDATES times before failing the step).
       queued   the action the pie menu pushed on a person, read at the push.
                `update` N means before lot update N (`in_update` false) or
                inside it (true). Replay every push (refused ones included,
@@ -1186,11 +1251,10 @@ class Runner:
             yield Fresh()
             if not (yield from self.wait_entries(200)):
                 raise StepFailed(f'no pie menu opened on object {oid}')
-            pie = yield from self.wait_pie(60)
-            entries = read_entries(self.m)  # the menu may have changed while its window filled
-            if not pie or not entries:
+            pie, entries, _, _, rows = yield from self.wait_pie(60)
+            if not pie or not entries or rows is None:
                 raise StepFailed(f'no pie menu opened on object {oid}')
-            targets = self.log_pie(pie, entries)
+            targets = self.log_pie(pie, rows)
             if not targets or oid in targets:
                 return
             self.write(kind='wrong_menu', want=oid, targets=sorted(targets))
@@ -1209,100 +1273,161 @@ class Runner:
             yield Updates(1)
         return last
 
+    def poll_menu(self, read, ready, most):
+        """Poll `read(self.m)` for at most `most` update waits until `ready(v)`
+        holds, returning `(True, v)` or `(False, last)`. A `MemoryError` from a
+        half-built pie menu logs `menu_unreadable` and retries on the next
+        update, failing after `MENU_SETTLE_UPDATES` consecutive retries or when
+        no wait remains."""
+        misses, last = 0, None
+        for step in range(most + 1):
+            try:
+                value = read(self.m)
+                misses, last = 0, value
+                if ready(value):
+                    return True, value
+            except MemoryError as e:
+                if misses == MENU_SETTLE_UPDATES or step == most:
+                    raise
+                misses += 1
+                self.write(kind='menu_unreadable', error=str(e), miss=misses)
+            if step < most:
+                yield Updates(1)
+        return False, last
+
     def wait_pie(self, most):
-        """The pie on the screen, waiting while the picker has entries but the
-        pie's window shows no items yet (it fills an update or so later)."""
-        for _ in range(most):
-            pie = read_pie(self.m)
-            if pie or not read_entries(self.m):
-                return pie
-            yield Updates(1)
-        return read_pie(self.m)
+        """Wait for the pie window to show the picker's current entries (from
+        first_shown on, with readable actions), or for the picker's entries to
+        disappear."""
+        def read_state(m):
+            pie, entries, first, vec = read_pie(m), read_entries(m), first_shown(m), entry_vector(m)
+            ready = bool(pie and entries and shows_entries(pie, entries, first))
+            rows = menu_rows(m, entries) if ready else None
+            return pie, entries, first, vec, rows
+
+        _, value = yield from self.poll_menu(
+            read_state,
+            lambda v: not v[1] or v[4] is not None,
+            most,
+        )
+        return value
 
     def wait_entries(self, most):
-        for _ in range(most):
-            entries = read_entries(self.m)
-            if entries:
-                return entries
-            yield Updates(1)
-        return []
+        ok, entries = yield from self.poll_menu(read_entries, bool, most)
+        return entries if ok else []
 
     def close_pie(self):
         yield Job('key', key_command('Escape'), key='Escape')
         yield Fresh()
-        for _ in range(200):
-            if not read_entries(self.m):
-                return
-            yield Updates(1)
-        raise StepFailed('the pie menu did not close')
+        ok, _ = yield from self.poll_menu(read_entries, lambda e: not e, 200)
+        if not ok:
+            raise StepFailed('the pie menu did not close')
 
-    def log_pie(self, pie, entries):
-        rows = []
-        for e in entries:
-            row = dict(label=e['label'], submenu=e['submenu'])
-            if e['action']:
-                row['action'] = self.m.action(e['action'])
-            rows.append(row)
+    def log_pie(self, pie, rows):
         self.write(kind='pie', items=pie and pie['items'], origin=pie and pie['origin'], entries=rows)
         return {r['action']['target'] for r in rows if 'action' in r}
 
     def step_choose(self, label):
         yield Fresh()
-        pie = yield from self.wait_pie(60)
-        entries = read_entries(self.m)
+        pie, entries, first, vector, rows = yield from self.wait_pie(60)
         if not pie or not entries:
             raise StepFailed('no pie menu is open')
+        if rows is None:
+            raise StepFailed('pie menu does not match picker entries')
         i = match_item(pie['items'], label)
         if i is None:
             raise StepFailed(f'no entry {label!r} in {[it["label"] for it in pie["items"]]}')
         pushes = len(self.pushes)
         self.push_cursor = pushes  # expect-queued looks only at what this choice pushes
-        k = i + first_shown(self.m)
-        if 0 <= k < len(entries) and entries[k]['submenu']:
-            yield from self.open_submenu(pie, i, label, entries)
+        k = i + first
+        want_action = rows[k].get('action')
+        if entries[k]['submenu']:
+            yield from self.open_submenu(pie, i, label, entries, first, vector, want_action, pushes)
             return
-        yield from self.press_entry(pie, i, label)
-        for _ in range(200):
+        yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
+        misses = 0
+        for step in range(201):
             if len(self.pushes) > pushes:  # known without reading memory (a dialog may be up)
                 return
             yield Fresh()
-            if not read_entries(self.m):
-                return
-            yield UntilPush(pushes)
+            try:
+                if not read_entries(self.m):
+                    return
+                misses = 0
+            except MemoryError as e:
+                if misses == MENU_SETTLE_UPDATES or step == 200:
+                    raise
+                misses += 1
+                self.write(kind='menu_unreadable', error=str(e), miss=misses)
+            if step < 200:
+                yield UntilPush(pushes)
         raise StepFailed(f'choosing {label!r} did nothing')
 
-    def press_entry(self, pie, i, label):
-        """Move onto the pie's item i, wait until the game highlights it, and press it."""
+    def press_entry(self, pie, i, label, entries, first, vector, want_action=None):
+        """Move onto the pie's item i, wait until the game highlights it on the
+        same menu, and press it."""
         item = pie['items'][i]
+        want_entry = entries[i + first]
         point = clamp((item['x'] + item['w'] // 2, item['y'] + item['h'] // 2))
         yield Job('move', move_command(*point, self.agent.window), x=point[0], y=point[1], entry=label)
         yield Fresh()
-        for _ in range(60):  # the game takes the move late
-            pie = read_pie(self.m)
-            if pie and pie['highlighted'] == i < len(pie['items']) and pie['items'][i]['label'] == item['label']:
-                break
-            yield Updates(1)
-        else:
-            raise StepFailed(f'entry {label!r} ({i}) is not highlighted: {pie and pie["highlighted"]}')
+
+        def read_highlight(m):
+            shown = read_pie(m)
+            if not shown or shown['pointer'] != pie['pointer']:
+                return shown, False
+            cur_entries = read_entries(m)
+            cur_first = first_shown(m)
+            cur_vec = entry_vector(m)
+            if (cur_vec != vector or cur_first != first or not shows_entries(shown, cur_entries, cur_first)
+                    or not (0 <= i + first < len(cur_entries)) or cur_entries[i + first] != want_entry):
+                return shown, False
+            if want_action is not None and m.action(cur_entries[i + first]['action']) != want_action:
+                return shown, False
+            highlighted = shown['highlighted'] == i < len(shown['items']) and shown['items'][i]['label'] == item['label']
+            return shown, highlighted
+
+        ok, last = yield from self.poll_menu(read_highlight, lambda v: v[1], 60)
+        if not ok:
+            shown = last[0] if last else None
+            raise StepFailed(f'entry {label!r} ({i}) is not highlighted: {shown and shown["highlighted"]}')
         yield from self.held_press(x=point[0], y=point[1], entry=label)
 
-    def open_submenu(self, pie, i, label, entries):
+    def open_submenu(self, pie, i, label, entries, first, vector, want_action, pushes):
         """Press the entry i that opens a submenu ("Talk...") and wait for the
         picker's entries to become the submenu's; log that pie. The next
-        `choose` picks from it. Nothing is pushed by this press."""
-        before = (pie['pointer'], entry_vector(self.m), [e['label'] for e in entries])
-        yield from self.press_entry(pie, i, label)
-        yield Fresh()
-        now = entries
-        for _ in range(200):  # the menu may be empty for a moment between the two
-            now = read_entries(self.m)
-            shown = read_pie(self.m)
-            if (now and shown and shows_entries(shown, now, first_shown(self.m))
-                    and (shown['pointer'], entry_vector(self.m), [e['label'] for e in now]) != before):
-                self.log_pie(shown, now)
+        `choose` picks from it. Nothing is pushed by this press (if a same-label
+        leaf unexpectedly pushes an action, return immediately so a modal dialog
+        is not stalled)."""
+        yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
+        misses = 0
+        last_entries = entries
+        for step in range(201):  # the menu may be empty for a moment between the two
+            if len(self.pushes) > pushes:  # known without reading memory (a dialog may be up)
                 return
-            yield Updates(1)
-        if not now:
+            yield Fresh()
+            try:
+                cur, shown, cur_first, cur_vec = (
+                    read_entries(self.m), read_pie(self.m), first_shown(self.m), entry_vector(self.m)
+                )
+                ready = bool(
+                    cur and shown and shows_entries(shown, cur, cur_first)
+                    and (shown['pointer'] != pie['pointer'] or shown['items'] != pie['items'])
+                    and (cur_vec != vector or cur != entries)
+                )
+                rows = menu_rows(self.m, cur) if ready else None
+                misses, last_entries = 0, cur
+                if rows is not None:
+                    self.log_pie(shown, rows)
+                    return
+            except MemoryError as e:
+                if misses == MENU_SETTLE_UPDATES or step == 200:
+                    raise
+                misses += 1
+                self.write(kind='menu_unreadable', error=str(e), miss=misses)
+            if step < 200:
+                yield UntilPush(pushes)
+        if not last_entries:
             raise StepFailed(f'the pie menu closed when {label!r} was chosen, and no submenu opened')
         raise StepFailed(f'choosing {label!r} did not open its submenu')
 
