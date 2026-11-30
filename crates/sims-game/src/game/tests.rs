@@ -1366,6 +1366,27 @@ fn money_shows_over_the_person_for_100_ticks() {
     game.render();
     let rect = place(&game, "$10");
     assert!(fill(&game, rect), "still the first box");
+    // Over a hidden person (object data 34) the box is kept but not drawn,
+    // and what is drawn is within the view.
+    let mut hidden = game.lot.world().clone();
+    hidden.objects.get_mut(&person).unwrap().data[34] = 1;
+    let (camera, viewport) = (game.view.camera, (800, 600));
+    let drawn = game.hud.draw_overheads(
+        &hidden,
+        &game.lot_shape,
+        &camera,
+        viewport,
+        &mut game.canvas,
+    );
+    assert!(drawn.is_empty(), "no box over a hidden person");
+    let world = game.lot.world().clone();
+    let drawn =
+        game.hud
+            .draw_overheads(&world, &game.lot_shape, &camera, viewport, &mut game.canvas);
+    assert_eq!(
+        drawn,
+        vec![[rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]]
+    );
     let wide = place(&game, "$12,345");
     assert!(
         game.canvas.pixel_rgb(wide.x as usize, wide.y as usize) != overhead::MONEY_FILL,

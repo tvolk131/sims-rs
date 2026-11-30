@@ -1334,11 +1334,12 @@ impl Hud {
     /// 100 ticks old or more, as the person's draw does (`0x437e9f`,
     /// `0x437f65`; the clock read as unsigned, so a clock gone back drops
     /// them too). A box whose person is gone, or whose ID now holds
-    /// another object, is dropped; one whose person is off the lot or on a
-    /// level above the view's is kept, not drawn. Each box is made as a
+    /// another object, is dropped; one whose person is hidden (object data
+    /// 34, which the people's draw skips), off the lot or on a level above
+    /// the view's is kept, not drawn. Each box is made as a
     /// surface of its own (`0x4d322c`) and copied onto the house view,
     /// clipped to `viewport` (`0x49b994` clips to the view). Returns the
-    /// rectangles drawn.
+    /// rectangles of the pixels written.
     pub fn draw_overheads(
         &mut self,
         world: &World,
@@ -1363,14 +1364,15 @@ impl Hud {
                 continue;
             };
             let [x, y, level] = person.position;
-            if x < 0 || y < 0 || level > camera.level {
+            let hidden = person.data.get(HIDDEN).is_some_and(|&w| w != 0);
+            if hidden || x < 0 || y < 0 || level > camera.level {
                 continue;
             }
             let [px, py] = sims_render::object_screen(camera, lot, person.position);
             let point = [px + overhead::POINT_RIGHT, py];
             let rect = shown.text.rect(font, point, camera.zoom.level());
             let surface = shown.text.surface(font);
-            let mut any = false;
+            let mut drawn_rect: Option<sims_render::canvas::Rect> = None;
             for sy in 0..rect.height {
                 for sx in 0..rect.width {
                     let (cx, cy) = (rect.x + sx, rect.y + sy);
@@ -1380,13 +1382,17 @@ impl Hud {
                     if let Some(rgb) = surface.pixel(sx, sy) {
                         canvas.color[cy as usize * canvas.width + cx as usize] =
                             sims_render::pack_rgb(rgb);
-                        any = true;
+                        let r = drawn_rect.get_or_insert([cx, cy, cx + 1, cy + 1]);
+                        *r = [
+                            r[0].min(cx),
+                            r[1].min(cy),
+                            r[2].max(cx + 1),
+                            r[3].max(cy + 1),
+                        ];
                     }
                 }
             }
-            if any {
-                drawn.push([rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]);
-            }
+            drawn.extend(drawn_rect);
         }
         drawn
     }
@@ -4381,8 +4387,10 @@ impl PerformanceBlink {
     }
 }
 
-/// What the live panel's selection hook (`0x51c5a6`) last saw: whether
-/// the game was in live mode, and the person selected.
+/// Object data 34: nonzero for an object not drawn (the people's draw
+/// skips it, as `sims_render` does).
+const HIDDEN: usize = 34;
+
 /// A box shown over a person: its text, and the simulator's clock when it
 /// was made (`[entry + 0x14]`, `0x4d34b1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4393,6 +4401,8 @@ struct Shown {
     guid: u32,
 }
 
+/// What the live panel's selection hook (`0x51c5a6`) last saw: whether
+/// the game was in live mode, and the person selected.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SignHook {
     live: bool,

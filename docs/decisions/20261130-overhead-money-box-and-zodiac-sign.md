@@ -155,10 +155,13 @@ live frame after the selected person changes. A press on a portrait runs
 it at once, before any tick, as `0x51bd8f` does.
 
 The write is made between updates, as the interface makes it, and is no
-order. Only one behavior in all the game's files reads data 70: an
-expansion object's script, which copies its user's word. So the strict
-pins cannot see it. In co-op the write is skipped, since it would change
-one peer's world and not the others'.
+order. It does change the world, so a world drawn in live mode differs
+from one never drawn: its hash and its save hold the sign, as the
+original's would. Only one behavior in all the game's files reads data
+70: an expansion object's script, which copies its user's word. The
+strict pins step the lot without the interface, and check the tick and
+the random streams, so they do not see the write. In co-op the write is
+skipped, since it would change one peer's world and not the others'.
 
 ## Tests
 
@@ -173,6 +176,8 @@ one peer's world and not the others'.
   - the box shows over the selected Sim;
   - a second amount within 100 ticks leaves the first in the box;
   - a sound kind shows nothing;
+  - over a hidden Sim the box is kept but not drawn, and the rectangle
+    returned is the one drawn;
   - the box is gone 100 ticks on;
   - at exactly 100 ticks a new amount is still refused and the box is
     then dropped, and one tick later a new amount shows.
@@ -197,14 +202,24 @@ one peer's world and not the others'.
   drawn after the person in the lot's order covers it. The port draws
   every box over the lot and the people. No scene shows a box behind an
   object.
-- **Where a box is not drawn.** A box whose person is off the lot or on a
-  level above the view's is kept but not drawn. It is not known whether
-  the original's person draw runs there.
+- **Where a box is not drawn.** A box whose person is hidden (object data
+  34), off the lot, or on a level above the view's is kept but not drawn,
+  as the people's draw skips them. It is not known whether the original's
+  person draw runs there.
+- **IDs reused within an update.** A box keeps its person's GUID, so an
+  ID taken by another object after the box was made drops it. A person
+  removed and replaced at the same ID within one update, or by the same
+  character, keeps the box.
 - **The clock's tick.** The box's age is read from the world after the
   update that made it. The original reads its clock inside the person's
   tick. Whether these differ by one tick is not checked: the capture's
   screenshots around the end of a box are 20 or more ticks apart.
 - **The sound kind** (-20000 up to -10000) still fails the tick.
+- **The hook's sampling.** The port tells a run of the hook by the mode
+  and the selected person each frame, and at a portrait press. So a press
+  on the portrait of the person already selected, and a trip out of live
+  mode and back between two frames, do not run it again. That matters
+  only if a script clears data 70 in between.
 - **Signs the port does not write:**
   - for a member of the family who is not on the lot (`0x4ea693`, into
     the neighbor's record);
