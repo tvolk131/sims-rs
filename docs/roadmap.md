@@ -2722,6 +2722,46 @@ Progress:
       | `pet-kitchen` | 99.44% | 99.92% → 99.94% |
       | `pet-groceries` | 99.60% → 99.61% | 99.23% → 99.28% |
       | `pet-plate` | 99.37% | 99.33% → 99.35% |
+  - Batch 40:
+    - #576 adds the pets' second need-bar set (`+0x134`), splits
+      `cSimsFramework::OnIdle` (`0x604ae6` → `0x5d5e49`) pre-tick
+      interface update from post-tick draw with latched `[esi + 0x194]`
+      meters, ports `0x513c39` meter rounding and `f32` color mixing,
+      and folds `OBJECT_COLUMN = 1` into `sims_render::object_screen`.
+      16 scenes improve (>3,800 pixels total), five scenes reach
+      100.00% panel match (`pet-dog-near-1`, `pet-dog-near-3`,
+      `pet-kitchen`, `pet-plate`, and lot 26 after the outfit), eight of
+      the twelve framed Needs-panel scenes reach 0 Needs-panel differing
+      pixels (`night-interior-1`, `panel-needs-exact`, `pet-groceries`,
+      and the five 100.00% scenes), surface/objects/people floors are
+      unchanged across all 28 scenes, and the help window stays at 0
+      differing pixels:
+
+      | scene | frame | panel |
+      |---|---:|---:|
+      | `lot96-fair-1016` | 99.82% | 99.92% → 99.93% |
+      | `lot96-vendor-1031` | 99.54% → 99.61% | 99.65% → 99.95% |
+      | `lot96-vendor-1046` | 99.43% → 99.45% | 99.43% → 99.53% |
+      | `home-1002-after-portal` | 99.53% → 99.55% | 99.74% → 99.82% |
+      | lot 21, near | 99.88% → 99.87% | 99.98% → 99.97% |
+      | lot 21, near 2 | 99.79% → 99.88% | 99.51% → 99.97% |
+      | lot 26, after the outfit | 99.81% → 99.95% | 99.60% → 100.00% |
+      | home after the return | 99.86% | 99.67% → 99.68% |
+      | `night-interior-1` | 99.67% → 99.71% | 99.82% → 99.99% |
+      | `pie-open-a` | 99.13% → 99.28% | 99.25% → 99.97% |
+      | `panel-needs-exact` | 99.14% → 99.17% | 99.87% → 99.99% |
+      | `pet-dog-near-1` | 97.56% → 97.68% | 99.44% → 100.00% |
+      | `pet-dog-near-3` | 97.65% → 97.78% | 99.39% → 100.00% |
+      | `pet-kneel` | 99.57% → 99.63% | 99.66% → 99.97% |
+      | `pet-kitchen` | 99.44% → 99.45% | 99.94% → 100.00% |
+      | `pet-groceries` | 99.61% → 99.66% | 99.28% → 99.51% |
+      | `pet-plate` | 99.37% → 99.51% | 99.35% → 100.00% |
+
+      Lot 21, near takes an intentional −0.01% floor adjustment (+9 px
+      in one Energy arrow slot, `DARK_RED` vs `RED`; all 8 need meters
+      match at 0 diff px) after fixing two cancelling bugs from the
+      prior baseline (truncating meters toward zero and running
+      `0x4ce390` on post-tick motives).
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5972,6 +6012,98 @@ through their public interfaces only; the simulation never depends on it.
       `MAX_STEP_MS`), `Hud::interface_frame`, `Game::interface_frame`.
       No format changes.
   - **Follow-ups:** see Next.
+- **Done (Batch 40 — pet need bars, `OnIdle` pass order, meter rounding,
+  `OBJECT_COLUMN`, cost-aware callee context drops, and non-aliasing write
+  havoc, #576–#577):**
+  - **Pet need bars, `OnIdle` pass order, meter rounding and
+    `OBJECT_COLUMN` (Game parity wave, #576,
+    `docs/decisions/20261130-pet-need-bars-pass-order-meter-rounding-and-object-column.md`):**
+    - **Pets' second bar set (`+0x134`):** `NeedsTrend` models both
+      human (`+0x128`) and pet (`+0x134`) 8-bar sets, updated and
+      pointed in lockstep (`0x51d149`, `0x51c9f4`, `0x51d694`), while
+      `draw_for(now, pet)` and `animating_for(now, pet)` advance only
+      the visible container (`0x50c2fa`).
+    - **Exact `cSimsFramework::OnIdle` (`0x604ae6` → `0x5d5e49`) pass
+      order and latched `[esi + 0x194]` meters:** splits the main-loop
+      interface pass into pre-tick `interface_update` (`0x4ce390` at the
+      previous pass's clock `T_{k-1}` and motives `U_{k-1}`) and
+      post-tick `interface_draw` (`0x5d5e51` clock tick + `0x5d5eb5`
+      draw at `T_k`). Latches displayed meter integers `[esi + 0x194]`
+      resolved by pointed object ID (`0x4ea6a6([edi + 0x198])`), retains
+      them across re-pointing (`0x513aa8`) until the next sample
+      overwrites them, freezes them under an open pie menu, and hooks
+      pre-tick sampling into standalone (`Game::advance_while`), co-op
+      (`Game::advance_coop_while` via
+      `CoopController::step_next_batch_with`) and `ratchet.rs` replays,
+      with `PreparedNeedsPass` invalidation on mid-pass input changes
+      and one-shot redraw reuse inside `Game::render()`.
+    - **Meter rounding (`0x513c39`), `f32` color mix
+      (`0x5138dd`/`0x513927`) and `OBJECT_COLUMN`:** replaces `.trunc()`
+      with round-half-away-from-zero (`needs_history::meter_value`),
+      casts both `left_t` and `right_t` to `f32`, moves
+      `OBJECT_COLUMN = 1` directly into `sims_render::object_screen`
+      across rotations `0..=3` and all three zooms, and removes
+      empirical `sims_ui::overhead::POINT_RIGHT`.
+    - **Co-op snapshot restore:** `Hud::clear_needs_trend()` resets
+      histories, bars, drawn arrows, owner and latched meters (keeping
+      `interface_clock` monotonic) from both `Hud::forget()` and
+      `Game::sync_after_coop_snapshot_restore()`.
+    - New API: `needs_history::{meter_value, NeedsTrend::{pet_bars,
+      meters, draw_for, animating_for}}`, `PanelFrame::members` paired
+      with object IDs, `Controls::meters`, `Hud::{clear_needs_trend,
+      prepare_needs_trend_pass, interface_update, interface_draw,
+      interface_frame_for, needs_sample_ready}`,
+      `CoopController::step_next_batch_with`, `Game::{interface_update,
+      interface_draw}`; `sims_ui::overhead::POINT_RIGHT` removed. No
+      format changes.
+  - **Cost-aware callee context drops and non-aliasing write havoc
+    (Tracks 8 and 9, #577,
+    `docs/decisions/20261130-antics-ladder-cost-and-write-havoc.md`):**
+    - **Post-convergence `try_drop_callee_inherit` (`src/v2/decompile.rs`,
+      `src/v2/mod.rs`, `src/v2/lint.rs`):** moves caller-initiated
+      `drop_callee_inherit` out of the main fallback ladder into a
+      post-convergence strict-mode pass (`run_ladder` keeps #573's
+      one-round wait when an unproven callee drops its own `inherit`).
+      Candidate drop sets (singletons ahead of multi-callee groups) are
+      priority-ordered without hard pruning under a unified thread-local
+      RAII budget (`v2::TrialBudgetGuard`: 160 initial builds, +64
+      refund on improvement, 512 cumulative ceiling, rolling back
+      cleanly on exhaustion). Trials reset only affected trees
+      (`Plan::reset_tree` / `Plan::inherit_blocked`) and accept only
+      when finalized strict reports (`finalize_core` /
+      `strict_core_trees`) suffer no `verdict_rank` regression and
+      strictly decrease lexicographic `report_cost`; cosmetic passes run
+      once via `finish_finalize_lift`.
+    - **Non-aliasing write havoc (`src/verify/live.rs`):**
+      `Explorer::havoc_after_write` replaces blanket `havoc_shared` on
+      opaque `Expression` stores (`Loc::Opaque`), preserving
+      `Cell::Temp(_)` across non-aliasing callback-free scopes (`1, 3,
+      4, 10, 12, 14, 15, 17, 18, 19, 22, 27, 28, 29, 30, 31, 36, 37`)
+      and `Cell::Attr(_)` across those excluding stack attributes (`1,
+      22`) plus temp scopes (`11, 13`), while retaining full havoc for
+      `Global` (`6`), `Neighbor` (`24`) and unlisted scopes.
+      Literal-bounded `inc_lt`/`dec_gt` loops across opaque writes (such
+      as clothing-rack callee tree 4141) now finish under `max_steps`.
+    - **Measurements:** all 2,382 v2.8 lifts and the open pack build the
+      same bytes as `main`. Full 1,191-object relift has 0 DIFFERENT, 0
+      verdict regressions, and unchanged verdict counts:
+
+      | metric | pre-#573 (`ac3eb4e34`) | #573 (`fa82c5837`) | #577 |
+      |---|---:|---:|---:|
+      | strict raw statements | 27,144 | 17,011 | 16,757 |
+      | strict raw trees | 1,166 | 1,165 | 1,164 |
+      | strict idiomatic trees | 25,039 | 25,040 | 25,041 |
+      | behavioral raw statements | 3,008 | 2,996 | 2,987 |
+      | behavioral raw trees | 4 | 4 | 4 |
+
+      Strict vs pre-#573: 948 better, 243 unchanged, 0 worse (−10,387
+      raw statements, −2 raw trees). All 16 #573 regressions are
+      eliminated (`269 → 393 → 220`, 0 worse than pre-#573; three
+      largest `29 → 97 → 14`, `16 → 42 → 13`, `35 → 44 → 31`). Strict vs
+      #573: 73 better, 1,114 unchanged, 4 worse (all 4 still well ahead
+      of pre-#573; net −254 raw statements, −1 raw tree). Behavioral: −9
+      raw statements vs #573 (1 better, 0 worse).
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -6075,36 +6207,33 @@ through their public interfaces only; the simulation never depends on it.
         depends on its redraw history; clipping to fixed 128-row strips
         lowered twelve earlier scenes, so a model of which strip last drew
         each tile is needed;
-      - the money box over a person (#570): `POINT_RIGHT` is measured at
-        rotation 0 only; the port draws every box over the lot, where the
-        original's can be covered by an object drawn after its person;
-        whether the original draws it for a hidden, off-lot or upper-level
-        person is unknown; a person replaced at the same ID within one
-        update keeps the box; whether its age is off by one tick is not
-        checked; the sound kind still fails the tick;
+      - the money box over a person (#570): the port draws every box
+        over the lot, where the original's can be covered by an object
+        drawn after its person; whether the original draws it for a
+        hidden, off-lot or upper-level person is unknown; a person
+        replaced at the same ID within one update keeps the box; whether
+        its age is off by one tick is not checked; the sound kind still
+        fails the tick;
       - the lot 69 scenes (#568): walkers' phases (`pet-dog-near-1`
         people 2.97%; interpolation was tried again and lowered every
         scene), one- or two-step RGB565 noise across the person in the
         kitchen scenes, and the selection marker's spin phase;
-      - the needs trend arrows (#574; 41 of 136 scored needs still differ
-        across the 17 Needs-panel scenes):
-        - the pets' second bar set (`+0x134`): ours keeps one;
-          `pet-dog-near-1` now matches, while `pet-dog-near-3` still
-          differs on one need with five lit arrows and one more by a fade
-          step;
-        - the pie menu's modal loop, to replace the measured hold:
-          `pie-open-a` still differs on three needs from pre-press sample
-          ordering (a trend of 0 sets settle `+0xdd`, cleared only when
-          the bar stops drawing);
-        - frame schedules for lot 96 and the home leg after the portal;
-        - co-op snapshot restores keep the live panel's needs histories
-          and bars, so a reused object ID after restore can carry a
-          trend;
-        - press clock ordering: whether the Needs press (`0x51d694`)
-          comes after that pass's clock tick (`0x5d5e49`) is untraced
-          (press fades start up to one frame's step earlier if so);
-        - one arrow off on `night-interior-1` (one need) and
-          `panel-needs-exact` (two needs) by one slot or fade step;
+      - the needs trend arrows (#574, #576; 8 of 12 framed Needs-panel
+        scenes now match at 0 Needs-panel diff px, and 5 scenes reach
+        100.00% panel match):
+        - the pie menu's modal loop, to replace the measured `menu_open`
+          hold on `0x4ce390` (now also keeping latched `[esi + 0x194]`
+          meters frozen, raising `pie-open-a` panel match `99.25% →
+          99.97%`; capture call stacks show the modal loop running
+          through `0x48d0a3` → `0x5eba8d` instead of `0x5d6018`);
+        - unrecorded guest-CPU frame durations: the capture frame watch
+          records which updates ended with a frame, not the guest's
+          `timeGetTime()` delta on each pass, leaving 26–27 px
+          arrow-fade residuals on four framed scenes (lot 21 near, lot
+          21 near 2, `pie-open-a` and `pet-kneel`);
+        - frame schedules for lot 96 and the home leg after the portal
+          (their captures lack frame hooks, so #576's gains there come
+          from `0x513c39` meter rounding and `f32` color mixing);
         - real-time play is not checked against a real-time capture;
       - the ratchet cannot place a scene inside the funds flash's 450 ms,
         since the capture does not log the original's milliseconds clock
@@ -6133,12 +6262,9 @@ through their public interfaces only; the simulation never depends on it.
         counted again is not compared (#561);
       - after the return, the original's panel funds read $0
         (unexplained);
-      - the second lot 21 near scene's need-bar area differs;
       - the night scenes (#551):
         - walkers' positions and phases (`panel-job` people 21.76%;
           #561 raised `panel-house` to 99.79%);
-        - a few pixels at the need bars' ends (left open by #574, along
-          with the source of `POINT_RIGHT`);
         - a lawn speckle;
         - the help window over the house panel, not a scene;
       - (Batch 32, #553, closed the portrait action icons, the floor-2
@@ -6150,7 +6276,12 @@ through their public interfaces only; the simulation never depends on it.
         `panel-job`'s living-room floor. Batch 38, #570, closed the
         expense balloon and the portrait tips' sign. Batch 39, #574,
         closed the Scenario 4 panel clock at `panel-house` and ported
-        the needs trend arrows on recorded legs.)
+        the needs trend arrows on recorded legs. Batch 40, #576, closed
+        the pets' second bar set (`+0x134`), `pet-dog-near-3`'s arrow
+        and fade parity, `OnIdle` pass order and latched `[esi + 0x194]`
+        meters, `0x513c39` meter rounding and need-bar end pixels,
+        `OBJECT_COLUMN` / `POINT_RIGHT`, and co-op snapshot
+        needs-history reset.)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
@@ -6260,13 +6391,13 @@ through their public interfaces only; the simulation never depends on it.
       statements, or call callees wider than 8 words.
     - The strict gap (#534, unchanged by #542 and #544; Batch 39, #573,
       took strict raw trees to 1,165 and strict raw statements from
-      27,144 to 17,011): the 1,166 strict raw-fallback trees are the
-      node-layout gap. Of the 1,021 the census parsed, 979 lift cleanly
-      in behavioral mode, so strict pins cannot match their layout. 540
-      objects still stop at the 24-build strict cap, and #544's one
-      strict object went 21 → 50 raw statements. From #505's census,
-      still open: a partial-sharing mode, and a per-node dead-false
-      marker for mixed trees.
+      27,144 to 17,011; Batch 40, #577, to 1,164 and 16,757): the 1,166
+      strict raw-fallback trees are the node-layout gap. Of the 1,021
+      the census parsed, 979 lift cleanly in behavioral mode, so strict
+      pins cannot match their layout. 540 objects still stop at the
+      24-build strict cap, and #544's one strict object went 21 → 50 raw
+      statements. From #505's census, still open: a partial-sharing
+      mode, and a per-node dead-false marker for mixed trees.
     - Track 9 / verifier (#542): `without_unused_operands` could ignore
       the pad opcodes' unread bytes, so trees proven only by their bytes
       could drop their pads too. This needs its own soundness review.
@@ -6293,24 +6424,27 @@ through their public interfaces only; the simulation never depends on it.
       splitting passes the 245-node budget.
     - Track 8 (#532, #534): unwrapping labelled loops in a single pass.
       (Batch 38, #571, closed `expr(cmp, padN:)`.)
-    - #571 and #573 follow-ups (Batch 39, #573, closed #571's +37 strict
-      raw-statement regression, the clothing-rack padded assignments —
-      correcting #571 that `dialog(kind: 6, ..)` was already spelled —
-      and both advisory lint blind spots):
+    - #571, #573 and #577 follow-ups (Batch 39, #573, closed #571's +37
+      strict raw-statement regression, the clothing-rack padded
+      assignments — correcting #571 that `dialog(kind: 6, ..)` was
+      already spelled — and both advisory lint blind spots; Batch 40,
+      #577, eliminated all 16 of #573's strict regressions and removed
+      the verifier's 2,048-instruction loop timeout on literal-bounded
+      `inc_lt`/`dec_gt` loops across non-aliasing opaque writes):
       - one tree in the indexed-tree object stays inconclusive because
         its rebuilt label differs in case (a lifter label issue, #571);
       - `sims-vm` still reports classic tables as unported strings, so a
         tree that shows one's text is checked by its bytes alone (#571);
-      - 16 strict objects get worse by 1 to 68 raw statements (#573;
-        worst 29 → 97, where callee 4122 ends in its own context and
-        goes mostly raw with 79 raw blocks while caller 4098 leaves raw
-        and loses 8 raw blocks): the ladder needs a cost measure for the
-        callee-context trade-off;
-      - clothing-rack tree 4134's `if dialog(kind: 6, ..)` stays raw
-        because its callee 4141 is proven only raw: the checker cannot
-        follow its `inc_lt` loop past the 2,048-instruction limit, so
-        both sides fault at different nodes (#573; a checker limit, not
-        a spelling);
+      - retrying `keep_layout` after `copy_tails`: clothing-rack callee
+        tree 4141 now finishes verification directly under #577's
+        non-aliasing write havoc, but stays `RawLabeled` in strict mode
+        because v2 merges two distinct exit nodes unless `keep_layout`
+        is tried after `copy_tails` (#577);
+      - cross-context call spelling for callers of Sim-context callees:
+        clothing-rack caller tree 4134's `if dialog(kind: 6, ..)` stays
+        raw even when callee 4141 lifts idiomatically, because tree 4134
+        runs in object context while tree 4141 reads `sim.suit` in Sim
+        context (#577);
       - the optimizer cannot see inside a `#[pad4]` store (opaque to MIR
         passes, like a `raw` padded line), so a `let` copy feeding one
         is not forwarded (#573);
