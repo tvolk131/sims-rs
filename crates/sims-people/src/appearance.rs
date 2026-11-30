@@ -28,7 +28,8 @@ use crate::texture::{Texture, read_bmp};
 use sims_formats::avatar::{
     Appearance, Catalog, Mesh, Skeleton, read_bcf, read_bmf, read_cmx, read_skn,
 };
-use sims_formats::saved_objects::Person;
+use sims_formats::saved_objects::{Accessory, Person};
+use sims_sim::PersonOutfit;
 use std::collections::BTreeMap;
 
 /// The appearances a person wears, each with its texture string.
@@ -45,12 +46,64 @@ pub struct Outfit {
 pub const NO_APPEARANCE: &str = "NONE";
 
 /// Whether an outfit names a part with `name`: not empty, nor
-/// [`NO_APPEARANCE`].
+/// [`NO_APPEARANCE`] (case-insensitive, since `0x5874ca` lowercases suit
+/// names to `"none"`).
 pub fn names_a_part(name: &str) -> bool {
-    !name.is_empty() && name != NO_APPEARANCE
+    !name.is_empty() && !name.eq_ignore_ascii_case(NO_APPEARANCE)
+}
+
+/// Whether `outfit` has at least one renderable base slot (`body`, `body_alt`,
+/// `extra_left`, `extra_right`, or `head`) passing [`names_a_part`].
+///
+/// A freshly constructed `PersonOutfit::new()` placeholder (such as a `GROWN`
+/// object on load before tick 0's frame draw or a `def_flags & 8` type with
+/// `suit <= 0`) has no base slots bound yet; callers fall back to the saved
+/// record or default body strings in that case.
+pub fn person_outfit_has_base_slot(outfit: &PersonOutfit) -> bool {
+    [
+        outfit.body.as_ref(),
+        outfit.body_alt.as_ref(),
+        outfit.extra_left.as_ref(),
+        outfit.extra_right.as_ref(),
+        outfit.head.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|slot| names_a_part(&slot.suit))
+}
+
+/// Iterates the renderable `(appearance, texture)` pairs of `outfit` in
+/// canonical slot order: `body`, `body_alt`, `extra_left`, `extra_right`,
+/// `head`, then `accessories`, skipping empty or [`NO_APPEARANCE`] suit names.
+pub fn person_outfit_parts(outfit: &PersonOutfit) -> impl Iterator<Item = (&str, &str)> {
+    [
+        outfit.body.as_ref(),
+        outfit.body_alt.as_ref(),
+        outfit.extra_left.as_ref(),
+        outfit.extra_right.as_ref(),
+        outfit.head.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(outfit.accessories.iter())
+    .filter(|slot| names_a_part(&slot.suit))
+    .map(|slot| (slot.suit.as_str(), slot.texture.as_str()))
 }
 
 impl Outfit {
+    /// The appearances bound on a live simulation [`PersonOutfit`]
+    /// (`World::person_outfits`, written by `cTSPerson::Dress` at `0x58a178`
+    /// and `cTSPerson::Read` at `0x591a52`): body, secondary body (`body_alt`),
+    /// left hand, right hand, head, then bound accessories. Empty names and
+    /// [`NO_APPEARANCE`] are skipped.
+    pub fn from_person_outfit(outfit: &PersonOutfit) -> Self {
+        Self {
+            parts: person_outfit_parts(outfit)
+                .map(|(suit, tex)| (suit.to_owned(), tex.to_owned()))
+                .collect(),
+        }
+    }
+
     /// The appearances a saved person record names, in its order: body,
     /// left hand, right hand, head, then the accessories. Empty names and
     /// [`NO_APPEARANCE`] are skipped.
@@ -75,13 +128,8 @@ impl Outfit {
     /// chose its clothes): the body (row 1), left hand (row 17), right
     /// hand (row 18) and head (row 2), counting from 0, each written
     /// `appearance,KEY=texture`. A row may hold a second descriptor after
-    /// a `;`; the first is the everyday one. These are the rows the old prototype's
-    /// port of the original's outfit choice (0x58a178) reads for a person
-    /// in everyday clothes with open hands
-    /// (legacy/crates/sims-sim/src/pose/appearance_selection.rs). Whether
-    /// the original draws a newly made person in them is **unverified**;
-    /// the simulation does not yet keep the outfit it chose. Empty names
-    /// and [`NO_APPEARANCE`] are skipped.
+    /// a `;`; the first is the everyday one. Empty names and [`NO_APPEARANCE`]
+    /// are skipped.
     pub fn from_body_strings(strings: &[String]) -> Self {
         let mut parts: Vec<(String, String)> = [1, 17, 18, 2]
             .into_iter()
@@ -90,6 +138,18 @@ impl Outfit {
             .collect();
         parts.retain(|(name, _)| names_a_part(name));
         Self { parts }
+    }
+
+    /// Appends any renderable `accessories` (skipping empty and
+    /// [`NO_APPEARANCE`] names) onto this outfit.
+    pub fn with_accessories(mut self, accessories: &[Accessory]) -> Self {
+        self.parts.extend(
+            accessories
+                .iter()
+                .filter(|x| names_a_part(&x.name))
+                .map(|x| (x.name.clone(), x.binding.clone())),
+        );
+        self
     }
 }
 
@@ -173,6 +233,123 @@ impl Body {
             }
         }
         Ok(Self { skeleton, parts })
+    }
+
+    /// Like [`Body::load`], matching `Sims.exe`'s per-slot and per-binding
+    /// resilience (`0x583559`, `0x595629`, `0x599955`): an unresolved optional
+    /// appearance, bone, or mesh is skipped with a warning rather than hiding
+    /// the entire person, and a missing override/mesh texture falls back to
+    /// the mesh's own texture or untextured solid grey. Returns `Err` only
+    /// when the skeleton itself cannot load or when every part fails to load.
+    pub fn load_lenient(
+        assets: &Assets,
+        skeleton: &str,
+        outfit: &Outfit,
+    ) -> Result<(Self, Vec<String>), String> {
+        let skeleton = load_skeleton(assets, skeleton)?;
+        let mut parts = Vec::new();
+        let mut warnings = Vec::new();
+        let mut first_slot_error: Option<String> = None;
+        for (name, textures) in &outfit.parts {
+            let appearance = match load_appearance(assets, name) {
+                Ok(appearance) => appearance,
+                Err(e) => {
+                    if first_slot_error.is_none() {
+                        first_slot_error = Some(e.clone());
+                    }
+                    warnings.push(e);
+                    continue;
+                }
+            };
+            for binding in &appearance.bindings {
+                let Some(bone) = rig::bone(&skeleton, &binding.bone) else {
+                    let msg = format!(
+                        "the appearance {name:?} binds to the bone {:?}, which the skeleton \
+                         {:?} lacks",
+                        binding.bone, skeleton.name
+                    );
+                    if first_slot_error.is_none() {
+                        first_slot_error = Some(msg.clone());
+                    }
+                    warnings.push(msg);
+                    continue;
+                };
+                let mesh = match load_mesh(assets, &binding.mesh) {
+                    Ok(mesh) => mesh,
+                    Err(e) => {
+                        if first_slot_error.is_none() {
+                            first_slot_error = Some(e.clone());
+                        }
+                        warnings.push(e);
+                        continue;
+                    }
+                };
+                let bones = match mesh
+                    .bones
+                    .iter()
+                    .map(|b| {
+                        rig::bone(&skeleton, b).ok_or_else(|| {
+                            format!("the mesh {:?} names the missing bone {b:?}", mesh.name)
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                {
+                    Ok(bones) => bones,
+                    Err(e) => {
+                        if first_slot_error.is_none() {
+                            first_slot_error = Some(e.clone());
+                        }
+                        warnings.push(e);
+                        continue;
+                    }
+                };
+                let override_tex = texture_for(&binding.mesh, textures);
+                let mesh_tex = (!mesh.texture.is_empty()).then(|| mesh.texture.clone());
+                let (texture_name, texture) = match override_tex {
+                    Some(t) => match load_texture(assets, &t) {
+                        Ok(tex) => (Some(t), tex),
+                        Err(e) => {
+                            warnings.push(e);
+                            match mesh_tex {
+                                Some(fallback) => match load_texture(assets, &fallback) {
+                                    Ok(tex) => (Some(fallback), tex),
+                                    Err(e2) => {
+                                        warnings.push(e2);
+                                        (None, Texture::solid([200, 200, 200, 255]))
+                                    }
+                                },
+                                None => (None, Texture::solid([200, 200, 200, 255])),
+                            }
+                        }
+                    },
+                    None => match mesh_tex {
+                        Some(t) => match load_texture(assets, &t) {
+                            Ok(tex) => (Some(t), tex),
+                            Err(e) => {
+                                warnings.push(e);
+                                (None, Texture::solid([200, 200, 200, 255]))
+                            }
+                        },
+                        None => (None, Texture::solid([200, 200, 200, 255])),
+                    },
+                };
+                parts.push(Part {
+                    appearance: name.clone(),
+                    bone,
+                    bones,
+                    mesh,
+                    texture_name,
+                    texture,
+                    censor: binding.censor,
+                });
+            }
+        }
+        if parts.is_empty()
+            && let Some(err) = first_slot_error
+        {
+            return Err(err);
+        }
+        Ok((Self { skeleton, parts }, warnings))
     }
 }
 
@@ -600,5 +777,92 @@ mod tests {
         assert_eq!(texture_for("x-BODY", "BODY="), None);
         assert_eq!(texture_for("x-BODY", ""), None);
         assert_eq!(texture_for("", "=a"), None);
+    }
+
+    #[test]
+    fn person_outfit_builds_canonical_slot_order_and_skips_empty_or_none() {
+        let slot = |suit: &str, texture: &str| sims_sim::BoundSlot {
+            suit: suit.into(),
+            texture: texture.into(),
+            has_head: None,
+        };
+        let empty = sims_sim::PersonOutfit::new();
+        assert!(!person_outfit_has_base_slot(&empty));
+        assert!(Outfit::from_person_outfit(&empty).parts.is_empty());
+
+        // Accessories-only placeholder has no base slots bound yet.
+        let mut acc_only = sims_sim::PersonOutfit::new();
+        acc_only.accessories.push(slot("prop_item", ""));
+        assert!(!person_outfit_has_base_slot(&acc_only));
+
+        // Lowercase "none" and uppercase "NONE" are skipped identically.
+        let mut none_only = sims_sim::PersonOutfit::new();
+        none_only.body = Some(slot("none", ""));
+        none_only.head = Some(slot("NONE", ""));
+        assert!(!person_outfit_has_base_slot(&none_only));
+
+        let po = sims_sim::PersonOutfit {
+            head: Some(slot("head_a", "HEAD-HEAD=htex")),
+            body: Some(slot("body_a", "BODY=btex")),
+            body_alt: Some(slot("alt_a", "")),
+            extra_left: Some(slot("hand_l", "HAND=hltex")),
+            extra_right: Some(slot("none", "HAND=ignored")),
+            accessories: vec![
+                slot("", ""),
+                slot("NONE", ""),
+                slot("acc_one", ""),
+                slot("acc_two", "PROP=ptex"),
+            ],
+            last_dressed: [41, 0, 1, 2],
+            workwear_cache: None,
+        };
+        assert!(person_outfit_has_base_slot(&po));
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            Outfit::from_person_outfit(&po).parts,
+            [
+                pair("body_a", "BODY=btex"),
+                pair("alt_a", ""),
+                pair("hand_l", "HAND=hltex"),
+                pair("head_a", "HEAD-HEAD=htex"),
+                pair("acc_one", ""),
+                pair("acc_two", "PROP=ptex"),
+            ]
+        );
+    }
+
+    #[test]
+    fn default_body_strings_with_accessories_preserves_valid_accessories() {
+        let mut strings = vec![String::new(); 20];
+        strings[1] = "body_a,BODY=btex".into();
+        strings[2] = "head_a,HEAD-HEAD=htex".into();
+        strings[17] = "hand_l,HAND=hltex".into();
+        strings[18] = "hand_r,HAND=hrtex".into();
+        let accessories = vec![
+            Accessory {
+                name: String::new(),
+                binding: String::new(),
+            },
+            Accessory {
+                name: "none".into(),
+                binding: String::new(),
+            },
+            Accessory {
+                name: "attached_prop".into(),
+                binding: "PROP=ptex".into(),
+            },
+        ];
+        let outfit = Outfit::from_body_strings(&strings).with_accessories(&accessories);
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            outfit.parts,
+            [
+                pair("body_a", "BODY=btex"),
+                pair("hand_l", "HAND=hltex"),
+                pair("hand_r", "HAND=hrtex"),
+                pair("head_a", "HEAD-HEAD=htex"),
+                pair("attached_prop", "PROP=ptex"),
+            ]
+        );
     }
 }

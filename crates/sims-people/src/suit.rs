@@ -506,7 +506,16 @@ impl Clothes {
     /// 2, as [`Outfit::from_body_strings`] gives it).
     pub fn wear(&self, person: &Person, rows: &[String]) -> Outfit {
         let rest: Vec<Worn> = if unchosen(person) {
-            rows.get(2).map(|s| body_string(s)).into_iter().collect()
+            rows.get(2)
+                .map(|s| body_string(s))
+                .into_iter()
+                .chain(
+                    person
+                        .accessories
+                        .iter()
+                        .map(|x| (x.name.clone(), x.binding.clone())),
+                )
+                .collect()
         } else {
             let a = &person.appearance;
             // Every part after the record's body and hands, whichever of
@@ -677,5 +686,51 @@ mod tests {
             .map(|(name, _)| name)
             .collect();
         assert_eq!(names, ["suit", "glove", "head"]);
+    }
+
+    /// A spawned or traveling Sim whose saved body appearance (`appearance[0]`)
+    /// is empty still keeps its dynamically attached accessories when
+    /// `Clothes::wear` falls back to the type's body strings.
+    #[test]
+    fn unchosen_clothes_preserve_person_accessories() {
+        let mut person = crate::person::tests::blank_person();
+        person.appearance = Default::default();
+        person.accessories = vec![
+            sims_formats::saved_objects::Accessory {
+                name: String::new(),
+                binding: String::new(),
+            },
+            sims_formats::saved_objects::Accessory {
+                name: "NONE".into(),
+                binding: String::new(),
+            },
+            sims_formats::saved_objects::Accessory {
+                name: "carried_prop".into(),
+                binding: "PROP=ptex".into(),
+            },
+        ];
+        let mut body_rows = rows();
+        body_rows[2] = "head_01,HEAD-HEAD=headtex".into();
+        let clothes = Clothes {
+            body: ("suit_01".into(), "BODY=suittex".into()),
+            extra: "extra_01".into(),
+            hands: [
+                ("hand_l".into(), "HAND=ltex".into()),
+                ("hand_r".into(), "HAND=rtex".into()),
+            ],
+        };
+        let outfit = clothes.wear(&person, &body_rows);
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            outfit.parts,
+            [
+                pair("suit_01", "BODY=suittex"),
+                pair("extra_01", ""),
+                pair("hand_l", "HAND=ltex"),
+                pair("hand_r", "HAND=rtex"),
+                pair("head_01", "HEAD-HEAD=headtex"),
+                pair("carried_prop", "PROP=ptex"),
+            ]
+        );
     }
 }

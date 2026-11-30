@@ -312,9 +312,11 @@ impl Cast {
                     })?,
                 (None, None) => unreachable!("fallback populated when preloaded is absent"),
             };
-            // A record whose body is empty has had no clothes chosen.
+            // A record whose body is empty has had no clothes chosen, but may
+            // still carry dynamically attached accessories.
             let outfit = if person.appearance[0].trim().is_empty() {
                 Outfit::from_body_strings(&self.body_strings(guid)?)
+                    .with_accessories(&person.accessories)
             } else {
                 Outfit::from_person(person)
             };
@@ -411,7 +413,8 @@ impl Cast {
                 resident.skeleton = skeleton.clone();
             }
             if person.appearance[0].trim().is_empty() {
-                resident.outfit = Outfit::from_body_strings(&rows);
+                resident.outfit =
+                    Outfit::from_body_strings(&rows).with_accessories(&person.accessories);
             }
         }
         Ok(found)
