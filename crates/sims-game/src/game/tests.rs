@@ -1388,4 +1388,77 @@ fn money_shows_over_the_person_for_100_ticks() {
     game.render();
     let rect = place(&game, "$7");
     assert!(fill(&game, rect), "a new box");
+    // At 100 ticks old the box still keeps its text against a new amount
+    // (0x4d334d), and the draw then drops it (0x437e9f).
+    assert_eq!(game.run(100), 100);
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: 8 }]);
+    game.render();
+    assert!(!fill(&game, rect), "the $7 box is gone");
+    let eight = place(&game, "$8");
+    assert!(!fill(&game, eight), "and $8 was not shown");
+    assert_eq!(game.run(1), 1);
+    game.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: 9 }]);
+    game.render();
+    assert!(
+        fill(&game, place(&game, "$9")),
+        "a box once the old one is gone"
+    );
+}
+
+/// The live panel's selection hook (`0x51c5a6`) writes the selected Sim's
+/// sign into person data 70 where it is 0 (`0x51cd44`): on the first live
+/// frame, and at once on a press on another Sim's portrait.
+#[test]
+fn the_live_panel_writes_a_sign_where_there_is_none() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    let sign =
+        |game: &Game, id: u16| game.lot.world().objects[&id].person.as_ref().unwrap().data[70];
+    let nearest = |game: &Game, id: u16| {
+        let data = &game.lot.world().objects[&id].person.as_ref().unwrap().data;
+        sims_ui::household::zodiac(|n| data.get(n).copied().unwrap_or(0)).map(i16::from)
+    };
+    let first = game.lot.world().selected().expect("selected starter Sim");
+    let other = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("other Sim");
+    assert_eq!(
+        [sign(&game, first), sign(&game, other)],
+        [0, 0],
+        "the pack saves no signs"
+    );
+    let (want_first, want_other) = (nearest(&game, first), nearest(&game, other));
+    assert!(want_first.is_some_and(|s| s >= 1) && want_other.is_some_and(|s| s >= 1));
+    game.render();
+    assert_eq!(
+        Some(sign(&game, first)),
+        want_first,
+        "written on the first live frame"
+    );
+    assert_eq!(sign(&game, other), 0, "not the one not selected");
+    let portrait = game
+        .hud
+        .items()
+        .iter()
+        .find(|i| i.command == Some(sims_ui::command::Command::Select { sim: other }))
+        .expect("the other Sim's portrait")
+        .rect;
+    game.press([
+        portrait.x + portrait.width / 2,
+        portrait.y + portrait.height / 2,
+    ]);
+    assert_eq!(game.lot.world().selected(), Some(other));
+    assert_eq!(
+        Some(sign(&game, other)),
+        want_other,
+        "written at the press, before any frame"
+    );
+    assert_eq!(Some(sign(&game, first)), want_first, "kept");
 }

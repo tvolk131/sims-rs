@@ -19,10 +19,11 @@ Public API changes:
 
 - `sims_vm::UiEffectEvent::Overhead { person, value }`, a new variant;
 - `sims_vm::boot::Lot::save_sign`;
-- `sims_ui::overhead` (`Overhead`, `LIFETIME`, `FONT`, `POINT_RIGHT` and
-  the colors);
+- `sims_ui::overhead` (`Overhead` with `of`, `size`, `rect` and `surface`,
+  `LIFETIME`, `FONT`, `POINT_RIGHT` and the colors);
 - `sims_render::object_screen`;
-- `sims_game::hud::Hud::{show_overhead, draw_overheads, sign_to_save}`.
+- `sims_game::hud::Hud::{show_overhead, clear_overheads, draw_overheads,
+  sign_to_save}`.
 
 No snapshot, store, save, envelope or protocol format changes. The boxes
 are interface state and are not saved, as in the original.
@@ -43,7 +44,9 @@ dialog test stays at 0 differing pixels.
   `pet-groceries` (near zoom) the original shows the money the Sim just
   spent (`$5`, `$10`) in a box over their head. Ours now draws it. Both
   boxes match the original pixel for pixel in RGB565, a one-pixel border
-  around them included. At `pet-groceries` the box falls inside the pause
+  around them included. This was checked by hand on the ratchet's
+  difference images: the ratchet itself pins only the shares and our
+  frame's hash. At `pet-groceries` the box falls inside the pause
   notice's left-out rectangle, so only the vendor scene's shares move.
 - **The sign.** `downtown-post-outfit-sim` loses its left-out rectangle
   over the sign in the portrait balloon's title (53 by 14 pixels), with
@@ -102,7 +105,13 @@ restore, also drops the box.
 
 The port keeps the boxes in the game's HUD (`Hud::show_overhead`). It
 draws them after the people and the objects that hold someone
-(`Hud::draw_overheads`), so a box is on the frame's dirty rectangles.
+(`Hud::draw_overheads`), and adds them to the frame's dirty rectangles.
+
+The map is keyed by the person's object, and the port's IDs can be
+reused, so a box also keeps its person's GUID. A box whose ID now holds
+another object is dropped. A restore (`Hud::forget`) and a co-op
+snapshot (`Hud::clear_overheads`) drop every box. Each is a world the
+boxes were not made in.
 
 ## Decision 3: the box's size and place
 
@@ -113,7 +122,9 @@ draws them after the people and the objects that hold someone
   Its middle row is `0xaf >> (3 - zoom)` above the point, at zoom 3
   (near) 175 pixels, at 2 87, and at 1 (far) 43 and 4 more
   (`0x437ea8..0x437f04`). The blit (`0x49b994`) puts it there as it is,
-  clipped to the view.
+  clipped to the view. The port also makes each box as a surface of its
+  own, and copies it clipped to the house viewport, so a box never
+  reaches the panel strip.
 
 The person's screen point is where an unheld object at the person's
 position stands (`sims_render::object_screen`, `0x4b97ea`), one pixel
@@ -140,7 +151,8 @@ The hook works through these steps:
 
 The port runs it once a frame before the panel draws (`Hud::sign_to_save`,
 then `Lot::save_sign`). It runs on the first live frame and on the first
-live frame after the selected person changes.
+live frame after the selected person changes. A press on a portrait runs
+it at once, before any tick, as `0x51bd8f` does.
 
 The write is made between updates, as the interface makes it, and is no
 order. Only one behavior in all the game's files reads data 70: an
@@ -162,10 +174,15 @@ one peer's world and not the others'.
   - a second amount within 100 ticks leaves the first in the box;
   - a sound kind shows nothing;
   - the box is gone 100 ticks on;
-  - a new amount then shows.
+  - at exactly 100 ticks a new amount is still refused and the box is
+    then dropped, and one tick later a new amount shows.
 
   The open pack's Sims are saved with person word 1 set (500 and 600), so
   their first tick shows those boxes.
+- `sims_game::game` (open pack): the open pack's Sims are saved with no
+  sign. The first live frame writes the selected Sim's sign, and a press
+  on the other Sim's portrait writes theirs at once, each the nearest by
+  traits.
 - `integration/goth.rs`: the live panel's hook on the Goths. Each Goth's
   sign is already saved, so nothing is overwritten and no one else's word
   changes.
@@ -194,5 +211,10 @@ one peer's world and not the others'.
   - when the Relationships panel's card tip opens (`0x528c9c`), which the
     port does not have;
   - in co-op.
+- **The lot's changed flag.** The sign write does not mark the lot as
+  changed, so a lot that has not ticked can be left without the save
+  prompt while its world holds the new sign. Whether the original marks
+  it is not traced. A save made after the first live frame holds the
+  sign, as the original's would.
 - **The interface's object** (`[[0x6f2a58] + 0x84]`), whose absence stops
   `0x4a69aa` from showing anything, is taken to be there on every lot.

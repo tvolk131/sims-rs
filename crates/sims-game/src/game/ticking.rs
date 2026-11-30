@@ -784,8 +784,7 @@ impl Game {
                     }
                 }
                 UiEffectEvent::Overhead { person, value } => {
-                    let ticks = self.lot.world().ticks;
-                    self.hud.show_overhead(person, value, ticks);
+                    self.hud.show_overhead(self.lot.world(), person, value);
                 }
             }
         }

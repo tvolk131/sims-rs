@@ -107,12 +107,13 @@ impl Overhead {
         Rect::new(point[0] - w / 2, top - h / 2, w, h)
     }
 
-    /// Draws the box over a person whose screen point is `point`.
-    pub fn draw(&self, frame: &mut Frame, font: &Font, point: [i32; 2], zoom: u32) -> Rect {
-        let rect = self.rect(font, point, zoom);
-        frame.fill(rect, self.fill);
-        font.draw(frame, &self.text, [rect.x + 2, rect.y + 2], self.ink);
-        rect
+    /// The box's own surface (`0x4d322c`): its size, filled with the
+    /// background, with the text at (2, 2).
+    pub fn surface(&self, font: &Font) -> Frame {
+        let [w, h] = self.size(font);
+        let mut frame = Frame::new(w.max(0) as u32, h.max(0) as u32, self.fill);
+        font.draw(&mut frame, &self.text, [2, 2], self.ink);
+        frame
     }
 }
 
@@ -159,14 +160,13 @@ mod tests {
             let r = boxed.rect(&font, [300, 400], zoom);
             assert_eq!([r.x, r.y], [300 - w / 2, 400 - rise - h / 2], "zoom {zoom}");
         }
-        let mut frame = Frame::new(640, 480, [9, 9, 9]);
-        let r = boxed.draw(&mut frame, &font, [300, 400], 3);
-        assert_eq!(frame.pixel(r.x, r.y), Some(MONEY_FILL));
-        let [right, bottom] = [r.x + r.width - 1, r.y + r.height - 1];
-        assert_eq!(frame.pixel(right, bottom), Some(MONEY_FILL));
-        assert_eq!(frame.pixel(r.x - 1, r.y), Some([9, 9, 9]));
+        let surface = boxed.surface(&font);
+        let [right, bottom] = [w - 1, h - 1];
+        assert_eq!([surface.width() as i32, surface.height() as i32], [w, h]);
+        assert_eq!(surface.pixel(0, 0), Some(MONEY_FILL));
+        assert_eq!(surface.pixel(right, bottom), Some(MONEY_FILL));
         let inked =
-            (r.y..=bottom).any(|y| (r.x..=right).any(|x| frame.pixel(x, y) == Some(MONEY_INK)));
+            (0..=bottom).any(|y| (0..=right).any(|x| surface.pixel(x, y) == Some(MONEY_INK)));
         assert!(inked);
     }
 }

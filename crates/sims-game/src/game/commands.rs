@@ -268,6 +268,9 @@ impl Game {
             }
             Command::Select { sim } => {
                 self.select(sim);
+                // A press on a portrait runs the live panel's selection
+                // hook at once (0x51bd8f), before any tick.
+                self.save_selected_sign();
                 Outcome::redraw()
             }
             Command::CancelAction { sim, action } => {

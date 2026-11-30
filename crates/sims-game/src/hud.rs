@@ -1300,49 +1300,64 @@ impl Hud {
     }
 
     /// Shows `value` (person word 1, from the person's tick, `0x45ce61`)
-    /// over `person`, the simulator's clock standing at `ticks`
-    /// (`0x4a69aa` -> `0x4d322c`). A person keeps one box: a value that
-    /// comes while the last one is no more than 100 ticks old is not shown,
-    /// and the box keeps its text and its age (`0x4d334d`). Otherwise the
-    /// box takes the new text and starts its 100 ticks
-    /// ([`sims_ui::overhead`]).
-    pub fn show_overhead(&mut self, person: u16, value: i16, ticks: u32) {
+    /// over `person` in `world`, the simulator's clock standing at
+    /// `world.ticks` (`0x4a69aa` -> `0x4d322c`). A person keeps one box: a
+    /// value that comes while the last one is no more than 100 ticks old
+    /// is not shown, and the box keeps its text and its age (`0x4d334d`).
+    /// Otherwise the box takes the new text and starts its 100 ticks
+    /// ([`sims_ui::overhead`]). The box is the object's while the object
+    /// keeps its GUID: an ID taken by someone else is a new person.
+    pub fn show_overhead(&mut self, world: &World, person: u16, value: i16) {
         let Some(text) = Overhead::of(value) else {
             return;
         };
-        if self
-            .overheads
-            .get(&person)
-            .is_some_and(|shown| ticks.wrapping_sub(shown.made) <= overhead::LIFETIME)
-        {
+        let Some(guid) = world.objects.get(&person).map(|o| o.guid) else {
+            return;
+        };
+        let made = world.ticks;
+        if self.overheads.get(&person).is_some_and(|shown| {
+            shown.guid == guid && made.wrapping_sub(shown.made) <= overhead::LIFETIME
+        }) {
             return;
         }
-        self.overheads.insert(person, Shown { text, made: ticks });
+        self.overheads.insert(person, Shown { text, made, guid });
+    }
+
+    /// Forgets the boxes over the people, for a world replaced from
+    /// elsewhere (a co-op snapshot); [`Hud::forget`] does it for a restore.
+    pub fn clear_overheads(&mut self) {
+        self.overheads.clear();
     }
 
     /// Draws the boxes over the people in `world` on `canvas`, each over
     /// its person's screen point (`0x437e68..0x437f4e`), and drops those
     /// 100 ticks old or more, as the person's draw does (`0x437e9f`,
     /// `0x437f65`; the clock read as unsigned, so a clock gone back drops
-    /// them too). A box whose person is gone is dropped; one whose person
-    /// is off the lot or on a level above the view's is kept, not drawn.
-    /// Returns the rectangles drawn.
+    /// them too). A box whose person is gone, or whose ID now holds
+    /// another object, is dropped; one whose person is off the lot or on a
+    /// level above the view's is kept, not drawn. Each box is made as a
+    /// surface of its own (`0x4d322c`) and copied onto the house view,
+    /// clipped to `viewport` (`0x49b994` clips to the view). Returns the
+    /// rectangles drawn.
     pub fn draw_overheads(
         &mut self,
         world: &World,
         lot: &sims_render::Lot,
         camera: &sims_render::Camera,
+        viewport: (u32, u32),
         canvas: &mut Canvas,
     ) -> Vec<sims_render::canvas::Rect> {
         let ticks = world.ticks;
         self.overheads.retain(|id, shown| {
-            world.objects.contains_key(id) && ticks.wrapping_sub(shown.made) < overhead::LIFETIME
+            world.objects.get(id).is_some_and(|o| o.guid == shown.guid)
+                && ticks.wrapping_sub(shown.made) < overhead::LIFETIME
         });
         let Some(font) = self.art.font(overhead::FONT) else {
             return Vec::new();
         };
+        let right = (viewport.0 as usize).min(canvas.width);
+        let bottom = (viewport.1 as usize).min(canvas.height);
         let mut drawn = Vec::new();
-        let mut frame = None;
         for (id, shown) in &self.overheads {
             let Some(person) = world.objects.get(id) else {
                 continue;
@@ -1353,22 +1368,25 @@ impl Hud {
             }
             let [px, py] = sims_render::object_screen(camera, lot, person.position);
             let point = [px + overhead::POINT_RIGHT, py];
-            let frame = match &mut frame {
-                Some(frame) => frame,
-                None => {
-                    let (w, h) = (canvas.width as u32, canvas.height as u32);
-                    let Ok(made) = Frame::from_packed(w, h, std::mem::take(&mut canvas.color))
-                    else {
-                        return drawn;
-                    };
-                    frame.insert(made)
+            let rect = shown.text.rect(font, point, camera.zoom.level());
+            let surface = shown.text.surface(font);
+            let mut any = false;
+            for sy in 0..rect.height {
+                for sx in 0..rect.width {
+                    let (cx, cy) = (rect.x + sx, rect.y + sy);
+                    if cx < 0 || cy < 0 || cx as usize >= right || cy as usize >= bottom {
+                        continue;
+                    }
+                    if let Some(rgb) = surface.pixel(sx, sy) {
+                        canvas.color[cy as usize * canvas.width + cx as usize] =
+                            sims_render::pack_rgb(rgb);
+                        any = true;
+                    }
                 }
-            };
-            let rect = shown.text.draw(frame, font, point, camera.zoom.level());
-            drawn.push([rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]);
-        }
-        if let Some(frame) = frame {
-            canvas.color = frame.into_packed();
+            }
+            if any {
+                drawn.push([rect.x, rect.y, rect.x + rect.width, rect.y + rect.height]);
+            }
         }
         drawn
     }
@@ -4371,6 +4389,8 @@ impl PerformanceBlink {
 struct Shown {
     text: Overhead,
     made: u32,
+    /// The person's GUID when the box was made.
+    guid: u32,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

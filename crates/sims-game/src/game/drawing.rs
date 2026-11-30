@@ -122,7 +122,7 @@ impl Game {
     /// co-op session the hook neither runs nor writes: the write is the
     /// local interface's, which the other players' lots would not make,
     /// and the session compares the lots' worlds.
-    fn save_selected_sign(&mut self) {
+    pub(super) fn save_selected_sign(&mut self) {
         if self.coop.is_active_or_starting() {
             return;
         }
@@ -338,9 +338,13 @@ impl Game {
         self.highlights.drawn(&self.canvas, self.clock_us);
         // The boxes over the people (what a meal cost), drawn with the
         // people's draws in the original (0x437e68), here over the lot.
-        let overhead_rects =
-            self.hud
-                .draw_overheads(world, draw_shape, &self.view.camera, &mut self.canvas);
+        let overhead_rects = self.hud.draw_overheads(
+            world,
+            draw_shape,
+            &self.view.camera,
+            viewport,
+            &mut self.canvas,
+        );
         let mut cur_dynamic_rects = self.people_rects.clone();
         cur_dynamic_rects.extend_from_slice(&censor_rects);
         cur_dynamic_rects.extend_from_slice(&overhead_rects);
