@@ -161,7 +161,7 @@ before the text is laid out.
   hit-testing there was not traced.
 - **The viewer's HUD** (`sims-viewer`) keeps its own help-press check,
   without the expanded-Live guard of Decision 1. It is outside this
-  change.
+  change. Since synced: `20261130-pie-head-and-lighting-parity.md`.
 - **The floor-up button's drawn state** follows the per-frame panel
   update, as the original's does (`0x53ac5c`). A press in the same frame
   as a wall commit sees the button as last drawn. Tab reads the rule

@@ -160,7 +160,7 @@ Only `downtown-post-outfit-sim` leaves anything out:
 
 - **`sims-ui`, need-bar trend arrows.** Our still frames at clock 0 draw none; the original's do.
 - **`sims-ui`, portrait tooltips.** Not drawn (Decision 3).
-- **Lot 26, the flower display.** In `post-outfit-sim` the original draws it brighter. The recorded pointer never rests on it on lot 26 (the moves are dialog buttons and the panel), so a pointed highlight does not explain it. Unexplained; counted (objects 98.39%).
+- **Lot 26, the flower display.** In `post-outfit-sim` the original draws it brighter. The recorded pointer never rests on it on lot 26 (the moves are dialog buttons and the panel), so a pointed highlight does not explain it. Unexplained; counted (objects 98.39%). Later explained as the pointed highlight after all, the outfit editor having been closed by hand; see `20261130-pie-head-and-lighting-parity.md`.
 - **Home lot, the panel's funds.** After the return the original shows "$0", though the budget is 2268. Magic Town's later home shot shows the real funds. Unexplained.
 - **Home lot, the portrait's action icons.** Drawn only by the original.
 - **`near-2`'s panel (98.95%).** Beyond what `near` shares, it differs in the need bars (about x 538–700, y 537–597) and at x 100–144, y 543. Not yet attributed.

@@ -129,7 +129,7 @@ The camera is the same in every scene: medium zoom, rotation 0, level 1, origin 
 ## Residuals (for other owners)
 
 - **`sims-ui`, need-bar trend arrows.** Still frames at clock 0 draw none; the original's do.
-- **The living room's floor at `panel-job`.** At 10:20 PM the original draws it brighter than ten minutes later at `panel-house`, where ours matches it. Ours draws it the same at both. Not traced; counted.
+- **The living room's floor at `panel-job`.** At 10:20 PM the original draws it brighter than ten minutes later at `panel-house`, where ours matches it. Ours draws it the same at both. Not traced; counted. Later explained by the frame tick: see `20261130-pie-head-and-lighting-parity.md`.
 - **People and the plumb bob.** Walkers' positions and animation phases differ in the scenes taken over several ticks (`panel-job`, `panel-house`: people 0.00%).
 - **The panel's clock.** At `panel-house` the original shows 10:29 and ours 10:30.
 - **The need bars.** A few pixels differ at the bars' ends (one dark pixel in ours on the Room bar). Not attributed.

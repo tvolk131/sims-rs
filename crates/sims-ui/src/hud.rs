@@ -468,6 +468,14 @@ impl Default for Controls {
 }
 
 impl Controls {
+    /// Whether a [`Command::Help`] press may open its balloon: only while
+    /// the strip is expanded in Live mode, where every help control lives.
+    /// A press laid out before the strip collapsed or the mode changed,
+    /// and routed before the next redraw, would open a hidden balloon.
+    pub fn takes_help_press(&self) -> bool {
+        self.expanded && self.mode == Mode::Live
+    }
+
     /// Applies a command that changes only what is shown. Commands for
     /// the simulation and the camera are left to the host.
     ///
@@ -3877,6 +3885,22 @@ mod tests {
             house: crate::house::House::default(),
             inventory: Vec::new(),
         }
+    }
+
+    #[test]
+    fn help_presses_are_taken_only_on_the_expanded_live_strip() {
+        let mut controls = Controls {
+            expanded: true,
+            ..Controls::default()
+        };
+        assert!(controls.takes_help_press());
+        for mode in [Mode::Buy, Mode::Build, Mode::Options] {
+            controls.mode = mode;
+            assert!(!controls.takes_help_press(), "{mode:?}");
+        }
+        controls.mode = Mode::Live;
+        controls.expanded = false;
+        assert!(!controls.takes_help_press());
     }
 
     #[test]
