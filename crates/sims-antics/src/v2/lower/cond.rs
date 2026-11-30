@@ -181,6 +181,36 @@ impl<'a> TreeLowerer<'a> {
             {
                 !self.user_callable_named(callee, *span).unwrap_or(true)
             }
+            // `expr(a > b, pad4: ..)` is the comparison's own node.
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
+                && !self.user_callable_named(callee, *span).unwrap_or(true) =>
+            {
+                let mut positional = args.iter().filter(|a| a.name.is_none());
+                match (positional.next(), positional.next()) {
+                    (Some(cmp), None) => {
+                        matches!(
+                            &cmp.value,
+                            V2Expr::Binary {
+                                op: V2BinOp::Eq
+                                    | V2BinOp::Ne
+                                    | V2BinOp::Lt
+                                    | V2BinOp::Le
+                                    | V2BinOp::Gt
+                                    | V2BinOp::Ge
+                                    | V2BinOp::FlagTest,
+                                ..
+                            }
+                        ) && self.is_pure_simple_air_cond(&cmp.value)
+                    }
+                    _ => false,
+                }
+            }
             // `inc_lt(&mut x, n)` / `dec_gt(&mut x, n)` on a direct slot is one node.
             V2Expr::Call {
                 span,
@@ -411,6 +441,17 @@ impl<'a> TreeLowerer<'a> {
     /// encode byte for byte. Both operands must be plain (one operand each, no node before the
     /// comparison), and the `.air` `pad(4: ..)` clause refuses a byte that would change nothing.
     pub(super) fn format_padded_compare(&mut self, args: &[CallArg], span: Span) -> Result<String> {
+        self.format_padded_compare_as(args, span, false)
+    }
+
+    /// [`Self::format_padded_compare`], negated as `!(a > b)` is where a value is computed
+    /// (`a <= b`; `!a flag_test b`), so the node is the plain negation's with byte 4 set.
+    pub(super) fn format_padded_compare_as(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+        negate: bool,
+    ) -> Result<String> {
         const USAGE: &str = "expr(<a> <op> <b>, pad4: 0xNN) takes one comparison of two plain \
                              operands ('==', '!=', '<', '<=', '>', '>=' or 'flag_test') and its \
                              operand byte 4";
@@ -444,17 +485,22 @@ impl<'a> TreeLowerer<'a> {
                 "expr(..) without 'pad4:' is the comparison itself: write it without 'expr'",
             ));
         }
-        for side in [lhs, rhs] {
-            if !self.is_pure_single_operand(side) {
-                return Err(Error::at(
-                    side.span(),
-                    "expr(..) compares two plain operands: a value that needs its own nodes \
-                     goes in a 'let' first",
-                ));
-            }
-        }
+        // An operand that writes a node before the comparison (a call, a sum) would put it
+        // between the comparison and what reads it.
+        let mark = self.em.mark();
         let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *cmp_span)?;
-        Ok(format!("expr({l} {} {r}){pad}", cmp_op_str(*op)))
+        if self.em.mark() != mark {
+            return Err(Error::at(
+                *cmp_span,
+                "expr(..) compares two plain operands: a value that needs its own nodes \
+                 goes in a 'let' first",
+            ));
+        }
+        Ok(match (negate, op) {
+            (true, V2BinOp::FlagTest) => format!("!expr({l} flag_test {r}){pad}"),
+            (true, op) => format!("expr({l} {} {r}){pad}", cmp_op_str(negated_cmp(*op))),
+            (false, op) => format!("expr({l} {} {r}){pad}", cmp_op_str(*op)),
+        })
     }
 
     /// Tries to lower a boolean condition into a single `.air` `Condition` string (no `&&`/`||`).
@@ -490,6 +536,20 @@ impl<'a> TreeLowerer<'a> {
                 {
                     let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *ispan)?;
                     return Ok(Some(format!("!{l} {} {r}", cmp_op_str(*op))));
+                }
+                // So does a written `!expr(a > b, pad4: ..)`.
+                if let V2Expr::Call {
+                    span: cspan,
+                    callee,
+                    type_args,
+                    args,
+                } = inner.as_ref()
+                    && type_args.is_empty()
+                    && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
+                    && !self.user_callable_named(callee, *cspan)?
+                {
+                    let cmp = self.format_padded_compare(args, *cspan)?;
+                    return Ok(Some(format!("!{cmp}")));
                 }
                 if let Some(neg) = self.try_lower_negated_simple_air_cond(inner)? {
                     return Ok(Some(neg));
@@ -725,6 +785,17 @@ impl<'a> TreeLowerer<'a> {
                     "cannot apply '!' to arithmetic expression",
                 )),
             },
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "expr")
+                && !self.user_callable_named(callee, *span)? =>
+            {
+                Ok(Some(self.format_padded_compare_as(args, *span, true)?))
+            }
             V2Expr::Call { .. } => {
                 if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
                     return Ok(Some(format!("!{pos}")));
@@ -1585,4 +1656,17 @@ fn is_cell_assignment(line: &str) -> bool {
         "let" | "if" | "while" | "return" | "break" | "continue" | "stack_obj" | "local"
     ) && !lhs.contains(' ')
         && (lhs.contains('.') || lhs.contains('[') || lhs.starts_with("scope("))
+}
+
+/// The comparison `!(a op b)` is: `<` for `>=`, `==` for `!=`, and so on (not `flag_test`).
+fn negated_cmp(op: V2BinOp) -> V2BinOp {
+    match op {
+        V2BinOp::Eq => V2BinOp::Ne,
+        V2BinOp::Ne => V2BinOp::Eq,
+        V2BinOp::Lt => V2BinOp::Ge,
+        V2BinOp::Le => V2BinOp::Gt,
+        V2BinOp::Gt => V2BinOp::Le,
+        V2BinOp::Ge => V2BinOp::Lt,
+        other => other,
+    }
 }

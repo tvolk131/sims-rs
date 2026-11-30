@@ -5815,8 +5815,12 @@ fn plain_string_table<'a>(
 /// `unported_strings`); a rebuilt table of the same bytes and flags reads the same, however
 /// that is. So the chunk must be the one the map names, not deleted, with flags 0 in its
 /// header and in the map, and the table built from its texts must be its exact bytes
-/// (each text spelled back to the same bytes, no byte after the last).
+/// (each text spelled back to the same bytes, no byte after the last). Never table 301:
+/// dialogs add their texts to it, so v2 writes it in the plain layout only.
 fn mac_string_table(iff: &Iff, id: u16) -> Option<Vec<String>> {
+    if id == 301 {
+        return None;
+    }
     let mut chunks = iff
         .chunks
         .iter()

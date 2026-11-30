@@ -4,9 +4,10 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-antics/src/{ast,parser,lower,compile}.rs` (the `.air` `mac_resource` word);
-  - `src/v2/{ast,attrs,parser}.rs`, `src/v2/lower/{object,cond,expr,inline}.rs`,
-    `src/v2/lint.rs`, `src/v2/decompile.rs`;
+  - `crates/sims-antics/src/{ast,parser,lower,compile,encode}.rs` (the `.air` `mac_resource`
+    word);
+  - `src/v2/{ast,attrs,parser}.rs`, `src/v2/lower/{object,cond,expr,stmt}.rs`,
+    `src/v2/mir/effects.rs`, `src/v2/lint.rs`, `src/v2/decompile.rs`, `src/verify/text.rs`;
   - new `tests/integration/v2_9_mac_strings_expr_pad.rs`.
 - **Track:** Track 8 (compiler) and Track 9 (lifter), as one change.
 - **Builds on:**
@@ -35,18 +36,29 @@ the one indexed tree that #567 left at Equivalent-or-better except for this read
 
 The lifter writes the attribute only when rebuilding the texts in that layout gives back the
 chunk's exact bytes, with chunk flags 0, resource-map flags 0, one chunk for the id, and a map
-entry naming it. Anything else, such as a stray trailing byte, is still left out with its
-comment.
+entry naming it. It never does for table 301, which v2 refuses as classic (below); the
+compile would fail and the lift would then drop every table. Anything else, such as a stray
+trailing byte, is still left out with its comment.
 
 The rebuilt file therefore has the same bytes and flags as the original. `StringTexts`
 compares a non-plain table by `(flags, data)`, so the check needs no claim about what the
-loader does with them. Neither the verifier nor `sims-vm` gains any semantics for this layout.
+loader does with them. `sims-vm` gains no semantics for this layout.
+
+**One loader quirk the verifier now covers.** The loader turns bytes 0xa1 into `o` and 0xd5
+into `'` in length-prefixed strings (0x4700f5). That is not ported. So a text spelled
+`$L\xa1cal:0` reads local 0 when the game formats it, and the behavioral verifier, which
+looks for such tokens to know which locals a string reads, missed it. Now that such tables
+are written and their readers proven, `verify/text.rs` also reads each text with those two
+bytes changed. Reading more ways only finds more locals, so this cannot make a proof
+unsound.
 
 **Refused:**
 - **on table 301.** Dialogs add their texts to 301, so it is always the plain layout.
 - **on an empty table.** A classic table's count would read as a format word.
 - **with arguments, given twice, or on anything but a `strings` table.**
 - **an entry over 255 bytes.** It does not fit a Pascal string ("exceeds 255 bytes").
+- **more than 32,767 entries** (`.air` encoder). The loader reads the count signed, so the
+  table would read as empty.
 
 ## 2. An empty declared `strings 301` is written
 
@@ -72,7 +84,10 @@ comparison's node with byte 4 replaced, and nothing else changes:
 - it works in every condition position: `if`, `while`, `!expr(..)`, `return`, and as an `&&`
   or `||` operand;
 - in a value position (`let b = expr(..)`) it goes through the same bool store as any other
-  condition;
+  condition. `!expr(a > b, ..)` there flips the operator to `a <= b`, as `!(a > b)` does. In
+  a condition both keep the operator and swap the exits;
+- `while expr(..) cancel_on_abort` tests it before the priority check, as it does a plain
+  comparison;
 - as a statement (`expr(..);` or `let _ = expr(..);`) it is the node alone, both exits on to
   the next statement, as `if expr(..) {}`;
 - the comparison operators are `==`, `!=`, `<`, `<=`, `>`, `>=` and `flag_test`.
@@ -83,10 +98,17 @@ comparison's node with byte 4 replaced, and nothing else changes:
 - **`pad4: 0`.** The plain comparison already has 0 there.
 - **a value over 255, or `pad4:` given twice.**
 - **anything but one comparison of two plain operands.** That excludes two positional
-  arguments, `&&` inside, and a non-comparison. A side that needs its own nodes goes in a
-  `let` first.
+  arguments, `&&` inside, and a non-comparison. An operand is plain when lowering it writes
+  no node before the comparison (`local[0]` and `job_field(3)` are). A side that needs its own
+  nodes goes in a `let` first.
 
-A helper or tree named `expr` shadows the builtin, as for `create_object`.
+A helper or tree named `expr` shadows the builtin, as for `create_object`. It then lowers as
+any helper does.
+
+**Optimizer.** A dead store before an `if` or `while` is dropped only when that condition
+reads no last result. The check took any `(` in the condition as a call, so the
+`expr(..) pad(..)` spelling now counts as the comparison it is, when nothing inside it has
+a `(` either (`mir/effects.rs`).
 
 **Lint.** `expr` never yields, so a `loop` whose only calls are `expr` still gets the
 no-yield lint. Its result is a `bool`, so a bare `expr(..);` gets `dropped_bool_call`, and

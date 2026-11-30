@@ -131,6 +131,14 @@ mod mac_strings {
             &object("    #[mac_resource]\n    state k: i16;"),
             "'#[mac_resource]' is not allowed on a 'state' field",
         );
+        // The loader reads the count signed: 32768 strings would read as none.
+        let many: String = (0..32768).map(|_| "    \"x\",\n").collect();
+        let err = sims_antics::compile_air(&format!(
+            "str 300 \"Synth many\" mac_resource {{\n{many}}}\n"
+        ))
+        .and_then(|module| sims_antics::encode::encode_string_table(&module.strings[&300]))
+        .expect_err("32768 classic strings");
+        assert!(err.message.contains("at most 32767"), "{err}");
         // A classic text has a one-byte length.
         let long = "x".repeat(256);
         expect_err(
@@ -206,6 +214,15 @@ mod expr_pad {
                 "if self.n >= 1 && self.m <= 3 { self.m = 0; }",
                 "if expr(self.n >= 1, pad4: 0xff) && self.m <= 3 { self.m = 0; }",
             ),
+            // A value: `!` flips the operator as it does for the plain comparison.
+            (
+                "let b = !(self.n > k);\n        if b { self.m = 1; }",
+                "let b = !expr(self.n > k, pad4: 0xff);\n        if b { self.m = 1; }",
+            ),
+            (
+                "let b = !(self.n flag_test 2);\n        if b { self.m = 1; }",
+                "let b = !expr(self.n flag_test 2, pad4: 0xff);\n        if b { self.m = 1; }",
+            ),
             // A statement: the node, both exits on to the next one.
             (
                 "if self.n > 2 {}\n        self.m = 1;",
@@ -278,6 +295,58 @@ mod expr_pad {
             "    fn expr(a: i16) -> bool { a > 3 }\n    #[bhav(id = 4320)] fn t() { if expr(self.n) { self.m = 1; } }",
         );
         compiled(&src);
+    }
+
+    /// An operand that lowers to one operand with no node before it is plain, whatever its
+    /// spelling (`local[0]`).
+    #[test]
+    fn a_direct_operand_is_plain() {
+        let at = |cond: &str| {
+            nodes(
+                &object(&format!(
+                    "    #[bhav(id = 4322, locals = 1)] fn w() {{ if {cond} {{ self.n = 1; }} }}"
+                )),
+                4322,
+            )
+        };
+        let (a, b) = (at("local[0] > 1"), at("expr(local[0] > 1, pad4: 0xff)"));
+        assert_eq!(a.len(), b.len());
+        assert_eq!(a[0].1[4], 0);
+        assert_eq!(b[0].1[4], 0xff);
+    }
+
+    /// `while .. cancel_on_abort` tests a padded comparison where it tests the plain one:
+    /// before the priority check.
+    #[test]
+    fn a_cancellable_while_tests_it_first() {
+        let at = |cond: &str| {
+            nodes(
+                &object(&format!(
+                    "    #[bhav(id = 4323)] fn r(sim: Sim) {{\n        while {cond} cancel_on_abort {{\n            self.n += 1;\n        }}\n    }}"
+                )),
+                4323,
+            )
+        };
+        let a = at("self.n < 4");
+        let mut b = at("expr(self.n < 4, pad4: 0x01)");
+        assert_eq!(a.len(), b.len(), "{a:?}\n{b:?}");
+        let i = b.iter().position(|n| n.1[4] == 1).expect("the padded node");
+        b[i].1[4] = 0;
+        assert_eq!(a, b);
+    }
+
+    /// A helper named `expr` lowers as any other helper does, also into a value.
+    #[test]
+    fn a_helper_named_expr_lowers_as_any_helper() {
+        let at = |name: &str| {
+            nodes(
+                &object(&format!(
+                    "    fn {name}(x: i16) -> bool {{ if x > 0 {{ return true; }} return false; }}\n    #[bhav(id = 4324)] fn t() {{ let z = {name}(self.n); if z {{ self.m = 1; }} }}"
+                )),
+                4324,
+            )
+        };
+        assert_eq!(at("expr"), at("ordinary"));
     }
 
     /// So is a tree named `expr`.
@@ -412,6 +481,47 @@ mod lift {
             matches!(check(&report, 4330), TreeCheck::Inconclusive(why) if why.contains("reads STR# 300")),
             "{:?}",
             check(&report, 4330)
+        );
+    }
+
+    /// A classic table 301 is not written (v2 keeps 301 plain for the dialogs), and the
+    /// object's other tables still are.
+    #[test]
+    fn a_classic_301_is_not_written_and_the_rest_are() {
+        let src = object(
+            "    strings 300 \"Synth plain\" { a = \"plain one\" }\n    #[mac_resource]\n    strings 302 \"Synth classic\" { b = \"classic one\" }\n    #[bhav(id = 4350)] fn t(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
+        );
+        let iff = Iff::parse(compiled(&src).iff_bytes).expect("parse IFF");
+        // The classic table moves to 301; the map goes, so the headers' flags are the
+        // resources' own.
+        let chunks: Vec<ChunkData> = iff
+            .chunks
+            .iter()
+            .filter(|c| &c.tag != b"rsmp")
+            .map(|c| ChunkData {
+                tag: c.tag,
+                id: if &c.tag == b"STR#" && c.id == 302 {
+                    301
+                } else {
+                    c.id
+                },
+                flags: c.flags,
+                label: c.label.clone(),
+                data: iff.data(c).to_vec(),
+            })
+            .collect();
+        let iff = Iff::parse(write_iff(&chunks).expect("write IFF")).expect("parse IFF");
+        let report = lift(&iff);
+        assert!(report.source.contains("strings 300"), "{}", report.source);
+        assert!(
+            !report.source.contains("#[mac_resource]\n    strings 301"),
+            "{}",
+            report.source
+        );
+        assert!(
+            report.source.contains("// strings 301 is not written"),
+            "{}",
+            report.source
         );
     }
 
