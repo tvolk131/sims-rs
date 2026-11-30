@@ -869,6 +869,25 @@ pub(super) fn stmts_may_clobber_stack_obj(
     })
 }
 
+/// Whether `expr` is `name.field` with `name` spelled like a BCON table, used as the base of a
+/// longer place (`name.person[3]`, `name.neighbor.x`). Only a whole `Table.entry` reads a BCON
+/// constant (an entry is a scalar), so such a place is a field of the local or parameter
+/// `name`: a foreign object, reached through `stack_obj`.
+fn field_of_bcon_named_handle(
+    expr: &V2Expr,
+    env: &ObjectEnv<'_>,
+    owner_mod: &str,
+    allow_local_fns: bool,
+    sim_name: Option<&str>,
+) -> bool {
+    matches!(expr, V2Expr::Field { base, .. }
+        if matches!(base.as_ref(), V2Expr::Ident(_, rname)
+            if rname != "self"
+                && rname != "stack_obj"
+                && Some(rname.as_str()) != sim_name
+                && env.is_bcon_table_name(owner_mod, rname, allow_local_fns)))
+}
+
 pub(super) fn expr_may_clobber_stack_obj(
     expr: &V2Expr,
     env: &ObjectEnv<'_>,
@@ -1006,6 +1025,9 @@ pub(super) fn expr_may_clobber_stack_obj(
                     return true;
                 }
             }
+            if field_of_bcon_named_handle(base, env, owner_mod, allow_local_fns, sim_name) {
+                return true;
+            }
             expr_may_clobber_stack_obj(base, env, owner_mod, allow_local_fns, sim_name, depth)
                 || expr_may_clobber_stack_obj(
                     index,
@@ -1025,6 +1047,9 @@ pub(super) fn expr_may_clobber_stack_obj(
                 && Some(rname.as_str()) != sim_name
                 && !env.is_bcon_table_name(owner_mod, rname, allow_local_fns)
             {
+                return true;
+            }
+            if field_of_bcon_named_handle(base, env, owner_mod, allow_local_fns, sim_name) {
                 return true;
             }
             expr_may_clobber_stack_obj(base, env, owner_mod, allow_local_fns, sim_name, depth)

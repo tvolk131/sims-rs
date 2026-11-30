@@ -829,11 +829,10 @@ impl<'a> TreeLowerer<'a> {
 }
 
 /// Refuses `f(temps)` where the callee could not take whatever the temps hold: a frame that
-/// reads past the 8 temps (native fault; by this declaration or any other of the same tree), or
-/// a parameter whose type does not take every word. A closed enum would reach a `match` arm it
-/// does not list, a typed handle would name an object of another type, and a `bool` compares
-/// as 0 or 1 (`b == true`). `i16`, untyped handles, `bitflags` types and the open
-/// `std::engine` enums take any word.
+/// reads past the 8 temps (native fault), or a parameter whose type does not take every word
+/// ([`takes_any_word`]), by this declaration or any other of the same tree. Declarations are
+/// trusted (the compiler cannot see a global's or semi-global's tree), so one that alone says
+/// `i16` passes; one that disagrees with another of the same tree is refused here.
 fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> Result<()> {
     let width = sig.frame_args.max(env.widest_declared_frame(sig.id));
     if let Some(n) = width.filter(|&n| n > 8) {
@@ -846,12 +845,7 @@ fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> R
         ));
     }
     for p in &sig.params {
-        let any_word = match &p.ty {
-            ValueType::I16 | ValueType::ObjectId | ValueType::Bitflags(_) => true,
-            ValueType::Enum(key) => is_engine_enum_key(key),
-            ValueType::Bool | ValueType::ObjectRef(_) => false,
-        };
-        if !any_word {
+        if !takes_any_word(&p.ty) {
             return Err(Error::at(
                 span,
                 format!(
@@ -862,6 +856,15 @@ fn check_temps_pass_through(sig: &CallableSig, env: &ObjectEnv, span: Span) -> R
                 ),
             ));
         }
+    }
+    if let Some((other, param, ty)) = env.other_declaration_refusing_any_word(sig) {
+        return Err(Error::at(
+            span,
+            format!(
+                "'(temps)' cannot pass the temps to {}: '{other}' declares the same tree {} with parameter '{param}' a '{ty}', which not every word is (pass the arguments by name)",
+                sig.display, sig.id
+            ),
+        ));
     }
     Ok(())
 }

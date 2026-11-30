@@ -34,6 +34,7 @@ impl<'a> TreeLowerer<'a> {
             var_scopes: vec![root_vars],
             cleanup_scopes: vec![ScopeFrame::block()],
             held_locks: Vec::new(),
+            stack_cell_refs: Vec::new(),
             defer_generation: 0,
             current_defer_id: None,
             inline_call_stack: Vec::new(),

@@ -929,6 +929,9 @@ struct TreeLowerer<'a> {
     /// Locks currently held at this point in lowering (including during `defer` execution
     /// until the lock's own `Unlock` cleanup executes).
     held_locks: Vec<LValue>,
+    /// The snapshots of `stack_obj` that borrowed stack cells were rebased on (see
+    /// `bind_helper_arg_value`): such a cell is still the stack cell for `with lock`.
+    stack_cell_refs: Vec<String>,
     defer_generation: usize,
     current_defer_id: Option<usize>,
     inline_call_stack: Vec<String>,

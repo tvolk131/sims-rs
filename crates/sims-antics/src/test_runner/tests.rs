@@ -2,6 +2,38 @@
 
 use super::*;
 
+/// A scratch directory of this test process under the system temp folder, removed (with
+/// everything in it) when the guard drops, so a test run leaves `$TMPDIR` as it found it.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    /// A fresh, empty `sims-antics-test-runner-<pid>-<name>` directory (a leftover from an
+    /// earlier run of the same process id is cleared first).
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "sims-antics-test-runner-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for ScratchDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 const HEAD: &str = "[subject]\nantics = \"obj.antics\"\n";
 
 fn parse(text: &str) -> Result<TestFile> {
@@ -499,19 +531,13 @@ fn room_may_be_asserted_after_any_run() {
 #[cfg(unix)]
 #[test]
 fn spec_inputs_must_be_regular_files() {
-    let dir = std::env::temp_dir().join(format!(
-        "sims-antics-test-runner-{}-fifo",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = ScratchDir::new("fifo");
     let fifo = dir.join("stubs.air");
-    if !fifo.exists() {
-        let made = std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .expect("mkfifo");
-        assert!(made.success());
-    }
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
     // Opening the FIFO would block; the parser refuses it first, naming it.
     let e = TestFile::parse(
         "[subject]\nantics = \"obj.antics\"\n\n[[stub]]\nfile = \"stubs.air\"\n\n[[test]]\nname = \"t\"\ntree = 1\n",
@@ -954,14 +980,9 @@ fn running_needs_vm_replay() {
 mod harness_tests {
     use super::*;
 
-    /// A scratch directory of this test process (left in place: tests never delete).
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "sims-antics-test-runner-{}-{name}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// A scratch directory of this test process, removed when the guard drops.
+    fn scratch(name: &str) -> ScratchDir {
+        ScratchDir::new(name)
     }
 
     const PROBE: &str = r#"object "Runner Probe" {
@@ -2670,13 +2691,11 @@ expect = {{ error = "a pet's pie menu" }}
         // Compiling a FIFO named as the subject would block on the open.
         let dir = scratch("fifo-subject");
         let fifo = dir.join("subject.antics");
-        if !fifo.exists() {
-            let made = std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .expect("mkfifo");
-            assert!(made.success());
-        }
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
         let path = dir.join("spec.test.toml");
         std::fs::write(
             &path,
@@ -2769,7 +2788,8 @@ expect = { result = "yield" }
     /// A multi-tile object stands as a group; the room's placement is for one-tile objects.
     #[test]
     fn a_placed_multi_tile_object_is_a_setup_error() {
-        let (pack, bed) = looping_bed(&scratch("placed-bed"));
+        let bed_dir = scratch("placed-bed");
+        let (pack, bed) = looping_bed(&bed_dir);
         let r = run_spec(
             "placed-bed-spec",
             &[],
@@ -2793,7 +2813,8 @@ expect = { result = "yield" }
     /// their own, so counting the slug's GUID would say nothing about its instances.
     #[test]
     fn expect_objects_on_a_multi_tile_object_is_a_setup_error() {
-        let (pack, bed) = looping_bed(&scratch("objects-bed"));
+        let bed_dir = scratch("objects-bed");
+        let (pack, bed) = looping_bed(&bed_dir);
         let r = run_spec(
             "objects-bed-spec",
             &[],
@@ -2817,7 +2838,8 @@ expect = { result = "yield" }
     /// the target the menu gives it.
     #[test]
     fn a_multi_tile_objects_interaction_runs() {
-        let (pack, bed) = looping_bed(&scratch("tiles-bed"));
+        let bed_dir = scratch("tiles-bed");
+        let (pack, bed) = looping_bed(&bed_dir);
         let r = run_spec(
             "tiles",
             &[],

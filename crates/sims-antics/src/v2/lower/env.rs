@@ -324,34 +324,14 @@ impl<'a> ObjectEnv<'a> {
     /// [`Self::frame_is_narrow`]), and whether they settle it: `false` for a semi-global ID
     /// with no link, or whose library declares nothing for it.
     fn declared_frames(&self, id: u16) -> (Vec<Option<usize>>, bool) {
-        let (link, linked) = if id >= 8192 {
-            (self.semi_global.clone(), self.semi_global.is_some())
-        } else {
-            (None, true)
-        };
         let mut frames = self
             .trees
             .values()
             .filter(|sig| sig.id == id)
             .map(|sig| sig.frame_args)
             .collect::<Vec<_>>();
-        let scoped = self
-            .resolved
-            .module_scopes
-            .values()
-            .flat_map(|s| s.extern_mods.values());
-        let mut library_declares = false;
-        for (_, decl) in scoped.chain(self.local_extern_mods.values()) {
-            let declares = decl.fns.iter().filter(|f| f.id == id);
-            match (&decl.library, &link) {
-                (Some(_), None) => continue,
-                (Some(lib), Some(link)) if !lib.eq_ignore_ascii_case(link) => continue,
-                (Some(_), Some(_)) => library_declares |= decl.fns.iter().any(|f| f.id == id),
-                (None, _) => {}
-            }
-            frames.extend(declares.map(crate::v2::ast::ExternFnDecl::frame_args));
-        }
-        let settled = linked && (link.is_none() || library_declares);
+        let (externs, settled) = self.extern_declarations(id);
+        frames.extend(externs.into_iter().map(|(_, _, _, f)| f.frame_args()));
         if (256..=4095).contains(&id) {
             frames.extend(
                 std_global_fns()
@@ -361,6 +341,89 @@ impl<'a> ObjectEnv<'a> {
             );
         }
         (frames, settled)
+    }
+
+    /// The `extern` fns, in any module or in the object, that may describe tree `id` (see
+    /// [`Self::frame_is_narrow`]), each with its module, whether that is the object and its
+    /// block's name, and whether they settle it: `false` for a semi-global ID with no link, or
+    /// whose library declares nothing for it.
+    fn extern_declarations(
+        &self,
+        id: u16,
+    ) -> (Vec<(&str, bool, &str, &crate::v2::ast::ExternFnDecl)>, bool) {
+        let (link, linked) = if id >= 8192 {
+            (self.semi_global.clone(), self.semi_global.is_some())
+        } else {
+            (None, true)
+        };
+        let scoped = self
+            .resolved
+            .module_scopes
+            .values()
+            .flat_map(|s| s.extern_mods.values())
+            .map(|(m, decl)| (m, false, decl));
+        let local = self
+            .local_extern_mods
+            .values()
+            .map(|(m, decl)| (m, true, decl));
+        let mut out = Vec::new();
+        let mut library_declares = false;
+        for (module, is_local, decl) in scoped.chain(local) {
+            match (&decl.library, &link) {
+                (Some(_), None) => continue,
+                (Some(lib), Some(link)) if !lib.eq_ignore_ascii_case(link) => continue,
+                (Some(_), Some(_)) => library_declares |= decl.fns.iter().any(|f| f.id == id),
+                (None, _) => {}
+            }
+            out.extend(
+                decl.fns
+                    .iter()
+                    .filter(|f| f.id == id)
+                    .map(|f| (module.as_str(), is_local, decl.name.as_str(), f)),
+            );
+        }
+        (out, linked && (link.is_none() || library_declares))
+    }
+
+    /// A parameter of a declaration of tree `id` other than `sig` (one that may describe it, as
+    /// [`Self::extern_declarations`] picks them, or the object's own tree) that does not take
+    /// every word, as `(declaration, parameter, type)`: `f(temps)` through any declaration
+    /// passes whatever the temps hold to the one tree. `std::globals` declares only `i16`s.
+    pub(super) fn other_declaration_refusing_any_word(
+        &self,
+        sig: &CallableSig,
+    ) -> Option<(String, String, String)> {
+        let own = self
+            .trees
+            .values()
+            .filter(|t| t.id == sig.id && t.display != sig.display)
+            .flat_map(|t| {
+                t.params.iter().filter(|p| !takes_any_word(&p.ty)).map(|p| {
+                    (
+                        t.display.clone(),
+                        p.name.clone(),
+                        self.display_value_type(&p.ty),
+                    )
+                })
+            });
+        let (externs, _) = self.extern_declarations(sig.id);
+        let externs = externs
+            .into_iter()
+            .flat_map(|(module, is_local, block, f)| {
+                f.params.iter().filter_map(move |p| {
+                    let refuses = self
+                        .resolve_value_type(&p.ty, module, is_local, p.span)
+                        .map_or(true, |ty| !takes_any_word(&ty));
+                    refuses.then(|| {
+                        (
+                            format!("{block}::{}", f.name),
+                            p.name.clone(),
+                            p.ty.display_name(),
+                        )
+                    })
+                })
+            });
+        own.chain(externs).next()
     }
 
     /// Whether a block of the object's library (`extern "Lib" mod`, `Lib` its link) declares
@@ -602,6 +665,18 @@ impl<'a> ObjectEnv<'a> {
                 .get(k)
                 .map_or_else(|| k.clone(), |o| o.display_name.clone()),
         }
+    }
+}
+
+/// Whether a parameter of type `ty` takes every word, as `f(temps)` passes them: `i16`,
+/// untyped handles, `bitflags` types and the open `std::engine` enums do. A closed enum would
+/// reach a `match` arm it does not list, a typed handle would name an object of another type,
+/// and a `bool` compares as 0 or 1 (`b == true`).
+pub(super) fn takes_any_word(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::I16 | ValueType::ObjectId | ValueType::Bitflags(_) => true,
+        ValueType::Enum(key) => is_engine_enum_key(key),
+        ValueType::Bool | ValueType::ObjectRef(_) => false,
     }
 }
 
