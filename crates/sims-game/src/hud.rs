@@ -339,6 +339,8 @@ pub struct Hud {
     clock_blink: ClockBlink,
     /// The job panel's performance blink (`0x5306df`, `0x52c659`).
     performance_blink: PerformanceBlink,
+    /// The funds box's change flash (`0x53aeb4..0x53b03b`).
+    funds_flash: FundsFlash,
     /// Native `[control_panel + 0x1ec]` idle-blink flag: set on `0x109(1)`
     /// (`0x46d7b5 -> 0x4f688e`), cleared on `0x109(0)` (`0x46d803`) or a
     /// Live-mode manual speed press (`0x53a5e3..0x53a6e1`), and preserved
@@ -814,6 +816,7 @@ impl Hud {
             needs_trend_shown: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
+            funds_flash: FundsFlash::default(),
             idle_speed: false,
             buy_catalog: None,
             rating_labels: static_part.rating_labels,
@@ -888,6 +891,8 @@ impl Hud {
         self.clock_blink.reset();
         self.performance_blink = PerformanceBlink::default();
         self.controls.performance_lit = false;
+        self.funds_flash = FundsFlash::default();
+        self.controls.funds = None;
         self.idle_speed = false;
         self.controls.pause_lit = false;
         self.controls.ultra_lit = false;
@@ -2235,6 +2240,9 @@ impl Hud {
         if let Some(us) = self.performance_blink.next_blink_us(clock_us) {
             consider(us);
         }
+        if let Some(us) = self.funds_flash.next_us(clock_us) {
+            consider(us);
+        }
         if self.active_message().is_some_and(|m| m.entry.is_some())
             && let Some(us) = self.dialog_state.next_blink_us(clock_us)
         {
@@ -2289,7 +2297,9 @@ impl Hud {
         let blinks = self.items.iter().any(|i| hud::performance_blinks(&i.kind));
         let flipped = self.performance_blink.sync(blinks, clock_us);
         self.controls.performance_lit = self.performance_blink.lit;
-        changed || flipped
+        // The funds flash steps when a frame is drawn, so a due step asks
+        // for one.
+        changed || flipped || self.funds_flash.due(clock_us)
     }
 
     /// Clears the cached VM dialog and its input state after answering so a
@@ -2761,6 +2771,7 @@ impl Hud {
             }
         }
         self.open_portrait_tip(&snapshot, clock_us);
+        self.controls.funds = self.funds_flash.step(snapshot.funds, clock_us);
         if let Some(help) = self.controls.help
             && !hud::help_matches_snapshot(help, &snapshot, self.controls.panel)
         {
@@ -4228,6 +4239,124 @@ impl PerformanceBlink {
     }
 }
 
+/// The funds box's change flash (`0x53aeb4..0x53b03b`, state in
+/// `[panel + 0x17c..0x194]`). A change of the funds lights the box and
+/// keeps the old amount for [`hud::FUNDS_OLD_US`] (state 1), then shows
+/// the new amount lit for [`hud::FUNDS_NEW_US`] (state 2), then puts the
+/// box back to its own color (state 0). A change during state 1 only
+/// replaces the amount kept for state 2, and one during state 2 shows at
+/// once. Still frames (`clock_us == 0`) show the funds as they stand.
+#[derive(Debug, Default)]
+struct FundsFlash {
+    /// The amount in the box, `None` before the first frame.
+    shown: Option<i32>,
+    /// The funds the last frame saw. A frame whose funds differ is a
+    /// funds update: the original sets its flag `0x4000`, under which
+    /// it rewrites the text (`0x4ce88d` -> `0x4cecf5`) and runs the flash.
+    /// The flash keeps the flag set while it runs (`0x53af4c`) and clears
+    /// it at its end (`0x53af96`), so an update consumed there is not seen
+    /// again until the funds change once more.
+    seen: Option<i32>,
+    /// The amount state 1 keeps for state 2 (`[panel + 0x194]`).
+    pending: i32,
+    phase: FundsPhase,
+    lit: bool,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum FundsPhase {
+    #[default]
+    Idle,
+    Old {
+        until_us: u64,
+    },
+    New {
+        until_us: u64,
+    },
+}
+
+impl FundsFlash {
+    /// Runs the flash for a frame at `clock_us` with the funds `funds`;
+    /// returns what the box shows, or `None` when it shows `funds` unlit.
+    fn step(&mut self, funds: i32, clock_us: u64) -> Option<hud::FundsShown> {
+        // The box compares and shows the text, written from the funds
+        // capped (`0x4cecf5`).
+        let funds = funds.min(hud::FUNDS_SHOWN_MAX);
+        if clock_us == 0 {
+            *self = Self {
+                shown: Some(funds),
+                seen: Some(funds),
+                ..Self::default()
+            };
+            return None;
+        }
+        let Some(shown) = self.shown else {
+            self.shown = Some(funds);
+            self.seen = Some(funds);
+            return None;
+        };
+        let update = self.seen != Some(funds);
+        self.seen = Some(funds);
+        let differs = funds != shown;
+        match self.phase {
+            FundsPhase::Idle => {
+                if update && differs {
+                    self.pending = funds;
+                    self.phase = FundsPhase::Old {
+                        until_us: clock_us + hud::FUNDS_OLD_US,
+                    };
+                    self.lit = true;
+                }
+            }
+            FundsPhase::Old { until_us } if clock_us >= until_us => {
+                self.shown = Some(self.pending);
+                self.phase = FundsPhase::New {
+                    until_us: clock_us + hud::FUNDS_NEW_US,
+                };
+            }
+            FundsPhase::New { until_us } if clock_us >= until_us => {
+                self.lit = false;
+                self.phase = FundsPhase::Idle;
+            }
+            FundsPhase::Old { .. } => {
+                if differs {
+                    self.pending = funds;
+                }
+            }
+            FundsPhase::New { .. } => {
+                if differs {
+                    self.shown = Some(funds);
+                }
+            }
+        }
+        let amount = self.shown.unwrap_or(funds);
+        (self.lit || amount != funds).then_some(hud::FundsShown {
+            amount,
+            lit: self.lit,
+        })
+    }
+
+    /// Whether the flash's next step is due at `clock_us`.
+    fn due(&self, clock_us: u64) -> bool {
+        match self.phase {
+            FundsPhase::Idle => false,
+            FundsPhase::Old { until_us } | FundsPhase::New { until_us } => {
+                clock_us > 0 && clock_us >= until_us
+            }
+        }
+    }
+
+    /// Microseconds until the flash's next step is due, while it runs.
+    fn next_us(&self, clock_us: u64) -> Option<u64> {
+        match self.phase {
+            FundsPhase::Idle => None,
+            FundsPhase::Old { until_us } | FundsPhase::New { until_us } => {
+                Some(until_us.saturating_sub(clock_us).max(1_000))
+            }
+        }
+    }
+}
+
 /// Shared 500 ms clock blink timer (`0x53b4b0..0x53b7e7`, `0x53b0d3..0x53b16b`).
 #[derive(Debug, Default)]
 struct ClockBlink {
@@ -4753,6 +4882,57 @@ mod tests {
         assert!(!blink.sync(false, ms(2000)));
         assert!(!blink.sync(true, ms(2000)));
         assert!(!blink.lit);
+    }
+
+    #[test]
+    fn a_change_of_the_funds_lights_the_old_amount_then_the_new_one() {
+        let ms = |n: u64| n * 1_000;
+        let shown = |amount, lit| Some(hud::FundsShown { amount, lit });
+        let mut flash = FundsFlash::default();
+        assert_eq!(flash.step(1_358, ms(10)), None);
+        assert_eq!(flash.step(1_358, ms(40)), None);
+        assert_eq!(flash.next_us(ms(40)), None);
+        // The change keeps the old amount, lit, for 250 ms.
+        assert_eq!(flash.step(1_348, ms(100)), shown(1_358, true));
+        assert_eq!(flash.next_us(ms(100)), Some(ms(250)));
+        // A second change in that time only replaces the amount to come.
+        assert_eq!(flash.step(1_338, ms(200)), shown(1_358, true));
+        assert_eq!(flash.step(1_338, ms(349)), shown(1_358, true));
+        assert!(!flash.due(ms(349)));
+        assert!(flash.due(ms(350)), "a due step asks for a frame");
+        // Then the new amount, still lit, for 200 ms.
+        assert_eq!(flash.step(1_338, ms(350)), shown(1_338, true));
+        assert_eq!(flash.next_us(ms(350)), Some(ms(200)));
+        assert_eq!(flash.step(1_338, ms(400)), shown(1_338, true));
+        // A change in that part shows at once.
+        assert_eq!(flash.step(1_328, ms(450)), shown(1_328, true));
+        assert_eq!(flash.step(1_328, ms(549)), shown(1_328, true));
+        // Then the box's own color.
+        assert_eq!(flash.step(1_328, ms(550)), None);
+        assert!(!flash.lit);
+        assert_eq!(flash.next_us(ms(550)), None);
+        // A change on the frame that ends the flash is consumed with it:
+        // the box keeps the amount before it, unlit, until the next change.
+        let mut ending = FundsFlash::default();
+        assert_eq!(ending.step(100, ms(10)), None);
+        assert_eq!(ending.step(90, ms(20)), shown(100, true));
+        assert_eq!(ending.step(90, ms(270)), shown(90, true));
+        assert_eq!(ending.step(80, ms(470)), shown(90, false));
+        assert_eq!(ending.step(80, ms(500)), shown(90, false));
+        assert_eq!(ending.next_us(ms(500)), None);
+        assert_eq!(ending.step(70, ms(600)), shown(90, true));
+        // A still frame shows the funds as they stand and ends a flash.
+        assert_eq!(flash.step(1_000, ms(600)), shown(1_328, true));
+        assert_eq!(flash.step(1_000, 0), None);
+        assert_eq!(flash.step(1_000, ms(700)), None);
+        assert_eq!(flash.next_us(ms(700)), None);
+        // Above the cap the box's text does not change, so nothing flashes.
+        assert_eq!(flash.step(10_000_000, ms(800)), shown(1_000, true));
+        assert_eq!(flash.step(10_000_000, ms(1_050)), shown(9_999_999, true));
+        assert_eq!(flash.step(10_000_000, ms(1_250)), None);
+        assert_eq!(flash.step(10_001_000, ms(1_300)), None);
+        assert!(!flash.lit);
+        assert_eq!(flash.next_us(ms(1_300)), None);
     }
 
     #[test]

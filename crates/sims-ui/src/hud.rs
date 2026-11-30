@@ -268,6 +268,21 @@ pub const PERFORMANCE_BLINK_US: u64 = 333_000;
 /// RGB (0, 202, 57) packed to 16 bits at `0x4ff43a`.
 pub const PERFORMANCE_LIT: [u8; 3] = rgb565(0x0647);
 
+/// How long a change of the funds keeps the old amount lit (`[panel +
+/// 0x18c]` = 250 ms, set at `0x537fcd`), and then the new amount lit
+/// (`[panel + 0x190]` = 200 ms, `0x537fd7`), before the box goes back to
+/// its own color (`0x53af5f..0x53afea`).
+pub const FUNDS_OLD_US: u64 = 250_000;
+pub const FUNDS_NEW_US: u64 = 200_000;
+
+/// The funds box's color while it is lit (`0x5e480a(1)`), measured on the
+/// original's screen.
+pub const FUNDS_LIT: [u8; 3] = rgb565(0x07ff);
+
+/// The most the funds box shows: the funds' text is written from the
+/// funds capped at 9,999,999 (`0x4cecf5`), and is not capped below.
+pub const FUNDS_SHOWN_MAX: i32 = 9_999_999;
+
 /// Whether the job panel item `kind` blinks its performance: an adult's
 /// panel with a job (`0x4ea722`) and performance below 0 (`0x4ea88c`).
 pub fn performance_blinks(kind: &Kind) -> bool {
@@ -405,6 +420,17 @@ pub struct Controls {
     /// The person the camera follows (`[0x6f6bac]`), whose portrait shows
     /// the follow marker ([`PortraitBadge::Followed`]).
     pub followed: Option<u16>,
+    /// What the funds box shows while it flashes a change of the funds
+    /// (`0x53aeb4..0x53b03b`), or `None` to show the funds as they stand.
+    pub funds: Option<FundsShown>,
+}
+
+/// The funds box during its change flash: the amount it shows, which
+/// stays the old one for the flash's first part, and whether it is lit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FundsShown {
+    pub amount: i32,
+    pub lit: bool,
 }
 
 /// What the camera buttons show. The host's camera owns it.
@@ -463,6 +489,7 @@ impl Default for Controls {
             trends: [None; 8],
             modal_pause: false,
             followed: None,
+            funds: None,
         }
     }
 }
@@ -1169,12 +1196,27 @@ pub fn layout_with_options_lot(
     if snapshot.show_money {
         // Money box ([esi + 0x108], 0x539071..0x53908f): font [0x6f2aec] (10 pt),
         // right-aligned to 0x6f4590 = 178 at y = 0x6f459c = 158.
-        items.push(text(
-            at(70, 158, 108, 16),
-            snapshot.money(),
-            10,
-            Align::Right,
-        ));
+        // A change of the funds lights the box (`0x53aeb4..0x53b03b`).
+        let (money, rgb) = match controls.funds {
+            Some(FundsShown { amount, lit }) => (
+                crate::household::money(amount),
+                if lit { FUNDS_LIT } else { GREEN },
+            ),
+            None => (
+                crate::household::money(snapshot.funds.min(FUNDS_SHOWN_MAX)),
+                GREEN,
+            ),
+        };
+        items.push(Item {
+            rect: at(70, 158, 108, 16),
+            kind: Kind::Text {
+                text: money,
+                size: 10,
+                rgb,
+                align: Align::Right,
+            },
+            command: None,
+        });
         // Family friends count ([esi + 0x1d0], 0x539219..0x539346, 0x4cfcdb):
         // font [0x6f2aec] (10 pt), right-aligned immediately left of the
         // `$9,999,999`-wide money box ending at x = 178, y = 158.
@@ -6265,6 +6307,37 @@ mod tests {
             &i.kind,
             Kind::Text { text, .. } if text == "$2,542"
         )));
+
+        // A change of the funds shows the amount the flash keeps, lit
+        // (0x53aeb4..0x53b03b), and unlit once it is over.
+        let money_of = |s: &Snapshot, controls: &Controls| {
+            layout([800, 600], s, controls)
+                .into_iter()
+                .find_map(|i| match i.kind {
+                    Kind::Text { text, rgb, .. } if text.starts_with('$') => Some((text, rgb)),
+                    _ => None,
+                })
+        };
+        let money = |controls: &Controls| money_of(&s, controls);
+        assert_eq!(money(&controls), Some(("$2,542".to_string(), GREEN)));
+        // The box shows the funds capped at 9,999,999 (0x4cecf5).
+        let mut rich = s.clone();
+        rich.funds = 12_345_678;
+        assert_eq!(
+            money_of(&rich, &controls),
+            Some(("$9,999,999".to_string(), GREEN))
+        );
+        let mut flashing = controls;
+        flashing.funds = Some(FundsShown {
+            amount: 2_552,
+            lit: true,
+        });
+        assert_eq!(money(&flashing), Some(("$2,552".to_string(), FUNDS_LIT)));
+        flashing.funds = Some(FundsShown {
+            amount: 2_542,
+            lit: false,
+        });
+        assert_eq!(money(&flashing), Some(("$2,542".to_string(), GREEN)));
 
         // speed_for reads idle return speed (global 18 >= 0) first, else active
         // speed (global 16), ignoring pause (global 17); unknown speed -> None.

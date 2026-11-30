@@ -417,3 +417,135 @@ ours = 638b6a72f1c24b617067e639bd42e22719c43392febdf46d69fc4eea4837dee4
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.12 surface 99.05 objects 98.43 people 70.00 panel 99.79
+
+[pet-overview]
+about = Paused, on house 69 opened from the neighborhood view (Scenario 3's seg5d, update 127): the whole lot turned three times, the person at the door; the strip closed.
+recording = downtown-date-outfit 69
+streams = 227328 277307898 60335670 2306945863
+tick = 127
+zoom = far
+rotation = 3
+level = 1
+origin = 815 -269
+walls = cutaway
+paused = yes
+strip = no
+original = pet-overview.ppm 3b33a973753790ea08032b66f6732b1440c6d44e58a106bcb0e7aaf2c82022bd
+ours = 8cab16c08af580321a485bf0e187e48caf33e7870a40ef5c2f1584efcf010b97
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.87 surface 99.91 objects 99.86 people 55.59 panel 99.99
+
+[pet-dog-near-1]
+about = Paused (seg5f, update 164): the dog selected from its portrait, near and turned three times over the yard where it stands; the needs panel.
+recording = downtown-date-outfit 69
+streams = 227951 4013882511 60335670 2306945863
+tick = 930
+zoom = near
+rotation = 3
+level = 1
+origin = 2063 -1826
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-dog-near-1.ppm c4e2663aac09d5d160e6aa68a07b934432c3ea3844f3cf799d326eb05d252622
+ours = bfc3a3675dadd09d7d91f02b29b56039360f5c3a0e30f95fb9c2ef69b88290d5
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 97.55 surface 96.78 objects 99.31 people 2.97 panel 99.39
+
+[pet-dog-near-3]
+about = Paused (seg5f, update 435): the dog still selected, a few steps on; the needs panel.
+recording = downtown-date-outfit 69
+streams = 228132 3323681953 60335670 2306945863
+tick = 1201
+zoom = near
+rotation = 3
+level = 1
+origin = 2063 -1826
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-dog-near-3.ppm 21ab2e0d2d173e2d238a19dd3aa04e82ad5be8384bbcbc38bddd62527747e16d
+ours = 04c2f8ca98f14df58cd6bcb541e7fa5ee7dd57de5454ca483a1eb84d5141b5c8
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 97.65 surface 96.77 objects 99.23 people 98.73 panel 99.38
+
+[pet-kneel]
+about = Paused (seg5j, update 234): the person, selected again, kneels and pets the dog; the needs panel.
+recording = downtown-date-outfit 69
+streams = 229463 920172705 3173464139 1106908973
+tick = 2892
+zoom = near
+rotation = 3
+level = 1
+origin = 2063 -1890
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-kneel.ppm 91b566ff321a05ae00b8336b34d2273b0f13c61cb10078534708b4b51d10e94a
+ours = 834737f33ea3db839625c6da0c209d6b282a30fa57596f34afeac5f5bebc3569
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.56 surface 99.89 objects 99.00 people 74.68 panel 99.66
+
+[pet-kitchen]
+about = Paused (seg6e, update 475): the kitchen near and unturned, the person by the counter and the dog by the stove; the needs panel.
+recording = downtown-date-outfit 69
+streams = 237721 3025079442 2363857065 1592813178
+tick = 12856
+zoom = near
+rotation = 0
+level = 1
+origin = -113 -854
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-kitchen.ppm 7f4e1e876223b9cf82873d5ffec0211f294fec42d45ecb463935684f38ce755e
+ours = 9e1514a9ce0edfa89d67539efc3b799f10e99318218386a64f02242a30cc4cfa
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.44 surface 99.92 objects 99.57 people 53.78 panel 99.92
+
+[pet-groceries]
+about = Paused (seg6f, update 728): the person carries the groceries from the fridge for the meal picked at update 159; the needs panel.
+recording = downtown-date-outfit 69
+streams = 238454 3981812957 2363857065 1592813178
+tick = 13759
+zoom = near
+rotation = 0
+level = 1
+origin = -113 -854
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-groceries.ppm f2beae2fce2e2e1481f7e2afd8ed60073c63261e1e7e1536e019d0e312f49339
+ours = fbddc743a39b10bc5f7e4c0d3761251729390cc48e97315ea2c6dc0bb6763af5
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.60 surface 99.94 objects 99.74 people 78.43 panel 99.23
+
+[pet-plate]
+about = Paused (seg6h, update 543): the person eats the meal at the table; the needs panel.
+recording = downtown-date-outfit 69
+streams = 239569 2048711249 2363857065 1592813178
+tick = 15274
+zoom = near
+rotation = 0
+level = 1
+origin = -113 -854
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = pet-plate.ppm 4347c156fdc9447017aa39c58899630f6c7d16619b5dba689239ff4fb66a68ed
+ours = 93522f1811e4bce3470c35a80a1a9027d7d782359e4bc6562bd75e7e6de3e828
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.37 surface 99.93 objects 98.91 people 63.97 panel 99.33

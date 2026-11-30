@@ -105,7 +105,8 @@
 //! written. The replay departs from the recorded trip request, runs each
 //! lot (a leg) in strict mode with the player's recorded input at the
 //! update it came in and the player's answers to its dialogs, and goes
-//! on to the next destination or home when the leg's script asks to. A
+//! on to the next destination or home when the leg's script asks to, or
+//! to a house the player opened from the neighborhood view. A
 //! leg may give the updates after which the original drew a frame (the
 //! capture's frame hook) and the update from which its global stream is
 //! left unchecked (the port does not model the original interface's
@@ -140,7 +141,7 @@ const HEIGHT: usize = 600;
 const CLASSES: [&str; 5] = ["frame", "surface", "objects", "people", "panel"];
 /// The scenes the manifest must keep: removing one is not a way to pass.
 /// A PR that adds a scene adds its name here.
-const BASELINE: [&str; 21] = [
+const BASELINE: [&str; 28] = [
     "near-r2-0712-bench",
     "near-r2-0805",
     "far-r0-cut-0816",
@@ -162,6 +163,13 @@ const BASELINE: [&str; 21] = [
     "panel-job",
     "panel-house",
     "panel-needs-exact",
+    "pet-overview",
+    "pet-dog-near-1",
+    "pet-dog-near-3",
+    "pet-kneel",
+    "pet-kitchen",
+    "pet-groceries",
+    "pet-plate",
 ];
 
 fn manifest_path() -> PathBuf {
@@ -891,8 +899,10 @@ fn self_check() -> Result<(), String> {
             }
         }
     }
-    // Every leg but the last asks for a trip and leaves, after its checks
-    // and answers; the last stays. (`run` checks that the last leg's come before its last scene.)
+    // Every leg but the last leaves, after its checks and answers: by the
+    // trip it asked for, or with no request to the neighborhood view when
+    // the next leg is loaded from it. The last stays. (`run` checks that
+    // the last leg's come before its last scene.)
     for recording in &RECORDINGS {
         let Some((last, earlier)) = recording.legs.split_last() else {
             return Err(format!("recording {} has no legs", recording.name));
@@ -925,23 +935,48 @@ fn self_check() -> Result<(), String> {
                 ));
             }
         }
-        for leg in earlier {
+        // A trip on or home needs a trip under way; the neighborhood view
+        // is reached only from home.
+        let mut travelling = false;
+        for leg in recording.legs {
+            match leg.via {
+                Via::Depart => travelling = true,
+                Via::On { .. } if travelling => {}
+                Via::Home if travelling => travelling = false,
+                Via::Load { .. } if !travelling => {}
+                _ => {
+                    return Err(format!(
+                        "recording {}: house {} is reached by {:?} {} a trip",
+                        recording.name,
+                        leg.house,
+                        leg.via,
+                        if travelling { "during" } else { "with no" }
+                    ));
+                }
+            }
+        }
+        for (leg, next) in earlier.iter().zip(&recording.legs[1..]) {
             let leaves = leg.leaves_after.ok_or(format!(
                 "recording {}: house {} is not the last leg and never leaves",
                 recording.name, leg.house
             ))?;
-            if leg.asks_trip_at.is_none_or(|at| at > leaves) {
+            let loaded = matches!(next.via, Via::Load { .. });
+            if loaded != leg.asks_trip_at.is_none()
+                || leg.asks_trip_at.is_some_and(|at| at > leaves)
+            {
                 return Err(format!(
-                    "recording {}: house {} leaves at {leaves}, not after its trip request",
+                    "recording {}: house {} leaves at {leaves}, not after its trip request, \
+                     or asks for a trip before the neighborhood view",
                     recording.name, leg.house
                 ));
             }
             if leg.checks.iter().any(|(at, _)| *at > leaves)
                 || leg.answers.iter().any(|reply| reply.update > leaves)
                 || leg.panels.iter().any(|(at, _, _)| *at > leaves)
+                || leg.inputs.iter().any(|(at, _)| *at > leaves)
             {
                 return Err(format!(
-                    "recording {}: house {} has a check or answer after it leaves",
+                    "recording {}: house {} has a check, answer or input after it leaves",
                     recording.name, leg.house
                 ));
             }
@@ -1777,6 +1812,19 @@ enum Input {
     Refresh {
         person: u16,
     },
+    /// The pointer reached the entry of the last listing (`List`) that
+    /// runs `routine` (`0x48df28`), which checks it again for `person`.
+    Highlight {
+        person: u16,
+        routine: u16,
+    },
+    /// `person` chooses the entry of the last listing that runs
+    /// `routine`: the choice checks it again first (`0x5eb433` ->
+    /// `0x48df28`) and queues the action as that check left it.
+    Pick {
+        person: u16,
+        routine: u16,
+    },
 }
 
 /// The player's answer to a special panel the lot shows.
@@ -1870,6 +1918,17 @@ enum Via {
     On { host_clock: u32 },
     /// The trip home from the leg before, which asked for it.
     Home,
+    /// The player left the leg before for the neighborhood view and
+    /// opened this house from it: the game loads it in the game the
+    /// earlier legs ran (`sims_vm::travel::HeldGame`), from the house file
+    /// no save has written. `crt` is the C runtime's state the
+    /// neighborhood view left, and `tree_bits` the saved frames whose
+    /// arena words had bit 15 set as the original read them (`0x4746e4`),
+    /// object then frame index: neither is in the files.
+    Load {
+        crt: u32,
+        tree_bits: &'static [(u16, usize)],
+    },
 }
 
 /// One lot of a recording, from its load.
@@ -1899,7 +1958,9 @@ struct Leg {
     asks_trip_at: Option<u32>,
     /// The update after which the lot left for the next leg, at or after
     /// the update whose script asked for the trip (the original runs on
-    /// until its shell leaves); none on the last.
+    /// until its shell leaves), or the last update before the player
+    /// went to the neighborhood view, when the next leg is a
+    /// [`Via::Load`]; none on the last.
     leaves_after: Option<u32>,
     /// Updates where the replay must hold the recording's tick and
     /// streams (as a scene's `streams`), checked as the replay passes
@@ -2016,13 +2077,139 @@ const HOME_5_FRAMES: [u32; 693] = [
     18487, 18517, 18547, 18577, 18607, 18637, 18667, 18697, 18727, 18757, 18787, 18817, 18847,
 ];
 
+/// The frames the original drew on house 69 of the Downtown recording
+/// (Scenario 3's `house69-pet-20261127`, seg5d to seg6h), counted from the
+/// lot's load: each segment's frame watch, its updates offset by the
+/// segments before it.
+const HOUSE_69_FRAMES: [u32; 556] = [
+    3, 4, 24, 54, 84, 114, 144, 174, 175, 196, 226, 256, 286, 316, 346, 376, 406, 436, 466, 496,
+    526, 556, 586, 616, 646, 676, 706, 736, 766, 767, 797, 827, 857, 887, 917, 947, 977, 978, 1008,
+    1038, 1068, 1098, 1128, 1158, 1188, 1218, 1248, 1249, 1279, 1309, 1339, 1369, 1399, 1429, 1459,
+    1489, 1519, 1549, 1579, 1609, 1639, 1643, 1673, 1703, 1733, 1759, 1785, 1815, 1845, 1856, 1886,
+    1916, 1946, 1976, 2006, 2036, 2066, 2096, 2126, 2156, 2186, 2216, 2246, 2247, 2277, 2307, 2337,
+    2367, 2397, 2427, 2457, 2487, 2517, 2518, 2548, 2578, 2608, 2638, 2668, 2698, 2728, 2758, 2759,
+    2789, 2819, 2849, 2879, 2909, 2939, 2940, 2970, 3000, 3030, 3060, 3090, 3120, 3150, 3180, 3210,
+    3240, 3270, 3300, 3330, 3360, 3390, 3420, 3450, 3480, 3510, 3540, 3570, 3600, 3630, 3660, 3690,
+    3720, 3750, 3780, 3810, 3840, 3870, 3900, 3930, 3960, 3990, 4020, 4050, 4080, 4110, 4140, 4170,
+    4200, 4230, 4260, 4290, 4320, 4350, 4380, 4381, 4411, 4441, 4471, 4501, 4531, 4561, 4591, 4621,
+    4651, 4681, 4711, 4741, 4771, 4801, 4831, 4851, 4865, 4883, 4913, 4943, 4973, 4991, 5008, 5038,
+    5068, 5098, 5128, 5158, 5188, 5218, 5248, 5278, 5308, 5338, 5368, 5398, 5428, 5429, 5459, 5489,
+    5519, 5549, 5579, 5609, 5639, 5640, 5670, 5700, 5730, 5760, 5790, 5820, 5850, 5880, 5910, 5940,
+    5970, 6000, 6030, 6060, 6090, 6120, 6150, 6180, 6210, 6240, 6270, 6300, 6326, 6346, 6376, 6406,
+    6436, 6466, 6496, 6511, 6536, 6554, 6574, 6596, 6626, 6656, 6686, 6716, 6746, 6776, 6806, 6836,
+    6866, 6867, 6897, 6927, 6957, 6987, 7017, 7047, 7077, 7107, 7137, 7138, 7168, 7198, 7228, 7258,
+    7288, 7318, 7348, 7378, 7408, 7438, 7468, 7498, 7528, 7558, 7588, 7618, 7648, 7678, 7708, 7738,
+    7768, 7798, 7813, 7826, 7840, 7870, 7900, 7930, 7960, 7990, 8020, 8050, 8080, 8110, 8140, 8170,
+    8200, 8230, 8260, 8290, 8320, 8350, 8380, 8410, 8440, 8470, 8500, 8530, 8560, 8590, 8620, 8650,
+    8680, 8710, 8740, 8770, 8800, 8830, 8860, 8890, 8920, 8950, 8980, 9010, 9040, 9041, 9071, 9101,
+    9131, 9161, 9185, 9200, 9227, 9242, 9262, 9280, 9310, 9340, 9370, 9400, 9430, 9460, 9490, 9520,
+    9521, 9551, 9581, 9611, 9641, 9671, 9701, 9731, 9761, 9791, 9821, 9822, 9852, 9882, 9912, 9942,
+    9972, 10002, 10032, 10062, 10092, 10122, 10152, 10182, 10183, 10213, 10243, 10273, 10303,
+    10333, 10363, 10393, 10423, 10453, 10454, 10484, 10514, 10544, 10574, 10604, 10634, 10664,
+    10694, 10724, 10754, 10784, 10814, 10844, 10874, 10875, 10905, 10935, 10965, 10995, 11025,
+    11055, 11085, 11115, 11116, 11146, 11176, 11206, 11236, 11266, 11296, 11326, 11356, 11386,
+    11387, 11417, 11447, 11477, 11507, 11537, 11567, 11597, 11627, 11657, 11658, 11688, 11718,
+    11748, 11778, 11808, 11838, 11868, 11898, 11928, 11958, 11988, 12018, 12048, 12078, 12108,
+    12138, 12168, 12198, 12228, 12251, 12277, 12307, 12337, 12367, 12397, 12427, 12457, 12487,
+    12517, 12547, 12577, 12607, 12637, 12667, 12697, 12727, 12757, 12787, 12817, 12847, 12877,
+    12907, 12908, 12938, 12968, 12998, 13028, 13058, 13088, 13118, 13137, 13164, 13189, 13219,
+    13249, 13279, 13309, 13339, 13369, 13399, 13429, 13459, 13489, 13490, 13520, 13550, 13580,
+    13610, 13640, 13670, 13700, 13730, 13760, 13790, 13791, 13821, 13851, 13881, 13911, 13941,
+    13971, 14001, 14031, 14061, 14091, 14121, 14122, 14152, 14182, 14212, 14242, 14272, 14302,
+    14332, 14362, 14392, 14422, 14452, 14453, 14483, 14513, 14543, 14573, 14603, 14633, 14663,
+    14693, 14723, 14753, 14754, 14784, 14814, 14844, 14874, 14904, 14934, 14964, 14994, 14995,
+    15025, 15055, 15085, 15115, 15145, 15175, 15205, 15235, 15265, 15295, 15325, 15326, 15356,
+    15386, 15416,
+];
+
+/// The saved frames of house 69 whose arena words had bit 15 set as the
+/// original read them (`0x4746e4`): those the recording's entry dump shows
+/// with it, object then frame index.
+const HOUSE_69_TREE_BITS: [(u16, usize); 73] = [
+    (7, 1),
+    (11, 1),
+    (13, 1),
+    (16, 2),
+    (59, 1),
+    (59, 2),
+    (71, 1),
+    (74, 1),
+    (83, 1),
+    (89, 1),
+    (90, 1),
+    (102, 1),
+    (114, 1),
+    (115, 1),
+    (116, 1),
+    (117, 1),
+    (118, 1),
+    (122, 1),
+    (132, 1),
+    (133, 1),
+    (134, 1),
+    (135, 1),
+    (142, 1),
+    (142, 2),
+    (145, 2),
+    (148, 1),
+    (155, 1),
+    (158, 1),
+    (181, 1),
+    (182, 1),
+    (201, 1),
+    (208, 1),
+    (209, 1),
+    (210, 1),
+    (211, 1),
+    (213, 1),
+    (214, 1),
+    (215, 1),
+    (217, 1),
+    (218, 1),
+    (221, 1),
+    (224, 1),
+    (229, 1),
+    (230, 1),
+    (232, 1),
+    (233, 1),
+    (234, 1),
+    (235, 1),
+    (236, 1),
+    (237, 1),
+    (239, 1),
+    (240, 1),
+    (243, 1),
+    (244, 1),
+    (245, 1),
+    (246, 1),
+    (247, 1),
+    (250, 1),
+    (251, 1),
+    (255, 1),
+    (256, 1),
+    (257, 1),
+    (259, 1),
+    (261, 1),
+    (262, 1),
+    (263, 1),
+    (265, 1),
+    (266, 1),
+    (269, 1),
+    (295, 1),
+    (298, 1),
+    (301, 1),
+    (355, 1),
+];
+
 /// The trips the recordings make: the Magic Town portal round trip
 /// (`goth-magic-town-portal-20261127`), where Bella leaves the Goth house
 /// by the hole for lot 96, buys at the food cart and goes home; and the
 /// Downtown date (`goth-downtown-date-outfit-20261127`), where she takes
 /// the cab to lot 21, kisses her date and cancels it, takes the cab on to
 /// the clothing shop on lot 26, buys the Formalwear through the outfit
-/// editor, cancels a second editor and takes the cab home.
+/// editor, cancels a second editor and takes the cab home. That game goes
+/// on into the night on lot 5 (Scenario 4's recording), then, from the
+/// neighborhood view, opens house 69 with its dog (Scenario 3's).
 const RECORDINGS: [Recording; 2] = [
     Recording {
         name: "magic-town-portal",
@@ -2080,7 +2267,10 @@ const RECORDINGS: [Recording; 2] = [
                 house: 5,
                 via: Via::Home,
                 frames: None,
-                inputs: &[(373, Input::Pause), (463, Input::Unpause)],
+                // The recording's unpause at update 463 comes after the
+                // last scene (408): the replay does not reach it, so it is
+                // left out.
+                inputs: &[(373, Input::Pause)],
                 answers: &[
                     // The Help System's question, No.
                     Reply {
@@ -2330,6 +2520,7 @@ const RECORDINGS: [Recording; 2] = [
                     (17886, Input::Pause),
                     (17976, Input::Unpause),
                     (18337, Input::Pause),
+                    (18427, Input::Unpause),
                 ],
                 answers: &[
                     // The trip's tail asks; the answer came with no press.
@@ -2380,7 +2571,11 @@ const RECORDINGS: [Recording; 2] = [
                 ],
                 panels: &[],
                 asks_trip_at: None,
-                leaves_after: None,
+                // seg4k's last update, where the replay hands off to house
+                // 69. The recording ran the lot on through seg5a and left
+                // it for the neighborhood view in seg5b, which the replay
+                // skips (docs/decisions/20261130-ratchet-scenario3-house69-pet.md).
+                leaves_after: Some(18_847),
                 checks: &[
                     (1, [101_229, 263_395_280, 11_154_055, 1_353_842_904]),
                     (18, [101_246, 2_990_799_566, 11_154_055, 1_353_842_904]),
@@ -2417,10 +2612,456 @@ const RECORDINGS: [Recording; 2] = [
                         17_555,
                         [118_033, 3_606_319_073, 2_000_216_954, 3_338_744_855],
                     ),
+                    (18_847, [119_145, 243_540_264, 3_705_930_772, 3_338_744_855]),
                 ],
                 // From seg4a 2693 the original's frames draw from the global
                 // stream; nothing on the lot does (Scenario 4's residual 2).
                 global_from: Some(2745),
+            },
+            // House 69 with its dog, opened from the neighborhood view:
+            // Scenario 3's recording (`house69-pet-20261127`, seg5d to
+            // seg6h). Its update u of a segment is this leg's u plus the
+            // segment's offset, the updates of the segments before it
+            // (docs/decisions/20261130-ratchet-scenario3-house69-pet.md).
+            // The inputs mirror the sims-vm replay's
+            // (tests/integration/scenario3.rs): the pauses (key p), the
+            // animator refreshes no input explains, the portrait clicks,
+            // the pie listings and the picks from them.
+            Leg {
+                house: 69,
+                via: Via::Load {
+                    crt: 220_836_183,
+                    tree_bits: &HOUSE_69_TREE_BITS,
+                },
+                frames: Some(&HOUSE_69_FRAMES),
+                inputs: &[
+                    (85, Input::Pause),                    // seg5d 85
+                    (175, Input::Unpause),                 // seg5d 175
+                    (677, Input::Pause),                   // seg5e 467
+                    (767, Input::Unpause),                 // seg5f 1
+                    (828, Input::Select { person: 9 }),    // seg5f 62
+                    (888, Input::Pause),                   // seg5f 122
+                    (978, Input::Unpause),                 // seg5f 212
+                    (1159, Input::Pause),                  // seg5f 393
+                    (1249, Input::Unpause),                // seg5f 483
+                    (1550, Input::Select { person: 274 }), // seg5h 64
+                    (
+                        1580,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5h 94
+                    (
+                        1580,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5h 94
+                    (
+                        1857,
+                        Input::Pick {
+                            person: 274,
+                            routine: 8276,
+                        },
+                    ), // seg5h 371
+                    (2157, Input::Pause),                  // seg5i 99
+                    (2247, Input::Unpause),                // seg5i 189
+                    (2428, Input::Pause),                  // seg5i 370
+                    (2518, Input::Unpause),                // seg5i 460
+                    (2669, Input::Pause),                  // seg5j 11
+                    (2759, Input::Unpause),                // seg5j 101
+                    (2850, Input::Pause),                  // seg5j 192
+                    (2940, Input::Unpause),                // seg5j 282
+                    (
+                        3271,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5k 103
+                    (
+                        3271,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5k 103
+                    (4291, Input::Pause),                  // seg5m 13
+                    (4381, Input::Unpause),                // seg5n 13
+                    (
+                        4802,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5n 434
+                    (
+                        4832,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5n 464
+                    (
+                        4974,
+                        Input::Highlight {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5o 19
+                    (
+                        5009,
+                        Input::Pick {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5o 54
+                    (5339, Input::Pause),                  // seg5o 384
+                    (5429, Input::Unpause),                // seg5o 474
+                    (5580, Input::Pause),                  // seg5o 625
+                    (5640, Input::Unpause),                // seg5o 685
+                    (
+                        6001,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg5p 196
+                    (
+                        6031,
+                        Input::List {
+                            person: 274,
+                            object: 161,
+                        },
+                    ), // seg5p 226
+                    (
+                        6211,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg5p 406
+                    (
+                        6241,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5p 436
+                    (
+                        6271,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5p 466
+                    (
+                        6437,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg5s 4
+                    (
+                        6467,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5s 34
+                    (
+                        6497,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5s 64
+                    (
+                        6575,
+                        Input::Highlight {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5s 142
+                    (
+                        6627,
+                        Input::Pick {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5s 194
+                    (
+                        6657,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg5s 224
+                    (6777, Input::Pause),                  // seg5s 344
+                    (6867, Input::Unpause),                // seg5s 434
+                    (6867, Input::Refresh { person: 161 }), // seg5s 434
+                    (7048, Input::Pause),                  // seg5s 615
+                    (7048, Input::Refresh { person: 160 }), // seg5s 615
+                    (7138, Input::Unpause),                // seg5s 705
+                    (
+                        7529,
+                        Input::Cancel {
+                            person: 274,
+                            uid: 2377,
+                        },
+                    ), // seg5u 46
+                    (
+                        7589,
+                        Input::Cancel {
+                            person: 274,
+                            uid: 2397,
+                        },
+                    ), // seg5u 106
+                    (7679, Input::Select { person: 9 }),   // seg5u 196
+                    (
+                        7871,
+                        Input::List {
+                            person: 9,
+                            object: 384,
+                        },
+                    ), // seg5u 388
+                    (
+                        7901,
+                        Input::List {
+                            person: 9,
+                            object: 160,
+                        },
+                    ), // seg5u 418
+                    (
+                        8081,
+                        Input::List {
+                            person: 9,
+                            object: 384,
+                        },
+                    ), // seg5u 598
+                    (
+                        8141,
+                        Input::List {
+                            person: 9,
+                            object: 384,
+                        },
+                    ), // seg5u 658
+                    (
+                        8381,
+                        Input::List {
+                            person: 9,
+                            object: 384,
+                        },
+                    ), // seg5u 898
+                    (8651, Input::Select { person: 274 }), // seg5v 68
+                    (8681, Input::Pause),                  // seg5v 98
+                    (
+                        8741,
+                        Input::List {
+                            person: 274,
+                            object: 301,
+                        },
+                    ), // seg5v 158
+                    (
+                        8771,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5v 188
+                    (9041, Input::Unpause),                // seg5w 28
+                    (9041, Input::Refresh { person: 160 }), // seg5w 28
+                    (
+                        9132,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5x 21
+                    (
+                        9162,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5x 51
+                    (
+                        9243,
+                        Input::Highlight {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5x 132
+                    (
+                        9281,
+                        Input::Pick {
+                            person: 274,
+                            routine: 8290,
+                        },
+                    ), // seg5x 170
+                    (9461, Input::Pause),                  // seg5x 350
+                    (9521, Input::Unpause),                // seg5x 410
+                    (9732, Input::Pause),                  // seg5x 621
+                    (9822, Input::Unpause),                // seg5x 711
+                    (
+                        10_003,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg5y 102
+                    (10_093, Input::Pause),                // seg5y 192
+                    (10_183, Input::Unpause),              // seg5y 282
+                    (10_364, Input::Pause),                // seg5y 463
+                    (10_454, Input::Unpause),              // seg5y 553
+                    (10_635, Input::Pause),                // seg5z 4
+                    (10_875, Input::Unpause),              // seg6a 14
+                    (11_026, Input::Pause),                // seg6a 165
+                    (11_116, Input::Unpause),              // seg6a 255
+                    (11_297, Input::Pause),                // seg6a 436
+                    (11_387, Input::Unpause),              // seg6a 526
+                    (11_568, Input::Pause),                // seg6a 707
+                    (11_658, Input::Unpause),              // seg6a 797
+                    (
+                        11_959,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg6c 28
+                    (
+                        12_019,
+                        Input::List {
+                            person: 274,
+                            object: 58,
+                        },
+                    ), // seg6c 88
+                    (
+                        12_109,
+                        Input::List {
+                            person: 274,
+                            object: 384,
+                        },
+                    ), // seg6c 178
+                    (
+                        12_169,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg6c 238
+                    (
+                        12_199,
+                        Input::List {
+                            person: 274,
+                            object: 9,
+                        },
+                    ), // seg6c 268
+                    (12_818, Input::Pause),                // seg6e 437
+                    (12_908, Input::Unpause),              // seg6e 527
+                    (
+                        13_059,
+                        Input::List {
+                            person: 274,
+                            object: 60,
+                        },
+                    ), // seg6f 28
+                    (
+                        13_089,
+                        Input::List {
+                            person: 274,
+                            object: 60,
+                        },
+                    ), // seg6f 58
+                    (
+                        13_165,
+                        Input::Highlight {
+                            person: 274,
+                            routine: 4098,
+                        },
+                    ), // seg6f 134
+                    (
+                        13_190,
+                        Input::Pick {
+                            person: 274,
+                            routine: 4098,
+                        },
+                    ), // seg6f 159
+                    (13_400, Input::Pause),                // seg6f 369
+                    (13_490, Input::Unpause),              // seg6f 459
+                    (13_731, Input::Pause),                // seg6f 700
+                    (13_791, Input::Unpause),              // seg6f 760
+                    (14_032, Input::Pause),                // seg6f 1001
+                    (14_122, Input::Unpause),              // seg6f 1091
+                    (14_363, Input::Pause),                // seg6f 1332
+                    (14_453, Input::Unpause),              // seg6f 1422
+                    (14_694, Input::Pause),                // seg6g 3
+                    (14_754, Input::Unpause),              // seg6h 23
+                    (14_905, Input::Pause),                // seg6h 174
+                    (14_995, Input::Unpause),              // seg6h 264
+                    // The recording's unpause after this pause (seg6h 595,
+                    // update 15326) comes after the last scene: the replay
+                    // does not reach it, so it is left out.
+                    (15_236, Input::Pause), // seg6h 505
+                ],
+                answers: &[
+                    // The load's dialog, answered with its second button
+                    // with no press (as the sims-vm replay answers it).
+                    Reply {
+                        update: 3,
+                        caller: 3,
+                        status: 3,
+                        pressed: false,
+                    },
+                ],
+                panels: &[],
+                asks_trip_at: None,
+                leaves_after: None,
+                checks: &[
+                    (1, [227_245, 1_881_445_567, 60_335_670, 597_042_455]), // seg5d 1
+                    (210, [227_364, 277_307_898, 60_335_670, 2_306_945_863]), // seg5d 210
+                    (766, [227_830, 2_810_154_990, 60_335_670, 2_306_945_863]), // seg5e 556
+                    (1296, [228_180, 8_253_778, 60_335_670, 2_306_945_863]), // seg5f 530
+                    (1486, [228_370, 1_077_932_318, 60_335_670, 2_306_945_863]), // seg5g 190
+                    (2058, [228_942, 3_759_988_587, 3_173_464_139, 2_306_945_863]), // seg5h 572
+                    (2658, [229_362, 2_882_357_512, 3_173_464_139, 1_106_908_973]), // seg5i 600
+                    (3168, [229_692, 520_448_035, 3_173_464_139, 1_106_908_973]), // seg5j 510
+                    (3478, [230_002, 233_434_888, 3_350_043_423, 1_106_908_973]), // seg5k 310
+                    (4278, [230_802, 3_352_003_082, 3_350_043_423, 1_106_908_973]), // seg5l 800
+                    (4368, [230_814, 441_483_706, 3_350_043_423, 1_106_908_973]), // seg5m 90
+                    (4955, [231_389, 2_189_090_674, 1_311_393_203, 3_437_684_888]), // seg5n 587
+                    (5805, [232_089, 3_803_180_958, 308_697_833, 3_437_684_888]), // seg5o 850
+                    (6275, [232_559, 2_418_033_696, 1_153_096_541, 3_437_684_888]), // seg5p 470
+                    (6430, [232_714, 3_309_796_533, 1_153_096_541, 3_437_684_888]), // seg5q 155
+                    (6433, [232_717, 3_552_386_747, 1_153_096_541, 3_437_684_888]), // seg5r 3
+                    (7233, [233_337, 2_088_098_102, 734_307_575, 851_232_394]), // seg5s 800
+                    (7483, [233_587, 1_709_077_529, 734_307_575, 851_232_394]), // seg5t 250
+                    (8583, [234_687, 962_417_685, 734_307_575, 851_232_394]), // seg5u 1100
+                    (9013, [234_784, 1_674_565_722, 2_176_287_177, 851_232_394]), // seg5v 430
+                    (9111, [234_855, 354_849_369, 2_176_287_177, 851_232_394]), // seg5w 98
+                    (9901, [235_495, 496_590_655, 3_488_025_987, 851_232_394]), // seg5x 790
+                    (10_631, [236_045, 3_388_023_627, 352_765_429, 851_232_394]), // seg5y 730
+                    (10_861, [236_048, 154_671_060, 352_765_429, 851_232_394]), // seg5z 230
+                    (11_721, [236_625, 1_494_440_162, 352_765_429, 851_232_394]), // seg6a 860
+                    (11_931, [236_835, 2_903_685_255, 352_765_429, 1_592_813_178]), // seg6b 210
+                    (
+                        12_211,
+                        [237_115, 1_740_252_443, 2_363_857_065, 1_592_813_178],
+                    ), // seg6c 280
+                    (12_381, [237_285, 419_212_084, 2_363_857_065, 1_592_813_178]), // seg6d 170
+                    (
+                        13_031,
+                        [237_845, 1_897_747_578, 2_363_857_065, 1_592_813_178],
+                    ), // seg6e 650
+                    (
+                        14_691,
+                        [239_175, 1_666_658_381, 2_363_857_065, 1_592_813_178],
+                    ), // seg6f 1660
+                    (14_731, [239_177, 12_245_584, 2_363_857_065, 1_592_813_178]), // seg6g 40
+                ],
+                global_from: None,
             },
         ],
     },
@@ -2578,10 +3219,15 @@ struct Replay {
     /// Whether the leg's trip request has been seen (and its update
     /// checked).
     asked_trip: bool,
+    /// The leg's last pie listing, and the action the last highlight of
+    /// one of its entries left, which a `Pick` chooses from.
+    pie: Pie,
     // Declared before the store and the folder, so the game drops first.
     game: Game,
     install: PathBuf,
-    session: sims_vm::travel::TravelSession,
+    /// The trip under way: from the departure to the trip home. A house
+    /// opened from the neighborhood view is reached by none.
+    session: Option<sims_vm::travel::TravelSession>,
     store: NeighborhoodStore,
     dir: TempDir,
 }
@@ -2673,9 +3319,10 @@ impl Replay {
             answered: 0,
             panelled: 0,
             asked_trip: false,
+            pie: Pie::default(),
             game,
             install: install.to_path_buf(),
-            session: departed.session,
+            session: Some(departed.session),
             store,
             dir,
         })
@@ -2692,19 +3339,57 @@ impl Replay {
                 .leaves_after
                 .ok_or(format!("house {house} is the recording's last leg"))?;
             self.run_leg_to(leaves)?;
-            let next = &legs[self.leg + 1];
-            if !self.asked_trip {
+            let at = self.game.lot().ticks();
+            if at != leaves {
                 return Err(format!(
-                    "house {house} asked for no trip by update {leaves}"
+                    "house {house} is at update {at}, past the update {leaves} it leaves after"
                 ));
+            }
+            let next = &legs[self.leg + 1];
+            // A trip needs its request; the neighborhood view needs none.
+            let loaded = matches!(next.via, Via::Load { .. });
+            if self.asked_trip == loaded {
+                return Err(if loaded {
+                    format!(
+                        "house {house} asked for a trip, and the recording opens house {} from the neighborhood",
+                        next.house
+                    )
+                } else {
+                    format!("house {house} asked for no trip by update {leaves}")
+                });
             }
             let lot = self.game.lot_mut();
             let (arrived, family) = match next.via {
+                Via::Load { crt, tree_bits } => (
+                    if self.session.is_some() {
+                        return Err(format!(
+                            "house {house}: the recording opens house {} from the neighborhood \
+                             view during a trip",
+                            next.house
+                        ));
+                    } else {
+                        load_in_game(
+                            &self.install,
+                            &self.store,
+                            &self.dir.0,
+                            lot,
+                            next.house,
+                            next.frames(),
+                            crt,
+                            tree_bits,
+                        )?
+                    },
+                    None,
+                ),
                 Via::Home => {
+                    let session = self.session.take().ok_or(format!(
+                        "house {house}: the trip home to house {} with no trip under way",
+                        next.house
+                    ))?;
                     let returned = sims_vm::travel::return_from_request(
                         &self.install,
                         &self.store,
-                        &self.session,
+                        &session,
                         lot,
                         &[],
                         next.frames(),
@@ -2720,10 +3405,14 @@ impl Replay {
                 }
                 Via::On { host_clock } => {
                     lot.set_host_clock(Some(host_clock));
+                    let session = self.session.as_ref().ok_or(format!(
+                        "house {house}: the trip on to house {} with no trip under way",
+                        next.house
+                    ))?;
                     let on = sims_vm::travel::travel_on_from_request(
                         &self.install,
                         &self.store,
-                        &self.session,
+                        session,
                         lot,
                         &sims_vm::travel::TripDeparture {
                             frames: next.frames(),
@@ -2731,8 +3420,9 @@ impl Replay {
                         },
                     )
                     .map_err(|e| format!("the trip on from house {house} fails: {e}"))?;
-                    self.session = on.session;
-                    (on.destination_lot, Some(self.session.home_family))
+                    let family = on.session.home_family;
+                    self.session = Some(on.session);
+                    (on.destination_lot, Some(family))
                 }
                 Via::Depart => {
                     return Err(format!("house {}: only the first leg departs", next.house));
@@ -2760,6 +3450,7 @@ impl Replay {
             self.answered = 0;
             self.panelled = 0;
             self.asked_trip = false;
+            self.pie = Pie::default();
         }
         if self.leg > leg {
             return Err("the replay is past that leg".into());
@@ -2773,6 +3464,7 @@ impl Replay {
         let (inputs, answers, panels) = (leg.inputs, leg.answers, leg.panels);
         let checks = leg.checks;
         let game = &mut self.game;
+        let pie = &mut self.pie;
         while game.lot().ticks() < update {
             let next = game.lot().ticks() + 1;
             let mut options = false;
@@ -2793,6 +3485,8 @@ impl Replay {
                     Input::Choose { person, object }
                     | Input::Named { person, object, .. }
                     | Input::Routine { person, object, .. } => {
+                        // This pick lists and closes a menu of its own.
+                        *pie = Pie::default();
                         let menu = lot
                             .pie_menu(person, object)
                             .map_err(|e| format!("update {next}: the pie menu: {e:?}"))?;
@@ -2831,8 +3525,36 @@ impl Replay {
                     }
                     Input::Rotate(rotation) => lot.set_view_rotation(rotation),
                     Input::List { person, object } => {
-                        lot.pie_menu(person, object)
-                            .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
+                        pie.menu = Some((
+                            person,
+                            lot.pie_menu(person, object)
+                                .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?,
+                        ));
+                        pie.highlighted = None;
+                    }
+                    Input::Highlight { person, routine } => {
+                        let action = pie
+                            .action(person, routine)
+                            .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
+                        pie.highlighted = Some(
+                            lot.highlight(person, action)
+                                .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
+                                .action,
+                        );
+                    }
+                    Input::Pick { person, routine } => {
+                        let action = pie
+                            .action(person, routine)
+                            .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
+                        let action = lot
+                            .highlight(person, action)
+                            .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
+                            .action;
+                        // The menu closes with the pick.
+                        *pie = Pie::default();
+                        lot.pick(person, action)
+                            .map_err(|e| format!("update {next}: the pick: {e:?}"))?
+                            .ok_or(format!("update {next}: the pick was refused"))?;
                     }
                     Input::Refresh { person } => {
                         lot.refresh_animator(person)
@@ -2986,6 +3708,89 @@ impl Replay {
         }
         Ok(())
     }
+}
+
+/// The last pie listing of a leg, and the action the last highlight of
+/// one of its entries left.
+#[derive(Default)]
+struct Pie {
+    /// The person the last listing was for, and the listing.
+    menu: Option<(u16, sims_vm::boot::Menu)>,
+    highlighted: Option<sims_formats::saved_objects::Interaction>,
+}
+
+impl Pie {
+    /// The action of the last listing's entry that runs `routine`, as the
+    /// last highlight left it if it reached that entry.
+    fn action(
+        &self,
+        person: u16,
+        routine: u16,
+    ) -> Result<sims_formats::saved_objects::Interaction, String> {
+        let (listed, menu) = self.menu.as_ref().ok_or("no pie listing before it")?;
+        if *listed != person {
+            return Err(format!("the last pie listing is for person {listed}"));
+        }
+        if let Some(action) = self.highlighted.as_ref().filter(|a| a.action == routine) {
+            return Ok(action.clone());
+        }
+        menu.entries
+            .iter()
+            .find(|entry| entry.action.action == routine)
+            .map(|entry| entry.action.clone())
+            .ok_or(format!("the last pie listing has no routine {routine}"))
+    }
+}
+
+/// House `house` loaded from the neighborhood view in the game `lot` ran
+/// in ([`Via::Load`]): from the replay's store, which must hold no save of
+/// the house, and the house file of the recording's archive (unpacked in
+/// `dir`), whose people's files are the archive's too.
+#[allow(clippy::too_many_arguments)]
+fn load_in_game(
+    install: &Path,
+    store: &NeighborhoodStore,
+    dir: &Path,
+    lot: &sims_vm::boot::Lot,
+    house: u32,
+    frames: Frames,
+    crt: u32,
+    tree_bits: &[(u16, usize)],
+) -> Result<sims_vm::boot::Lot, String> {
+    let snapshot = store
+        .load_lot_snapshot(NEIGHBORHOOD, house)
+        .map_err(|e| format!("house {house}: {e}"))?
+        .ok_or(format!("no neighborhood at house {house}"))?;
+    if snapshot.saved_lot.is_some() {
+        return Err(format!(
+            "house {house} has a save, and the recording loads its house file"
+        ));
+    }
+    let user_data = dir.join(NEIGHBORHOOD);
+    let file = user_data.join(format!("Houses/House{house:02}.iff"));
+    let bytes = std::fs::read(&file).map_err(|e| format!("{file:?}: {e}"))?;
+    if snapshot.base_house.as_deref() != Some(bytes.as_slice()) {
+        return Err(format!(
+            "house {house}: the store's house file is not the archive's"
+        ));
+    }
+    let mut neighborhood = snapshot.neighborhood.to_content_neighborhood();
+    neighborhood.directory = user_data;
+    sims_vm::boot::Lot::load_in_game(
+        install,
+        neighborhood,
+        &file,
+        &[],
+        frames,
+        sims_core::CrtRng::from_state(crt),
+        &tree_bits.iter().copied().collect(),
+        &sims_vm::boot::Handoff {
+            game: Some(sims_vm::travel::HeldGame::of(lot)),
+            indicators_made: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| format!("house {house} does not load: {e}"))
 }
 
 /// Gives the recording's home lot, as loaded and before the departure,
@@ -3322,6 +4127,13 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
                     scene.name, scene.tick, leg.house
                 )));
             }
+            // The next leg starts from the lot as it stood at that update.
+            if leg.leaves_after.is_some_and(|leaves| scene.tick > leaves) {
+                return Err(fail(format!(
+                    "{}: update {} of house {} comes after the update it leaves after",
+                    scene.name, scene.tick, leg.house
+                )));
+            }
         }
         let last = scenes
             .iter()
@@ -3352,6 +4164,13 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             if let Some((at, _)) = leg.checks.iter().find(|(at, _)| *at > tick) {
                 return Err(fail(format!(
                     "recording {}: house {}'s check at update {at} comes after its last scene \
+                     (update {tick}), so it would not run",
+                    recording.name, leg.house
+                )));
+            }
+            if let Some((at, _)) = leg.inputs.iter().find(|(at, _)| *at > tick) {
+                return Err(fail(format!(
+                    "recording {}: house {}'s input at update {at} comes after its last scene \
                      (update {tick}), so it would not run",
                     recording.name, leg.house
                 )));
