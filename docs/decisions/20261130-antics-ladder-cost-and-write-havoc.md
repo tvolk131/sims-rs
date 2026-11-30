@@ -4,8 +4,15 @@
 
 - **Status:** Accepted
 - **Scope:**
+  - `crates/sims-antics/src/v2/mod.rs` (thread-local RAII `TrialBudgetGuard`,
+    `take_trial_build`, and `trial_exhausted`);
+  - `crates/sims-antics/src/v2/lint.rs` (shared trial-budget charging across
+    `lint_v2_sources` and `same_bytes`, plus `lint_v2_engine_fields` for
+    `untyped_engine_field`-only verification);
   - `crates/sims-antics/src/v2/decompile.rs` (post-convergence cost-aware
-    `try_drop_callee_inherit`, `Plan::reset_tree`, and `Plan::inherit_blocked`);
+    `try_drop_callee_inherit`, `finalize_core` / `strict_core_trees` /
+    `finish_finalize_lift`, `run_ladder`'s one-round wait for callee-initiated
+    `drop_inherit`, `Plan::reset_tree`, and `Plan::inherit_blocked`);
   - `crates/sims-antics/src/verify/live.rs` (`Explorer::havoc_after_write` for opaque
     `Expression` writes);
   - new `crates/sims-antics/tests/integration/v2_9_ladder_cost_and_loop_check.rs`.
@@ -42,9 +49,14 @@ right before `drop_wave3` in strict mode. That caused 16 strict objects in the f
 pass, `try_drop_callee_inherit`, after `run_ladder` and `restore_idioms` converge (strict
 mode only):
 
-- **Clean baseline first.** `run_ladder` and `restore_idioms` settle every tree without
-  any mid-ladder callee-context interference. No callee loses `keep_layout` or drops its
-  own spellings due to a caller's tentative experiment.
+- **Clean baseline first (with callee `drop_inherit` wait).** `run_ladder` and
+  `restore_idioms` settle every tree without any caller-initiated mid-ladder
+  callee-context interference. No callee loses `keep_layout` or drops its own spellings
+  due to a caller's tentative experiment. When an unproven callee drops its own
+  `context = inherit` on its own ladder (Pass 2, strict mode), Pass 3 still pauses any
+  unproven caller of that callee for one build round (at most once per `(caller, callee)`
+  pair) before the caller drops its own wave-3 spellings, preserving #573's callee-wait
+  benefit without caller-driven drops.
 - **Targeted candidate selection.** A tree is considered degraded (`caller_degraded`) only
   when it failed its code proof (`unproven`, excluding settled resource/object/sound gaps),
   failed to stay idiomatic despite having a structured body (`t.body.is_some()`), dropped
@@ -58,13 +70,13 @@ mode only):
   gain ahead of unfavorable estimates, and highest potential gain within each tier. The
   estimate only orders the queue; no candidate is hard-pruned before measurement so dead
   calls, already-raw calls, callee self-improvements, or byte-identity tiebreakers are
-  never missed. One shared trial budget on `Model` gates every compile and locals census
-  across `run_ladder`, `restore_idioms_for`, and `finalize_lift`: `CALLEE_INHERIT_BUILDS`
-  (160 compiles initially), with a `+64` refund (`CALLEE_INHERIT_REFUND`, capped at 160
-  remaining) on each accepted improvement and a hard cumulative ceiling of
-  `CALLEE_INHERIT_MAX_BUILDS` (512 compiles total across all trials and refunds). Any
-  trial that exhausts the budget before finishing is rolled back cleanly and never
-  accepted.
+  never missed. One shared thread-local RAII budget (`v2::TrialBudgetGuard`) gates every
+  compile across `Model::compile`, `Model::try_locals_needed`, and `lint::lint_v2_sources`
+  / `same_bytes`: `CALLEE_INHERIT_BUILDS` (160 compiles initially), with a `+64` refund
+  (`CALLEE_INHERIT_REFUND`, capped at 160 remaining) on each accepted improvement and a
+  hard cumulative ceiling of `CALLEE_INHERIT_MAX_BUILDS` (512 compiles total across all
+  trials and refunds). Any trial that exhausts the budget before finishing is rolled back
+  cleanly and never accepted.
 - **Localized reset and exact finalized report check.** `run_ladder` snapshots the first
   round that compiles cleanly (`first_compiled`) so trials never replay serial
   compile-error recovery rounds. Each trial blocks the candidate callee(s) via
@@ -73,12 +85,19 @@ mode only):
   that snapshot via `Plan::reset_tree` (exhaustively destructuring `Plan` so future fields
   cannot be missed), re-runs `run_ladder` sharing the verification cache (with any
   branch-order, tail-copy, level-change, or tree-wide drop step invalidating stale
-  `Plan::restored` indices), runs `restore_idioms_for` scoped to affected trees, and—when
-  at least one affected tree improved in raw count, level, verification standing, `inherit`
-  retention, idiom drops, or layout—runs `finalize_lift` (`pads_for_identity`,
-  `read_locals_in_place`, `type_engine_fields`, `lint_spellings`, `polish`,
-  `flag_methods`, `loop_allows`, `flip_negations`, `allow_kept_negations`, and
-  `propagate_unproven_callees`).
+  `Plan::restored` indices), and runs `restore_idioms_for` scoped to affected trees.
+  Rather than using heuristic intermediate gates that could discard `type_engine_fields`
+  proof recoveries or `polish_raw_builtins` gains, a trial skips finalization only if a
+  non-omitted tree became omitted (`preserves_omissions`) or it is provably a no-op (every
+  non-`drop_set` tree kept its exact text, pre-finalization checks and unproven lists match,
+  and every `drop_set` tree is already `Idiomatic`, `0` raw statements, and `Identical`).
+  Otherwise it evaluates the exact finalized strict `DecompiledTree` report via
+  `finalize_core` (`pads_for_identity`, `read_locals_in_place`, and `type_engine_fields`
+  backed by `lint_v2_engine_fields`) and `strict_core_trees` (`polish_raw_builtins` and
+  `propagate_unproven_callees`). Cosmetic-only post-passes (`lint_spellings`, `polish`
+  renames/cells/discards, `flag_methods`, `loop_allows`, `allow_kept_negations`, and
+  `format_v2_source`) preserve `iff_bytes`, `checks`, and `style` in strict mode and run
+  once at the end via `finish_finalize_lift` on the winning candidate.
 - **Acceptance criterion (`is_report_improvement`).** Candidate and baseline are compared
   on their exact finalized `DecompiledTree` reports. A trial is accepted only if:
   1. no non-omitted tree becomes omitted or `Different`;
@@ -137,30 +156,30 @@ the same bytes with this change and with `main` (`fa82c5837`). The open pack bui
 bytes too.
 
 **Relift.** All 1,191 objects of the v2.8 lift set, relifted from the installed game in both
-strict (369.0 s, 12 workers, 0 errors) and behavioral (156.0 s, 0 errors) modes. Every
+strict (279.8 s, 12 workers, 0 errors) and behavioral (156.0 s, 0 errors) modes. Every
 verification check holds: **0 `DIFFERENT`**, 0 verdict regressions, and identical counts of
 `Identical` (4,808 strict / 1,153 behavioral), `Equivalent` (2,738 / 6,393), `Inconclusive`
 (18,659 / 18,659), and `Omitted` (1 / 1) trees.
 
 | Metric | pre-#573 (`ac3eb4e34`) | #573 (`fa82c5837`) | this change |
 |---|---:|---:|---:|
-| strict raw statements | 27,144 | 17,011 | **16,765** |
+| strict raw statements | 27,144 | 17,011 | **16,757** |
 | strict raw trees | 1,166 | 1,165 | **1,164** |
 | strict idiomatic trees | 25,039 | 25,040 | **25,041** |
 | behavioral raw statements | 3,008 | 2,996 | **2,987** |
 | behavioral raw trees | 4 | 4 | **4** |
 
 - **Strict vs pre-#573:** 948 objects have fewer raw statements, 243 are unchanged, and **0
-  are worse** (-10,379 raw statements, -2 raw trees overall).
+  are worse** (-10,387 raw statements, -2 raw trees overall).
 - **All 16 #573 regressions eliminated:** Across those 16 objects, total strict raw
   statements go `269 -> 393 (#573) -> 220` (0 worse than pre-#573, and 11 strictly better
   than pre-#573). The three largest #573 regressions go `29 -> 97 -> 14`, `16 -> 42 -> 13`,
   and `35 -> 44 -> 31`.
-- **Strict vs #573:** 72 objects improve, 1,115 are unchanged, and 4 have more raw
+- **Strict vs #573:** 73 objects improve, 1,114 are unchanged, and 4 have more raw
   statements than #573 while still improving substantially over pre-#573 (`531 -> 420 -> 514`
   on a 189-tree social object where the trial budget caps exploration, and three 51-tree
   appliance variants at `99 -> 85 -> 87` / `101 -> 87 -> 89`). Net change vs #573 is
-  **-246 strict raw statements** and **-1 raw tree**.
+  **-254 strict raw statements** and **-1 raw tree**.
 - **Behavioral:** -9 raw statements vs #573 (-21 vs pre-#573), with 1 additional object
   improving (due to `havoc_after_write` resolving its loop without falling back) and 0
   objects worse.

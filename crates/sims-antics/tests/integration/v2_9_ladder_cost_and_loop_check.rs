@@ -35,7 +35,6 @@ const STACK_TEMP: u8 = 13;
 const MY_PERSON: u8 = 18;
 const LOCAL: u8 = 25;
 
-const EQ: u8 = 2;
 const ADD: u8 = 3;
 const SET: u8 = 5;
 const FLAG_CLEAR: u8 = 10;
@@ -198,10 +197,25 @@ mod opaque_write_havoc {
         );
     }
 
+    fn assert_not_equiv_by_cell(res: &EquivResult, what: &str) {
+        assert!(
+            !matches!(res, EquivResult::Equivalent { .. }),
+            "{what} must not prove Equivalent, got {res:?}"
+        );
+        if let EquivResult::Inconclusive { reason } = res {
+            assert!(
+                !reason.contains("scratch-pointer") && !reason.contains("last result"),
+                "{what} must fail on cell value rather than scratch/last_result: {reason}"
+            );
+        }
+    }
+
     /// Adversarial: writing `stack.attr[0]` CAN overwrite `my.attr[0]` when `stack_obj == me`,
     /// so `my.attr[0]` must NOT be treated as preserved across a `stack.attr` write.
     #[test]
     fn stack_attr_write_still_havocs_my_attr() {
+        // Both trees end with an `Expression` write into `temp[0]` so scratch-pointer state and
+        // `last_result` match; only the preserved vs havoced `my.attr[0]` value differs.
         let a = tree(
             4403,
             0,
@@ -209,7 +223,7 @@ mod opaque_write_havoc {
             vec![
                 expr((MY_ATTR, 0), SET, (LIT, 1), 1, F),
                 expr((STACK_ATTR, 0), SET, (LIT, 2), 2, F),
-                expr((MY_ATTR, 0), EQ, (LIT, 1), T, F),
+                expr((TEMP, 0), SET, (MY_ATTR, 0), T, F),
             ],
         );
         let b = tree(
@@ -218,7 +232,8 @@ mod opaque_write_havoc {
             0,
             vec![
                 expr((MY_ATTR, 0), SET, (LIT, 1), 1, F),
-                expr((STACK_ATTR, 0), SET, (LIT, 2), T, F),
+                expr((STACK_ATTR, 0), SET, (LIT, 2), 2, F),
+                expr((TEMP, 0), SET, (LIT, 1), T, F),
             ],
         );
         let ctx = LiveContext {
@@ -230,10 +245,7 @@ mod opaque_write_havoc {
             ..LiveOptions::default()
         };
         let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "stack.attr write must havoc my.attr, got {res:?}"
-        );
+        assert_not_equiv_by_cell(&res, "stack.attr write havocing my.attr");
     }
 
     /// Adversarial: writing `stack.temp[0]` (scope 13) CAN overwrite `temp[0]` when
@@ -247,7 +259,7 @@ mod opaque_write_havoc {
             vec![
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
                 expr((STACK_TEMP, 0), SET, (LIT, 2), 2, F),
-                expr((TEMP, 0), EQ, (LIT, 1), T, F),
+                expr((TEMP, 1), SET, (TEMP, 0), T, F),
             ],
         );
         let b = tree(
@@ -256,7 +268,8 @@ mod opaque_write_havoc {
             0,
             vec![
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
-                expr((STACK_TEMP, 0), SET, (LIT, 2), T, F),
+                expr((STACK_TEMP, 0), SET, (LIT, 2), 2, F),
+                expr((TEMP, 1), SET, (LIT, 1), T, F),
             ],
         );
         let ctx = LiveContext::default();
@@ -265,10 +278,7 @@ mod opaque_write_havoc {
             ..LiveOptions::default()
         };
         let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "stack.temp write must havoc temp, got {res:?}"
-        );
+        assert_not_equiv_by_cell(&res, "stack.temp write havocing temp");
     }
 
     /// Adversarial: writing `temp[temp[1]]` (scope 11) CAN overwrite `temp[0]`, so `temp[0]`
@@ -283,7 +293,7 @@ mod opaque_write_havoc {
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
                 expr((TEMP, 1), SET, (LIT, 0), 2, F),
                 expr((TEMP_BY_TEMP, 1), SET, (LIT, 2), 3, F),
-                expr((TEMP, 0), EQ, (LIT, 1), T, F),
+                expr((TEMP, 2), SET, (TEMP, 0), T, F),
             ],
         );
         let b = tree(
@@ -293,7 +303,8 @@ mod opaque_write_havoc {
             vec![
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
                 expr((TEMP, 1), SET, (LIT, 0), 2, F),
-                expr((TEMP_BY_TEMP, 1), SET, (LIT, 2), T, F),
+                expr((TEMP_BY_TEMP, 1), SET, (LIT, 2), 3, F),
+                expr((TEMP, 2), SET, (LIT, 1), T, F),
             ],
         );
         let ctx = LiveContext::default();
@@ -302,45 +313,69 @@ mod opaque_write_havoc {
             ..LiveOptions::default()
         };
         let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "scope 11 write must havoc temp, got {res:?}"
-        );
+        assert_not_equiv_by_cell(&res, "scope 11 write havocing temp");
     }
 
     /// Adversarial: writing `global[3]` (scope 6) can trigger a placement callback in co-op
     /// mode, so it must havoc both `temp` and `my.attr`.
     #[test]
     fn global_write_still_havocs_temps_and_attrs() {
-        let a = tree(
+        let ctx = LiveContext {
+            my_attribute_count: 4,
+            ..LiveContext::default()
+        };
+        let opts = LiveOptions {
+            behavioral: true,
+            ..LiveOptions::default()
+        };
+
+        // Temp check:
+        let a_temp = tree(
             4406,
             0,
             0,
             vec![
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
                 expr((GLOBAL, 3), SET, (LIT, 5), 2, F),
-                expr((TEMP, 0), EQ, (LIT, 1), T, F),
+                expr((TEMP, 1), SET, (TEMP, 0), T, F),
             ],
         );
-        let b = tree(
+        let b_temp = tree(
             4406,
             0,
             0,
             vec![
                 expr((TEMP, 0), SET, (LIT, 1), 1, F),
-                expr((GLOBAL, 3), SET, (LIT, 5), T, F),
+                expr((GLOBAL, 3), SET, (LIT, 5), 2, F),
+                expr((TEMP, 1), SET, (LIT, 1), T, F),
             ],
         );
-        let ctx = LiveContext::default();
-        let opts = LiveOptions {
-            behavioral: true,
-            ..LiveOptions::default()
-        };
-        let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "global write must havoc temp, got {res:?}"
+        let res_temp = live_with(&a_temp, &b_temp, &ctx, &opts);
+        assert_not_equiv_by_cell(&res_temp, "global write havocing temp");
+
+        // Attribute check:
+        let a_attr = tree(
+            4406,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 1), 1, F),
+                expr((GLOBAL, 3), SET, (LIT, 5), 2, F),
+                expr((TEMP, 1), SET, (MY_ATTR, 0), T, F),
+            ],
         );
+        let b_attr = tree(
+            4406,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 1), 1, F),
+                expr((GLOBAL, 3), SET, (LIT, 5), 2, F),
+                expr((TEMP, 1), SET, (LIT, 1), T, F),
+            ],
+        );
+        let res_attr = live_with(&a_attr, &b_attr, &ctx, &opts);
+        assert_not_equiv_by_cell(&res_attr, "global write havocing my.attr");
     }
 
     /// Adversarial: writing `stack_obj` (scope 10) must still advance the epoch so
@@ -354,7 +389,7 @@ mod opaque_write_havoc {
             vec![
                 expr((LOCAL, 0), SET, (STACK_OBJ, 0), 1, F),
                 expr((STACK_OBJ, 0), SET, (LIT, 1), 2, F),
-                expr((STACK_OBJ, 0), EQ, (LOCAL, 0), T, F),
+                expr((TEMP, 0), SET, (STACK_OBJ, 0), T, F),
             ],
         );
         let b = tree(
@@ -363,7 +398,8 @@ mod opaque_write_havoc {
             1,
             vec![
                 expr((LOCAL, 0), SET, (STACK_OBJ, 0), 1, F),
-                expr((STACK_OBJ, 0), SET, (LIT, 1), T, F),
+                expr((STACK_OBJ, 0), SET, (LIT, 1), 2, F),
+                expr((TEMP, 0), SET, (LOCAL, 0), T, F),
             ],
         );
         let ctx = LiveContext::default();
@@ -372,10 +408,7 @@ mod opaque_write_havoc {
             ..LiveOptions::default()
         };
         let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "stack_obj write must invalidate StackObject symbol, got {res:?}"
-        );
+        assert_not_equiv_by_cell(&res, "stack_obj write invalidating StackObject symbol");
     }
 
     /// Adversarial: a real divergence in `temp[0]` after a `stack.attr` write is still
@@ -457,29 +490,10 @@ mod opaque_write_havoc {
     }
 
     /// Adversarial: opaque `DEC_GT` (`op = 17`) on `stack.attr[0]` must still havoc
-    /// `my.attr[0]` along both successors because `stack_obj` may equal `me`.
+    /// `my.attr[0]` independently along BOTH the true and false successors, with identical
+    /// scratch-pointer state and `last_result` on every exit.
     #[test]
     fn opaque_dec_gt_still_havocs_my_attr_on_both_branches() {
-        let a = tree(
-            4410,
-            0,
-            0,
-            vec![
-                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
-                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
-                expr((MY_ATTR, 0), EQ, (LIT, 3), T, F),
-                expr((MY_ATTR, 0), EQ, (LIT, 3), F, T),
-            ],
-        );
-        let b = tree(
-            4410,
-            0,
-            0,
-            vec![
-                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
-                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), T, F),
-            ],
-        );
         let ctx = LiveContext {
             my_attribute_count: 4,
             ..LiveContext::default()
@@ -488,11 +502,58 @@ mod opaque_write_havoc {
             behavioral: true,
             ..LiveOptions::default()
         };
-        let res = live_with(&a, &b, &ctx, &opts);
-        assert!(
-            !matches!(res, EquivResult::Equivalent { .. }),
-            "opaque DEC_GT on stack.attr must still havoc my.attr, got {res:?}"
+
+        // True successor only differs (false successor is identical in A and B):
+        let a_true = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
+                expr((TEMP, 0), SET, (MY_ATTR, 0), T, F),
+                expr((TEMP, 0), SET, (LIT, 9), F, T),
+            ],
         );
+        let b_true = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
+                expr((TEMP, 0), SET, (LIT, 3), T, F),
+                expr((TEMP, 0), SET, (LIT, 9), F, T),
+            ],
+        );
+        let res_true = live_with(&a_true, &b_true, &ctx, &opts);
+        assert_not_equiv_by_cell(&res_true, "opaque DEC_GT true successor havocing my.attr");
+
+        // False successor only differs (true successor is identical in A and B):
+        let a_false = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
+                expr((TEMP, 0), SET, (LIT, 9), T, F),
+                expr((TEMP, 0), SET, (MY_ATTR, 0), F, T),
+            ],
+        );
+        let b_false = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
+                expr((TEMP, 0), SET, (LIT, 9), T, F),
+                expr((TEMP, 0), SET, (LIT, 3), F, T),
+            ],
+        );
+        let res_false = live_with(&a_false, &b_false, &ctx, &opts);
+        assert_not_equiv_by_cell(&res_false, "opaque DEC_GT false successor havocing my.attr");
     }
 }
 
