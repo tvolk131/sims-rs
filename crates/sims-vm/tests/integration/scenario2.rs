@@ -108,7 +108,7 @@ const LOT_26: [(&str, u32); 13] = [
 ];
 
 /// The first segment home, and its update count.
-const HOME: (&str, u32) = ("seg3u-lot5", 52);
+pub(crate) const HOME: (&str, u32) = ("seg3u-lot5", 52);
 
 /// What the player did, before the update it is given with.
 #[derive(Clone, Copy)]
@@ -202,7 +202,7 @@ const SCENES: [Scene; 3] = [
 ];
 
 /// The capture's directory and the install, when both are given.
-fn inputs() -> Option<(PathBuf, PathBuf)> {
+pub(crate) fn inputs() -> Option<(PathBuf, PathBuf)> {
     let capture = std::env::var_os("SIMS_SCENARIO2_CAPTURE").map(PathBuf::from)?;
     Some((capture, install_root()?))
 }
@@ -213,9 +213,16 @@ struct Unpacked(PathBuf);
 
 impl Unpacked {
     fn new(archive: &Path, label: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("scenario2-{label}-{}", std::process::id()));
-        // The guard exists before anything is written, so a failed unpack
-        // is removed too.
+        // Tests of one run share the process (Scenario 4 replays this trip
+        // too), so the directory is told apart by a count as well.
+        static UNPACKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let count = UNPACKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("scenario2-{label}-{}-{count}", std::process::id()));
+        // Made afresh (a directory a killed run left behind is refused,
+        // not reused), then guarded before anything is written, so a
+        // failed unpack is removed too.
+        std::fs::create_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
         let unpacked = Self(dir);
         untar(archive, &unpacked.0);
         unpacked
@@ -311,7 +318,7 @@ fn recorded(capture: &Path, segment: &str) -> Vec<Summary> {
 
 /// The updates of a segment after which the original drew a frame between
 /// updates (the frame hook's rows whose flag went to 1 outside an update).
-fn recorded_frames(capture: &Path, segment: &str) -> Vec<u32> {
+pub(crate) fn recorded_frames(capture: &Path, segment: &str) -> Vec<u32> {
     std::fs::read_to_string(capture.join(segment).join("watch.jsonl"))
         .unwrap()
         .lines()
@@ -515,9 +522,26 @@ fn families(store: &NeighborhoodStore) -> (Vec<i16>, Vec<String>) {
 
 #[test]
 fn downtown_trip_and_outfit_match_the_recording() {
-    let Some((capture, root)) = inputs() else {
-        return;
-    };
+    let _ = trip_home(Frames::default(), false);
+}
+
+/// The home lot after the trip, as seg3u's last update left it, with what
+/// it was loaded from kept alive (declared after the lot, so dropped after
+/// it).
+pub(crate) struct TripHome {
+    pub(crate) home: Lot,
+    _store: NeighborhoodStore,
+    _data: Unpacked,
+}
+
+/// Replays the trip and seg3u, checking every step against the recording,
+/// and hands back the home lot. `home_frames` are the home lot's frames,
+/// counted in its updates since the return's load. `hold_portal`: the home
+/// lot, as soon as it is loaded, is given the portal's instance list as
+/// the game keeps it (Scenario 4's decision record), which the trip does
+/// not carry yet.
+pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHome> {
+    let (capture, root) = inputs()?;
     let departed_data = Unpacked::new(
         &capture.join("seg2l-lot21/userdata/after-departure.tar"),
         "departed",
@@ -654,17 +678,15 @@ fn downtown_trip_and_outfit_match_the_recording() {
     assert_eq!(lot.world().action_serial, 268);
 
     // Home.
-    let returned = sims_vm::travel::return_from_request(
-        &root,
-        &store,
-        &session,
-        &mut lot,
-        &[],
-        Frames::default(),
-    )
-    .unwrap();
+    let returned =
+        sims_vm::travel::return_from_request(&root, &store, &session, &mut lot, &[], home_frames)
+            .unwrap();
     assert_eq!(returned.report.funds_delta, -149);
     let mut home = returned.home_lot;
+    if hold_portal {
+        let portal = home.world().objects[&6].guid;
+        home.hold_instance_lists(&[portal]);
+    }
     let (tick, lot_rng, global_rng, crt, _) = summary(&home);
     assert_eq!(
         (tick, lot_rng, global_rng, crt),
@@ -692,4 +714,9 @@ fn downtown_trip_and_outfit_match_the_recording() {
     assert_eq!(answered, ANSWERS);
     let scenes: Vec<_> = [replay_21.scenes, replay_26.scenes, replay_home.scenes].concat();
     assert_eq!(scenes, SCENES);
+    Some(TripHome {
+        home,
+        _store: store,
+        _data: departed_data,
+    })
 }
