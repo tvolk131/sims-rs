@@ -4567,6 +4567,71 @@ fn right_drag_suppresses_live_hover_picking_and_restores_on_release() {
 }
 
 #[test]
+fn right_drag_release_before_redraw_never_picks_stale_object_in_live_or_buy() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+
+    let ((obj_a, pt_a), (obj_b, pt_b)) = find_two_pickable_objects(&mut game);
+    assert_ne!(obj_a, obj_b);
+    let delta = [pt_a[0] - pt_b[0], pt_a[1] - pt_b[1]];
+
+    // Live mode: move -> release BEFORE render must not pick or list the stale object A.
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.listed().map(|(_, o)| o), Some(obj_a));
+    assert_eq!(game.pointed(), Some(obj_a));
+
+    assert!(game.set_camera_dragging(true));
+    assert!(game.apply(Move::Scroll(delta)));
+    assert!(
+        game.pick_buffers_stale(),
+        "scrolling without drawing must mark hit buffers stale"
+    );
+    let _ = game.set_camera_dragging(false);
+    assert!(
+        game.hover(pt_a),
+        "releasing onto the lot with stale buffers must request a redraw"
+    );
+    assert_eq!(
+        game.listed(),
+        None,
+        "releasing before redraw must not run check trees against the stale hit buffer"
+    );
+    assert_eq!(game.pointed(), None);
+
+    // Once rendered, the fresh hit buffers pick and highlight the true target (object B).
+    game.render();
+    assert!(!game.pick_buffers_stale());
+    assert_eq!(game.listed().map(|(_, o)| o), Some(obj_b));
+    assert_eq!(game.pointed(), Some(obj_b));
+    assert!(game.pointed_objects().contains(&obj_b));
+
+    // Empty-hand Buy mode: move -> release BEFORE render must not highlight stale object B.
+    game.set_mode(Mode::Buy);
+    game.render();
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.pointed(), Some(obj_b));
+
+    assert!(game.set_camera_dragging(true));
+    assert!(game.apply(Move::Scroll([-delta[0], -delta[1]])));
+    assert!(game.pick_buffers_stale());
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    assert_eq!(
+        game.pointed(),
+        None,
+        "empty-hand Buy must not highlight the stale object before the final pan draws"
+    );
+
+    game.render();
+    assert_eq!(game.pointed(), Some(obj_a));
+    assert!(game.pointed_objects().contains(&obj_a));
+}
+
+#[test]
 fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
@@ -4604,25 +4669,27 @@ fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
     assert_eq!(game.pointed(), Some(obj_b));
     assert!(game.pointed_objects().contains(&obj_b));
 
-    // Arm an affordable catalog object and hover the house view so a held Buy preview is active.
-    let buy_guid = game
-        .lot
-        .world()
-        .objects
-        .values()
-        .find(|o| {
-            o.person.is_none()
-                && o.multipart.is_none()
-                && game
-                    .lot
-                    .catalog()
-                    .object(o.guid)
-                    .is_some_and(|c| c.kind == 4 && c.master == 0)
-        })
-        .map(|o| o.guid)
-        .expect("a single-tile catalog object on the open-pack lot");
-    game.buy_selected = Some(buy_guid);
-    game.buy_in_house = false;
+    // Arm an affordable catalog object through the normal Buy catalog command path.
+    let funds = sims_vm::available_funds(game.lot.world());
+    let buy_guid = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        game.lot
+            .world()
+            .objects
+            .values()
+            .find(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price <= 0 || item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .expect("an affordable single-tile catalog object on the open-pack lot")
+    };
+    let _ = game.command(Command::BuyItem(buy_guid), None);
+    assert_eq!(game.buy_selected(), Some(buy_guid));
+    assert!(!game.buy_in_house);
     assert!(game.hover(pt_a));
     let held_id = game
         .buy_cursor()
@@ -4648,9 +4715,35 @@ fn right_drag_suppresses_buy_hover_and_cutaway_without_dropping_held_item() {
         "releasing right-drag must preserve the same held Buy object without recreating it"
     );
 
-    // Build mode with Wallpaper cutaway tool: right-drag suppresses `focus.pointer`.
+    // Build mode with Terrain tool: right-drag clears hover overlay, ignores Shift/Ctrl
+    // hover refreshes while dragging, and restores overlay on release.
     let _ = game.cancel_buy();
     game.set_mode(Mode::Build);
+    game.select_build_tool(BuildTool::Terrain);
+    game.hover(pt_a);
+    game.render();
+    assert!(
+        game.terrain_hover_overlay.is_some(),
+        "hovering the lot with Terrain tool must show the terrain hover overlay"
+    );
+    assert!(game.set_camera_dragging(true));
+    assert!(
+        game.terrain_hover_overlay.is_none(),
+        "starting camera drag must clear transient Build hover overlays"
+    );
+    game.set_shift(true);
+    game.set_ctrl(true);
+    assert!(
+        game.terrain_hover_overlay.is_none(),
+        "Shift/Ctrl changes while dragging must not refresh Build hover overlays"
+    );
+    game.set_shift(false);
+    game.set_ctrl(false);
+    let _ = game.set_camera_dragging(false);
+    assert!(game.hover(pt_a));
+    assert!(game.terrain_hover_overlay.is_some());
+
+    // Build mode with Wallpaper cutaway tool: right-drag suppresses `focus.pointer`.
     game.select_build_tool(BuildTool::Wallpaper);
     game.hover(pt_a);
     game.render();
@@ -4750,21 +4843,35 @@ fn right_drag_preserves_open_pie_menu_and_help_balloon_while_clearing_hud_hover(
 }
 
 #[test]
-fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_edge_scroll() {
+fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_active_edge_scroll() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
+    game.hud.controls.options.play.edge_scrolling = true;
     game.render();
 
-    let ((obj_a, pt_a), _) = find_two_pickable_objects(&mut game);
-    game.hover(pt_a);
-    game.render();
-    assert_eq!(game.pointed(), Some(obj_a));
+    // Baseline: pointer inside the 32-pixel left edge-scroll band actively scrolls the camera.
+    let edge_pt = [4, 200];
+    game.hover(edge_pt);
+    assert!(
+        game.is_edge_scrolling(false),
+        "baseline must prove edge scrolling is active before right-drag starts"
+    );
+    let origin_before = game.view.camera.origin;
+    let _ = game.edge_scroll(100_000);
+    assert!(
+        game.edge_scroll(200_000),
+        "baseline active edge scroll must move the camera"
+    );
+    assert_ne!(game.view.camera.origin, origin_before);
 
-    // Start drag: edge scrolling is suppressed even if pointer had been at an edge.
-    assert!(game.set_camera_dragging(true));
+    // Starting right-click camera drag suppresses the active edge scroll immediately.
+    let origin_at_drag_start = game.view.camera.origin;
+    let _ = game.set_camera_dragging(true);
+    assert!(game.camera_dragging());
     assert!(!game.is_edge_scrolling(false));
-    assert!(!game.edge_scroll(50_000));
+    assert!(!game.edge_scroll(300_000));
+    assert_eq!(game.view.camera.origin, origin_at_drag_start);
 
     // Modal opening mid-drag blocks camera drag; cancelling drag without a follow-up hover
     // must leave `pointer == None` so the stale drag-start pixel is never resurrected.
@@ -4785,4 +4892,106 @@ fn camera_drag_cancellation_leaves_no_stale_pointer_and_blocks_edge_scroll() {
     assert!(game.camera_dragging());
     game.restore(saved).expect("restore open-pack lot");
     assert!(!game.camera_dragging());
+}
+
+#[test]
+fn coop_overlay_and_hud_captures_block_lot_hover_and_camera_drag() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.render();
+
+    let ((obj_a, pt_a), _) = find_two_pickable_objects(&mut game);
+    game.hover(pt_a);
+    game.render();
+    assert_eq!(game.listed().map(|(_, o)| o), Some(obj_a));
+    assert_eq!(game.pointed(), Some(obj_a));
+
+    // Place a co-op overlay button directly over `pt_a` (above `obj_a`).
+    let overlay_rect = sims_ui::frame::Rect::new(pt_a[0] - 10, pt_a[1] - 10, 24, 24);
+    game.coop_overlay_buttons.lobby_rect = Some(overlay_rect);
+
+    // Releasing a right-drag onto the co-op overlay button must not list or highlight `obj_a`
+    // (hit buffers are already fresh from the prior render).
+    assert!(game.set_camera_dragging(true));
+    let _ = game.set_camera_dragging(false);
+    let _ = game.hover(pt_a);
+    assert_eq!(
+        game.listed(),
+        None,
+        "hover/release over a co-op overlay button must not list the object behind it"
+    );
+    assert_eq!(game.pointed(), None);
+    assert!(!game.follow());
+    assert_eq!(game.listed(), None);
+
+    // Empty-hand Buy and held-item Buy over the co-op overlay must also stay gated.
+    game.set_mode(Mode::Buy);
+    game.render();
+    game.coop_overlay_buttons.lobby_rect = Some(overlay_rect);
+    let _ = game.hover(pt_a);
+    assert_eq!(game.pointed(), None);
+    let funds = sims_vm::available_funds(game.lot.world());
+    let buy_guid = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        game.lot
+            .world()
+            .objects
+            .values()
+            .find(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price <= 0 || item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .expect("an affordable single-tile catalog object on the open-pack lot")
+    };
+    let _ = game.command(Command::BuyItem(buy_guid), None);
+    let _ = game.hover(pt_a);
+    assert!(
+        !game.buy_in_house,
+        "hover/release over a co-op overlay button must not place a Buy preview behind it"
+    );
+    let _ = game.cancel_buy();
+    game.set_mode(Mode::Live);
+    game.coop_overlay_buttons.lobby_rect = Some(overlay_rect);
+
+    // Pressing the co-op overlay button captures the pointer and blocks camera drag.
+    let _ = game.press(pt_a);
+    assert!(!game.can_camera_drag());
+    let _ = game.release_outside();
+    game.coop_overlay_buttons.clear_rects();
+    assert!(game.can_camera_drag());
+
+    // Held Camera-strip press blocks camera drag, and `Hud::clear_hover()` preserves capture.
+    game.toggle_camera_strip();
+    game.render();
+    let cam_strip = sims_ui::camera::CameraPanel::strip_rect([800, 600]);
+    let cam_layout = sims_ui::camera::CameraLayout::compute(
+        cam_strip,
+        &sims_ui::camera::CameraState::default(),
+        &sims_ui::camera::CameraStrings::default(),
+        &game.hud.art,
+    );
+    let cam_rect = cam_layout
+        .button(sims_ui::camera::CameraButton::Large)
+        .expect("Camera strip Large button")
+        .rect;
+    let cam_btn_pt = [cam_rect.x + 2, cam_rect.y + 2];
+    let _ = game.press(cam_btn_pt);
+    assert!(
+        game.hud.has_pointer_capture(),
+        "pressing a Camera-strip button must capture the pointer"
+    );
+    assert!(!game.can_camera_drag());
+    let _ = game.hud.clear_hover();
+    assert!(
+        game.hud.has_pointer_capture(),
+        "Hud::clear_hover must preserve an active Camera-strip button press"
+    );
+    let _ = game.release_outside();
+    game.close_camera_strip();
+    assert!(game.can_camera_drag());
 }

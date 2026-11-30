@@ -960,6 +960,10 @@ impl CoopOverlayButtons {
         self.hit(point).is_some()
     }
 
+    fn has_capture(&self) -> bool {
+        self.pressed.is_some()
+    }
+
     fn press(&mut self, point: [i32; 2]) -> bool {
         let hit = self.hit(point);
         self.pressed = hit;

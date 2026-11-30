@@ -2530,6 +2530,18 @@ impl Hud {
         self.dialog_state.dragging_entry.is_some()
     }
 
+    /// Whether any HUD control currently holds left-button press or drag capture.
+    pub fn has_pointer_capture(&self) -> bool {
+        self.dragging_slider.is_some()
+            || self.dialog_state.dragging_entry.is_some()
+            || self.dialog_state.pressed_button.is_some()
+            || self.pressed_options_action.is_some()
+            || self.pressed_saves_button
+            || self.pressed_coop_button
+            || self.camera_panel.pressed().is_some()
+            || self.non_modal_press
+    }
+
     /// Updates a captured `cTSWinTextEdit2` mouse-drag selection (`0x5f27ae..0x5f2887`).
     pub fn drag_dialog_entry(&mut self, point: [i32; 2]) -> bool {
         let Some(layout) = self.dialog.as_ref() else {
@@ -4147,7 +4159,7 @@ impl Hud {
     pub fn clear_hover(&mut self) -> bool {
         let pointer = self.controls.pointer.take();
         let cam_hovered = self.camera_panel.hovered().is_some();
-        self.camera_panel.clear_pointer();
+        self.camera_panel.clear_hover();
         self.portrait_tip = None;
         let Some(point) = pointer else {
             return cam_hovered;

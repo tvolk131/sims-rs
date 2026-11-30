@@ -107,6 +107,23 @@ impl Game {
             && point[1] < self.view.size[1]
     }
 
+    /// Whether the last drawn frame's hit buffers (`drawn_camera`, `lot_depth`,
+    /// `people_ids`, and `canvas` object IDs) are stale relative to the live
+    /// camera or viewport size until the next draw.
+    pub(super) fn pick_buffers_stale(&self) -> bool {
+        self.drawn_camera.origin != self.view.camera.origin
+            || self.drawn_camera.zoom != self.view.camera.zoom
+            || self.drawn_camera.rotation != self.view.camera.rotation
+            || self.drawn_camera.level != self.view.camera.level
+            || self.canvas.width != self.view.size[0].max(1) as usize
+            || self.canvas.height != self.view.size[1].max(1) as usize
+    }
+
+    /// Current live camera origin in canvas pixels.
+    pub fn camera_origin(&self) -> [i32; 2] {
+        self.view.camera.origin
+    }
+
     /// Whether a right-click camera drag is currently active.
     pub fn camera_dragging(&self) -> bool {
         self.camera_dragging
@@ -114,7 +131,7 @@ impl Game {
 
     /// Whether the lot is in a state that permits starting or continuing a
     /// right-click camera drag (no modal dialog, shop, co-op lobby, shell
-    /// overlay, cheat console, open pie menu, or active left-button drag).
+    /// overlay, cheat console, open pie menu, or active left-button capture).
     pub fn can_camera_drag(&self) -> bool {
         !self.has_dialog()
             && !self.shop_dialog.is_open()
@@ -124,19 +141,20 @@ impl Game {
             && self.hud.menu.is_none()
             && self.buy_dragging.is_none()
             && self.build_drag.is_none()
-            && !self.hud.dragging_slider()
-            && !self.hud.dragging_dialog_entry()
+            && !self.hud.has_pointer_capture()
+            && !self.coop_overlay_buttons.has_capture()
     }
 
     /// Sets whether a right-click camera drag is active in the host window.
     ///
     /// Starting a drag clears `self.pointer`, live-mode hover listings
-    /// (`reached`/`listed`), edge scrolling, cutaway tool pointer, and
-    /// transient HUD hover — without dismissing open help balloons or hiding
-    /// or cancelling open pie menus or held Buy/Build items — so panning never
-    /// picks, highlights, or lists objects sliding under the drag-start pixel.
-    /// Ending a drag clears the flag; the host should follow with
-    /// [`Game::hover`] or [`Game::leave`] at the release position.
+    /// (`reached`/`listed`), edge scrolling, cutaway tool pointer, transient
+    /// Build hover overlays/cursor, and transient HUD hover — without
+    /// dismissing open help balloons or hiding or cancelling open pie menus or
+    /// held Buy/Build items — so panning never picks, highlights, or lists
+    /// objects sliding under the drag-start pixel. Ending a drag clears the
+    /// flag; the host should follow with [`Game::hover`] or [`Game::leave`] at
+    /// the release position.
     pub fn set_camera_dragging(&mut self, dragging: bool) -> bool {
         if self.camera_dragging == dragging {
             return false;
@@ -155,6 +173,9 @@ impl Game {
         self.highlighted = None;
         self.end_edge_scroll();
         let hud_changed = self.hud.clear_hover();
+        let build_changed = self.hud.controls.mode == Mode::Build
+            && self.build_drag.is_none()
+            && self.hide_build_cursor();
         let had_cutaway_pointer = self.drawn_camera.walls == Walls::Cutaway
             && self.drawn_camera.focus.tool.is_some()
             && self.drawn_camera.focus.pointer.is_some();
@@ -162,6 +183,7 @@ impl Game {
             self.view.camera.focus.pointer = None;
         }
         hud_changed
+            || build_changed
             || had_coop_overlay_hover
             || had_cutaway_pointer
             || self.pointed() != pointed_before
@@ -241,7 +263,7 @@ impl Game {
         redraw |= self.refresh_mode_hover(point);
         // The cutaway follows the rooms the pointer passes over, while
         // the cutaway is on and the pointer is over the lot.
-        if !self.hud.covers(point) && self.view.camera.walls == Walls::Cutaway {
+        if !self.over_panel(point) && self.view.camera.walls == Walls::Cutaway {
             let camera = self.view.camera;
             self.view
                 .camera
@@ -253,7 +275,9 @@ impl Game {
             let tool_point = (!self.over_panel(point)).then_some(point);
             redraw |= self.drawn_camera.focus.pointer != tool_point;
         }
-        redraw || self.pointed() != pointed_before
+        redraw
+            || self.pointed() != pointed_before
+            || (self.pick_buffers_stale() && !self.over_panel(point))
     }
 
     /// A left press at `point`, which is over the panel or the lot.
@@ -1099,7 +1123,7 @@ impl Game {
             return None;
         }
         let point = self.pointer?;
-        if self.over_panel(point) || self.hud.covers(point) {
+        if self.over_panel(point) || self.pick_buffers_stale() {
             return None;
         }
         let object = self.under(point)?;
@@ -1129,7 +1153,12 @@ impl Game {
             return false;
         }
         let under = match self.pointer {
-            Some(point) if self.stopped.is_none() && !self.hud.covers(point) => self.under(point),
+            Some(point) if self.stopped.is_none() && !self.over_panel(point) => {
+                if self.pick_buffers_stale() {
+                    return false;
+                }
+                self.under(point)
+            }
             _ => None,
         };
 
