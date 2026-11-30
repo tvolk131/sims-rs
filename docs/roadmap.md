@@ -121,7 +121,15 @@ events, and what it asks for after them) come first.
    101280 → 119145. The tick, lot stream and C runtime stream match at
    all 18,795 updates, and the 875 full dumps match except for one
    object word that a check sets (residual 3). The test, `scenario4.rs`,
-   is gated on `SIMS_SCENARIO4_CAPTURE`.
+   is gated on `SIMS_SCENARIO4_CAPTURE`. Batch 36, #564
+   (`docs/decisions/20261130-scenario3-house69-pet-parity.md`): Scenario
+   3 goes on from Scenario 4's game to lot 69, a Sim and a dog with
+   visitors, through ticks 227244 → 239665 (31 segments). The entry
+   state matches, the tick, lot, C runtime and global streams match at
+   all 15,421 updates, and the 1,683 full dumps match except for three
+   pinned residuals that no stream reads. The test, `scenario3.rs`, is
+   gated on `SIMS_SCENARIO3_CAPTURE` (with the Scenario 4 and 2 captures
+   and `SIMS_INSTALL`).
 5. **All 52/52 primitives (0..=51) ported (#340, #366).** Make New Character
    (19) covers all remaining executable-defined modes (#243, #308: negative
    age, zero-count cleanup, and pet modes); Manage Inventory (51) covers
@@ -5653,6 +5661,64 @@ through their public interfaces only; the simulation never depends on it.
     - New API: `JobHelpPress`, `JobLayout`, `help::Key::{Home, End}`;
       `HelpDialog::key` takes only the key. No format changes.
   - **Follow-ups:** see Next.
+- **Done (Batch 36 — Scenario 3, lot 69 with its dog, and `.antics`
+  cursor soundness, #564–#565):**
+  - **Scenario 3 (Game parity wave, #564,
+    `docs/decisions/20261130-scenario3-house69-pet-parity.md`):**
+    - `sims-vm/tests/integration/scenario3.rs` plays Scenario 4 through
+      (`scenario4::played`), loads lot 69 in that game and replays a
+      private recording's 31 segments (ticks 227244 → 239665): pie menus
+      on the dog, picks and cancels, portrait clicks, the dog selected, a
+      meal and 30 pauses. It is gated on `SIMS_SCENARIO3_CAPTURE`, and
+      then needs `SIMS_SCENARIO4_CAPTURE`, `SIMS_SCENARIO2_CAPTURE` and
+      `SIMS_INSTALL`.
+    - **Result:**
+      - the entry dump, the frames' tree words and the C runtime state
+        match;
+      - tick, lot stream, C runtime stream and global stream match at
+        all 15,421 updates (the global stream moves 21 times, each from
+        an interface event the replay gives);
+      - all 1,683 full dumps match except three pinned residuals (194
+        dumps) that no stream reads;
+      - 10 paused shots are pinned exactly, and the dog's five pie menus
+        are asserted empty.
+    - **The pet gate (`0x4585b1..0x4585e7`):** a person whose word 65 has
+      bit 1 or 2 is offered entries only when the listing's interaction
+      target (`0x4582cf`) is the route marker type (made at `0x440b2d`);
+      any other target lists nothing. The entries let through still need
+      the person's kind in their flags. The gate is skipped only while a
+      cheat-console flag (`0x6e4f68`) is set, which the port takes as
+      clear. This replaces the listing's loud fault on a pet's menu.
+    - **A load in a running game (`Lot::load_in_game`, `HeldGame`):** a
+      lot loaded later in the same game keeps the skeletons read, the
+      avatar registry, the action serial, the instance types, the
+      game-wide type attributes, global 25 (`0x46cfb3`) and free will
+      (global 30). From seg5c's last state the load draws 3,264 numbers
+      and reaches the original's entry state exactly.
+    - **Inputs:** portrait clicks, listings, highlights, picks and
+      cancels land on the update after the first recorded frame at or
+      after their command's end, with the global stream fixing the rest.
+      Three animator refreshes (`0x58da12` with 0) at pauses and
+      unpauses are replayed through `REFRESHED`.
+    - No format changes; every strict pin, `coop_soak` and all 21 ratchet
+      scenes are unchanged.
+  - **`.antics` v2 cursor soundness (Track 8, #565,
+    `docs/decisions/20261130-antics-cursor-soundness.md`):** all 2,382
+    v2.8 lifts and the open pack build the same bytes.
+    - **`with lock(x)` on a stack cell:** when the body may move the
+      cursor, the lock snapshots `stack_obj`, and every way out (end,
+      `return`, `break`, `continue`) unlocks the object it locked. A
+      nested lock of the same cell is still refused.
+    - **In-place stores:** `=` and `op=` keep Rust's value-first order,
+      now pinned by tests. A flag method (`.set(..)` and the others) or
+      `random_into` on a stack cell whose argument or range may move the
+      cursor is refused, with advice to compute it into a local.
+    - **Object `for` loops** (older bugs found in review): every exit
+      puts back the cursor the loop started on, not the tree's entry
+      object, and a `break` past a diverging `for ... else` now restores
+      the cursor.
+    - Both #555 "Not changed" items are closed.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5797,6 +5863,20 @@ through their public interfaces only; the simulation never depends on it.
         the per-frame follow through virtual `0xa4`;
       - Tab and the Page keys change the floor without unfollowing, so
         the next frame's follow moves the view back.
+  - **Scenario 3 follow-ups (#564):**
+    - three pinned residuals, none read by a stream:
+      - one person's head mode (word 42) reaches its limit one dump
+        early (seg5p u130), cause not found;
+      - the floor-click marker (object 284) made with the dog selected:
+        the floor's menu is not ported;
+      - the Sim's word 50 (the checks' mark) in four runs: the original
+        lists again under the resting cursor as objects move, which the
+        recording cannot time;
+    - the three replayed animator refreshes have no ported cause, and
+      refreshing everyone at every unpause is not the rule (Scenario 4's
+      refresh falls on no pause);
+    - a pet listing a marker's menu, and the cheat-console flag
+      `0x6e4f68`, have no recording.
   - **Co-op (#539):**
     - a host press and the host's timer in the same frame can send a
       second answer, which is ignored as already answered;
@@ -5888,12 +5968,13 @@ through their public interfaces only; the simulation never depends on it.
     - Track 9 / verifier (#542): `without_unused_operands` could ignore
       the pad opcodes' unread bytes, so trees proven only by their bytes
       could drop their pads too. This needs its own soundness review.
-    - Track 8 (#541's review items, closed by #555 in Batch 33). Still
+    - Track 8 (#541's review items, closed by #555 in Batch 33; #565
+      closed the flag-method and `with lock` items in Batch 36). Still
       open:
-      - a flag method on a stack cell (`stack_obj.x.set(f())`) evaluates
-        its argument before the store;
-      - `with lock(x)` on a stack cell resolves `x` once, so a body that
-        moves the cursor unlocks the cell on the new object;
+      - the "may move the cursor" scan reads every parameter default of
+        a called helper, even one the call supplies, so a flag-method
+        argument, `random_into` range or `inc_lt` bound calling such a
+        helper is refused although nothing moves (#565);
       - `f(temps)` still trusts a tree with a single declaration, a
         library's declared types, declarations in another object of the
         same file, and alias calls with explicit arguments.
