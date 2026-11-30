@@ -137,11 +137,12 @@ direct authors from each removed spelling to its replacement.
 ## 4. Verification
 
 - **Unit & integration suites:**
-  - `cargo test --release -p sims-antics`: 217 unit + 1,499 integration = 1,716/1,716 passing
+  - `cargo test --release -p sims-antics`: 218 unit + 1,500 integration = 1,718/1,718 passing
     (including new `v2_11_syntax_mod_bcon_strings_bits` covering positive forms, byte identity,
     `#[mac_resource]` ordering, `TABLE[idx]` dialog indexing, single-statement match arms,
-    `#[pad4]` on `.set_bit`/`.clear_bit`, formatting idempotency, linting, lifting, and crisp
-    rejection of every removed and malformed syntax form).
+    `#[pad4]` on `.set_bit`/`.clear_bit`, formatting idempotency, linting, lifting, crisp
+    rejection of every removed and malformed syntax form, plus Round 1 & Round 2 review
+    regressions).
   - `cargo fmt --all -- --check`, `cargo check -p sims-antics --no-default-features`,
     `cargo clippy --workspace --all-targets -- -D warnings`: all pass cleanly.
 - **`open-pack/` parity:**
@@ -149,6 +150,15 @@ direct authors from each removed spelling to its replacement.
   - `sims-antics fmt --check open-pack`: exit 0.
   - `sims-antics lint --deny-warnings open-pack`: 0 warnings.
   - `sims-antics test open-pack`: 156/156 passing.
+- **Independent review rounds:**
+  - Two independent review rounds completed (`gemini-4-neon` fallback after 2× HTTP 400 from
+    `gpt-6.2-sol`), addressing all Medium and Low findings: template-declared `#[strings]`
+    `$Local:N` tracking in `lint.rs`, receiver parenthesization for `Deref`/`MutRef`/negative
+    `Int` in `print_expr`, `const_uses` vs `indexed_const_uses` separation so scalar `const`
+    collisions with `#[strings]` tables are caught without regressing block `const` index bases
+    (`bank[0]`), `"World"` BCON chunk label sanitization in `decompile.rs`, object-local
+    `pub extern mod` unused checks, `#[addr]` + `#[bcon]` conflict diagnostics, `#[strings]`
+    `const self` rejection, and `split_bit_call` open-call tracking.
 - **Full 1,191-object relift (behavioral + strict, 26,206 trees each, vs `ec9b3c6af` baseline):**
 
 | Metric | Behavioral (baseline -> new) | Strict (baseline -> new) |

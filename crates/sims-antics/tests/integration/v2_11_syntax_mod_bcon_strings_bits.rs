@@ -774,4 +774,24 @@ object "Bad Addr Bcon Combo" { guid: 0x7E00_0B65; }"#,
 }"#,
         "'self' always names the running object",
     );
+
+    // Round 2 Medium 1: block `const` used only as an index base (`bank[0] = 1;`) is NOT unused.
+    let block_const_index_base = r#"
+object "Synth Bank Base" {
+    guid: 0x7E00_0B67;
+    #[bhav(id = 4096)]
+    fn f(x: i16) {
+        let mut a: i16 = 0;
+        const bank = if x == 0 { local } else { temp };
+        bank[0] = 1;
+        temp[1] = a;
+    }
+}
+"#;
+    compile(block_const_index_base);
+    let bank_diags = lint_v2_source(block_const_index_base, "bank_base.antics").expect("lint");
+    assert!(
+        !bank_diags.iter().any(|d| d.rule == "unused_decl"),
+        "block const used as index base must not trigger unused_decl: {bank_diags:#?}"
+    );
 }

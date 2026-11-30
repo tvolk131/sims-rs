@@ -5345,8 +5345,8 @@ fn if_let_spellings(text: &str) -> Vec<Vec<Rewrite>> {
 /// - `h.motive[Motive::Hunger]` as `h.motive.hunger`;
 /// - `h.person[10]` (a skill word) as `h.skill.cooking`;
 /// - `h.data[51]` as `h.light`;
-/// - `place flag_set Type::Flag;` as `place.set(Type::Flag);` (`flag_clear` as `.clear`);
-/// - `place flag_test Type::Flag` as `place.contains(Type::Flag)`, and `!(..)` around it as
+/// - `place.set_bit(Type::Flag);` as `place.set(Type::Flag);` (`.clear_bit` as `.clear`);
+/// - `place.has_bit(Type::Flag)` as `place.contains(Type::Flag)`, and `!(..)` around it as
 ///   `!place.contains(..)`.
 ///
 /// `h` and `place` are a path of names (`self.flags`, `sim.wall_placement`), not an indexed
@@ -9794,13 +9794,21 @@ fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str, &'a str)>
     let body = text.strip_suffix(')')?;
     let suffix_pat = format!(".{method}(");
     let mut depth = 0i32;
-    let mut split_at = None;
+    let mut split_at: Option<usize> = None;
+    let mut call_open = false;
     for (i, c) in body.char_indices() {
         match c {
-            '(' | '[' | '{' => depth += 1,
+            '(' | '[' | '{' => {
+                depth += 1;
+                if let Some(idx) = split_at
+                    && i == idx + suffix_pat.len() - 1
+                {
+                    call_open = true;
+                }
+            }
             ')' | ']' | '}' => {
                 depth -= 1;
-                if depth < 0 {
+                if depth < 0 || (call_open && depth == 0) {
                     return None;
                 }
             }
@@ -9813,7 +9821,7 @@ fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str, &'a str)>
             _ => {}
         }
     }
-    if depth != 1 {
+    if !call_open || depth != 1 {
         return None;
     }
     let idx = split_at?;
@@ -17307,5 +17315,32 @@ object \"V2.10 Callee Wait Verify\" {
         let orig = compile_source(src);
         let rewritten = compile_source(&out);
         assert_eq!(orig.bytes, rewritten.bytes);
+    }
+
+    #[test]
+    fn split_bit_call_and_plain_compare_reject_compound_and_chained_forms() {
+        assert_eq!(
+            split_bit_call("self.n.has_bit(3)", "has_bit"),
+            Some(("self.n", "3"))
+        );
+        assert_eq!(
+            split_bit_call("(-1).has_bit(3)", "has_bit"),
+            Some(("(-1)", "3"))
+        );
+        assert!(is_plain_compare("self.n.has_bit(3)"));
+        assert!(is_plain_compare("(-1).has_bit(3)"));
+        assert!(!is_plain_compare("!self.n.has_bit(3)"));
+        assert_eq!(
+            split_bit_call("a.has_bit(1) || (b.has_bit(2))", "has_bit"),
+            None
+        );
+        assert_eq!(
+            split_bit_call("a.has_bit(1) && (b.contains(F))", "has_bit"),
+            None
+        );
+        assert_eq!(split_bit_call("a.has_bit(1) && (x)", "has_bit"), None);
+        assert_eq!(split_bit_call("a.has_bit(1).has_bit(2)", "has_bit"), None);
+        assert!(!is_plain_compare("a.has_bit(1) || (b.has_bit(2))"));
+        assert!(!is_plain_compare("a.has_bit(1) && (x)"));
     }
 }

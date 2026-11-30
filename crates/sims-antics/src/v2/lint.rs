@@ -1132,9 +1132,13 @@ struct Symbols {
     /// names a block declares as its own `.air` constants: lowering resolves every other
     /// v2 `const` a raw block names.
     raw_words: BTreeSet<String>,
-    /// How often each identifier is written outside a `const` declaration's name (the
-    /// uses a constant can have; a `raw` block's are in `raw_words`).
+    /// How often each identifier is written outside a `const` declaration's name and not as an
+    /// index base (`ident[...]`). A `raw` block's uses are in `raw_words`.
     const_uses: BTreeMap<String, usize>,
+    /// How often each identifier is written outside a `const` declaration's name immediately
+    /// before `[` (can be a use of a block `const` bound to `local`/`temp`/`global`/`param`,
+    /// never a scalar file/object `const`).
+    indexed_const_uses: BTreeMap<String, usize>,
     /// Whether code outside the file set's names may read BCON entries by number: a `raw`
     /// `bcon[N]`, or an `extern` tree (globals and semi-globals can read an object's
     /// private tables).
@@ -1178,12 +1182,15 @@ impl Symbols {
         for (i, t) in tokens.iter().enumerate() {
             if let TokenKind::Ident(name) = &t.kind
                 && !declared.contains(&i)
-                && !matches!(
+            {
+                if matches!(
                     tokens.get(i + 1).map(|n| &n.kind),
                     Some(TokenKind::LBracket)
-                )
-            {
-                *self.const_uses.entry(name.clone()).or_default() += 1;
+                ) {
+                    *self.indexed_const_uses.entry(name.clone()).or_default() += 1;
+                } else {
+                    *self.const_uses.entry(name.clone()).or_default() += 1;
+                }
             }
             match &t.kind {
                 TokenKind::Ident(name) => {
@@ -3253,7 +3260,7 @@ impl FileLinter<'_> {
     }
 
     fn unused_const(&mut self, c: &crate::v2::ast::ConstDecl) {
-        if self.const_used(&c.name) {
+        if self.const_used(&c.name, false) {
             return;
         }
         self.emit(
@@ -3270,9 +3277,18 @@ impl FileLinter<'_> {
     /// file set other than as a `const` name (a `guid:`, an index, a BCON value, an
     /// attribute), or one a `raw` block names (lowering declares it for the block as an
     /// `.air` constant). A `raw` block that writes the value as a number does not use it.
-    fn const_used(&self, name: &str) -> bool {
+    /// `allow_indexed` is true for block `const`s (which may bind `local`/`temp`/etc. and appear
+    /// as `bank[0]`), and false for scalar file/object `const`s (which cannot be indexed, so
+    /// `DIALOG[0]` on a `#[strings]` table does not mark an outer `const DIALOG = 5;` as used).
+    fn const_used(&self, name: &str, allow_indexed: bool) -> bool {
         name.starts_with('_')
             || self.symbols.const_uses.get(name).is_some_and(|&n| n > 0)
+            || (allow_indexed
+                && self
+                    .symbols
+                    .indexed_const_uses
+                    .get(name)
+                    .is_some_and(|&n| n > 0))
             || self.symbols.raw_words.contains(name)
     }
 
@@ -3693,7 +3709,7 @@ impl FileLinter<'_> {
                     };
                     self.shadowed(at, name, what, outer);
                 }
-                if !b.param && !b.diverges && !self.const_used(name) {
+                if !b.param && !b.diverges && !self.const_used(name, true) {
                     self.emit(
                         UNUSED_DECL,
                         at,
@@ -8424,8 +8440,8 @@ impl FileLinter<'_> {
         }
     }
 
-    /// `untyped_engine_constant` on a flag operation: `place flag_set N` / `flag_clear N` /
-    /// `flag_test N`.
+    /// `untyped_engine_constant` on a flag operation: `place.set_bit(N)` / `.clear_bit(N)` /
+    /// `.has_bit(N)`.
     fn flag_constant(&mut self, place: &V2Expr, bit: &V2Expr) {
         if let Some(ty) = self.flag_word_type(place) {
             self.engine_constant(bit, "flags", ty);
@@ -8467,16 +8483,16 @@ impl FileLinter<'_> {
         imported || (glob && name == ty && !foreign_glob)
     }
 
-    /// `prefer_method_syntax` on a flag operation: `place flag_set T::F` is
-    /// `place.set(T::F)`, `flag_clear` is `.clear(..)`, `flag_test` is `.contains(..)`.
+    /// `prefer_method_syntax` on a flag operation: `place.set_bit(T::F)` is
+    /// `place.set(T::F)`, `.clear_bit(..)` is `.clear(..)`, `.has_bit(..)` is `.contains(..)`.
     ///
     /// Only in an object's body, for a named object flag word (`self.flags`,
     /// `stack_obj.wall_placement`, `o.flags` on a `for o in lot.objects()` handle; not
     /// `self.data[8]`, which lowering types `i16`) or
     /// `world.expansions` (not `global[20]` written out), whose `std::flags` type `T` the
     /// operand names: a raw bit
-    /// (`flag_set 8`) or another constant has no method form. `op` is the operator's
-    /// spelling, `method` the method's.
+    /// (`.set_bit(8)`) or another constant has no method form. `op` is the bit method's
+    /// spelling, `method` the typed method's.
     fn flag_method(&mut self, place: &V2Expr, bit: &V2Expr, op: &str, method: &str) {
         // In an object's body, whose members (and its template's) are known: a template's
         // objects, or a module helper's callers, may declare a state or type of the name.
