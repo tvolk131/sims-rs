@@ -132,6 +132,12 @@ fn lower_object_with(
                 "'empty' is only allowed on a standalone '#[bhav] fn' (a lifecycle tree always has nodes)",
             ));
         }
+        if f.no_trailing_return {
+            return Err(Error::at(
+                f.span,
+                "'no_trailing_return' is only allowed on a standalone '#[bhav] fn' with 'kind = 4' (a lifecycle tree is never entered at a numbered node)",
+            ));
+        }
         let dead = std::mem::take(&mut f.dead_nodes);
         let span = f.span;
         let cur = lifecycle_frames.entry(label).or_insert_with(|| TreeFrame {

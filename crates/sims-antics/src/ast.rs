@@ -78,6 +78,13 @@ pub struct TreeHeader {
     /// nodes and frame words as lowered (`#[bhav(keep_layout)]`). The `.air` compiler never
     /// rewrites a tree's nodes past its other header fields, so here it only records the pin.
     pub keep_layout: bool,
+    /// `no_trailing_return: true` (an indexed tree, kind 4, only): the body's final
+    /// `return true;` builds no node. Every other node is built as without the field, so the
+    /// tree is the same nodes less its last. Refused when anything could reach that node: a
+    /// statement that falls off the end of the rest of the body, or a raw branch byte naming
+    /// its number. An indexed tree enters at the node its first argument names, clamped to the
+    /// last, so the node would change where an entry past the body runs.
+    pub no_trailing_return: bool,
     /// `dead_nodes: [N: op .. -> true: T, false: F; ..]`: nodes no branch reaches, put back as
     /// bytes at their node numbers once the tree is built and its other header fields applied
     /// ([`crate::node_order::DeadNode`]). The body's nodes fill the other numbers in order.
@@ -100,6 +107,7 @@ impl Default for TreeHeader {
             dead_false_error: false,
             narrow_callees: Vec::new(),
             keep_layout: false,
+            no_trailing_return: false,
             dead_nodes: Vec::new(),
         }
     }

@@ -120,6 +120,23 @@ pub(super) fn lower_standalone_tree(
             ),
         ));
     }
+    if frame.no_trailing_return {
+        let why = if frame.kind != Some(4) {
+            Some("only an indexed tree ('kind = 4') takes it")
+        } else if frame.empty {
+            Some("an 'empty' tree has no nodes to end")
+        } else if d.body.is_empty() {
+            Some("its body has no nodes: write 'empty' for a 0-node tree")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(Error::at(
+                frame.span,
+                format!("'no_trailing_return' on fn '{}': {why}", d.ident),
+            ));
+        }
+    }
     let must_return = !frame.empty
         && matches!(
             d.ret,
@@ -224,9 +241,14 @@ pub(super) fn lower_standalone_tree(
         }
     }
     ctx.lower_stmts(&d.body)?;
+    // `no_trailing_return` goes to `.air` only on the `return true;` added here: a body that
+    // always returns has no trailing node to leave out.
+    let mut frame = frame;
     if !frame.empty && !stmts_always_return(&d.body, env, &t.owner_module, true) {
         ctx.emit_all_cleanups()?;
         ctx.line("return true;".to_owned());
+    } else {
+        frame.no_trailing_return = false;
     }
     if let Some(probe) = probe {
         probe.text = ctx.em.text().to_owned();
@@ -324,11 +346,14 @@ pub(super) fn write_framed_tree(
         let entries: Vec<String> = frame.dead_nodes.iter().map(DeadNode::entry_text).collect();
         header.push(format!("dead_nodes: [{}]", entries.join(" ")));
     }
-    if frame.share_tails
+    let rewrites = frame.share_tails
         || frame.node_order.is_some()
         || frame.dead_false_error
-        || !frame.dead_nodes.is_empty()
-    {
+        || !frame.dead_nodes.is_empty();
+    // `no_trailing_return` is decided on the finished text, once the passes have run.
+    let wide_call = ctx.wide_call.clone();
+    let narrow_callees: Vec<String> = ctx.narrow_callees.iter().map(u16::to_string).collect();
+    if rewrites {
         if let Some((span, callee)) = &ctx.wide_call {
             let (option, effect) = if frame.share_tails {
                 ("share_tails", "moves nodes")
@@ -348,9 +373,8 @@ pub(super) fn write_framed_tree(
                 ),
             ));
         }
-        if !ctx.narrow_callees.is_empty() {
-            let ids: Vec<String> = ctx.narrow_callees.iter().map(u16::to_string).collect();
-            header.push(format!("narrow_callees: [{}]", ids.join(", ")));
+        if !narrow_callees.is_empty() {
+            header.push(format!("narrow_callees: [{}]", narrow_callees.join(", ")));
         }
     }
     let event_local = ctx.event_local;
@@ -380,6 +404,33 @@ pub(super) fn write_framed_tree(
                 ),
             ));
         }
+    }
+    // The `.air` backend leaves out the final `return true;`: only when the passes kept it
+    // (a body they found always returns has none to leave out), and only when no call reads
+    // inline arguments from the node after it.
+    if frame.no_trailing_return
+        && body
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| l.trim() == "return true;")
+    {
+        if !rewrites {
+            if let Some((span, callee)) = &wide_call {
+                return Err(Error::at(
+                    *span,
+                    format!(
+                        "fn '{name}' has 'no_trailing_return', which leaves out its last node, \
+                         but this call passes its arguments inline {callee}: the callee reads \
+                         those past the fourth from the nodes after the call"
+                    ),
+                ));
+            }
+            if !narrow_callees.is_empty() {
+                header.push(format!("narrow_callees: [{}]", narrow_callees.join(", ")));
+            }
+        }
+        header.push("no_trailing_return: true".to_owned());
     }
     if header.is_empty() {
         let _ = writeln!(trees_air, "tree {id} \"{label}\" {{");
