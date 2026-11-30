@@ -54,6 +54,7 @@ pub mod native_sort;
 pub mod needs_history;
 pub mod neighborhood;
 pub mod options;
+pub mod overhead;
 pub mod phonebook;
 pub mod pie;
 pub mod queue;

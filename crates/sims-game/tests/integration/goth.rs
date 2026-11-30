@@ -1837,6 +1837,89 @@ fn the_personality_panel_shows_the_selected_goths_traits() {
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }
 
+/// The live panel writes the selected person's sign of the zodiac into
+/// their data 70 when it shows them, if it is 0 (0x51c5a6,
+/// 0x51cd2d..0x51cd44): on the first live frame, and on the first frame
+/// after a press on another portrait. The Goths' house saves every Goth's
+/// sign, so whichever way the save has them, the selected Goth ends with
+/// the sign their traits give or the one saved, and no one else's word
+/// changes. (`Lot::save_sign`'s own test writes over a 0.)
+#[test]
+fn the_live_panel_saves_the_selected_persons_sign() {
+    let Some(install) = install() else {
+        return;
+    };
+    let mut game = Game::open(&Options {
+        play: true,
+        ..options(install)
+    })
+    .expect("the Goth house opens");
+    assert_eq!(game.run(20), 20);
+    let people: Vec<u16> = game.lot().world().people.clone();
+    let word = |game: &Game, sim: u16| {
+        game.lot().world().objects[&sim]
+            .person
+            .as_ref()
+            .unwrap()
+            .data[70]
+    };
+    let first = game.lot().world().selected().expect("a Sim is selected");
+    let saved: Vec<(u16, i16)> = people.iter().map(|&p| (p, word(&game, p))).collect();
+    game.resize([800, 600]);
+    game.render();
+    let expected = |game: &Game, sim: u16| {
+        let data = &game.lot().world().objects[&sim]
+            .person
+            .as_ref()
+            .unwrap()
+            .data;
+        let mut zero = data.clone();
+        zero[70] = 0;
+        sims_ui::household::zodiac(|n| zero.get(n).copied().unwrap_or(0))
+            .map(i16::from)
+            .unwrap()
+    };
+    let before = |sim: u16| saved.iter().find(|(p, _)| *p == sim).unwrap().1;
+    let want_first = if before(first) == 0 {
+        expected(&game, first)
+    } else {
+        before(first)
+    };
+    assert_eq!(word(&game, first), want_first);
+    assert!(want_first >= 1);
+    let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    let portraits: Vec<(u16, Rect)> = game
+        .panel()
+        .iter()
+        .filter_map(|item| match item.command {
+            Some(sims_ui::command::Command::Select { sim }) => Some((sim, item.rect)),
+            _ => None,
+        })
+        .collect();
+    let (other, portrait) = *portraits
+        .iter()
+        .find(|(sim, _)| *sim != first)
+        .expect("another Goth's portrait");
+    // Not yet selected: nothing is written for them.
+    assert_eq!(word(&game, other), before(other));
+    game.press(centre(portrait));
+    assert_eq!(game.lot().world().selected(), Some(other));
+    game.render();
+    let want_other = if before(other) == 0 {
+        expected(&game, other)
+    } else {
+        before(other)
+    };
+    assert_eq!(word(&game, other), want_other);
+    // Every other person keeps what they had.
+    for &(sim, was) in &saved {
+        if sim != first && sim != other {
+            assert_eq!(word(&game, sim), was, "person {sim}");
+        }
+    }
+    assert_eq!(game.caught(), 0, "{:?}", game.errors());
+}
+
 /// A press on Mortimer's sign of the zodiac opens its help balloon over
 /// the lot, with the whoosh the original plays, and a second press
 /// closes it with another (0x51bfb3, 0x50fb3f, 0x50fbc5).

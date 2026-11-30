@@ -117,11 +117,26 @@ impl Game {
         self.draw_frame(false);
     }
 
+    /// The live panel's selection hook ([`Hud::sign_to_save`]): writes
+    /// the selected person's sign into their data 70 where it is 0. In a
+    /// co-op session the hook neither runs nor writes: the write is the
+    /// local interface's, which the other players' lots would not make,
+    /// and the session compares the lots' worlds.
+    pub(super) fn save_selected_sign(&mut self) {
+        if self.coop.is_active_or_starting() {
+            return;
+        }
+        if let Some((person, sign)) = self.hud.sign_to_save(self.lot.world()) {
+            self.lot.save_sign(person, sign);
+        }
+    }
+
     /// Draws the frame, or with `photo` only the house view (the lot, its
     /// people and what they hold) without menus, panel or dialogs: what
     /// Camera Mode photographs.
     pub(super) fn draw_frame(&mut self, photo: bool) {
         // The panel's update runs before the frame is drawn.
+        self.save_selected_sign();
         self.drop_to_ground_floor();
         self.follow_camera();
         let [w, h] = self.view.size.map(|n| n.max(1) as usize);
@@ -321,8 +336,18 @@ impl Game {
             &mut self.canvas,
         );
         self.highlights.drawn(&self.canvas, self.clock_us);
+        // The boxes over the people (what a meal cost), drawn with the
+        // people's draws in the original (0x437e68), here over the lot.
+        let overhead_rects = self.hud.draw_overheads(
+            world,
+            draw_shape,
+            &self.view.camera,
+            viewport,
+            &mut self.canvas,
+        );
         let mut cur_dynamic_rects = self.people_rects.clone();
         cur_dynamic_rects.extend_from_slice(&censor_rects);
+        cur_dynamic_rects.extend_from_slice(&overhead_rects);
         for id in sims_render::holds_person(world) {
             if let Some(rect) = self.canvas.drawn(id) {
                 cur_dynamic_rects.push(rect);

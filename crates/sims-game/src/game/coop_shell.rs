@@ -821,6 +821,8 @@ impl Game {
         self.hud.cancel_portrait_tip();
         self.hud.clear_vm_dialog();
         self.hud.forget_non_modal_text();
+        // The boxes over the people belong to the world replaced.
+        self.hud.clear_overheads();
         self.hud.sync_character_names(self.lot.character_names());
         // The dialog the restored lot shows gets its widget, and so its
         // 40 s timer, now, as when it opens: no dialog-open report comes

@@ -944,8 +944,9 @@ impl Interpreter<'_> {
     ///    less the value; from -10000 up it shows the value as money.
     ///    Each is shown only while the interface's object
     ///    (\[0x6f2a58\]+0x84) is there. The showing is presentation (text
-    ///    drawn over the person, 0x4d322c), so only the clearing is
-    ///    modeled; the sound is not ported and fails.
+    ///    drawn over the person, 0x4d322c): the tick clears the word and
+    ///    hands the value to the interface as
+    ///    [`UiEffectEvent::Overhead`]. The sound is not ported and fails.
     pub fn tick_person(
         &self,
         world: &mut World,
@@ -1141,6 +1142,10 @@ impl Interpreter<'_> {
                 ))));
             }
             person.data[person::REQUEST] = 0;
+            self.emit_ui_effect(UiEffectEvent::Overhead {
+                person: id,
+                value: request,
+            });
         }
         world.person_ticks.insert(id, state);
         Ok(true)

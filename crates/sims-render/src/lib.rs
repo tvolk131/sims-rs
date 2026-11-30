@@ -44,6 +44,7 @@ pub use scene::{
     draw_held_with_attach, draw_held_with_options, draw_lot, draw_lot_in_viewport,
     draw_lot_in_viewport_with_options, draw_lot_with_preview, draw_lot_with_preview_and_highlights,
     draw_lot_with_preview_and_options, draw_with, held_by, holds_person, multi_tile_group,
+    object_screen,
 };
 
 /// An error with a message saying what failed.

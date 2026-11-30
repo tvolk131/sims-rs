@@ -783,6 +783,9 @@ impl Game {
                         self.highlighted_relationships.insert(guid);
                     }
                 }
+                UiEffectEvent::Overhead { person, value } => {
+                    self.hud.show_overhead(self.lot.world(), person, value);
+                }
             }
         }
         keep(&mut self.ui_effects, effects, SOUNDS_KEPT);

@@ -36,6 +36,7 @@ use sims_ui::household::{Acquaintances, Careers, Faces, Fame, Snapshot};
 use sims_ui::hud::{self, Controls, Item, Selected};
 use sims_ui::needs_history::{NeedsTrend, PanelFrame};
 use sims_ui::options::{self, OptionsTexts};
+use sims_ui::overhead::{self, Overhead};
 use sims_ui::pie;
 use sims_ui::queue::{Queue, QueueSlideState};
 use sims_ui::thumbnail::{self, Thumbnails};
@@ -341,6 +342,10 @@ pub struct Hud {
     performance_blink: PerformanceBlink,
     /// The funds box's change flash (`0x53aeb4..0x53b03b`).
     funds_flash: FundsFlash,
+    /// What the live panel's selection hook last saw ([`Hud::sign_to_save`]).
+    sign_hook: SignHook,
+    /// The boxes shown over people, by person ([`Hud::show_overhead`]).
+    overheads: std::collections::BTreeMap<u16, Shown>,
     /// Native `[control_panel + 0x1ec]` idle-blink flag: set on `0x109(1)`
     /// (`0x46d7b5 -> 0x4f688e`), cleared on `0x109(0)` (`0x46d803`) or a
     /// Live-mode manual speed press (`0x53a5e3..0x53a6e1`), and preserved
@@ -817,6 +822,8 @@ impl Hud {
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
+            sign_hook: SignHook::default(),
+            overheads: std::collections::BTreeMap::new(),
             idle_speed: false,
             buy_catalog: None,
             rating_labels: static_part.rating_labels,
@@ -893,6 +900,8 @@ impl Hud {
         self.controls.performance_lit = false;
         self.funds_flash = FundsFlash::default();
         self.controls.funds = None;
+        self.sign_hook = SignHook::default();
+        self.overheads.clear();
         self.idle_speed = false;
         self.controls.pause_lit = false;
         self.controls.ultra_lit = false;
@@ -1288,6 +1297,145 @@ impl Hud {
             || self.dialog_fade.is_animating(now_ms)
             || self.queue_slide.is_animating(now_ms)
             || (self.needs_trend_shown && self.needs_trend.animating(now_ms))
+    }
+
+    /// Shows `value` (person word 1, from the person's tick, `0x45ce61`)
+    /// over `person` in `world`, the simulator's clock standing at
+    /// `world.ticks` (`0x4a69aa` -> `0x4d322c`). A person keeps one box: a
+    /// value that comes while the last one is no more than 100 ticks old
+    /// is not shown, and the box keeps its text and its age (`0x4d334d`).
+    /// Otherwise the box takes the new text and starts its 100 ticks
+    /// ([`sims_ui::overhead`]). The box is the object's while the object
+    /// keeps its GUID: an ID taken by someone else is a new person.
+    pub fn show_overhead(&mut self, world: &World, person: u16, value: i16) {
+        let Some(text) = Overhead::of(value) else {
+            return;
+        };
+        let Some(guid) = world.objects.get(&person).map(|o| o.guid) else {
+            return;
+        };
+        let made = world.ticks;
+        if self.overheads.get(&person).is_some_and(|shown| {
+            shown.guid == guid && made.wrapping_sub(shown.made) <= overhead::LIFETIME
+        }) {
+            return;
+        }
+        self.overheads.insert(person, Shown { text, made, guid });
+    }
+
+    /// Forgets the boxes over the people, for a world replaced from
+    /// elsewhere (a co-op snapshot); [`Hud::forget`] does it for a restore.
+    pub fn clear_overheads(&mut self) {
+        self.overheads.clear();
+    }
+
+    /// Draws the boxes over the people in `world` on `canvas`, each over
+    /// its person's screen point (`0x437e68..0x437f4e`), and drops those
+    /// 100 ticks old or more, as the person's draw does (`0x437e9f`,
+    /// `0x437f65`; the clock read as unsigned, so a clock gone back drops
+    /// them too). A box whose person is gone, or whose ID now holds
+    /// another object, is dropped; one whose person is hidden (object data
+    /// 34, which the people's draw skips), off the lot or on a level above
+    /// the view's is kept, not drawn. Each box is made as a
+    /// surface of its own (`0x4d322c`) and copied onto the house view,
+    /// clipped to `viewport` (`0x49b994` clips to the view). Returns the
+    /// rectangles of the pixels written.
+    pub fn draw_overheads(
+        &mut self,
+        world: &World,
+        lot: &sims_render::Lot,
+        camera: &sims_render::Camera,
+        viewport: (u32, u32),
+        canvas: &mut Canvas,
+    ) -> Vec<sims_render::canvas::Rect> {
+        let ticks = world.ticks;
+        self.overheads.retain(|id, shown| {
+            world.objects.get(id).is_some_and(|o| o.guid == shown.guid)
+                && ticks.wrapping_sub(shown.made) < overhead::LIFETIME
+        });
+        let Some(font) = self.art.font(overhead::FONT) else {
+            return Vec::new();
+        };
+        let right = (viewport.0 as usize).min(canvas.width);
+        let bottom = (viewport.1 as usize).min(canvas.height);
+        let mut drawn = Vec::new();
+        for (id, shown) in &self.overheads {
+            let Some(person) = world.objects.get(id) else {
+                continue;
+            };
+            let [x, y, level] = person.position;
+            let hidden = person.data.get(HIDDEN).is_some_and(|&w| w != 0);
+            if hidden || x < 0 || y < 0 || level > camera.level {
+                continue;
+            }
+            let [px, py] = sims_render::object_screen(camera, lot, person.position);
+            let point = [px + overhead::POINT_RIGHT, py];
+            let rect = shown.text.rect(font, point, camera.zoom.level());
+            let surface = shown.text.surface(font);
+            let mut drawn_rect: Option<sims_render::canvas::Rect> = None;
+            for sy in 0..rect.height {
+                for sx in 0..rect.width {
+                    let (cx, cy) = (rect.x + sx, rect.y + sy);
+                    if cx < 0 || cy < 0 || cx as usize >= right || cy as usize >= bottom {
+                        continue;
+                    }
+                    if let Some(rgb) = surface.pixel(sx, sy) {
+                        canvas.color[cy as usize * canvas.width + cx as usize] =
+                            sims_render::pack_rgb(rgb);
+                        let r = drawn_rect.get_or_insert([cx, cy, cx + 1, cy + 1]);
+                        *r = [
+                            r[0].min(cx),
+                            r[1].min(cy),
+                            r[2].max(cx + 1),
+                            r[3].max(cy + 1),
+                        ];
+                    }
+                }
+            }
+            drawn.extend(drawn_rect);
+        }
+        drawn
+    }
+
+    /// The live panel's selection hook (`0x51c5a6`), run once per frame
+    /// before the panel draws: the person whose sign it works out into
+    /// person data 70 (`0x51cd2d..0x51cd44`), with that sign, if any.
+    ///
+    /// The live panel runs the hook when its update has flag 8
+    /// (`0x51d23f`): a selection sets it (`0x4cf9c4`, at `0x4cfa57`), and
+    /// going to live mode sets every flag (`0x4ce432`). A press on a
+    /// portrait runs it at once (`0x51bd8f`). The update reaches the live
+    /// panel only in live mode (`0x50a98d`). So the hook runs on the first
+    /// live frame after a change of the selected person, and on the first
+    /// frame in live mode.
+    ///
+    /// It looks for the selected person among the family's members
+    /// (`0x51c5ef..0x51c607`), as their neighbor's first person on the lot
+    /// (`0x4ea662`). For one who is not a pet (person data 65 not above 1,
+    /// `0x51cd17`) and whose data 70 is 0, the sign is the one whose traits
+    /// are nearest (`0x4841fc`), written in place. A person of the family
+    /// who is not on the lot has the sign written into the neighbor's
+    /// record instead (`0x4ea693`), which the port leaves out: the panel
+    /// shows only people on the lot.
+    ///
+    /// The original also writes the sign when the Relationships panel's
+    /// card tip opens (`0x528c9c`); the port has no card tip.
+    pub fn sign_to_save(&mut self, world: &World) -> Option<(u16, i16)> {
+        let live = self.controls.mode == Mode::Live;
+        let selected = world
+            .objects
+            .values()
+            .find(|o| o.selected && o.person.is_some())
+            .map(|o| o.id);
+        if !self.sign_hook.runs(live, selected) {
+            return None;
+        }
+        let household = Snapshot::read(world, self.members(world));
+        let resident = household.selected_resident()?;
+        match (resident.sign_word, resident.zodiac) {
+            (0, Some(sign)) => Some((resident.object, i16::from(sign))),
+            _ => None,
+        }
     }
 
     /// One frame of the live panel's need sampling and its bars' draw
@@ -4239,6 +4387,40 @@ impl PerformanceBlink {
     }
 }
 
+/// Object data 34: nonzero for an object not drawn (the people's draw
+/// skips it, as `sims_render` does).
+const HIDDEN: usize = 34;
+
+/// A box shown over a person: its text, and the simulator's clock when it
+/// was made (`[entry + 0x14]`, `0x4d34b1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Shown {
+    text: Overhead,
+    made: u32,
+    /// The person's GUID when the box was made.
+    guid: u32,
+}
+
+/// What the live panel's selection hook (`0x51c5a6`) last saw: whether
+/// the game was in live mode, and the person selected.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SignHook {
+    live: bool,
+    selected: Option<u16>,
+}
+
+impl SignHook {
+    /// Whether the hook runs on a frame in live mode or not (`live`), with
+    /// `selected` the selected person: on the first live frame, and on the
+    /// first live frame after the selection changes ([`Hud::sign_to_save`]).
+    fn runs(&mut self, live: bool, selected: Option<u16>) -> bool {
+        let seen = SignHook { live, selected };
+        let runs = live && seen != *self;
+        *self = seen;
+        runs
+    }
+}
+
 /// The funds box's change flash (`0x53aeb4..0x53b03b`, state in
 /// `[panel + 0x17c..0x194]`). A change of the funds lights the box and
 /// keeps the old amount for [`hud::FUNDS_OLD_US`] (state 1), then shows
@@ -4660,6 +4842,19 @@ mod tests {
     use sims_ui::command::{Mode, Speed};
     use sims_ui::frame::Rect;
     use sims_ui::queue::{Icon, Picture};
+
+    #[test]
+    fn the_sign_hook_runs_on_going_live_and_on_a_new_selection_in_live_mode() {
+        let mut hook = SignHook::default();
+        assert!(!hook.runs(false, Some(1)), "not in live mode");
+        assert!(hook.runs(true, Some(1)), "going live");
+        assert!(!hook.runs(true, Some(1)), "nothing changed");
+        assert!(hook.runs(true, Some(2)), "a new selection");
+        assert!(hook.runs(true, None), "the selection gone");
+        assert!(!hook.runs(false, Some(3)), "a selection outside live mode");
+        assert!(hook.runs(true, Some(3)), "back in live mode");
+        assert!(!hook.runs(true, Some(3)));
+    }
 
     #[test]
     fn floor_up_needs_something_on_the_upper_level_outside_build_mode() {
