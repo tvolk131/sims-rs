@@ -253,7 +253,7 @@ impl<'a> TreeLowerer<'a> {
                         "with lock(...) requires a bool state or &mut bool target",
                     ));
                 }
-                if self.held_locks.contains(&lval) {
+                if self.held_locks.iter().any(|h| self.same_lock(h, &lval)) {
                     return Err(Error::at(
                         *span,
                         "re-entrant 'with lock(...)' on an already-locked target in the same scope chain",

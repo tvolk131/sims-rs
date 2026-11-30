@@ -6321,7 +6321,8 @@ struct Pending {
     secondary: bool,
 }
 
-/// The most builds one file's pending findings may take.
+/// The most builds one file's pending findings may take: its `untyped_engine_field`
+/// findings, and its other findings, each get this many.
 const TRIAL_BUDGET: usize = 48;
 
 /// The most builds one file's `untyped_engine_field` findings may take to build together.
@@ -6355,7 +6356,10 @@ fn verified(
     let Some(builds_same) = same_bytes(input, original) else {
         return (Vec::new(), Vec::new());
     };
+    // `untyped_engine_field` findings (which the lift applies) have their own builds, so other
+    // rules' refusals, halved one by one, cannot leave one untried.
     let mut budget = TRIAL_BUDGET;
+    let mut field_budget = TRIAL_BUDGET;
     let mut joint_budget = JOINT_BUDGET;
     let mut stands = Vec::new();
     let mut accepted_groups: Vec<Vec<usize>> = Vec::new();
@@ -6364,7 +6368,8 @@ fn verified(
     // - findings of one statement;
     // - findings whose fixes overlap (a `refresh` constant and the call's method form);
     // - two `untyped_engine_field` findings of one body when either is in a statement that
-    //   binds names: the binding takes the typed word's type on to other statements.
+    //   binds names: the binding takes the typed word's type on to other statements;
+    // - an `untyped_engine_field` finding and another rule's, which take separate budgets.
     // Rewrites of other statements, and of other bodies, do not meet: each group member
     // then stands or falls as it would alone.
     // Secondary findings go in groups of their own, built after every other group (and its
@@ -6380,6 +6385,7 @@ fn verified(
             g.iter().any(|&j| {
                 let q = &pending[j];
                 (q.stmt.is_some() && q.stmt == p.stmt)
+                    || field(p) != field(q)
                     || (field(p) && field(q) && p.body == q.body && (p.flows || q.flows))
                     || q.fixes
                         .iter()
@@ -6397,11 +6403,16 @@ fn verified(
     groups.reverse();
     let mut untried: Vec<usize> = Vec::new();
     while let Some(group) = groups.pop() {
-        if budget == 0 {
+        let budget = if field(&pending[group[0]]) {
+            &mut field_budget
+        } else {
+            &mut budget
+        };
+        if *budget == 0 {
             untried.extend(group);
             continue;
         }
-        budget -= 1;
+        *budget -= 1;
         let rewritten = apply_fixes(&input.source, group.iter().map(|&i| &pending[i]));
         if rewritten.is_some_and(|s| builds_same(&s)) {
             stands.extend(&group);

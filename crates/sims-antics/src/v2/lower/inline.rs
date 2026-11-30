@@ -121,6 +121,115 @@ impl<'a> TreeLowerer<'a> {
             && stmts_preserve_helper_cell(&decl.body, cell, self_states)
     }
 
+    /// Whether a call of `decl` (declared in `module`) with `args` may leave `stack_obj` on
+    /// another object while the helper runs: its body or a parameter default (transitively)
+    /// assigns or borrows the cursor, steps it (a search, a creation, `set_to_next`, raw code),
+    /// or moves it for a foreign read, an iteration or a functional run; or an argument does,
+    /// or names a `&mut` alias of the cursor (see [`Self::names_cursor_alias`]). Only the
+    /// defaults of the parameters `supplied` marks false run.
+    pub(super) fn call_may_retarget_cursor(
+        &self,
+        module: &str,
+        allow_local: bool,
+        decl: &FnDecl,
+        args: &[&V2Expr],
+        supplied: &[bool],
+    ) -> bool {
+        let env = self.env;
+        // Only an omitted parameter's default runs.
+        let defaults = || {
+            decl.params
+                .iter()
+                .zip(supplied)
+                .filter(|(_, s)| !**s)
+                .filter_map(|(p, _)| p.default.as_ref())
+        };
+        let caller_sim = match &self.tree_ctx {
+            TreeContext::SimOnObject { sim_name } => Some(sim_name.as_str()),
+            TreeContext::ObjectSelf => None,
+        };
+        let fn_sim = decl
+            .params
+            .iter()
+            .find(|p| p.ty == V2Type::Sim)
+            .map(|p| p.name.as_str());
+        let mut ops = ExplicitStackOps {
+            assignments: true,
+            raw_writes: true,
+            ..Default::default()
+        };
+        ops.in_stmts(&decl.body, env, module, allow_local)
+            || defaults().any(|d| ops.in_expr(d, env, module, allow_local))
+            || args.iter().any(|a| {
+                ops.in_expr(a, env, &self.owner_module, self.in_object_scope)
+                    || self.names_cursor_alias(a)
+            })
+            || stmts_may_clobber_stack_obj(&decl.body, env, module, allow_local, fn_sim, 0)
+            || defaults()
+                .any(|d| expr_may_clobber_stack_obj(d, env, module, allow_local, fn_sim, 0))
+            || args.iter().any(|a| {
+                expr_may_clobber_stack_obj(
+                    a,
+                    env,
+                    &self.owner_module,
+                    self.in_object_scope,
+                    caller_sim,
+                    0,
+                )
+            })
+    }
+
+    /// The stack cell `l` locks, if it is one: a `stack.*` cell, or one a borrow rebased on a
+    /// snapshot of the cursor.
+    fn lock_stack_cell<'l>(&self, l: &'l LValue) -> Option<&'l str> {
+        match l {
+            LValue::Direct { air, .. } if air != "stack_obj" && reads_stack_obj(air) => Some(air),
+            LValue::ForeignCell { obj_air, cell, .. } if self.stack_cell_refs.contains(obj_air) => {
+                Some(cell)
+            }
+            _ => None,
+        }
+    }
+
+    /// The note a refusal adds when `l` is a borrowed stack cell rebased on a snapshot of the
+    /// cursor (the helper that borrowed it may move the cursor).
+    pub(super) fn rebased_stack_cell_note(&self, l: &LValue) -> &'static str {
+        if matches!(l, LValue::ForeignCell { obj_air, .. } if self.stack_cell_refs.contains(obj_air))
+        {
+            " (it is a borrowed cell of the stack object, and this helper may move 'stack_obj': step a local copy and store it back)"
+        } else {
+            ""
+        }
+    }
+
+    /// Whether `with lock` on `b` would re-lock what `a` holds. A borrowed stack cell names
+    /// the cell it was borrowed from, as it did before the borrow took a snapshot.
+    pub(super) fn same_lock(&self, a: &LValue, b: &LValue) -> bool {
+        a == b
+            || self
+                .lock_stack_cell(a)
+                .is_some_and(|c| self.lock_stack_cell(b) == Some(c))
+    }
+
+    /// Whether `e` names a `&mut` parameter bound to `stack_obj` itself: a helper it is passed
+    /// to (or one `e` calls with it) may write through it, which moves the cursor where no
+    /// scan of that helper's body can see it. A diverging branch (`V2Expr::Block`) is not
+    /// looked into: a call that runs one never returns to store anything.
+    pub(super) fn names_cursor_alias(&self, e: &V2Expr) -> bool {
+        let mut found = false;
+        crate::v2::specialize::visit_expr(e, &mut |x| {
+            if let V2Expr::Ident(_, name) = x
+                && matches!(
+                    self.lookup_var(name),
+                    Some(Binding::MutRef { target: LValue::Direct { air, .. } }) if air == "stack_obj"
+                )
+            {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// Whether inlining `decl` (declared in `module`) can write a caller's frame word without
     /// naming it: it, or a helper it calls (transitively), runs a `raw { }` block.
     pub(super) fn helper_may_write_frame_words(
@@ -172,6 +281,7 @@ impl<'a> TreeLowerer<'a> {
         arg_expr: &V2Expr,
         arg_span: Span,
         call_args: &[&V2Expr],
+        supplied: &[bool],
     ) -> Result<Binding> {
         if !param.is_const {
             return self.bind_helper_arg_value(
@@ -182,6 +292,7 @@ impl<'a> TreeLowerer<'a> {
                 arg_expr,
                 arg_span,
                 call_args,
+                supplied,
             );
         }
         let active = self.local_writing_builtins_in(fn_mod, is_local_fn);
@@ -202,6 +313,7 @@ impl<'a> TreeLowerer<'a> {
             arg_expr,
             arg_span,
             call_args,
+            supplied,
         )?;
         match binding {
             // A tunable `param` binds as its BCON read: still a run-time value.
@@ -229,6 +341,7 @@ impl<'a> TreeLowerer<'a> {
         arg_expr: &V2Expr,
         arg_span: Span,
         call_args: &[&V2Expr],
+        supplied: &[bool],
     ) -> Result<Binding> {
         let active = self.local_writing_builtins_in(fn_mod, is_local_fn);
         let read_only = !stmts_mutate_or_borrow_ident_in(&fn_decl.body, &param.name, &active);
@@ -438,6 +551,31 @@ impl<'a> TreeLowerer<'a> {
                         *obj_air = snap;
                     }
                     LValue::Direct { .. } => {}
+                }
+                // A borrowed cell of the stack object (`&mut stack_obj.person[i]`, or a Sim
+                // tree's `&mut self.n`) names the object the cursor holds at the call. When the
+                // helper, its defaults or another argument may retarget the cursor first, the
+                // reference goes through a snapshot of it, as a foreign handle's cell does.
+                if let LValue::Direct { air, ty } = &lval
+                    && air != "stack_obj"
+                    && reads_stack_obj(air)
+                    && self.call_may_retarget_cursor(
+                        fn_mod,
+                        is_local_fn,
+                        fn_decl,
+                        call_args,
+                        supplied,
+                    )
+                {
+                    let snap = self.fresh(&format!("ref_obj_{}", param.name));
+                    self.emit_let(&snap, "stack_obj");
+                    self.stack_cell_refs.push(snap.clone());
+                    lval = LValue::ForeignCell {
+                        obj_air: snap,
+                        cell: air.clone(),
+                        setup: None,
+                        ty: ty.clone(),
+                    };
                 }
                 // Likewise a run-time dynamic-sprite index: the reference names the cell chosen
                 // at the call, even if the helper reassigns the caller's index variable.
@@ -902,6 +1040,7 @@ impl<'a> TreeLowerer<'a> {
                 &arg.value,
                 arg.span,
                 &arg_values,
+                &supplied,
             )?;
             bound_params.insert(param.name.clone(), binding);
         }
@@ -935,6 +1074,7 @@ impl<'a> TreeLowerer<'a> {
                             def_expr,
                             param.span,
                             &[],
+                            &supplied,
                         )?;
                         bound_params.insert(param.name.clone(), binding);
                     }

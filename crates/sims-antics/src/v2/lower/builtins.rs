@@ -579,7 +579,8 @@ impl<'a> TreeLowerer<'a> {
                     return Err(Error::at(
                         place.span,
                         format!(
-                            "{fname}(&mut x, n): 'x' must be a local, field, or other direct i16 slot of this object"
+                            "{fname}(&mut x, n): 'x' must be a local, field, or other direct i16 slot of this object{}",
+                            self.rebased_stack_cell_note(&lval)
                         ),
                     ));
                 };
@@ -591,6 +592,27 @@ impl<'a> TreeLowerer<'a> {
                             self.env.display_value_type(&ty)
                         ),
                     ));
+                }
+                // The step runs after `n` is lowered: a cell of the stack object must still name
+                // the object the cursor held when it was borrowed.
+                if air != "stack_obj" && reads_stack_obj(&air) {
+                    let mut ops = ExplicitStackOps {
+                        assignments: true,
+                        raw_writes: true,
+                        ..Default::default()
+                    };
+                    let (env, owner, local) =
+                        (self.env, self.owner_module.clone(), self.in_object_scope);
+                    if ops.in_expr(&bound.value, env, &owner, local)
+                        || self.names_cursor_alias(&bound.value)
+                    {
+                        return Err(Error::at(
+                            bound.span,
+                            format!(
+                                "{fname}(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)"
+                            ),
+                        ));
+                    }
                 }
                 let (n, n_ty) = self.lower_value_expr(&bound.value)?;
                 if !i16_like(&n_ty) {
@@ -671,7 +693,10 @@ impl<'a> TreeLowerer<'a> {
                 let LValue::Direct { air, ty } = lval else {
                     return Err(Error::at(
                         dst.span,
-                        "random_into(x, n): 'x' must be a local, attribute, or other direct i16 slot of this object",
+                        format!(
+                            "random_into(x, n): 'x' must be a local, attribute, or other direct i16 slot of this object{}",
+                            self.rebased_stack_cell_note(&lval)
+                        ),
                     ));
                 };
                 if !i16_like(&ty) {
