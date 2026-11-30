@@ -2690,6 +2690,16 @@ Progress:
 
       The dog standing (`pet-dog-near-3`, people 98.73%) shows the pet's
       skeleton, coat, lighting and depth match.
+  - Batch 38:
+    - #570 draws the money box over a person and writes the selected
+      person's sign from the live panel. No floor is lowered in any of
+      the 28 scenes, and the help window stays at 0 differing pixels:
+
+      | scene | change |
+      |---|---|
+      | `lot96-vendor-1046` | frame 99.41% → 99.43%, surface 99.83% → 99.88%: the box matches pixel for pixel |
+      | lot 26, after the outfit | the 53×14 leave-out over the sign is gone; shares unchanged |
+      | `pet-groceries` | re-pinned hash; the box matches but falls inside the pause notice's left-out box |
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5792,6 +5802,67 @@ through their public interfaces only; the simulation never depends on it.
     - New API: `Controls::funds`, `FundsShown`, `FUNDS_OLD_US`,
       `FUNDS_NEW_US`, `FUNDS_LIT`. No format changes.
   - **Follow-ups:** see Next.
+- **Done (Batch 38 — the money box over a person, the sign, and classic
+  string tables with padded comparisons, #570–#571):**
+  - **The money box and the sign (Game parity wave, #570,
+    `docs/decisions/20261130-overhead-money-box-and-zodiac-sign.md`):**
+    - **The box:** a person's tick hands a nonzero person word 1 to the
+      interface before clearing it (`0x45ce61` → `0x4a69aa`), as
+      `UiEffectEvent::Overhead`; the world and the streams do not move.
+      Below −20000 it shows a number (magenta on black), −10000 and up
+      money as the funds box writes it (green on navy); the sound kind in
+      between still fails the tick.
+    - **One box a person for 100 ticks** of `World::ticks` (`0x4d322c`,
+      `0x437e68`), so it stays while paused; an older box drops at the
+      person's draw, and a clock gone back drops it too. A restore and a
+      co-op snapshot drop every box, and a box whose ID now holds another
+      object is dropped.
+    - **Size and place:** font 7's text rectangle plus 4, text at (2, 2);
+      centred on the person's screen point (`sims_render::object_screen`,
+      one pixel right, `POINT_RIGHT`) and `0xaf >> (3 − zoom)` above it,
+      clipped to the house view. A hidden, off-lot or upper-level person's
+      box is kept but not drawn.
+    - **The sign:** the live panel's selection hook (`0x51c5a6`) writes
+      the sign nearest the traits where person data 70 is 0, skipping pets
+      (`0x51cd17`, `0x51cd44`). The port runs it on the first live frame,
+      on a new selection and at once on a portrait press
+      (`Hud::sign_to_save`, `Lot::save_sign`); co-op skips it. The strict
+      pins do not see the write.
+    - New API: `UiEffectEvent::Overhead`, `Lot::save_sign`,
+      `sims_ui::overhead`, `sims_render::object_screen`,
+      `Hud::{show_overhead, clear_overheads, draw_overheads,
+      sign_to_save}`. No format changes.
+  - **Classic string tables, the empty dialog table and padded
+    comparisons (Tracks 8 and 9, #571,
+    `docs/decisions/20261130-antics-mac-strings-and-expr-pad.md`):**
+    - **`#[mac_resource] strings N`** writes a classic table back byte
+      for byte (big-endian count, Pascal strings, chunk flags 0). The
+      lifter writes it only when that rebuilds the chunk exactly, never
+      on table 301. Refused on 301, on an empty table, for an entry over
+      255 bytes and over 32,767 entries. `sims-vm` gains no semantics for
+      the layout.
+    - **The loader's byte swap** (0xa1 → `o`, 0xd5 → `'`, `0x4700f5`) is
+      read both ways by the verifier (`verify/text.rs`) and the compiler's
+      text-read fact (`mir::strings_read`).
+    - **A declared empty `strings 301`** is now written (format −3,
+      count 0, flag 0x10).
+    - **`expr(a op b, pad4: 0xNN)`** keeps an Expression's unread byte 4
+      in every condition, value and statement position. Only `pad4:`, a
+      nonzero value up to 255, and one comparison of two plain operands
+      are taken. The lifter writes it in strict mode and in pad-keeping
+      behavioral trees.
+    - **Measurements:** 2,368 of the 2,382 v2.8 lifts build the same bytes,
+      and the other 14 differ only by the empty table 301; the open pack
+      is identical. A targeted relift has 0 DIFFERENT:
+
+      | mode | identical | raw statements |
+      |---|---|---|
+      | behavioral | 56 → 57 | 158 → 157 |
+      | strict | 1,256 → 1,259 | 7,046 → 5,985 |
+
+      The indexed-tree object now writes its classic table, and its trees
+      that read it are proven.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5892,8 +5963,13 @@ through their public interfaces only; the simulation never depends on it.
         depends on its redraw history; clipping to fixed 128-row strips
         lowered twelve earlier scenes, so a model of which strip last drew
         each tile is needed;
-      - the expense balloon over the person after a purchase is not
-        ported (#568; it falls inside the pause notice's left-out box);
+      - the money box over a person (#570): `POINT_RIGHT` is measured at
+        rotation 0 only; the port draws every box over the lot, where the
+        original's can be covered by an object drawn after its person;
+        whether the original draws it for a hidden, off-lot or upper-level
+        person is unknown; a person replaced at the same ID within one
+        update keeps the box; whether its age is off by one tick is not
+        checked; the sound kind still fails the tick;
       - the lot 69 scenes (#568): walkers' phases (`pet-dog-near-1`
         people 2.97%; interpolation was tried again and lowered every
         scene), the trend arrows still frames do not draw, one- or
@@ -5907,10 +5983,12 @@ through their public interfaces only; the simulation never depends on it.
         (#558);
       - portrait badges (#553): when the career row is out of range, the
         original keeps the previous overlay and the port draws nothing;
-      - portrait tips (#556): person data 70 (the sign) is read but never
-        written. The original writes it when the personality panel draws
-        (`0x51cd44`) or the relationship tip opens (`0x528c9c`). So the
-        lot 26 outfit scene keeps a 53×14 leave-out for the sign;
+      - the sign (#570): not written for a family member off the lot
+        (`0x4ea693`), when the relationship card's tip opens (`0x528c9c`,
+        no such panel), or in co-op; the hook is not run again on a press
+        of the selected portrait or a trip out of live mode and back
+        between frames; the write does not mark the lot as changed
+        (untraced in the original);
       - the pointer's highlight cannot be set from a recording that
         never put the pointer on the object, so lot 26's display box is
         left out (#561);
@@ -5938,7 +6016,8 @@ through their public interfaces only; the simulation never depends on it.
         `held_lists`; #555 closed the `.antics` runner's leaked FIFO
         folders. Batch 34, #558, closed the Build-mode floor-up byte
         `+0x81`. Batch 35, #561, closed lot 26's flower display and
-        `panel-job`'s living-room floor.)
+        `panel-job`'s living-room floor. Batch 38, #570, closed the
+        expense balloon and the portrait tips' sign.)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
@@ -6072,13 +6151,28 @@ through their public interfaces only; the simulation never depends on it.
       raw (`my.data[11]` reads, inherit spellings). The local-findings
       filter is gone (#531).
     - The 4 behavioral raw-fallback trees (#534): a kind-4 tree (#567
-      added `no_trailing_return`, and its code check now passes; it waits
-      on the next lift rebaseline and on reproducing its string table),
+      added `no_trailing_return` and #571 its classic string table; it
+      waits on the next lift rebaseline),
       two trees that read Global 34 (the verifier does not model the scratch
       pointer, deferred in #532), and a 193-node irreducible tree whose
       splitting passes the 245-node budget.
-    - Track 8 (#532, #534): `expr(cmp, padN:)`, and unwrapping labelled
-      loops in a single pass.
+    - Track 8 (#532, #534): unwrapping labelled loops in a single pass.
+      (Batch 38, #571, closed `expr(cmp, padN:)`.)
+    - #571's follow-ups:
+      - 8 strict lifts gain 37 raw statements: 2 shared trees, each in 4
+        objects, are now proven in round 0 and keep `context = inherit`,
+        while their callers stay unproven long enough for the ladder to
+        write PR I-4 spellings raw. The ladder should ask a callee's
+        header before a caller's spellings;
+      - one tree in the indexed-tree object stays inconclusive because
+        its rebuilt label differs in case (a lifter label issue);
+      - `dialog(kind: 6 ..)` keeps two padded comparisons in each of
+        three objects inside `raw`;
+      - the lint's text-token analysis does not map the loader's byte
+        swap, and a helper named `expr` in another object hides the
+        builtin from its call checks (both advisory);
+      - `sims-vm` still reports classic tables as unported strings, so a
+        tree that shows one's text is checked by its bytes alone.
     - Option bindings still keep their copies under a kept layout and
       beside frame-word (`$Local:N`) text; in #503's probe, raw blocks
       kept the layout in 46 behavioral and 58 strict trees.
