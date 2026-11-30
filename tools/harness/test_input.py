@@ -922,6 +922,55 @@ class RunnerTest(RunnerBase):
         self.assertIsNone(r.failed)
         self.assertEqual(self.rows('pie')[-1]['entries'][0]['action']['target'], 173)
 
+    def test_same_label_submenu_waits_for_both_window_and_entries(self):
+        g = self.g
+        r = self.runner('choose Talk...\nchoose Talk...\nwait 1')
+        self.open_talk(r)
+        parent_vec = g.m.word(g.picker + 0x58)
+        # Submenu has the exact same labels as the parent (but Talk... is now a leaf in window 1).
+        g.open_pie(['Dance...', 'Talk...'], target=self.bench, caller=self.person, window=1)
+        sub_vec = g.m.word(g.picker + 0x58)
+        # Race 1: new entries published while parent window (window 0) is still active.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[0])
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        self.assertEqual(sum('mousedown' in c for c in self.agent.commands), 1)
+        # Race 2: submenu window (window 1) active while parent entries are still published.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        g.m.put_words(g.picker + 0x58, parent_vec)
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        # Both submenu window and submenu entries in place -> first choose finishes, second presses window 1.
+        g.m.put_words(g.picker + 0x58, sub_vec)
+        self.tick_until(r, lambda: len(self.rows('step')) > 2)
+        g.highlight(1)
+        self.tick_until(r, lambda: sum('mousedown' in c for c in self.agent.commands) == 2)
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
+    def test_press_entry_survives_briefly_shortened_menu(self):
+        g = self.g
+        g.open_pie(['Dance', 'Sit'], target=self.bench, caller=self.person)
+        vec = g.m.word(g.picker + 0x58)
+        entries_begin, entries_end = g.m.words(vec, 2)
+        items_begin, items_end = g.m.words(g.pies[0] + 0x190, 2)
+        r = self.runner('choose Sit\nwait 1')
+        self.tick_until(r, lambda: 'mousemove' in self.last_command())
+        # Briefly shorten both entries and items to 1 element while moving to item 1.
+        g.m.put_words(vec, entries_begin, entries_begin + 0x28)
+        g.m.put_words(g.pies[0] + 0x190, items_begin, items_begin + 0x28)
+        self.tick(r, 1)
+        self.assertIsNone(r.failed)
+        # Full 2-element menu returns and highlights item 1 -> presses cleanly.
+        g.m.put_words(vec, entries_begin, entries_end)
+        g.m.put_words(g.pies[0] + 0x190, items_begin, items_end)
+        g.highlight(1)
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
     def test_choose_presses_only_the_item_it_moved_to(self):
         g = self.g
         g.open_pie(['Talk...', 'Dance...'], target=self.person, caller=self.person, submenus=('Talk...', 'Dance...'))

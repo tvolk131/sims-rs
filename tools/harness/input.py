@@ -1380,7 +1380,7 @@ class Runner:
             cur_first = first_shown(m)
             cur_vec = entry_vector(m)
             if (cur_vec != vector or cur_first != first or not shows_entries(shown, cur_entries, cur_first)
-                    or cur_entries[i + first] != want_entry):
+                    or not (0 <= i + first < len(cur_entries)) or cur_entries[i + first] != want_entry):
                 return shown, False
             if want_action is not None and m.action(cur_entries[i + first]['action']) != want_action:
                 return shown, False
@@ -1399,7 +1399,7 @@ class Runner:
         `choose` picks from it. Nothing is pushed by this press (if a same-label
         leaf unexpectedly pushes an action, return immediately so a modal dialog
         is not stalled)."""
-        before = (pie['pointer'], vector, [e['label'] for e in entries])
+        before_labels = [e['label'] for e in entries]
         yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
         misses = 0
         last_entries = entries
@@ -1411,8 +1411,11 @@ class Runner:
                 cur, shown, cur_first, cur_vec = (
                     read_entries(self.m), read_pie(self.m), first_shown(self.m), entry_vector(self.m)
                 )
-                ready = (cur and shown and shows_entries(shown, cur, cur_first)
-                         and (shown['pointer'], cur_vec, [e['label'] for e in cur]) != before)
+                ready = bool(
+                    cur and shown and shows_entries(shown, cur, cur_first)
+                    and (shown['pointer'] != pie['pointer'] or [e['label'] for e in cur] != before_labels)
+                    and (cur_vec != vector or cur != entries)
+                )
                 rows = menu_rows(self.m, cur) if ready else None
                 misses, last_entries = 0, cur
                 if rows is not None:
