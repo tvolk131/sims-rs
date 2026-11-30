@@ -2609,6 +2609,36 @@ Progress:
       the three lot 96 scenes are re-pinned with higher floors (frame
       99.82%, 99.54% and 99.37%; panel 99.92%, 99.65% and 99.43%). The 8
       home-lot scenes and `home-1002-after-portal` are unchanged.
+  - Batch 32:
+    - #551 adds Scenario 4's night scenes, taking the ratchet from 16
+      scenes to 21. No floor is lowered, and the 16 earlier scenes keep
+      their hashes. The camera is the same in all five: medium zoom,
+      rotation 0, cutaway, the strip open.
+
+      | new scene | frame | panel |
+      |---|---:|---:|
+      | `night-interior-1` (paused) | 99.67% | 99.81% |
+      | `pie-open-a` | 99.08% | 99.25% |
+      | `panel-job` | 94.00% → 97.78% | 99.30% |
+      | `panel-house` | 91.53% → 98.49% | 98.61% → 99.79% |
+      | `panel-needs-exact` (paused) | 91.95% → 99.10% | 99.68% |
+
+      The arrows show the effect of the scene's pointer path (the cutaway
+      opens the rooms the pointer passed over) and of the house panel's
+      room count.
+    - #553 draws the portrait badges. Every badge in the five scenes that
+      show one matches pixel for pixel, and their panel floors rise:
+
+      | scene | panel |
+      |---|---:|
+      | `home-1002-after-portal` | 99.34% → 99.74% |
+      | home after the return from a community lot | 99.25% → 99.63% |
+      | `panel-job` | 99.30% → 99.41% |
+      | `panel-house` | 99.79% → 99.91% |
+      | `panel-needs-exact` | 99.68% → 99.79% |
+
+      Their frame floors rise by 0.02 to 0.09 points. No other scene
+      changed, and no floor was lowered.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -3180,7 +3210,11 @@ Drawing goes into a CPU frame, so `cargo test` needs no window.
 - **Done: the house panel** (#230), the first of the other live
   panels: Size, Yard, square feet, bedrooms, bathrooms and lot size.
   **Unverified:** the panel against a screenshot of the original; the
-  labels' color, and how the labels sit in their boxes.
+  labels' color, and how the labels sit in their boxes. Batch 32, #551:
+  the facts now count every indoor room (`0x416622` reads word `+0x34`,
+  not the recount mark `+0x70`). The `panel-house` ratchet scene matches
+  the original's 1836 square feet, 2 bedrooms and 1 bathroom, at panel
+  99.91% after #553.
 - **Done: control-panel cluster layout, friends count, and 565 blend
   (#312,**
   `docs/decisions/20261121-control-panel-cluster-and-565-blend.md`
@@ -5313,6 +5347,93 @@ through their public interfaces only; the simulation never depends on it.
     - No format changes. Every strict pin, the Scenario 1 and 2 pins,
       `coop_soak` and the 12 ratchet scenes are unchanged.
   - **Follow-ups:** see Next.
+- **Done (Batch 32 — Scenario 4 in the ratchet, carried instance lists,
+  portrait badges and mode gates, #551–#553):**
+  - **The ratchet, 16 → 21 scenes, and the house panel's rooms (#551,
+    `docs/decisions/20261129-ratchet-scenario4-goth-night.md`):**
+    - The trip home's leg runs on through the 11 Scenario 4 segments. It
+      replays:
+      - the animator refresh;
+      - the camera turn;
+      - two selections;
+      - the pauses;
+      - one pie listing (new inputs `Select`, `Rotate`, `List` and
+        `Refresh`);
+      - the six dialogs the timer closed.
+
+      It holds the portal's instance list (`held_lists`), checks the tick
+      and streams at nine updates, and skips the global stream from
+      update 2745.
+    - New scene settings:
+      - `panel`: the live-mode panel, opened with its own button;
+      - `pie`: a press that opens the pie menu, closed after the frame;
+      - `pointer`: a path, so the cutaway opens the rooms the pointer
+        passed over.
+
+      Everything a scene does for its frame is undone, and the scene
+      fails if the tick or any stream moved.
+    - **The house panel counts every indoor room** (`0x416622`). Word
+      `+0x34` is set for every room the lot holds; the mark to recount is
+      byte `+0x70`. On the home lot this gives 1836 square feet, 2
+      bedrooms and 1 bathroom, as the original shows (before: 1008, 1
+      and 0).
+    - Five new scenes (see the drawing-people track). No floor was
+      lowered, and two runs give the same hashes.
+  - **A trip carries the game's type instance lists (#552,
+    `docs/decisions/20261130-travel-carry-instance-lists.md`):**
+    - The original keeps instance lists in the game's registry
+      (`0x445857`), and a lot's clear keeps them (`0x44279a`). This closes
+      #549's Decision 3.
+    - Each leg (departure, hop and return) takes the set of listed types
+      from the lot it leaves (`instance_types`). `carry_instance_lists`
+      gives the next lot those lists in registration order:
+      - filled for a lot loaded from a frozen snapshot;
+      - empty for a lot read from its house file, which the read then
+        appends to.
+
+      A destination snapshot's own lists are dropped. The set only grows.
+    - Build/Buy edit loads and an aborted trip carry nothing.
+    - **Travel envelope v9** adds the types after v8's avatar state
+      (sorted, each once; a repeat is refused). v1–v8 are still read.
+      `Saved`, `SNAPSHOT_FORMAT` and the co-op protocol are unchanged;
+      `BUILD_ID` changes.
+    - `scenario2.rs` holds the list once, before the departure.
+      Scenario 4 still matches (18,795 updates, 875 dumps), and every
+      strict pin is unchanged.
+  - **Portrait badges, the mode gates, the floor-up drop and test temp
+    folders (#553,
+    `docs/decisions/20261130-hud-portrait-action-icons-and-gates.md`):**
+    - **Portrait badges** (`0x51eafd`), chosen from person words 86 and
+      87 (`Resident::portrait_badge`):
+      - a career icon from the job sheet's state 2;
+      - or the replacement picture;
+      - or nothing.
+    - The icons are shrunk by `sims_ui::resample::scale`, the resampler's
+      alpha-plane mode (`0x4ba778` with argument 1). It keys a pixel only
+      when no weight survives, and stores the weight as alpha, so the rim
+      blends. Five scenes' panel floors rise, to at most 99.91%.
+    - **One mode gate** (`sims_ui::hud::mode_enabled`,
+      `Game::mode_enabled`) covers:
+      - F1–F3;
+      - the panel's mode buttons;
+      - the water tool cheat.
+
+      A locked mode does nothing and plays no sound. Buy and Build follow
+      `hud::edit_modes_enabled` (the controller's `+0x64`), and Live
+      follows `+0x65` while global 32 is 1.
+    - **The floor-up drop:** a view on floor 2 drops to floor 1 once
+      floor-up is no longer allowed (`0x53ac5c` → `0x4cee08(1, 0)`,
+      `Game::drop_to_ground_floor`, checked every frame).
+    - **Test temp folders:** `common::TempDir` removes each folder on
+      `Drop`. A full asset-backed `cargo test --release` leaves the
+      `$TMPDIR` count unchanged.
+    - Public API changes:
+      - `Resident` gains a field;
+      - `Kind::Portrait` gains `badge`;
+      - `OPTIONAL_RESOURCES` goes from 33 to 34.
+
+      No save format changes.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5378,10 +5499,12 @@ through their public interfaces only; the simulation never depends on it.
       or fade phase, so the arrows differ (62, 18 and 62 pixels on the lot
       96 frames, 45 on the return-home frame). Revisit if a replay can
       supply the presentation times, selections and motive samples.
-    - Community visits (#537): the HUD's Buy and Build buttons are
-      disabled, but the keyboard mode shortcuts are not gated yet. The
-      Build rectangle keeps five corner pixels different on the last
-      community frame.
+    - Community visits (#537): the Build rectangle keeps five corner
+      pixels different on the last community frame. (Batch 32, #553,
+      gates the keyboard mode shortcuts.) `+0x64` is computed from a
+      vector at `[[[0x6e48bc]]+0x14]+0x38` that is not identified. The
+      port uses the zoning and money rule, which matches every capture
+      so far.
   - **Scenario 2 and 4 follow-ups (#546, #547, #549):**
     - The global stream: the original's interface draws from it at
       frames, and the port does not model that. On lot 21 this happens at
@@ -5401,23 +5524,41 @@ through their public interfaces only; the simulation never depends on it.
     - One object word that the checks set clears in the original between
       seg4a u11500 and u12000, with no input that explains it. It is
       probably a presentation-timed listing (`0x48c834`).
-    - Type instance lists are held for the portal on the home lot
-      (`Lot::hold_instance_lists`). Carrying them across a trip needs a
-      `TravelSession` and travel-envelope field.
+    - Instance lists (Batch 32, #552, carries them across a trip): the
+      ratchet still holds the portal list on the return (`held_lists`).
+      Dropping that needs the hold on its first lot, before the
+      departure, as `scenario2.rs` does.
     - The animator refresh after a marker is put in a person's head
       (`0x4477ae` and others) changes no recording. Porting it would move
       the strict `OLD_TOWN_69` and `IMPORTED_69` pins, so it waits for a
       recording that tells the two apart.
-    - Ratchet (#547):
-      - the floor-up button's Build-mode byte `+0x81` is not modelled, and
-        neither is a view left on floor 2 when the button turns disabled;
+    - Ratchet (#547, #551, #553):
+      - the floor-up button's Build-mode byte `+0x81` is not modelled, so
+        floor-up stays enabled in Build mode and #553's drop to floor 1
+        never happens there;
       - portrait tooltips are not drawn;
+      - portrait badges (#553): the follow marker is not drawn, because
+        the port does not keep the followed person (`[0x6f6bac]`). When
+        the career row is out of range, the original keeps the previous
+        overlay and the port draws nothing;
       - lot 26's flower display is drawn brighter by the original
         (unexplained);
       - after the return, the original's panel funds read $0
         (unexplained);
-      - the portrait's action icons are drawn only by the original;
-      - the second lot 21 near scene's need-bar area differs.
+      - the second lot 21 near scene's need-bar area differs;
+      - the night scenes (#551):
+        - walkers' positions and phases (people 0.00% in two panel
+          scenes);
+        - the living room's floor at `panel-job`, drawn brighter only by
+          the original;
+        - the panel clock at `panel-house` (10:29 against ours 10:30);
+        - a few pixels at the need bars' ends;
+        - a lawn speckle;
+        - the help window over the house panel, not a scene;
+      - (Batch 32, #553, closed the portrait action icons, the floor-2
+        drop and #551's leaked test temp folders.)
+    - A test runner test in the `.antics` crate leaves a folder holding a
+      named pipe in `$TMPDIR` when it passes (#553).
   - **Co-op (#539):**
     - a host press and the host's timer in the same frame can send a
       second answer, which is ignored as already answered;
