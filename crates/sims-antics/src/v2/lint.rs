@@ -104,6 +104,8 @@ pub const WHILE_TRUE: &str = "while_true";
 pub const REDUNDANT_BOOL_RETURN: &str = "redundant_bool_return";
 pub const COLLAPSIBLE_IF_CHAIN: &str = "collapsible_if_chain";
 pub const COLLAPSIBLE_ELSE_IF: &str = "collapsible_else_if";
+pub const COLLAPSIBLE_GUARD_CHAIN: &str = "collapsible_guard_chain";
+pub const COLLAPSIBLE_IF: &str = "collapsible_if";
 pub const MANUAL_RAW_HAS_BUILTIN: &str = "manual_raw_has_builtin";
 pub const MAGIC_GUID_LITERAL: &str = "magic_guid_literal";
 pub const NEGATED_COMPARISON: &str = "negated_comparison";
@@ -170,6 +172,14 @@ pub const LINT_RULES: &[LintRule] = &[
     warn(
         COLLAPSIBLE_ELSE_IF,
         "an `else { .. }` holding only an `if`, instead of `else if`",
+    ),
+    warn(
+        COLLAPSIBLE_GUARD_CHAIN,
+        "consecutive `if` guards with the same diverging body, instead of `||`",
+    ),
+    warn(
+        COLLAPSIBLE_IF,
+        "a nested `if` inside an `if` with no `else`, instead of `&&`",
     ),
     warn(
         MANUAL_RAW_HAS_BUILTIN,
@@ -4059,13 +4069,29 @@ impl FileLinter<'_> {
     /// Lints one statement list. `elif` marks the `else if` tail of a chain checked above. `follows`: whether code runs after the list ends (it
     /// is nested in a list that goes on, or is a loop body).
     fn lint_list(&mut self, list: &[V2Stmt], elif: bool, follows: bool) {
+        self.lint_list_inner(list, elif, follows, false);
+    }
+
+    fn lint_list_inner(
+        &mut self,
+        list: &[V2Stmt],
+        elif: bool,
+        follows: bool,
+        skip_first_collapsible_if: bool,
+    ) {
         // Names a statement binds are in scope from the next statement to the list's end.
         let outer = self.scope();
         self.unreachable_code(list);
+        self.collapsible_guard_chains(list, elif);
         for (i, s) in list.iter().enumerate() {
             if !(elif && i == 0) {
                 self.collapsible_chain(s);
             }
+            let collapsed_nested_if = if skip_first_collapsible_if && i == 0 {
+                false
+            } else {
+                self.collapsible_if(s)
+            };
             self.lint_stmt(s);
             self.redundant_bool_return(list, i);
             self.negated_comparison(list, i);
@@ -4083,7 +4109,7 @@ impl FileLinter<'_> {
                     else_body,
                     ..
                 } => {
-                    self.lint_list(then_body, false, after);
+                    self.lint_list_inner(then_body, false, after, collapsed_nested_if);
                     let is_elif = matches!(
                         else_body.as_slice(),
                         [V2Stmt::If { .. } | V2Stmt::IfLetSome { .. }]
@@ -4294,7 +4320,10 @@ impl FileLinter<'_> {
                     op: V2BinOp::Eq | V2BinOp::Ne,
                     rhs,
                     ..
-                } => self.interface_mode_constant(lhs, rhs),
+                } => {
+                    self.interface_mode_constant(lhs, rhs);
+                    self.route_side_constant(lhs, rhs);
+                }
                 V2Expr::Call { .. } | V2Expr::MethodCall { .. } => self.call_constants(x),
                 V2Expr::Int(span, v) if *v > 0xFFFF => {
                     let text = self.text_at(*span);
@@ -4385,6 +4414,207 @@ impl FileLinter<'_> {
             None,
             None,
         );
+    }
+
+    /// Byte bounds `(if_start, cond_start, body_open, body_close)` of a plain `if <cond> { .. }`
+    /// statement with no trailing `else` token (including an empty `else {}`).
+    fn plain_if_bounds(&self, span: Span) -> Option<(usize, usize, usize, usize)> {
+        let toks = self.tokens;
+        let at = toks.partition_point(|t| (t.span.line, t.span.column) < (span.line, span.column));
+        if !is_kw(toks.get(at), "if") {
+            return None;
+        }
+        let mut depth = 0i32;
+        let mut open_idx = None;
+        for (k, t) in toks.iter().enumerate().skip(at + 1) {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+                TokenKind::LBrace if depth == 0 => {
+                    open_idx = Some(k);
+                    break;
+                }
+                TokenKind::RBrace | TokenKind::Semicolon | TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        let open_idx = open_idx?;
+        let close_idx = *self.brace_pairs.get(&open_idx)?;
+        if is_kw(toks.get(close_idx + 1), "else") {
+            return None;
+        }
+        let if_start = self.offset(toks[at].span)?;
+        let cond_start = if_start + 2;
+        let body_open = self.offset(toks[open_idx].span)?;
+        let body_close = self.offset(toks[close_idx].span)?;
+        (cond_start <= body_open && body_open < body_close)
+            .then_some((if_start, cond_start, body_open, body_close))
+    }
+
+    /// `collapsible_guard_chain`: consecutive sibling `if c1 { X } if c2 { X } ...` where `X`
+    /// is the same unconditionally diverging jump (`return true;`, `return false;`, `break;`,
+    /// `continue;`, `break 'lbl;`, `continue 'lbl;`), with no intervening comments or attributes,
+    /// and homogeneous `||`-flattenable conditions.
+    fn collapsible_guard_chains(&mut self, list: &[V2Stmt], elif: bool) {
+        let mut i = usize::from(elif);
+        while i < list.len() {
+            let Some((first_span, first_jump, mut prev_close)) = self.guard_chain_item(&list[i])
+            else {
+                i += 1;
+                continue;
+            };
+            let mut count = 1usize;
+            while i + count < list.len() {
+                let Some((_, next_jump, next_close)) = self.guard_chain_item(&list[i + count])
+                else {
+                    break;
+                };
+                if next_jump != first_jump {
+                    break;
+                }
+                let Some((next_if, _, _, _)) = self.plain_if_bounds(stmt_span(&list[i + count]))
+                else {
+                    break;
+                };
+                if !self
+                    .source
+                    .get(prev_close + 1..next_if)
+                    .is_some_and(|gap| gap.trim().is_empty())
+                {
+                    break;
+                }
+                prev_close = next_close;
+                count += 1;
+            }
+            if count >= 2 {
+                self.emit(
+                    COLLAPSIBLE_GUARD_CHAIN,
+                    first_span,
+                    format!(
+                        "{count} consecutive `if` guards share the same `{}` body",
+                        first_jump.display()
+                    ),
+                    Some(format!(
+                        "combine their conditions with `||`: `if c1 || c2 {{ {} }}`",
+                        first_jump.display()
+                    )),
+                    None,
+                    None,
+                );
+                i += count;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn guard_chain_item<'a>(&self, s: &'a V2Stmt) -> Option<(Span, GuardJump<'a>, usize)> {
+        let V2Stmt::If {
+            span,
+            cond,
+            then_body,
+            else_body,
+        } = s
+        else {
+            return None;
+        };
+        if !else_body.is_empty() || then_body.len() != 1 {
+            return None;
+        }
+        let jump = guard_jump(&then_body[0])?;
+        if matches!(jump, GuardJump::Break(_) | GuardJump::Continue(_))
+            && (self.body_has_defer || self.in_block > 0)
+        {
+            return None;
+        }
+        if !is_flat_logic_cond(cond, V2BinOp::Or) {
+            return None;
+        }
+        let (_, cond_start, body_open, body_close) = self.plain_if_bounds(*span)?;
+        if self
+            .source
+            .get(cond_start..body_open)
+            .is_none_or(has_comment)
+            || self
+                .source
+                .get(body_open + 1..body_close)
+                .is_none_or(has_comment)
+        {
+            return None;
+        }
+        Some((*span, jump, body_close))
+    }
+
+    /// `collapsible_if`: `if a { if b { X } }` with no `else` on either `if`, no intervening
+    /// comments or attributes, and homogeneous `&&`-flattenable conditions. Returns `true` when
+    /// it emitted a diagnostic so the immediate inner `if` does not emit a duplicate.
+    fn collapsible_if(&mut self, s: &V2Stmt) -> bool {
+        let V2Stmt::If {
+            span: outer_span,
+            cond: outer_cond,
+            then_body,
+            else_body: outer_else,
+        } = s
+        else {
+            return false;
+        };
+        if !outer_else.is_empty() || then_body.len() != 1 {
+            return false;
+        }
+        let V2Stmt::If {
+            span: inner_span,
+            cond: inner_cond,
+            else_body: inner_else,
+            ..
+        } = &then_body[0]
+        else {
+            return false;
+        };
+        if !inner_else.is_empty()
+            || !is_flat_logic_cond(outer_cond, V2BinOp::And)
+            || !is_flat_logic_cond(inner_cond, V2BinOp::And)
+        {
+            return false;
+        }
+        let (
+            Some((_, outer_cond_start, outer_open, outer_close)),
+            Some((inner_if, inner_cond_start, inner_open, inner_close)),
+        ) = (
+            self.plain_if_bounds(*outer_span),
+            self.plain_if_bounds(*inner_span),
+        )
+        else {
+            return false;
+        };
+        let blank = |from: usize, to: usize| {
+            from <= to
+                && self
+                    .source
+                    .get(from..to)
+                    .is_some_and(|gap| gap.trim().is_empty())
+        };
+        if !(blank(outer_open + 1, inner_if)
+            && blank(inner_close + 1, outer_close)
+            && self
+                .source
+                .get(outer_cond_start..outer_open)
+                .is_some_and(|s| !has_comment(s))
+            && self
+                .source
+                .get(inner_cond_start..inner_open)
+                .is_some_and(|s| !has_comment(s)))
+        {
+            return false;
+        }
+        self.emit(
+            COLLAPSIBLE_IF,
+            *outer_span,
+            "this `if` block holds only another `if`".to_owned(),
+            Some("combine both conditions with `&&`: `if a && b { .. }`".to_owned()),
+            None,
+            None,
+        );
+        true
     }
 
     fn enum_wildcard(&mut self, pats: &[&MatchPattern]) {
@@ -7428,6 +7658,67 @@ fn is_kw(t: Option<&crate::v2::lexer::Token>, kw: &str) -> bool {
     matches!(t.map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == kw)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum GuardJump<'a> {
+    ReturnBool(bool),
+    Break(Option<&'a str>),
+    Continue(Option<&'a str>),
+}
+
+impl GuardJump<'_> {
+    fn display(&self) -> String {
+        match self {
+            Self::ReturnBool(true) => "return true;".to_owned(),
+            Self::ReturnBool(false) => "return false;".to_owned(),
+            Self::Break(None) => "break;".to_owned(),
+            Self::Break(Some(l)) => format!("break '{l};"),
+            Self::Continue(None) => "continue;".to_owned(),
+            Self::Continue(Some(l)) => format!("continue '{l};"),
+        }
+    }
+}
+
+fn guard_jump(s: &V2Stmt) -> Option<GuardJump<'_>> {
+    match s {
+        V2Stmt::Return {
+            value: Some(V2Expr::Bool(_, b)),
+            ..
+        } => Some(GuardJump::ReturnBool(*b)),
+        V2Stmt::Break { label, .. } => Some(GuardJump::Break(label.as_deref())),
+        V2Stmt::Continue { label, .. } => Some(GuardJump::Continue(label.as_deref())),
+        _ => None,
+    }
+}
+
+/// Whether `e` flattens cleanly into a homogeneous `op` (`&&` or `||`) chain of simple leaves
+/// (no mixed `&&`/`||`, no negated compound logic, no block/if/match expressions).
+fn is_flat_logic_cond(e: &V2Expr, op: V2BinOp) -> bool {
+    match e {
+        V2Expr::Binary {
+            lhs, op: b, rhs, ..
+        } if *b == op => is_flat_logic_cond(lhs, op) && is_flat_logic_cond(rhs, op),
+        _ => is_simple_logic_leaf(e),
+    }
+}
+
+fn is_simple_logic_leaf(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::And | V2BinOp::Or,
+            rhs,
+            ..
+        } => {
+            let _ = (lhs, rhs);
+            false
+        }
+        V2Expr::If { .. } | V2Expr::Match { .. } | V2Expr::Block { .. } => false,
+        V2Expr::Unary { inner, .. } => is_simple_logic_leaf(inner),
+        V2Expr::Binary { lhs, rhs, .. } => is_simple_logic_leaf(lhs) && is_simple_logic_leaf(rhs),
+        _ => true,
+    }
+}
+
 /// The index of the `}` that ends the `if` at `toks[at]` with its `else if` / `else`
 /// chain, or `None` when the tokens are not plainly such a chain: a condition holding
 /// braces or an `if` / `match` (whose braces would be misread), or an unclosed group.
@@ -7594,7 +7885,7 @@ fn data_flags(index: i64) -> Option<&'static str> {
     })
 }
 
-/// The `std::flags` type of an object's named flag word.
+/// The `std::flags` type of an object or Sim's named flag word.
 fn field_flags(field: &str) -> Option<&'static str> {
     Some(match field {
         "allowed_heights" => "Height",
@@ -7604,6 +7895,7 @@ fn field_flags(field: &str) -> Option<&'static str> {
         "flags2" => "ObjectFlags2",
         "placement" => "Placement",
         "buy_flags" => "BuyFlags",
+        "route_side" => "RouteSide",
         _ => return None,
     })
 }
@@ -7884,7 +8176,64 @@ impl FileLinter<'_> {
         }
     }
 
-    /// The `std::flags` type of the engine word `place` (`global[20]`, an object's flag
+    /// `untyped_engine_constant` on `sim.route_side == N` (or `person[37]`, either side, `!=`
+    /// too): a single-bit mask `1, 2, 4, 8, 16, 32, 64, 128` as `RouteSide::<V>`.
+    fn route_side_constant(&mut self, lhs: &V2Expr, rhs: &V2Expr) {
+        let is_route_side = |e: &V2Expr| self.flag_word_type(e) == Some("RouteSide");
+        let lit = if is_route_side(lhs) {
+            rhs
+        } else if is_route_side(rhs) {
+            lhs
+        } else {
+            return;
+        };
+        let V2Expr::Int(at, v) = lit else {
+            return;
+        };
+        if *v <= 0 || *v > 128 || (*v & (*v - 1)) != 0 {
+            return;
+        }
+        let Some(text) = self.offset(*at).and_then(|o| self.source.get(o..)) else {
+            return;
+        };
+        if !text.starts_with(|c: char| c.is_ascii_digit()) {
+            return;
+        }
+        let len = text
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .unwrap_or(text.len());
+        let raw = text[..len].to_owned();
+        let bit = i64::from(v.trailing_zeros()) + 1;
+        let Some(variant) = std_engine_name("flags", "RouteSide", bit) else {
+            return;
+        };
+        let Some((spelled, import)) = self.engine_type_scope("flags", "RouteSide") else {
+            return;
+        };
+        let Some(start) = self.offset(*at) else {
+            return;
+        };
+        let typed = format!("{spelled}::{variant}");
+        let help = match &import {
+            Some(line) => format!("write `{typed}` and add `{line}`; it builds the same nodes"),
+            None => format!("write `{typed}`; it builds the same nodes"),
+        };
+        self.propose(
+            UNTYPED_ENGINE_CONSTANT,
+            *at,
+            format!("`{raw}` is `RouteSide` mask {v}, `{typed}`"),
+            help,
+            typed.clone(),
+            vec![Fix {
+                start,
+                end: start + len,
+                text: typed,
+            }],
+            import,
+        );
+    }
+
+    /// The `std::flags` type of the engine word `place` (`global[20]`, an object's or Sim's flag
     /// words by name or number).
     fn flag_word_type(&self, place: &V2Expr) -> Option<&'static str> {
         match place {
@@ -7898,6 +8247,11 @@ impl FileLinter<'_> {
                         base: root, field, ..
                     } if field == "data" && matches!(root.as_ref(), V2Expr::Ident(..)) => {
                         data_flags(*n)
+                    }
+                    V2Expr::Field {
+                        base: root, field, ..
+                    } if field == "person" && matches!(root.as_ref(), V2Expr::Ident(..)) => {
+                        (*n == 37).then_some("RouteSide")
                     }
                     _ => None,
                 }
@@ -9568,13 +9922,28 @@ const ENUM_WORDS: &[&str] = &["facing", "gender_kind"];
 const SIM_WORDS: &[TypedField] = &[
     typed("person", 1, "show_request", true, false),
     typed("person", 8, "suit", true, false),
+    typed("person", 21, "outfit_variant", true, false),
+    typed("person", 22, "hand_left", true, false),
+    typed("person", 23, "hand_right", true, false),
     typed("person", 27, "tick_count", true, false),
     typed("person", 29, "no_motive_decay", true, false),
     typed("person", 31, "neighbor_id", true, false),
+    typed("person", 36, "autonomy_level", true, false),
+    typed("person", 37, "route_side", true, false),
+    typed("person", 41, "head_target", true, false),
+    typed("person", 42, "head_mode", true, false),
+    typed("person", 44, "head_at_limit", true, false),
+    typed("person", 45, "head_countdown", true, false),
+    typed("person", 60, "skin_tone", true, false),
+    typed("person", 62, "route_result", true, false),
     typed("person", 65, "gender_kind", true, false),
+    typed("person", 67, "home_house", true, false),
+    typed("person", 68, "no_room", true, false),
     typed("person", 71, "no_idle_interrupt", true, false),
+    typed("person", 73, "footprint_extension", true, false),
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
+    typed("person", 84, "carried", true, false),
 ];
 
 /// A Sim's skills, personality traits and motives by number, with their dot names
@@ -9613,20 +9982,35 @@ const HANDLE_WORDS: &[TypedField] = &[
     typed("person", 0, "posture", true, false),
     typed("person", 1, "show_request", true, false),
     typed("person", 8, "suit", true, false),
+    typed("person", 21, "outfit_variant", true, false),
+    typed("person", 22, "hand_left", true, false),
+    typed("person", 23, "hand_right", true, false),
     typed("person", 27, "tick_count", true, false),
     typed("person", 29, "no_motive_decay", true, false),
     typed("person", 31, "neighbor_id", true, false),
     typed("person", 32, "visitor_kind", true, false),
     typed("person", 33, "priority", true, false),
     typed("person", 34, "pets_outside", true, false),
+    typed("person", 36, "autonomy_level", true, false),
+    typed("person", 37, "route_side", true, false),
+    typed("person", 41, "head_target", true, false),
+    typed("person", 42, "head_mode", true, false),
+    typed("person", 44, "head_at_limit", true, false),
+    typed("person", 45, "head_countdown", true, false),
     typed("person", 56, "job_type", true, false),
     typed("person", 57, "job_level", true, false),
     typed("person", 58, "age", true, false),
+    typed("person", 60, "skin_tone", true, false),
     typed("person", 61, "family", true, false),
+    typed("person", 62, "route_result", true, false),
     typed("person", 65, "kind", true, false),
+    typed("person", 67, "home_house", true, false),
+    typed("person", 68, "no_room", true, false),
     typed("person", 71, "no_idle_interrupt", true, false),
+    typed("person", 73, "footprint_extension", true, false),
     typed("person", 77, "date_partner", true, false),
     typed("person", 81, "fame", true, false),
+    typed("person", 84, "carried", true, false),
 ];
 
 fn stmt_span(s: &V2Stmt) -> Span {

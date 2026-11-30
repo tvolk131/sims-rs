@@ -1223,10 +1223,38 @@ impl<'a> TreeLowerer<'a> {
         flatten_logic_chain(cond, op, &mut leaves);
         let has_else = !matches!(else_body, ArmBody::Stmts(s) if s.is_empty());
         let looped = op == V2BinOp::Or || has_else;
+        let (mark, indent) = (self.em.mark(), self.em.depth());
         if looped && !self.single_pass_loop_ok(&[then_body, else_body]) {
+            // `if a || b || .. { break/continue; }` (with no `else`, outside `defer` / inline /
+            // cancel-flag wrappers) cannot wrap `break`/`continue` in a synthetic `while true`,
+            // so lower each leaf directly to `if leaf { <jump> }` with zero extra nodes or locals.
+            if op == V2BinOp::Or
+                && !has_else
+                && self.active_inline_fn.is_none()
+                && !self.in_defer()
+                && self.enclosing_cancel_flag().is_none()
+                && self.cleanup_scopes.iter().all(|f| f.cleanups.is_empty())
+                && matches!(
+                    then_body,
+                    ArmBody::Stmts([V2Stmt::Break { .. } | V2Stmt::Continue { .. }])
+                )
+            {
+                for leaf in &leaves {
+                    let Some(text) = self.try_lower_simple_air_cond(leaf)? else {
+                        self.em.truncate(mark);
+                        self.em.set_depth(indent);
+                        return Ok(false);
+                    };
+                    self.line(format!("if {text} {{"));
+                    self.em.indent();
+                    self.lower_branch(then_body, result.as_deref_mut())?;
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                }
+                return Ok(true);
+            }
             return Ok(false);
         }
-        let (mark, indent) = (self.em.mark(), self.em.depth());
         if looped {
             self.line("while true {".to_owned());
             self.em.indent();

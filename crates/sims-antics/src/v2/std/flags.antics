@@ -122,3 +122,17 @@ pub bitflags Expansions {
     // The magic district (pets allowed).
     Magic = 8,
 }
+
+// Person data word 37 (`sim.route_side`): the side of an object or seat a route chose
+// (clockwise eighths of a turn relative to the object's facing; `sims-vm` `routing/slot.rs`,
+// `primitives/go_to_slot.rs`).
+pub bitflags RouteSide {
+    Front = 1,
+    FrontRight = 2,
+    Right = 3,
+    BackRight = 4,
+    Back = 5,
+    BackLeft = 6,
+    Left = 7,
+    FrontLeft = 8,
+}

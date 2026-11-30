@@ -1928,8 +1928,9 @@ fn keep_joint_onto<T: Clone>(
     kept
 }
 
-/// The most rounds [`Model::flip_negations`] takes.
-const NEGATION_ROUNDS: usize = 3;
+/// The most compile rounds [`Model::flip_negations`] takes (initial joint try plus per-tree
+/// bisection of any tree that had an observable negation).
+const NEGATION_BUILDS: usize = 12;
 
 /// The most builds [`Model::polish`] may take to find the tree names that keep the bytes.
 const POLISH_NAME_BUILDS: usize = 8;
@@ -2509,6 +2510,512 @@ fn collapse_else_if(text: &str) -> Option<String> {
     Some(out)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum GuardJump {
+    ReturnBool(bool),
+    Break(Option<String>),
+    Continue(Option<String>),
+}
+
+fn guard_jump_of(s: &crate::v2::ast::V2Stmt) -> Option<GuardJump> {
+    use crate::v2::ast::{V2Expr, V2Stmt};
+    match s {
+        V2Stmt::Return {
+            value: Some(V2Expr::Bool(_, b)),
+            ..
+        } => Some(GuardJump::ReturnBool(*b)),
+        V2Stmt::Break { label, .. } => Some(GuardJump::Break(label.clone())),
+        V2Stmt::Continue { label, .. } => Some(GuardJump::Continue(label.clone())),
+        _ => None,
+    }
+}
+
+fn expr_has_top_level_binop(e: &crate::v2::ast::V2Expr, target: crate::v2::ast::V2BinOp) -> bool {
+    matches!(e, crate::v2::ast::V2Expr::Binary { op, .. } if *op == target)
+}
+
+fn slice_has_comment(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < b.len() {
+        if in_str {
+            if b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b[i] == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"//") || b[i..].starts_with(b"/*") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Byte bounds `(if_start, cond_start, body_open, body_close)` of a plain `if <cond> { .. }`
+/// statement with no trailing `else` token (including an empty `else {}`).
+fn plain_if_bounds(
+    tokens: &[crate::v2::lexer::Token],
+    offsets: &TokenOffsets,
+    pairs: &BTreeMap<usize, usize>,
+    span: crate::Span,
+) -> Option<(usize, usize, usize, usize)> {
+    use crate::v2::lexer::TokenKind as K;
+    let at = tokens.partition_point(|t| (t.span.line, t.span.column) < (span.line, span.column));
+    if !matches!(tokens.get(at).map(|t| &t.kind), Some(K::Ident(w)) if w == "if") {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut open_idx = None;
+    for (k, t) in tokens.iter().enumerate().skip(at + 1) {
+        match t.kind {
+            K::LParen | K::LBracket => depth += 1,
+            K::RParen | K::RBracket => depth -= 1,
+            K::LBrace if depth == 0 => {
+                open_idx = Some(k);
+                break;
+            }
+            K::RBrace | K::Semicolon | K::Eof => return None,
+            _ => {}
+        }
+    }
+    let open_idx = open_idx?;
+    let close_idx = *pairs.get(&open_idx)?;
+    if matches!(tokens.get(close_idx + 1).map(|t| &t.kind), Some(K::Ident(w)) if w == "else") {
+        return None;
+    }
+    let if_start = offsets.of(&tokens[at])?;
+    let cond_start = if_start + 2;
+    let body_open = offsets.of(&tokens[open_idx])?;
+    let body_close = offsets.of(&tokens[close_idx])?;
+    (cond_start <= body_open && body_open < body_close)
+        .then_some((if_start, cond_start, body_open, body_close))
+}
+
+fn for_each_ast_stmt_list<'a>(
+    file: &'a crate::v2::ast::V2File,
+    mut f: impl FnMut(&'a [crate::v2::ast::V2Stmt]),
+) {
+    use crate::v2::ast::{ObjectMember, V2Item, V2Stmt};
+    fn walk<'a>(stmts: &'a [V2Stmt], f: &mut impl FnMut(&'a [V2Stmt])) {
+        f(stmts);
+        for s in stmts {
+            match s {
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    walk(then_body, f);
+                    walk(else_body, f);
+                }
+                V2Stmt::While { body, .. }
+                | V2Stmt::Repeat { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::WithLock { body, .. }
+                | V2Stmt::Defer { body, .. } => walk(body, f),
+                V2Stmt::ForEach {
+                    body, else_body, ..
+                } => {
+                    walk(body, f);
+                    if let Some(eb) = else_body {
+                        walk(eb, f);
+                    }
+                }
+                V2Stmt::LetSome { else_body, .. } => walk(else_body, f),
+                V2Stmt::Match { arms, .. } => {
+                    for arm in arms {
+                        walk(&arm.body, f);
+                    }
+                }
+                V2Stmt::Animate { body, .. } => walk(body, f),
+                _ => {}
+            }
+        }
+    }
+    for item in &file.items {
+        match item {
+            V2Item::Fn(func) => walk(&func.body, &mut f),
+            V2Item::Object(obj) => {
+                for m in &obj.members {
+                    match m {
+                        ObjectMember::Tree(t) => walk(&t.body, &mut f),
+                        ObjectMember::Fn(func) => walk(&func.body, &mut f),
+                        ObjectMember::Init(b)
+                        | ObjectMember::Main(b)
+                        | ObjectMember::Load(b)
+                        | ObjectMember::Reset(b)
+                        | ObjectMember::Cleanup(b) => walk(&b.body, &mut f),
+                        ObjectMember::Functional(func) => {
+                            if let Some(crate::v2::ast::GuardDecl {
+                                kind: crate::v2::ast::GuardBody::Block(body),
+                                ..
+                            }) = &func.guard
+                            {
+                                walk(body, &mut f);
+                            }
+                            walk(&func.body, &mut f);
+                        }
+                        ObjectMember::Interaction(i) => {
+                            if let Some(crate::v2::ast::GuardDecl {
+                                kind: crate::v2::ast::GuardBody::Block(body),
+                                ..
+                            }) = &i.guard
+                            {
+                                walk(body, &mut f);
+                            }
+                            walk(&i.run_body, &mut f);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Consecutive sibling `if c1 { X } if c2 { X } ...` where `X` is the same unconditionally
+/// diverging jump (`return true;`, `return false;`, `break;`, `continue;`, `break 'lbl;`,
+/// `continue 'lbl;`) with no intervening comments or attributes, rewritten to
+/// `if c1 || c2 || ... { X }`.
+fn guard_chain_spellings(text: &str) -> Vec<Rewrite> {
+    use crate::v2::ast::{V2BinOp, V2Stmt};
+    use crate::v2::lexer::tokenize;
+    use crate::v2::parser::parse_v2_file;
+
+    let (Ok(ast), Ok(tokens)) = (parse_v2_file(text), tokenize(text)) else {
+        return Vec::new();
+    };
+    let Some(pairs) = matching_braces(&tokens) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let mut out = Vec::new();
+
+    for_each_ast_stmt_list(&ast, |stmts| {
+        let mut i = 0;
+        while i < stmts.len() {
+            let item = |s: &V2Stmt| {
+                let V2Stmt::If {
+                    span,
+                    cond,
+                    then_body,
+                    else_body,
+                } = s
+                else {
+                    return None;
+                };
+                if !else_body.is_empty() || then_body.len() != 1 {
+                    return None;
+                }
+                let jump = guard_jump_of(&then_body[0])?;
+                let (if_start, cond_start, body_open, body_close) =
+                    plain_if_bounds(&tokens, &offsets, &pairs, *span)?;
+                let cond_slice = text.get(cond_start..body_open)?;
+                let body_slice = text.get(body_open + 1..body_close)?;
+                if slice_has_comment(cond_slice) || slice_has_comment(body_slice) {
+                    return None;
+                }
+                let cond_text = cond_slice.trim();
+                if cond_text.is_empty() {
+                    return None;
+                }
+                let formatted_cond = if expr_has_top_level_binop(cond, V2BinOp::And) {
+                    format!("({cond_text})")
+                } else {
+                    cond_text.to_owned()
+                };
+                Some((
+                    jump,
+                    formatted_cond,
+                    body_slice.trim().to_owned(),
+                    if_start,
+                    body_close,
+                ))
+            };
+
+            let Some((first_jump, first_cond, first_body, first_start, mut prev_close)) =
+                item(&stmts[i])
+            else {
+                i += 1;
+                continue;
+            };
+            let mut conds = vec![first_cond];
+            let mut j = i + 1;
+            while j < stmts.len() {
+                let Some((next_jump, next_cond, _, next_start, next_close)) = item(&stmts[j])
+                else {
+                    break;
+                };
+                if next_jump != first_jump {
+                    break;
+                }
+                if !text
+                    .get(prev_close + 1..next_start)
+                    .is_some_and(|gap| gap.trim().is_empty())
+                {
+                    break;
+                }
+                conds.push(next_cond);
+                prev_close = next_close;
+                j += 1;
+            }
+            if conds.len() >= 2 {
+                let line_start = text[..first_start].rfind('\n').map_or(0, |n| n + 1);
+                let indent = &text[line_start..first_start];
+                let indent = if indent.chars().all(|c| c == ' ') {
+                    indent
+                } else {
+                    ""
+                };
+                out.push(Rewrite {
+                    range: first_start..prev_close + 1,
+                    text: format!(
+                        "if {} {{\n{indent}    {first_body}\n{indent}}}",
+                        conds.join(" || ")
+                    ),
+                });
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+    });
+    out
+}
+
+/// Outermost nested single-statement `if a { if b { X } }` (with no `else` on either `if`, no
+/// `if let`, and no intervening comments or attributes) rewritten to `if a && b { X }`.
+/// Chains already in `refused` are skipped so inner nests can still be tried on a later pass.
+fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
+    use crate::v2::ast::{ObjectMember, V2BinOp, V2Item, V2Stmt};
+    use crate::v2::lexer::tokenize;
+    use crate::v2::parser::parse_v2_file;
+
+    let (Ok(ast), Ok(tokens)) = (parse_v2_file(text), tokenize(text)) else {
+        return Vec::new();
+    };
+    let Some(pairs) = matching_braces(&tokens) else {
+        return Vec::new();
+    };
+    let offsets = TokenOffsets::new(text);
+    let mut out = Vec::new();
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        stmts: &[V2Stmt],
+        text: &str,
+        tokens: &[crate::v2::lexer::Token],
+        offsets: &TokenOffsets,
+        pairs: &BTreeMap<usize, usize>,
+        refused: &BTreeSet<String>,
+        out: &mut Vec<Rewrite>,
+    ) {
+        for s in stmts {
+            if let V2Stmt::If {
+                span,
+                cond,
+                then_body,
+                else_body,
+            } = s
+                && else_body.is_empty()
+                && let Some((outer_start, mut cur_cond_start, mut cur_open, outer_close)) =
+                    plain_if_bounds(tokens, offsets, pairs, *span)
+                && !refused.contains(&text[outer_start..outer_close + 1])
+            {
+                let mut conds: Vec<String> = Vec::new();
+                let mut cur_cond = cond;
+                let mut cur_then = then_body.as_slice();
+                let mut cur_close = outer_close;
+                let mut ok = true;
+                loop {
+                    let Some(c_slice) = text.get(cur_cond_start..cur_open) else {
+                        ok = false;
+                        break;
+                    };
+                    if slice_has_comment(c_slice) || c_slice.trim().is_empty() {
+                        ok = false;
+                        break;
+                    }
+                    let c_trimmed = c_slice.trim();
+                    let formatted = if expr_has_top_level_binop(cur_cond, V2BinOp::Or) {
+                        format!("({c_trimmed})")
+                    } else {
+                        c_trimmed.to_owned()
+                    };
+                    conds.push(formatted);
+                    let [
+                        V2Stmt::If {
+                            span: inner_span,
+                            cond: inner_cond,
+                            then_body: inner_then,
+                            else_body: inner_else,
+                        },
+                    ] = cur_then
+                    else {
+                        break;
+                    };
+                    if !inner_else.is_empty() {
+                        break;
+                    }
+                    let Some((inner_start, inner_cond_start, inner_open, inner_close)) =
+                        plain_if_bounds(tokens, offsets, pairs, *inner_span)
+                    else {
+                        break;
+                    };
+                    let gap_before = text
+                        .get(cur_open + 1..inner_start)
+                        .is_some_and(|g| g.trim().is_empty());
+                    let gap_after = text
+                        .get(inner_close + 1..cur_close)
+                        .is_some_and(|g| g.trim().is_empty());
+                    if !(gap_before && gap_after) {
+                        break;
+                    }
+                    cur_cond = inner_cond;
+                    cur_cond_start = inner_cond_start;
+                    cur_open = inner_open;
+                    cur_close = inner_close;
+                    cur_then = inner_then.as_slice();
+                }
+                if ok
+                    && conds.len() >= 2
+                    && let Some(body) = text.get(cur_open..=cur_close)
+                {
+                    out.push(Rewrite {
+                        range: outer_start..outer_close + 1,
+                        text: format!("if {} {body}", conds.join(" && ")),
+                    });
+                    continue;
+                }
+            }
+            match s {
+                V2Stmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                }
+                | V2Stmt::IfLetSome {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit(then_body, text, tokens, offsets, pairs, refused, out);
+                    visit(else_body, text, tokens, offsets, pairs, refused, out);
+                }
+                V2Stmt::While { body, .. }
+                | V2Stmt::Repeat { body, .. }
+                | V2Stmt::Block { body, .. }
+                | V2Stmt::WithLock { body, .. }
+                | V2Stmt::Defer { body, .. } => {
+                    visit(body, text, tokens, offsets, pairs, refused, out);
+                }
+                V2Stmt::ForEach {
+                    body, else_body, ..
+                } => {
+                    visit(body, text, tokens, offsets, pairs, refused, out);
+                    if let Some(eb) = else_body {
+                        visit(eb, text, tokens, offsets, pairs, refused, out);
+                    }
+                }
+                V2Stmt::LetSome { else_body, .. } => {
+                    visit(else_body, text, tokens, offsets, pairs, refused, out);
+                }
+                V2Stmt::Match { arms, .. } => {
+                    for arm in arms {
+                        visit(&arm.body, text, tokens, offsets, pairs, refused, out);
+                    }
+                }
+                V2Stmt::Animate { body, .. } => {
+                    visit(body, text, tokens, offsets, pairs, refused, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for item in &ast.items {
+        match item {
+            V2Item::Fn(func) => {
+                visit(
+                    &func.body, text, &tokens, &offsets, &pairs, refused, &mut out,
+                );
+            }
+            V2Item::Object(obj) => {
+                for m in &obj.members {
+                    match m {
+                        ObjectMember::Tree(t) => {
+                            visit(&t.body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                        }
+                        ObjectMember::Fn(func) => {
+                            visit(
+                                &func.body, text, &tokens, &offsets, &pairs, refused, &mut out,
+                            );
+                        }
+                        ObjectMember::Init(b)
+                        | ObjectMember::Main(b)
+                        | ObjectMember::Load(b)
+                        | ObjectMember::Reset(b)
+                        | ObjectMember::Cleanup(b) => {
+                            visit(&b.body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                        }
+                        ObjectMember::Functional(func) => {
+                            if let Some(crate::v2::ast::GuardDecl {
+                                kind: crate::v2::ast::GuardBody::Block(body),
+                                ..
+                            }) = &func.guard
+                            {
+                                visit(body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                            }
+                            visit(
+                                &func.body, text, &tokens, &offsets, &pairs, refused, &mut out,
+                            );
+                        }
+                        ObjectMember::Interaction(i) => {
+                            if let Some(crate::v2::ast::GuardDecl {
+                                kind: crate::v2::ast::GuardBody::Block(body),
+                                ..
+                            }) = &i.guard
+                            {
+                                visit(body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                            }
+                            visit(
+                                &i.run_body,
+                                text,
+                                &tokens,
+                                &offsets,
+                                &pairs,
+                                refused,
+                                &mut out,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// `text` with the `use` lines of its leading block that import single names from one
 /// module joined into one braced, sorted line (`use std::flags::{Expansions, ObjectFlags};`).
 /// A glob or already-braced line stays as it is.
@@ -2744,10 +3251,15 @@ fn neighbor_cell(handle: &str, scope: u8, index: i16) -> String {
         (24, 6) => Some("family_house"),
         (24, 9) => Some("family_friend_count"),
         (32, 0) => Some("posture"),
+        (32, 21) => Some("outfit_variant"),
+        (32, 22) => Some("hand_left"),
+        (32, 23) => Some("hand_right"),
         (32, 34) => Some("pets_outside"),
         (32, 56) => Some("job_type"),
         (32, 57) => Some("job_level"),
+        (32, 60) => Some("skin_tone"),
         (32, 61) => Some("family"),
+        (32, 67) => Some("home_house"),
         (32, 77) => Some("date_partner"),
         (32, FAME) => Some("fame"),
         _ => None,
@@ -3970,9 +4482,11 @@ fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
     trees
 }
 
-/// Every test `!(a op b)` that directly follows `if` or `while` and opens the block (`{`
-/// next), with one comparison inside the parentheses and nothing else at their top level,
-/// as the flipped comparison. `raw { }` bodies are one token, so `.air` is never touched.
+/// Every test `!(a op b)` inside an `if` or `while` condition header (either the whole test
+/// `if !(a op b) {` or a boolean operand of a compound `&&` / `||` header such as
+/// `if !(a op b) && c {`), with one comparison inside the parentheses and nothing else at their
+/// top level, as the flipped comparison. `raw { }` bodies are one token, so `.air` is never
+/// touched.
 fn negated_comparisons(text: &str) -> Vec<Flip> {
     use crate::v2::lexer::{TokenKind as K, tokenize};
     let Ok(tokens) = tokenize(text) else {
@@ -3985,67 +4499,120 @@ fn negated_comparisons(text: &str) -> Vec<Flip> {
         let K::Ident(w) = &tokens[i].kind else {
             continue;
         };
-        if !(w == "if" || w == "while")
-            || tokens[i + 1].kind != K::Bang
-            || tokens[i + 2].kind != K::LParen
-        {
+        if !(w == "if" || w == "while") {
             continue;
         }
-        let mut depth = 0i32;
-        let mut op: Option<(usize, &'static str)> = None;
-        let mut close = None;
-        let mut plain = true;
-        for (k, t) in tokens.iter().enumerate().skip(i + 3) {
-            match &t.kind {
-                K::LParen | K::LBracket => depth += 1,
-                K::RParen if depth == 0 => {
-                    close = Some(k);
+        let Some(tree) = trees[i] else {
+            continue;
+        };
+        if matches!(tokens.get(i + 1).map(|t| &t.kind), Some(K::Ident(l)) if l == "let") {
+            continue;
+        }
+        // Find the `{` opening the body at paren/bracket depth 0.
+        let mut hdepth = 0i32;
+        let mut header_end = None;
+        for (k, t) in tokens.iter().enumerate().skip(i + 1) {
+            match t.kind {
+                K::LParen | K::LBracket => hdepth += 1,
+                K::RParen | K::RBracket => {
+                    hdepth -= 1;
+                    if hdepth < 0 {
+                        break;
+                    }
+                }
+                K::LBrace if hdepth == 0 => {
+                    header_end = Some(k);
                     break;
                 }
-                K::RParen | K::RBracket => depth -= 1,
-                K::EqEq | K::BangEq | K::Lt | K::Gt | K::LtEq | K::GtEq if depth == 0 => {
-                    let flipped = match t.kind {
-                        K::EqEq => "!=",
-                        K::BangEq => "==",
-                        K::Lt => ">=",
-                        K::Gt => "<=",
-                        K::LtEq => ">",
-                        _ => "<",
-                    };
-                    plain &= op.is_none();
-                    op = Some((k, flipped));
-                }
-                K::AndAnd | K::OrOr | K::Bang | K::LBrace | K::RBrace | K::Semicolon | K::Eof
-                    if depth == 0 =>
-                {
-                    plain = false;
-                }
+                K::RBrace | K::Semicolon | K::Eof => break,
                 _ => {}
             }
         }
-        let (Some(close), Some((at, flipped)), Some(tree)) = (close, op, trees[i]) else {
+        let Some(header_end) = header_end else {
             continue;
         };
-        if !plain || tokens.get(close + 1).map(|t| &t.kind) != Some(&K::LBrace) {
-            continue;
+        let mut j = i + 1;
+        while j + 2 < header_end {
+            if tokens[j].kind != K::Bang || tokens[j + 1].kind != K::LParen {
+                j += 1;
+                continue;
+            }
+            let prev_ok =
+                j == i + 1 || matches!(tokens[j - 1].kind, K::AndAnd | K::OrOr | K::LParen);
+            if !prev_ok {
+                j += 1;
+                continue;
+            }
+            let mut depth = 0i32;
+            let mut op: Option<(usize, &'static str)> = None;
+            let mut close = None;
+            let mut plain = true;
+            for (k, t) in tokens.iter().enumerate().take(header_end).skip(j + 2) {
+                match &t.kind {
+                    K::LParen | K::LBracket => depth += 1,
+                    K::RParen if depth == 0 => {
+                        close = Some(k);
+                        break;
+                    }
+                    K::RParen | K::RBracket => depth -= 1,
+                    K::EqEq | K::BangEq | K::Lt | K::Gt | K::LtEq | K::GtEq if depth == 0 => {
+                        let flipped = match t.kind {
+                            K::EqEq => "!=",
+                            K::BangEq => "==",
+                            K::Lt => ">=",
+                            K::Gt => "<=",
+                            K::LtEq => ">",
+                            _ => "<",
+                        };
+                        plain &= op.is_none();
+                        op = Some((k, flipped));
+                    }
+                    K::AndAnd
+                    | K::OrOr
+                    | K::Bang
+                    | K::LBrace
+                    | K::RBrace
+                    | K::Semicolon
+                    | K::Eof
+                        if depth == 0 =>
+                    {
+                        plain = false;
+                    }
+                    _ => {}
+                }
+            }
+            let (Some(close), Some((at, flipped))) = (close, op) else {
+                j += 1;
+                continue;
+            };
+            let next_ok = matches!(
+                tokens.get(close + 1).map(|t| &t.kind),
+                Some(K::LBrace | K::AndAnd | K::OrOr | K::RParen)
+            );
+            if !plain || !next_ok {
+                j += 1;
+                continue;
+            }
+            let at_of = |k: usize| offsets.of(&tokens[k]);
+            let (Some(bang), Some(lhs_start), Some(op_start), Some(op_end), Some(close_at)) = (
+                at_of(j),
+                at_of(j + 2),
+                at_of(at),
+                at_of(at + 1),
+                at_of(close),
+            ) else {
+                j = close + 1;
+                continue;
+            };
+            let lhs = text[lhs_start..op_start].trim();
+            let rhs = text[op_end..close_at].trim();
+            out.push(Flip {
+                range: bang..close_at + 1,
+                text: format!("{lhs} {flipped} {rhs}"),
+                tree,
+            });
+            j = close + 1;
         }
-        let at_of = |k: usize| offsets.of(&tokens[k]);
-        let (Some(bang), Some(lhs_start), Some(op_start), Some(op_end), Some(close_at)) = (
-            at_of(i + 1),
-            at_of(i + 3),
-            at_of(at),
-            at_of(at + 1),
-            at_of(close),
-        ) else {
-            continue;
-        };
-        let lhs = text[lhs_start..op_start].trim();
-        let rhs = text[op_end..close_at].trim();
-        out.push(Flip {
-            range: bang..close_at + 1,
-            text: format!("{lhs} {flipped} {rhs}"),
-            tree,
-        });
     }
     out
 }
@@ -5279,6 +5846,31 @@ impl Model {
         if let Some(joined) = collapse_else_if(&text).filter(|t| same(t)) {
             text = joined;
         }
+        // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
+        let guards = guard_chain_spellings(&text);
+        if !guards.is_empty() {
+            let base = text.clone();
+            let ok = |g: &[Rewrite]| same(&apply_rewrites(&base, g));
+            let kept = keep_joint(&guards, &ok, POLISH_RAW_BUILDS);
+            text = apply_rewrites(&text, &kept);
+        }
+        // Nested single-statement `if a { if b { X } }` (no `else`) -> `if a && b { X }`.
+        let mut nested_refused = BTreeSet::new();
+        for _ in 0..MATCH_SPELLING_PASSES {
+            let nested = nested_if_spellings(&text, &nested_refused);
+            if nested.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |n: &[Rewrite]| same(&apply_rewrites(&base, n));
+            let kept = keep_joint(&nested, &ok, POLISH_RAW_BUILDS);
+            for n in &nested {
+                if !kept.iter().any(|k| k.range == n.range) {
+                    nested_refused.insert(text[n.range.clone()].to_owned());
+                }
+            }
+            text = apply_rewrites(&text, &kept);
+        }
         // `if` chains on one operand as `match`, outermost first, then the ones inside (also
         // inside a chain whose rewrite the gate refused).
         let mut refused = BTreeSet::new();
@@ -5385,11 +5977,16 @@ impl Model {
     /// In behavioral mode, the final `text` with `!(a op b)` tests written as the flipped
     /// comparison (`a <= b` for `!(a > b)`). The flip is the opposite compare node with its
     /// branches swapped back, so it changes the node's own result: it is taken only where
-    /// the checker still proves the tree, so the result is never observed:
-    /// - only in a tree proven equivalent (an identical one would stop being identical);
-    /// - a tree whose check changes in any way gets back its negations, and the rest are
-    ///   tried again (a few rounds at most);
-    /// - no flip is kept unless every other tree's check is unchanged too.
+    /// `verify/live.rs` (with `observe_last_result: true` unchanged) formally proves the tree's
+    /// BHAV code equivalent:
+    /// - never in a tree reported `Identical` (which would regress to `Equivalent`), and never
+    ///   in a tree whose direct BHAV proof (`check_tree`) is not `Equivalent` or `Identical`
+    ///   (trees whose BHAV code IS proven `Equivalent` and only masked by a settled resource /
+    ///   object / sound gap remain eligible so long as their post-flip BHAV code still proves
+    ///   `Equivalent` and their reported verdict does not change);
+    /// - per-tree bisection keeps all provably equivalent flips in a tree even when another
+    ///   flip in the same tree is observable;
+    /// - no flip is kept unless every tree's reported verdict is unchanged too.
     ///
     /// Strict mode keeps every `!(a op b)`: the flipped node is never the same bytes.
     fn flip_negations(
@@ -5401,40 +5998,124 @@ impl Model {
         if !self.behavioral {
             return (text, recompiled, checks);
         }
-        let mut flips: Vec<Flip> = negated_comparisons(&text)
-            .into_iter()
-            .filter(|f| matches!(checks.get(&f.tree), Some(TreeCheck::Equivalent)))
-            .collect();
-        let kind = std::mem::discriminant::<TreeCheck>;
-        for _ in 0..NEGATION_ROUNDS {
-            if flips.is_empty() {
-                break;
-            }
-            let mut flipped = text.clone();
-            let mut sorted: Vec<&Flip> = flips.iter().collect();
-            sorted.sort_by_key(|f| std::cmp::Reverse(f.range.start));
-            for f in sorted {
-                flipped.replace_range(f.range.clone(), &f.text);
-            }
-            let Ok(rebuilt) = self.compile(&flipped) else {
-                break;
-            };
-            let (new_checks, _) = self.check_all(&rebuilt, cache);
-            let changed: BTreeSet<u16> = checks
-                .iter()
-                .filter(|(id, c)| new_checks.get(id).is_none_or(|n| kind(n) != kind(c)))
-                .map(|(id, _)| *id)
-                .collect();
-            if changed.is_empty() {
-                return (flipped, rebuilt, new_checks);
-            }
-            let flipped_trees: BTreeSet<u16> = flips.iter().map(|f| f.tree).collect();
-            if !changed.is_subset(&flipped_trees) {
-                break;
-            }
-            flips.retain(|f| !changed.contains(&f.tree));
+        let all_flips = negated_comparisons(&text);
+        if all_flips.is_empty() {
+            return (text, recompiled, checks);
         }
-        (text, recompiled, checks)
+        let mut by_tree: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
+        for f in all_flips {
+            by_tree.entry(f.tree).or_default().push(f);
+        }
+        // Only trees whose reported verdict is not `Identical` (no `Identical -> Equivalent`
+        // regression) AND whose direct BHAV code proof is already `Equivalent` or `Identical`.
+        let mut todo: BTreeMap<u16, Vec<Vec<Flip>>> = BTreeMap::new();
+        for (id, flips) in by_tree {
+            if matches!(checks.get(&id), Some(TreeCheck::Identical) | None) {
+                continue;
+            }
+            let Some(t) = self.tree(id).filter(|t| t.omitted.is_none()) else {
+                continue;
+            };
+            if matches!(
+                self.check_tree(t, &recompiled, cache),
+                TreeCheck::Equivalent | TreeCheck::Identical
+            ) {
+                todo.insert(id, vec![flips]);
+            }
+        }
+        if todo.is_empty() {
+            return (text, recompiled, checks);
+        }
+
+        let apply_flips = |flips: &[&Flip]| -> String {
+            let mut sorted: Vec<&Flip> = flips.to_vec();
+            sorted.sort_by_key(|f| std::cmp::Reverse(f.range.start));
+            let mut out = text.clone();
+            for f in sorted {
+                out.replace_range(f.range.clone(), &f.text);
+            }
+            out
+        };
+
+        let mut kept: BTreeMap<u16, Vec<Flip>> = BTreeMap::new();
+        for _ in 0..NEGATION_BUILDS {
+            let mut active: Vec<(u16, Vec<Flip>)> = Vec::new();
+            let ids: Vec<u16> = todo.keys().copied().collect();
+            for id in ids {
+                if let Some(stack) = todo.get_mut(&id) {
+                    if let Some(chunk) = stack.pop() {
+                        active.push((id, chunk));
+                    }
+                    if stack.is_empty() {
+                        todo.remove(&id);
+                    }
+                }
+            }
+            if active.is_empty() {
+                break;
+            }
+            let mut trial: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
+            for (_, chunk) in &active {
+                trial.extend(chunk.iter());
+            }
+            let flipped = apply_flips(&trial);
+            let Ok(rebuilt) = self.compile(&flipped) else {
+                for (id, chunk) in active {
+                    if chunk.len() > 1 {
+                        let mid = chunk.len() / 2;
+                        let (a, b) = chunk.split_at(mid);
+                        let stack = todo.entry(id).or_default();
+                        stack.push(b.to_vec());
+                        stack.push(a.to_vec());
+                    }
+                }
+                continue;
+            };
+            for (id, chunk) in active {
+                let Some(t) = self.tree(id) else {
+                    continue;
+                };
+                let ok = matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                );
+                if ok {
+                    kept.entry(id).or_default().extend(chunk);
+                } else if chunk.len() > 1 {
+                    let mid = chunk.len() / 2;
+                    let (a, b) = chunk.split_at(mid);
+                    let stack = todo.entry(id).or_default();
+                    stack.push(b.to_vec());
+                    stack.push(a.to_vec());
+                }
+            }
+        }
+        let final_flips: Vec<&Flip> = kept.values().flat_map(|v| v.iter()).collect();
+        if final_flips.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let flipped = apply_flips(&final_flips);
+        let Ok(rebuilt) = self.compile(&flipped) else {
+            return (text, recompiled, checks);
+        };
+        let (new_checks, _) = self.check_all(&rebuilt, cache);
+        let kind = std::mem::discriminant::<TreeCheck>;
+        let verdicts_preserved = checks
+            .iter()
+            .all(|(id, c)| new_checks.get(id).is_some_and(|n| kind(n) == kind(c)));
+        let codes_proven = kept.keys().all(|&id| {
+            self.tree(id).is_some_and(|t| {
+                matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                )
+            })
+        });
+        if verdicts_preserved && codes_proven {
+            (flipped, rebuilt, new_checks)
+        } else {
+            (text, recompiled, checks)
+        }
     }
 
     /// The final `text` with an `allow` above each `!(a op b)` lint `negated_comparison`

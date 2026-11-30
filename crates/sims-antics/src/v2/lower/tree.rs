@@ -903,7 +903,8 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
 
 /// Person-data words a Sim exposes by name: `sim.job_level` is `sim.person[57]`, read and
 /// written exactly like it. The indices are the engine's (sims-vm `outfits.rs`, `caf.rs`,
-/// `autonomy.rs`, `animate.rs`, `people.rs`, `travel.rs`, `tick.rs`, `primitives/idle.rs`).
+/// `autonomy.rs`, `animate.rs`, `head.rs`, `people.rs`, `travel.rs`, `tick.rs`,
+/// `routing/slot.rs`, `routing/planner.rs`, `primitives/go_to_slot.rs`, `primitives/idle.rs`).
 const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("posture", word(0, EngineWordTy::I16)),
     // Something for the interface to show over the Sim; the Sim's tick hands it over and
@@ -911,6 +912,10 @@ const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("show_request", word(1, EngineWordTy::I16)),
     // The body suit (sims-vm `outfits.rs` `BODY_SUIT`).
     ("suit", word(8, EngineWordTy::I16)),
+    // Outfit variant and left/right hand pieces (sims-vm `outfits.rs`).
+    ("outfit_variant", word(21, EngineWordTy::I16)),
+    ("hand_left", word(22, EngineWordTy::I16)),
+    ("hand_right", word(23, EngineWordTy::I16)),
     // Counted up every tick (sims-vm `tick.rs` `TICKS`).
     ("tick_count", word(27, EngineWordTy::I16)),
     // Nonzero stops the motives decaying (sims-vm `tick.rs` `NO_DECAY`).
@@ -920,20 +925,47 @@ const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     // 0 for a member of the household that lives on the lot (sims-vm `tick.rs` `VISITOR`).
     ("visitor_kind", word(32, EngineWordTy::I16)),
     ("pets_outside", word(34, EngineWordTy::I16)),
+    // Highest autonomy threshold of an interaction entry the Sim takes (sims-vm `autonomy.rs`).
+    ("autonomy_level", word(36, EngineWordTy::I16)),
+    // The side of an object or seat a route chose (sims-vm `routing/slot.rs`,
+    // `primitives/go_to_slot.rs`; `std::flags::RouteSide`).
+    (
+        "route_side",
+        word(37, EngineWordTy::Flags("bitflags::std::flags::RouteSide")),
+    ),
+    // Head-look target object, mode flags, limit flag, and countdown (sims-vm `head.rs`).
+    ("head_target", word(41, EngineWordTy::I16)),
+    ("head_mode", word(42, EngineWordTy::I16)),
+    ("head_at_limit", word(44, EngineWordTy::I16)),
+    ("head_countdown", word(45, EngineWordTy::I16)),
     ("job_type", word(56, EngineWordTy::I16)),
     // A child's school grade.
     ("job_level", word(57, EngineWordTy::I16)),
+    // Skin tone index: 1 light, 2 dark, 3 medium (sims-vm `people.rs` `SKIN`, `caf.rs`).
+    ("skin_tone", word(60, EngineWordTy::I16)),
     ("family", word(61, EngineWordTy::I16)),
+    // Result code written when a route finishes (sims-vm `primitives/go_to_slot.rs` `ROUTE_RESULT`).
+    ("route_result", word(62, EngineWordTy::I16)),
     // Sex and species.
     ("gender_kind", word(65, EngineWordTy::Enum(PERSON_KIND_KEY))),
+    // Home lot/house number (sims-vm `travel.rs` `PERSON_HOME`).
+    ("home_house", word(67, EngineWordTy::I16)),
+    // Bit 0: bypasses room and collision checks (sims-vm `primitives/go_to_slot.rs` `NO_ROOM`).
+    ("no_room", word(68, EngineWordTy::I16)),
     // Nonzero: nothing interrupts the Sim's idle (sims-vm `primitives/idle.rs`, the interrupt
     // test gives false at once).
     ("no_idle_interrupt", word(71, EngineWordTy::I16)),
+    // Placement footprint extension mask set at route end (sims-vm `primitives/go_to_slot.rs`
+    // `EXTENSION`, `routing/slot.rs` `WORD_73`).
+    ("footprint_extension", word(73, EngineWordTy::I16)),
     // A date's link: the companion's word names the leader, the leader's names the companion
     // negated, 0 none. A store queues the date indicator.
     ("date_partner", word(77, EngineWordTy::I16)),
     // Fame, in half-stars.
     ("fame", word(81, EngineWordTy::I16)),
+    // Bit 0: person is currently carried (sims-vm `routing/planner.rs` `CARRIED`,
+    // `placement/find.rs` `PERSON_CARRIED`).
+    ("carried", word(84, EngineWordTy::I16)),
 ];
 
 /// Read-only words of an object's definition, read through the stack object (`sims-vm`
