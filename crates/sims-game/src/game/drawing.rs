@@ -57,16 +57,15 @@ impl Game {
     /// still frame of a scene ([`Game::render`] with no clock) shows the
     /// arrows of the original's last frame. `menu_open`: the original had
     /// a pie menu open over the frame (the replay opens none of its own),
-    /// so the live panel's update does not run.
-    pub fn interface_frame(&mut self, clock_ms: u32, menu_open: bool) {
+    /// so the live panel's update does not run. `clock_ms` counts on from
+    /// its start without wrapping; a count of 0, which is a still frame's,
+    /// is taken as 1 (the interface's clock wraps on its own, as the
+    /// original's does).
+    pub fn interface_frame(&mut self, clock_ms: u64, menu_open: bool) {
         let world = self.lot.world();
         let residential = self.lot.residential();
-        self.hud.interface_frame(
-            world,
-            residential,
-            u64::from(clock_ms.max(1)) * 1_000,
-            menu_open,
-        );
+        self.hud
+            .interface_frame(world, residential, clock_ms.max(1) * 1_000, menu_open);
     }
 
     /// Clears `lot_cache` while preserving the last drawn lot depth in

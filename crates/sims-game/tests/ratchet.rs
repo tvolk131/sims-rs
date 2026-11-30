@@ -2523,7 +2523,7 @@ const RECORDINGS: [Recording; 2] = [
                     (14433, Input::Unpause),
                     // seg4g: the portrait click on 16.
                     (14794, Input::Select { person: 16 }),
-                    // seg4h: the press on the tank opened 16's pie menu,
+                    // seg4h: the press on an object opened 16's pie menu,
                     // handled by the frame after its release (seg4h 198);
                     // seg4j's Escape closed it (its key ended at seg4j 31).
                     (15418, Input::Menu(true)),
@@ -3243,7 +3243,7 @@ struct Replay {
     /// The system's millisecond count the interface's frames are run at
     /// ([`Game::interface_frame`]), and the update after which the leg's
     /// last one ran.
-    interface_ms: u32,
+    interface_ms: u64,
     framed: Option<u32>,
     /// Whether the recording's pie menu is open ([`Input::Menu`]).
     menu: bool,
@@ -3345,7 +3345,7 @@ impl Replay {
             panelled: 0,
             asked_trip: false,
             pie: Pie::default(),
-            interface_ms: CAPTURE_FRAME_MS,
+            interface_ms: u64::from(CAPTURE_FRAME_MS),
             framed: None,
             menu: false,
             game,
@@ -3518,7 +3518,7 @@ impl Replay {
                 } else {
                     Some(0)
                 };
-                *interface_ms = interface_ms.wrapping_add(pass_ms(ran, period));
+                *interface_ms += u64::from(pass_ms(ran, period));
                 game.interface_frame(*interface_ms, menu_open);
                 *framed = Some(at);
             }
@@ -3777,7 +3777,24 @@ impl Replay {
             }
             check(game, leg)?;
         }
-        frame(game, *menu);
+        // The frame after `update` handled the input recorded at the next
+        // update first, as above. A stop here must leave the replay where
+        // running straight through would: a pie menu's recorded opening
+        // or closing only marks the frame, so it is read here and applied
+        // again on resuming; any other such input changes the lot, so the
+        // frame is left for the resume, which applies the input first.
+        let after = update + 1;
+        let mut menu_open = *menu;
+        let mut deferred = false;
+        for &(_, input) in inputs.iter().filter(|(at, _)| *at == after) {
+            match input {
+                Input::Menu(open) => menu_open = open,
+                _ => deferred = true,
+            }
+        }
+        if !deferred {
+            frame(game, menu_open);
+        }
         Ok(())
     }
 }
@@ -4298,6 +4315,10 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
         }
     }
     let mut replay: Option<Replay> = None;
+    // The strip as the replay had it before the last scene moved it: it
+    // goes back before the replay runs on, as the interface's passes read
+    // it (the needs bars draw only while it is open).
+    let mut strip_back: Option<bool> = None;
     let mut failures = Vec::new();
     println!(
         "ratchet: {:<24} {:>8} {:>8} {:>8} {:>8} {:>8}",
@@ -4311,12 +4332,24 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             if replay.as_ref().is_none_or(|r| r.index != index) {
                 // The last replay's folder goes before the next is made.
                 drop(replay.take());
+                strip_back = None;
                 replay = Some(
                     Replay::open(install, corpus, index)
                         .map_err(|e| fail(format!("{name}: {e}")))?,
                 );
             }
             let replay = replay.as_mut().expect("the replay");
+            if let Some(open) = strip_back.take()
+                && replay.game.panel_expanded() != open
+            {
+                // A still frame finds the strip's button; the view is put
+                // back as the scene's own frame puts it back.
+                let game = &mut replay.game;
+                let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
+                set_strip(game, open).map_err(|e| fail(format!("{name}: {e}")))?;
+                game.lot_mut().set_view_rotation(rotation);
+                game.lot_mut().set_view_centre(centre);
+            }
             replay
                 .run_to(leg, scene.tick)
                 .map_err(|e| fail(format!("{name}: {e}")))?;
@@ -4346,6 +4379,7 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             // the replay goes on as recorded whatever this scene looked at.
             let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
             game.view.camera = scene.camera;
+            let strip = game.panel_expanded();
             set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
             let panel = game.live_panel();
             set_panel(game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
@@ -4368,9 +4402,12 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             // scene does not depend on which scenes came before it: the
             // pointer, which would list a pie menu at the next frame if it
             // rested on an object (taken off before the panel's press draws
-            // one), and the panel shown.
+            // one), and the panel shown. The strip goes back before the
+            // replay goes on (`strip_back`): its state is read with the
+            // frame's classes below.
             game.leave();
             restore_panel(game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            strip_back = Some(strip);
             game.leave();
             game.lot_mut().set_view_rotation(rotation);
             game.lot_mut().set_view_centre(centre);

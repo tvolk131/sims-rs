@@ -10,8 +10,8 @@
     `crates/sims-game/src/game/{drawing.rs, tests.rs}`
   - `crates/sims-game/tests/{ratchet.rs, ratchet.txt}`
 - **Track:** Game parity wave. This covers two residuals of the Scenario 4
-  ratchet record (`20261129-ratchet-scenario4-goth-night.md`): the motive
-  trend arrows, and the panel's clock.
+  ratchet record of 2026-11-29: the motive trend arrows, and the panel's
+  clock.
 
 Public API changes:
 
@@ -32,6 +32,7 @@ saved, as in the original.
 | Downtown, after the outfit | 99.80% → 99.81% | 99.59% → 99.60% |
 | `night-interior-1` | 99.67% | 99.81% → 99.82% |
 | `panel-needs-exact` | 99.12% → 99.14% | 99.79% → 99.87% |
+| `pet-dog-near-1` | 97.55% → 97.56% | 99.39% → 99.44% |
 | `pet-dog-near-3` | 97.65% | 99.38% → 99.39% |
 | `pet-kneel` | 99.56% → 99.57% | 99.66% |
 | `pet-kitchen` | 99.44% | 99.92% → 99.94% |
@@ -40,13 +41,13 @@ saved, as in the original.
 
 Surface, objects and people do not move. Two more scenes have new
 hashes with the same shares: Downtown near (the second) and
-`pie-open-a`. The other 17 scenes keep their hashes. No floor is
+`pie-open-a`. The other 16 scenes keep their hashes. No floor is
 lowered, and the floors above go up. The help topics dialog test stays
 at 0 differing pixels.
 
 Before this change, no frame of the ratchet showed an arrow. Across the
 17 scenes that show the Needs panel, eight needs each, 60 needs' arrows
-differed from the original's. Now 43 differ. The scenes left are listed
+differed from the original's. Now 41 differ. The scenes left are listed
 under Residuals.
 
 ## Decision 1: the interface's clock
@@ -66,10 +67,11 @@ reads `timeGetTime` and adds the offset. If the result is more than
 2000 past the clock (an unsigned compare), the clock moves 2000 only,
 and the offset takes up the rest.
 
-In the captures, each pass is many seconds of wall time: the debugger
+In the captures, a full pass is many seconds of wall time: the debugger
 stops the game at every lot update, and a pass runs up to 30 of them.
-So the clock moves exactly 2000 ms a frame. That is two samples of the
-needs a frame at normal speed, and no fade is ever caught half done.
+So a full pass moves the clock exactly 2000 ms. That is two samples of
+the needs at normal speed, and no fade is caught half done. A pass of
+fewer updates moves it less (Decision 2).
 
 `InterfaceClock` ports the tick. The HUD ticks it from the presentation
 clock at each frame that runs the interface. The sampling pacer, the
@@ -104,6 +106,22 @@ Its frames' timing in the original is unknown, so its samples would be
 guesses. Running the default schedule there gains a little on lot 96 but
 loses on the scene home after the portal (see Residuals).
 
+Three rules keep the replay the same whichever scenes stop it:
+
+- **A stop.** A replay that stops at update `T` runs frame `T` only as
+  running straight through would. A recorded pie menu at `T + 1` only
+  marks the frame, so the stop reads it, and the resume sets it again.
+  Any other input at `T + 1` changes the lot, so frame `T` is left for
+  the resume, which applies the input first. No scene stops there today.
+- **The strip.** A scene that opens or closes the strip for its
+  screenshot has it put back before the replay runs on. The passes read
+  the strip: the bars draw only while it is open. It goes back after the
+  scene's classes are read, which read the strip as the screenshot had
+  it. Before this, `pet-overview`'s closed strip stayed closed through
+  the passes before `pet-dog-near-1`, whose screenshot shows it open.
+- **The clock.** The replay's system count is a `u64` that only grows.
+  Only the interface's clock wraps, as the original's does.
+
 ## Decision 3: opening the Needs panel samples at once
 
 The Needs button's handler (`0x51d694`) does three things:
@@ -116,10 +134,19 @@ So the bars take a sample at the press, before the frame. Flag 1 stays
 set until the frame's update has passed the message on (`0x4ce409`), so
 the frame's own update samples too.
 
-`NeedsTrend::update` now does the same. When the panel opens in live
-mode, it points the bars, samples, and drains the pacer. Then the frame
-samples as usual. A selection change still samples first and points
-after (`0x51d149` → `0x51d23f` → `0x51c5a6`).
+Ours does the same at the press (`NeedsTrend::open_panel`, from the
+HUD's press on the Needs button when it opens the panel in live mode).
+It points the bars, samples, and drains the pacer. It reads the
+interface's clock as the last frame left it, and the motives as they
+stand at the press. Then the next frame samples as usual, and once more
+for flag 1. Only the press does this. A frame that finds the Needs panel
+open without one (a pet's selection that switches the panel to it) does
+not. A selection change still samples first and points after (`0x51d149`
+→ `0x51d23f` → `0x51c5a6`).
+
+A still frame (no clock) shows the arrows the last frame drew only for
+the same selection. The bars are pointed at a new Sim only by a frame's
+update, so a still frame after a selection change shows none.
 
 ## Decision 4: an open pie menu holds the live panel's update
 
@@ -139,8 +166,9 @@ The main pass calls the interface update through the lot shell's
 vtable+0x24 (`0x5d5e79` → `0x4f59d5` → `0x4ce390`). The pie menu's own
 loop was not found.
 
-The HUD holds the update while its own menu is open (`Hud::menu`). The
-replay opens no menu of its own, so it records the original's
+The HUD holds the update while its own menu is open (`Hud::menu`).
+While it does, a due sample asks for no redraw and no wakeup, as no
+frame could take it. The replay opens no menu of its own, so it records the original's
 (`Input::Menu`): opened at leg 15418, by the press that seg4h ended at
 update 198, and closed at leg 16155, by the Escape that seg4j ended at
 update 31.
@@ -182,16 +210,20 @@ at 99.99%.
 
 - `interface_clock`: the clock follows the system, moves at most 2000 a
   tick, and `peek` does not tick.
-- `needs_history`: `opening_the_panel_samples_before_the_frame_and_a_new_selection_after`.
-  The updated `only_live_mode_samples_and_opening_the_panel_points_the_bars`
-  covers the sample at the press.
+- `needs_history`:
+  - `only_live_mode_samples_and_opening_the_panel_points_the_bars`: the
+    press points and samples at once, the next frame samples for flag 1,
+    and a frame that finds the panel open without a press does neither;
+  - `opening_the_panel_samples_before_the_frame_and_a_new_selection_after`;
+  - `a_press_outside_live_mode_does_nothing`.
 - `game::tests::the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu`
   uses the open pack at normal speed. It checks:
-  - the Needs button samples at once;
   - a full pass adds two samples;
+  - the Needs button, pressed from the Job panel, samples at once;
   - two passes under a menu add none;
-  - the pacer catches up after the menu closes;
-  - a still frame keeps the arrows.
+  - the first pass after the menu takes every period since;
+  - once the lot has run until an arrow lights, a still frame keeps the
+    arrows, and a still frame after another Sim's selection shows none.
 - The ratchet: the scenes and floors above, with the recorded inputs and
   the menu.
 
@@ -213,9 +245,13 @@ at 99.99%.
   scene's Help System question was answered in real time, so its passes
   are unknown.
 - **The pets' bar set.** The original keeps a second set at `+0x134`,
-  pointed the same way. Ours keeps one. `pet-dog-near-1` and
-  `pet-dog-near-3` each still differ on one need with a full row of
-  arrows (five lit).
+  pointed the same way. Ours keeps one. `pet-dog-near-1` now matches.
+  `pet-dog-near-3` still differs on one need with a full row of arrows
+  (five lit), and on one more by a fade step.
+- **The press's clock.** The Needs press samples on the interface's
+  clock as the last frame left it. Whether the original's press comes
+  after that pass's tick of the clock (`0x5d5e49`) was not traced. The
+  press's fades start up to one frame's step earlier in ours if it does.
 - **One arrow off.** `night-interior-1` (one need) and
   `panel-needs-exact` (two needs) still differ by one slot or one fade
   step.
@@ -228,9 +264,10 @@ at 99.99%.
 
 ## Roadmap
 
-- The parity wave's arrows item is done for the recorded legs: the
-  panels with frames now draw the original's arrows, from its clock and
-  its order of samples.
+- The parity wave's arrows item is ported for the recorded legs: the
+  panels with frames draw arrows from the original's clock and its
+  order of samples. 41 of the 136 needs the scorer reads still differ,
+  as listed under Residuals.
 - The Scenario 4 record's clock residual is closed: ours writes the
   minute of the last update, as the original does.
 - Next: the pets' second bar set, the pie menu's loop (to replace the

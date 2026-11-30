@@ -449,10 +449,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-dog-near-1.ppm c4e2663aac09d5d160e6aa68a07b934432c3ea3844f3cf799d326eb05d252622
-ours = bfc3a3675dadd09d7d91f02b29b56039360f5c3a0e30f95fb9c2ef69b88290d5
+ours = dadcd627d7e271dcf1685003bdd01e544dde2e28ff62b2f75208d1efda7b3f8f
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 97.55 surface 96.78 objects 99.31 people 2.97 panel 99.39
+floors = frame 97.56 surface 96.78 objects 99.31 people 2.97 panel 99.44
 
 [pet-dog-near-3]
 about = Paused (seg5f, update 435): the dog still selected, a few steps on; the needs panel.
