@@ -44,28 +44,66 @@ impl Game {
         if self.follow() || self.pointed() != pointed_before {
             self.prev_steady_key = None;
             self.present_damage = None;
+            self.hud.reuse_needs_trend_for_redraw();
             self.draw();
         }
         &self.canvas
     }
 
+    /// Selection override for HUD/live-panel snapshots: in co-op, always
+    /// reflects this player's local selection (including `Some(None)` when
+    /// nobody is locally selected).
+    pub(super) fn panel_selected_override(&self) -> Option<Option<u16>> {
+        self.coop.is_active().then(|| self.local_selected_sim())
+    }
+
+    /// First half of one main-loop pass (`0x604ae6` → `0x4ce390`), run before
+    /// the pass's lot updates and clock tick ([`Hud::interface_update`]).
+    pub fn interface_update(&mut self, menu_open: bool) {
+        let selected_override = self.panel_selected_override();
+        let world = self.lot.world();
+        let residential = self.lot.residential();
+        self.hud
+            .interface_update(world, residential, selected_override, menu_open);
+    }
+
+    /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
+    /// need-bar draw), run after the pass's lot updates ([`Hud::interface_draw`]).
+    pub fn interface_draw(&mut self, clock_ms: u64) {
+        let selected_override = self.panel_selected_override();
+        let world = self.lot.world();
+        let residential = self.lot.residential();
+        self.hud.interface_draw(
+            world,
+            residential,
+            selected_override,
+            clock_ms.max(1) * 1_000,
+        );
+    }
+
     /// Runs the interface's part of one frame with no picture drawn
-    /// ([`Hud::interface_frame`]), the system's millisecond count standing
+    /// ([`Hud::interface_frame_for`]), the system's millisecond count standing
     /// at `clock_ms`: the live panel samples the needs and draws its
-    /// arrows on the interface's clock. A replay of a capture of the
-    /// original calls it at each frame the original drew, so that the
-    /// still frame of a scene ([`Game::render`] with no clock) shows the
-    /// arrows of the original's last frame. `menu_open`: the original had
+    /// arrows on the interface's clock. A replay of a capture calls
+    /// [`Game::interface_update`] before each pass's lot updates and
+    /// [`Game::interface_draw`] after them; callers without split passes
+    /// may call this method instead. `menu_open`: the original had
     /// a pie menu open over the frame (the replay opens none of its own),
     /// so the live panel's update does not run. `clock_ms` counts on from
     /// its start without wrapping; a count of 0, which is a still frame's,
     /// is taken as 1 (the interface's clock wraps on its own, as the
     /// original's does).
     pub fn interface_frame(&mut self, clock_ms: u64, menu_open: bool) {
+        let selected_override = self.panel_selected_override();
         let world = self.lot.world();
         let residential = self.lot.residential();
-        self.hud
-            .interface_frame(world, residential, clock_ms.max(1) * 1_000, menu_open);
+        self.hud.interface_frame_for(
+            world,
+            residential,
+            selected_override,
+            clock_ms.max(1) * 1_000,
+            menu_open,
+        );
     }
 
     /// Clears `lot_cache` while preserving the last drawn lot depth in
@@ -415,7 +453,7 @@ impl Game {
         }
         // In co-op the panel, and the Help it answers, are this player's
         // Sim's even when the lot's selection matches it now.
-        let selected_override = self.coop.is_active().then(|| self.local_selected_sim());
+        let selected_override = self.panel_selected_override();
         self.log_debug_note_if_new();
         self.hud.set_clock_us(self.clock_us);
         self.sync_special_panel();

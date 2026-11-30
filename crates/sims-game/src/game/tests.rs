@@ -1332,8 +1332,7 @@ fn money_shows_over_the_person_for_100_ticks() {
             ..Overhead::of(1).unwrap()
         };
         let position = game.lot.world().objects[&person].position;
-        let [x, y] = sims_render::object_screen(&game.view.camera, &game.lot_shape, position);
-        let point = [x + overhead::POINT_RIGHT, y];
+        let point = sims_render::object_screen(&game.view.camera, &game.lot_shape, position);
         shown.rect(font, point, game.view.camera.zoom.level())
     };
     let fill = |game: &Game, r: sims_ui::frame::Rect| {
@@ -1576,5 +1575,386 @@ fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
     assert_eq!(
         game.hud.controls.trends, [None; 8],
         "nor the still frame after"
+    );
+}
+
+#[test]
+fn coop_snapshot_restore_clears_needs_trend_and_latched_meters() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let mut system = 1_000_000u64;
+    let mut passes = 0;
+    while game.hud.controls.trends.iter().all(Option::is_none) || game.hud.controls.meters.is_none()
+    {
+        passes += 1;
+        assert!(passes < 200, "needs trend never lit or latched");
+        game.interface_update(false);
+        game.run(30);
+        system += 30_000;
+        game.interface_draw(system);
+    }
+    assert!(!game.hud.needs_trend().histories().is_empty());
+    assert!(game.hud.controls.meters.is_some());
+    assert!(game.hud.controls.trends.iter().any(Option::is_some));
+
+    game.sync_after_coop_snapshot_restore();
+
+    assert!(
+        game.hud.needs_trend().histories().is_empty(),
+        "co-op snapshot restore must clear motive trend histories"
+    );
+    assert_eq!(
+        game.hud.needs_trend().meters(),
+        None,
+        "co-op snapshot restore must clear latched meters"
+    );
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+    // A subsequent still frame does not resurrect stale arrows or meters.
+    game.render();
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+}
+
+#[test]
+fn split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_menu() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+
+    // Pass 1 points the bars at the selected Sim; pass 2 latches pre-tick meters.
+    game.interface_update(false);
+    game.run(30);
+    game.interface_draw(1_000_000);
+    let pre_pass2 = game
+        .lot
+        .world()
+        .objects
+        .get(&game.lot.world().selected().expect("selected Sim"))
+        .and_then(|o| o.person.as_ref())
+        .expect("person")
+        .motives;
+    let expected_pre_pass2: [i32; 8] =
+        sims_ui::hud::NEEDS.map(|(_, m)| sims_ui::needs_history::meter_value(pre_pass2[m]));
+    game.interface_update(false);
+    game.run(30);
+    game.interface_draw(1_030_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "interface_draw publishes meters latched before this pass's lot updates"
+    );
+
+    // Under an open pie menu, interface_update does not run, so latched meters
+    // stay frozen across subsequent lot ticks and draws.
+    game.interface_update(true);
+    game.run(90);
+    game.interface_draw(1_060_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "meters stay frozen while pie menu holds interface_update"
+    );
+    game.render();
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "still frame preserves frozen latched meters"
+    );
+}
+
+#[test]
+fn interactive_advance_while_and_render_latch_pre_tick_meters_across_rounding_boundary() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let selected = game.lot.world().selected().expect("selected Sim");
+    let read_motives = |game: &Game| -> [i32; 8] {
+        let m = game.lot.world().objects[&selected]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Prime the live panel with one timed render so bars are pointed and the
+    // interface clock stands at 1_000 ms (next update is due immediately).
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(game.hud.controls.meters, None, "first pass only pointed");
+
+    // Advance in normal interactive batches until a batch crosses an integer
+    // rounding boundary on at least one displayed need.
+    let mut crossed = false;
+    for _ in 0..200 {
+        // Advance clock by 1_000 ms and run enough ticks for a motive to cross
+        // a rounding boundary inside the same advance_while batch.
+        let before = read_motives(&game);
+        let (ran, _) = game.advance_while(1_000_000, 1_000_000, |_| true);
+        let after = read_motives(&game);
+        game.render();
+        if ran > 0 && before != after {
+            assert_eq!(
+                game.hud.controls.meters,
+                Some(before),
+                "render must publish meters latched BEFORE the advance_while tick batch (not post-tick {after:?})"
+            );
+            crossed = true;
+            break;
+        }
+    }
+    assert!(
+        crossed,
+        "expected an interactive batch to cross at least one integer meter boundary"
+    );
+}
+
+#[test]
+fn split_hud_interface_methods_honor_coop_local_selection_override() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+
+    let world_selected = game.lot.world().selected().expect("world selected Sim");
+    let local_other = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != world_selected)
+        .expect("second household Sim");
+    let expected_other: [i32; 8] = {
+        let m = game.lot.world().objects[&local_other]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Split pass targeting co-op local selection `Some(Some(local_other))`
+    // while world selection remains `world_selected`.
+    let world = game.lot.world();
+    let residential = game.lot.residential();
+    game.hud
+        .interface_update(world, residential, Some(Some(local_other)), false);
+    game.hud
+        .interface_draw(world, residential, Some(Some(local_other)), 1_000_000);
+    game.hud
+        .interface_update(world, residential, Some(Some(local_other)), false);
+    game.hud
+        .interface_draw(world, residential, Some(Some(local_other)), 3_000_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_other),
+        "split interface methods latch and publish local co-op selection's meters"
+    );
+    // Still render for the same local selection preserves the cached meters.
+    game.hud
+        .interface_frame_for(world, residential, Some(Some(local_other)), 0, false);
+    assert_eq!(game.hud.controls.meters, Some(expected_other));
+    // A local selection of `None` (`Some(None)`) hides trends and meters.
+    game.hud
+        .interface_update(world, residential, Some(None), false);
+    game.hud
+        .interface_draw(world, residential, Some(None), 5_000_000);
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+}
+
+#[test]
+fn options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample() {
+    use sims_ui::command::Mode;
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+
+    game.set_mode(Mode::Options);
+    assert_eq!(game.mode(), Mode::Options);
+    game.interface_update(false);
+    assert!(
+        game.hud.needs_trend().histories().is_empty(),
+        "Options pass must not sample needs"
+    );
+    game.interface_draw(42);
+
+    game.set_mode(Mode::Live);
+    assert_eq!(game.mode(), Mode::Live);
+    game.interface_update(false);
+    assert!(
+        !game.hud.needs_trend().histories().is_empty()
+            && game.hud.needs_trend().histories()[0][0].samples().len() == 1,
+        "following Live pass must take the forced sample"
+    );
+}
+
+#[test]
+fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let selected = game.lot.world().selected().expect("selected Sim");
+    let other = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != selected)
+        .expect("second household Sim");
+    let read_motives = |game: &Game| -> [i32; 8] {
+        let m = game.lot.world().objects[&selected]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Prime the live panel with one timed render (interface clock = 1_000 ms).
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+
+    // Advance until a batch crosses an integer rounding boundary, then force
+    // Game::render() to execute its internal second draw() by changing what is
+    // pointed between the first draw and follow(). Because the clock advances
+    // by 1_000 ms on the first draw, a naive second draw would re-sample the
+    // post-tick motives and replace the pre-tick latch.
+    let mut checked = false;
+    for _ in 0..200 {
+        let before = read_motives(&game);
+        let (ran, _) = game.advance_while(1_000_000, 1_000_000, |_| true);
+        let after = read_motives(&game);
+        if ran > 0 && before != after {
+            game.pointer = Some([4, 4]);
+            game.reached = Some(other);
+            game.listed = Some((
+                selected,
+                other,
+                Ok(Listing {
+                    entries: vec![menu::Entry {
+                        menu: 0,
+                        label: "Talk".into(),
+                        action: None,
+                    }],
+                    sounds: Vec::new(),
+                    unchecked: None,
+                }),
+            ));
+            assert_eq!(game.pointed(), Some(other));
+            let samples_before = game.hud.needs_trend().histories()[0][0].samples().len();
+            game.render();
+            assert_eq!(
+                game.pointed(),
+                None,
+                "follow() must have changed pointed() to trigger Game::render()'s internal redraw"
+            );
+            assert_eq!(
+                game.hud.controls.meters,
+                Some(before),
+                "internal redraw inside render() must keep pre-tick meters (not post-tick {after:?})"
+            );
+            assert_eq!(
+                game.hud.needs_trend().histories()[0][0].samples().len(),
+                samples_before,
+                "internal redraw inside render() must not take a second post-tick sample"
+            );
+            checked = true;
+            break;
+        }
+        game.render();
+    }
+    assert!(
+        checked,
+        "expected a batch to cross at least one integer meter boundary"
+    );
+}
+
+#[test]
+fn prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render() {
+    use sims_ui::command::{Mode, Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let first = game.lot.world().selected().expect("selected Sim");
+    let second = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second household Sim");
+
+    // Prime Live mode so histories have 1 sample.
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(game.hud.needs_trend().histories()[0][0].samples().len(), 1);
+
+    // 1. Tick prepares a Live pass, then interactive input switches to Options
+    //    before render(). render() must still run update_needs_trend in Options
+    //    mode so NeedsTrend::live becomes false, and returning to Live < 1000 ms
+    //    later takes the forced sample.
+    game.advance_while(100_000, 100_000, |_| true);
+    game.set_mode(Mode::Options);
+    game.render();
+    let samples_in_options = game.hud.needs_trend().histories()[0][0].samples().len();
+    game.set_mode(Mode::Live);
+    game.advance_while(100_000, 0, |_| true);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_in_options + 1,
+        "returning to Live after a single Options frame must trigger the forced sample"
+    );
+
+    // 2. Tick prepares a Live pass for `first`, then interactive input selects
+    //    `second` before render(). render() must re-point immediately for
+    //    `second` rather than deferring to the next frame.
+    let samples_before_select = game.hud.needs_trend().histories()[0][0].samples().len();
+    game.advance_while(100_000, 100_000, |_| true);
+    game.select(second);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_before_select + 1,
+        "selection change between prepare and render must run the selection-change update"
+    );
+    assert!(
+        game.hud.controls.meters.is_some(),
+        "selection change between prepare and render must publish meters for the new owner"
     );
 }

@@ -126,10 +126,10 @@ use sims_game::game::goth_house;
 use sims_game::{Game, Options};
 use sims_render::{Camera, Canvas, Walls, Zoom};
 use sims_sim::neighborhood_store::NeighborhoodStore;
-use sims_ui::command::{Command, Panel as LivePanel};
+use sims_ui::command::{Command, Mode, Panel as LivePanel};
 use sims_ui::hud::Kind;
 use sims_vm::boot::Frames;
-use sims_vm::{PanelMode, SpecialPanelRequest, SpecialPanelResponse};
+use sims_vm::{SpecialPanelRequest, SpecialPanelResponse};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -2524,14 +2524,19 @@ const RECORDINGS: [Recording; 2] = [
                     (14433, Input::Unpause),
                     // seg4g: the portrait click on 16.
                     (14794, Input::Select { person: 16 }),
-                    // seg4h: the press on an object opened 16's pie menu,
-                    // handled by the frame after its release (seg4h 198);
-                    // seg4j's Escape closed it (its key ended at seg4j 31).
+                    // seg4h: the press on an object opened 16's pie menu after
+                    // frame 15417 (seg4h 197, still in the normal main loop
+                    // 0x5d6018); pass 15418..=15447 (seg4h 227) is the first
+                    // frame in the pie menu's modal loop (0x48d0a3 -> 0x5eba8d).
+                    // seg4j's Escape closed it after frame 16154 (seg4j 30,
+                    // still in 0x48d0a3 -> 0x5eba8d); pass 16155..=16184
+                    // (seg4j 60) returns to 0x5d6018.
                     (15418, Input::Menu(true)),
                     (16155, Input::Menu(false)),
-                    // seg4j and seg4k: the panel buttons the capture pressed,
-                    // each handled by the frame after its release (seg4j 261
-                    // and 544, seg4k 667): job and house, then needs.
+                    // seg4j and seg4k: the panel buttons the capture pressed
+                    // (job at seg4j 261, house at seg4j 544, and needs after
+                    // frame 18246 / seg4k 661, releasing at seg4k 667 so pass
+                    // 18247..=18276 / seg4k 691 handles the Needs press).
                     (16365, Input::Panel(LivePanel::Job)),
                     (16665, Input::Panel(LivePanel::House)),
                     // seg4k 331 to 420 and 782 to 871, paused.
@@ -3242,10 +3247,12 @@ struct Replay {
     /// one of its entries left, which a `Pick` chooses from.
     pie: Pie,
     /// The system's millisecond count the interface's frames are run at
-    /// ([`Game::interface_frame`]), and the update after which the leg's
-    /// last one ran.
+    /// ([`Game::interface_draw`]), the update after which the leg's last one
+    /// ran, and whether the current pass's `0x604ae6` → `0x4ce390` update
+    /// ([`Game::interface_update`]) has already run before its lot updates.
     interface_ms: u64,
     framed: Option<u32>,
+    pass_updated: bool,
     /// Whether the recording's pie menu is open ([`Input::Menu`]).
     menu: bool,
     // Declared before the store and the folder, so the game drops first.
@@ -3346,8 +3353,9 @@ impl Replay {
             panelled: 0,
             asked_trip: false,
             pie: Pie::default(),
-            interface_ms: u64::from(CAPTURE_FRAME_MS),
+            interface_ms: 0,
             framed: None,
+            pass_updated: false,
             menu: false,
             game,
             install: install.to_path_buf(),
@@ -3480,7 +3488,9 @@ impl Replay {
             self.panelled = 0;
             self.asked_trip = false;
             self.pie = Pie::default();
+            self.interface_ms = 0;
             self.framed = None;
+            self.pass_updated = false;
             self.menu = false;
         }
         if self.leg > leg {
@@ -3501,38 +3511,53 @@ impl Replay {
         let framed_leg = leg.frames.is_some();
         let game = &mut self.game;
         let pie = &mut self.pie;
-        let (interface_ms, framed) = (&mut self.interface_ms, &mut self.framed);
+        let (interface_ms, framed, pass_updated) = (
+            &mut self.interface_ms,
+            &mut self.framed,
+            &mut self.pass_updated,
+        );
         let menu = &mut self.menu;
-        // The interface's part of each frame the original drew, after its
-        // update: the needs panel samples on it ([`Game::interface_frame`]).
-        let mut frame = |game: &mut Game, menu_open: bool| {
+        // Second half of each main-loop pass (`0x5d5e51` clock tick +
+        // `0x5d5eb5` bar draw), run after the pass's lot updates finish at
+        // `at`. Repeated frames at the same `at` (zero-update passes) run
+        // their own `interface_update` before drawing.
+        let mut draw_pass = |game: &mut Game, menu_open: bool| -> bool {
             let at = game.lot().ticks();
             if !framed_leg || *framed == Some(at) {
-                return;
+                return false;
+            }
+            let count = frames_after(&frames, at);
+            if count == 0 {
+                return false;
             }
             let period = sims_sim::speed::period_ms(game.lot().world().speed());
-            for drawn in 0..frames_after(&frames, at) {
+            for drawn in 0..count {
+                if drawn > 0 {
+                    game.interface_update(menu_open);
+                }
                 // The first frame after the tick ran the updates since the
-                // last; any more ran none.
+                // last (from 0 on the leg's first frame); any more ran none.
                 let ran = if drawn == 0 {
-                    framed.map(|last| at.saturating_sub(last))
+                    Some(at.saturating_sub(framed.unwrap_or(0)))
                 } else {
                     Some(0)
                 };
                 *interface_ms += u64::from(pass_ms(ran, period));
-                game.interface_frame(*interface_ms, menu_open);
+                game.interface_draw(*interface_ms);
                 *framed = Some(at);
             }
+            true
         };
         while game.lot().ticks() < update {
             let next = game.lot().ticks() + 1;
             let mut options = false;
             for &(_, input) in inputs.iter().filter(|(at, _)| *at == next) {
-                let lot = game.lot_mut();
                 match input {
                     Input::Options => {
-                        lot.set_mode(PanelMode::Options)
-                            .map_err(|e| format!("update {next}: the options panel: {e:?}"))?;
+                        game.set_mode(Mode::Options);
+                        if game.mode() != Mode::Options {
+                            return Err(format!("update {next}: the options panel was refused"));
+                        }
                         options = true;
                     }
                     Input::Pause | Input::Unpause => {
@@ -3546,6 +3571,7 @@ impl Replay {
                     | Input::Routine { person, object, .. } => {
                         // This pick lists and closes a menu of its own.
                         *pie = Pie::default();
+                        let lot = game.lot_mut();
                         let menu = lot
                             .pie_menu(person, object)
                             .map_err(|e| format!("update {next}: the pie menu: {e:?}"))?;
@@ -3569,7 +3595,8 @@ impl Replay {
                             .ok_or(format!("update {next}: the pick was refused"))?;
                     }
                     Input::Cancel { person, uid } => {
-                        let cancel = lot
+                        let cancel = game
+                            .lot_mut()
                             .cancel(person, uid)
                             .map_err(|e| format!("update {next}: the cancel: {e:?}"))?;
                         if !cancel.counts {
@@ -3582,11 +3609,12 @@ impl Replay {
                             return Err(format!("update {next}: {input:?} selected nobody"));
                         }
                     }
-                    Input::Rotate(rotation) => lot.set_view_rotation(rotation),
+                    Input::Rotate(rotation) => game.lot_mut().set_view_rotation(rotation),
                     Input::List { person, object } => {
                         pie.menu = Some((
                             person,
-                            lot.pie_menu(person, object)
+                            game.lot_mut()
+                                .pie_menu(person, object)
                                 .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?,
                         ));
                         pie.highlighted = None;
@@ -3596,7 +3624,8 @@ impl Replay {
                             .action(person, routine)
                             .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
                         pie.highlighted = Some(
-                            lot.highlight(person, action)
+                            game.lot_mut()
+                                .highlight(person, action)
                                 .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
                                 .action,
                         );
@@ -3605,6 +3634,7 @@ impl Replay {
                         let action = pie
                             .action(person, routine)
                             .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
+                        let lot = game.lot_mut();
                         let action = lot
                             .highlight(person, action)
                             .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
@@ -3616,7 +3646,8 @@ impl Replay {
                             .ok_or(format!("update {next}: the pick was refused"))?;
                     }
                     Input::Refresh { person } => {
-                        lot.refresh_animator(person)
+                        game.lot_mut()
+                            .refresh_animator(person)
                             .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
                     }
                     Input::Panel(panel) => {
@@ -3626,12 +3657,15 @@ impl Replay {
                     Input::Menu(open) => *menu = open,
                 }
             }
-            // The original handled the input recorded at this update in the
-            // pass that drew the frame after the last one, after its updates
-            // and before its interface's: the press on the Needs panel's
-            // button samples the needs at once, and a portrait's selection
-            // is the next frame's sample's.
-            frame(game, *menu);
+            // In `cSimsFramework::OnIdle` (`0x604a64..0x604af0`), Win32
+            // messages (`0x604ac3`) run first, then `0x604ae6` -> `0x4ce390`
+            // (`interface_update`, reading the previous pass's clock and
+            // motives), then `0x5d5e51` clock tick, `0x46d9d6` lot updates,
+            // and `0x5d5eb5` draw (`draw_pass`).
+            if framed_leg && !*pass_updated {
+                game.interface_update(*menu);
+                *pass_updated = true;
+            }
             // On to the update before the next input, to the next check, or
             // to `update`.
             let before_input = inputs
@@ -3772,29 +3806,15 @@ impl Replay {
                 ));
             }
             if options {
-                game.lot_mut()
-                    .set_mode(PanelMode::Live)
-                    .map_err(|e| format!("update {next}: live mode: {e:?}"))?;
+                game.set_mode(Mode::Live);
+                if game.mode() != Mode::Live {
+                    return Err(format!("update {next}: returning to live mode was refused"));
+                }
             }
             check(game, leg)?;
-        }
-        // The frame after `update` handled the input recorded at the next
-        // update first, as above. A stop here must leave the replay where
-        // running straight through would: a pie menu's recorded opening
-        // or closing only marks the frame, so it is read here and applied
-        // again on resuming; any other such input changes the lot, so the
-        // frame is left for the resume, which applies the input first.
-        let after = update + 1;
-        let mut menu_open = *menu;
-        let mut deferred = false;
-        for &(_, input) in inputs.iter().filter(|(at, _)| *at == after) {
-            match input {
-                Input::Menu(open) => menu_open = open,
-                _ => deferred = true,
+            if draw_pass(game, *menu) {
+                *pass_updated = false;
             }
-        }
-        if !deferred {
-            frame(game, menu_open);
         }
         Ok(())
     }

@@ -303,6 +303,12 @@ impl Game {
             if let Some(us) = self.hud.next_blink_us(self.clock_us) {
                 consider(us);
             }
+            // When the last frame ticked the interface clock past the next
+            // need-sample period, wake for the next pass to take the sample
+            // without busy-spinning while a frame is already dirty.
+            if self.clock_us > 0 && !frame_dirty && self.hud.needs_sample_ready() {
+                consider(anim_interval_us.max(1_000));
+            }
             // A portrait's tip opens on a drawn frame; until then a due
             // one waits on the redraw pacer, not a spin.
             if let Some(us) = self.hud.portrait_tip_due_us()
@@ -464,6 +470,10 @@ impl Game {
             return (0, false);
         }
         let due = self.pace.due(step_elapsed_us, self.lot.world().speed());
+        if due > 0 && self.clock_us > 0 {
+            self.hud
+                .prepare_needs_trend_pass(self.lot.world(), self.lot.residential(), None);
+        }
         let (ran, capped) = self.run_while(due, true, &mut keep_going);
         if capped {
             self.pace.restart();

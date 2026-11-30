@@ -5379,14 +5379,19 @@ fn wall_draw_key(camera: &Camera, from: [i32; 2], to: [i32; 2]) -> ((i32, i32), 
 
 /// Where on the screen an unheld object at `position` (fine x, fine y,
 /// level) stands: the point its draw is placed from (`0x4b9613` ->
-/// `0x4b97ea`, as [`place_base`] places an object), which the interface
-/// draws a person's overhead text from (`[ebx + 0x10]`, `[ebx + 0x14]` at
-/// `0x437ea8`).
+/// `0x4b97ea`, as [`place_base`] places an object, plus [`OBJECT_COLUMN`]
+/// because `camera.origin[0]` is `[0x6f00d0] - 1` fitted to the tile art
+/// while objects, people and overhead boxes all project from `[0x6f00d0]`
+/// across all four rotations `0..=3` and all three zooms), which the
+/// interface draws a person's overhead text from (`[ebx + 0x10]`,
+/// `[ebx + 0x14]` at `0x437ea8`).
 pub fn object_screen(camera: &Camera, lot: &Lot, position: [i32; 3]) -> [i32; 2] {
     let [x, y, level] = position;
     let altitude = lot.altitude_at([x, y]);
     let steps = (altitude + 0.5).trunc().clamp(0.0, 255.0) as u8;
-    project_fine_terrain(camera, lot, camera.rotate_fine([x, y]), level, Some(steps))
+    let [sx, sy] =
+        project_fine_terrain(camera, lot, camera.rotate_fine([x, y]), level, Some(steps));
+    [sx.saturating_add(OBJECT_COLUMN), sy]
 }
 
 /// Base screen position and depth anchor for an unheld object at unrotated
@@ -7511,5 +7516,35 @@ mod tests {
         let mut pond = flat_lot(0);
         pond.water[Lot::cell(12, 12)] = 0;
         assert!(!base.exact_eq(&pond));
+    }
+
+    #[test]
+    fn object_screen_includes_object_column_across_rotations_and_zooms() {
+        let lot = flat_lot(0);
+        let pos = [20 * 16 + 7, 15 * 16 + 11, 0];
+        for zoom in [Zoom::Far, Zoom::Medium, Zoom::Near] {
+            for rotation in 0..4u8 {
+                let camera = Camera {
+                    zoom,
+                    rotation,
+                    level: 1,
+                    origin: [120, -45],
+                    walls: Walls::Up,
+                    focus: crate::Focus::default(),
+                };
+                let base = project_fine_terrain(
+                    &camera,
+                    &lot,
+                    camera.rotate_fine([pos[0], pos[1]]),
+                    pos[2],
+                    Some(0),
+                );
+                assert_eq!(
+                    object_screen(&camera, &lot, pos),
+                    [base[0] + OBJECT_COLUMN, base[1]],
+                    "zoom={zoom:?} rotation={rotation}"
+                );
+            }
+        }
     }
 }

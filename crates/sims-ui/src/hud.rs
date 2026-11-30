@@ -410,9 +410,13 @@ pub struct Controls {
     pub pressed_options_action: Option<crate::command::OptionsAction>,
     /// What each need bar's trend arrows show this frame, in the panel's
     /// order ([`NEEDS`]), from the host's
-    /// [`crate::needs_history::NeedsTrend::draw`] (0x50c2fa); none while a
+    /// [`crate::needs_history::NeedsTrend::draw_for`] (0x50c2fa); none while a
     /// bar does not draw.
     pub trends: [Option<needs_history::Arrows>; 8],
+    /// Each need bar's latched integer value (`[esi + 0x194]`, set by
+    /// `0x513b41` → `0x513c39` → `0x5138a2`), in [`NEEDS`] order. `None`
+    /// falls back to the selected resident's live motives.
+    pub meters: Option<[i32; 8]>,
     /// Whether a modal window holds the view (`[game + 0x119]`, set by
     /// `0x4d3d98` around the Help Topics dialog at 0x53ab01..0x53ab2e):
     /// unpaused in Live mode, the pause button then shows state 1.
@@ -487,6 +491,7 @@ impl Default for Controls {
             options: OptionsState::default(),
             pressed_options_action: None,
             trends: [None; 8],
+            meters: None,
             modal_pause: false,
             followed: None,
             funds: None,
@@ -1612,9 +1617,12 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
                 },
                 command: None,
             });
+            let meter_val = controls
+                .meters
+                .map_or(resident.motives[*motive], |m| m[n] as f32);
             items.push(Item {
                 rect: Rect::new(x, y, 60, 5),
-                kind: Kind::Meter(resident.motives[*motive]),
+                kind: Kind::Meter(meter_val),
                 command: None,
             });
             // The bar draws its arrows after its meter (0x50c2fa), at its
@@ -3534,16 +3542,11 @@ pub fn mood_segments(mood: f32) -> Option<i32> {
     Some(((mood + 100.) * scale - 5.).round().clamp(-5., 5.) as i32)
 }
 
-/// A motive meter's look (0x5134bf and its palette 0x5139dc, as the old
-/// prototype read them: legacy/crates/sims-app/src/original_motives.rs).
-/// The filled part is `width` of 60 pixels; its color runs from red to
-/// green with the value, and the rest from grey to red.
+/// A motive meter's look (`0x513c39` -> `0x5138a2` -> `0x5137e2`, drawn by
+/// `0x513585..0x513795`). The filled part is `width` of 60 pixels; its color
+/// runs from grey to green with the value, and the rest from red to grey.
 fn meter(value: f32) -> (i32, [u8; 3], [u8; 3]) {
-    let value = if value.is_finite() {
-        value.clamp(-100., 100.).trunc() as i32
-    } else {
-        0
-    };
+    let value = needs_history::meter_value(value);
     let mix = |end: [u8; 3], t: f64| {
         let step = (t * 255. + 0.5).trunc() as u8;
         let factor = f64::from(step) * f64::from(1.0f32 / 255.);
@@ -3554,12 +3557,10 @@ fn meter(value: f32) -> (i32, [u8; 3], [u8; 3]) {
     };
     let factor = f64::from(value + 50) * f64::from(0.01f32);
     let width = ((f64::from(value + 100) * f64::from(0.3f32) + 0.5).trunc() as i32).min(60);
-    let t = f64::from((factor as f32).clamp(0., 1.));
-    (
-        width,
-        mix([0, 202, 57], t),
-        mix([209, 0, 0], 1. - factor.clamp(0., 1.)),
-    )
+    // `0x5138dd` and `0x513927` pass `f32` (`fstp dword ptr [esp]`) to `0x5137e2`.
+    let left_t = f64::from((factor.clamp(0., 1.)) as f32);
+    let right_t = f64::from((1. - factor.clamp(0., 1.)) as f32);
+    (width, mix([0, 202, 57], left_t), mix([209, 0, 0], right_t))
 }
 
 trait WithSize {
@@ -4109,6 +4110,38 @@ mod tests {
         assert_eq!(meter(0.).0, 30);
         assert_eq!(meter(100.).1, [0, 202, 57]);
         assert_eq!(meter(f32::INFINITY).0, 30);
+        // `0x513c39` rounds half away from zero before width/color mixing.
+        assert_eq!(meter(48.8), meter(49.0));
+        assert_eq!(meter(48.5), meter(49.0));
+        assert_eq!(meter(-11.5), meter(-12.0));
+        assert_eq!(meter(-37.67), meter(-38.0));
+        assert_ne!(meter(-11.5).0, meter(-11.0).0);
+        // Latched integer meters in `Controls::meters` override live motives.
+        let mut controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Needs),
+            meters: Some([10, -20, 30, -40, 50, -60, 70, -80]),
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &snapshot(), &controls);
+        let meters: Vec<f32> = items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Meter(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(meters, vec![10., -20., 30., -40., 50., -60., 70., -80.]);
+        controls.meters = None;
+        let live_items = layout([800, 600], &snapshot(), &controls);
+        let live_meters: Vec<f32> = live_items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Meter(v) => Some(v),
+                _ => None,
+            })
+            .collect();
+        assert_ne!(live_meters, meters);
     }
 
     #[test]

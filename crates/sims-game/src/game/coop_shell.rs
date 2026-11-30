@@ -602,12 +602,25 @@ impl Game {
         // Interleave host tick scheduling and stepping 1-for-1 inside the budget
         // loop so the host never yields with scheduled-but-unapplied batches
         // that would create a tick gap for a mid-game joiner.
+        let selected_override = self.panel_selected_override();
+        let clock_us = self.clock_us;
         while self.stopped.is_none() {
             if !keep_going(ran) {
                 capped = true;
                 break;
             }
-            match self.coop.step_next_batch(&mut self.lot, is_host) {
+            let hud = &mut self.hud;
+            match self
+                .coop
+                .step_next_batch_with(&mut self.lot, is_host, |lot| {
+                    if clock_us > 0 {
+                        hud.prepare_needs_trend_pass(
+                            lot.world(),
+                            lot.residential(),
+                            selected_override,
+                        );
+                    }
+                }) {
                 Ok(Some(report)) => {
                     any_batch = true;
                     if report.stepped {
@@ -624,21 +637,32 @@ impl Game {
             }
             if is_host {
                 match self.coop.schedule_one_host_tick_if_due() {
-                    Ok(true) => match self.coop.step_next_batch(&mut self.lot, true) {
-                        Ok(Some(report)) => {
-                            any_batch = true;
-                            if report.stepped {
-                                ran += 1;
+                    Ok(true) => {
+                        let hud = &mut self.hud;
+                        match self.coop.step_next_batch_with(&mut self.lot, true, |lot| {
+                            if clock_us > 0 {
+                                hud.prepare_needs_trend_pass(
+                                    lot.world(),
+                                    lot.residential(),
+                                    selected_override,
+                                );
                             }
-                            self.apply_coop_batch_side_effects(&report);
-                            continue;
+                        }) {
+                            Ok(Some(report)) => {
+                                any_batch = true;
+                                if report.stepped {
+                                    ran += 1;
+                                }
+                                self.apply_coop_batch_side_effects(&report);
+                                continue;
+                            }
+                            Ok(None) => break,
+                            Err(err) => {
+                                self.note = Some(err);
+                                break;
+                            }
                         }
-                        Ok(None) => break,
-                        Err(err) => {
-                            self.note = Some(err);
-                            break;
-                        }
-                    },
+                    }
                     Ok(false) => break,
                     Err(err) => {
                         self.note = Some(err);
@@ -821,8 +845,10 @@ impl Game {
         self.hud.cancel_portrait_tip();
         self.hud.clear_vm_dialog();
         self.hud.forget_non_modal_text();
-        // The boxes over the people belong to the world replaced.
+        // The boxes over the people and the live panel's need histories/bars
+        // belong to the world replaced.
         self.hud.clear_overheads();
+        self.hud.clear_needs_trend();
         self.hud.sync_character_names(self.lot.character_names());
         // The dialog the restored lot shows gets its widget, and so its
         // 40 s timer, now, as when it opens: no dialog-open report comes
