@@ -4,10 +4,11 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-antics/src/v2/lower/{mod,tree,stmt,cond,builtins}.rs` (transactional
-    short-circuit lowering and zero-overhead lowering of `if a || b || .. { break/continue; }`
-    without a synthetic `while true` or `__cond` local whenever `last_result` is preserved on
-    every observable path, plus 15 `sims-vm`-verified `SIM_PERSON_WORDS` entries);
+  - `crates/sims-antics/src/v2/lower/{mod,tree,stmt,cond,inline,scope,match_lower,builtins}.rs`
+    (transactional short-circuit lowering with rebased `stmt_marks` and zero-overhead lowering
+    of `if a || b || .. { break/continue; }` without a synthetic `while true` or `__cond`
+    local whenever `last_result` is preserved on every observable path, plus 15
+    `sims-vm`-verified `SIM_PERSON_WORDS` entries);
   - `crates/sims-antics/src/v2/std/flags.antics` (`std::flags::RouteSide` bitflags for
     `person[37]`);
   - `crates/sims-antics/src/v2/decompile.rs` (`guard_chain_spellings`,
@@ -41,13 +42,16 @@ short-circuit `||` and `&&` lower to the exact same BHAV nodes with zero extra l
   a `__cond` local. When `op == V2BinOp::Or`, `else_body` is empty, there are no active
   inline/defer/cancel/cleanup wrappers, and `then_body` is a single `Break` or `Continue`
   statement, lowering now runs transactionally on a cloned `TreeLowerer` (snapshotting
-  `dialog_strings` and `inherit_calls` as well so a failed leaf never poisons fallback
-  declarations or bookkeeping) and emits `if leaf_k { <jump> }` sequentially for each
-  flattened simple leaf whenever `last_result` matches the `__cond != 0` fallback on every
-  observable path (non-negated leaves, or negated leaves whose jump target / fall-through
-  immediately overwrites `last_result`, and subsequent leaves that ignore `last_result`).
-  The general `while true` / nested-`if` path in `try_lower_short_circuit_if` runs
-  transactionally the same way.
+  `dialog_strings` and `inherit_calls` on rollback, and rebasing `stmt_marks` on commit) and
+  emits `if leaf_k { <jump> }` sequentially for each flattened simple leaf whenever
+  `last_result` matches the `__cond != 0` fallback on every observable and faulting path:
+  every leaf (including leaf 0) must emit no setup lines and compare only infallible operands
+  (literals, `temp[0..8]`, `stack_obj`, `my.id`, `my.data[0..72]`, or frame locals), and any
+  negated leaf additionally requires its jump target (and, for the final leaf, fall-through,
+  scoped cleanly across inline helpers, `TailCondition` prefixes, `defer`, and expressions) to
+  overwrite `last_result` with a first surviving, infallible, callback-free instruction. The
+  general `while true` / nested-`if` path in `try_lower_short_circuit_if` runs transactionally
+  with `stmt_marks` rebasing the same way.
 - **Byte-verified polish passes (`decompile.rs`).** `Model::polish` runs two AST/token-guided
   passes right after `collapse_else_if` and before `match_spellings`, gated by `keep_joint`
   against exact `recompiled.iff_bytes`:
@@ -71,9 +75,11 @@ short-circuit `||` and `&&` lower to the exact same BHAV nodes with zero extra l
     `cancel_on_abort` wrapper, and an exact byte-preserving combined rewrite.
   - `collapsible_if`: flags nested single-statement `if`s with no `else`, pure whitespace
     gaps, homogeneous `&&`-flattenable conditions, and an exact byte-preserving combined
-    rewrite (using header/brace-only fixes so comments inside the innermost body stay intact,
-    and propagating suppression through the entire contiguous eligible chain so 3+ and 4+-deep
-    nests emit a single warning on the outermost `if`).
+    rewrite (using header/brace-only fixes so comments inside the innermost body stay intact;
+    inner levels are proposed independently and suppressed in `keep_pending` only when a
+    covering outer `collapsible_if` passes `same_bytes`, so 3+ and 4+-deep nests emit a
+    single warning on the outermost valid `if` while a rejected outer `if true` never hides
+    valid inner collapses).
 
 ## 2. Formally-verified behavioral `!(a op b)` flips
 
@@ -154,17 +160,17 @@ to `untyped_engine_constant` and `prefer_method_syntax`, so `sim.person[37] == 1
   `sims-antics lint --deny-warnings open-pack` (0 warnings).
 
 **Full relift** of all 1,191 objects of the v2.8 lift set from the installed game in both
-behavioral (153.4 s, 12 workers, 0 errors) and strict (400.2 s, 12 workers, 0 errors) modes,
+behavioral (402.2 s, 12 workers, 0 errors) and strict (393.3 s, 12 workers, 0 errors) modes,
 compared against `main` (`c76c5402a`). **0 `DIFFERENT`**, **0 verdict regressions**, and
-**0 raw-statement or raw-tree regressions** in either mode:
+**0 `raw { }` block regressions** in either mode:
 
 | Metric | Behavioral (`main` -> this PR) | Strict (`main` -> this PR) |
 |---|---:|---:|
 | `Identical` / `Equivalent` / `Inconclusive` / `Omitted` / `Different` | 1,153 / 6,393 / 18,659 / 1 / **0** (unchanged) | 4,808 / 2,738 / 18,659 / 1 / **0** (unchanged) |
-| Raw statements / raw trees | 2,987 / 4 (unchanged) | 16,757 / 1,164 (unchanged) |
-| Total lifted lines | 890,961 -> **859,697** (**-31,264**) | 945,434 -> **919,614** (**-25,820**) |
-| Short-circuit `\|\|` operators (guard collapses) | 1,034 -> **9,574** (**+8,540**) | 239 -> **7,407** (**+7,168**) |
-| Short-circuit `&&` operators (nested-`if` collapses) | 0 -> **2,821** (**+2,821**) | 0 -> **2,159** (**+2,159**) |
+| `raw { }` blocks | 2,716 -> **2,716** (unchanged) | 13,243 -> **13,243** (unchanged) |
+| Total lifted lines | 890,961 -> **872,937** (**-18,024**) | 945,434 -> **930,209** (**-15,225**) |
+| Short-circuit `\|\|` operators (guard collapses) | 1,034 -> **5,154** (**+4,120**) | 239 -> **3,870** (**+3,631**) |
+| Short-circuit `&&` operators (nested-`if` collapses) | 0 -> **2,831** (**+2,831**) | 0 -> **2,167** (**+2,167**) |
 | Remaining `!(a op b)` comparisons | 14,620 -> **14,224** (**-396**) | 18,541 -> **18,541** (**+0**, untouched) |
 | `allow(negated_comparison)` suppressions | 2 -> **0** (**-2**) | — |
 | Raw `.person[37]` occurrences | 171 -> **0** (**-171**, 100%) | 390 -> **291** (**-99** idiomatic; 291 in `raw`) |

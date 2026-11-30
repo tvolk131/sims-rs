@@ -126,6 +126,10 @@ impl<'a> TreeLowerer<'a> {
     ) -> Result<()> {
         match body {
             ArmBody::Stmts(stmts) => {
+                let prev_next = self.next_ignores_last_result;
+                if result.is_some() {
+                    self.next_ignores_last_result = false;
+                }
                 self.push_scope(ScopeFrame::block());
                 let r = self.lower_stmts(stmts);
                 let p = if stmts_always_return(
@@ -139,6 +143,7 @@ impl<'a> TreeLowerer<'a> {
                 } else {
                     self.pop_scope_and_run_cleanups()
                 };
+                self.next_ignores_last_result = prev_next;
                 r.and(p)
             }
             ArmBody::Value(expr) => {

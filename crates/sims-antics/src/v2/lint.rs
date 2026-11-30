@@ -4073,16 +4073,6 @@ impl FileLinter<'_> {
     /// Lints one statement list. `elif` marks the `else if` tail of a chain checked above. `follows`: whether code runs after the list ends (it
     /// is nested in a list that goes on, or is a loop body).
     fn lint_list(&mut self, list: &[V2Stmt], elif: bool, follows: bool) {
-        self.lint_list_inner(list, elif, follows, false);
-    }
-
-    fn lint_list_inner(
-        &mut self,
-        list: &[V2Stmt],
-        elif: bool,
-        follows: bool,
-        skip_first_collapsible_if: bool,
-    ) {
         // Names a statement binds are in scope from the next statement to the list's end.
         let outer = self.scope();
         self.unreachable_code(list);
@@ -4091,11 +4081,7 @@ impl FileLinter<'_> {
             if !(elif && i == 0) {
                 self.collapsible_chain(s);
             }
-            let collapsed_nested_if = if skip_first_collapsible_if && i == 0 {
-                self.is_collapsible_if_pair(s)
-            } else {
-                self.collapsible_if(s)
-            };
+            self.collapsible_if(s);
             self.lint_stmt(s);
             self.redundant_bool_return(list, i);
             self.negated_comparison(list, i);
@@ -4113,7 +4099,7 @@ impl FileLinter<'_> {
                     else_body,
                     ..
                 } => {
-                    self.lint_list_inner(then_body, false, after, collapsed_nested_if);
+                    self.lint_list(then_body, false, after);
                     let is_elif = matches!(
                         else_body.as_slice(),
                         [V2Stmt::If { .. } | V2Stmt::IfLetSome { .. }]
@@ -4633,19 +4619,16 @@ impl FileLinter<'_> {
         Some((*outer_span, outer_bounds, inner, inner_bounds))
     }
 
-    fn is_collapsible_if_pair(&self, s: &V2Stmt) -> bool {
-        self.collapsible_if_step(s).is_some()
-    }
-
     /// `collapsible_if`: `if a { if b { X } }` (or a deeper contiguous nest) with no `else`,
     /// no intervening comments or attributes, and homogeneous `&&`-flattenable conditions that
-    /// compile to the exact same bytes. Returns `true` when it proposed a diagnostic so inner
-    /// levels of the same chain do not emit duplicates.
-    fn collapsible_if(&mut self, s: &V2Stmt) -> bool {
+    /// compile to the exact same bytes. Inner levels of a chain are proposed independently and
+    /// suppressed in `keep_pending` only when a covering outer `collapsible_if` passes
+    /// `same_bytes` verification.
+    fn collapsible_if(&mut self, s: &V2Stmt) {
         let Some((outer_span, outer_bounds, mut cur, mut last_bounds)) =
             self.collapsible_if_step(s)
         else {
-            return false;
+            return;
         };
         let (outer_if, outer_cond_start, outer_open, outer_close) = outer_bounds;
         let mut conds = vec![
@@ -4681,7 +4664,6 @@ impl FileLinter<'_> {
             None,
         );
         self.secondary = false;
-        true
     }
 
     fn enum_wildcard(&mut self, pats: &[&MatchPattern]) {
@@ -6875,6 +6857,33 @@ fn verified(
     }
     kept.extend(joint);
     kept.sort_unstable();
+    // A verified outer `collapsible_if` covers every inner `if` in its contiguous chain (whose
+    // header starts strictly inside the outer header fix). Filtering descendants after
+    // `same_bytes` ensures a rejected outer proposal (e.g. `if true { ... }`) never hides valid
+    // inner collapses.
+    let kept_if_headers: Vec<(usize, usize)> = kept
+        .iter()
+        .filter_map(|&i| {
+            let p = &pending[i];
+            (p.diag.rule == COLLAPSIBLE_IF)
+                .then(|| p.fixes.first().map(|f| (f.start, f.end)))
+                .flatten()
+        })
+        .collect();
+    if !kept_if_headers.is_empty() {
+        kept.retain(|&i| {
+            let p = &pending[i];
+            if p.diag.rule != COLLAPSIBLE_IF {
+                return true;
+            }
+            let Some(f) = p.fixes.first() else {
+                return true;
+            };
+            !kept_if_headers
+                .iter()
+                .any(|&(start, end)| start < f.start && f.start < end)
+        });
+    }
     untried.sort_unstable();
     let diags = |list: Vec<usize>| list.into_iter().map(|i| pending[i].diag.clone()).collect();
     (diags(kept), diags(untried))

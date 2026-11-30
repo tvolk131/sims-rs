@@ -1196,7 +1196,11 @@ impl<'a> TreeLowerer<'a> {
                     continue_step: None,
                     ..ScopeFrame::block()
                 });
-                let r = c.lower_stmts(prefix).and_then(|()| {
+                let prev_next = c.next_ignores_last_result;
+                c.next_ignores_last_result = c.expr_starts_with_infallible_test(tail);
+                let prefix_res = c.lower_stmts(prefix);
+                c.next_ignores_last_result = prev_next;
+                let r = prefix_res.and_then(|()| {
                     if let Some(text) = c.try_lower_simple_air_cond(tail)? {
                         return Ok(text);
                     }
@@ -1284,7 +1288,10 @@ impl<'a> TreeLowerer<'a> {
                 owner_defer_id: c.current_defer_id,
                 ..ScopeFrame::block()
             });
+            let prev_next = c.next_ignores_last_result;
+            c.next_ignores_last_result = false;
             let r = c.lower_stmts(&fn_decl.body);
+            c.next_ignores_last_result = prev_next;
             let p = c.pop_scope_and_run_cleanups();
             if needs_wrapper {
                 c.line("break;".to_owned());

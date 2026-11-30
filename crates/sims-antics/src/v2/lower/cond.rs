@@ -1241,6 +1241,7 @@ impl<'a> TreeLowerer<'a> {
                     [jump_stmt @ (V2Stmt::Break { .. } | V2Stmt::Continue { .. })],
                 ) = then_body
             {
+                let marks_len = self.stmt_marks.len();
                 let prefix = self.em.take_text();
                 let mut trial = self.clone();
                 self.em.set_text(prefix);
@@ -1250,7 +1251,6 @@ impl<'a> TreeLowerer<'a> {
                     *this.env.dialog_strings.borrow_mut() = dialog_strings;
                     *this.env.inherit_calls.borrow_mut() = inherit_calls;
                 };
-                let mut prev_non_negated = false;
                 for (idx, leaf) in leaves.iter().enumerate() {
                     let leaf_mark = trial.em.mark();
                     let text = match trial.try_lower_simple_air_cond(leaf) {
@@ -1265,18 +1265,18 @@ impl<'a> TreeLowerer<'a> {
                         }
                     };
                     let negated = text.starts_with('!');
-                    // `__cond != 0` enters subsequent leaves with `last_result = true`, takes the
-                    // jump with `last_result = true`, and falls through with `last_result = false`.
+                    // `__cond != 0` sets `last_result = true` via `let __cond = 0;` before leaf 0,
+                    // enters subsequent leaves with `last_result = true`, takes the jump with
+                    // `last_result = true`, and falls through with `last_result = false`.
                     let leaf_ignores =
                         air_leaf_ignores_last_result(trial.em.since(leaf_mark), &text);
-                    if (prev_non_negated && !leaf_ignores)
+                    if !leaf_ignores
                         || (negated && !trial.jump_target_ignores_last_result(jump_stmt))
                         || (idx + 1 == leaves.len() && negated && !trial.next_ignores_last_result)
                     {
                         restore_env(self);
                         return Ok(false);
                     }
-                    prev_non_negated = !negated;
                     trial.line(format!("if {text} {{"));
                     trial.em.indent();
                     if let Err(e) = trial.lower_branch(then_body, None) {
@@ -1286,13 +1286,12 @@ impl<'a> TreeLowerer<'a> {
                     trial.em.dedent();
                     trial.line("}".to_owned());
                 }
-                self.em.append(trial.em.text());
-                trial.em.set_text(self.em.take_text());
-                *self = trial;
+                self.commit_trial(trial, marks_len);
                 return Ok(true);
             }
             return Ok(false);
         }
+        let marks_len = self.stmt_marks.len();
         let prefix = self.em.take_text();
         let mut trial = self.clone();
         self.em.set_text(prefix);
@@ -1326,9 +1325,7 @@ impl<'a> TreeLowerer<'a> {
             trial.line(format!("if {text} {{"));
             trial.em.indent();
         }
-        self.em.append(trial.em.text());
-        trial.em.set_text(self.em.take_text());
-        *self = trial;
+        self.commit_trial(trial, marks_len);
         let (inner, outer) = if op == V2BinOp::Or {
             (else_body, then_body)
         } else {
@@ -1351,8 +1348,21 @@ impl<'a> TreeLowerer<'a> {
         Ok(true)
     }
 
+    /// Commits a transactional trial clone, rebasing any `stmt_marks` recorded during the trial
+    /// from the trial's 0-based emitter buffer onto `self.em`'s prefix offset.
+    fn commit_trial(&mut self, mut trial: Self, marks_len: usize) {
+        let prefix_len = self.em.mark();
+        for (mark, _) in &mut trial.stmt_marks[marks_len..] {
+            *mark += prefix_len;
+        }
+        self.em.append(trial.em.text());
+        trial.em.set_text(self.em.take_text());
+        *self = trial;
+    }
+
     /// Whether executing `stmts` (then falling through to a continuation whose own status is
-    /// `after`) is guaranteed to overwrite `last_result` before anything can observe it.
+    /// `after`) is guaranteed to overwrite `last_result` with its first surviving BHAV node
+    /// without reading `last_result`, faulting, yielding, or running a callback.
     pub(super) fn stmts_ignore_last_result(&self, stmts: &[V2Stmt], after: bool) -> bool {
         for stmt in stmts {
             match stmt {
@@ -1373,6 +1383,10 @@ impl<'a> TreeLowerer<'a> {
                 pad4: None,
                 ..
             } => {
+                // Only `temp[0..8]` assignments with an infallible operand survive copy
+                // forwarding and dead-store elimination without ever faulting or running a
+                // callback. Exclude self-assign `temp[i] = temp[i]`, which `opt::drop_self_stores`
+                // removes.
                 matches!(
                     op,
                     V2AssignOp::Set
@@ -1384,31 +1398,26 @@ impl<'a> TreeLowerer<'a> {
                         | V2AssignOp::BitXor
                         | V2AssignOp::FlagSet
                         | V2AssignOp::FlagClear
-                ) && self.is_non_global_assign_target(target)
-                    && is_call_free_expr(value)
-            }
-            V2Stmt::Let { name, ty, init, .. } => {
-                name != "_"
-                    && ty
-                        .as_ref()
-                        .is_none_or(|t| matches!(t, V2Type::I16 | V2Type::Bool))
-                    && is_call_free_expr(init)
+                ) && self.is_infallible_plain_operand(value)
+                    && bare_temp_index(target).is_some_and(|dst_temp| {
+                        !(*op == V2AssignOp::Set && bare_temp_index(value) == Some(dst_temp))
+                    })
             }
             V2Stmt::If { cond, .. } | V2Stmt::While { cond, .. } => {
-                self.expr_starts_with_safe_test(cond)
+                self.expr_starts_with_infallible_test(cond)
             }
-            V2Stmt::Repeat { count, .. } => is_call_free_expr(count),
+            V2Stmt::Repeat { count, .. } => self.is_infallible_plain_operand(count),
             V2Stmt::ForEach { iter, .. } => match iter {
                 ForEachIter::ObjectsByGuid(_)
                 | ForEachIter::LotSims
                 | ForEachIter::LotObjects
-                | ForEachIter::ObjectsOf { .. }
-                | ForEachIter::SelfParts => true,
+                | ForEachIter::ObjectsOf { .. } => true,
                 ForEachIter::Range { start, end, .. } => {
-                    is_call_free_expr(start) && is_call_free_expr(end)
+                    self.is_infallible_plain_operand(start) && self.is_infallible_plain_operand(end)
                 }
+                ForEachIter::SelfParts => false,
             },
-            V2Stmt::Expr { expr, .. } => self.expr_stmt_ignores_last_result(expr),
+            V2Stmt::Expr { expr, .. } => self.infallible_expr_stmt_ignores_last_result(expr),
             V2Stmt::Break { .. } | V2Stmt::Continue { .. } => {
                 self.jump_target_ignores_last_result(stmt)
             }
@@ -1416,7 +1425,7 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    fn expr_stmt_ignores_last_result(&self, expr: &V2Expr) -> bool {
+    fn infallible_expr_stmt_ignores_last_result(&self, expr: &V2Expr) -> bool {
         match expr {
             V2Expr::MethodCall {
                 receiver,
@@ -1424,17 +1433,11 @@ impl<'a> TreeLowerer<'a> {
                 args,
                 ..
             } => {
-                matches!(
-                    method.as_str(),
-                    "play_sound"
-                        | "set"
-                        | "clear"
-                        | "is_type"
-                        | "debit_funds"
-                        | "credit_funds"
-                        | "set_motive_change"
-                ) && is_call_free_expr(receiver)
-                    && args.iter().all(|a| is_call_free_expr(&a.value))
+                method == "play_sound"
+                    && matches!(receiver.as_ref(), V2Expr::Ident(_, n) if n == "me" || n == "self")
+                    && args
+                        .iter()
+                        .all(|a| self.is_infallible_plain_operand(&a.value))
             }
             V2Expr::Call {
                 span,
@@ -1444,28 +1447,10 @@ impl<'a> TreeLowerer<'a> {
             } if type_args.is_empty()
                 && !self.user_callable_named(callee, *span).unwrap_or(true) =>
             {
-                let V2Expr::Ident(_, name) = callee.as_ref() else {
-                    return false;
-                };
-                matches!(
-                    name.as_str(),
-                    "play_sound"
-                        | "stop_all_sounds"
-                        | "notify_out_of_idle"
-                        | "refresh"
-                        | "set_balloon"
-                        | "set_headline"
-                        | "manage_inventory"
-                        | "set_motive_change"
-                        | "action_string"
-                        | "test_object_type"
-                        | "can_afford"
-                        | "debit_funds"
-                        | "credit_funds"
-                        | "show_string"
-                        | "change_suit"
-                        | "breakpoint"
-                ) && args.iter().all(|a| is_call_free_expr(&a.value))
+                matches!(callee.as_ref(), V2Expr::Ident(_, name) if name == "play_sound")
+                    && args
+                        .iter()
+                        .all(|a| self.is_infallible_plain_operand(&a.value))
             }
             _ => false,
         }
@@ -1499,7 +1484,9 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    fn expr_starts_with_safe_test(&self, expr: &V2Expr) -> bool {
+    /// Whether `expr` begins with a non-constant, non-faulting condition node that overwrites
+    /// `last_result` without reading it, yielding, or running a callback.
+    pub(super) fn expr_starts_with_infallible_test(&self, expr: &V2Expr) -> bool {
         if self.try_eval_const_bool(expr).is_some() || self.try_fold_literal_cond(expr).is_some() {
             return false;
         }
@@ -1508,20 +1495,12 @@ impl<'a> TreeLowerer<'a> {
                 lhs,
                 op: V2BinOp::And | V2BinOp::Or,
                 ..
-            } => self.expr_starts_with_safe_test(lhs),
-            _ => self.leaf_ignores_last_result(expr),
-        }
-    }
-
-    /// Whether evaluating `expr` as a simple `.air` condition leaf overwrites `last_result`
-    /// with its first node without reading the prior `last_result`, yielding, or running a tree.
-    pub(super) fn leaf_ignores_last_result(&self, expr: &V2Expr) -> bool {
-        match expr {
+            } => self.expr_starts_with_infallible_test(lhs),
             V2Expr::Unary {
                 op: V2UnaryOp::Not,
                 inner,
                 ..
-            } => self.leaf_ignores_last_result(inner),
+            } => self.expr_starts_with_infallible_test(inner),
             V2Expr::Binary {
                 lhs,
                 op:
@@ -1534,70 +1513,55 @@ impl<'a> TreeLowerer<'a> {
                     | V2BinOp::FlagTest,
                 rhs,
                 ..
-            } => is_call_free_expr(lhs) && is_call_free_expr(rhs),
-            V2Expr::Ident(_, name) => matches!(
-                self.lookup_var(name),
-                Some(Binding::Local { .. } | Binding::BhavParam { .. } | Binding::AutonomousFlag)
-            ),
+            } => self.is_infallible_plain_operand(lhs) && self.is_infallible_plain_operand(rhs),
+            V2Expr::Ident(_, name) => matches!(self.lookup_var(name), Some(Binding::Local { .. })),
             V2Expr::MethodCall {
                 receiver,
                 method,
                 args,
                 ..
-            } if is_bitflag_predicate(method)
-                || matches!(method.as_str(), "is_type" | "debit_funds" | "credit_funds") =>
-            {
-                is_call_free_expr(receiver) && args.iter().all(|a| is_call_free_expr(&a.value))
-            }
-            V2Expr::Call {
-                span,
-                callee,
-                type_args,
-                args,
-            } if type_args.is_empty()
-                && !self.user_callable_named(callee, *span).unwrap_or(true) =>
-            {
-                matches!(
-                    callee.as_ref(),
-                    V2Expr::Ident(_, f)
-                        if matches!(
-                            f.as_str(),
-                            "expr"
-                                | "test_object_type"
-                                | "can_afford"
-                                | "debit_funds"
-                                | "credit_funds"
-                        )
-                ) && args.iter().all(|a| is_call_free_expr(&a.value))
+            } if is_bitflag_predicate(method) => {
+                self.is_infallible_plain_operand(receiver)
+                    && args
+                        .iter()
+                        .all(|a| self.is_infallible_plain_operand(&a.value))
             }
             _ => false,
         }
     }
 
-    fn is_non_global_assign_target(&self, expr: &V2Expr) -> bool {
+    /// Whether `expr` lowers directly to a single infallible `.air` operand (`sims-vm`
+    /// `memory.rs`: literals, `temp[0..8]`, `local`, `stack_obj`, `my.id`, or a typed
+    /// constant/enum/bitflag path) that never faults, runs callbacks, or emits setup statements.
+    fn is_infallible_plain_operand(&self, expr: &V2Expr) -> bool {
         match expr {
+            V2Expr::Int(_, _) | V2Expr::Bool(_, _) => true,
+            V2Expr::Unary {
+                op: V2UnaryOp::Neg,
+                inner,
+                ..
+            } => matches!(inner.as_ref(), V2Expr::Int(_, _)),
             V2Expr::Ident(_, name) => {
                 name == "stack_obj"
                     || matches!(
                         self.lookup_var(name),
-                        Some(Binding::Local { .. } | Binding::BhavParam { .. })
+                        Some(Binding::Local { .. } | Binding::ConstI16 { .. })
                     )
             }
             V2Expr::Index { base, index, .. } => {
-                if !is_call_free_expr(index) {
+                let V2Expr::Ident(_, name) = base.as_ref() else {
                     return false;
-                }
-                match base.as_ref() {
-                    V2Expr::Ident(_, name) => matches!(name.as_str(), "temp" | "param"),
-                    V2Expr::Field { base: owner, .. } => {
-                        matches!(owner.as_ref(), V2Expr::Ident(_, n) if n != "global")
-                    }
-                    _ => false,
-                }
+                };
+                let V2Expr::Int(_, idx) = index.as_ref() else {
+                    return false;
+                };
+                name == "temp" && (0..8).contains(idx)
             }
-            V2Expr::Field { base, .. } => {
-                matches!(base.as_ref(), V2Expr::Ident(_, n) if n != "global")
+            V2Expr::Field { base, field, .. } => {
+                matches!(base.as_ref(), V2Expr::Ident(_, owner) if matches!(owner.as_str(), "self" | "me" | "my"))
+                    && field == "id"
             }
+            V2Expr::Path(_, segs) => segs.len() >= 2,
             _ => false,
         }
     }
@@ -2006,61 +1970,80 @@ fn negated_cmp(op: V2BinOp) -> V2BinOp {
     }
 }
 
-/// Whether the lowered `.air` setup lines + condition `cond` for a short-circuit leaf overwrite
-/// `last_result` with their very first BHAV node without reading the prior `last_result`,
-/// yielding, or running another tree (matching `verify::live::overwrites_last_result_first`).
+/// Whether the lowered `.air` setup lines + condition `cond` for a short-circuit leaf are
+/// guaranteed to overwrite `last_result` with their first surviving BHAV node without reading
+/// the prior `last_result`, faulting, yielding, or running a callback.
+///
+/// Requires empty `setup` (so `opt` copy forwarding / dead-store elimination cannot remove a
+/// setup `let` and expose a faulting or callback-running instruction) and a single comparison
+/// whose operands are infallible (`sims-vm` `memory.rs`: literals, `temp[0..8]`, `stack_obj`,
+/// `my.id`, `my.data[0..72]`, or a frame local).
 fn air_leaf_ignores_last_result(setup: &str, cond: &str) -> bool {
-    for raw_line in setup.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        // Uninitialized `let x;` emits no instruction.
-        if line.starts_with("let ") && line.ends_with(';') && !line.contains('=') {
-            continue;
-        }
-        if line.contains('"') {
-            return false;
-        }
-        let is_store = (line.starts_with("let ") && line.contains(" = ")) || line.contains(" := ");
-        let writes_global_3 = line.starts_with("global[3]")
-            || line.starts_with("scope(6, 3)")
-            || line.starts_with("scope(6,3)");
-        return is_store && !writes_global_3 && mir::callees(line).all(|c| c == "scope");
-    }
-    let bare = cond.strip_prefix('!').unwrap_or(cond);
-    if bare.contains('"') {
+    if !setup.trim().is_empty() {
         return false;
     }
-    mir::callees(bare).all(|c| {
-        matches!(
-            c,
-            "scope"
-                | "test_object_type"
-                | "alter_budget"
-                | "test_sim_interacting_with"
-                | "distance"
-                | "old_relationship"
-        )
-    })
+    let mut bare = cond.strip_prefix('!').unwrap_or(cond).trim();
+    if let Some(rest) = bare.strip_prefix("expr(") {
+        let Some(close) = rest.find(')') else {
+            return false;
+        };
+        bare = rest[..close].trim();
+    }
+    if bare.contains('"') || bare.contains('(') {
+        return false;
+    }
+    for op in [" == ", " != ", " <= ", " >= ", " < ", " > ", " flag_test "] {
+        if let Some((lhs, rhs)) = bare.split_once(op) {
+            return is_infallible_air_operand(lhs.trim()) && is_infallible_air_operand(rhs.trim());
+        }
+    }
+    false
 }
 
-/// Whether `expr` contains no function/method calls, blocks, control flow, or division/modulo.
-fn is_call_free_expr(expr: &V2Expr) -> bool {
-    match expr {
-        V2Expr::Int(_, _)
-        | V2Expr::Bool(_, _)
-        | V2Expr::Ident(_, _)
-        | V2Expr::Path(_, _)
-        | V2Expr::Str(_, _) => true,
-        V2Expr::Unary { inner, .. } | V2Expr::Deref { inner, .. } => is_call_free_expr(inner),
-        V2Expr::Field { base, .. } => is_call_free_expr(base),
-        V2Expr::Index { base, index, .. } => is_call_free_expr(base) && is_call_free_expr(index),
-        V2Expr::Binary { lhs, op, rhs, .. } => {
-            !matches!(op, V2BinOp::Div | V2BinOp::Mod)
-                && is_call_free_expr(lhs)
-                && is_call_free_expr(rhs)
-        }
-        _ => false,
+/// Whether an `.air` operand token always resolves in `sims-vm/src/memory.rs` without faulting
+/// or running callbacks.
+fn is_infallible_air_operand(op: &str) -> bool {
+    if op.is_empty() {
+        return false;
     }
+    if op.parse::<i64>().is_ok()
+        || op
+            .strip_prefix("0x")
+            .or_else(|| op.strip_prefix("0X"))
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return true;
+    }
+    if op == "stack_obj" || op == "my.id" {
+        return true;
+    }
+    if let Some(idx) = op.strip_prefix("temp[").and_then(|s| s.strip_suffix(']')) {
+        return idx.parse::<usize>().is_ok_and(|n| n < 8);
+    }
+    if let Some(idx) = op
+        .strip_prefix("my.data[")
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        return idx.parse::<usize>().is_ok_and(|n| n < 72);
+    }
+    // Plain frame local identifier (`__v_*`, `slot_*`, etc.) — never `stack.*`, `my.*`,
+    // `global[...]`, `param[...]`, or `scope(...)`.
+    op.bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && op.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// `Some(idx)` when `expr` is `temp[idx]` with `idx in 0..8`.
+fn bare_temp_index(expr: &V2Expr) -> Option<i64> {
+    let V2Expr::Index { base, index, .. } = expr else {
+        return None;
+    };
+    let V2Expr::Ident(_, name) = base.as_ref() else {
+        return None;
+    };
+    let V2Expr::Int(_, idx) = index.as_ref() else {
+        return None;
+    };
+    (name == "temp" && (0..8).contains(idx)).then_some(*idx)
 }

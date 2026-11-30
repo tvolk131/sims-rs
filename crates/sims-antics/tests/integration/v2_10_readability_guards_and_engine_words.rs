@@ -827,6 +827,412 @@ object "V2.10 Last Result VM" {
             "gosub_found_action must observe last_result == true (bit 0x20 set) after `if !(temp[0] == 1) || temp[1] == 2 {{ break; }}`"
         );
     }
+
+    #[test]
+    fn round2_first_leaf_tail_condition_fault_paths_and_stmt_marks() {
+        use sims_content::Catalog;
+        use sims_formats::behavior::{Behavior, InteractionTable};
+        use sims_formats::saved_objects::{Frame, Interaction, Person, Slot as SavedSlot};
+        use sims_sim::{Object, World};
+        use sims_vm::{DEFINITION_WORDS, Interpreter, Library, Program, Status, Stream};
+        use std::collections::BTreeMap;
+
+        // 1 & 2 (High #1 & High #2): Live VM tests for:
+        //    - Tree 4300: leading BHAV call leaf `if observe(sim) || temp[1] == 2 { break; }`
+        //      inside `while !(temp[5] == 1)` (the loop test left `last_result = false`; `__cond`
+        //      sets `last_result = true` before entering `observe`).
+        //    - Tree 4301: `if helper(sim) && temp[6] == 9 { ... } temp[6] = 2;` where `helper` is
+        //      an inline TailCondition helper whose prefix loop breaks via a negated `||` before
+        //      `return observe(sim)` (must NOT inherit the caller's `temp[6] = 2` continuation!).
+        let vm_src = r#"
+object "V2.10 Round 2 VM" {
+    guid: 0x7E00_030C;
+
+    interaction "RunFound" {
+        run(sim) {
+            temp[7] = 1;
+            sleep(1);
+            return true;
+        }
+    }
+
+    #[bhav(id = 4310, label = "Observe")]
+    fn observe(sim: Sim) -> bool {
+        gosub_found_action();
+        return true;
+    }
+
+    fn helper(sim: Sim) -> bool {
+        while temp[5] == 0 {
+            if !(temp[0] == 1) || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        return observe(sim);
+    }
+
+    #[bhav(id = 4300, label = "LeadingCallLeaf")]
+    fn leading_call_leaf(sim: Sim) {
+        while !(temp[5] == 1) {
+            if observe(sim) || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        return true;
+    }
+
+    #[bhav(id = 4301, label = "TailConditionHelper")]
+    fn tail_condition_helper(sim: Sim) {
+        if helper(sim) && temp[6] == 9 {
+            temp[4] = 1;
+        }
+        temp[6] = 2;
+        return true;
+    }
+
+    // 3 (Medium #1): Potentially faulting operands (`stack_obj.attr[200]`) and copy-forwarded
+    //    `let` before `global[3]` must NOT use the direct `||` loop-jump path.
+    #[bhav(id = 4302, label = "FaultingLeaf")]
+    fn faulting_leaf(sim: Sim) {
+        while temp[5] == 0 {
+            if temp[0] == 1 || stack_obj.attr[200] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        temp[2] = 9;
+        return true;
+    }
+
+    #[bhav(id = 4303, label = "FaultingContinuation")]
+    fn faulting_continuation(sim: Sim) {
+        while temp[5] == 0 {
+            if !(temp[0] == 1) || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        stack_obj.attr[200] = 1;
+        return true;
+    }
+}
+"#;
+        let compiled =
+            compile_v2_source("synthetic.antics", vm_src, &PackResolverConfig::default())
+                .expect("compile Round 2 VM fixture");
+        // Both faulting-operand trees must retain the `__cond` fallback (locals >= 1).
+        assert!(
+            compiled.behaviors[&4302].locals >= 1,
+            "potentially faulting second leaf must retain __cond fallback"
+        );
+        assert!(
+            compiled.behaviors[&4303].locals >= 1,
+            "potentially faulting break continuation must retain __cond fallback"
+        );
+
+        let iff = Iff::parse(compiled.iff_bytes).expect("parse IFF");
+        let run_tree = |tree_id: u16| -> u32 {
+            let mut catalog = Catalog {
+                global: 0,
+                objects: Vec::new(),
+                by_guid: BTreeMap::new(),
+                semi_globals: BTreeMap::new(),
+                diagnostics: Vec::new(),
+            };
+            let mut lib = Library::default();
+            let mut obj_guid = 0u32;
+            for chunk in &iff.chunks {
+                let data = iff.data(chunk);
+                match &chunk.tag {
+                    b"BHAV" => {
+                        lib.behaviors
+                            .insert(chunk.id, Behavior::parse(data).expect("parse BHAV"));
+                        lib.names.insert(chunk.id, chunk.label.clone());
+                    }
+                    b"TTAB" => {
+                        lib.interactions
+                            .insert(chunk.id, InteractionTable::parse(data).ok());
+                    }
+                    b"OBJD" => {
+                        let mut words = [0i16; DEFINITION_WORDS];
+                        for (i, pair) in data
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .take(DEFINITION_WORDS)
+                            .enumerate()
+                        {
+                            words[i] = i16::from_le_bytes(*pair);
+                        }
+                        let guid =
+                            u32::from(words[14] as u16) | (u32::from(words[15] as u16) << 16);
+                        obj_guid = guid;
+                        lib.definitions.insert(chunk.id, words);
+                        lib.definition_order.push(chunk.id);
+                        let idx = catalog.objects.len();
+                        catalog.objects.push(sims_content::Object {
+                            guid,
+                            resource: 2,
+                            chunk: chunk.id,
+                            kind: words[9] as u16,
+                            master: words[10] as u16,
+                        });
+                        catalog.by_guid.insert(guid, idx);
+                    }
+                    _ => {}
+                }
+            }
+            let mut libraries = BTreeMap::from([(0, Library::default()), (2, lib)]);
+            let mut sim_lib = Library::default();
+            let sim_guid = 0x1111_2223u32;
+            let mut sim_words = [0i16; DEFINITION_WORDS];
+            sim_words[9] = 2;
+            sim_words[14] = sim_guid as u16 as i16;
+            sim_words[15] = (sim_guid >> 16) as i16;
+            sim_lib.definitions.insert(128, sim_words);
+            sim_lib.definition_order.push(128);
+            libraries.insert(1, sim_lib);
+            let sim_idx = catalog.objects.len();
+            catalog.objects.push(sims_content::Object {
+                guid: sim_guid,
+                resource: 1,
+                chunk: 128,
+                kind: 2,
+                master: 0,
+            });
+            catalog.by_guid.insert(sim_guid, sim_idx);
+
+            let program = Program {
+                global: 0,
+                libraries,
+                semi_globals: BTreeMap::from([(1, None), (2, None)]),
+                careers: None,
+                career_texts_end: true,
+                labels_hold_no_token: true,
+                zoning: BTreeMap::new(),
+                animations: Default::default(),
+                people: Default::default(),
+                icon_frames: None,
+                wardrobe: None,
+                ordered_wardrobe: None,
+                character_files: Default::default(),
+                expansions: 0,
+                characters: Default::default(),
+            };
+
+            let sim_id = 1u16;
+            let obj_id = 2u16;
+            let active = Interaction {
+                join: 0,
+                uid: 88,
+                caller: sim_id as i16,
+                target: obj_id as i16,
+                icon: obj_id as i16,
+                table_index: 0,
+                args: [0; 4],
+                priority: 2,
+                action: tree_id,
+                attenuation: 0.0,
+                flags: 0,
+            };
+            let idle = Interaction {
+                join: 0,
+                uid: 0,
+                caller: 0,
+                target: 0,
+                icon: 0,
+                table_index: -1,
+                args: [0; 4],
+                priority: 0,
+                action: 0,
+                attenuation: 0.0,
+                flags: 0,
+            };
+            let mut sim_data = vec![0i16; 72];
+            sim_data[11] = sim_id as i16;
+            sim_data[14] = -1;
+            sim_data[20] = 0;
+            let sim_obj = Object {
+                id: sim_id,
+                guid: sim_guid,
+                footprint: [0; 4],
+                position: [16, 16, 1],
+                unknown_short: 0,
+                attributes: vec![0; 8],
+                temps: vec![0; 8],
+                data: sim_data,
+                obsolete_word: 0,
+                stack_capacity_bytes: 512,
+                stack: vec![Frame {
+                    stack_object: obj_id as i16,
+                    tree: tree_id,
+                    node: 0,
+                    parameters: vec![0; 4],
+                    locals: vec![0; 8],
+                    primitive_state: 0,
+                    code_owner_type: 2,
+                }],
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![
+                    SavedSlot {
+                        unknown: 0,
+                        object: 0,
+                    };
+                    6
+                ],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: Some(Person {
+                    animation_events: 0,
+                    engaged: 0,
+                    appearance: Default::default(),
+                    accessories: Vec::new(),
+                    animations: Default::default(),
+                    routing_state: 0,
+                    floats: [0.0; 9],
+                    previous_motives: [0.0; 16],
+                    motives: [0.0; 16],
+                    data: vec![0i16; 256],
+                    routing_frames: 0,
+                    active,
+                    last: idle,
+                    queue: Vec::new(),
+                    object_uses: Vec::new(),
+                    motive_deltas: Vec::new(),
+                }),
+                registry_word: Some(0xffff),
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            };
+            let mut target_data = vec![0i16; 72];
+            target_data[11] = obj_id as i16;
+            target_data[14] = -1;
+            let target_obj = Object {
+                id: obj_id,
+                guid: obj_guid,
+                footprint: [0; 4],
+                position: [16, 16, 1],
+                unknown_short: 0,
+                attributes: vec![0; 8],
+                temps: vec![0; 8],
+                data: target_data,
+                obsolete_word: 0,
+                stack_capacity_bytes: 512,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: Vec::new(),
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: Some(0xffff),
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            };
+            let mut world = World::empty();
+            world.globals = vec![0; 64];
+            world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]);
+            world.objects.insert(sim_id, sim_obj);
+            world.objects.insert(obj_id, target_obj);
+
+            let vm = Interpreter::new(&program, &catalog, Stream::Lot);
+            let status = vm.turn(&mut world, sim_id, 1_000).expect("VM turn");
+            assert_eq!(
+                status,
+                Status::Yielded,
+                "tree {tree_id}: RunFound should yield"
+            );
+            let sim = &world.objects[&sim_id];
+            assert_eq!(
+                sim.temps[7], 1,
+                "tree {tree_id}: RunFound must have started"
+            );
+            let person = sim.person.as_ref().unwrap();
+            assert_eq!(person.last.uid, 88);
+            person.last.flags & 0x20
+        };
+
+        assert_ne!(
+            run_tree(4300),
+            0,
+            "High #1: leading BHAV call leaf must still enter with last_result == true (bit 0x20)"
+        );
+        assert_ne!(
+            run_tree(4301),
+            0,
+            "High #2: TailCondition helper prefix must not inherit caller's next_ignores_last_result"
+        );
+
+        // 4 (Low #1): Rejected outer `if true` must NOT hide valid inner `collapsible_if`.
+        let outer_true_src = r#"
+object "V2.10 Rejected Outer If" {
+    guid: 0x7E00_030D;
+    #[bhav(id = 4300)]
+    fn f() {
+        if true {
+            if temp[0] == 1 {
+                if temp[1] == 2 {
+                    if temp[2] == 3 {
+                        temp[3] = 4;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+}
+"#;
+        let diags = lint(outer_true_src);
+        let ci: Vec<_> = diags.iter().filter(|d| d.rule == COLLAPSIBLE_IF).collect();
+        assert_eq!(
+            ci.len(),
+            1,
+            "rejected outer `if true` must still report exactly 1 inner collapsible_if: {diags:#?}"
+        );
+        assert_eq!(
+            ci[0].line, 7,
+            "collapsible_if must point at `if temp[0] == 1` (line 7), not `if true` (line 6): {ci:#?}"
+        );
+
+        // 5 (Low #2): Committed transactional trial must rebase `stmt_marks` so context-dependent
+        //    diagnostics point at the `if` condition line, not the inner `break` line.
+        let inherit_span_src = r#"
+object "V2.10 Rebased Stmt Marks" {
+    guid: 0x7E00_030E;
+    #[bhav(id = 4300, context = inherit)]
+    fn f() {
+        temp[2] = 1;
+        while temp[3] == 0 {
+            if temp[0] == 1 || self.attr[0] == 2 {
+                break;
+            }
+            temp[3] = 1;
+        }
+        return true;
+    }
+}
+"#;
+        let err = compile_v2_source(
+            "synthetic.antics",
+            inherit_span_src,
+            &PackResolverConfig::default(),
+        )
+        .expect_err(
+            "context = inherit tree using self.attr[0] must fail with span on the `if` line",
+        );
+        let span = err.span.expect("diagnostic must carry a source span");
+        assert_eq!(
+            span.line, 8,
+            "rebased stmt_marks must report line 8 (`if temp[0] == 1 || self.attr[0] == 2`), not line 9 (`break;`): {err:?}"
+        );
+    }
 }
 
 mod behavioral_negation_flip {
