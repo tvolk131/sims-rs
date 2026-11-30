@@ -211,6 +211,44 @@ impl<'a> TreeLowerer<'a> {
                 .is_some_and(|c| self.lock_stack_cell(b) == Some(c))
     }
 
+    /// Whether evaluating `e` may leave `stack_obj` on another object: it assigns, borrows or
+    /// steps the cursor (directly or in a helper it runs), runs raw code that may write it, or
+    /// names a `&mut` alias of it. Moves the lowering puts back (a foreign read, an iteration)
+    /// do not count.
+    pub(super) fn expr_may_move_cursor(&self, e: &V2Expr) -> bool {
+        let mut ops = ExplicitStackOps {
+            assignments: true,
+            raw_writes: true,
+            ..Default::default()
+        };
+        ops.in_expr(e, self.env, &self.owner_module, self.in_object_scope)
+            || self.names_cursor_alias(e)
+    }
+
+    /// [`Self::expr_may_move_cursor`] for a statement list (nested bodies included).
+    pub(super) fn stmts_may_move_cursor(&self, stmts: &[V2Stmt]) -> bool {
+        let mut ops = ExplicitStackOps {
+            assignments: true,
+            raw_writes: true,
+            ..Default::default()
+        };
+        ops.in_stmts(stmts, self.env, &self.owner_module, self.in_object_scope)
+            || super::specialize::stmts_any(stmts, &|s| {
+                super::specialize::stmt_exprs(s)
+                    .into_iter()
+                    .any(|e| self.names_cursor_alias(e))
+            })
+    }
+
+    /// The `stack.*` cell `lval` stores into, if it is one (not `stack_obj` itself): a cell the
+    /// cursor selects when the store runs.
+    pub(super) fn stack_cell_store(lval: &LValue) -> Option<&str> {
+        match lval {
+            LValue::Direct { air, .. } if air != "stack_obj" && reads_stack_obj(air) => Some(air),
+            _ => None,
+        }
+    }
+
     /// Whether `e` names a `&mut` parameter bound to `stack_obj` itself: a helper it is passed
     /// to (or one `e` calls with it) may write through it, which moves the cursor where no
     /// scan of that helper's body can see it. A diverging branch (`V2Expr::Block`) is not
@@ -1262,7 +1300,7 @@ impl<'a> TreeLowerer<'a> {
         self.inline_call_stack.pop();
         res?;
         if needs_wrapper {
-            self.emit_cancel_propagation(false)?;
+            self.emit_cancel_propagation(None)?;
         }
         Ok(ret_val_local.map(|rv| {
             let vty = match ret_kind {

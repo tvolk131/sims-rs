@@ -183,11 +183,15 @@ pub(crate) fn names_stack_obj_as_target(text: &str) -> bool {
 ///
 /// Precision matters both ways: a missing restore leaves the exhaustion block on the wrong
 /// object, and a needless one replaces the iterator's false result, which the block may read.
+///
+/// Returns that, and whether one of the body's own `break`s (to the loop's own end) may leave
+/// `stack_obj` moved: after a `for ... else` whose `else` diverges, only those reach the code
+/// after the loop.
 pub(crate) fn body_may_leave_stack_obj_moved(
     body: &str,
     restore: &str,
     own_label: Option<&str>,
-) -> bool {
+) -> (bool, bool) {
     /// A path's state: `None` when no path reaches the point, else whether `stack_obj` may be
     /// moved there.
     type State = Option<bool>;
@@ -278,13 +282,16 @@ pub(crate) fn body_may_leave_stack_obj_moved(
         st
     }
     let Some(nodes) = parse_body(body) else {
-        return true;
+        return (true, true);
     };
     // The body's own loop (`own_label` names it, as its header outside `body` does): its
     // `continue`s reach the next pass.
     let mut exits = vec![target(own_label.map(str::to_owned), true)];
     let end = flow(&nodes, Some(false), restore, &mut exits);
-    end == Some(true) || exits[0].cont == Some(true)
+    (
+        end == Some(true) || exits[0].cont == Some(true),
+        exits[0].brk == Some(true),
+    )
 }
 
 pub(crate) fn writes_stack_obj_anywhere(nodes: &[Stmt]) -> bool {

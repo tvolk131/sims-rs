@@ -58,7 +58,9 @@ impl<'a> TreeLowerer<'a> {
         (cont && frame.continue_step.is_some())
             || (brk
                 && frame.restore_stack_on_break
-                && (self.has_self_obj_local || matches!(self.tree_ctx, TreeContext::ObjectSelf)))
+                && (frame.loop_saved_cursor.is_some()
+                    || self.has_self_obj_local
+                    || matches!(self.tree_ctx, TreeContext::ObjectSelf)))
     }
 
     pub(super) fn has_any_active_cleanups(&self) -> bool {
@@ -137,7 +139,8 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_continue_step(&step, None);
             }
         } else if self.cleanup_scopes[loop_idx].restore_stack_on_break {
-            self.emit_entry_stack_restore();
+            let saved = self.cleanup_scopes[loop_idx].loop_saved_cursor.clone();
+            self.emit_loop_stack_restore(saved.as_deref());
         }
         Ok(())
     }
@@ -242,7 +245,7 @@ impl<'a> TreeLowerer<'a> {
                 break;
             }
             if i > 0 && f.exit_restores_stack {
-                self.emit_restore_stack_obj(None);
+                self.emit_restore_stack_obj(f.loop_saved_cursor.as_deref());
             }
         }
         self.held_locks = saved_locks;
@@ -254,7 +257,8 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_continue_step(&step, Some(&air));
             }
         } else if frame.restore_stack_on_break {
-            self.emit_entry_stack_restore();
+            let saved = frame.loop_saved_cursor.clone();
+            self.emit_loop_stack_restore(saved.as_deref());
         }
         self.line(format!("{what} '{air};"));
         Ok(())
@@ -285,7 +289,12 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    pub(super) fn emit_cancel_propagation(&mut self, restore_stack: bool) -> Result<()> {
+    /// `restore_stack`: an object `for` loop's restore target ([`Self::emit_loop_stack_restore`])
+    /// when a cancellation out of it must put the cursor back.
+    pub(super) fn emit_cancel_propagation(
+        &mut self,
+        restore_stack: Option<Option<&str>>,
+    ) -> Result<()> {
         if self.in_defer() {
             return Ok(());
         }
@@ -298,8 +307,8 @@ impl<'a> TreeLowerer<'a> {
         self.line(format!("if {flag} != 0 {{"));
         self.em.indent();
         self.emit_cleanups_down_to(target_while)?;
-        if restore_stack {
-            self.emit_entry_stack_restore();
+        if let Some(saved) = restore_stack {
+            self.emit_loop_stack_restore(saved);
         }
         self.line("break;".to_owned());
         self.em.dedent();

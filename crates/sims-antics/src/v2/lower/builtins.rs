@@ -477,8 +477,8 @@ impl<'a> TreeLowerer<'a> {
         self.em.dedent();
         self.line("}".to_owned());
         res.and(pop_res)?;
-        self.emit_inline_fn_return_propagation(false)?;
-        self.emit_cancel_propagation(false)?;
+        self.emit_inline_fn_return_propagation(None)?;
+        self.emit_cancel_propagation(None)?;
         Ok(())
     }
 
@@ -595,24 +595,16 @@ impl<'a> TreeLowerer<'a> {
                 }
                 // The step runs after `n` is lowered: a cell of the stack object must still name
                 // the object the cursor held when it was borrowed.
-                if air != "stack_obj" && reads_stack_obj(&air) {
-                    let mut ops = ExplicitStackOps {
-                        assignments: true,
-                        raw_writes: true,
-                        ..Default::default()
-                    };
-                    let (env, owner, local) =
-                        (self.env, self.owner_module.clone(), self.in_object_scope);
-                    if ops.in_expr(&bound.value, env, &owner, local)
-                        || self.names_cursor_alias(&bound.value)
-                    {
-                        return Err(Error::at(
-                            bound.span,
-                            format!(
-                                "{fname}(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)"
-                            ),
-                        ));
-                    }
+                if air != "stack_obj"
+                    && reads_stack_obj(&air)
+                    && self.expr_may_move_cursor(&bound.value)
+                {
+                    return Err(Error::at(
+                        bound.span,
+                        format!(
+                            "{fname}(&mut x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)"
+                        ),
+                    ));
                 }
                 let (n, n_ty) = self.lower_value_expr(&bound.value)?;
                 if !i16_like(&n_ty) {
@@ -672,6 +664,17 @@ impl<'a> TreeLowerer<'a> {
                     return Err(Error::at(
                         span,
                         "random_into(x, n) expects 2 positional arguments",
+                    ));
+                }
+                // `x` comes first: a cell of the stack object names the object the cursor holds
+                // before `n` runs, so a range that may move the cursor is refused.
+                if self.expr_may_move_cursor(&range.value)
+                    && let Ok(lval) = self.resolve_lvalue(&dst.value)
+                    && Self::stack_cell_store(&lval).is_some()
+                {
+                    return Err(Error::at(
+                        range.span,
+                        "random_into(x, n): 'n' may move 'stack_obj', which 'x' is a cell of (compute 'n' into a local first)",
                     ));
                 }
                 let (mut range_air, range_ty) = self.lower_value_expr(&range.value)?;

@@ -91,6 +91,15 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// Puts back the cursor an object `for` loop started on: `saved` when the loop recorded it
+    /// (the tree may have moved it off the entry object), else the entry object.
+    pub(super) fn emit_loop_stack_restore(&mut self, saved: Option<&str>) {
+        match saved {
+            Some(saved) => self.stack_op(mir::StackObjOp::Set(saved)),
+            None => self.emit_entry_stack_restore(),
+        }
+    }
+
     pub(super) fn emit_entry_stack_restore(&mut self) {
         if self.has_self_obj_local {
             self.stack_op(mir::StackObjOp::Set(mir::SELF_OBJ));
