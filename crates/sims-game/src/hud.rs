@@ -2530,6 +2530,18 @@ impl Hud {
         self.dialog_state.dragging_entry.is_some()
     }
 
+    /// Whether any HUD control currently holds left-button press or drag capture.
+    pub fn has_pointer_capture(&self) -> bool {
+        self.dragging_slider.is_some()
+            || self.dialog_state.dragging_entry.is_some()
+            || self.dialog_state.pressed_button.is_some()
+            || self.pressed_options_action.is_some()
+            || self.pressed_saves_button
+            || self.pressed_coop_button
+            || self.camera_panel.pressed().is_some()
+            || self.non_modal_press
+    }
+
     /// Updates a captured `cTSWinTextEdit2` mouse-drag selection (`0x5f27ae..0x5f2887`).
     pub fn drag_dialog_entry(&mut self, point: [i32; 2]) -> bool {
         let Some(layout) = self.dialog.as_ref() else {
@@ -4139,6 +4151,53 @@ impl Hud {
             && !hud::in_options_panel(&self.items, point)
             && self.dismiss_options_help();
         moved_for_pie || dragged || hovered_changed || dismissed_live || dismissed_options
+    }
+
+    /// Clears transient pointer hover state (hovered control, card highlight,
+    /// camera-strip hover, and any armed portrait tooltip) without dismissing
+    /// open help balloons — used when a right-click camera drag starts.
+    pub fn clear_hover(&mut self) -> bool {
+        let pointer = self.controls.pointer.take();
+        let cam_hovered = self.camera_panel.hovered().is_some();
+        self.camera_panel.clear_hover();
+        self.portrait_tip = None;
+        let Some(point) = pointer else {
+            return cam_hovered;
+        };
+        let [x, y] = point;
+        let over_button = self
+            .dialog
+            .as_ref()
+            .is_some_and(|l| l.buttons.iter().any(|b| b.contains(x, y)));
+        let over_menu = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| m.hovered(point).1.is_some());
+        let over_buy = self
+            .buy_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y));
+        let over_build = self
+            .build_layout
+            .widgets
+            .iter()
+            .any(|w| w.rect.contains(x, y))
+            || self
+                .build_layout
+                .subtools
+                .iter()
+                .any(|w| w.rect.contains(x, y));
+        let over_saves = self.saves_button_rect.is_some_and(|r| r.contains(x, y))
+            || self.coop_button_rect.is_some_and(|r| r.contains(x, y));
+        cam_hovered
+            || hud::hovered(&self.items, Some(point)).is_some()
+            || hud::lit_relation(&self.items, Some(point)).is_some()
+            || over_button
+            || over_menu
+            || over_buy
+            || over_build
+            || over_saves
     }
 
     /// The pointer left the window: no button is hovered, no name shows, and

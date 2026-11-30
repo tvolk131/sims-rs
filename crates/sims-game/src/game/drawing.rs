@@ -231,7 +231,9 @@ impl Game {
         let sell = self.buy_sell_info();
         let tool = self.cutaway_tool();
         self.view.camera.focus.tool = tool;
-        if tool.is_some() {
+        if self.camera_dragging {
+            self.view.camera.focus.pointer = None;
+        } else if tool.is_some() {
             self.view.camera.focus.pointer = self.pointer.filter(|&point| !self.over_panel(point));
         }
         self.people.set_pointed(self.pointed_person());
@@ -275,6 +277,8 @@ impl Game {
         );
         let lot_hit = self.lot_cache.last_hit();
         self.drawn_camera = self.view.camera;
+        self.drawn_restore_generation = self.restore_generation;
+        self.drag_pan_unrendered = false;
         if self
             .lot_cache
             .last_lot_depth()

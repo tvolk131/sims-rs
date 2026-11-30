@@ -632,6 +632,10 @@ impl CameraPanel {
         self.pressed
     }
 
+    pub fn clear_hover(&mut self) {
+        self.hovered = None;
+    }
+
     pub fn clear_pointer(&mut self) {
         self.hovered = None;
         self.pressed = None;
@@ -1158,5 +1162,24 @@ mod tests {
         let ql = CameraHelp::QualitySettings.balloon_text(&strings);
         assert_eq!(ql.title, "Quality");
         assert_eq!(ql.pictures, [Some(Picture::Image(id::POPUP_QUALITY)), None]);
+    }
+
+    #[test]
+    fn clear_hover_preserves_pressed_capture() {
+        let art = Art::default();
+        let strings = CameraStrings::default();
+        let state = CameraState::default();
+        let strip = CameraPanel::strip_rect([800, 600]);
+        let layout = CameraLayout::compute(strip, &state, &strings, &art);
+        let btn = layout.button(CameraButton::Large).unwrap().rect;
+        let mut panel = CameraPanel::new();
+        panel.hover(btn.x + 4, btn.y + 4, strip, &state, &strings, &art);
+        assert!(panel.press(btn.x + 4, btn.y + 4, strip, &state, &strings, &art));
+        assert_eq!(panel.hovered(), Some(CameraButton::Large));
+        assert_eq!(panel.pressed(), Some(CameraButton::Large));
+
+        panel.clear_hover();
+        assert_eq!(panel.hovered(), None);
+        assert_eq!(panel.pressed(), Some(CameraButton::Large));
     }
 }

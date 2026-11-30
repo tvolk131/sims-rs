@@ -15,6 +15,7 @@ impl Game {
     /// Opens the Host / Join Co-op Lobby dialog on `tab` (defaulting to Host
     /// if offline/hosting or Join if currently a client).
     pub fn open_coop_lobby(&mut self, tab: Option<LobbyTab>) {
+        let _ = self.release_background_captures();
         let target_tab = tab.unwrap_or(if self.coop.is_peer() {
             LobbyTab::Join
         } else {
@@ -837,6 +838,7 @@ impl Game {
         self.reached = None;
         self.listed = None;
         self.highlighted = None;
+        self.camera_dragging = false;
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;

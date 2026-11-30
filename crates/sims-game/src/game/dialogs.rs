@@ -619,7 +619,7 @@ impl Game {
     /// viewport in any mode with no modal dialog or pie menu open. Returns
     /// whether the camera moved or the follow ended.
     pub fn edge_scroll(&mut self, elapsed_us: u64) -> bool {
-        if self.edge_scroll_blocked() {
+        if self.camera_dragging || self.edge_scroll_blocked() {
             self.edge_scroll_rem = None;
             return false;
         }
@@ -759,7 +759,7 @@ impl Game {
     /// mode) or Live pointer following after pointer movement or edge scrolling.
     pub(super) fn refresh_mode_hover(&mut self, point: [i32; 2]) -> bool {
         if self.hud.controls.mode == Mode::Buy {
-            if !self.hud.covers(point) || self.buy_dragging.is_some() {
+            if !self.over_panel(point) || self.buy_dragging.is_some() {
                 self.hover_buy(point)
             } else {
                 self.hide_buy_cursor()
@@ -769,12 +769,12 @@ impl Game {
                 || self.buy_cursor.is_some()
                 || self.coop_buy_preview.is_some()
             {
-                if !self.hud.covers(point) || self.buy_dragging.is_some() {
+                if !self.over_panel(point) || self.buy_dragging.is_some() {
                     self.hover_buy(point)
                 } else {
                     self.hide_buy_cursor()
                 }
-            } else if !self.hud.covers(point) {
+            } else if !self.over_panel(point) {
                 self.hover_build(point)
             } else if self.build_drag.is_none() {
                 self.hide_build_cursor()

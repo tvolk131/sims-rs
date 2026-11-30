@@ -915,6 +915,30 @@ impl Session {
         }
     }
 
+    fn hover(&mut self, point: [i32; 2]) -> bool {
+        match self {
+            Self::Starting(_) => false,
+            Self::Standalone { game, .. } => game.hover(point),
+            Self::Shell(shell) => shell.hover(point),
+        }
+    }
+
+    fn leave(&mut self) -> bool {
+        match self {
+            Self::Starting(_) => false,
+            Self::Standalone { game, .. } => game.leave(),
+            Self::Shell(shell) => shell.leave(),
+        }
+    }
+
+    fn release_outside_redraw(&mut self) -> bool {
+        match self {
+            Self::Starting(_) => false,
+            Self::Standalone { game, .. } => game.release_outside().redraw,
+            Self::Shell(shell) => shell.release_outside().redraw,
+        }
+    }
+
     fn persist_options(&mut self) {
         match self {
             Self::Starting(_) => {}
@@ -959,6 +983,11 @@ struct App {
     /// release coordinates (`0x5f62ba..0x5f62de`).
     last_cursor: Option<PhysicalPosition<f64>>,
     drag: Option<PhysicalPosition<f64>>,
+    /// Whether this session currently owns an accepted left-button press so
+    /// orphaned left releases (from presses swallowed during right-drag or
+    /// across screen/lot transitions) are ignored and held left captures block
+    /// starting a right-click camera drag.
+    left_pressed: bool,
     last_left_press: Option<(Instant, [i32; 2])>,
     wake_clock: WakeClock,
     dirty: bool,
@@ -1140,6 +1169,39 @@ impl App {
         self.drag.is_some() || self.session.is_actively_interacting()
     }
 
+    fn camera_drag_allowed(&self) -> bool {
+        !self.left_pressed
+            && !self.session.has_dialog()
+            && !self.session.coop_lobby_open()
+            && self.session.game().is_some_and(Game::can_camera_drag)
+    }
+
+    fn cancel_camera_drag(&mut self) -> bool {
+        self.drag = None;
+        self.session
+            .game_mut()
+            .is_some_and(|g| g.set_camera_dragging(false))
+    }
+
+    /// Reconciles host right-drag ownership against screen/lot generation
+    /// changes, in-game cancellation (e.g. co-op snapshot restore), and
+    /// current drag eligibility.
+    fn reconcile_camera_drag(&mut self) -> bool {
+        let was_dragging = self.drag.is_some();
+        if self.session.screen_kind() != self.last_screen
+            || self.current_lot_generation() != self.last_lot_generation
+        {
+            self.drain_shell_audio();
+        }
+        if self.drag.is_some()
+            && (!self.session.game().is_some_and(Game::camera_dragging)
+                || !self.camera_drag_allowed())
+        {
+            return self.cancel_camera_drag() || was_dragging;
+        }
+        was_dragging && self.drag.is_none()
+    }
+
     fn window_drawable(&self) -> bool {
         self.window
             .as_ref()
@@ -1254,7 +1316,8 @@ impl App {
                 self.send_sound(sound::Input::Events(vec![sims_audio::SoundEvent::StopAll]));
             }
             self.sound_feed.reset_for_lot();
-            self.drag = None;
+            let _ = self.cancel_camera_drag();
+            self.left_pressed = false;
             self.printed = 0;
             self.reported = false;
             self.wake_clock.reset(Instant::now());
@@ -1288,7 +1351,10 @@ impl App {
         }
     }
 
-    fn slider_release_point(&mut self) -> Option<[i32; 2]> {
+    fn slider_release_point_in(
+        &mut self,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) -> Option<[i32; 2]> {
         let scale = self.scale.get();
         #[cfg(target_os = "macos")]
         if let Some(window) = self.window.as_ref()
@@ -1296,12 +1362,10 @@ impl App {
         {
             return Some(point);
         }
-        if let Some(point) = self.live_point() {
+        if let Some(point) = self.live_point_in(window_size) {
             return Some(point);
         }
-        self.window
-            .as_ref()
-            .and_then(|w| unclamped_canvas_point(self.last_cursor?, w.inner_size(), scale))
+        window_size.and_then(|size| unclamped_canvas_point(self.last_cursor?, size, scale))
     }
 
     fn sync_size(&mut self, size: winit::dpi::PhysicalSize<u32>) {
@@ -1311,27 +1375,23 @@ impl App {
             match canvas_point(cursor, size, scale) {
                 None => {
                     self.cursor = None;
-                    let _ = match &mut self.session {
-                        Session::Starting(_) => false,
-                        Session::Standalone { game, .. } => game.leave(),
-                        Session::Shell(shell) => shell.leave(),
-                    };
+                    let _ = self.cancel_camera_drag();
+                    let _ = self.session.leave();
                 }
                 Some(point) if resized && self.drag.is_none() => {
-                    let _ = match &mut self.session {
-                        Session::Starting(_) => false,
-                        Session::Standalone { game, .. } => game.hover(point),
-                        Session::Shell(shell) => shell.hover(point),
-                    };
+                    let _ = self.session.hover(point);
                 }
                 Some(_) => {}
             }
         }
     }
 
-    fn live_point(&mut self) -> Option<[i32; 2]> {
+    fn live_point_in(
+        &mut self,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) -> Option<[i32; 2]> {
         let scale = self.scale.get();
-        let size = self.window.as_ref()?.inner_size();
+        let size = window_size?;
         if let Some(canvas) = canvas_size(size, scale) {
             self.session.resize(canvas);
         }
@@ -1341,6 +1401,11 @@ impl App {
             self.cursor = None;
         }
         point
+    }
+
+    fn live_point(&mut self) -> Option<[i32; 2]> {
+        let size = self.window.as_ref().map(|w| w.inner_size());
+        self.live_point_in(size)
     }
 
     /// Moves the pointer where the game asks, as the original moves it
@@ -1483,11 +1548,7 @@ impl App {
         ok
     }
 
-    fn handle_standalone_outcome(
-        &mut self,
-        event_loop: &ActiveEventLoop,
-        outcome: sims_game::game::Outcome,
-    ) {
+    fn handle_standalone_outcome_inner(&mut self, outcome: sims_game::game::Outcome) -> bool {
         self.persist_options();
         self.changed(outcome.redraw, true);
         self.move_pointer();
@@ -1533,11 +1594,22 @@ impl App {
         }
         if outcome.quit && saved_ok {
             self.shutdown_session();
+            return true;
+        }
+        false
+    }
+
+    fn handle_standalone_outcome(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        outcome: sims_game::game::Outcome,
+    ) {
+        if self.handle_standalone_outcome_inner(outcome) {
             event_loop.exit();
         }
     }
 
-    fn handle_shell_outcome(&mut self, event_loop: &ActiveEventLoop, outcome: ShellOutcome) {
+    fn handle_shell_outcome_inner(&mut self, outcome: ShellOutcome) -> bool {
         self.drain_shell_audio();
         self.changed(outcome.redraw, true);
         self.move_pointer();
@@ -1546,6 +1618,13 @@ impl App {
         }
         if outcome.quit {
             self.shutdown_session();
+            return true;
+        }
+        false
+    }
+
+    fn handle_shell_outcome(&mut self, event_loop: &ActiveEventLoop, outcome: ShellOutcome) {
+        if self.handle_shell_outcome_inner(outcome) {
             event_loop.exit();
         }
     }
@@ -1752,6 +1831,10 @@ impl App {
             return;
         }
         let (clock_us, step_us) = self.wake_clock.elapsed_us(now);
+        self.tick_session(now, clock_us, step_us);
+    }
+
+    fn tick_session(&mut self, now: Instant, clock_us: u64, step_us: u64) {
         self.drain_shell_audio();
         let shell_modal_open = matches!(
             &self.session,
@@ -1763,14 +1846,16 @@ impl App {
         if let Some(game) = self.session.game_mut() {
             game.set_shell_modal(shell_modal_open);
         }
+        let cancelled_drag = self.reconcile_camera_drag();
         if shell_modal_open {
             if let Some(game) = self.session.game_mut() {
                 game.end_edge_scroll();
             }
-            let mut redraw = match &mut self.session {
-                Session::Shell(shell) => shell.tick_shell(clock_us),
-                Session::Standalone { .. } | Session::Starting(_) => false,
-            };
+            let mut redraw = cancelled_drag
+                || match &mut self.session {
+                    Session::Shell(shell) => shell.tick_shell(clock_us),
+                    Session::Standalone { .. } | Session::Starting(_) => false,
+                };
             // Keep co-op lockstep & peer ACKs running beneath presentation
             // modals (Save Manager / Photo Album) so neither side stalls.
             if let Some(game) = self.session.game_mut()
@@ -1787,6 +1872,7 @@ impl App {
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_coop_restage();
             }
+            redraw |= self.reconcile_camera_drag();
             self.changed(redraw, false);
             return;
         }
@@ -1799,7 +1885,8 @@ impl App {
                 }
                 Session::Standalone { .. } | Session::Starting(_) => (false, false),
             };
-            self.changed(redraw, interactive);
+            let reconciled = self.reconcile_camera_drag();
+            self.changed(redraw || reconciled, interactive);
             return;
         };
 
@@ -1809,7 +1896,11 @@ impl App {
         });
         self.wake_clock.finish(now, Instant::now(), capped);
         let asking_now = game.asking().is_some() || game.asking_special_panel().is_some();
-        let mut redraw = ran > 0 || (!waited && asking_now);
+        let mut redraw = cancelled_drag || ran > 0 || (!waited && asking_now);
+        if self.drag.is_some() && (!game.camera_dragging() || !game.can_camera_drag()) {
+            self.drag = None;
+            redraw |= game.set_camera_dragging(false);
+        }
         let scrolled = if self.drag.is_none() {
             game.edge_scroll(clock_us)
         } else {
@@ -1874,10 +1965,248 @@ impl App {
             game.show_notice("Co-op", msg);
             redraw = true;
         }
+        redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations
         // use display-refresh cadence, while pure simulation ticks / plumb-bob spin /
         // pause blink are passive (60 FPS cap).
         self.changed(redraw, scrolled || pie_anim || ui_anim || panning);
+    }
+
+    fn handle_focus_change(&mut self, focused: bool) {
+        if !focused {
+            if self.drag.is_some() {
+                let changed = self.cancel_camera_drag();
+                self.changed(changed, false);
+            }
+            let was_left_pressed = std::mem::take(&mut self.left_pressed);
+            let help_open = self
+                .session
+                .game()
+                .is_some_and(|g| g.help_dialog().is_some());
+            if was_left_pressed || help_open {
+                let changed = self.session.release_outside_redraw();
+                self.changed(changed, false);
+            }
+        }
+        if focused {
+            self.refresh_monitor_rate();
+            if let Session::Shell(shell) = &mut self.session
+                && shell.refresh_importable_families()
+            {
+                self.changed(true, true);
+            }
+        }
+        if let Some(focused) = self.focus_filter.filter(focused) {
+            let sound_rc = Rc::clone(&self.sound);
+            if let Some(game) = self.session.game_mut() {
+                if self
+                    .sound_feed
+                    .set_focused(focused, game, |input| sound_rc.borrow().send(input))
+                {
+                    self.wake_clock.reset(Instant::now());
+                    self.changed(true, true);
+                }
+            } else {
+                self.sound_feed
+                    .set_shell_focused(focused, |input| sound_rc.borrow().send(input));
+            }
+        }
+    }
+
+    fn handle_mouse_input(
+        &mut self,
+        button: MouseButton,
+        state: ElementState,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) -> bool {
+        match (button, state) {
+            (MouseButton::Left, ElementState::Pressed) => {
+                if self.reconcile_camera_drag() {
+                    self.changed(true, true);
+                }
+                if self.drag.is_some() || matches!(self.session, Session::Starting(_)) {
+                    return false;
+                }
+                if let Some(point) = self.live_point_in(window_size) {
+                    self.left_pressed = true;
+                    let now = Instant::now();
+                    let is_double = self.last_left_press.is_some_and(|(prev_t, prev_p)| {
+                        let dx = point[0] - prev_p[0];
+                        let dy = point[1] - prev_p[1];
+                        now.saturating_duration_since(prev_t) <= DOUBLE_CLICK_WINDOW
+                            && dx * dx + dy * dy <= DOUBLE_CLICK_DISTANCE_SQ
+                    });
+                    self.last_left_press = if is_double { None } else { Some((now, point)) };
+                    match &mut self.session {
+                        Session::Starting(_) => {}
+                        Session::Standalone { game, .. } => {
+                            let mut out = game.press(point);
+                            if is_double && game.double_click(point) {
+                                out.redraw = true;
+                            }
+                            return self.handle_standalone_outcome_inner(out);
+                        }
+                        Session::Shell(shell) => {
+                            let out = if is_double && shell.screen() == ScreenKind::FamilyBin {
+                                shell.double_click(point)
+                            } else {
+                                // Only this press, if it reaches the
+                                // lot, names a portrait to follow.
+                                if let Some(g) = shell.game_mut() {
+                                    g.forget_pressed_portrait();
+                                }
+                                let out = shell.press(point);
+                                let word = is_double
+                                    && shell.game_mut().is_some_and(|g| g.double_click(point));
+                                if word {
+                                    let quit = self.handle_shell_outcome_inner(out);
+                                    self.changed(true, true);
+                                    return quit;
+                                }
+                                out
+                            };
+                            return self.handle_shell_outcome_inner(out);
+                        }
+                    }
+                }
+            }
+            (MouseButton::Left, ElementState::Released) => {
+                let reconciled = self.reconcile_camera_drag();
+                if !self.left_pressed {
+                    if reconciled {
+                        self.changed(true, false);
+                    }
+                    return false;
+                }
+                self.left_pressed = false;
+                let dragging_slider = self.session.game().is_some_and(Game::dragging_slider);
+                let point = if dragging_slider {
+                    self.slider_release_point_in(window_size)
+                } else {
+                    self.live_point_in(window_size)
+                };
+                match &mut self.session {
+                    Session::Starting(_) => {}
+                    Session::Standalone { game, .. } => {
+                        let out = match point {
+                            Some(pt) => game.release(pt),
+                            None => game.release_outside(),
+                        };
+                        return self.handle_standalone_outcome_inner(out);
+                    }
+                    Session::Shell(shell) => {
+                        let out = match point {
+                            Some(pt) => shell.release(pt),
+                            None => shell.release_outside(),
+                        };
+                        return self.handle_shell_outcome_inner(out);
+                    }
+                }
+            }
+            (MouseButton::Right, ElementState::Pressed) => {
+                let reconciled = self.reconcile_camera_drag();
+                if self.drag.is_none()
+                    && self.camera_drag_allowed()
+                    && let Some(pos) = self.live_point_in(window_size).and(self.cursor)
+                {
+                    self.drag = Some(pos);
+                    let started = self
+                        .session
+                        .game_mut()
+                        .is_some_and(|g| g.set_camera_dragging(true));
+                    self.changed(reconciled || started, true);
+                } else if reconciled {
+                    self.changed(true, true);
+                }
+            }
+            (MouseButton::Right, ElementState::Released) => {
+                let cancelled = self.reconcile_camera_drag();
+                if self.drag.is_none() {
+                    self.changed(cancelled, false);
+                    return false;
+                }
+                let mut redraw = self.cancel_camera_drag();
+                let pt = self.live_point_in(window_size);
+                redraw |= match pt {
+                    Some(p) => self.session.hover(p),
+                    None => self.session.leave(),
+                };
+                self.changed(redraw, true);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn handle_cursor_left(&mut self) {
+        self.cursor = None;
+        let mut redraw = self.cancel_camera_drag();
+        redraw |= self.session.leave();
+        self.changed(redraw, true);
+    }
+
+    fn handle_cursor_moved(
+        &mut self,
+        position: PhysicalPosition<f64>,
+        window_size: Option<winit::dpi::PhysicalSize<u32>>,
+    ) {
+        self.last_cursor = Some(position);
+        let mut redraw = self.reconcile_camera_drag();
+        let scale = self.scale.get();
+        let (point, unclamped) = window_size
+            .map(|size| {
+                if let Some(canvas) = canvas_size(size, scale) {
+                    self.session.resize(canvas);
+                }
+                (
+                    canvas_point(position, size, scale),
+                    unclamped_canvas_point(position, size, scale),
+                )
+            })
+            .unwrap_or((None, None));
+        if let Some(point) = point {
+            self.cursor = Some(position);
+            if self.drag.is_none() {
+                redraw |= self.session.hover(point);
+            }
+        } else {
+            self.cursor = None;
+            redraw |= self.cancel_camera_drag();
+            redraw |= self.session.leave();
+            if let Some(game) = self.session.game_mut() {
+                if game.help_dialog().is_some()
+                    && let Some(point) = unclamped
+                {
+                    redraw |= game.hover(point);
+                }
+                if game.dragging_slider()
+                    && let Some([x, _]) = unclamped
+                {
+                    redraw |= game.drag_slider(x);
+                }
+                if game.dragging_dialog_entry()
+                    && let Some(pt) = unclamped
+                {
+                    redraw |= game.drag_dialog_entry(pt);
+                }
+            }
+        }
+        if let Some(start) = self.drag {
+            let scale = f64::from(self.scale.get().max(1));
+            let dx = ((position.x - start.x) / scale) as i32;
+            let dy = ((position.y - start.y) / scale) as i32;
+            if dx != 0 || dy != 0 {
+                self.drag = Some(PhysicalPosition::new(
+                    start.x + f64::from(dx) * scale,
+                    start.y + f64::from(dy) * scale,
+                ));
+                redraw |= self
+                    .session
+                    .game_mut()
+                    .is_some_and(|g| g.apply(Move::Scroll([dx, dy])));
+            }
+        }
+        self.changed(redraw, true);
     }
 
     fn redraw(&mut self) {
@@ -2358,36 +2687,7 @@ impl ApplicationHandler for App {
                 event_loop.exit();
             }
             WindowEvent::Focused(focused) => {
-                if !focused
-                    && let Some(game) = self.session.game_mut()
-                    && game.help_dialog().is_some()
-                {
-                    let changed = game.release_outside().redraw;
-                    self.changed(changed, false);
-                }
-                if focused {
-                    self.refresh_monitor_rate();
-                    if let Session::Shell(shell) = &mut self.session
-                        && shell.refresh_importable_families()
-                    {
-                        self.changed(true, true);
-                    }
-                }
-                if let Some(focused) = self.focus_filter.filter(focused) {
-                    let sound_rc = Rc::clone(&self.sound);
-                    if let Some(game) = self.session.game_mut() {
-                        if self
-                            .sound_feed
-                            .set_focused(focused, game, |input| sound_rc.borrow().send(input))
-                        {
-                            self.wake_clock.reset(Instant::now());
-                            self.changed(true, true);
-                        }
-                    } else {
-                        self.sound_feed
-                            .set_shell_focused(focused, |input| sound_rc.borrow().send(input));
-                    }
-                }
+                self.handle_focus_change(focused);
             }
             WindowEvent::RedrawRequested => self.redraw(),
             WindowEvent::Moved(_) => {
@@ -3146,183 +3446,18 @@ impl ApplicationHandler for App {
                     self.changed(redraw, true);
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                (MouseButton::Left, ElementState::Pressed) => {
-                    if let Some(point) = self.live_point() {
-                        let now = Instant::now();
-                        let is_double = self.last_left_press.is_some_and(|(prev_t, prev_p)| {
-                            let dx = point[0] - prev_p[0];
-                            let dy = point[1] - prev_p[1];
-                            now.saturating_duration_since(prev_t) <= DOUBLE_CLICK_WINDOW
-                                && dx * dx + dy * dy <= DOUBLE_CLICK_DISTANCE_SQ
-                        });
-                        self.last_left_press = if is_double { None } else { Some((now, point)) };
-                        match &mut self.session {
-                            Session::Starting(_) => {}
-                            Session::Standalone { game, .. } => {
-                                let mut out = game.press(point);
-                                if is_double && game.double_click(point) {
-                                    out.redraw = true;
-                                }
-                                self.handle_standalone_outcome(event_loop, out);
-                            }
-                            Session::Shell(shell) => {
-                                let out = if is_double && shell.screen() == ScreenKind::FamilyBin {
-                                    shell.double_click(point)
-                                } else {
-                                    // Only this press, if it reaches the
-                                    // lot, names a portrait to follow.
-                                    if let Some(g) = shell.game_mut() {
-                                        g.forget_pressed_portrait();
-                                    }
-                                    let out = shell.press(point);
-                                    let word = is_double
-                                        && shell.game_mut().is_some_and(|g| g.double_click(point));
-                                    if word {
-                                        self.handle_shell_outcome(event_loop, out);
-                                        self.changed(true, true);
-                                        return;
-                                    }
-                                    out
-                                };
-                                self.handle_shell_outcome(event_loop, out);
-                            }
-                        }
-                    }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let size = self.window.as_ref().map(|w| w.inner_size());
+                if self.handle_mouse_input(button, state, size) {
+                    event_loop.exit();
                 }
-                (MouseButton::Left, ElementState::Released) => {
-                    let dragging_slider = self.session.game().is_some_and(Game::dragging_slider);
-                    let point = if dragging_slider {
-                        self.slider_release_point()
-                    } else {
-                        self.live_point()
-                    };
-                    match &mut self.session {
-                        Session::Starting(_) => {}
-                        Session::Standalone { game, .. } => {
-                            let out = match point {
-                                Some(pt) => game.release(pt),
-                                None => game.release_outside(),
-                            };
-                            self.handle_standalone_outcome(event_loop, out);
-                        }
-                        Session::Shell(shell) => {
-                            let out = match point {
-                                Some(pt) => shell.release(pt),
-                                None => shell.release_outside(),
-                            };
-                            self.handle_shell_outcome(event_loop, out);
-                        }
-                    }
-                }
-                (MouseButton::Right, ElementState::Pressed) => {
-                    if self.session.game().is_some()
-                        && !self.session.has_dialog()
-                        && !self.session.coop_lobby_open()
-                    {
-                        self.drag = self.live_point().and(self.cursor);
-                    }
-                }
-                (MouseButton::Right, ElementState::Released) => {
-                    self.drag = None;
-                    let pt = self.live_point();
-                    let redraw = match (&mut self.session, pt) {
-                        (Session::Starting(_), _) => false,
-                        (Session::Standalone { game, .. }, Some(p)) => game.hover(p),
-                        (Session::Standalone { game, .. }, None) => game.leave(),
-                        (Session::Shell(shell), Some(p)) => shell.hover(p),
-                        (Session::Shell(shell), None) => shell.leave(),
-                    };
-                    self.changed(redraw, true);
-                }
-                _ => {}
-            },
+            }
             WindowEvent::CursorLeft { .. } => {
-                self.cursor = None;
-                let redraw = match &mut self.session {
-                    Session::Starting(_) => false,
-                    Session::Standalone { game, .. } => game.leave(),
-                    Session::Shell(shell) => shell.leave(),
-                };
-                self.changed(redraw, true);
+                self.handle_cursor_left();
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.last_cursor = Some(position);
-                let scale = self.scale.get();
-                let (point, unclamped) = self
-                    .window
-                    .as_ref()
-                    .map(|w| {
-                        let size = w.inner_size();
-                        if let Some(canvas) = canvas_size(size, scale) {
-                            self.session.resize(canvas);
-                        }
-                        (
-                            canvas_point(position, size, scale),
-                            unclamped_canvas_point(position, size, scale),
-                        )
-                    })
-                    .unwrap_or((None, None));
-                if let Some(point) = point {
-                    self.cursor = Some(position);
-                    let redraw = self.drag.is_none()
-                        && match &mut self.session {
-                            Session::Starting(_) => false,
-                            Session::Standalone { game, .. } => game.hover(point),
-                            Session::Shell(shell) => shell.hover(point),
-                        };
-                    self.changed(redraw, true);
-                } else {
-                    self.cursor = None;
-                    let mut redraw = self.drag.is_none()
-                        && match &mut self.session {
-                            Session::Starting(_) => false,
-                            Session::Standalone { game, .. } => game.leave(),
-                            Session::Shell(shell) => shell.leave(),
-                        };
-                    if self.drag.is_none()
-                        && let Some(game) = self.session.game_mut()
-                    {
-                        if game.help_dialog().is_some()
-                            && let Some(point) = unclamped
-                        {
-                            redraw |= game.hover(point);
-                        }
-                        if game.dragging_slider()
-                            && let Some([x, _]) = unclamped
-                        {
-                            redraw |= game.drag_slider(x);
-                        }
-                        if game.dragging_dialog_entry()
-                            && let Some(pt) = unclamped
-                        {
-                            redraw |= game.drag_dialog_entry(pt);
-                        }
-                    }
-                    self.changed(redraw, true);
-                }
-                if self.session.has_dialog()
-                    || self.session.coop_lobby_open()
-                    || self.session.game().is_none()
-                {
-                    self.drag = None;
-                }
-                if let Some(start) = self.drag {
-                    let scale = f64::from(self.scale.get().max(1));
-                    let dx = ((position.x - start.x) / scale) as i32;
-                    let dy = ((position.y - start.y) / scale) as i32;
-                    if dx != 0 || dy != 0 {
-                        self.drag = Some(PhysicalPosition::new(
-                            start.x + f64::from(dx) * scale,
-                            start.y + f64::from(dy) * scale,
-                        ));
-                        let redraw = self
-                            .session
-                            .game_mut()
-                            .is_some_and(|g| g.apply(Move::Scroll([dx, dy])));
-                        self.changed(redraw, true);
-                    }
-                }
+                let size = self.window.as_ref().map(|w| w.inner_size());
+                self.handle_cursor_moved(position, size);
             }
             _ => {}
         }
@@ -3432,6 +3567,7 @@ fn run() -> Result<(), String> {
             cursor: None,
             last_cursor: None,
             drag: None,
+            left_pressed: false,
             last_left_press: None,
             wake_clock: WakeClock::new(Instant::now()),
             dirty: true,
@@ -3568,6 +3704,7 @@ fn run() -> Result<(), String> {
             cursor: None,
             last_cursor: None,
             drag: None,
+            left_pressed: false,
             last_left_press: None,
             wake_clock: WakeClock::new(Instant::now()),
             dirty: true,
@@ -3672,6 +3809,7 @@ fn run() -> Result<(), String> {
         cursor: None,
         last_cursor: None,
         drag: None,
+        left_pressed: false,
         last_left_press: None,
         wake_clock: WakeClock::new(Instant::now()),
         dirty: true,
@@ -4941,5 +5079,591 @@ mod tests {
         assert!(lot_hotkeys_blocked(coop));
         assert!(coop_toggle_allowed(coop));
         assert!(!cheat_toggle_allowed(coop));
+    }
+
+    fn test_app(session: Session) -> App {
+        let last_screen = session.screen_kind();
+        let last_lot_generation = match &session {
+            Session::Starting(_) => (0, 0),
+            Session::Standalone { game, .. } => (0, game.restore_generation()),
+            Session::Shell(shell) => (
+                shell.lot_generation(),
+                shell.game().map_or(0, Game::restore_generation),
+            ),
+        };
+        App {
+            session,
+            last_screen,
+            last_lot_generation,
+            window: None,
+            surface: Rc::new(RefCell::new(None)),
+            surface_size: Rc::new(Cell::new(None)),
+            last_present_sig: Rc::new(Cell::new(None)),
+            title_throttle: TitleThrottle::default(),
+            redraw_pacer: RedrawPacer::new(None),
+            scale: Rc::new(Cell::new(1)),
+            cursor: None,
+            last_cursor: None,
+            drag: None,
+            left_pressed: false,
+            last_left_press: None,
+            wake_clock: WakeClock::new(Instant::now()),
+            dirty: true,
+            photos: 0,
+            reported: false,
+            printed: 0,
+            sound: Rc::new(RefCell::new(Sound::empty())),
+            sound_feed: sound::Feed::default(),
+            focus_filter: FocusFilter::default(),
+            saves: PathBuf::new(),
+            ctrl_or_cmd_held: false,
+            shift_held: false,
+            startup_error: None,
+            pending_coop: CoopCliConfig::default(),
+        }
+    }
+
+    fn open_pack_standalone_app() -> (App, PhysicalSize<u32>) {
+        let pack = sims_game::open_pack::discover_open_pack_dir()
+            .expect("the workspace's clean-room open-pack/");
+        let mut game = Game::open_open_pack(&pack, &[], true, sims_game::Frames::default())
+            .expect("open pack");
+        game.resize([800, 600]);
+        game.render();
+        let saved_optn = game.options().to_optn();
+        let app = test_app(Session::Standalone {
+            game: Box::new(game),
+            slot: "test-open-pack".to_owned(),
+            options_file: PathBuf::new(),
+            saved_optn,
+        });
+        (app, PhysicalSize::new(800, 600))
+    }
+
+    fn find_two_host_objects(game: &mut Game) -> ((u16, [i32; 2]), (u16, [i32; 2])) {
+        let mut found: Vec<(u16, [i32; 2])> = Vec::new();
+        for y in (40..460).step_by(8) {
+            for x in (40..760).step_by(8) {
+                let pt = [x, y];
+                if game.over_panel(pt) {
+                    continue;
+                }
+                let Some(id) = game.under(pt) else {
+                    continue;
+                };
+                if found.iter().any(|&(seen, _)| seen == id) {
+                    continue;
+                }
+                if game
+                    .lot()
+                    .world()
+                    .objects
+                    .get(&id)
+                    .is_none_or(|o| o.person.is_some())
+                {
+                    continue;
+                }
+                game.hover(pt);
+                if game.listed().map(|(_, o)| o) == Some(id) {
+                    game.render();
+                    if game.pointed_objects().contains(&id) {
+                        found.push((id, pt));
+                        if found.len() == 2 {
+                            return (found[0], found[1]);
+                        }
+                    }
+                }
+            }
+        }
+        panic!(
+            "expected at least two interactive non-person objects on the lot, found {}",
+            found.len()
+        );
+    }
+
+    fn pt_pos(pt: [i32; 2]) -> PhysicalPosition<f64> {
+        PhysicalPosition::new(f64::from(pt[0]), f64::from(pt[1]))
+    }
+
+    #[test]
+    fn host_standalone_right_drag_release_before_render_and_panel_release() {
+        let (mut app, size) = open_pack_standalone_app();
+        let ((obj_a, pt_a), (obj_b, pt_b)) =
+            find_two_host_objects(app.session.game_mut().expect("lot"));
+
+        // Move onto object A and render so object A is listed & highlighted.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.session.render();
+        assert_eq!(
+            app.session.game().unwrap().listed().map(|(_, o)| o),
+            Some(obj_a)
+        );
+        assert!(
+            app.session
+                .game()
+                .unwrap()
+                .pointed_objects()
+                .contains(&obj_a)
+        );
+
+        // Right-down starts drag, clears listing/highlight, and pans object B under release point.
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+        assert!(app.drag.is_some());
+        assert!(app.session.game().unwrap().camera_dragging());
+        assert_eq!(app.session.game().unwrap().listed(), None);
+
+        // Pan by delta so object B slides under `pt_b + delta == pt_a`... Wait:
+        // Moving the cursor from `pt_a` to `pt_release` scrolls by `(dx, dy) = pt_release - pt_a`.
+        // Choose `pt_release = [pt_a[0] + (pt_a[0] - pt_b[0]), pt_a[1] + (pt_a[1] - pt_b[1])]`
+        // when in bounds, or start from `pt_b` and drag to `pt_a` so object B moves right to `pt_a`!
+        let _ = app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        app.session.render();
+
+        // Start drag at `pt_b` (on object B), drag to `pt_a` (dx = pt_a - pt_b), so object B
+        // stays right under the moving cursor while the world slides under `pt_b`!
+        app.handle_cursor_moved(pt_pos(pt_b), Some(size));
+        app.session.render();
+        assert_eq!(
+            app.session.game().unwrap().listed().map(|(_, o)| o),
+            Some(obj_b)
+        );
+
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+        let origin_before = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        assert_ne!(
+            app.session.game().unwrap().camera_origin(),
+            origin_before,
+            "dragging inside the window must pan the camera"
+        );
+        // Release BEFORE rendering the panned frame: must NOT list stale object A!
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size)));
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+        assert_eq!(
+            app.session.game().unwrap().listed(),
+            None,
+            "right-release before redraw must not run check trees on stale hit buffers"
+        );
+        app.session.render();
+        assert_eq!(
+            app.session.game().unwrap().listed().map(|(_, o)| o),
+            Some(obj_b),
+            "after redrawing the panned frame, right-release picks the true object under the cursor"
+        );
+        assert!(
+            app.session
+                .game()
+                .unwrap()
+                .pointed_objects()
+                .contains(&obj_b)
+        );
+
+        // Dragging and releasing over the HUD control panel must leave no lot object listed.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.session.render();
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size)));
+        let panel_pt = [400, 560];
+        assert!(app.session.game().unwrap().over_panel(panel_pt));
+        app.handle_cursor_moved(pt_pos(panel_pt), Some(size));
+        assert!(!app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size)));
+        app.session.render();
+        assert_eq!(app.session.game().unwrap().listed(), None);
+        assert!(app.session.game().unwrap().pointed_objects().is_empty());
+    }
+
+    #[test]
+    fn host_standalone_button_chords_and_rejected_right_release() {
+        let (mut app, size) = open_pack_standalone_app();
+        let game = app.session.game_mut().unwrap();
+        game.set_mode(sims_ui::command::Mode::Options);
+        game.render();
+        let saves_rect = game
+            .options_saves_button_rect()
+            .expect("Options Saves button rect");
+        let saves_pt = [saves_rect.x + 4, saves_rect.y + 4];
+        let lot_pt = [300, 200];
+
+        // Chord A: Right-down -> Left-down (on Saves) -> Left-up -> Right-up.
+        // Both Left-down and Left-up must be ignored while right-dragging.
+        app.handle_cursor_moved(pt_pos(lot_pt), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.handle_cursor_moved(pt_pos(saves_pt), Some(size));
+        app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(
+            !app.left_pressed,
+            "left-down during right-drag must not be owned"
+        );
+        app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(
+            !app.session.has_dialog(),
+            "left-up during right-drag must not activate the Saves button"
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(app.drag.is_none());
+        assert!(!app.session.has_dialog());
+
+        // Chord B: Left-down (on Saves) -> Right-down -> Right-up -> Left-up.
+        // Right-down must be rejected while left button is held, right-up must be a no-op,
+        // and Left-up must still activate the Saves button.
+        app.handle_cursor_moved(pt_pos(saves_pt), Some(size));
+        app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(app.left_pressed);
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(
+            app.drag.is_none(),
+            "right-down must be rejected while left button holds a Saves press"
+        );
+        assert!(!app.session.game().unwrap().camera_dragging());
+        let origin_before = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos(saves_pt), Some(size));
+        assert_eq!(app.session.game().unwrap().camera_origin(), origin_before);
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(app.left_pressed);
+        assert!(!app.session.has_dialog());
+        app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!app.left_pressed);
+        assert!(
+            app.session.has_dialog(),
+            "left-up after rejected right-click chord must still activate the held Saves button"
+        );
+
+        // Dismiss the notice and verify held Camera-strip button preserves capture across rejected right-click.
+        let _ = app
+            .session
+            .game_mut()
+            .unwrap()
+            .dialog_confirm_key(sims_game::hud::DialogKey::Enter);
+        let game = app.session.game_mut().unwrap();
+        game.set_mode(sims_ui::command::Mode::Live);
+        game.toggle_camera_strip();
+        game.render();
+        let cam_rect = game
+            .camera_button_rect(sims_ui::camera::CameraButton::Large)
+            .expect("Camera strip Large button rect");
+        let cam_pt = [cam_rect.x + 2, cam_rect.y + 2];
+        app.handle_cursor_moved(pt_pos(cam_pt), Some(size));
+        app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert_eq!(
+            app.session.game().unwrap().camera_panel().pressed(),
+            Some(sims_ui::camera::CameraButton::Large)
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_none());
+        assert_eq!(
+            app.session.game().unwrap().camera_panel().pressed(),
+            Some(sims_ui::camera::CameraButton::Large),
+            "rejected right-press must preserve Camera-strip button capture"
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!app.left_pressed);
+        assert_eq!(app.session.game().unwrap().camera_panel().pressed(), None);
+
+        // Verify rejected right-click during a Buy-mode pickup drag on a fresh lot view.
+        let (mut buy_app, size) = open_pack_standalone_app();
+        let ((_, obj_pt), _) = find_two_host_objects(buy_app.session.game_mut().unwrap());
+        buy_app
+            .session
+            .game_mut()
+            .unwrap()
+            .set_mode(sims_ui::command::Mode::Buy);
+        buy_app.session.render();
+        buy_app.handle_cursor_moved(pt_pos(obj_pt), Some(size));
+        buy_app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(buy_app.left_pressed);
+        buy_app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(buy_app.drag.is_none());
+        assert!(!buy_app.session.game().unwrap().camera_dragging());
+        buy_app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(buy_app.left_pressed);
+        buy_app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!buy_app.left_pressed);
+
+        // Hold a Sound volume slider, open the co-op lobby mid-hold, release inside the window,
+        // then close the lobby: the slider capture must NOT be stranded and future pans must work.
+        let (mut slider_app, size) = open_pack_standalone_app();
+        {
+            let game = slider_app.session.game_mut().unwrap();
+            game.set_mode(sims_ui::command::Mode::Options);
+            game.render();
+            let sound_tab = game
+                .panel()
+                .iter()
+                .find(|i| {
+                    i.command
+                        == Some(sims_ui::command::Command::OpenOptionsTab(
+                            sims_ui::command::OptionsTab::Sound,
+                        ))
+                })
+                .expect("Options Sound tab button")
+                .rect;
+            let _ = game.press([sound_tab.x + 2, sound_tab.y + 2]);
+            let _ = game.release([sound_tab.x + 2, sound_tab.y + 2]);
+            game.render();
+        }
+        let fx_rect = sims_ui::hud::slider_rect(
+            slider_app.session.game().unwrap().panel(),
+            sims_ui::command::VolumeChannel::Fx,
+        )
+        .expect("Sound FX slider rect");
+        let fx_pt = [
+            fx_rect.x + fx_rect.width / 2,
+            fx_rect.y + fx_rect.height / 2,
+        ];
+        slider_app.handle_cursor_moved(pt_pos(fx_pt), Some(size));
+        slider_app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(slider_app.left_pressed);
+        assert!(slider_app.session.game().unwrap().dragging_slider());
+        assert!(!slider_app.session.game().unwrap().can_camera_drag());
+
+        // Open co-op lobby (as F6 does) while holding the slider, release inside, then close lobby.
+        assert!(slider_app.session.game_mut().unwrap().toggle_coop_lobby());
+        assert!(
+            !slider_app.session.game().unwrap().dragging_slider(),
+            "opening co-op lobby must release background Sound slider capture"
+        );
+        slider_app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!slider_app.left_pressed);
+        assert!(slider_app.session.game_mut().unwrap().toggle_coop_lobby());
+        assert!(!slider_app.session.coop_lobby_open());
+        assert!(!slider_app.session.game().unwrap().dragging_slider());
+        assert!(slider_app.session.game().unwrap().can_camera_drag());
+
+        // Future right-drag pans normally without being blocked by stranded slider capture.
+        slider_app.handle_cursor_moved(pt_pos([300, 200]), Some(size));
+        slider_app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(slider_app.drag.is_some());
+        assert!(slider_app.session.game().unwrap().camera_dragging());
+        slider_app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(slider_app.drag.is_none());
+    }
+
+    #[test]
+    fn host_standalone_cursor_exit_resize_outside_and_focus_loss_cancel_drag() {
+        let (mut app, size) = open_pack_standalone_app();
+        let ((obj_a, pt_a), _) = find_two_host_objects(app.session.game_mut().expect("lot"));
+
+        // 1. CursorLeft cancels drag so re-entry without Right-up never stays latched.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.handle_cursor_left();
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+
+        let origin_before = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos([pt_a[0] + 40, pt_a[1] + 24]), Some(size));
+        assert_eq!(
+            app.session.game().unwrap().camera_origin(),
+            origin_before,
+            "re-entering after CursorLeft without right-up must not continue panning"
+        );
+        // Normal hover & left-click work again immediately.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.session.render();
+        assert_eq!(
+            app.session.game().unwrap().listed().map(|(_, o)| o),
+            Some(obj_a)
+        );
+        app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(app.left_pressed);
+        app.handle_mouse_input(MouseButton::Left, ElementState::Released, Some(size));
+        assert!(!app.left_pressed);
+        let _ = app.session.game_mut().unwrap().close_menu();
+
+        // 2. CursorMoved outside canvas cancels drag.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.handle_cursor_moved(PhysicalPosition::new(-10.0, 100.0), Some(size));
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+
+        // 3. Resize shrinking window past cached cursor cancels drag.
+        app.handle_cursor_moved(PhysicalPosition::new(750.0, 200.0), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.sync_size(PhysicalSize::new(640, 480));
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+        app.sync_size(size);
+
+        // 4. Focus loss cancels active right-drag AND clears held left capture.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.handle_focus_change(false);
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+        // Late right-release after focus-loss cancellation must not hover/leave.
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert_eq!(app.session.game().unwrap().listed(), None);
+
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Left, ElementState::Pressed, Some(size));
+        assert!(app.left_pressed);
+        app.handle_focus_change(false);
+        assert!(!app.left_pressed);
+    }
+
+    #[test]
+    fn host_standalone_restore_and_modal_reconcile_drag_before_next_cursor_move() {
+        let (mut app, size) = open_pack_standalone_app();
+        let ((_, pt_a), _) = find_two_host_objects(app.session.game_mut().expect("lot"));
+        let saved = app
+            .session
+            .game()
+            .unwrap()
+            .save()
+            .expect("save open-pack lot");
+
+        // 1. Snapshot/lot restore clears Game::camera_dragging and bumps restore_generation;
+        //    reconciliation cancels App::drag so the next CursorMoved cannot pan with old anchor.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+
+        app.session
+            .game_mut()
+            .unwrap()
+            .restore(saved)
+            .expect("restore open-pack lot");
+        assert!(!app.session.game().unwrap().camera_dragging());
+        app.tick_session(Instant::now(), 16_000, 16_000);
+        assert!(
+            app.drag.is_none(),
+            "post-tick reconciliation must clear App::drag after a lot/co-op restore"
+        );
+        let origin_after_restore = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos([pt_a[0] + 60, pt_a[1] + 40]), Some(size));
+        assert_eq!(
+            app.session.game().unwrap().camera_origin(),
+            origin_after_restore,
+            "cursor movement after restore must not pan with the pre-restore drag anchor"
+        );
+
+        // 2. Modal opening mid-drag cancels drag during tick and ignores subsequent Right-up.
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.session
+            .game_mut()
+            .unwrap()
+            .show_notice("Notice", "Opened mid-drag");
+        app.tick_session(Instant::now(), 32_000, 16_000);
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+        let origin_with_modal = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos([pt_a[0] + 50, pt_a[1] + 30]), Some(size));
+        assert_eq!(
+            app.session.game().unwrap().camera_origin(),
+            origin_with_modal
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert_eq!(app.session.game().unwrap().listed(), None);
+    }
+
+    #[test]
+    fn host_shell_right_drag_and_shell_modal_reconciliation() {
+        let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        struct TempDirGuard(PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = format!(
+            "sims-game-shell-drag-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let dir = TempDirGuard(std::env::temp_dir().join(unique));
+        std::fs::create_dir_all(&dir.0).expect("create temp dir");
+        let saves = dir.0.join("saves.redb");
+
+        let mut shell = NeighborhoodShell::open(
+            install,
+            saves,
+            1,
+            false,
+            Vec::new(),
+            sims_game::Frames::default(),
+        )
+        .expect("open neighborhood shell");
+        let house = shell
+            .stored_neighborhood()
+            .families
+            .values()
+            .find_map(|f| (f.house > 0).then_some(f.house as u32))
+            .expect("at least one occupied house in neighborhood slot 1");
+        shell.enter_lot(house).expect("enter occupied lot");
+        shell.resize([800, 600]);
+        shell.render();
+
+        let size = PhysicalSize::new(800, 600);
+        let mut app = test_app(Session::Shell(Box::new(shell)));
+        let ((_, pt_a), (obj_b, pt_b)) =
+            find_two_host_objects(app.session.game_mut().expect("shell lot"));
+
+        // Drag from object B to `pt_a` and release BEFORE render: no stale listing.
+        app.handle_cursor_moved(pt_pos(pt_b), Some(size));
+        app.session.render();
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert!(app.drag.is_none());
+        assert_eq!(app.session.game().unwrap().listed(), None);
+        app.session.render();
+        assert_eq!(
+            app.session.game().unwrap().listed().map(|(_, o)| o),
+            Some(obj_b)
+        );
+
+        // Shell Save Manager modal opening mid-drag cancels drag via tick_session.
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        if let Session::Shell(shell) = &mut app.session {
+            assert!(shell.open_save_manager(None));
+        }
+        app.tick_session(Instant::now(), 16_000, 16_000);
+        assert!(app.drag.is_none());
+        assert!(!app.session.game().unwrap().camera_dragging());
+        let origin_under_modal = app.session.game().unwrap().camera_origin();
+        app.handle_cursor_moved(pt_pos([pt_a[0] + 40, pt_a[1] + 20]), Some(size));
+        assert_eq!(
+            app.session.game().unwrap().camera_origin(),
+            origin_under_modal,
+            "moving cursor while Save Manager is open must not pan the lot behind it"
+        );
+        app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
+        assert_eq!(app.session.game().unwrap().listed(), None);
+
+        // Close Save Manager via Escape-style leave_lot transition while dragging:
+        // screen change from Lot -> Neighborhood must cancel drag on reconciliation.
+        if let Session::Shell(shell) = &mut app.session {
+            shell.close_save_manager();
+        }
+        app.tick_session(Instant::now(), 32_000, 16_000);
+        app.handle_cursor_moved(pt_pos(pt_a), Some(size));
+        app.handle_mouse_input(MouseButton::Right, ElementState::Pressed, Some(size));
+        assert!(app.drag.is_some());
+        if let Session::Shell(shell) = &mut app.session {
+            shell
+                .leave_lot(false)
+                .expect("leave lot back to neighborhood");
+        }
+        app.tick_session(Instant::now(), 48_000, 16_000);
+        assert!(
+            app.drag.is_none(),
+            "leaving the lot back to Neighborhood mid-drag must cancel App::drag"
+        );
+        app.shutdown_session();
     }
 }

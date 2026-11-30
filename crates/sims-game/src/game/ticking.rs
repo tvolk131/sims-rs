@@ -206,6 +206,7 @@ impl Game {
     /// wakeups.
     pub fn is_edge_scrolling(&self, dragging: bool) -> bool {
         if dragging
+            || self.camera_dragging
             || self.edge_scroll_blocked()
             || (self.edge_scroll_rem.is_some()
                 && (self.camera_pan.is_some() || self.follow_holds_camera()))
@@ -759,6 +760,9 @@ impl Game {
     /// marker as the original's modal loop does (`0x5dab61`), and shows it
     /// again after.
     pub fn set_shell_modal(&mut self, open: bool) {
+        if open && !self.shell_modal {
+            let _ = self.release_background_captures();
+        }
         self.shell_modal = open;
         self.sync_do_modal();
     }

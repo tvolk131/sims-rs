@@ -6,7 +6,8 @@ impl Game {
     /// Whether the player is currently holding an interactive tool, drag,
     /// slider, or modal dialog that benefits from display-refresh redraws.
     pub fn is_actively_interacting(&self) -> bool {
-        self.buy_cursor.is_some()
+        self.camera_dragging
+            || self.buy_cursor.is_some()
             || self.coop_buy_preview.is_some()
             || self.build_drag.is_some()
             || self.wall_cursor.is_some()

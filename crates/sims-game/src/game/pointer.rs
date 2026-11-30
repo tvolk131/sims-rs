@@ -107,6 +107,104 @@ impl Game {
             && point[1] < self.view.size[1]
     }
 
+    /// Whether the last drawn frame's hit buffers (`drawn_camera`, `lot_depth`,
+    /// `people_ids`, and `canvas` object IDs) are stale relative to the live
+    /// camera, wall mode, viewport size, or restore generation until the next
+    /// draw.
+    pub(super) fn pick_buffers_stale(&self) -> bool {
+        self.drawn_restore_generation != self.restore_generation
+            || self.drawn_camera.origin != self.view.camera.origin
+            || self.drawn_camera.zoom != self.view.camera.zoom
+            || self.drawn_camera.rotation != self.view.camera.rotation
+            || self.drawn_camera.level != self.view.camera.level
+            || self.drawn_camera.walls != self.view.camera.walls
+            || self.canvas.width != self.view.size[0].max(1) as usize
+            || self.canvas.height != self.view.size[1].max(1) as usize
+    }
+
+    /// Whether a left-click lot pick (`under()`) must wait for the next draw:
+    /// true after a restore (old IDs belong to a replaced world), a wall-mode
+    /// or canvas-size change, or a right-drag pan whose final frame has not yet
+    /// been drawn. Ordinary clicks during smooth pan / portrait-centre still
+    /// pick from `drawn_camera` (what is currently visible on screen).
+    fn press_pick_buffers_stale(&self) -> bool {
+        self.drag_pan_unrendered
+            || self.drawn_restore_generation != self.restore_generation
+            || self.drawn_camera.walls != self.view.camera.walls
+            || self.canvas.width != self.view.size[0].max(1) as usize
+            || self.canvas.height != self.view.size[1].max(1) as usize
+    }
+
+    /// Current live camera origin in canvas pixels.
+    pub fn camera_origin(&self) -> [i32; 2] {
+        self.view.camera.origin
+    }
+
+    /// Whether a right-click camera drag is currently active.
+    pub fn camera_dragging(&self) -> bool {
+        self.camera_dragging
+    }
+
+    /// Whether the lot is in a state that permits starting or continuing a
+    /// right-click camera drag (no modal dialog, shop, co-op lobby, shell
+    /// overlay, cheat console, open pie menu, or active left-button capture).
+    pub fn can_camera_drag(&self) -> bool {
+        !self.has_dialog()
+            && !self.shop_dialog.is_open()
+            && !self.coop_lobby.is_open()
+            && !self.shell_modal
+            && !self.cheat_console_open()
+            && self.hud.menu.is_none()
+            && self.buy_dragging.is_none()
+            && self.build_drag.is_none()
+            && !self.hud.has_pointer_capture()
+            && !self.coop_overlay_buttons.has_capture()
+    }
+
+    /// Sets whether a right-click camera drag is active in the host window.
+    ///
+    /// Starting a drag clears `self.pointer`, live-mode hover listings
+    /// (`reached`/`listed`), edge scrolling, cutaway tool pointer, transient
+    /// Build hover overlays/cursor, and transient HUD hover — without
+    /// dismissing open help balloons or hiding or cancelling open pie menus or
+    /// held Buy/Build items — so panning never picks, highlights, or lists
+    /// objects sliding under the drag-start pixel. Ending a drag clears the
+    /// flag; the host should follow with [`Game::hover`] or [`Game::leave`] at
+    /// the release position.
+    pub fn set_camera_dragging(&mut self, dragging: bool) -> bool {
+        if self.camera_dragging == dragging {
+            return false;
+        }
+        let pointed_before = self.pointed();
+        self.camera_dragging = dragging;
+        if !dragging {
+            if self.pick_buffers_stale() {
+                self.drag_pan_unrendered = true;
+            }
+            return self.pointed() != pointed_before;
+        }
+        let had_coop_overlay_hover = self
+            .pointer
+            .is_some_and(|p| self.coop_overlay_buttons.contains(p));
+        self.pointer = None;
+        self.reached = None;
+        self.listed = None;
+        self.highlighted = None;
+        self.end_edge_scroll();
+        let hud_changed = self.hud.clear_hover();
+        let build_changed = self.hud.controls.mode == Mode::Build
+            && self.build_drag.is_none()
+            && self.hide_build_cursor();
+        let had_cutaway_pointer = self.view.camera.focus.pointer.take().is_some()
+            && (self.view.camera.walls == Walls::Cutaway
+                || self.drawn_camera.walls == Walls::Cutaway);
+        hud_changed
+            || build_changed
+            || had_coop_overlay_hover
+            || had_cutaway_pointer
+            || self.pointed() != pointed_before
+    }
+
     /// Moves the pointer to `point`. When it first reaches an object on
     /// the lot in Live mode, the selected Sim's pie menu on it is listed, as
     /// the original lists it then (0x48c834); listing changes the lot. In Buy
@@ -115,6 +213,9 @@ impl Game {
     /// panel hides it (`0x487d4e`). A point outside the canvas is treated as
     /// [`Game::leave`].
     pub fn hover(&mut self, point: [i32; 2]) -> bool {
+        if self.camera_dragging {
+            return false;
+        }
         let in_view = self.in_view(point);
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             self.pointer = in_view.then_some(point);
@@ -178,7 +279,7 @@ impl Game {
         redraw |= self.refresh_mode_hover(point);
         // The cutaway follows the rooms the pointer passes over, while
         // the cutaway is on and the pointer is over the lot.
-        if !self.hud.covers(point) && self.view.camera.walls == Walls::Cutaway {
+        if !self.over_panel(point) && self.view.camera.walls == Walls::Cutaway {
             let camera = self.view.camera;
             self.view
                 .camera
@@ -190,7 +291,9 @@ impl Game {
             let tool_point = (!self.over_panel(point)).then_some(point);
             redraw |= self.drawn_camera.focus.pointer != tool_point;
         }
-        redraw || self.pointed() != pointed_before
+        redraw
+            || self.pointed() != pointed_before
+            || (self.pick_buffers_stale() && !self.over_panel(point))
     }
 
     /// A left press at `point`, which is over the panel or the lot.
@@ -411,13 +514,17 @@ impl Game {
             }
             // Hand Tool pickup of an existing lot object (`0x485f98` →
             // `0x486960` → `0x4215e6`).
+            if self.press_pick_buffers_stale() {
+                return Outcome::redraw();
+            }
             if let Some(target) = self.under(point) {
                 if self.coop.is_active() {
                     return self.coop_pick_up_preview(target, point);
                 }
                 match self.lot.buy_pick_up(target) {
                     Ok(Some(cursor)) => {
-                        let screen = lot_point(&self.view.camera, &self.lot_shape, cursor.position);
+                        let screen =
+                            lot_point(&self.drawn_camera, &self.lot_shape, cursor.position);
                         self.buy_grab_offset = [
                             point[0] - (screen[0] + pick::ORIGIN_COLUMN),
                             point[1] - screen[1],
@@ -482,6 +589,9 @@ impl Game {
                 return Outcome::redraw();
             }
             if self.hud.build_state.tool == Some(BuildTool::Hand) {
+                if self.press_pick_buffers_stale() {
+                    return Outcome::redraw();
+                }
                 if let Some(target) = self.under(point) {
                     if self.coop.is_active() {
                         return self.coop_pick_up_preview(target, point);
@@ -489,7 +599,7 @@ impl Game {
                     match self.lot.buy_pick_up(target) {
                         Ok(Some(cursor)) => {
                             let screen =
-                                lot_point(&self.view.camera, &self.lot_shape, cursor.position);
+                                lot_point(&self.drawn_camera, &self.lot_shape, cursor.position);
                             self.buy_grab_offset = [
                                 point[0] - (screen[0] + pick::ORIGIN_COLUMN),
                                 point[1] - screen[1],
@@ -534,6 +644,9 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        if self.press_pick_buffers_stale() {
+            return Outcome::redraw();
+        }
         let Some(target) = self.under(point) else {
             return Outcome {
                 redraw: cleared || dismissed,
@@ -544,6 +657,33 @@ impl Game {
         Outcome::redraw()
     }
 
+    /// Releases any held HUD, co-op overlay, or Buy/Build left-button capture
+    /// without activating it — called when an overlay modal (`coop_lobby`,
+    /// `shop_dialog`, `phonebook_dialog`, `book_dialog`, `help_dialog`,
+    /// `destination_picker`, or a shell modal) intercepts input or opens in
+    /// front of the lot.
+    pub(super) fn release_background_captures(&mut self) -> bool {
+        let mut changed = self.coop_overlay_buttons.release(None).is_some();
+        changed |= self.hud.release_slider(None);
+        changed |= self.hud.release_saves_button(None).0;
+        changed |= self.hud.release_coop_button(None).0;
+        changed |= self.hud.release_camera_strip(None).0;
+        changed |= self.hud.release_options_action(None).0;
+        changed |= self.hud.release_dialog(None).0;
+        changed |= self.hud.take_non_modal_press();
+        if self.buy_dragging.take().is_some() {
+            self.buy_commit_on_release = false;
+            let _ = self.hide_buy_cursor();
+            changed = true;
+        }
+        if self.build_drag.take().is_some() {
+            self.build_preview_shape = None;
+            let _ = self.hide_build_cursor();
+            changed = true;
+        }
+        changed
+    }
+
     /// A left release at `point` (`0x5eb433` in Live mode, `0x4864d0` in Buy
     /// mode, `0x5e4599` for modal dialog buttons, `0x5f62ba` for Sound sliders).
     ///
@@ -552,15 +692,21 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
-        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+        if self.help_dialog.as_ref().is_some_and(|d| d.is_open()) {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
-            return if dialog.release(Some(point), self.view.size) {
+            let closed = self
+                .help_dialog
+                .as_mut()
+                .is_some_and(|dialog| dialog.release(Some(point), self.view.size));
+            return if closed {
                 self.close_help()
             } else {
                 Outcome::redraw()
             };
         }
         if self.coop_lobby.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let snap = self.coop_snapshot();
             let size = [
@@ -580,6 +726,7 @@ impl Game {
             return self.execute_coop_overlay_action(action);
         }
         if self.shop_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.shop_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -594,6 +741,7 @@ impl Game {
             };
         }
         if self.phonebook_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.phonebook_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -609,6 +757,7 @@ impl Game {
             };
         }
         if self.book_dialog.is_open() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
             let cmd = self.book_snapshot.as_ref().and_then(|snap| {
                 let size = [
@@ -636,9 +785,13 @@ impl Game {
                 None => Outcome::redraw(),
             };
         }
-        if let Some(picker) = &mut self.destination_picker {
+        if self.destination_picker.is_some() {
+            let _ = self.release_background_captures();
             self.pointer = Some(point);
-            let action = picker.release(self.view.size, point, self.clock_us);
+            let action = self
+                .destination_picker
+                .as_mut()
+                .and_then(|picker| picker.release(self.view.size, point, self.clock_us));
             return match action {
                 Some(DestinationPickerAction::SelectLot(lot_id)) => {
                     if self.answer_special_panel(SpecialPanelResponse::Lot(Some(lot_id as i16))) {
@@ -995,7 +1148,8 @@ impl Game {
         if let Some(menu) = &self.hud.menu {
             return Some(menu.object);
         }
-        if self.hud.controls.mode != Mode::Live
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Live
             || self.shell_modal
             || self.shop_dialog.is_open()
             || self.cheat_console_open()
@@ -1028,11 +1182,14 @@ impl Game {
             // pointer is over the house no longer.
             return (self.buy_in_house && self.pointer.is_some()).then_some(cursor.held);
         }
-        if self.hud.controls.mode != Mode::Buy || self.buy_selected.is_some() {
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Buy
+            || self.buy_selected.is_some()
+        {
             return None;
         }
         let point = self.pointer?;
-        if self.over_panel(point) || self.hud.covers(point) {
+        if self.over_panel(point) || self.pick_buffers_stale() {
             return None;
         }
         let object = self.under(point)?;
@@ -1048,16 +1205,26 @@ impl Game {
     /// it changes to an object, lists the selected Sim's pie menu on it.
     /// Nothing is listed while the pointer is over the panel, a dialog or
     /// a menu, while a modal is up (the lot behind a modal takes no
-    /// pointer, and listing runs check trees that change the world), or
-    /// once the lot has stopped. True if a listing may have changed the lot.
+    /// pointer, and listing runs check trees that change the world), while
+    /// right-click camera dragging, or once the lot has stopped. True if a
+    /// listing may have changed the lot.
     pub(super) fn follow(&mut self) -> bool {
-        if self.hud.controls.mode != Mode::Live || self.has_dialog() || self.shop_dialog.is_open() {
+        if self.camera_dragging
+            || self.hud.controls.mode != Mode::Live
+            || self.has_dialog()
+            || self.shop_dialog.is_open()
+        {
             self.reached = None;
             self.listed = None;
             return false;
         }
         let under = match self.pointer {
-            Some(point) if self.stopped.is_none() && !self.hud.covers(point) => self.under(point),
+            Some(point) if self.stopped.is_none() && !self.over_panel(point) => {
+                if self.pick_buffers_stale() {
+                    return false;
+                }
+                self.under(point)
+            }
             _ => None,
         };
 

@@ -415,6 +415,10 @@ pub struct Game {
     note: Option<String>,
     /// Where the pointer is on the canvas, while it is over the window.
     pointer: Option<[i32; 2]>,
+    /// Whether a right-click camera drag is active in the host window.
+    /// While true, pointer hover/picking is suppressed so panning never
+    /// highlights or lists objects sliding under the drag-start pixel.
+    camera_dragging: bool,
     /// Where the last Camera Mode lot click was (`0x4ab80d` records the
     /// pointer at `+0x4c4`/`+0x4c8`), for [`Game::take_photo`]'s frame.
     photo_point: Option<[i32; 2]>,
@@ -640,6 +644,13 @@ pub struct Game {
     /// Monotonic counter bumped whenever `Game::restore` resets `self.errors`
     /// and live lot state, so `App` resets its error-log index and audio feed.
     restore_generation: u64,
+    /// `restore_generation` of the frame last drawn into `lot_depth`,
+    /// `people_ids`, and `canvas` object IDs.
+    drawn_restore_generation: u64,
+    /// True after a right-click camera drag ends while the final pan's hit
+    /// buffers have not yet been drawn, preventing an immediate pre-redraw
+    /// left-click from picking against the pre-pan frame.
+    drag_pan_unrendered: bool,
     /// Authoritative frame draw schedule configured when this lot booted.
     frames: Frames,
     /// Live co-op multiplayer session controller (`Idle` in single-player).
@@ -954,6 +965,10 @@ impl CoopOverlayButtons {
 
     fn contains(&self, point: [i32; 2]) -> bool {
         self.hit(point).is_some()
+    }
+
+    fn has_capture(&self) -> bool {
+        self.pressed.is_some()
     }
 
     fn press(&mut self, point: [i32; 2]) -> bool {
