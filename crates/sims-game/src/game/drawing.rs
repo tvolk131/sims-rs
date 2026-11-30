@@ -49,6 +49,26 @@ impl Game {
         &self.canvas
     }
 
+    /// Runs the interface's part of one frame with no picture drawn
+    /// ([`Hud::interface_frame`]), the system's millisecond count standing
+    /// at `clock_ms`: the live panel samples the needs and draws its
+    /// arrows on the interface's clock. A replay of a capture of the
+    /// original calls it at each frame the original drew, so that the
+    /// still frame of a scene ([`Game::render`] with no clock) shows the
+    /// arrows of the original's last frame. `menu_open`: the original had
+    /// a pie menu open over the frame (the replay opens none of its own),
+    /// so the live panel's update does not run.
+    pub fn interface_frame(&mut self, clock_ms: u32, menu_open: bool) {
+        let world = self.lot.world();
+        let residential = self.lot.residential();
+        self.hud.interface_frame(
+            world,
+            residential,
+            u64::from(clock_ms.max(1)) * 1_000,
+            menu_open,
+        );
+    }
+
     /// Clears `lot_cache` while preserving the last drawn lot depth in
     /// `self.lot_depth` so `Game::under` stays exact until the next `draw()`.
     pub(super) fn clear_lot_cache(&mut self) {

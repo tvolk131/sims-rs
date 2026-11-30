@@ -50,8 +50,15 @@
 //! then again for each further whole period (0x51d173..0x51d183). Only after
 //! that does flag 8 run the selection (0x51d23f → 0x51c5a6), which points the
 //! bars at the new Sim's histories while the Needs panel is open
-//! (0x51c9f4..0x51ca78 → 0x513aa8); opening the panel does the same
-//! (0x51d694).
+//! (0x51c9f4..0x51ca78 → 0x513aa8). A press on a portrait points them at
+//! once too (0x51bd8f), but its flag 8 points them again after the next
+//! frame's samples, so that press changes nothing here.
+//!
+//! Opening the Needs panel with its button (0x51d694) points both sets of
+//! bars first, sets flag 1 and runs the live panel's update at once
+//! (0x51d70e..0x51d727): the bars take a sample before the frame's own
+//! samples. Flag 1 stays set until the frame's update has passed the
+//! message on (0x4ce409), so that update samples too.
 //!
 //! The period follows the game's speed (global 16): its setter tells the
 //! interface (message 0xc2, flag 0x40), and 0x4cee89 makes the period from
@@ -560,28 +567,42 @@ impl NeedsTrend {
     /// One frame of 0x4ce390 and the live panel's update (0x51ce79):
     /// add the clock, sample on a whole period, on a new selection, or on
     /// coming to live mode (a forced update, 0x4ce432), then point the bars
-    /// at the selected Sim if the Needs panel just opened or the selection
-    /// changed while it is open. Returns whether anything was sampled.
+    /// at the selected Sim if the selection changed while the Needs panel
+    /// is open. The Needs panel opened since the last frame (in live mode)
+    /// is its button's press, handled before the frame: the bars are
+    /// pointed and sample at once (0x51d694). Returns whether anything was
+    /// sampled.
     pub fn update(&mut self, frame: &PanelFrame) -> bool {
         if !self.started {
             self.started = true;
             self.pacer.set_period(needs_period_ms(frame.speed));
+        }
+        let mut sampled = false;
+        let opened = frame.live && self.live && frame.open && !self.open;
+        if opened {
+            // 0x51d6d7..0x51d727: the press's own update, with flag 1 and
+            // whatever the pacer kept from the last frame.
+            self.point(frame);
+            self.sample(frame);
+            while self.pacer.take() {
+                self.sample(frame);
+            }
+            sampled = true;
         }
         self.pacer.add(frame.now);
         let whole = self.pacer.take();
         let forced = frame.live && !self.live;
         let selection = frame.selected != self.selected || forced;
         self.selected = frame.selected;
-        let mut sampled = false;
         if frame.live {
-            if whole || selection {
+            if whole || selection || opened {
                 self.sample(frame);
                 while self.pacer.take() {
                     self.sample(frame);
                 }
                 sampled = true;
             }
-            if frame.open && (selection || !self.open) {
+            if frame.open && selection {
                 self.point(frame);
             }
         }
@@ -994,12 +1015,47 @@ mod tests {
         frame.now = 4100;
         assert!(trend.update(&frame));
         assert!(trend.bars().iter().all(|b| !b.drawing()));
-        // Opening it points them, and the next sample lights the arrows.
+        // Opening it points them and samples at once, which lights the
+        // arrows: no period is due, but the press's flag 1 samples the
+        // frame too.
         frame.open = true;
         frame.now = 4200;
-        assert!(!trend.update(&frame));
-        frame.now = 5100;
         assert!(trend.update(&frame));
+        assert_eq!(trend.histories()[0][0].samples(), [50, 50, 30, 30, 30]);
         assert_eq!(trend.bars()[0].trend(), -5);
+        assert_eq!(
+            trend.draw(4200)[0],
+            Some(Arrows {
+                falling: true,
+                colours: [BLUE; SLOTS]
+            }),
+            "lit from the blue at the press"
+        );
+        // Open, the next frame only samples on its period.
+        frame.now = 4300;
+        assert!(!trend.update(&frame));
+        assert_eq!(trend.draw(4700)[0].map(|a| a.colours), Some([RED; SLOTS]));
+    }
+
+    #[test]
+    fn opening_the_panel_samples_before_the_frame_and_a_new_selection_after() {
+        let start = people([50.0, 50.0]);
+        let falling = people([44.0, 50.0]);
+        // Open, with a trend: one sample a period.
+        let mut open = NeedsTrend::default();
+        assert!(open.update(&panel(0, &start, Some(1))));
+        assert!(open.update(&panel(1000, &falling, Some(1))));
+        assert_eq!(open.bars()[0].trend(), -3);
+        // Closed then opened again with a frame of two periods: the press
+        // points and samples, and the frame samples twice more.
+        let mut closed = panel(1500, &falling, Some(1));
+        closed.open = false;
+        assert!(!open.update(&closed));
+        assert!(open.update(&panel(3500, &falling, Some(1))));
+        assert_eq!(open.histories()[0][0].samples(), [50, 44, 44, 44, 44]);
+        assert!(open.bars()[0].drawing(), "pointed before the samples");
+        // A new selection with the panel open samples, then points.
+        assert!(open.update(&panel(3600, &falling, Some(2))));
+        assert!(!open.bars()[0].drawing(), "pointed after the samples");
     }
 }

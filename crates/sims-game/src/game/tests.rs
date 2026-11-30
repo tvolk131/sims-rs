@@ -1483,3 +1483,53 @@ fn the_live_panel_writes_a_sign_where_there_is_none() {
     );
     assert_eq!(Some(sign(&game, first)), want_first, "kept");
 }
+
+#[test]
+fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
+    use sims_ui::command::{Command, Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    assert_eq!(game.lot.world().speed(), sims_sim::speed::NORMAL);
+    game.render();
+    let button = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::OpenPanel(UiPanel::Needs)))
+        .expect("the Needs button")
+        .rect;
+    game.press([button.x + button.width / 2, button.y + button.height / 2]);
+    assert_eq!(game.live_panel(), Some(UiPanel::Needs));
+    // Every member's histories take each sample.
+    let samples = |game: &Game| {
+        game.hud
+            .needs_trend()
+            .histories()
+            .first()
+            .map_or(0, |needs| needs[0].samples().len())
+    };
+    // A capture's pass runs for many seconds of the system's clock; the
+    // interface's clock moves 2000 ms of it, two samples at normal speed.
+    let mut system = 1_000_000;
+    game.interface_frame(system, false);
+    let first = samples(&game);
+    assert!(first >= 1, "the first pass samples");
+    system += 30_000;
+    game.interface_frame(system, false);
+    assert_eq!(samples(&game), first + 2, "two samples a full pass");
+    // Under an open pie menu the live panel's update does not run.
+    system += 30_000;
+    game.interface_frame(system, true);
+    game.interface_frame(system + 30_000, true);
+    assert_eq!(samples(&game), first + 2, "no samples under the menu");
+    // The menu closed, the pacer takes what the clock moved since its
+    // last add, at most its cap.
+    game.interface_frame(system + 60_000, false);
+    assert!(samples(&game) > first + 2, "sampling again");
+    // A still frame keeps the arrows the last frame drew.
+    let trends = game.hud.controls.trends;
+    game.render();
+    assert_eq!(game.hud.controls.trends, trends, "a still frame keeps them");
+}

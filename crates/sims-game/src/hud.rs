@@ -34,6 +34,7 @@ use sims_ui::frame::{Frame, Rect};
 use sims_ui::house;
 use sims_ui::household::{Acquaintances, Careers, Faces, Fame, Snapshot};
 use sims_ui::hud::{self, Controls, Item, Selected};
+use sims_ui::interface_clock::InterfaceClock;
 use sims_ui::needs_history::{NeedsTrend, PanelFrame};
 use sims_ui::options::{self, OptionsTexts};
 use sims_ui::overhead::{self, Overhead};
@@ -332,6 +333,9 @@ pub struct Hud {
     /// The live panel's need histories and trend arrows (`0x51ce79`,
     /// `0x513b41`, `0x50c2fa`), run on the presentation clock.
     needs_trend: NeedsTrend,
+    /// The interface's clock (`[0x6e54e0]`), which the needs panel's
+    /// sampling and its arrows run on.
+    interface_clock: InterfaceClock,
     /// Whether the last frame drew the need bars (the Needs panel shown).
     needs_trend_shown: bool,
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
@@ -818,6 +822,7 @@ impl Hud {
             pressed_portrait: None,
             job_help: None,
             needs_trend: NeedsTrend::default(),
+            interface_clock: InterfaceClock::default(),
             needs_trend_shown: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
@@ -1296,7 +1301,10 @@ impl Hud {
         self.balloon_fade.is_animating(now_ms)
             || self.dialog_fade.is_animating(now_ms)
             || self.queue_slide.is_animating(now_ms)
-            || (self.needs_trend_shown && self.needs_trend.animating(now_ms))
+            || (self.needs_trend_shown
+                && self
+                    .needs_trend
+                    .animating(self.interface_clock.peek(now_ms)))
     }
 
     /// Shows `value` (person word 1, from the person's tick, `0x45ce61`)
@@ -1440,37 +1448,87 @@ impl Hud {
 
     /// One frame of the live panel's need sampling and its bars' draw
     /// (`0x4ce390` → `0x51ce79`, then `0x50c2fa`), at the presentation
-    /// clock: the arrows the layout shows go to `controls.trends`. Static
-    /// frames (`clock_us == 0`) neither sample nor show arrows.
-    fn step_needs_trend(&mut self, world: &World, household: &Snapshot, clock_us: u64) {
-        self.controls.trends = [None; 8];
-        self.needs_trend_shown = false;
-        if clock_us == 0 {
-            return;
-        }
-        let now = (clock_us / 1_000) as u32;
-        let members: Vec<[f32; 16]> = household.residents.iter().map(|r| r.motives).collect();
+    /// clock: the arrows the layout shows go to `controls.trends`. The
+    /// presentation clock ticks the interface's clock (`0x473509`), which
+    /// moves at most 2000 ms a frame, and the sampling and the fades run on
+    /// that.
+    ///
+    /// A still frame (`clock_us == 0`) neither samples nor draws the bars:
+    /// it shows the arrows the last frame drew, while the Needs panel still
+    /// shows the same way, and none otherwise.
+    ///
+    /// While a pie menu is open (`menu_open`), the interface's clock ticks
+    /// and the bars draw, but the live panel's update does not run: it
+    /// neither samples nor points the bars, so the arrows shown fade out
+    /// and none lights up. This was measured, not traced: the original's
+    /// arrows under an open pie menu are the ones of the last frame before
+    /// the press that opened it, and the menu keeps the keys the interface
+    /// would otherwise take (key p did not pause), as a modal loop would.
+    fn step_needs_trend(
+        &mut self,
+        world: &World,
+        household: &Snapshot,
+        clock_us: u64,
+        menu_open: bool,
+    ) {
         let shown = household.selected_resident();
-        let member =
-            shown.and_then(|s| household.residents.iter().position(|r| std::ptr::eq(r, s)));
         let live = self.controls.mode == Mode::Live;
         let open = self.controls.panel == Some(UiPanel::Needs);
-        self.needs_trend.update(&PanelFrame {
-            now,
-            speed: world.speed(),
-            live,
-            open,
-            members: &members,
-            selected: household.selected,
-            member,
-            motives: hud::NEEDS.map(|(_, motive)| motive),
-        });
         // The bars draw only while the Needs panel shows (the layout's
         // condition in `live_strip`).
-        if live && open && self.controls.expanded && shown.is_some() {
+        let showing = live && open && self.controls.expanded && shown.is_some();
+        if clock_us == 0 {
+            if !showing {
+                self.controls.trends = [None; 8];
+                self.needs_trend_shown = false;
+            }
+            return;
+        }
+        self.controls.trends = [None; 8];
+        self.needs_trend_shown = false;
+        let now = self.interface_clock.tick((clock_us / 1_000) as u32);
+        if !menu_open {
+            let members: Vec<[f32; 16]> = household.residents.iter().map(|r| r.motives).collect();
+            let member =
+                shown.and_then(|s| household.residents.iter().position(|r| std::ptr::eq(r, s)));
+            self.needs_trend.update(&PanelFrame {
+                now,
+                speed: world.speed(),
+                live,
+                open,
+                members: &members,
+                selected: household.selected,
+                member,
+                motives: hud::NEEDS.map(|(_, motive)| motive),
+            });
+        }
+        if showing {
             self.controls.trends = self.needs_trend.draw(now);
             self.needs_trend_shown = true;
         }
+    }
+
+    /// One pass of the main loop's interface update with no picture drawn
+    /// (`0x4ce390`): the panel follows the selection and the live panel
+    /// samples the needs and draws its bars at `clock_us`, as
+    /// [`Hud::draw_for_lot_at`] does. A replay of a capture runs it at each
+    /// frame the original drew, so that a still frame shows the arrows the
+    /// original's last frame did. `menu_open`: a pie menu was open over
+    /// the frame, as one of ours is while `menu` is set (see
+    /// `step_needs_trend`).
+    pub fn interface_frame(
+        &mut self,
+        world: &World,
+        residential: bool,
+        clock_us: u64,
+        menu_open: bool,
+    ) {
+        let household = self.household(world, residential, None);
+        if self.controls.follow(Selected::of(&household)) {
+            self.play(WHOOSH);
+        }
+        let menu_open = menu_open || self.menu.is_some();
+        self.step_needs_trend(world, &household, clock_us, menu_open);
     }
 
     /// Whether the live panel's next need sample is due at `clock_us`, so
@@ -1478,7 +1536,10 @@ impl Hud {
     pub fn needs_sample_due(&self, clock_us: u64) -> bool {
         clock_us > 0
             && self.controls.mode == Mode::Live
-            && self.needs_trend.due_in((clock_us / 1_000) as u32) == Some(0)
+            && self
+                .needs_trend
+                .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
+                == Some(0)
     }
 
     /// Current Live help-balloon fade state (`BalloonFadeState`).
@@ -2405,7 +2466,9 @@ impl Hud {
         // that deadline; only a later one needs a wakeup.
         if clock_us > 0
             && self.controls.mode == Mode::Live
-            && let Some(ms) = self.needs_trend.due_in((clock_us / 1_000) as u32)
+            && let Some(ms) = self
+                .needs_trend
+                .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
             && ms > 0
         {
             let ms = u64::from(ms);
@@ -2902,7 +2965,7 @@ impl Hud {
                 self.play(WHOOSH);
             }
         }
-        self.step_needs_trend(world, &household, clock_us);
+        self.step_needs_trend(world, &household, clock_us, self.menu.is_some());
         if self.controls.expanded && residential && self.controls.panel == Some(UiPanel::House) {
             self.kinds.learn(world, assets.index(), assets.catalog());
         }
@@ -3874,6 +3937,12 @@ impl Hud {
         } else {
             false
         }
+    }
+
+    /// The live panel's need histories and bars, for tests.
+    #[cfg(test)]
+    pub(crate) fn needs_trend(&self) -> &NeedsTrend {
+        &self.needs_trend
     }
 
     /// The HUD's artwork, for tests that add a bitmap.
