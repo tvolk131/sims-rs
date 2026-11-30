@@ -46,35 +46,47 @@ mode only):
   any mid-ladder callee-context interference. No callee loses `keep_layout` or drops its
   own spellings due to a caller's tentative experiment.
 - **Targeted candidate selection.** A tree is considered degraded (`caller_degraded`) only
-  when it is unproven, failed to stay idiomatic despite having a structured body
-  (`t.body.is_some()`), or still has raw statements after taking at least one
-  spelling-dropping ladder step. Trees that proved at `Level::Idiomatic` with zero ladder
-  drops cannot recover further statements by changing a callee's context.
-- **Exact lower-bound pruning & budget.** Candidate drop sets are the direct `inherit`
-  callees of degraded callers, prioritized with singletons strictly ahead of per-caller
-  multi-callee groups (`>= 2` direct inherit callees) and ordered by highest potential
-  gain within each tier. Any candidate whose forced raw calls in clean other-context (or
-  `inherit`) callers already equal or exceed the maximum raw statements its degraded
-  callers can save — with no unproven or raw-level degraded caller — is pruned with zero
-  compiles. Trial work is bounded by `CALLEE_INHERIT_BUILDS` (64 compiles, with a +16
-  refund capped at 64 on each accepted improvement), aborting and rolling back cleanly if
-  exhausted.
-- **Localized reset and exact whole-object cost check.** `run_ladder` snapshots the first
+  when it failed its code proof (`unproven`, excluding settled resource/object/sound gaps),
+  failed to stay idiomatic despite having a structured body (`t.body.is_some()`), dropped
+  `context = inherit` during the ladder (`plan.inherit_dropped`), or still has raw
+  statements after taking at least one spelling-dropping ladder step. Trees that proved at
+  `Level::Idiomatic` with zero ladder drops cannot recover further statements by changing
+  a callee's context.
+- **Priority ordering & unified trial budget.** Candidate drop sets are the direct
+  `inherit` callees of degraded callers, prioritized with singletons strictly ahead of
+  per-caller multi-callee groups (`>= 2` direct inherit callees), favorable estimated net
+  gain ahead of unfavorable estimates, and highest potential gain within each tier. The
+  estimate only orders the queue; no candidate is hard-pruned before measurement so dead
+  calls, already-raw calls, callee self-improvements, or byte-identity tiebreakers are
+  never missed. One shared trial budget on `Model` gates every compile and locals census
+  across `run_ladder`, `restore_idioms_for`, and `finalize_lift`: `CALLEE_INHERIT_BUILDS`
+  (160 compiles initially), with a `+64` refund (`CALLEE_INHERIT_REFUND`, capped at 160
+  remaining) on each accepted improvement and a hard cumulative ceiling of
+  `CALLEE_INHERIT_MAX_BUILDS` (512 compiles total across all trials and refunds). Any
+  trial that exhausts the budget before finishing is rolled back cleanly and never
+  accepted.
+- **Localized reset and exact finalized report check.** `run_ladder` snapshots the first
   round that compiles cleanly (`first_compiled`) so trials never replay serial
   compile-error recovery rounds. Each trial blocks the candidate callee(s) via
   `Plan::inherit_blocked` (preventing `retry_extras` or `reset_tree` from re-enabling
   `inherit`), resets only the dropped callee(s) and degraded transitive callers back to
   that snapshot via `Plan::reset_tree` (exhaustively destructuring `Plan` so future fields
-  cannot be missed), re-runs `run_ladder` sharing the verification cache, and runs
-  `restore_idioms_for` scoped to affected trees only when at least one degraded caller
-  actually improved in `run_ladder`. Raw-statement counts are measured after
-  `read_locals_in_place` (`in_place_raw_counts`) so unnamed-local raw lines eliminated by
-  the final pass do not skew comparisons.
-- **Acceptance criterion (`is_cost_improvement`).** A trial is accepted only if:
+  cannot be missed), re-runs `run_ladder` sharing the verification cache (with any
+  branch-order, tail-copy, level-change, or tree-wide drop step invalidating stale
+  `Plan::restored` indices), runs `restore_idioms_for` scoped to affected trees, and—when
+  at least one affected tree improved in raw count, level, verification standing, `inherit`
+  retention, idiom drops, or layout—runs `finalize_lift` (`pads_for_identity`,
+  `read_locals_in_place`, `type_engine_fields`, `lint_spellings`, `polish`,
+  `flag_methods`, `loop_allows`, `flip_negations`, `allow_kept_negations`, and
+  `propagate_unproven_callees`).
+- **Acceptance criterion (`is_report_improvement`).** Candidate and baseline are compared
+  on their exact finalized `DecompiledTree` reports. A trial is accepted only if:
   1. no non-omitted tree becomes omitted or `Different`;
-  2. no non-omitted tree regresses in verification standing (`Identical` >= `Equivalent`
-     >= unproven); and
-  3. whole-object `lift_cost` — `(omitted, different, unproven, raw_trees, raw_stmts,
+  2. no non-omitted tree regresses in `verdict_rank` (`Identical` > `Equivalent` >
+     `Inconclusive`/`NotChecked` > `Different`/`Omitted`), catching `Equivalent ->
+     Inconclusive` even for settled resource/lookup gaps outside the ladder's `unproven`
+     list; and
+  3. whole-object `report_cost` — `(omitted, different, unproven, raw_trees, raw_stmts,
      not_identical)` — strictly decreases lexicographically.
 
 ## 2. Non-aliasing write havoc for opaque `Expression` stores
@@ -125,30 +137,30 @@ the same bytes with this change and with `main` (`fa82c5837`). The open pack bui
 bytes too.
 
 **Relift.** All 1,191 objects of the v2.8 lift set, relifted from the installed game in both
-strict (223.9 s, 12 workers, 0 errors) and behavioral (156.0 s, 0 errors) modes. Every
+strict (369.0 s, 12 workers, 0 errors) and behavioral (156.0 s, 0 errors) modes. Every
 verification check holds: **0 `DIFFERENT`**, 0 verdict regressions, and identical counts of
 `Identical` (4,808 strict / 1,153 behavioral), `Equivalent` (2,738 / 6,393), `Inconclusive`
 (18,659 / 18,659), and `Omitted` (1 / 1) trees.
 
 | Metric | pre-#573 (`ac3eb4e34`) | #573 (`fa82c5837`) | this change |
 |---|---:|---:|---:|
-| strict raw statements | 27,144 | 17,011 | **16,759** |
+| strict raw statements | 27,144 | 17,011 | **16,765** |
 | strict raw trees | 1,166 | 1,165 | **1,164** |
 | strict idiomatic trees | 25,039 | 25,040 | **25,041** |
 | behavioral raw statements | 3,008 | 2,996 | **2,987** |
 | behavioral raw trees | 4 | 4 | **4** |
 
 - **Strict vs pre-#573:** 948 objects have fewer raw statements, 243 are unchanged, and **0
-  are worse** (-10,385 raw statements, -2 raw trees overall).
+  are worse** (-10,379 raw statements, -2 raw trees overall).
 - **All 16 #573 regressions eliminated:** Across those 16 objects, total strict raw
   statements go `269 -> 393 (#573) -> 220` (0 worse than pre-#573, and 11 strictly better
   than pre-#573). The three largest #573 regressions go `29 -> 97 -> 14`, `16 -> 42 -> 13`,
   and `35 -> 44 -> 31`.
-- **Strict vs #573:** 71 objects improve, 1,118 are unchanged, and 2 have more raw
-  statements than #573 while still improving significantly over pre-#573 (`531 -> 420 -> 514`
-  on a 189-tree social object where `CALLEE_INHERIT_BUILDS` caps trial exploration, and
-  `32 -> 16 -> 19`). Net change vs #573 is **-252 strict raw statements** and **-1 raw
-  tree**.
+- **Strict vs #573:** 72 objects improve, 1,115 are unchanged, and 4 have more raw
+  statements than #573 while still improving substantially over pre-#573 (`531 -> 420 -> 514`
+  on a 189-tree social object where the trial budget caps exploration, and three 51-tree
+  appliance variants at `99 -> 85 -> 87` / `101 -> 87 -> 89`). Net change vs #573 is
+  **-246 strict raw statements** and **-1 raw tree**.
 - **Behavioral:** -9 raw statements vs #573 (-21 vs pre-#573), with 1 additional object
   improving (due to `havoc_after_write` resolving its loop without falling back) and 0
   objects worse.

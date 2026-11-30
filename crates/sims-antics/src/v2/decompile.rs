@@ -258,12 +258,11 @@ pub fn decompile_iff_to_v2_report(
         &mut model,
         &mut plan,
         &mut cache,
-        None,
         capture_first.then_some(&mut first_compiled),
     )?;
     settle_pads(&model, &mut plan, &converged);
     let restored = restore_idioms(&model, &mut plan, &mut cache, converged);
-    let restored = if let Some((initial_trees, initial_plan)) = first_compiled {
+    if let Some((initial_trees, initial_plan)) = first_compiled {
         try_drop_callee_inherit(
             &mut model,
             &mut plan,
@@ -273,23 +272,57 @@ pub fn decompile_iff_to_v2_report(
             restored,
         )
     } else {
-        restored
-    };
+        finalize_lift(&model, &plan, &mut cache, restored)
+    }
+}
+
+/// Runs the post-convergence finalization stages (`pads_for_identity`, `read_locals_in_place`,
+/// `type_engine_fields`, `lint_spellings`, `polish`, `flag_methods`, `loop_allows`,
+/// `flip_negations`, `allow_kept_negations`, formatting, and callee-check propagation) without
+/// mutating `plan`.
+///
+/// When called inside a [`try_drop_callee_inherit`] trial, stops early and returns an error if
+/// the trial build budget runs out so a partially finalized candidate is never accepted.
+fn finalize_lift(
+    model: &Model,
+    plan: &Plan,
+    cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    restored: Checked,
+) -> Result<DecompileV2Report> {
+    let mut final_plan = plan.clone();
     let Checked {
         generated,
         recompiled,
         checks,
         unproven,
-    } = pads_for_identity(&model, &mut plan, &mut cache, restored);
-    let generated = read_locals_in_place(&model, &mut plan, generated, &recompiled);
+    } = pads_for_identity(model, &mut final_plan, cache, restored);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let generated = read_locals_in_place(model, &mut final_plan, generated, &recompiled);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, recompiled, checks) =
-        model.type_engine_fields(&generated.text, (recompiled, checks, &unproven), &mut cache);
+        model.type_engine_fields(&generated.text, (recompiled, checks, &unproven), cache);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.lint_spellings(text, &recompiled);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let (text, raw_spelled) = model.polish(text, &recompiled);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // Polish may write what wave 3 spells (a raw sound as a call with a method
     // form), and changes what a self-loop's `allow` covers.
     let polished = text.clone();
     let text = model.lint_spellings(text, &recompiled);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     // The lint may name a flag constant only now (it skips some on the first
     // pass), so the flag it tests may take a method now.
     let text = if text == polished {
@@ -297,9 +330,14 @@ pub fn decompile_iff_to_v2_report(
     } else {
         model.flag_methods(text, &recompiled)
     };
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = loop_allows(text);
-    let (text, recompiled, mut checks) =
-        model.flip_negations(text, (recompiled, checks), &mut cache);
+    let (text, recompiled, mut checks) = model.flip_negations(text, (recompiled, checks), cache);
+    if model.trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
     let text = model.allow_kept_negations(text);
     let source = format_v2_source(&text)?;
     let mut trees: Vec<DecompiledTree> = model
@@ -307,8 +345,8 @@ pub fn decompile_iff_to_v2_report(
         .iter()
         .map(|t| DecompiledTree {
             id: t.id,
-            style: plan.style(t),
-            standalone_lifecycle: t.lifecycle.is_some() && plan.standalone.contains(&t.id),
+            style: final_plan.style(t),
+            standalone_lifecycle: t.lifecycle.is_some() && final_plan.standalone.contains(&t.id),
             raw_statements: generated
                 .raw_counts
                 .get(&t.id)
@@ -332,16 +370,14 @@ pub fn decompile_iff_to_v2_report(
 
 /// Runs the compilation and verification fallback ladder until every tree converges.
 ///
-/// When `budget` is `Some(left)`, each compile decrements `*left` and returns an error
-/// without mutating further once `*left == 0` (used by [`try_drop_callee_inherit`] to
-/// bound trial work on large social files). When `first_compiled` is `Some(slot)`, the
-/// first round that compiles cleanly is snapshotted before any verification fallback runs,
-/// so trial resets never replay serial compile-error recovery rounds.
+/// When a trial budget is active on `model` ([`Model::start_trial`]), hitting zero builds
+/// aborts via [`Failure::Budget`] without mutating further. When `first_compiled` is
+/// `Some(slot)`, the first round that compiles cleanly is snapshotted before any verification
+/// fallback runs, so trial resets never replay serial compile-error recovery rounds.
 fn run_ladder(
     model: &mut Model,
     plan: &mut Plan,
     cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
-    mut budget: Option<&mut usize>,
     mut first_compiled: Option<&mut Option<(Vec<TreeModel>, Plan)>>,
 ) -> Result<Checked> {
     // Every round lowers at least one tree or statement (or swaps a tree's branch order, at
@@ -349,14 +385,11 @@ fn run_ladder(
     // a run that converges; it only guards against a bug turning into a hang.
     let max_rounds = 8 + model.trees.len() * 8 + model.statement_count() * 2;
     for _ in 0..max_rounds {
-        if let Some(left) = budget.as_deref_mut() {
-            if *left == 0 {
-                return Err(Error::new("trial build budget exhausted"));
-            }
-            *left -= 1;
-        }
         let generated = model.generate(plan);
         match model.compile(&generated.text) {
+            Err(Failure::Budget) => {
+                return Err(Error::new("trial build budget exhausted"));
+            }
             Err(Failure::V2 { line, message })
                 if plan.drop_strings(model, &generated, line, &message)
                     || plan.drop_variants(model, &generated, line, &message) => {}
@@ -414,6 +447,9 @@ fn run_ladder(
                                         format!("tree declares {declared}{LOCALS_SHORT}{needed}");
                                     plan.air_fallback(model, &generated, other, &message);
                                 }
+                            }
+                            if model.trial_exhausted() {
+                                return Err(Error::new("trial build budget exhausted"));
                             }
                         }
                         handled
@@ -482,88 +518,97 @@ fn run_ladder(
     Err(Error::new("decompiler validation did not converge"))
 }
 
-/// A settled lift's trees, plan, check results, and post-[`read_locals_in_place`] raw counts.
-struct LiftState<'a> {
-    trees: &'a [TreeModel],
-    plan: &'a Plan,
-    checked: &'a Checked,
-    raw_counts: &'a BTreeMap<u16, usize>,
+/// Standing rank of a single tree's check verdict (`Identical` > `Equivalent` >
+/// `Inconclusive`/`NotChecked` > `Different`/`Omitted`).
+///
+/// Unlike [`Checked::standing`], this inspects the actual [`TreeCheck`] rather than the
+/// ladder's `unproven` scheduling list, so a settled-gap `Equivalent -> Inconclusive` change
+/// is always recognized as a regression.
+fn verdict_rank(check: &TreeCheck) -> u8 {
+    match check {
+        TreeCheck::Identical => 3,
+        TreeCheck::Equivalent => 2,
+        TreeCheck::Inconclusive(_) | TreeCheck::NotChecked => 1,
+        TreeCheck::Different(_) | TreeCheck::Omitted(_) => 0,
+    }
 }
 
-/// Whole-object cost of a settled lift, compared lexicographically (smaller is better).
+/// Whole-object cost of a finalized lift report, compared lexicographically (smaller is better).
 ///
-/// Verification standing and omissions dominate raw tree count, which dominates total raw
-/// statements (measured via `raw_counts`, after `read_locals_in_place` when available),
-/// which dominates byte-identity count.
-fn lift_cost(state: &LiftState<'_>) -> (usize, usize, usize, usize, usize, usize) {
+/// Omissions, `Different` verdicts, and unproven trees (including propagated callee failures
+/// and settled gaps) dominate raw tree count, which dominates final reported raw statements
+/// (after `read_locals_in_place` and `polish`), which dominates byte-identity count.
+fn report_cost(trees: &[DecompiledTree]) -> (usize, usize, usize, usize, usize, usize) {
     let mut omitted = 0usize;
     let mut different = 0usize;
+    let mut unproven = 0usize;
     let mut raw_trees = 0usize;
     let mut raw_stmts = 0usize;
     let mut not_identical = 0usize;
-    for t in state.trees {
-        if t.omitted.is_some() {
+    for t in trees {
+        if matches!(t.check, TreeCheck::Omitted(_)) {
             omitted += 1;
             continue;
         }
-        if matches!(
-            state.checked.checks.get(&t.id),
-            Some(TreeCheck::Different(_))
-        ) {
+        if matches!(t.check, TreeCheck::Different(_)) {
             different += 1;
         }
-        if !state.plan.level(t).idiomatic() {
+        if !matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent) {
+            unproven += 1;
+        }
+        if t.style != TreeStyle::Idiomatic {
             raw_trees += 1;
         }
-        raw_stmts += state.raw_counts.get(&t.id).copied().unwrap_or(0);
-        if !matches!(state.checked.checks.get(&t.id), Some(TreeCheck::Identical)) {
+        raw_stmts += t.raw_statements;
+        if !matches!(t.check, TreeCheck::Identical) {
             not_identical += 1;
         }
     }
     (
         omitted,
         different,
-        state.checked.unproven.len(),
+        unproven,
         raw_trees,
         raw_stmts,
         not_identical,
     )
 }
 
-/// The builds [`try_drop_callee_inherit`] may spend testing candidate callee context drops
-/// in strict mode, mirroring [`RESTORE_BUILDS`]. Normal objects exhaust every candidate well
-/// within this budget; giant social files test their highest-potential candidates first and
-/// stay bounded in wall time.
-const CALLEE_INHERIT_BUILDS: usize = 64;
+/// Initial build budget [`try_drop_callee_inherit`] grants for trial compiles (covering
+/// `run_ladder`, locals censuses, `restore_idioms_for`, and `finalize_lift`).
+const CALLEE_INHERIT_BUILDS: usize = 160;
+/// Builds refunded (up to [`CALLEE_INHERIT_BUILDS`] remaining) on each accepted improvement.
+const CALLEE_INHERIT_REFUND: usize = 64;
+/// Hard cumulative build ceiling across all trials and refunds for a single object.
+const CALLEE_INHERIT_MAX_BUILDS: usize = 512;
 
-/// Whether tree `t` (paired with its initial state `initial`) gave up any spelling on the
-/// ladder or failed to prove idiomatically, so dropping a callee's `context = inherit`
-/// could potentially recover idioms for it.
+/// Whether tree `t` (paired with its initial state `initial` and finalized report entry) gave
+/// up any spelling on the ladder or failed its code proof (`unproven`), so dropping a callee's
+/// `context = inherit` could potentially recover idioms or improve standing for it.
 ///
-/// A tree that started `RawLabeled` (`t.body.is_none()`) cannot become idiomatic, and a
-/// tree that proved at `Level::Idiomatic` without taking any spelling-dropping ladder step
-/// (or whose raw statements are already eliminated by [`read_locals_in_place`]) cannot
-/// benefit from changing a callee's context.
+/// Trees whose code proved cleanly and that carry only a settled resource/object/sound gap
+/// (`Inconclusive` outside `unproven`) are not considered degraded unless they also gave up
+/// spellings or raw statements on the ladder.
 fn caller_degraded(
     t: &TreeModel,
     initial: &TreeModel,
     plan: &Plan,
-    checked: &Checked,
-    raw_counts: &BTreeMap<u16, usize>,
+    unproven: &[u16],
+    report_tree: &DecompiledTree,
 ) -> bool {
     if t.omitted.is_some() {
         return false;
     }
-    if checked.unproven.contains(&t.id) {
+    if unproven.contains(&t.id) {
         return true;
     }
     if t.body.is_none() {
         return false;
     }
-    if plan.level(t) != Level::Idiomatic {
+    if plan.level(t) != Level::Idiomatic || plan.inherit_dropped.contains(&t.id) {
         return true;
     }
-    if raw_counts.get(&t.id).copied().unwrap_or(0) == 0 {
+    if report_tree.raw_statements == 0 {
         return false;
     }
     plan.tree_drops(t.id) != 0
@@ -576,23 +621,29 @@ fn caller_degraded(
         || (t.other_tails.is_none() && initial.other_tails.is_some())
 }
 
-/// Whether `cand` preserves every non-omitted tree's omission and verification standing
-/// relative to `best`.
-fn preserves_standing(
+/// Fast pre-finalization standing check on a [`Checked`] round against baseline verdicts.
+///
+/// Rejects omissions, `Different` verdicts, and `Proven -> Inconclusive` regressions before
+/// spending restore/finalization builds, while allowing `Equivalent` trees to proceed so
+/// `restore_idioms_for` and `finalize_lift` (`flip_negations`) can still restore `Identical`
+/// before [`is_report_improvement`] checks exact [`verdict_rank`].
+fn preserves_checked_standing(
     cand_trees: &[TreeModel],
     cand: &Checked,
     best_trees: &[TreeModel],
-    best: &Checked,
+    best_checks: &BTreeMap<u16, TreeCheck>,
 ) -> bool {
     for (ct, bt) in cand_trees.iter().zip(best_trees) {
         if bt.omitted.is_none() {
             if ct.omitted.is_some() {
                 return false;
             }
-            if matches!(cand.checks.get(&ct.id), Some(TreeCheck::Different(_))) {
+            let c = cand.checks.get(&ct.id).unwrap_or(&TreeCheck::NotChecked);
+            let b = best_checks.get(&bt.id).unwrap_or(&TreeCheck::NotChecked);
+            if matches!(c, TreeCheck::Different(_)) {
                 return false;
             }
-            if cand.standing(ct.id).0 < best.standing(bt.id).0 {
+            if verdict_rank(c).min(2) < verdict_rank(b).min(2) {
                 return false;
             }
         }
@@ -600,37 +651,52 @@ fn preserves_standing(
     true
 }
 
-/// Whether `cand` strictly improves on `best` without regressing any tree's omission or
-/// verification standing.
-fn is_cost_improvement(cand: &LiftState<'_>, best: &LiftState<'_>) -> bool {
-    preserves_standing(cand.trees, cand.checked, best.trees, best.checked)
-        && lift_cost(cand) < lift_cost(best)
+/// Whether finalized `cand` preserves every non-omitted tree's omission and verification
+/// standing relative to finalized `best` (after `type_engine_fields`, `flip_negations`, and
+/// `propagate_unproven_callees`).
+fn preserves_report_standing(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
+    for (ct, bt) in cand.iter().zip(best) {
+        if !matches!(bt.check, TreeCheck::Omitted(_)) {
+            if matches!(ct.check, TreeCheck::Omitted(_) | TreeCheck::Different(_)) {
+                return false;
+            }
+            if verdict_rank(&ct.check) < verdict_rank(&bt.check) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
-/// Post-[`read_locals_in_place`] raw-statement counts for `checked` without mutating `plan`.
-fn in_place_raw_counts(model: &Model, plan: &Plan, checked: &Checked) -> BTreeMap<u16, usize> {
-    let mut tmp = plan.clone();
-    let gen_start = model.generate(&tmp);
-    read_locals_in_place(model, &mut tmp, gen_start, &checked.recompiled).raw_counts
+/// Whether finalized `cand` strictly improves on finalized `best` without regressing any
+/// tree's omission or verification standing.
+fn is_report_improvement(cand: &[DecompiledTree], best: &[DecompiledTree]) -> bool {
+    preserves_report_standing(cand, best) && report_cost(cand) < report_cost(best)
 }
 
 /// Strict mode, after [`restore_idioms`]: tests whether dropping `context = inherit` on
-/// one or more callees of degraded callers ([`caller_degraded`]) improves the settled lift
-/// across the whole object.
+/// one or more callees of degraded callers ([`caller_degraded`]) improves the finalized
+/// report across the whole object, and returns the winning finalized [`DecompileV2Report`].
 ///
 /// Running after convergence avoids mid-ladder collateral damage to callees (which would
 /// otherwise lose `keep_layout` or drop their own spellings while temporarily stripped of
-/// `inherit`) and compares exact post-restore raw-statement counts across callers, callees,
-/// and any other callers of those callees. A drop is kept only when no tree regresses in
-/// verification standing and the whole-object cost strictly improves.
+/// `inherit`) and compares exact finalized raw-statement counts and verdicts (after
+/// `read_locals_in_place`, `type_engine_fields`, `polish`, `flip_negations`, and callee
+/// propagation). Every trial compile—including `run_ladder`, locals censuses,
+/// `restore_idioms_for`, and `finalize_lift`—is charged against one shared budget; if a
+/// trial runs out of budget before finishing, it is rolled back cleanly.
 fn try_drop_callee_inherit(
     model: &mut Model,
     plan: &mut Plan,
     cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
     initial_trees: &[TreeModel],
     initial_plan: &Plan,
-    mut best: Checked,
-) -> Checked {
+    best: Checked,
+) -> Result<DecompileV2Report> {
+    let mut best_unproven = best.unproven.clone();
+    let mut best_pre_raw = best.generated.raw_counts.clone();
+    let mut best_pre_checks = best.checks.clone();
+    let mut best_report = finalize_lift(model, plan, cache, best)?;
     let tree_ids: BTreeSet<u16> = initial_trees.iter().map(|t| t.id).collect();
     let mut direct_callees: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
     let mut direct_callers: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
@@ -661,27 +727,39 @@ fn try_drop_callee_inherit(
         seen
     };
 
-    let mut best_raw = in_place_raw_counts(model, plan, &best);
     let mut tried: BTreeSet<BTreeSet<u16>> = BTreeSet::new();
     let mut builds_left = CALLEE_INHERIT_BUILDS;
+    let mut total_used = 0usize;
 
     loop {
+        let best_checks: BTreeMap<u16, TreeCheck> = best_report
+            .trees
+            .iter()
+            .filter(|t| !matches!(t.check, TreeCheck::Omitted(_)))
+            .map(|t| (t.id, t.check.clone()))
+            .collect();
+        let report_by_id: BTreeMap<u16, &DecompiledTree> =
+            best_report.trees.iter().map(|t| (t.id, t)).collect();
         let degraded: BTreeSet<u16> = model
             .trees
             .iter()
             .zip(initial_trees)
-            .filter(|(t, init)| caller_degraded(t, init, plan, &best, &best_raw))
+            .filter(|(t, init)| {
+                report_by_id
+                    .get(&t.id)
+                    .is_some_and(|rt| caller_degraded(t, init, plan, &best_unproven, rt))
+            })
             .map(|(t, _)| t.id)
             .collect();
         if degraded.is_empty() || builds_left == 0 {
             break;
         }
 
-        // First try each direct inherit callee of any degraded caller individually.
-        // Then, if no single callee improved the object, try each degraded caller's full
-        // direct inherit-callee set together (in case a caller needs two callees dropped at
-        // once). Order candidates by highest potential gain first so large objects test the
-        // most promising callees within `CALLEE_INHERIT_BUILDS`.
+        // Collect singleton direct inherit callees of degraded callers first, followed by
+        // per-caller multi-callee groups (`>= 2` direct inherit callees). Estimates order the
+        // queue so the most promising candidates run first, while exact finalized cost decides
+        // acceptance without hard-pruning candidates that might still save statements or win
+        // the byte-identity tiebreaker.
         let mut raw_candidates: Vec<BTreeSet<u16>> = Vec::new();
         let mut singletons: BTreeSet<u16> = BTreeSet::new();
         for &caller in &degraded {
@@ -713,23 +791,22 @@ fn try_drop_callee_inherit(
             }
         }
 
-        // Score each candidate and prune those that cannot possibly produce a net raw-statement
-        // reduction: every clean caller of a dropped callee in the other context (or marked
-        // `inherit`) loses its idiomatic call (`+1` raw statement at minimum).
-        let mut candidates: Vec<(usize, usize, BTreeSet<u16>)> = Vec::new();
+        // Order key: (multi_callee, unfavorable_estimate, Reverse(priority), forced_raw_calls,
+        // group_len, drop_set).
+        let mut candidates: Vec<(bool, bool, usize, usize, BTreeSet<u16>)> = Vec::new();
         for drop_set in raw_candidates {
             let affected = transitive_callers(&drop_set);
             let mut unproven_or_raw_trees = 0usize;
             let mut max_raw_gain = 0usize;
             for &id in &affected {
-                if !drop_set.contains(&id)
-                    && degraded.contains(&id)
-                    && let Some(t) = model.tree(id)
+                if (drop_set.contains(&id) || degraded.contains(&id))
+                    && let Some(rt) = report_by_id.get(&id)
+                    && !matches!(rt.check, TreeCheck::Omitted(_))
                 {
-                    if best.unproven.contains(&id) || !plan.level(t).idiomatic() {
+                    if best_unproven.contains(&id) || rt.style != TreeStyle::Idiomatic {
                         unproven_or_raw_trees += 1;
                     }
-                    max_raw_gain += best_raw.get(&id).copied().unwrap_or(0);
+                    max_raw_gain += rt.raw_statements;
                 }
             }
             let mut forced_raw_calls = 0usize;
@@ -752,33 +829,37 @@ fn try_drop_callee_inherit(
                     }
                 }
             }
-            if unproven_or_raw_trees == 0 && forced_raw_calls >= max_raw_gain {
-                tried.insert(drop_set);
-                continue;
-            }
+            let unfavorable = unproven_or_raw_trees == 0 && forced_raw_calls >= max_raw_gain;
             let net_upper = max_raw_gain.saturating_sub(forced_raw_calls);
             let priority = net_upper + unproven_or_raw_trees * 8;
-            candidates.push((priority, drop_set.len(), drop_set));
+            candidates.push((
+                drop_set.len() > 1,
+                unfavorable,
+                priority,
+                forced_raw_calls,
+                drop_set,
+            ));
         }
         candidates.sort_by(|a, b| {
-            (a.1 > 1)
-                .cmp(&(b.1 > 1))
-                .then_with(|| b.0.cmp(&a.0))
+            a.0.cmp(&b.0)
                 .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| b.2.cmp(&a.2))
+                .then_with(|| a.3.cmp(&b.3))
+                .then_with(|| a.4.len().cmp(&b.4.len()))
+                .then_with(|| a.4.cmp(&b.4))
         });
 
         let mut improved = false;
-        for (_, _, drop_set) in candidates {
+        for (_, _, _, _, drop_set) in candidates {
             if builds_left == 0 {
                 break;
             }
             tried.insert(drop_set.clone());
 
             let affected = transitive_callers(&drop_set);
-            // Only reset `drop_set` itself and degraded callers in `affected`: clean
-            // callers are already at their best possible state, and `run_ladder` will
-            // step them down from `plan` automatically if losing `inherit` breaks them.
+            // Reset `drop_set` itself and degraded callers in `affected`: clean callers keep
+            // their converged state unless losing `inherit` forces them down on `run_ladder`
+            // (which invalidates their `restored` overrides before stepping down).
             let mut to_reset = drop_set.clone();
             for &id in &affected {
                 if degraded.contains(&id) {
@@ -795,82 +876,109 @@ fn try_drop_callee_inherit(
                 }
             }
 
-            let accepted =
-                match run_ladder(model, &mut cand_plan, cache, Some(&mut builds_left), None) {
-                    Ok(conv) if preserves_standing(&model.trees, &conv, &saved_trees, &best) => {
-                        // Only spend `restore_idioms_for` builds if at least one degraded caller
-                        // actually improved in `conv` (fewer unproven, better level, fewer raw
-                        // statements, or fewer dropped idiom switches); otherwise `restore_idioms`
-                        // cannot beat `best`.
-                        let caller_helped = to_reset.iter().any(|&id| {
-                            !drop_set.contains(&id) && {
+            struct TrialOutcome {
+                unproven: Vec<u16>,
+                pre_raw: BTreeMap<u16, usize>,
+                pre_checks: BTreeMap<u16, TreeCheck>,
+                report: DecompileV2Report,
+            }
+            let started = builds_left;
+            model.start_trial(started);
+            let trial_result: Option<TrialOutcome> =
+                match run_ladder(model, &mut cand_plan, cache, None) {
+                    Ok(conv)
+                        if !model.trial_exhausted()
+                            && preserves_checked_standing(
+                                &model.trees,
+                                &conv,
+                                &saved_trees,
+                                &best_checks,
+                            ) =>
+                    {
+                        let cand =
+                            restore_idioms_for(model, &mut cand_plan, cache, conv, Some(&affected));
+                        // Only spend `finalize_lift` builds when at least one affected tree
+                        // (including the dropped callee itself) improved in raw count, level,
+                        // verification standing, or idiom retention after `restore_idioms_for`.
+                        let any_affected_improved = !model.trial_exhausted()
+                            && affected.iter().any(|&id| {
                                 let bt = saved_trees.iter().find(|t| t.id == id);
                                 let ct = model.trees.iter().find(|t| t.id == id);
                                 let (Some(bt), Some(ct)) = (bt, ct) else {
                                     return false;
                                 };
-                                (best.unproven.contains(&id) && !conv.unproven.contains(&id))
+                                let cand_check =
+                                    cand.checks.get(&id).unwrap_or(&TreeCheck::NotChecked);
+                                let best_check =
+                                    best_pre_checks.get(&id).unwrap_or(&TreeCheck::NotChecked);
+                                cand.generated.raw_counts.get(&id).copied().unwrap_or(0)
+                                    < best_pre_raw.get(&id).copied().unwrap_or(0)
                                     || (!plan.level(bt).idiomatic()
                                         && cand_plan.level(ct).idiomatic())
                                     || (plan.level(bt) != Level::Idiomatic
                                         && cand_plan.level(ct) == Level::Idiomatic)
-                                    || conv.generated.raw_counts.get(&id).copied().unwrap_or(0)
-                                        < best.generated.raw_counts.get(&id).copied().unwrap_or(0)
+                                    || verdict_rank(cand_check) > verdict_rank(best_check)
+                                    || (best_unproven.contains(&id) && !cand.unproven.contains(&id))
+                                    || (!plan.inherits(bt) && cand_plan.inherits(ct))
                                     || cand_plan.tree_drops(id).count_ones()
                                         < plan.tree_drops(id).count_ones()
-                            }
-                        });
-                        if !caller_helped {
-                            false
+                                    || cand_plan.layouts.get(&id) != plan.layouts.get(&id)
+                            });
+                        if !any_affected_improved {
+                            None
                         } else {
-                            let cand = restore_idioms_for(
-                                model,
-                                &mut cand_plan,
-                                cache,
-                                conv,
-                                Some(&affected),
-                            );
-                            let cand_raw = in_place_raw_counts(model, &cand_plan, &cand);
-                            let cand_state = LiftState {
-                                trees: &model.trees,
-                                plan: &cand_plan,
-                                checked: &cand,
-                                raw_counts: &cand_raw,
-                            };
-                            let best_state = LiftState {
-                                trees: &saved_trees,
-                                plan,
-                                checked: &best,
-                                raw_counts: &best_raw,
-                            };
-                            if is_cost_improvement(&cand_state, &best_state) {
-                                *plan = cand_plan;
-                                best = cand;
-                                best_raw = cand_raw;
-                                true
-                            } else {
-                                false
+                            let unproven = cand.unproven.clone();
+                            let pre_raw = cand.generated.raw_counts.clone();
+                            let pre_checks = cand.checks.clone();
+                            match finalize_lift(model, &cand_plan, cache, cand) {
+                                Ok(report)
+                                    if !model.trial_exhausted()
+                                        && is_report_improvement(
+                                            &report.trees,
+                                            &best_report.trees,
+                                        ) =>
+                                {
+                                    Some(TrialOutcome {
+                                        unproven,
+                                        pre_raw,
+                                        pre_checks,
+                                        report,
+                                    })
+                                }
+                                _ => None,
                             }
                         }
                     }
-                    _ => false,
+                    _ => None,
                 };
+            let (remaining, exhausted) = model.finish_trial();
+            total_used += started.saturating_sub(remaining);
+            let cap_left = CALLEE_INHERIT_MAX_BUILDS.saturating_sub(total_used);
+            builds_left = remaining.min(cap_left);
 
-            if accepted {
+            if !exhausted && let Some(outcome) = trial_result {
+                *plan = cand_plan;
+                best_unproven = outcome.unproven;
+                best_pre_raw = outcome.pre_raw;
+                best_pre_checks = outcome.pre_checks;
+                best_report = outcome.report;
                 tried.clear();
-                // Refund a modest slice on each accepted improvement so multi-callee files
-                // can settle several beneficial drops without exhausting the budget.
-                builds_left = (builds_left + 16).min(CALLEE_INHERIT_BUILDS);
+                builds_left = (builds_left + CALLEE_INHERIT_REFUND)
+                    .min(CALLEE_INHERIT_BUILDS)
+                    .min(cap_left);
                 improved = true;
                 break;
             }
             model.trees = saved_trees;
+            if exhausted {
+                break;
+            }
         }
         if !improved {
             break;
         }
     }
-    best
+    Ok(best_report)
 }
 
 /// The most builds each stage of [`read_locals_in_place`] takes.
@@ -1028,6 +1136,10 @@ fn restore_idioms_for(
         let tried: Vec<u16> = tries.iter().map(|t| t.tree).collect();
         let generated = model.generate(plan);
         let (blamed, built): (Vec<u16>, bool) = match model.compile(&generated.text) {
+            Err(Failure::Budget) => {
+                *plan = base_plan;
+                return base;
+            }
             Err(Failure::Air {
                 tree: Some(id),
                 message,
@@ -4060,6 +4172,10 @@ struct Model {
     library_arities: BTreeMap<u16, usize>,
     /// Trees are checked under the behavioral relation ([`DecompileV2Options::behavioral`]).
     behavioral: bool,
+    /// Remaining builds allowed during a [`try_drop_callee_inherit`] trial (`None` outside trials).
+    trial_budget: std::cell::Cell<Option<usize>>,
+    /// Set if any compile or locals census during the active trial ran out of [`Self::trial_budget`].
+    trial_exhausted: std::cell::Cell<bool>,
 }
 
 impl Model {
@@ -4520,6 +4636,8 @@ impl Model {
             original_callbacks: callback_slots(iff),
             library_arities: options.library_arities.clone(),
             behavioral,
+            trial_budget: std::cell::Cell::new(None),
+            trial_exhausted: std::cell::Cell::new(false),
         })
     }
 
@@ -4597,8 +4715,46 @@ impl Model {
         self.try_locals_needed(text).unwrap_or_default()
     }
 
+    /// Begins a [`try_drop_callee_inherit`] trial with `budget` allowed compiles.
+    fn start_trial(&self, budget: usize) {
+        self.trial_budget.set(Some(budget));
+        self.trial_exhausted.set(false);
+    }
+
+    /// Ends the active trial and returns `(remaining_budget, exhausted)`.
+    fn finish_trial(&self) -> (usize, bool) {
+        (
+            self.trial_budget.replace(None).unwrap_or(0),
+            self.trial_exhausted.replace(false),
+        )
+    }
+
+    /// Whether the active trial has exhausted its build budget.
+    fn trial_exhausted(&self) -> bool {
+        self.trial_exhausted.get()
+    }
+
+    /// Charges one compile against the active trial budget, returning `false` (and marking
+    /// [`Self::trial_exhausted`]) if the budget is already zero.
+    fn take_trial_build(&self) -> bool {
+        match self.trial_budget.get() {
+            None => true,
+            Some(0) => {
+                self.trial_exhausted.set(true);
+                false
+            }
+            Some(n) => {
+                self.trial_budget.set(Some(n - 1));
+                true
+            }
+        }
+    }
+
     /// [`Model::locals_needed`], or `None` when the build fails.
     fn try_locals_needed(&self, text: &str) -> Option<BTreeMap<u16, (u16, u16)>> {
+        if !self.take_trial_build() {
+            return None;
+        }
         let mut expanded =
             expand_v2_source_to_objects("decompiled.antics", text, &PackResolverConfig::default())
                 .ok()?;
@@ -4652,6 +4808,9 @@ impl Model {
     }
 
     fn compile(&self, text: &str) -> std::result::Result<RecompiledFile, Failure> {
+        if !self.take_trial_build() {
+            return Err(Failure::Budget);
+        }
         let mut expanded =
             expand_v2_source_to_objects("decompiled.antics", text, &PackResolverConfig::default())
                 .map_err(|e| Failure::V2 {
@@ -6434,6 +6593,8 @@ enum Failure {
     },
     /// The `.air` compiler rejected the lowered source (the tree it was in).
     Air { tree: Option<u16>, message: String },
+    /// A [`try_drop_callee_inherit`] trial exhausted its build budget.
+    Budget,
 }
 
 /// Whether `b` is `a` plus one trailing node nothing can reach: the `return true;` v2
@@ -8294,7 +8455,11 @@ impl Plan {
     /// Writes tree `id`'s `if` chains arm by arm from now on, when the last round merged
     /// arms. `false` when it did not.
     fn unmerge(&mut self, id: u16, generated: &Generated) -> bool {
-        generated.merged.contains(&id) && self.unmerged.insert(id)
+        let changed = generated.merged.contains(&id) && self.unmerged.insert(id);
+        if changed {
+            self.restored.remove(&id);
+        }
+        changed
     }
 
     /// Writes tree `id`'s temps calls to trees with arguments raw from now on, with the
@@ -8303,6 +8468,7 @@ impl Plan {
         let changed = generated.temps_named.contains(&id) && self.temps_raw.insert(id);
         if changed {
             self.locals.remove(&id);
+            self.restored.remove(&id);
         }
         changed
     }
@@ -8332,6 +8498,7 @@ impl Plan {
         if changed {
             self.locals.remove(&id);
             self.fixed_locals.insert(id);
+            self.restored.remove(&id);
         }
         changed
     }
@@ -8340,7 +8507,11 @@ impl Plan {
     /// them. `false` when it did not. Tried before the wave 2 spellings are dropped, so a
     /// wave 3 spelling that breaks a tree costs it no more than the wave 3 spellings.
     fn drop_wave3(&mut self, id: u16, generated: &Generated) -> bool {
-        generated.wave3.contains(&id) && self.pre_wave3.insert(id)
+        let changed = generated.wave3.contains(&id) && self.pre_wave3.insert(id);
+        if changed {
+            self.restored.remove(&id);
+        }
+        changed
     }
 
     /// [`Self::drop_wave3`] for every tree, for a failure no one tree is blamed for.
@@ -8384,7 +8555,11 @@ impl Plan {
     /// Turns off tree `id`'s extra idioms when the last round used them. `false` when it
     /// did not, so the tree has to move down a style instead.
     fn drop_extras(&mut self, id: u16, generated: &Generated) -> bool {
-        generated.extras.contains(&id) && self.plain.insert(id)
+        let changed = generated.extras.contains(&id) && self.plain.insert(id);
+        if changed {
+            self.restored.remove(&id);
+        }
+        changed
     }
 
     /// [`Self::unname_locals`] for a lifecycle block, tried before its other idioms. A
@@ -8412,7 +8587,11 @@ impl Plan {
     /// [`Self::drop_extras`] for every tree, for a failure no one tree is blamed for.
     fn drop_all_extras(&mut self, generated: &Generated) -> bool {
         let before = self.plain.len();
-        self.plain.extend(generated.extras.iter().copied());
+        for &id in &generated.extras {
+            if self.plain.insert(id) {
+                self.restored.remove(&id);
+            }
+        }
         self.plain.len() != before
     }
 
@@ -8454,6 +8633,7 @@ impl Plan {
         self.swapped.insert(id, level);
         self.retry_extras(id);
         self.raw_stmts.remove(&id);
+        self.restored.remove(&id);
         true
     }
 
@@ -8473,6 +8653,7 @@ impl Plan {
         self.swapped.remove(&id);
         self.retry_extras(id);
         self.raw_stmts.remove(&id);
+        self.restored.remove(&id);
         true
     }
 
@@ -8506,6 +8687,7 @@ impl Plan {
         if !next.idiomatic() {
             self.locals.remove(&id);
         }
+        self.restored.remove(&id);
         self.styles.insert(id, next);
         true
     }
@@ -13575,96 +13757,111 @@ object "Fable Lamp" {
 
     #[test]
     fn cost_improvement_rejects_net_worse_raw_counts_and_standing_regressions() {
-        let iff = compile_source(
-            "object \"V2.10 Cost Gate\" {
-    guid: 0x7E00_0291;
-    #[bhav(id = 4300)] fn a() {
-        temp[0] = 1;
-        return true;
-    }
-    #[bhav(id = 4301)] fn b() {
-        temp[1] = 2;
-        return true;
-    }
-}",
-        );
-        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
-        let plan = Plan::initial(&model);
-
-        let make_checked = |raw_a: usize, raw_b: usize, check_a: TreeCheck, check_b: TreeCheck| {
-            let mut generated_out = model.generate(&plan);
-            let recompiled = model.compile(&generated_out.text).ok().expect("compile");
-            generated_out.raw_counts =
-                BTreeMap::from([(4096, 0), (4097, 0), (4300, raw_a), (4301, raw_b)]);
-            let checks = BTreeMap::from([
-                (4096, TreeCheck::Identical),
-                (4097, TreeCheck::Identical),
-                (4300, check_a),
-                (4301, check_b),
-            ]);
-            let unproven: Vec<u16> = checks
-                .iter()
-                .filter(|(_, c)| !matches!(c, TreeCheck::Identical | TreeCheck::Equivalent))
-                .map(|(&id, _)| id)
-                .collect();
-            Checked {
-                generated: generated_out,
-                recompiled,
-                checks,
-                unproven,
-            }
+        let make_trees = |raw_a: usize, raw_b: usize, check_a: TreeCheck, check_b: TreeCheck| {
+            vec![
+                DecompiledTree {
+                    id: 4096,
+                    style: TreeStyle::Idiomatic,
+                    standalone_lifecycle: false,
+                    raw_statements: 0,
+                    check: TreeCheck::Identical,
+                },
+                DecompiledTree {
+                    id: 4097,
+                    style: TreeStyle::Idiomatic,
+                    standalone_lifecycle: false,
+                    raw_statements: 0,
+                    check: TreeCheck::Identical,
+                },
+                DecompiledTree {
+                    id: 4300,
+                    style: TreeStyle::Idiomatic,
+                    standalone_lifecycle: false,
+                    raw_statements: raw_a,
+                    check: check_a,
+                },
+                DecompiledTree {
+                    id: 4301,
+                    style: TreeStyle::Idiomatic,
+                    standalone_lifecycle: false,
+                    raw_statements: raw_b,
+                    check: check_b,
+                },
+            ]
         };
 
-        fn state_of<'a>(model: &'a Model, plan: &'a Plan, checked: &'a Checked) -> LiftState<'a> {
-            LiftState {
-                trees: &model.trees,
-                plan,
-                checked,
-                raw_counts: &checked.generated.raw_counts,
-            }
-        }
         // Baseline: caller 4300 has 8 raw, callee 4301 has 0 raw (total 8).
-        let base = make_checked(8, 0, TreeCheck::Equivalent, TreeCheck::Identical);
+        let base = make_trees(8, 0, TreeCheck::Equivalent, TreeCheck::Identical);
 
         // Net worse (caller 0, callee 79 -> total 79): rejected.
-        let worse = make_checked(0, 79, TreeCheck::Equivalent, TreeCheck::Identical);
-        assert!(!is_cost_improvement(
-            &state_of(&model, &plan, &worse),
-            &state_of(&model, &plan, &base),
-        ));
+        let worse = make_trees(0, 79, TreeCheck::Equivalent, TreeCheck::Identical);
+        assert!(!is_report_improvement(&worse, &base));
 
         // Net equal (caller 4, callee 4 -> total 8): rejected (must strictly improve).
-        let equal = make_checked(4, 4, TreeCheck::Equivalent, TreeCheck::Identical);
-        assert!(!is_cost_improvement(
-            &state_of(&model, &plan, &equal),
-            &state_of(&model, &plan, &base),
-        ));
+        let equal = make_trees(4, 4, TreeCheck::Equivalent, TreeCheck::Identical);
+        assert!(!is_report_improvement(&equal, &base));
+
+        // Equal raw counts, but caller improves Equivalent -> Identical: accepted.
+        let identity_win = make_trees(8, 0, TreeCheck::Identical, TreeCheck::Identical);
+        assert!(is_report_improvement(&identity_win, &base));
 
         // Fewer raw statements (caller 0, callee 2 -> total 2), standing preserved: accepted.
-        let better = make_checked(0, 2, TreeCheck::Equivalent, TreeCheck::Identical);
-        assert!(is_cost_improvement(
-            &state_of(&model, &plan, &better),
-            &state_of(&model, &plan, &base),
-        ));
+        let better = make_trees(0, 2, TreeCheck::Equivalent, TreeCheck::Identical);
+        assert!(is_report_improvement(&better, &base));
 
         // Fewer raw statements, but callee dropped from Identical to Equivalent: rejected.
-        let standing_drop = make_checked(0, 0, TreeCheck::Equivalent, TreeCheck::Equivalent);
-        assert!(!is_cost_improvement(
-            &state_of(&model, &plan, &standing_drop),
-            &state_of(&model, &plan, &base),
-        ));
+        let standing_drop = make_trees(0, 0, TreeCheck::Equivalent, TreeCheck::Equivalent);
+        assert!(!is_report_improvement(&standing_drop, &base));
+
+        // Fewer raw statements, but caller dropped from Equivalent to Inconclusive (e.g.
+        // settled resource/lookup gap or propagated callee failure): rejected.
+        let equiv_to_inc = make_trees(
+            0,
+            0,
+            TreeCheck::Inconclusive("resource gap".into()),
+            TreeCheck::Identical,
+        );
+        assert!(!is_report_improvement(&equiv_to_inc, &base));
 
         // Any Different verdict: rejected.
-        let diff = make_checked(
+        let diff = make_trees(
             0,
             0,
             TreeCheck::Different("mismatch".into()),
             TreeCheck::Identical,
         );
-        assert!(!is_cost_improvement(
-            &state_of(&model, &plan, &diff),
-            &state_of(&model, &plan, &base),
-        ));
+        assert!(!is_report_improvement(&diff, &base));
+    }
+
+    #[test]
+    fn ladder_body_changes_invalidate_restored_idioms() {
+        let iff = compile_source(
+            "object \"V2.10 Restored Invalidation\" {
+    guid: 0x7E00_0292;
+    #[bhav(id = 4300)] fn branchy() {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            return true;
+        } else {
+            temp[1] = 20;
+            return true;
+        }
+    }
+}",
+        );
+        let mut model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let mut plan = Plan::initial(&model);
+        plan.restored.entry(4300).or_default().insert(0, DROP_WAVE3);
+        if plan.other_order(&mut model, 4300) {
+            assert!(!plan.restored.contains_key(&4300));
+        }
+        plan.restored.entry(4300).or_default().insert(0, DROP_WAVE3);
+        if plan.copy_tails(&mut model, 4300) {
+            assert!(!plan.restored.contains_key(&4300));
+        }
+        plan.restored.entry(4300).or_default().insert(0, DROP_WAVE3);
+        assert!(plan.lower_tree(&model, 4300));
+        assert!(!plan.restored.contains_key(&4300));
     }
 
     #[test]

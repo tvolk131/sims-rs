@@ -40,6 +40,7 @@ const ADD: u8 = 3;
 const SET: u8 = 5;
 const FLAG_CLEAR: u8 = 10;
 const INC_LT: u8 = 11;
+const DEC_GT: u8 = 17;
 
 fn expr(lhs: (u8, i16), op: u8, rhs: (u8, i16), on_true: u8, on_false: u8) -> Instruction {
     let mut operands = [0u8; 8];
@@ -411,6 +412,88 @@ mod opaque_write_havoc {
             "divergent final temp[0] must not prove Equivalent, got {res:?}"
         );
     }
+
+    /// Opaque `INC_LT` (`op = 11`) on `stack.attr[0]` exercises both successors of the
+    /// `matches!(op, 11 | 17)` branch in `havoc_after_write`, preserving `temp[0]` along both
+    /// the true and false paths.
+    #[test]
+    fn opaque_inc_lt_preserves_temp_on_both_branches() {
+        // Tree A reads `temp[0]` into `temp[1]` on both the true and false successors of
+        // `stack.attr[0] inc_lt 5`; Tree B writes literal `7` directly on both successors.
+        // Both end with `scratch = Expression`, so equivalence holds iff `temp[0] == 7` is
+        // preserved across both successors of the opaque `INC_LT`.
+        let a = tree(
+            4409,
+            0,
+            0,
+            vec![
+                expr((TEMP, 0), SET, (LIT, 7), 1, F),
+                expr((STACK_ATTR, 0), INC_LT, (LIT, 5), 2, 3),
+                expr((TEMP, 1), SET, (TEMP, 0), T, F),
+                expr((TEMP, 1), SET, (TEMP, 0), F, T),
+            ],
+        );
+        let b = tree(
+            4409,
+            0,
+            0,
+            vec![
+                expr((TEMP, 0), SET, (LIT, 7), 1, F),
+                expr((STACK_ATTR, 0), INC_LT, (LIT, 5), 2, 3),
+                expr((TEMP, 1), SET, (LIT, 7), T, F),
+                expr((TEMP, 1), SET, (LIT, 7), F, T),
+            ],
+        );
+        let ctx = LiveContext::default();
+        let opts = LiveOptions {
+            behavioral: true,
+            ..LiveOptions::default()
+        };
+        let res = live_with(&a, &b, &ctx, &opts);
+        assert!(
+            matches!(res, EquivResult::Equivalent { .. }),
+            "expected Equivalent across both opaque INC_LT successors, got {res:?}"
+        );
+    }
+
+    /// Adversarial: opaque `DEC_GT` (`op = 17`) on `stack.attr[0]` must still havoc
+    /// `my.attr[0]` along both successors because `stack_obj` may equal `me`.
+    #[test]
+    fn opaque_dec_gt_still_havocs_my_attr_on_both_branches() {
+        let a = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), 2, 3),
+                expr((MY_ATTR, 0), EQ, (LIT, 3), T, F),
+                expr((MY_ATTR, 0), EQ, (LIT, 3), F, T),
+            ],
+        );
+        let b = tree(
+            4410,
+            0,
+            0,
+            vec![
+                expr((MY_ATTR, 0), SET, (LIT, 3), 1, F),
+                expr((STACK_ATTR, 0), DEC_GT, (LIT, 0), T, F),
+            ],
+        );
+        let ctx = LiveContext {
+            my_attribute_count: 4,
+            ..LiveContext::default()
+        };
+        let opts = LiveOptions {
+            behavioral: true,
+            ..LiveOptions::default()
+        };
+        let res = live_with(&a, &b, &ctx, &opts);
+        assert!(
+            !matches!(res, EquivResult::Equivalent { .. }),
+            "opaque DEC_GT on stack.attr must still havoc my.attr, got {res:?}"
+        );
+    }
 }
 
 mod cost_aware_callee_inherit {
@@ -514,5 +597,170 @@ mod cost_aware_callee_inherit {
             "callee 4310 should retain context = inherit:\n{}",
             report.source
         );
+    }
+
+    /// Positive + rollback end-to-end test:
+    /// - With one degraded Sim-context caller `4300` calling neutral callee `4310`, dropping
+    ///   `context = inherit` from `4310` lets `4300` shed raw statements while preserving every
+    ///   tree's final verdict, so `try_drop_callee_inherit` accepts the drop (whereas behavioral
+    ///   mode leaves `4310` with `context = inherit`).
+    /// - Adding enough clean Sim-context callers of `4310` makes the exact same drop net-worse,
+    ///   so `try_drop_callee_inherit` attempts the drop, rolls it back cleanly, and keeps
+    ///   `context = inherit` on `4310` with 0 raw statements on every clean caller.
+    #[test]
+    fn beneficial_drop_removes_callee_inherit_and_extra_callers_roll_it_back() {
+        let base_body = r#"object "Synth Inherit Tradeoff" {
+    guid: 0x7E00_0412;
+    state slot_a: i16;
+    state slot_b: i16;
+
+    #[bhav(id = 4300, label = "Use Main", locals = 1)]
+    fn use_main(sim: Sim) {
+        if sim.motive.energy < 50 {
+            sim.motive.energy += 10;
+        }
+        raw {
+            // A constant comparison triggers `keep_literal_compares` on the ladder so `4300`
+            // is eligible for `try_drop_callee_inherit`; the three padded `stack_obj` writes
+            // stay raw (`#[pad4]` refuses `stack_obj`). While `4310` has `context = inherit`,
+            // `while check_helper()` splits them into three separate `raw` statements;
+            // dropping `inherit` from `4310` merges them into one `raw` block.
+            if 1 == 1 {
+                my.motive[5] += 1;
+            }
+            op 0x0002 (0x00, 0x00, 0x01, 0x00, 0x77, 0x05, 0x0a, 0x07);
+            while call 4310(temps) {
+                op 0x0002 (0x00, 0x00, 0x02, 0x00, 0x77, 0x05, 0x0a, 0x07);
+                op 0x0002 (0x00, 0x00, 0x04, 0x00, 0x77, 0x05, 0x0a, 0x07);
+                op 0x0002 (0x00, 0x00, 0x05, 0x00, 0x77, 0x05, 0x0a, 0x07);
+            }
+            op 0x0002 (0x00, 0x00, 0x03, 0x00, 0x77, 0x05, 0x0a, 0x07);
+        }
+        return true;
+    }
+
+    // Neutral callee (`sim_ctx = false`): eligible for `context = inherit` because `4300`
+    // calls it from Sim context.
+    #[bhav(id = 4310, label = "Check Helper", args = 0, locals = 0)]
+    fn check_helper() {
+        return temp[0] == 0;
+    }
+EXTRA_CALLERS
+}"#;
+        let single_caller = base_body.replace("EXTRA_CALLERS", "");
+        // 1. Behavioral mode does NOT run `try_drop_callee_inherit`, confirming `4310` is
+        //    initially eligible for `context = inherit`.
+        let report_beh = compile_and_lift(&single_caller, true);
+        assert!(
+            report_beh.source.contains("context = inherit"),
+            "callee 4310 must be inherit-eligible in behavioral mode:\n{}",
+            report_beh.source
+        );
+        let beh_4300 = report_beh
+            .trees
+            .iter()
+            .find(|t| t.id == 4300)
+            .expect("4300");
+
+        // 2. Strict mode drops `context = inherit` from `4310` because folding `while call 4310`
+        //    into one raw statement strictly reduces `4300`'s reported raw statements while
+        //    keeping every tree proven.
+        let report_single = compile_and_lift(&single_caller, false);
+        assert!(
+            !report_single
+                .trees
+                .iter()
+                .any(|t| matches!(t.check, TreeCheck::Different(_))),
+            "single-caller strict lift must have 0 Different: {:?}",
+            report_single.trees
+        );
+        assert!(
+            !report_single.source.contains("context = inherit"),
+            "strict mode should drop context = inherit from 4310:\n{}",
+            report_single.source
+        );
+        let strict_4300 = report_single
+            .trees
+            .iter()
+            .find(|t| t.id == 4300)
+            .expect("4300");
+        let strict_4310 = report_single
+            .trees
+            .iter()
+            .find(|t| t.id == 4310)
+            .expect("4310");
+        assert!(
+            matches!(
+                strict_4300.check,
+                TreeCheck::Identical | TreeCheck::Equivalent
+            ) && matches!(
+                strict_4310.check,
+                TreeCheck::Identical | TreeCheck::Equivalent
+            ),
+            "both trees must stay proven: 4300={:?}, 4310={:?}",
+            strict_4300.check,
+            strict_4310.check
+        );
+        assert!(
+            strict_4300.raw_statements < beh_4300.raw_statements,
+            "dropping inherit should strictly reduce 4300 raw_statements ({} vs beh {}):\nstrict:\n{}\nbeh:\n{}",
+            strict_4300.raw_statements,
+            beh_4300.raw_statements,
+            report_single.source,
+            report_beh.source
+        );
+
+        // 3. Adding three clean Sim-context callers of `4310` makes dropping `inherit` net-worse
+        //    (+3 forced raw calls > 2 saved raw statements), so `try_drop_callee_inherit` rolls
+        //    back and retains `context = inherit`.
+        let extra = r#"
+    #[bhav(id = 4301, label = "Sim B", locals = 0)]
+    fn sim_b(sim: Sim) {
+        sim.motive.energy += 1;
+        raw { if !call 4310(temps) { return false; } }
+        return true;
+    }
+
+    #[bhav(id = 4302, label = "Sim C", locals = 0)]
+    fn sim_c(sim: Sim) {
+        sim.motive.hunger += 1;
+        raw { if !call 4310(temps) { return false; } }
+        return true;
+    }
+
+    #[bhav(id = 4303, label = "Sim D", locals = 0)]
+    fn sim_d(sim: Sim) {
+        sim.motive.comfort += 1;
+        raw { if !call 4310(temps) { return false; } }
+        return true;
+    }
+"#;
+        let many_callers = base_body.replace("EXTRA_CALLERS", extra);
+        let report_many = compile_and_lift(&many_callers, false);
+        assert!(
+            !report_many
+                .trees
+                .iter()
+                .any(|t| matches!(t.check, TreeCheck::Different(_))),
+            "multi-caller strict lift must have 0 Different: {:?}",
+            report_many.trees
+        );
+        assert!(
+            report_many.source.contains("context = inherit"),
+            "with extra Sim callers, 4310 must keep context = inherit:\n{}",
+            report_many.source
+        );
+        for cid in [4301, 4302, 4303, 4310] {
+            let t = report_many
+                .trees
+                .iter()
+                .find(|t| t.id == cid)
+                .expect("tree");
+            assert_eq!(
+                t.raw_statements, 0,
+                "tree {cid} must remain 0 raw after rollback:\n{}",
+                report_many.source
+            );
+        }
     }
 }
