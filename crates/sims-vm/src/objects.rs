@@ -156,6 +156,25 @@ fn grows(guid: u32, expansions: i16) -> bool {
     GROWN[..types].contains(&guid)
 }
 
+/// The first house file version whose read touches the registration's
+/// word after the object's own read (0x440103).
+const REGISTRY_WORD_VERSION: u32 = 0x36;
+
+/// The registry word a saved object leaves its registration with
+/// (0x440103..0x440155). From version 0x36 the house read asks a type
+/// it does not let grow for its saved word (0x464960). A type in
+/// `GROWN` saved none: the read sets flag 1 on the word registration
+/// gave it instead (`entry |= 0x10000`), and the scheduler runs only
+/// objects with that flag, so the placeholders run from their first
+/// update (lot 21 of `goth-downtown-date-outfit-20261127` removes its 27
+/// in seg2l's second update). Before version 0x36 nothing is read or set.
+fn registry_word(saved: &Instance, expansions: i16, version: u32) -> i32 {
+    if version >= REGISTRY_WORD_VERSION && grows(saved.guid, expansions) {
+        return REGISTERED | 0x1_0000;
+    }
+    saved.registry_word.unwrap_or(REGISTERED)
+}
+
 impl Interpreter<'_> {
     /// Load step 6e with no captured frame arena bits. See
     /// [`Interpreter::read_objects_with_frame_tree_bits`].
@@ -285,6 +304,7 @@ impl Interpreter<'_> {
                     &world.neighbors,
                     &mut registry,
                     expansions,
+                    saved.version,
                 )
                 .map_err(|trap| fail(id, trap))?;
             if objects.insert(id, object).is_some() {
@@ -468,23 +488,7 @@ impl Interpreter<'_> {
         for (id, contexts) in contexts {
             world.routing.routes.entry(id).or_default().contexts = contexts;
         }
-        // 0x41f320: reading an interaction (a person's running one, its
-        // last one and each queued one: 0x45d012, 0x45d01f, 0x45d08b)
-        // raises the action serial to its number when that is larger,
-        // compared signed. Nothing reads the serial between the reads, so
-        // the largest number counts.
-        let largest = world
-            .objects
-            .values()
-            .filter_map(|o| o.person.as_ref())
-            .flat_map(|p| [&p.active, &p.last].into_iter().chain(&p.queue))
-            .map(|action| action.uid)
-            .max();
-        if let Some(uid) = largest
-            && uid > world.action_serial
-        {
-            world.action_serial = uid;
-        }
+        raise_action_serial(world, &[]);
         Ok(SavedRead {
             objects: order,
             draws: count,
@@ -499,6 +503,7 @@ impl Interpreter<'_> {
         neighbors: &Neighbors,
         registry: &mut SavedPersonRegistry<'_>,
         expansions: i16,
+        version: u32,
     ) -> Result<Object, Trap> {
         let definition = self
             .catalog
@@ -579,7 +584,7 @@ impl Interpreter<'_> {
             multipart: saved.multipart.clone(),
             portal: saved.portal.clone(),
             person: saved.person.clone(),
-            registry_word: Some(saved.registry_word.unwrap_or(REGISTERED)),
+            registry_word: Some(registry_word(saved, expansions, version)),
             last_result: false,
             removal_skips_resets: false,
             selected: false,
@@ -617,9 +622,9 @@ struct SavedPersonRegistry<'a> {
     runtime_added_suits: Vec<String>,
 }
 
-/// Where the C runtime's random stream stands after the original reads
-/// `world`'s house again in the running game, starting from `crt`: what
-/// the home lot's reload at the end of a trip draws.
+/// Reads `world`'s house again in the running game as far as the C
+/// runtime's random stream goes, starting from `crt`: what the home lot's
+/// reload at the end of a trip, or a saved destination's read, draws.
 ///
 /// The original saved the house when the trip left and reads that file
 /// back on the way home; the stream is the game thread's, so it goes on
@@ -629,7 +634,7 @@ struct SavedPersonRegistry<'a> {
 /// and each person's constructor in the order the objects were saved,
 /// which is the registration order ([`World::order`]). The skeleton and
 /// appearance files the house's people need the game has read since
-/// (`world`'s caches, as its own load left them), so a person builds
+/// (`world`'s caches, the game's registry), so a person builds
 /// only its own copy, and draws default interests when its neighborhood
 /// record (as the trip left it) holds none. The saved fields read after
 /// the constructor overwrite those interests, so only the draws matter.
@@ -643,14 +648,17 @@ struct SavedPersonRegistry<'a> {
 /// adults' and the child's copies (5 × 1,392), the default interests of
 /// the two members whose records hold none, and 64. A fresh load of the
 /// same file would also read the skeleton and appearance files.
-pub(crate) fn crt_after_rereading(
+///
+/// `world` takes the stream after the read, and the files read and the
+/// avatar registry state the read leaves (`crate::travel::AvatarCaches`):
+/// they are the game's, so a catalog the read loads is loaded for the
+/// people created after it. Nothing else in `world` moves.
+pub(crate) fn reread_people(
     people: &People,
-    world: &World,
+    world: &mut World,
     crt: CrtRng,
     stripped: &[u16],
-) -> Result<CrtRng, Trap> {
-    // The registry's caches move as the running game's would; the lot's
-    // own stay as they are.
+) -> Result<(), Trap> {
     let mut scratch = world.clone();
     scratch.crt_rng = crt;
     let indicators = |scratch: &mut World| {
@@ -687,7 +695,24 @@ pub(crate) fn crt_after_rereading(
         }
     }
     indicators(&mut scratch);
-    Ok(scratch.crt_rng)
+    let World {
+        crt_rng,
+        skeleton_files,
+        loaded_indexed_skeletons,
+        loaded_indexed_suits,
+        loaded_indexed_suit_bones,
+        runtime_added_suits,
+        suit_scan_cache,
+        ..
+    } = scratch;
+    world.crt_rng = crt_rng;
+    world.skeleton_files = skeleton_files;
+    world.loaded_indexed_skeletons = loaded_indexed_skeletons;
+    world.loaded_indexed_suits = loaded_indexed_suits;
+    world.loaded_indexed_suit_bones = loaded_indexed_suit_bones;
+    world.runtime_added_suits = runtime_added_suits;
+    world.suit_scan_cache = suit_scan_cache;
+    Ok(())
 }
 
 /// The indicator pair's draws: each indicator has graphics of its own,
@@ -724,7 +749,7 @@ fn construct_person(
 
 /// Whether a new person of type `guid` makes default interests: when the
 /// first record of its type, in slot order, holds none.
-fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Result<bool, Trap> {
+pub(crate) fn draws_default_interests(guid: u32, neighbors: &Neighbors) -> Result<bool, Trap> {
     let record = neighbors.first_of(guid).ok_or_else(|| {
         Trap::Unsupported(format!(
             "the person type 0x{guid:08X} has no neighborhood record; making one during a \
@@ -871,4 +896,28 @@ fn link_parts(
         next.insert(last, id);
     }
     Ok(next)
+}
+
+/// 0x41f320: reading an interaction (a person's running one, its last one
+/// and each queued one: 0x45d012, 0x45d01f, 0x45d08b) raises the action
+/// serial to its number when that is larger, compared signed. Nothing reads
+/// the serial between the reads, so the largest number counts. The serial
+/// is the game's (0x6e4904), not the lot's: a lot reached by a trip raises
+/// the serial the lot before left (`crate::travel::GameThread`). The
+/// people in `stripped` are skipped: a load strips a character deleted
+/// since the save before it reads.
+pub(crate) fn raise_action_serial(world: &mut World, stripped: &[u16]) {
+    let largest = world
+        .objects
+        .iter()
+        .filter(|(id, _)| !stripped.contains(id))
+        .filter_map(|(_, o)| o.person.as_ref())
+        .flat_map(|p| [&p.active, &p.last].into_iter().chain(&p.queue))
+        .map(|action| action.uid)
+        .max();
+    if let Some(uid) = largest
+        && uid > world.action_serial
+    {
+        world.action_serial = uid;
+    }
 }

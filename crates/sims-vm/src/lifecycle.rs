@@ -1257,6 +1257,7 @@ pub(crate) fn purge_orphaned_person(
         }
     }
     world.objects.remove(&id);
+    world.free_slot(id);
     // A pending trip the person asked for loses the frame that asked.
     world.forget_trip_tail_below(id, 0);
     world.indicator_queues.forget(id);
@@ -2785,6 +2786,10 @@ fn boot_from_saved_lot(
     stored.remove_empty_families();
 
     let mut world = saved.world;
+    // Entering the lot reads its file, and the read's clear erases the
+    // registry's table (`Interpreter::clear`): what the save's table held
+    // past its highest object does not survive it.
+    world.empty_table();
     let reg = neighborhood_registry(
         &index,
         &catalog,

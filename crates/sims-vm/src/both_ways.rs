@@ -402,6 +402,8 @@ fn same_array(a: &sims_formats::lot::Array, b: &sims_formats::lot::Array) -> boo
 /// interpreter reads.
 pub(crate) fn same_lot(a: &World, b: &World) -> bool {
     a.ticks == b.ticks
+        // The scheduler's bound (`World::registry_len`).
+        && a.highest_freed == b.highest_freed
         && a.scheduler_cursor == b.scheduler_cursor
         && a.lot_rng == b.lot_rng
         && a.global_rng == b.global_rng

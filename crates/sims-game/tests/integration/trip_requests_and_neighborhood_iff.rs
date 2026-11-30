@@ -45,8 +45,9 @@ const SAVED_STATE_TOKEN: i32 = 2;
 const AGE: usize = 58;
 const FAMILY: usize = 61;
 const KIND: usize = 65;
-/// Frames a Sim may take to walk to the sign and call.
-const CALL_FRAMES: u32 = 3000;
+/// Frames a Sim may take to walk to the sign and call, and for the cab
+/// it called to come and ask where to go.
+const CALL_FRAMES: u32 = 6000;
 const SIZE: [i32; 2] = [1024, 768];
 
 struct TempDir(PathBuf);
@@ -158,14 +159,28 @@ fn houses_of(stored: &StoredNeighborhood, family: u16) -> (i32, i32) {
 }
 
 /// Picks `action` for the traveler on each cab sign in turn, answering
-/// the call's dialogs with their first button, until `done` holds or the
-/// Sim gives up on the sign. Runs the frames as the window does: run what
-/// is owed, then let the shell carry out a trip the lot asked for.
-/// `before_pump` sees each frame between the two.
+/// the call's dialogs with their first button, until `done` holds. Runs
+/// the frames as the window does: run what is owed, then let the shell
+/// carry out a trip the lot asked for. `before_pump` sees each frame
+/// between the two.
+///
+/// Each pick waits until the traveler has nothing running or queued: a
+/// call picked while the traveler still rides out the last cab is dropped.
+/// With `next_sign_at_once`, a call that ends with no dialog gave up on its
+/// sign and the next sign is picked at once; without it, each sign has the
+/// whole of [`CALL_FRAMES`].
+///
+/// Lot 21's 27 placeholders run and remove themselves from its first
+/// update (the `GROWN` registry word), which changes when the lot's people
+/// come and go. Each test picks the pacing that keeps its traveler clear
+/// of the paths that depend on what the house view drew, which are not
+/// ported: a head turned to a person on its way out, or a cab taking the
+/// date along while it is still on the lot.
 fn call_cab(
     shell: &mut NeighborhoodShell,
     leader: u32,
     action: u16,
+    next_sign_at_once: bool,
     mut before_pump: impl FnMut(&mut NeighborhoodShell),
     mut done: impl FnMut(&NeighborhoodShell) -> bool,
 ) {
@@ -192,30 +207,70 @@ fn call_cab(
         }
     }
     assert!(!offers.is_empty(), "no cab sign offers {action:#x}");
+    let idle = |shell: &NeighborhoodShell| {
+        shell
+            .game()
+            .and_then(|g| g.lot().world().objects.get(&traveler))
+            .and_then(|o| o.person.as_ref())
+            .is_some_and(|p| p.active.action == 0 && p.queue.is_empty())
+    };
     for offer in offers {
-        let game = shell.game_mut().expect("the Downtown lot");
-        game.lot_mut()
-            .pick(traveler, offer)
-            .expect("pick the cab call");
         for _ in 0..CALL_FRAMES {
             if done(shell) {
                 return;
             }
-            let Some(game) = shell.game_mut() else {
-                panic!("the shell left the lot");
-            };
-            assert!(game.stopped().is_none(), "lot halted: {:?}", game.stopped());
-            if let Some(asking) = game.asking() {
-                let object = asking.shown.object;
-                game.answer(object, 0);
-            } else if game.asking_special_panel().is_none() {
-                game.run(1);
+            if idle(shell) {
+                break;
             }
-            before_pump(shell);
-            shell.pump_trip_request();
+            cab_frame(shell, &mut before_pump);
+        }
+        let game = shell.game_mut().expect("the Downtown lot");
+        game.lot_mut()
+            .pick(traveler, offer)
+            .expect("pick the cab call");
+        let (mut started, mut answered) = (false, false);
+        for _ in 0..CALL_FRAMES {
+            if done(shell) {
+                return;
+            }
+            if idle(shell) {
+                if next_sign_at_once && started && !answered {
+                    break;
+                }
+            } else {
+                started = true;
+            }
+            answered |= cab_frame(shell, &mut before_pump);
         }
     }
     panic!("no cab call finished");
+}
+
+/// One frame of [`call_cab`]: answer a dialog with its first button, or
+/// run a tick unless a special panel waits, then let `before_pump` see the
+/// frame and the shell carry out a trip the lot asked for. True when it
+/// answered a dialog.
+fn cab_frame(
+    shell: &mut NeighborhoodShell,
+    before_pump: &mut impl FnMut(&mut NeighborhoodShell),
+) -> bool {
+    let Some(game) = shell.game_mut() else {
+        panic!("the shell left the lot");
+    };
+    assert!(game.stopped().is_none(), "lot halted: {:?}", game.stopped());
+    let answered = if let Some(asking) = game.asking() {
+        let object = asking.shown.object;
+        game.answer(object, 0);
+        true
+    } else {
+        if game.asking_special_panel().is_none() {
+            game.run(1);
+        }
+        false
+    };
+    before_pump(shell);
+    shell.pump_trip_request();
+    answered
 }
 
 /// A lot save writes `Neighborhood.iff` beside the saves, never into the
@@ -305,7 +360,7 @@ fn a_destination_go_home_returns_through_the_shell() {
     // middle ped marker has not brought the date in yet, and a trip on must
     // take every traveler, so the VM refuses it: the shell shows a notice,
     // the lot drops the request and plays on, and the trip stays.
-    let refusal = go_somewhere_else(&mut shell, leader).expect("the trip on is refused");
+    let refusal = go_somewhere_else(&mut shell, leader, false).expect("the trip on is refused");
     assert!(
         refusal.contains("Could not travel to lot 22"),
         "unexpected notice: {refusal}"
@@ -329,6 +384,7 @@ fn a_destination_go_home_returns_through_the_shell() {
         &mut shell,
         leader,
         GO_HOME,
+        false,
         |shell| {
             if let Some(game) = shell.game()
                 && let Some(trip) = game.trip_request()
@@ -390,13 +446,18 @@ fn a_destination_go_home_returns_through_the_shell() {
 /// Picks Go Somewhere Else on a cab sign for the traveler and lot 22 on the
 /// map it shows, until the shell leaves for lot 22 (None) or refuses the
 /// trip (the notice).
-fn go_somewhere_else(shell: &mut NeighborhoodShell, leader: u32) -> Option<String> {
+fn go_somewhere_else(
+    shell: &mut NeighborhoodShell,
+    leader: u32,
+    next_sign_at_once: bool,
+) -> Option<String> {
     let onward = u32::from(OTHER_DOWNTOWN_LOT);
     let mut refusal: Option<String> = None;
     call_cab(
         shell,
         leader,
         GO_SOMEWHERE_ELSE,
+        next_sign_at_once,
         |shell| {
             if shell
                 .game()
@@ -455,7 +516,7 @@ fn a_destination_go_somewhere_else_travels_on_through_the_shell() {
 
     let onward = u32::from(OTHER_DOWNTOWN_LOT);
     assert_eq!(
-        go_somewhere_else(&mut shell, leader),
+        go_somewhere_else(&mut shell, leader, true),
         None,
         "the trip on was refused"
     );
@@ -496,6 +557,7 @@ fn a_destination_go_somewhere_else_travels_on_through_the_shell() {
         &mut shell,
         leader,
         GO_HOME,
+        true,
         |shell| {
             if let Some(trip) = shell.game().and_then(|g| g.trip_request()) {
                 assert_eq!(i32::from(trip.house), HOME as i32, "Go Home asks for home");

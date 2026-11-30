@@ -88,6 +88,7 @@ use sims_sim::neighborhood_store::{
 };
 use sims_sim::neighbors::{Inventory, Item, registry};
 use sims_sim::{FULL_SIZE, PersonOutfit, World};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -134,7 +135,11 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   resume found the neighborhood changed since the leg. Versions 1 to 6
 ///   are still read, and their resume starts the game thread afresh, as
 ///   before.
-const TRAVEL_ENVELOPE_VERSION: u32 = 7;
+/// - Version 8: the arrival inputs are followed by the avatar registry's
+///   state the arrival was built with ([`AvatarCaches`]) and the game's
+///   action serial, `None` when the inputs are. A version 7 trip's resume
+///   keeps the arrival lot's own registry state and serial, as before.
+const TRAVEL_ENVELOPE_VERSION: u32 = 8;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -155,6 +160,9 @@ const TRIP_TAIL_ENVELOPE_VERSION: u32 = 6;
 /// The first envelope version that records the arrival's inputs from the
 /// running game ([`PersistedTravelRecord::departure_inputs`]).
 const ARRIVAL_INPUTS_ENVELOPE_VERSION: u32 = 7;
+/// The first envelope version that records the avatar registry's state
+/// with the arrival inputs ([`ArrivalInputs::avatar`]).
+const AVATAR_CACHES_ENVELOPE_VERSION: u32 = 8;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1763,6 +1771,17 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= AVATAR_CACHES_ENVELOPE_VERSION {
+        let avatar = record.departure_inputs.as_ref().and_then(|inputs| {
+            inputs
+                .avatar
+                .as_ref()
+                .map(|avatar| (avatar, inputs.action_serial))
+        });
+        let tail = postcard::to_allocvec(&avatar)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -1803,6 +1822,25 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
         let (inputs, after) = postcard::take_from_bytes::<Option<ArrivalInputs>>(rest)
             .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
         record.departure_inputs = inputs;
+        rest = after;
+    }
+    if version >= AVATAR_CACHES_ENVELOPE_VERSION {
+        let (avatar, after) = postcard::take_from_bytes::<Option<(AvatarCaches, Option<i32>)>>(
+            rest,
+        )
+        .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        match (&mut record.departure_inputs, avatar) {
+            (Some(inputs), avatar) => {
+                (inputs.avatar, inputs.action_serial) =
+                    avatar.map_or((None, None), |(a, s)| (Some(a), s));
+            }
+            (None, None) => {}
+            (None, Some(_)) => {
+                return Err(TravelError::SessionMismatch(
+                    "corrupt travel envelope: avatar state without arrival inputs".into(),
+                ));
+            }
+        }
         rest = after;
     }
     if !rest.is_empty() {
@@ -6042,12 +6080,23 @@ fn boot_destination_for_edit(
 
 /// What a trip carries from the lot it leaves into the next lot's load:
 /// the game thread's state, not the lot's. The C runtime's random stream
-/// goes on, and the skeleton and appearance files read stay read
-/// (`World::skeleton_files`).
-#[derive(Clone, Copy)]
+/// goes on, the skeleton and appearance files read stay read
+/// (`World::skeleton_files`), and so do the avatar registry's lazy
+/// catalog state ([`AvatarCaches`]) and the action serial (0x6e4904),
+/// when known.
+#[derive(Clone)]
 pub(crate) struct GameThread<'a> {
     pub(crate) crt: CrtRng,
     pub(crate) skeleton_files: &'a BTreeSet<String>,
+    /// `None` for a trip resumed from an envelope older than version 8,
+    /// whose arrival kept the lot's own registry state.
+    pub(crate) avatar: Option<Cow<'a, AvatarCaches>>,
+    /// The game's action serial; `None` (an envelope older than version
+    /// 8) keeps the one the lot's own read raised. The numbers a lot
+    /// gives its actions go on from the lot before's: the Downtown leg
+    /// numbers the date's kiss 134, not 12 (`goth-downtown-date-outfit-
+    /// 20261127`, seg2t).
+    pub(crate) action_serial: Option<i32>,
 }
 
 impl<'a> GameThread<'a> {
@@ -6055,7 +6104,66 @@ impl<'a> GameThread<'a> {
         Self {
             crt: world.crt_rng,
             skeleton_files: &world.skeleton_files,
+            avatar: Some(Cow::Owned(AvatarCaches::of(world))),
+            action_serial: Some(world.action_serial),
         }
+    }
+
+    /// Gives `world` the game's files read, avatar registry state and
+    /// action serial, which the actions `world` holds then raise as a
+    /// load's read does ([`crate::objects::raise_action_serial`]), all but
+    /// those of the people in `stripped`, which the load strips before it
+    /// reads.
+    fn carry_into(&self, world: &mut World, stripped: &[u16]) {
+        world
+            .skeleton_files
+            .extend(self.skeleton_files.iter().cloned());
+        if let Some(avatar) = &self.avatar {
+            avatar.carry_into(world);
+        }
+        if let Some(serial) = self.action_serial {
+            world.action_serial = serial;
+            crate::objects::raise_action_serial(world, stripped);
+        }
+    }
+}
+
+/// The avatar registry's state a running game builds as lots load people:
+/// the `.ndx`-indexed skeleton and appearance catalogs loaded so far
+/// (`0x5a0384`, `0x5a044d`), the appearances they added, and the
+/// appearance walk's first snapshot (`0x409255`). The registry belongs to
+/// the game, not the lot, so a lot reached by a trip finds the catalogs
+/// the lots before it loaded already loaded: a Downtown arrival after the
+/// home lot loaded the traveler's catalog builds her copy (1,392 draws)
+/// and not the catalog's skeletons again (`goth-downtown-date-outfit-
+/// 20261127`, seg2k to seg2l).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct AvatarCaches {
+    skeletons: BTreeMap<String, Option<String>>,
+    suits: BTreeMap<String, Option<bool>>,
+    suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    added_suits: Vec<String>,
+    suit_scan: Option<Vec<String>>,
+}
+
+impl AvatarCaches {
+    fn of(world: &World) -> Self {
+        Self {
+            skeletons: world.loaded_indexed_skeletons.clone(),
+            suits: world.loaded_indexed_suits.clone(),
+            suit_bones: world.loaded_indexed_suit_bones.clone(),
+            added_suits: world.runtime_added_suits.clone(),
+            suit_scan: world.suit_scan_cache.clone(),
+        }
+    }
+
+    /// Replaces `world`'s registry state with the game's.
+    fn carry_into(&self, world: &mut World) {
+        world.loaded_indexed_skeletons = self.skeletons.clone();
+        world.loaded_indexed_suits = self.suits.clone();
+        world.loaded_indexed_suit_bones = self.suit_bones.clone();
+        world.runtime_added_suits = self.added_suits.clone();
+        world.suit_scan_cache = self.suit_scan.clone();
     }
 }
 
@@ -6068,6 +6176,13 @@ struct ArrivalInputs {
     host_clock: Option<u32>,
     crt: CrtRng,
     skeleton_files: BTreeSet<String>,
+    /// Written after the inputs from envelope version 8 on; `None` for an
+    /// older trip.
+    #[serde(skip)]
+    avatar: Option<AvatarCaches>,
+    /// Written with [`ArrivalInputs::avatar`]; `None` for an older trip.
+    #[serde(skip)]
+    action_serial: Option<i32>,
 }
 
 impl ArrivalInputs {
@@ -6077,6 +6192,8 @@ impl ArrivalInputs {
             host_clock: lot.host_clock,
             crt: lot.world.crt_rng,
             skeleton_files: lot.world.skeleton_files.clone(),
+            avatar: Some(AvatarCaches::of(&lot.world)),
+            action_serial: Some(lot.world.action_serial),
         }
     }
 
@@ -6084,6 +6201,8 @@ impl ArrivalInputs {
         GameThread {
             crt: self.crt,
             skeleton_files: &self.skeleton_files,
+            avatar: self.avatar.as_ref().map(Cow::Borrowed),
+            action_serial: self.action_serial,
         }
     }
 }
@@ -6136,6 +6255,9 @@ fn load_destination_world(
             )));
         }
         let mut world = saved.world;
+        // The arrival reads the lot's file, whose clear erases the
+        // registry's table (`Interpreter::clear`).
+        world.empty_table();
         let content_nh = stored.to_content_neighborhood();
         let reg = neighborhood_registry(
             index,
@@ -6161,18 +6283,36 @@ fn load_destination_world(
         // leg's recorded inputs (envelope version 7) or, for an older trip,
         // none; opened for an edit or such a resume, the snapshot keeps its
         // own.
+        // The saved people the load strips: deleted, or without a
+        // neighborhood record. A load strips them before it reads, so
+        // their actions raise nothing and they draw nothing; the strip
+        // itself comes below.
+        let lot_epoch = saved.deletion_epoch;
+        let orphaned: Vec<u16> = world
+            .people
+            .iter()
+            .copied()
+            .filter(|&pid| {
+                world.objects.get(&pid).is_some_and(|o| {
+                    o.person.is_some()
+                        && (stored.deleted_characters.contains(&o.guid)
+                            || world.neighbors.first_of(o.guid).is_none()
+                            || stored
+                                .deleted_at_epoch
+                                .get(&o.guid)
+                                .is_some_and(|&del| lot_epoch < del))
+                })
+            })
+            .collect();
         if let Some(game) = &game {
             // The read draws as the home lot's reread does
-            // (`crate::objects::crt_after_rereading`): the snapshot keeps
+            // (`crate::objects::reread_people`): the snapshot keeps
             // the indicator pair, so nothing else draws for it.
-            world
-                .skeleton_files
-                .extend(game.skeleton_files.iter().cloned());
-            world.crt_rng =
-                crate::objects::crt_after_rereading(&program.people, &world, game.crt, &[])
-                    .map_err(|trap| {
-                        TravelError::Lot(format!("reading the destination's people: {trap}"))
-                    })?;
+            game.carry_into(&mut world, &orphaned);
+            crate::objects::reread_people(&program.people, &mut world, game.crt, &orphaned)
+                .map_err(|trap| {
+                    TravelError::Lot(format!("reading the destination's people: {trap}"))
+                })?;
         }
         if let Some(clock) = host_clock
             && !crate::boot::residential(&world, program)
@@ -6206,23 +6346,6 @@ fn load_destination_world(
         // load (just like `lifecycle::boot_from_saved_lot`), so we preserve
         // its exact furnishings and controllers without re-running
         // `reconcile_controllers` or `Interpreter::clear`.
-        let lot_epoch = saved.deletion_epoch;
-        let orphaned: Vec<u16> = world
-            .people
-            .iter()
-            .copied()
-            .filter(|&pid| {
-                world.objects.get(&pid).is_some_and(|o| {
-                    o.person.is_some()
-                        && (stored.deleted_characters.contains(&o.guid)
-                            || world.neighbors.first_of(o.guid).is_none()
-                            || stored
-                                .deleted_at_epoch
-                                .get(&o.guid)
-                                .is_some_and(|&del| lot_epoch < del))
-                })
-            })
-            .collect();
         // Their outfit rows, and those of any character deleted since the
         // lot was saved, go too.
         let purged: BTreeSet<u32> = orphaned
@@ -6310,11 +6433,10 @@ fn load_destination_world(
     world
         .skeleton_files
         .extend(crate::objects::read_before_the_first_load(&program.people));
-    // The files the game has read stay read (`World::skeleton_files`).
+    // The files the game has read stay read (`World::skeleton_files`), as
+    // do the catalogs its registry loaded ([`AvatarCaches`]).
     if let Some(game) = &game {
-        world
-            .skeleton_files
-            .extend(game.skeleton_files.iter().cloned());
+        game.carry_into(&mut world, &[]);
     }
     let content_nh = stored.to_content_neighborhood();
     let reg = neighborhood_registry(
@@ -7214,6 +7336,12 @@ fn reconcile_frozen_home_lot(
     };
 
     let mut world = saved.world;
+    // A trip that left reads the home's file back, whose clear erases the
+    // registry's table (`Interpreter::clear`); one that never left goes on
+    // with the frozen lot's.
+    if game.is_some() {
+        world.empty_table();
+    }
     // The household as the home lot froze it, before the neighborhood's
     // families replace the lot's.
     let frozen_members: BTreeSet<u32> = world
@@ -7344,23 +7472,18 @@ fn reconcile_frozen_home_lot(
         // The C runtime's stream and the files read are the game's: the
         // original reads the saved home back from where the visited lot
         // left the stream, and the read draws from it
-        // (`crate::objects::crt_after_rereading`), with the records and
+        // (`crate::objects::reread_people`), with the records and
         // made characters as the trip left them. A character deleted since
         // draws nothing, as a load strips it before the read; what its
         // strip below draws, and a member who joined while away, come
         // after. A trip that never left (`game` None) keeps the frozen
         // lot's stream.
         if let Some(game) = &game {
-            world
-                .skeleton_files
-                .extend(game.skeleton_files.iter().cloned());
-            world.crt_rng = crate::objects::crt_after_rereading(
-                &program.people,
-                &world,
-                game.crt,
-                &orphaned_home,
-            )
-            .map_err(|trap| TravelError::Lot(format!("rereading the home lot's people: {trap}")))?;
+            game.carry_into(&mut world, &orphaned_home);
+            crate::objects::reread_people(&program.people, &mut world, game.crt, &orphaned_home)
+                .map_err(|trap| {
+                    TravelError::Lot(format!("rereading the home lot's people: {trap}"))
+                })?;
         }
         let mut home_people_to_reset = BTreeSet::new();
         let mut home_objects_to_reset = BTreeSet::new();
@@ -8294,6 +8417,7 @@ fn strip_person_for_travel_deferred(
         }
     }
     world.objects.remove(&id);
+    world.free_slot(id);
     // A pending trip the person asked for loses the frame that asked.
     world.forget_trip_tail_below(id, 0);
     world.indicator_queues.forget(id);
@@ -8774,6 +8898,14 @@ mod tests {
                 host_clock: Some(0x0123_4567),
                 crt: CrtRng::from_state(0x89ab),
                 skeleton_files: BTreeSet::from(["adult-skeleton".to_owned()]),
+                avatar: Some(AvatarCaches {
+                    skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))]),
+                    suits: BTreeMap::from([("suit".to_owned(), None)]),
+                    suit_bones: BTreeMap::new(),
+                    added_suits: vec!["added".to_owned()],
+                    suit_scan: Some(vec![]),
+                }),
+                action_serial: Some(189),
             }),
         };
         let keys = |record: &PersistedTravelRecord| {
@@ -8787,21 +8919,46 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 7u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 8u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 7);
+        assert_eq!(now.version, 8);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
         assert_eq!(now.departure_tail, Some(0x1001));
         assert_eq!(now.departure_inputs, record.departure_inputs);
-        // A version 7 trip resumed after a commit keeps no inputs.
+        // A trip resumed after a commit keeps no inputs, and so no avatar
+        // state.
         let without = PersistedTravelRecord {
             departure_inputs: None,
             ..record.clone()
         };
         let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-        assert_eq!((none.version, none.departure_inputs), (7, None));
+        assert_eq!((none.version, none.departure_inputs), (8, None));
+
+        // Version 7 has no avatar state or serial after the inputs.
+        let avatar = record.departure_inputs.as_ref().and_then(|inputs| {
+            inputs
+                .avatar
+                .as_ref()
+                .map(|avatar| (avatar, inputs.action_serial))
+        });
+        let avatar_len = postcard::to_allocvec(&avatar).unwrap().len();
+        bytes.truncate(bytes.len() - avatar_len);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 8 envelope without its avatar state is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&7u32.to_le_bytes());
+        let v7 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v7.version, 7);
+        let inputs = v7.departure_inputs.as_ref().unwrap();
+        assert_eq!(inputs.avatar, None, "a version 7 trip has no avatar state");
+        assert_eq!(inputs.action_serial, None, "nor the game's action serial");
+        assert_eq!(inputs.crt, CrtRng::from_state(0x89ab));
+        // A version 7 trip written again (a resume) stays version 7.
+        assert_eq!(encode_travel_envelope(&v7).unwrap(), bytes);
+        let record = v7;
 
         // Version 6 has no inputs after the tail.
         let inputs_len = postcard::to_allocvec(&record.departure_inputs)
@@ -13806,6 +13963,18 @@ mod tests {
     /// frame is a full pass, and the call asks in time. The one exception
     /// is the frame where a visitor leaves the lot and stops on the
     /// animator refresh that is not ported (0x58da12).
+    ///
+    /// One script error of the game's own may come too. The Downtown
+    /// controller's traffic tree (`DTController.iff` tree 0x1001) makes a
+    /// drive-by car only while no cab is requested, and sets the car's
+    /// attribute 2 to 1. A drive-by taxi whose first turn comes after the
+    /// traveler's Go Home asked for a cab passes its "Check if Requested",
+    /// so it runs "Home Main" (`CarTaxi.iff` tree 0x1004) as the called
+    /// cab. Attribute 2 being 1 takes it to node 14, which notifies its
+    /// attribute 3, still -1. That is native error 0x15 in the original
+    /// too. Whether traffic makes a taxi at that moment depends on the lot
+    /// stream (since the scheduler's pass runs to the registry's length,
+    /// it does here). The trip request still comes in time.
     #[test]
     fn go_home_from_a_second_downtown_lot_asks_for_the_trip_home_in_time() {
         /// The cab sign's Go Home.
@@ -13854,25 +14023,44 @@ mod tests {
         // is not ported (0x58da12). The neighborhood's data word 2 is 0 on
         // this trip, as the native save leaves it, and two of the people's
         // semi-global trees read it, so a visitor leaves within the first
-        // frames.
-        let faults = std::cell::Cell::new(0);
+        // frames. A drive-by taxi taken for the called cab may also stop
+        // once on native error 0x15 (see the test's documentation).
+        /// The taxi's type (`CarTaxi.iff`, the tile that runs its trees).
+        const TAXI: u32 = 0x7A9A_07AB;
+        let left = std::cell::Cell::new(0);
+        let drive_by = std::cell::Cell::new(0);
         let step = |lot: &mut Lot| loop {
             match lot.step_play() {
                 Ok(update) => {
                     for error in &update.errors {
-                        faults.set(faults.get() + 1);
+                        let trap = &error.fault.trap;
+                        let leaving = matches!(
+                            trap,
+                            crate::Trap::Unsupported(why)
+                                if why.contains("left the lot") && why.contains("(0x58da12)")
+                        );
+                        let taxi = matches!(trap, crate::Trap::Native { code: 0x15, .. })
+                            && error
+                                .fault
+                                .at
+                                .is_some_and(|at| at.tree == 0x1004 && at.node == 14)
+                            && lot.world.objects.get(&error.object).is_some_and(|o| {
+                                // A taxi whose attribute 3, the object
+                                // Home Main notifies, names nothing on
+                                // the lot.
+                                o.guid == TAXI
+                                    && o.attributes.get(3).is_some_and(|&target| {
+                                        u16::try_from(target).map_or(true, |target| {
+                                            !lot.world.objects.contains_key(&target)
+                                        })
+                                    })
+                            });
+                        let count = if leaving { &left } else { &drive_by };
+                        count.set(count.get() + 1);
                         assert!(
-                            faults.get() == 1
-                                && error.object != traveler
-                                && matches!(
-                                    &error.fault.trap,
-                                    crate::Trap::Unsupported(why)
-                                        if why.contains("left the lot")
-                                            && why.contains("(0x58da12)")
-                                ),
-                            "tick {}: fault {}: {error:?}",
+                            error.object != traveler && (leaving || taxi) && count.get() == 1,
+                            "tick {}: {error:?}",
                             lot.world.ticks,
-                            faults.get()
                         );
                     }
                     return !update.errors.is_empty();

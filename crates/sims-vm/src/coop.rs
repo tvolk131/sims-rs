@@ -941,6 +941,10 @@ struct CoopWorldFingerprintTail<'a> {
     /// The people the next draw refreshes the indicators of: the lot
     /// snapshot carries them (`Saved` format 11).
     indicator_queues: &'a sims_sim::IndicatorQueues,
+    /// The length the registry's table of objects keeps past its highest
+    /// object (`World::highest_freed`): the lot snapshot carries it
+    /// (`Saved` format 13).
+    highest_freed: u16,
     /// The non-modal prompt table ([`NonModalPrompts`]).
     non_modal_prompts: Option<&'a NonModalPrompts>,
 }
@@ -3162,6 +3166,7 @@ impl Lot {
             frozen_dialog_digest,
             pending_speed_sync: self.coop.as_ref().is_some_and(|c| c.pending_speed_sync),
             indicator_queues: &w.indicator_queues,
+            highest_freed: w.highest_freed,
             non_modal_prompts: self.coop.as_ref().map(|c| &c.non_modal_prompts),
         };
         let mut hasher = Sha256::new();

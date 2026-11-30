@@ -805,6 +805,18 @@ impl Lot {
         self.world.crt_rng = crt;
     }
 
+    /// Sets the action serial (0x6e4904) as earlier play left it: the
+    /// number the next action made is one above. The original keeps it in
+    /// the game, not the lot, so it goes on across lots (a trip carries it,
+    /// [`crate::travel`]) and a save holds only the numbers of the actions
+    /// it keeps, which a load raises the serial to. A recording of the
+    /// original logs it. A serial below the numbers the lot's actions
+    /// already have is raised to the largest, as a load's read would.
+    pub fn set_action_serial(&mut self, serial: i32) {
+        self.world.action_serial = serial;
+        crate::objects::raise_action_serial(&mut self.world, &[]);
+    }
+
     /// Records `trip` as the trip a script asked for with Generic Sims Call
     /// 17 ([`World::trip_request`]), for a lot loaded from a save taken
     /// after the call wrote its tokens and before the departure carried it

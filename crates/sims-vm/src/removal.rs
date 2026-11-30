@@ -127,7 +127,9 @@ impl Interpreter<'_> {
     ///
     /// The IDs in [`World::removals`] stay queued: the original erases
     /// that queue later in the load (0x428679), not here. The clock and the
-    /// lot's size do not change.
+    /// lot's size do not change. The registry's table is erased, so its
+    /// length starts again from the objects the load reads
+    /// ([`World::empty_table`], 0x44280e).
     ///
     /// For the Goth house this was compared with a capture of the original
     /// at the moment the clear returns; see `docs/decisions/`.
@@ -171,6 +173,7 @@ impl Interpreter<'_> {
                 trap: Trap::Invalid("an object outside the registration list".into()),
             });
         }
+        world.empty_table();
         Ok(removed)
     }
 
@@ -588,6 +591,7 @@ impl Interpreter<'_> {
         // The object's destructor stops its sounds (0x4323c9).
         self.sound(SoundEvent::Stop { object: id as i16 });
         world.objects.remove(&id);
+        world.free_slot(id);
         world.indicator_queues.forget(id);
         world.forget_trip_tail_below(id, 0);
         // 0x447d8b -> 0x448097 (`legacy/crates/sims-vm/src/indicator_unregister.rs`):
@@ -980,6 +984,7 @@ impl Interpreter<'_> {
             }
             // Remove `victim` from `world.objects` and all side tables.
             world.objects.remove(&victim);
+            world.free_slot(victim);
             world.indicator_queues.forget(victim);
             world.forget_trip_tail_below(victim, 0);
             if let Some(marks) = self.deleting {

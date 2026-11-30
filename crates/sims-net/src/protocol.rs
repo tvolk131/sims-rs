@@ -34,8 +34,9 @@ use std::fmt;
 /// the fingerprint; 3 for the build identity in `Hello`; 4 for
 /// [`Command::AnswerNonModalDialog`]; 5 for `Saved` format 12 (a pending
 /// trip request and its asking frame), [`Command::AnswerNonModalPrompt`]
-/// and the non-modal prompt table in the fingerprint.
-pub const PROTOCOL_VERSION: u32 = 5;
+/// and the non-modal prompt table in the fingerprint; 6 for `Saved`
+/// format 13 (the registry table's freed slots) and its fingerprint.
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.
