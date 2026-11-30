@@ -3424,6 +3424,9 @@ impl BranchSymbols {
                             declared_consts.insert(l.clone());
                         }
                     }
+                    ObjectMember::Bcon(b) => {
+                        declared_consts.insert(b.name.clone());
+                    }
                     ObjectMember::ExternBcon(b) => {
                         declared_consts.insert(b.name.clone());
                     }
@@ -6375,6 +6378,8 @@ impl Model {
             }
             let mut label = object_type_ident(&c.label);
             if label == "Object"
+                || label.eq_ignore_ascii_case("world")
+                || crate::v2::parser::snake_case_ident(&label) == "world"
                 || label.starts_with(|ch: char| ch.is_ascii_digit())
                 || is_reserved_type_name(&label)
             {
@@ -9800,6 +9805,9 @@ fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str, &'a str)>
                 }
             }
             '.' if depth == 0 && body[i..].starts_with(&suffix_pat) => {
+                if split_at.is_some() {
+                    return None;
+                }
                 split_at = Some(i);
             }
             _ => {}
@@ -9811,7 +9819,12 @@ fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str, &'a str)>
     let idx = split_at?;
     let lhs = &body[..idx];
     let rhs = &body[idx + suffix_pat.len()..];
-    if lhs.is_empty() || rhs.is_empty() || has_top_level_space(lhs) || has_top_level_space(rhs) {
+    if lhs.is_empty()
+        || rhs.is_empty()
+        || (lhs.ends_with(')') && !lhs.starts_with('('))
+        || has_top_level_space(lhs)
+        || has_top_level_space(rhs)
+    {
         return None;
     }
     Some((lhs, rhs))

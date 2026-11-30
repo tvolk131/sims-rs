@@ -1159,13 +1159,29 @@ impl Symbols {
                 }
             }
         }
-        let declared: BTreeSet<usize> = const_bindings(tokens)
+        let mut declared: BTreeSet<usize> = const_bindings(tokens)
             .into_iter()
             .flat_map(|b| b.names.into_iter().map(|(i, _)| i))
             .collect();
+        // Also exclude declaration-site identifiers of `#[strings] const` and `mod { const ... }`
+        // items (which `const_bindings` skips) so they do not count as uses of an outer `const`.
+        for (i, t) in tokens.iter().enumerate() {
+            if matches!(&t.kind, TokenKind::Ident(k) if k == "const")
+                && matches!(
+                    tokens.get(i + 1).map(|n| &n.kind),
+                    Some(TokenKind::Ident(_))
+                )
+            {
+                declared.insert(i + 1);
+            }
+        }
         for (i, t) in tokens.iter().enumerate() {
             if let TokenKind::Ident(name) = &t.kind
                 && !declared.contains(&i)
+                && !matches!(
+                    tokens.get(i + 1).map(|n| &n.kind),
+                    Some(TokenKind::LBracket)
+                )
             {
                 *self.const_uses.entry(name.clone()).or_default() += 1;
             }
@@ -1683,13 +1699,16 @@ fn print_expr(e: &V2Expr) -> Option<String> {
             ..
         } => {
             let receiver = match lhs.as_ref() {
-                V2Expr::Unary { .. } => format!("({})", print_expr(lhs)?),
+                V2Expr::Unary { .. } | V2Expr::Deref { .. } | V2Expr::MutRef { .. } => {
+                    format!("({})", print_expr(lhs)?)
+                }
+                V2Expr::Int(_, v) if *v < 0 => format!("({})", print_expr(lhs)?),
                 _ => child(lhs)?,
             };
             format!("{receiver}.has_bit({})", print_expr(rhs)?)
         }
         V2Expr::Binary { lhs, op, rhs, .. } => {
-            format!("{} {} {}", child(lhs)?, binop_str(*op), child(rhs)?)
+            format!("{} {} {}", child(lhs)?, binop_str(*op)?, child(rhs)?)
         }
         V2Expr::Call {
             callee,
@@ -1727,8 +1746,8 @@ fn print_expr(e: &V2Expr) -> Option<String> {
     })
 }
 
-fn binop_str(op: V2BinOp) -> &'static str {
-    match op {
+fn binop_str(op: V2BinOp) -> Option<&'static str> {
+    Some(match op {
         V2BinOp::Or => "||",
         V2BinOp::And => "&&",
         V2BinOp::Eq => "==",
@@ -1737,7 +1756,7 @@ fn binop_str(op: V2BinOp) -> &'static str {
         V2BinOp::Le => "<=",
         V2BinOp::Gt => ">",
         V2BinOp::Ge => ">=",
-        V2BinOp::FlagTest => "flag_test",
+        V2BinOp::FlagTest => return None,
         V2BinOp::Add => "+",
         V2BinOp::Sub => "-",
         V2BinOp::Mul => "*",
@@ -1746,7 +1765,7 @@ fn binop_str(op: V2BinOp) -> &'static str {
         V2BinOp::BitAnd => "&",
         V2BinOp::BitOr => "|",
         V2BinOp::BitXor => "^",
-    }
+    })
 }
 
 /// The comparison that `!(a op b)` equals.
@@ -2880,38 +2899,29 @@ impl FileLinter<'_> {
                         .from_template
                         .as_ref()
                         .is_some_and(|(t, _)| !self.symbols.template_names.contains(t));
-                    self.string_tables_by_name = o
-                        .members
-                        .iter()
-                        .filter_map(|m| match m {
-                            ObjectMember::Strings(s) => Some((
-                                s.name.clone(),
-                                (s.id, s.entries.iter().map(|(_, _, t)| t.clone()).collect()),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
-                    self.dialog_strings = o
-                        .members
-                        .iter()
-                        .find_map(|m| match m {
-                            ObjectMember::Strings(s) if s.id == 301 => {
-                                Some(s.entries.iter().map(|(_, _, t)| t.clone()).collect())
+                    let load_strings = |members: &[ObjectMember], this: &mut Self| {
+                        for m in members {
+                            if let ObjectMember::Strings(s) = m {
+                                let entries: Vec<String> =
+                                    s.entries.iter().map(|(_, _, t)| t.clone()).collect();
+                                if s.id == 301 {
+                                    this.dialog_strings = entries.clone();
+                                }
+                                this.tables.insert(i64::from(s.id), entries.clone());
+                                this.string_tables_by_name
+                                    .insert(s.name.clone(), (s.id, entries));
                             }
+                        }
+                    };
+                    if let Some((t, _)) = &o.from_template
+                        && let Some(tpl) = file.items.iter().find_map(|i| match i {
+                            V2Item::Template(d) if d.name == *t => Some(d),
                             _ => None,
                         })
-                        .unwrap_or_default();
-                    self.tables = o
-                        .members
-                        .iter()
-                        .filter_map(|m| match m {
-                            ObjectMember::Strings(s) => Some((
-                                i64::from(s.id),
-                                s.entries.iter().map(|(_, _, t)| t.clone()).collect(),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
+                    {
+                        load_strings(&tpl.members, self);
+                    }
+                    load_strings(&o.members, self);
                     self.air_consts = air_consts(file, &o.members);
                     self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
@@ -2925,8 +2935,23 @@ impl FileLinter<'_> {
                     self.tables.clear();
                 }
                 V2Item::Template(t) => {
+                    for m in &t.members {
+                        if let ObjectMember::Strings(s) = m {
+                            let entries: Vec<String> =
+                                s.entries.iter().map(|(_, _, text)| text.clone()).collect();
+                            if s.id == 301 {
+                                self.dialog_strings = entries.clone();
+                            }
+                            self.tables.insert(i64::from(s.id), entries.clone());
+                            self.string_tables_by_name
+                                .insert(s.name.clone(), (s.id, entries));
+                        }
+                    }
                     self.air_consts = air_consts(file, &t.members);
                     self.lint_members(&t.members, true);
+                    self.string_tables_by_name.clear();
+                    self.dialog_strings.clear();
+                    self.tables.clear();
                 }
                 _ => {}
             }
@@ -3107,8 +3132,9 @@ impl FileLinter<'_> {
                     self.leave_context();
                 }
                 ObjectMember::Const(c) if !template && !c.is_pub => self.unused_const(c),
-                // A template from another file may read the entry.
-                ObjectMember::ExternBcon(b) if !template && !b.is_pub && !self.foreign_template => {
+                // A template from another file may read the entry; an object-local
+                // `#[bcon] extern mod` cannot be imported even if marked `pub`.
+                ObjectMember::ExternBcon(b) if !template && !self.foreign_template => {
                     self.unused_extern_bcon(b);
                 }
                 ObjectMember::State(s) if !template => {
@@ -3611,6 +3637,7 @@ impl FileLinter<'_> {
                 .iter()
                 .filter_map(|m| match m {
                     ObjectMember::Const(c) => Some((c.name.clone(), c.span)),
+                    ObjectMember::Strings(s) => Some((s.name.clone(), s.span)),
                     _ => None,
                 })
                 .collect()
@@ -3927,15 +3954,18 @@ impl FileLinter<'_> {
                 match value {
                     V2Expr::Str(span, text) => note(*span, text, "this string".to_owned()),
                     V2Expr::Index { span, base, index } => {
-                        if let V2Expr::Ident(_, tname) = base.as_ref()
-                            && let Some((_, entries)) = string_tables_by_name.get(tname)
-                        {
-                            if let V2Expr::Int(_, idx) = index.as_ref()
-                                && let Some(text) =
-                                    usize::try_from(*idx).ok().and_then(|i| entries.get(i))
-                            {
-                                note(*span, text, format!("string `{tname}[{idx}]`"));
-                            } else {
+                        if let V2Expr::Ident(_, tname) = base.as_ref() {
+                            if let Some((_, entries)) = string_tables_by_name.get(tname) {
+                                if let V2Expr::Int(_, idx) = index.as_ref()
+                                    && let Some(text) =
+                                        usize::try_from(*idx).ok().and_then(|i| entries.get(i))
+                                {
+                                    note(*span, text, format!("string `{tname}[{idx}]`"));
+                                } else {
+                                    unknown_strings = true;
+                                }
+                            } else if callee == "dialog" {
+                                // A `#[strings]` const from a foreign template: its text is unknown here.
                                 unknown_strings = true;
                             }
                         }
@@ -5218,18 +5248,17 @@ impl FileLinter<'_> {
                 }
             })
         };
+        let (Some(op_s), Some(flip_s)) = (binop_str(*op), binop_str(flip)) else {
+            return;
+        };
         let suggestion = operand(lhs)
             .zip(operand(rhs))
-            .map(|(l, r)| format!("{l} {} {r}", binop_str(flip)));
+            .map(|(l, r)| format!("{l} {flip_s} {r}"));
         self.emit(
             NEGATED_COMPARISON,
             *span,
-            format!(
-                "`!(a {} b)` is `a {} b`",
-                binop_str(*op),
-                binop_str(flip)
-            ),
-            Some(format!("write the comparison with `{}`", binop_str(flip))),
+            format!("`!(a {op_s} b)` is `a {flip_s} b`"),
+            Some(format!("write the comparison with `{flip_s}`")),
             suggestion,
             Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a plain store that cannot fault, so the node's own result is never the tree's last result. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
         );

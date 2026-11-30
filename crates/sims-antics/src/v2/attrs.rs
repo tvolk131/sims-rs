@@ -276,10 +276,16 @@ impl ItemAttrs {
                 if self.bcon_bare.is_some() || self.bcon_table.is_some() {
                     return Err(Error::at(span, "duplicate #[bcon]"));
                 }
+                let prev_bcon = self.present.iter().filter(|(n, _)| n == "bcon").count() > 1;
                 match args {
                     None => {
                         if self.address.is_some() {
-                            return Err(Error::at(span, "duplicate #[bcon]"));
+                            let msg = if prev_bcon {
+                                "duplicate #[bcon]"
+                            } else {
+                                "cannot combine '#[addr(..)]' with '#[bcon]'"
+                            };
+                            return Err(Error::at(span, msg));
                         }
                         self.bcon_bare = Some(span);
                     }
@@ -291,7 +297,12 @@ impl ItemAttrs {
                     }
                     Some(args) if args.iter().any(|a| a.key.is_some()) => {
                         if self.address.is_some() {
-                            return Err(Error::at(span, "duplicate #[bcon]"));
+                            let msg = if prev_bcon {
+                                "duplicate #[bcon]"
+                            } else {
+                                "cannot combine '#[addr(..)]' with '#[bcon(..)]'"
+                            };
+                            return Err(Error::at(span, msg));
                         }
                         let mut id = None;
                         let mut label = None;

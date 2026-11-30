@@ -584,3 +584,194 @@ object "Dup Bcon Attr" { guid: 0x7E00_0B54; }"#,
 }"#;
     assert_eq!(compile(arm_src).iff_bytes, compile(block_src).iff_bytes);
 }
+
+#[test]
+fn round_1_review_regressions() {
+    // Medium 1: template-declared `#[strings(id = 301)]` tracks `$Local:N` in both template and child object.
+    let tpl_strings = r#"
+template SynthBase {
+    #[strings(id = 301)]
+    const DIALOG: &[&str] = &["Count is $Local:0"];
+
+    #[bhav(id = 4300)]
+    fn show_in_tpl() {
+        let count: i16 = 5;
+        dialog(kind: ok, message: DIALOG[0]);
+    }
+}
+
+object "Synth Child" from SynthBase {
+    guid: 0x7E00_0B60;
+
+    #[bhav(id = 4301)]
+    fn show_in_obj() {
+        let count2: i16 = 7;
+        dialog(kind: ok, message: DIALOG[0]);
+    }
+}
+"#;
+    compile(tpl_strings);
+    let tpl_diags = lint_v2_source(tpl_strings, "tpl_strings.antics").expect("lint");
+    assert!(
+        !tpl_diags.iter().any(|d| d.rule == "unused_decl"),
+        "inherited template #[strings] must track $Local:N: {tpl_diags:#?}"
+    );
+
+    // Medium 2: `print_expr` preserves parentheses around `(*p).has_bit(...)` in lint suggestions.
+    let deref_has_bit = r#"
+object "Synth Deref Bit" {
+    guid: 0x7E00_0B61;
+    state n: i16;
+
+    fn check_bit(p: &mut i16) -> bool {
+        if (*p).has_bit(self.n) {
+            return true;
+        }
+        return false;
+    }
+
+    #[bhav(id = 4300)]
+    fn run() -> bool {
+        let mut x: i16 = 1;
+        return check_bit(&mut x);
+    }
+}
+"#;
+    compile(deref_has_bit);
+    let deref_diags = lint_v2_source(deref_has_bit, "deref_bit.antics").expect("lint");
+    let ret_diag = deref_diags
+        .iter()
+        .find(|d| d.rule == "redundant_bool_return")
+        .unwrap_or_else(|| panic!("expected redundant_bool_return: {deref_diags:#?}"));
+    assert_eq!(
+        ret_diag.suggestion.as_deref(),
+        Some("return (*p).has_bit(self.n);")
+    );
+
+    // Medium 3: file-level `const` colliding with `#[strings] const` or `#[bcon] mod` entry still
+    // triggers `unused_decl` and `shadowed_const`.
+    let collision_src = r#"
+const DIALOG = 5;
+const SHORT_S = 6;
+const BCON_E = 7;
+
+object "Synth Const Collision" {
+    guid: 0x7E00_0B62;
+    #[strings(id = 301)]
+    const DIALOG: &[&str] = &["Hi"];
+    #[strings(id = 302)]
+    const SHORT_S = &["Yo"];
+    #[bcon(id = 4097)]
+    mod Tuning {
+        const BCON_E: i16 = 10;
+    }
+    #[bhav(id = 4300)]
+    fn run() {
+        dialog(kind: ok, message: DIALOG[0]);
+        show_string(table: 302, index: 1);
+    }
+}
+"#;
+    compile(collision_src);
+    let col_diags = lint_v2_source(collision_src, "const_collision.antics").expect("lint");
+    let unused_msgs: Vec<&str> = col_diags
+        .iter()
+        .filter(|d| d.rule == "unused_decl")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        unused_msgs.iter().any(|m| m.contains("`DIALOG`")),
+        "expected unused_decl for DIALOG: {col_diags:#?}"
+    );
+    assert!(
+        unused_msgs.iter().any(|m| m.contains("`SHORT_S`")),
+        "expected unused_decl for SHORT_S: {col_diags:#?}"
+    );
+    assert!(
+        unused_msgs
+            .iter()
+            .any(|m| m.contains("constant `BCON_E` is never used")),
+        "expected unused_decl for file const BCON_E: {col_diags:#?}"
+    );
+    let shadowed_msgs: Vec<&str> = col_diags
+        .iter()
+        .filter(|d| d.rule == "shadowed_const")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert!(
+        shadowed_msgs.iter().any(|m| m.contains("`DIALOG`")),
+        "expected shadowed_const for DIALOG: {col_diags:#?}"
+    );
+    assert!(
+        shadowed_msgs.iter().any(|m| m.contains("`SHORT_S`")),
+        "expected shadowed_const for SHORT_S: {col_diags:#?}"
+    );
+
+    // Medium 4: private BCON chunk labeled "World" lifts and round-trips cleanly.
+    let world_bcon = r#"
+object "Synth World Bcon" {
+    guid: 0x7E00_0B63;
+    state out: i16;
+    #[bcon(id = 4097, label = "World")]
+    mod WorldTuning {
+        const e0: i16 = 42;
+    }
+    #[bhav(id = 4300)]
+    fn read() {
+        self.out = WorldTuning::e0;
+    }
+}
+"#;
+    let compiled_world = compile(world_bcon);
+    let iff = Iff::parse(compiled_world.iff_bytes).expect("parse IFF");
+    let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report.source.contains("mod BconWorld {"),
+        "expected sanitized BconWorld mod name:\n{}",
+        report.source
+    );
+
+    // Low 1: object-local `#[bcon] pub extern mod` still reports `unused_decl`.
+    let pub_local_ext = r#"
+object "Synth Pub Local Extern" {
+    guid: 0x7E00_0B64;
+    #[bcon]
+    pub extern mod local_ext {
+        #[addr(16514)] const unused_entry: i16;
+    }
+    #[bhav(id = 4300)]
+    fn run() {}
+}
+"#;
+    compile(pub_local_ext);
+    let ext_diags = lint_v2_source(pub_local_ext, "pub_local_ext.antics").expect("lint");
+    assert!(
+        ext_diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("unused_entry")),
+        "expected unused_decl for object-local pub extern bcon: {ext_diags:#?}"
+    );
+
+    // Low 2: `#[addr(..)] #[bcon]` reports conflict rather than duplicate #[bcon].
+    expect_err(
+        r#"#[bcon]
+extern mod bad_combo {
+    #[addr(16514)]
+    #[bcon]
+    const x: i16;
+}
+object "Bad Addr Bcon Combo" { guid: 0x7E00_0B65; }"#,
+        "cannot combine '#[addr(..)]' with '#[bcon]'",
+    );
+
+    // Low 3: `#[strings] const self` is rejected like plain `const self`.
+    expect_err(
+        r#"object "Self Strings" {
+    guid: 0x7E00_0B66;
+    #[strings(id = 301)]
+    const self: &[&str] = &["a"];
+}"#,
+        "'self' always names the running object",
+    );
+}

@@ -2246,7 +2246,13 @@ impl Parser {
         attr: &StringsAttr,
         mac_resource: Option<Span>,
     ) -> Result<StringsDecl> {
-        let (name, _) = self.expect_ident("strings const name")?;
+        let (name, nspan) = self.expect_ident("strings const name")?;
+        if name == "self" {
+            return Err(Error::at(
+                nspan,
+                "'self' always names the running object and cannot name a constant",
+            ));
+        }
         if self.eat(&TokenKind::Colon) {
             let tspan = self.span();
             let ok = self.eat(&TokenKind::Amp)

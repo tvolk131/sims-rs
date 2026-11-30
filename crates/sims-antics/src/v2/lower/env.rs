@@ -544,7 +544,7 @@ impl<'a> ObjectEnv<'a> {
             Some(e) => Ok((format!("bcon[{}]", e.address), None)),
             None => Err(Error::at(
                 span,
-                format!("extern bcon '{table}' has no entry '{entry}'"),
+                format!("'#[bcon] extern mod {table}' has no entry '{entry}'"),
             )),
         })
     }
