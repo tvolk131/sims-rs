@@ -1797,6 +1797,48 @@ impl<'a> Explorer<'a> {
         state.scratch = Scratch::Inherited;
     }
 
+    /// After an opaque `Expression` write to `scope`: advances the shared epoch and
+    /// resets `scratch`, while retaining tracked cells in `state.store` that `sims-vm`
+    /// (`memory.rs::resolve` / `store`) guarantees `scope` can neither alias nor reach
+    /// through a callback:
+    /// - `Cell::Temp(_)` (`me.temps[0..8]`) cannot be modified by writes to stack
+    ///   attributes (`1`, `22`), object data (`3`, `4`), `stack_obj` (`10`),
+    ///   advertisements (`12`, `28`, `29`), motives (`14`, `15`, `17`), person data
+    ///   (`18`, `19`, `30`, `31`), dynamic sprites (`27`), or type attributes
+    ///   (`36`, `37`).
+    /// - `Cell::Attr(_)` (`me.attributes`) cannot be modified by those scopes other than
+    ///   `1` and `22` (which alias `my.attr` when `stack_obj == me`), nor by temp writes
+    ///   (`11`, `13`).
+    /// - `Global` (`6`, where global 3 runs `PLACED` in co-op mode) and any other scope
+    ///   fall back to [`Self::havoc_shared`].
+    ///
+    /// Entries equal to the previous epoch's value are dropped before `epoch` advances
+    /// so an untouched cell never keeps an older epoch's symbol in `store`.
+    fn havoc_after_write(state: &mut PathState, scope: u8, interner: &Interner) {
+        let keep_temps = matches!(
+            scope,
+            1 | 3 | 4 | 10 | 12 | 14 | 15 | 17 | 18 | 19 | 22 | 27 | 28 | 29 | 30 | 31 | 36 | 37
+        );
+        let keep_attrs = matches!(
+            scope,
+            3 | 4 | 10 | 11 | 12 | 13 | 14 | 15 | 17 | 18 | 19 | 27 | 28 | 29 | 30 | 31 | 36 | 37
+        );
+        if !keep_temps && !keep_attrs {
+            Self::havoc_shared(state);
+            return;
+        }
+        let old_epoch = state.epoch;
+        state.store.retain(|&cell, &mut val| {
+            let keep = match cell {
+                Cell::Temp(_) => keep_temps,
+                Cell::Attr(_) => keep_attrs,
+            };
+            keep && interner.lookup(&SymKey::Cell(old_epoch, cell)) != Some(val)
+        });
+        state.epoch = state.prefix;
+        state.scratch = Scratch::Inherited;
+    }
+
     /// Splits `state` on `atom`, appending to `out` the branch that traps (`trap_when`)
     /// and returning the state that continues, if that branch is feasible.
     fn guard(
@@ -1963,20 +2005,21 @@ impl<'a> Explorer<'a> {
             self.may_fault(&mut state, prefix, &mut out, interner);
             // The `Expression` set the scratch pointer before the store, but the store
             // can run code (selecting a Sim runs its placement callback, `memory.rs:846`)
-            // that leaves it in another state. So it is whatever the write event left
-            // (`havoc_shared`), not `Scratch::Expression`.
+            // that leaves it in another state. So `scratch` is whatever the write event
+            // left, while tracked cells `lhs_scope` cannot alias stay in `store`
+            // (`havoc_after_write`).
             if matches!(op, 11 | 17) {
                 let taken = state.fork();
                 for (value, mut s) in [(true, taken), (false, state)] {
                     s.prefix = interner.prefix(PrefixNode::Branch(prefix, value));
                     s.cond.push((Atom::Outcome(prefix), value));
-                    Self::havoc_shared(&mut s);
+                    Self::havoc_after_write(&mut s, lhs_scope, interner);
                     s.last_result = Some(value);
                     s.pc = if value { ins.on_true } else { ins.on_false };
                     out.push(Step::Continue(s));
                 }
             } else {
-                Self::havoc_shared(&mut state);
+                Self::havoc_after_write(&mut state, lhs_scope, interner);
                 state.last_result = Some(true);
                 state.pc = ins.on_true;
                 out.push(Step::Continue(state));
