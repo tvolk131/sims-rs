@@ -3213,6 +3213,26 @@ Progress:
   - Used end to end for Scenario 1: 19 chained segments, home lot →
     visited lot → home lot, with no update lost (one run taken over with
     `--resume`). The captures stay private under `cache/`.
+- Done (Batch 41, #581): hardened scripted pie-menu reads and added
+  4-rotation camera projection in `tools/harness/input.py` (387 harness
+  tests passing):
+  - **Half-built pie-menu retries (`Runner.poll_menu()`):** retries
+    transient `MemoryError` reads on mid-build menus up to
+    `MENU_SETTLE_UPDATES = 10` (logging `menu_unreadable` in
+    `input.jsonl`) within outer wait budgets, validates empty vs
+    malformed vectors, zeroed/empty labels and non-zero leaf action
+    pointers (with second-window fallback in `read_pie()`), verifies
+    full menu identity and decoded action in `press_entry()`, wakes via
+    `UntilPush` on push + modal dialogs, and requires both window and
+    entry-vector changes in `open_submenu()` for paged-parent and
+    same-label submenus.
+  - **Rotation-aware `project()`:** adds `LOT_TILES = 64`,
+    `rotate_fine(a, b, rotation)` matching `0x407704` /
+    `Camera::rotate_fine`, `VIEW_ROTATION` (`0x6f00dc`) in
+    `read_view()`, and integer floor division (`// 16`) matching
+    `Camera::project_fine` across all 4 rotations and 3 zooms.
+  - Deferred: pause-pair counting / safety (so chained handoff segments
+    that legitimately pause or unpause once are not broken).
 
 ## Track: the interface (`crates/sims-ui`)
 
@@ -6104,6 +6124,106 @@ through their public interfaces only; the simulation never depends on it.
       of pre-#573; net −254 raw statements, −1 raw tree). Behavioral: −9
       raw statements vs #573 (1 better, 0 worse).
   - **Follow-ups:** see Next.
+- **Done (Batch 41 — `DoModal` live-panel hold, Help Topics 40 s timer
+  and #562/#570 HUD parity, `.antics` guard/nested-`if` collapse,
+  verified negation flips and person engine words, and harness pie-menu
+  retries + rotated `project()`, #579–#581):**
+  - **`DoModal` live-panel hold, Help Topics 40 s timer and #562/#570
+    HUD parity (Game parity wave, #579,
+    `docs/decisions/20261130-pie-modal-loop-help-timer-sign-sites-and-hud-polish.md`):**
+    - **Generalized `cGZWinMgr::DoModal` (`0x5dab4b`) live-panel
+      `0x4ce390` hold:** `DoModal` calls `cSimsFramework::OnIdle`
+      (`0x5d5e49`) directly and skips `0x604ae6` → `0x4ce390` for every
+      modal loop (pie menu, Help Topics, modal UI dialogs, blocking
+      simulation dialogs, special panels, shop/book/phonebook,
+      destination picker, co-op lobby, and shell overlays), while
+      non-modal simulation dialogs (`0x4f6c0e`) do not hold `0x4ce390`.
+      Generalized `menu_open` to `Hud::do_modal_held()` +
+      `Hud::set_external_modal(bool)`, synced across transitions and
+      before `advance_while` (including `shell_modal` in `main.rs`),
+      suppressing needs-sample wakeups in `needs_sample_due`,
+      `needs_sample_ready`, and `Hud::next_blink_us`
+      (`next_blink_us_with_modal`), and clearing outgoing VM dialog
+      widgets before replay on direct `Lot::answer`.
+    - **Help Topics 40 s auto-answer timer:** verified `0x53aaad` →
+      `0x4f6b95` → `0x5dab4b` → `0x5ef849` → `0x5da820` → `0x5248a8` —
+      `DoModal` keeps pumping `[cGZWinMgr + 0x1cc]` wall-clock timers.
+      Removed the single-player Help Topics exception from
+      `Game::auto_answer_held()` and removed `Hud::delay_auto_answer`
+      from `Game::advance_while` (without modeling the separate 200 ms
+      button-up phase).
+    - **`JobHelpPress` balloon retention:** traced `[live_panel +
+      0x158]`, all 29 callers of `cTSWinBalloon::Dismiss` (`0x50fb7f`),
+      `0x51c5a6`, and `0x531050`. Split
+      `sims_ui::hud::help_matches_snapshot` (press guarding) from
+      `sims_ui::hud::help_stays_open` (open-balloon retention) so an
+      open `Help::JobGadget(_)` keeps its press-time text across
+      resident switches on the Job tab (adults, children, pets, Fame,
+      and when the Friends gadget hides).
+    - **Help Topics mouse wheel:** verified `WM_MOUSEWHEEL` (`0x5d68a7`)
+      → GZ `0xe` → `vtable[+0x104]` is `0x5dd9b8` (no-op) on the Help
+      Topics dialog (`0x66b928`), topic list (`0x675734`), and scrollbar
+      (`0x675ac8`); `HelpDialog::wheel` now returns `false`.
+    - **`Enter` during edge scroll:** traced `0x4d53f7`, `0x4d5160` →
+      `0x4a81cc`, `0x4a8a18..0x4a8b6c`. `Game::edge_scroll` preserves
+      `camera_pan` and view while a smooth pan or live follow is active,
+      and `is_edge_scrolling` suppresses redundant display wakeups once
+      follow owns an already-entered edge band.
+    - **Remaining zodiac-sign write sites traced:** verified `0x4ea693`
+      (off-lot neighbor-record fallback in `0x4ea662` → `0x51cd44`) and
+      `0x528c9c` (Relationships card balloon in `0x528bdd`).
+    - Verification: 28/28 ratchet scenes pass (0 floor drops), Help
+      Topics at 0 diff px. New API: `sims_ui::hud::help_stays_open`,
+      `Hud::{set_external_modal, do_modal_held}`. No format changes.
+  - **Guard/nested-`if` collapse, verified negation flips and person
+    engine words (Tracks 8 and 9, #580,
+    `docs/decisions/20261130-antics-readability-guards-and-engine-words.md`):**
+    - **Transactional short-circuit lowering, polish and lint:**
+      extends `try_lower_short_circuit_if` (`lower/cond.rs`) for
+      zero-overhead `if c1 || c2 || .. { break/continue; }` whenever
+      `last_result` matches `__cond != 0` on every observable and
+      faulting path (with transactional rollback and `stmt_marks`
+      rebasing); adds byte-verified `guard_chain_spellings` (return
+      guards in their own pass ahead of loop jumps) and
+      `nested_if_spellings` to `Model::polish`; and adds
+      `same_bytes`-verified advisory lints `collapsible_guard_chain`
+      and `collapsible_if`.
+    - **Formally-verified behavioral `!(a op b)` flips
+      (`decompile.rs`):** expands `negated_comparisons` to compound
+      `&&`/`||` `if`/`while` headers, uses direct BHAV `check_tree`
+      (including settled-gap trees while never downgrading `Identical`),
+      per-tree bisection (`NEGATION_BUILDS = 12`), and exact
+      `new_checks == checks` acceptance; strict mode and
+      `observe_last_result: true` remain unchanged.
+    - **Verified `person[N]` engine words and `std::flags::RouteSide`:**
+      adds `RouteSide` (`Front = 1`..`FrontLeft = 8`) and 15
+      `sims-vm`-verified `person[N]` words (`21, 22, 23, 36, 37, 41, 42,
+      44, 45, 60, 62, 67, 68, 73, 84`) across `SIM_PERSON_WORDS`,
+      `SIM_WORDS`, `HANDLE_WORDS` (plus 5 saved-neighbor `i16` words
+      `21, 22, 23, 60, 67` in `neighbor_cell`), wired into `lint.rs`
+      (`field_flags`, `flag_word_type`, `route_side_constant`).
+    - **Measurements:** all 2,382 v2.8 lifts and the open pack are
+      byte-identical (0 open-pack lint warnings). Full 1,191-object
+      relift has 0 DIFFERENT, 0 verdict diffs across 26,206 trees, and
+      0 `raw { }` block diffs (`2,716` behavioral / `13,243` strict):
+      - behavioral: `−18,024` lines (`890,961 → 872,937`), `+4,120`
+        `||`, `+2,831` `&&`, `−396` `!(a op b)` (`14,620 → 14,224`),
+        `allow(negated_comparison)` `2 → 0`, `.person[37]` `171 → 0`
+        (`171` `.route_side`, `80` `RouteSide::`), `935` newly named
+        person words;
+      - strict: `−15,225` lines (`945,434 → 930,209`), `+3,631` `||`,
+        `+2,167` `&&`, `!(a op b)` untouched (`18,541`), `.person[37]`
+        `390 → 291` (`99` `.route_side`, `88` `RouteSide::`), `789`
+        newly named person words.
+  - **Harness pie-menu settle retries and 4-rotation `project()`
+    (Comparison harness, #581):** unified `Runner.poll_menu()` retries
+    (`MENU_SETTLE_UPDATES = 10`, `menu_unreadable` logging, partial-data
+    validation, second-window fallback, full menu-identity + action
+    checks in `press_entry()`, `UntilPush` wakeups, paged-parent and
+    same-label submenu checks) plus 4-rotation `project()` matching
+    `Camera::rotate_fine` / `Camera::project_fine` (`387` harness tests
+    passing; pause-pair counting deferred).
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -6221,11 +6341,6 @@ through their public interfaces only; the simulation never depends on it.
       - the needs trend arrows (#574, #576; 8 of 12 framed Needs-panel
         scenes now match at 0 Needs-panel diff px, and 5 scenes reach
         100.00% panel match):
-        - the pie menu's modal loop, to replace the measured `menu_open`
-          hold on `0x4ce390` (now also keeping latched `[esi + 0x194]`
-          meters frozen, raising `pie-open-a` panel match `99.25% →
-          99.97%`; capture call stacks show the modal loop running
-          through `0x48d0a3` → `0x5eba8d` instead of `0x5d6018`);
         - unrecorded guest-CPU frame durations: the capture frame watch
           records which updates ended with a frame, not the guest's
           `timeGetTime()` delta on each pass, leaving 26–27 px
@@ -6243,10 +6358,13 @@ through their public interfaces only; the simulation never depends on it.
         (#558);
       - portrait badges (#553): when the career row is out of range, the
         original keeps the previous overlay and the port draws nothing;
-      - the sign (#570): not written for a family member off the lot
-        (`0x4ea693`), when the relationship card's tip opens (`0x528c9c`,
-        no such panel), or in co-op; the hook is not run again on a press
-        of the selected portrait or a trip out of live mode and back
+      - the sign (#570, traced in #579): not yet wired for a family
+        member off the lot (`0x4ea693` neighbor-record fallback in
+        `0x4ea662` → `0x51cd44`, waiting on off-lot family member
+        selection in the live panel), when a Relationships card balloon
+        opens (`0x528c9c` in `0x528bdd`, waiting on Relationships card
+        tooltips), or in co-op; the hook is not run again on a press of
+        the selected portrait or a trip out of live mode and back
         between frames; the write does not mark the lot as changed
         (untraced in the original);
       - the pointer's highlight cannot be set from a recording that
@@ -6281,15 +6399,18 @@ through their public interfaces only; the simulation never depends on it.
         and fade parity, `OnIdle` pass order and latched `[esi + 0x194]`
         meters, `0x513c39` meter rounding and need-bar end pixels,
         `OBJECT_COLUMN` / `POINT_RIGHT`, and co-op snapshot
-        needs-history reset.)
+        needs-history reset. Batch 41, #579, closed the pie-menu modal
+        loop hold (generalized across `cGZWinMgr::DoModal`, `0x5dab4b`)
+        and traced the remaining zodiac-sign write sites (`0x4ea693`,
+        `0x528c9c`).)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
         grab-pan. Batch 35, #562, ported the edge scroll's
-        (`0x4d4b06` → `0x4d53f7`);
-      - Enter during an edge scroll: the scroll's next step cuts the
-        follow's smooth pan short; whether the original's per-frame follow
-        yields to its scroll mode is untraced (#562);
+        (`0x4d4b06` → `0x4d53f7`); Batch 41, #579, closed `Enter` during
+        an edge scroll (`Game::edge_scroll` preserves `camera_pan` and
+        view while panning or following, and `is_edge_scrolling`
+        suppresses redundant wakeups once follow owns an edge band);
       - inferred, not traced: message `0x1b` as the double-click, and
         the per-frame follow through virtual `0xa4`;
       - Tab and the Page keys change the floor without unfollowing, so
@@ -6343,26 +6464,25 @@ through their public interfaces only; the simulation never depends on it.
         the original's spare rows sound the error was not traced
         (#556 closed the press click, the silent scrollbars and the
         held-arrow and track repeat);
-      - whether the 40 s auto-answer runs during its modal loop is
-        unverified;
       - the original may draw a cut line at the article's foot; the port
         draws only whole lines, and no capture has an article long enough
         to compare (#562);
-      - the wheel scrolls the topic list in the port; whether the
-        original's list takes it is untraced (#562);
       - (Batch 34, #558, closed scrollbar cells 6 to 11, the 16 down-arrow
         corner pixels and language 0x13's narrower article, which has no
         effect. Batch 35, #562, found the article has no scrollbar
-        (`0x5e9b3f`).)
+        (`0x5e9b3f`). Batch 41, #579, closed the 40 s auto-answer timer
+        during Help Topics — `DoModal` keeps pumping timers, without
+        modeling the separate 200 ms button-up phase — and made Help
+        Topics mouse wheel a no-op matching `0x5dd9b8`.)
     - the job panel's gadget balloons (#558 closed them, and #556 the
       family-portrait balloon):
       - (Batch 35, #562, closed the per-frame balloon text, the
         `0x52f418` offsets and the overlap at x 93–97; #561 closed the
-        viewer's help guard.)
+        viewer's help guard. Batch 41, #579, verified and implemented
+        `JobHelpPress` balloon retention across resident switches on the
+        Job tab via `help_stays_open`.)
       - the tall-script language tables (`0x52f418`) are data only; the
         port has no language setting for the panel (#562);
-      - a balloon stays open with its press-time text when the selected
-        person changes; no dismissal on that change was found (#562);
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
