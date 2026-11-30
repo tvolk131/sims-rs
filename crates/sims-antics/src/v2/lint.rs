@@ -385,6 +385,15 @@ fn lint_v2_sources_inner(
                 .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
                 .collect()
         });
+        let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+            .as_ref()
+            .map(|objects| {
+                objects
+                    .iter()
+                    .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let compiled: Option<Vec<crate::compile::CompiledObject>> = expanded.and_then(|objects| {
             objects
                 .into_iter()
@@ -412,6 +421,7 @@ fn lint_v2_sources_inner(
             states: file_states(ast),
             body_scope: None,
             frames,
+            self_attr_indices,
             object: None,
             object_template: None,
             foreign_template: false,
@@ -1116,7 +1126,7 @@ struct Symbols {
     /// Template name -> the functions and trees it declares: an object that extends it, in
     /// any file, calls them by their bare names.
     template_fns: BTreeMap<String, BTreeSet<String>>,
-    /// Literal `attr[N]` indices.
+    /// Literal `attr[N]` indices (from raw tokens and `raw { }` blocks).
     attr_indices: BTreeSet<i64>,
     /// Identifier-like words in `raw { }` code (not its comments or strings), less the
     /// names a block declares as its own `.air` constants: lowering resolves every other
@@ -1867,6 +1877,9 @@ struct FileLinter<'a> {
     /// The lowered `.air` frames of each object the file expands to, by object name
     /// (`None` when the file does not expand on its own).
     frames: Option<BTreeMap<String, Vec<AirFrame>>>,
+    /// Compiler-resolved owning-object `self.attr[idx]` / object-tree `me.attr[idx]` slot
+    /// numbers for each expanded object in this file, by object name.
+    self_attr_indices: BTreeMap<String, BTreeSet<i64>>,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -3088,7 +3101,13 @@ impl FileLinter<'_> {
                 ObjectMember::State(s) if !template => {
                     let used = self.symbols.field_names.contains(&s.name)
                         || s.slot.is_some_and(|(_, n)| {
-                            self.symbols.attr_indices.contains(&i64::from(n))
+                            let slot = i64::from(n);
+                            self.symbols.attr_indices.contains(&slot)
+                                || self.object.as_ref().is_some_and(|o| {
+                                    self.self_attr_indices
+                                        .get(o)
+                                        .is_some_and(|set| set.contains(&slot))
+                                })
                         });
                     if !used && !s.name.starts_with('_') {
                         self.emit(

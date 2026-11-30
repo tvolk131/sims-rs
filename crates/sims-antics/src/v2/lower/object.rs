@@ -1044,6 +1044,7 @@ fn lower_object_with(
         saw_layout_staging: Cell::new(false),
         saw_in_place: Cell::new(false),
         saw_keep_layout: Cell::new(false),
+        self_attr_indices: RefCell::new(BTreeSet::new()),
         local_fns,
         local_enums,
         local_bitflags,
@@ -1910,6 +1911,7 @@ fn lower_object_with(
         air_source: air,
         variants,
         shared_sound_names,
+        self_attr_indices: env.self_attr_indices.into_inner(),
     })
 }
 

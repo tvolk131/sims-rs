@@ -1928,6 +1928,49 @@ fn keep_joint_onto<T: Clone>(
     kept
 }
 
+/// Like [`keep_joint`], returning `(kept, rejected_singletons)`: only candidates that failed
+/// an individual 1-element trial on their own (with no prior kept edits in the combination)
+/// are recorded in `rejected_singletons`, leaving budget-deferred candidates and combination
+/// failures unrejected so a later pass can retry them against the updated baseline.
+fn keep_joint_tracked<T: Clone>(
+    fixes: &[T],
+    ok: &dyn Fn(&[T]) -> bool,
+    budget: usize,
+) -> (Vec<T>, Vec<T>) {
+    fn go<T: Clone>(
+        kept: &mut Vec<T>,
+        rejected: &mut Vec<T>,
+        part: &[T],
+        ok: &dyn Fn(&[T]) -> bool,
+        budget: &mut usize,
+    ) {
+        if part.is_empty() || *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let mut trial = kept.clone();
+        trial.extend_from_slice(part);
+        if ok(&trial) {
+            *kept = trial;
+            return;
+        }
+        if part.len() == 1 {
+            if kept.is_empty() {
+                rejected.push(part[0].clone());
+            }
+        } else {
+            let (a, b) = part.split_at(part.len() / 2);
+            go(kept, rejected, a, ok, budget);
+            go(kept, rejected, b, ok, budget);
+        }
+    }
+    let mut kept = Vec::new();
+    let mut rejected = Vec::new();
+    let mut budget = budget;
+    go(&mut kept, &mut rejected, fixes, ok, &mut budget);
+    (kept, rejected)
+}
+
 /// The most compile rounds [`Model::flip_negations`] takes (initial joint try plus per-tree
 /// bisection of any tree that had an observable negation).
 const NEGATION_BUILDS: usize = 12;
@@ -2033,6 +2076,18 @@ fn loop_allows(text: String) -> String {
 /// The most `match` passes [`Model::polish`] takes: one per level of chains nested in
 /// another chain's arms.
 const MATCH_SPELLING_PASSES: usize = 3;
+
+/// The most `const` branch-specialization anti-unification passes [`Model::polish`] takes:
+/// outermost qualifying `if`/`match` first, then nested ones inside accepted or refused arms.
+const CONST_BRANCH_PASSES: usize = 3;
+
+/// The most builds [`Model::polish`] may take per pass to verify `const` branch-specialization
+/// rewrites ([`const_branch_spellings`]).
+const POLISH_CONST_BRANCH_BUILDS: usize = 24;
+
+/// Maximum number of distinct `const` bindings a single [`const_branch_spellings`] rewrite may
+/// introduce (correlated tuple arity cap for readability).
+const MAX_CONST_BRANCH_HOLES: usize = 6;
 
 /// The most builds [`Model::polish`] may take to find the `if let` / `let .. else`
 /// statements it can write with the same bytes ([`if_let_spellings`]): one statement per
@@ -3014,6 +3069,1376 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BranchConstKind {
+    Int,
+    Bool,
+    Str,
+    Path,
+    CapField,
+    Ident,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BranchUnitKind {
+    Const(BranchConstKind),
+    Other,
+}
+
+#[derive(Clone, Debug)]
+struct BranchUnit {
+    range: std::ops::Range<usize>,
+    kind: BranchUnitKind,
+}
+
+/// Tokenizes one v2 source line into byte spans grouped into atomic compile-time operands
+/// (`-Int`, `A::B(::C)*`, `Upper.field`, literals, identifiers, multi-char punctuation).
+/// Returns `None` if the line contains a comment (`//` or `/*`), an unterminated string, or
+/// a `raw {` opener outside string literals.
+fn branch_line_units(line: &str) -> Option<Vec<BranchUnit>> {
+    let b = line.as_bytes();
+    let n = b.len();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum RawKind {
+        Int,
+        Str,
+        Ident,
+        Label,
+        Punct,
+    }
+    let mut raw: Vec<(std::ops::Range<usize>, RawKind)> = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let c = b[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'/' && b.get(i + 1).is_some_and(|&x| x == b'/' || x == b'*') {
+            return None;
+        }
+        let from = i;
+        if c == b'"' {
+            i += 1;
+            while i < n && b[i] != b'"' {
+                if b[i] == b'\\' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if i >= n {
+                return None;
+            }
+            i += 1;
+            raw.push((from..i, RawKind::Str));
+        } else if c == b'\''
+            && b.get(i + 1)
+                .is_some_and(|x| x.is_ascii_alphabetic() || *x == b'_')
+        {
+            i += 2;
+            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            raw.push((from..i, RawKind::Label));
+        } else if c.is_ascii_digit() {
+            if c == b'0' && b.get(i + 1).is_some_and(|&x| x == b'x' || x == b'X') {
+                i += 2;
+                while i < n && (b[i].is_ascii_hexdigit() || b[i] == b'_') {
+                    i += 1;
+                }
+            } else {
+                while i < n && (b[i].is_ascii_digit() || b[i] == b'_') {
+                    i += 1;
+                }
+            }
+            raw.push((from..i, RawKind::Int));
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            raw.push((from..i, RawKind::Ident));
+        } else {
+            let three = b.get(i..i + 3);
+            let two = b.get(i..i + 2);
+            let step = if matches!(three, Some(b"..=")) {
+                3
+            } else if matches!(
+                two,
+                Some(
+                    b"::"
+                        | b"->"
+                        | b"=>"
+                        | b"<="
+                        | b">="
+                        | b"=="
+                        | b"!="
+                        | b"&&"
+                        | b"||"
+                        | b"+="
+                        | b"-="
+                        | b"*="
+                        | b"/="
+                        | b"%="
+                        | b"&="
+                        | b"|="
+                        | b"^="
+                        | b"<<"
+                        | b">>"
+                        | b".."
+                        | b"#["
+                )
+            ) {
+                2
+            } else {
+                line[i..].chars().next().map_or(1, char::len_utf8)
+            };
+            i += step;
+            raw.push((from..i, RawKind::Punct));
+        }
+    }
+    if raw
+        .windows(2)
+        .any(|w| &line[w[0].0.clone()] == "raw" && &line[w[1].0.clone()] == "{")
+    {
+        return None;
+    }
+
+    let mut out: Vec<BranchUnit> = Vec::with_capacity(raw.len());
+    let mut k = 0;
+    while k < raw.len() {
+        let (ref r, rk) = raw[k];
+        let tok = &line[r.clone()];
+        if rk == RawKind::Punct
+            && tok == "-"
+            && raw.get(k + 1).is_some_and(|(_, nk)| *nk == RawKind::Int)
+        {
+            let prev_is_operand = out.last().is_some_and(|u| {
+                let pt = &line[u.range.clone()];
+                matches!(u.kind, BranchUnitKind::Const(_)) || matches!(pt, ")" | "]" | "@")
+            });
+            if !prev_is_operand {
+                out.push(BranchUnit {
+                    range: r.start..raw[k + 1].0.end,
+                    kind: BranchUnitKind::Const(BranchConstKind::Int),
+                });
+                k += 2;
+                continue;
+            }
+        }
+        if rk == RawKind::Ident
+            && raw
+                .get(k + 1)
+                .is_some_and(|(nr, _)| &line[nr.clone()] == "::")
+            && raw.get(k + 2).is_some_and(|(_, nk)| *nk == RawKind::Ident)
+        {
+            let mut end_idx = k + 2;
+            while raw
+                .get(end_idx + 1)
+                .is_some_and(|(nr, _)| &line[nr.clone()] == "::")
+                && raw
+                    .get(end_idx + 2)
+                    .is_some_and(|(_, nk)| *nk == RawKind::Ident)
+            {
+                end_idx += 2;
+            }
+            out.push(BranchUnit {
+                range: r.start..raw[end_idx].0.end,
+                kind: BranchUnitKind::Const(BranchConstKind::Path),
+            });
+            k = end_idx + 1;
+            continue;
+        }
+        if rk == RawKind::Ident
+            && tok.starts_with(|c: char| c.is_ascii_uppercase())
+            && raw
+                .get(k + 1)
+                .is_some_and(|(nr, _)| &line[nr.clone()] == ".")
+            && raw.get(k + 2).is_some_and(|(_, nk)| *nk == RawKind::Ident)
+            && !raw
+                .get(k + 3)
+                .is_some_and(|(nr, _)| &line[nr.clone()] == "(")
+        {
+            out.push(BranchUnit {
+                range: r.start..raw[k + 2].0.end,
+                kind: BranchUnitKind::Const(BranchConstKind::CapField),
+            });
+            k += 3;
+            continue;
+        }
+        let kind = match rk {
+            RawKind::Int => BranchUnitKind::Const(BranchConstKind::Int),
+            RawKind::Str => BranchUnitKind::Const(BranchConstKind::Str),
+            RawKind::Ident if matches!(tok, "true" | "false") => {
+                BranchUnitKind::Const(BranchConstKind::Bool)
+            }
+            RawKind::Ident
+                if matches!(
+                    tok,
+                    "return"
+                        | "if"
+                        | "else"
+                        | "while"
+                        | "loop"
+                        | "for"
+                        | "match"
+                        | "in"
+                        | "as"
+                        | "let"
+                        | "const"
+                        | "break"
+                        | "continue"
+                        | "defer"
+                        | "repeat"
+                        | "with"
+                        | "fn"
+                        | "pub"
+                        | "use"
+                        | "raw"
+                        | "animate"
+                ) =>
+            {
+                BranchUnitKind::Other
+            }
+            RawKind::Ident => BranchUnitKind::Const(BranchConstKind::Ident),
+            RawKind::Label | RawKind::Punct => BranchUnitKind::Other,
+        };
+        out.push(BranchUnit {
+            range: r.clone(),
+            kind,
+        });
+        k += 1;
+    }
+    Some(out)
+}
+
+/// File-wide identifier and parsed-statement inventory for [`const_branch_spellings`].
+struct BranchSymbols {
+    used_idents: BTreeSet<String>,
+    declared_consts: BTreeSet<String>,
+    declared_locals: BTreeSet<String>,
+    /// `#[slot(N)] state name` slots whose field `name` is never referenced as `.name` in the
+    /// file, so `lint` relies on literal `attr[N]` tokens to keep the state declaration used.
+    unreferenced_state_slots: BTreeSet<i64>,
+    /// 1-based start lines of parsed `V2Stmt::If` statements (excludes comments, strings, raw).
+    if_lines: BTreeSet<usize>,
+    /// 1-based start lines of parsed `V2Stmt::Match` statements (excludes comments, strings, raw).
+    match_lines: BTreeSet<usize>,
+}
+
+impl BranchSymbols {
+    fn collect(text: &str) -> Option<Self> {
+        use crate::v2::ast::{GuardBody, GuardDecl, ObjectMember, V2Item, V2Stmt};
+        use crate::v2::lexer::{TokenKind, tokenize};
+        use crate::v2::parser::parse_v2_file;
+
+        let ast = parse_v2_file(text).ok()?;
+        let tokens = tokenize(text).ok()?;
+        let mut used_idents = BTreeSet::new();
+        let mut field_uses = BTreeSet::new();
+        for (i, t) in tokens.iter().enumerate() {
+            match &t.kind {
+                TokenKind::Ident(n) => {
+                    if i > 0 && tokens[i - 1].kind == TokenKind::Dot {
+                        field_uses.insert(n.clone());
+                    }
+                    used_idents.insert(n.clone());
+                }
+                TokenKind::RawBlock(code) => {
+                    let mut w = String::new();
+                    for ch in code.chars() {
+                        if ch.is_ascii_alphanumeric() || ch == '_' {
+                            w.push(ch);
+                        } else if !w.is_empty() {
+                            used_idents.insert(std::mem::take(&mut w));
+                        }
+                    }
+                    if !w.is_empty() {
+                        used_idents.insert(w);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut declared_consts = BTreeSet::new();
+        let mut declared_locals = BTreeSet::new();
+        let mut unreferenced_state_slots = BTreeSet::new();
+        let mut if_lines = BTreeSet::new();
+        let mut match_lines = BTreeSet::new();
+
+        fn collect_stmts(
+            stmts: &[V2Stmt],
+            locals: &mut BTreeSet<String>,
+            if_lines: &mut BTreeSet<usize>,
+            match_lines: &mut BTreeSet<usize>,
+        ) {
+            for s in stmts {
+                match s {
+                    V2Stmt::Let { name, .. }
+                    | V2Stmt::LetSome { name, .. }
+                    | V2Stmt::LetUninit { name, .. }
+                    | V2Stmt::IfLetSome { name, .. } => {
+                        locals.insert(name.clone());
+                    }
+                    V2Stmt::ForEach { binding, .. } => {
+                        locals.insert(binding.clone());
+                    }
+                    V2Stmt::Animate {
+                        event: Some(ev), ..
+                    } => {
+                        locals.insert(ev.clone());
+                    }
+                    V2Stmt::If { span, .. } => {
+                        if_lines.insert(span.line);
+                    }
+                    V2Stmt::Match { span, .. } => {
+                        match_lines.insert(span.line);
+                    }
+                    _ => {}
+                }
+                for body in crate::v2::specialize::stmt_bodies(s) {
+                    collect_stmts(body, locals, if_lines, match_lines);
+                }
+            }
+        }
+
+        fn add_members(
+            members: &[ObjectMember],
+            declared_consts: &mut BTreeSet<String>,
+            declared_locals: &mut BTreeSet<String>,
+            if_lines: &mut BTreeSet<usize>,
+            match_lines: &mut BTreeSet<usize>,
+        ) {
+            for m in members {
+                match m {
+                    ObjectMember::Const(c) => {
+                        declared_consts.insert(c.name.clone());
+                    }
+                    ObjectMember::Sound(s) => {
+                        declared_consts.insert(s.name.clone());
+                    }
+                    ObjectMember::Strings(s) => {
+                        if let Some(l) = &s.label {
+                            declared_consts.insert(l.clone());
+                        }
+                    }
+                    ObjectMember::ExternBcon(b) => {
+                        declared_consts.insert(b.name.clone());
+                    }
+                    ObjectMember::Fn(f) => {
+                        for p in &f.params {
+                            declared_locals.insert(p.name.clone());
+                        }
+                        collect_stmts(&f.body, declared_locals, if_lines, match_lines);
+                    }
+                    ObjectMember::Tree(t) => {
+                        for p in &t.params {
+                            declared_locals.insert(p.name.clone());
+                        }
+                        collect_stmts(&t.body, declared_locals, if_lines, match_lines);
+                    }
+                    ObjectMember::Init(b)
+                    | ObjectMember::Main(b)
+                    | ObjectMember::Load(b)
+                    | ObjectMember::Reset(b)
+                    | ObjectMember::Cleanup(b) => {
+                        collect_stmts(&b.body, declared_locals, if_lines, match_lines);
+                    }
+                    ObjectMember::Functional(f) => {
+                        for p in &f.params {
+                            declared_locals.insert(p.name.clone());
+                        }
+                        if let Some(GuardDecl {
+                            kind: GuardBody::Block(body),
+                            ..
+                        }) = &f.guard
+                        {
+                            collect_stmts(body, declared_locals, if_lines, match_lines);
+                        }
+                        collect_stmts(&f.body, declared_locals, if_lines, match_lines);
+                    }
+                    ObjectMember::Interaction(i) => {
+                        if let Some(GuardDecl {
+                            kind: GuardBody::Block(body),
+                            ..
+                        }) = &i.guard
+                        {
+                            collect_stmts(body, declared_locals, if_lines, match_lines);
+                        }
+                        collect_stmts(&i.run_body, declared_locals, if_lines, match_lines);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for item in &ast.items {
+            match item {
+                V2Item::Const(c) => {
+                    declared_consts.insert(c.name.clone());
+                }
+                V2Item::ExternBcon(b) => {
+                    declared_consts.insert(b.name.clone());
+                }
+                V2Item::Fn(f) => {
+                    for p in &f.params {
+                        declared_locals.insert(p.name.clone());
+                    }
+                    collect_stmts(
+                        &f.body,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
+                }
+                V2Item::Object(o) => {
+                    for m in &o.members {
+                        if let ObjectMember::State(s) = m
+                            && !s.name.starts_with('_')
+                            && !field_uses.contains(&s.name)
+                            && let Some((_, slot)) = s.slot
+                        {
+                            unreferenced_state_slots.insert(i64::from(slot));
+                        }
+                    }
+                    add_members(
+                        &o.members,
+                        &mut declared_consts,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
+                }
+                V2Item::Template(t) => {
+                    add_members(
+                        &t.members,
+                        &mut declared_consts,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        Some(Self {
+            used_idents,
+            declared_consts,
+            declared_locals,
+            unreferenced_state_slots,
+            if_lines,
+            match_lines,
+        })
+    }
+
+    fn is_const_ident(&self, name: &str) -> bool {
+        const NON_CONST: &[&str] = &[
+            "error",
+            "me",
+            "sim",
+            "stack_obj",
+            "temp",
+            "local",
+            "param",
+            "global",
+            "self",
+            "world",
+            "neighbor",
+            "return",
+            "break",
+            "continue",
+            "if",
+            "else",
+            "match",
+            "while",
+            "loop",
+            "for",
+            "let",
+            "const",
+            "raw",
+            "defer",
+            "panic",
+            "None",
+            "Some",
+            "Ok",
+            "Err",
+            "in",
+            "as",
+            "fn",
+            "pub",
+            "use",
+            "repeat",
+            "with",
+            "animate",
+            "dead_nodes",
+        ];
+        if NON_CONST.contains(&name) || self.declared_locals.contains(name) {
+            return false;
+        }
+        self.declared_consts.contains(name)
+            || (name.len() >= 2
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && name.chars().any(|c| c.is_ascii_uppercase()))
+    }
+
+    fn alloc_names(&mut self, arg_keys: &[Option<String>], arm_counter: &mut usize) -> Vec<String> {
+        const SKIP_KEYS: &[&str] = &[
+            "local", "param", "temp", "attr", "self", "true", "false", "else", "loop", "type",
+            "match", "const", "break", "while", "defer", "return", "error", "world", "sim",
+        ];
+        let mut names = vec![String::new(); arg_keys.len()];
+        let mut needs_fallback = Vec::new();
+        for (idx, key) in arg_keys.iter().enumerate() {
+            if let Some(k) = key
+                && k.len() >= 3
+                && !SKIP_KEYS.contains(&k.as_str())
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                let base = k.to_ascii_uppercase();
+                let mut cand = base.clone();
+                let mut suffix = 2usize;
+                while self.used_idents.contains(&cand) {
+                    cand = format!("{base}_{suffix}");
+                    suffix += 1;
+                }
+                self.used_idents.insert(cand.clone());
+                names[idx] = cand;
+            } else {
+                needs_fallback.push(idx);
+            }
+        }
+        if !needs_fallback.is_empty() {
+            loop {
+                *arm_counter += 1;
+                let c = *arm_counter;
+                let cands: Vec<String> = if needs_fallback.len() == 1 && arg_keys.len() == 1 {
+                    vec![format!("ARM_{c}")]
+                } else {
+                    (0..needs_fallback.len())
+                        .map(|n| format!("ARM_{c}_{}", (b'A' + n as u8) as char))
+                        .collect()
+                };
+                if cands.iter().all(|n| !self.used_idents.contains(n)) {
+                    for (idx, name) in needs_fallback.into_iter().zip(cands) {
+                        self.used_idents.insert(name.clone());
+                        names[idx] = name;
+                    }
+                    break;
+                }
+            }
+        }
+        names
+    }
+}
+
+/// Whether `rel_lines` (0-based relative indentation) unconditionally diverges at its end,
+/// matching [`crate::v2::specialize::diverges`], and contains no comments or attributes.
+fn is_diverging_branch_body(rel_lines: &[String]) -> bool {
+    let Some(last) = rel_lines.iter().rev().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    if rel_lines
+        .iter()
+        .any(|l| slice_has_comment(l) || l.trim_start().starts_with("#["))
+    {
+        return false;
+    }
+    if last.starts_with(' ') {
+        return false;
+    }
+    is_bare_exit_stmt(last.trim())
+}
+
+/// Whether a single statement (with or without trailing `;`) is a bare control-flow exit
+/// accepted by [`crate::v2::specialize::diverges`] and `parse_bare_exit`.
+fn is_bare_exit_stmt(stmt: &str) -> bool {
+    let s = stmt.strip_suffix(';').unwrap_or(stmt).trim();
+    !s.contains(';')
+        && (s == "return"
+            || s.starts_with("return ")
+            || s == "break"
+            || s.starts_with("break '")
+            || s == "continue"
+            || s.starts_with("continue '")
+            || s == "panic!()")
+}
+
+struct AntiUnified {
+    unique_values: Vec<Vec<String>>,
+    arg_keys: Vec<Option<String>>,
+    occurrences: Vec<(usize, std::ops::Range<usize>, usize)>,
+}
+
+/// Anti-unifies `bodies` (each 0-based relative lines, all the same length) into a shared
+/// template with 1..=[`MAX_CONST_BRANCH_HOLES`] compile-time constant holes.
+fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiUnified> {
+    if bodies.len() < 2 {
+        return None;
+    }
+    let line_count = bodies[0].len();
+    if line_count < 2 || bodies.iter().any(|b| b.len() != line_count) {
+        return None;
+    }
+    let non_empty_lines = bodies[0].iter().filter(|l| !l.trim().is_empty()).count();
+    if non_empty_lines < 2 {
+        return None;
+    }
+
+    for body in bodies {
+        for l in *body {
+            let trimmed = l.trim_start();
+            let is_defer = trimmed.starts_with("defer")
+                && trimmed
+                    .as_bytes()
+                    .get(5)
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'{');
+            if is_defer || trimmed.starts_with("#[") || trimmed.starts_with("const ") {
+                return None;
+            }
+            if !l.starts_with(' ') && trimmed.starts_with("let ") {
+                return None;
+            }
+        }
+    }
+
+    let mut tokenized: Vec<Vec<Vec<BranchUnit>>> = Vec::with_capacity(bodies.len());
+    for body in bodies {
+        let mut arm_toks = Vec::with_capacity(line_count);
+        for l in *body {
+            arm_toks.push(branch_line_units(l)?);
+        }
+        tokenized.push(arm_toks);
+    }
+
+    let mut unique_values: Vec<Vec<String>> = Vec::new();
+    let mut arg_keys: Vec<Option<String>> = Vec::new();
+    let mut occurrences: Vec<(usize, std::ops::Range<usize>, usize)> = Vec::new();
+
+    for li in 0..line_count {
+        let ind0 = bodies[0][li].len() - bodies[0][li].trim_start_matches(' ').len();
+        if bodies[1..]
+            .iter()
+            .any(|b| b[li].len() - b[li].trim_start_matches(' ').len() != ind0)
+        {
+            return None;
+        }
+        let n_units = tokenized[0][li].len();
+        if tokenized[1..].iter().any(|t| t[li].len() != n_units) {
+            return None;
+        }
+        let arm0_line = &bodies[0][li];
+        let arm0_units = &tokenized[0][li];
+        for ui in 0..n_units {
+            let vals: Vec<&str> = bodies
+                .iter()
+                .zip(&tokenized)
+                .map(|(b, t)| &b[li][t[li][ui].range.clone()])
+                .collect();
+            if vals.iter().all(|&v| v == vals[0]) {
+                continue;
+            }
+            let mut has_bool_or_str = false;
+            for (ai, t) in tokenized.iter().enumerate() {
+                match t[li][ui].kind {
+                    BranchUnitKind::Const(BranchConstKind::Ident) => {
+                        if !syms.is_const_ident(vals[ai]) {
+                            return None;
+                        }
+                    }
+                    BranchUnitKind::Const(BranchConstKind::Bool | BranchConstKind::Str) => {
+                        has_bool_or_str = true;
+                    }
+                    BranchUnitKind::Const(_) => {}
+                    BranchUnitKind::Other => return None,
+                }
+            }
+            let prev = ui
+                .checked_sub(1)
+                .map(|p| &arm0_line[arm0_units[p].range.clone()]);
+            let next = arm0_units.get(ui + 1).map(|u| &arm0_line[u.range.clone()]);
+            if matches!(
+                prev,
+                Some(
+                    "." | "@"
+                        | "::"
+                        | "fn"
+                        | "let"
+                        | "const"
+                        | "for"
+                        | "loop"
+                        | "while"
+                        | "if"
+                        | "else"
+                        | "match"
+                        | "in"
+                )
+            ) || prev.is_some_and(|p| p.starts_with('\''))
+            {
+                return None;
+            }
+            if matches!(
+                next,
+                Some(
+                    "=" | "+="
+                        | "-="
+                        | "*="
+                        | "/="
+                        | "%="
+                        | "&="
+                        | "|="
+                        | "^="
+                        | ":"
+                        | "."
+                        | "::"
+                        | "("
+                )
+            ) {
+                return None;
+            }
+            if next == Some("=>") && has_bool_or_str {
+                return None;
+            }
+            // Do not hide a literal `attr[N]` index on a foreign receiver (`stack_obj.attr[N]`)
+            // when the object has an unreferenced `#[slot(N)] state` whose lint cleanliness
+            // depends on that literal token (lint only credits specialized `self`/`me` attrs).
+            if prev == Some("[")
+                && ui >= 4
+                && &arm0_line[arm0_units[ui - 2].range.clone()] == "attr"
+                && &arm0_line[arm0_units[ui - 3].range.clone()] == "."
+                && !matches!(&arm0_line[arm0_units[ui - 4].range.clone()], "self" | "me")
+                && vals.iter().any(|v| {
+                    v.parse::<i64>()
+                        .is_ok_and(|n| syms.unreferenced_state_slots.contains(&n))
+                })
+            {
+                return None;
+            }
+
+            let key = if prev == Some(":")
+                && ui >= 2
+                && matches!(
+                    arm0_units[ui - 2].kind,
+                    BranchUnitKind::Const(BranchConstKind::Ident)
+                ) {
+                Some(arm0_line[arm0_units[ui - 2].range.clone()].to_owned())
+            } else {
+                None
+            };
+
+            let owned_vals: Vec<String> = vals.into_iter().map(str::to_owned).collect();
+            let hole_idx = if let Some(pos) = unique_values.iter().position(|v| *v == owned_vals) {
+                if arg_keys[pos] != key {
+                    arg_keys[pos] = None;
+                }
+                pos
+            } else {
+                let pos = unique_values.len();
+                unique_values.push(owned_vals);
+                arg_keys.push(key);
+                pos
+            };
+            occurrences.push((li, arm0_units[ui].range.clone(), hole_idx));
+        }
+    }
+
+    // Measure the actual specialized region (up to the end of the last top-level statement
+    // mentioning a hole): trailing hole-free statements like `break;` or `return true;` sit
+    // after the specialized `if`/`match` and do not make a 1-line assignment worth folding.
+    let last_hole_line = occurrences.iter().map(|(li, ..)| *li).max()?;
+    let region_end_line = (last_hole_line + 1..line_count)
+        .find(|&li| {
+            let l = &bodies[0][li];
+            !l.trim().is_empty() && !l.starts_with(' ') && !l.starts_with('}')
+        })
+        .unwrap_or(line_count);
+    let region_non_empty_lines = bodies[0][..region_end_line]
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .count();
+    let max_holes = region_non_empty_lines.min(MAX_CONST_BRANCH_HOLES);
+    if region_non_empty_lines < 2 || unique_values.is_empty() || unique_values.len() > max_holes {
+        return None;
+    }
+
+    Some(AntiUnified {
+        unique_values,
+        arg_keys,
+        occurrences,
+    })
+}
+
+/// Partition `arm_bodies` into `(yielding_indices, AntiUnified)` where `yielding_indices` has
+/// at least 2 isomorphic arms and every arm outside `yielding_indices` unconditionally diverges.
+fn partition_branch_arms(
+    arm_bodies: &[Vec<String>],
+    syms: &BranchSymbols,
+    is_match: bool,
+) -> Option<(Vec<usize>, AntiUnified)> {
+    let all_refs: Vec<&[String]> = arm_bodies.iter().map(Vec::as_slice).collect();
+    if let Some(au) = anti_unify_bodies(&all_refs, syms) {
+        return Some(((0..arm_bodies.len()).collect(), au));
+    }
+
+    let diverging: Vec<bool> = arm_bodies
+        .iter()
+        .map(|b| is_diverging_branch_body(b))
+        .collect();
+    let must_yield: Vec<usize> = (0..arm_bodies.len()).filter(|&i| !diverging[i]).collect();
+
+    // Helper: check whether adding `cand` keeps the whole group structurally anti-unifiable
+    // (or identical if all members so far are identical).
+    let group_valid = |indices: &[usize]| -> Option<Option<AntiUnified>> {
+        if indices.len() < 2 {
+            return Some(None);
+        }
+        if indices[1..]
+            .iter()
+            .all(|&i| arm_bodies[i] == arm_bodies[indices[0]])
+        {
+            return Some(None);
+        }
+        let refs: Vec<&[String]> = indices.iter().map(|&i| arm_bodies[i].as_slice()).collect();
+        anti_unify_bodies(&refs, syms).map(Some)
+    };
+
+    if !must_yield.is_empty() {
+        let target_len = arm_bodies[must_yield[0]].len();
+        if target_len < 2
+            || must_yield
+                .iter()
+                .any(|&i| arm_bodies[i].len() != target_len)
+        {
+            return None;
+        }
+        // Every non-diverging arm must be in the yielding group.
+        let mut best_au = group_valid(&must_yield)?;
+        let mut group = must_yield;
+        // Greedily absorb any diverging arm of the same length that keeps the whole group valid.
+        for (cand, body) in arm_bodies.iter().enumerate() {
+            if group.contains(&cand) || body.len() != target_len {
+                continue;
+            }
+            let mut trial = group.clone();
+            trial.push(cand);
+            trial.sort_unstable();
+            if let Some(au) = group_valid(&trial) {
+                group = trial;
+                best_au = au;
+            }
+        }
+        return best_au.map(|au| (group, au));
+    }
+
+    // All arms diverge: search from each seed, growing only with whole-group compatibility,
+    // and pick the valid yielding subset with the highest rendered line savings (ties broken
+    // by fewest unique holes, then largest group).
+    let line_savings = |indices: &[usize]| -> isize {
+        let k = indices.len() as isize;
+        let l = arm_bodies[indices[0]].len() as isize;
+        if is_match {
+            k * (l + 1) - l
+        } else {
+            k * (l - 1) - l
+        }
+    };
+    let mut best: Option<(Vec<usize>, AntiUnified)> = None;
+    for (seed, seed_body) in arm_bodies.iter().enumerate() {
+        let target_len = seed_body.len();
+        if target_len < 2 {
+            continue;
+        }
+        let mut group = vec![seed];
+        let mut cur_au: Option<AntiUnified> = None;
+        for (cand, body) in arm_bodies.iter().enumerate() {
+            if cand == seed || body.len() != target_len {
+                continue;
+            }
+            let mut trial = group.clone();
+            trial.push(cand);
+            trial.sort_unstable();
+            if let Some(au) = group_valid(&trial) {
+                group = trial;
+                cur_au = au;
+            }
+        }
+        if let Some(au) = cur_au {
+            let score = (
+                line_savings(&group),
+                std::cmp::Reverse(au.unique_values.len()),
+                group.len(),
+            );
+            let better = match &best {
+                None => true,
+                Some((bg, bau)) => {
+                    score
+                        > (
+                            line_savings(bg),
+                            std::cmp::Reverse(bau.unique_values.len()),
+                            bg.len(),
+                        )
+                }
+            };
+            if better {
+                best = Some((group, au));
+            }
+        }
+    }
+    best
+}
+
+fn format_const_tuple(items: &[&str]) -> String {
+    if items.len() == 1 {
+        items[0].to_owned()
+    } else {
+        format!("({})", items.join(", "))
+    }
+}
+
+/// Identifies one candidate branch occurrence by `(enclosing member scope, occurrence index
+/// of identical snippet within that scope, snippet text)`, so refusing one candidate never
+/// suppresses an identical branch in another function or another occurrence in the same scope.
+type ConstBranchKey = (String, usize, String);
+
+/// One candidate `const` branch-specialization rewrite together with its scoped refusal key.
+#[derive(Clone, Debug)]
+struct ConstBranchCandidate {
+    rewrite: Rewrite,
+    key: ConstBranchKey,
+}
+
+/// Outermost structurally isomorphic `if`/`else if`/`else` and `match` statements whose
+/// multi-line bodies (`>= 2` non-empty lines) differ only in compile-time constant operands
+/// (`Int`, `-Int`, `Bool`, `Str`, `Path`, capitalized `Table.entry`, or declared `const`/`sound`
+/// identifiers, including inside `[index]` positions), rewritten to `const` branch
+/// specialization + one unified body when strictly shorter by at least 2 lines.
+///
+/// Supports correlated multi-`const` tuples (deduplicating repeated holes), multi-arm `if`
+/// chains and `match` statements ending in `_`, and mixed yielding + diverging arms.
+/// Blocks already in `refused` are skipped so nested candidates inside their arms can still
+/// be tried on a later pass. Only lines that start a parsed `V2Stmt::If` or `V2Stmt::Match`
+/// are considered, so commented-out blocks (including `/* ... */`) are never rewritten.
+fn const_branch_spellings(
+    text: &str,
+    refused: &BTreeSet<ConstBranchKey>,
+) -> Vec<ConstBranchCandidate> {
+    let Some(mut syms) = BranchSymbols::collect(text) else {
+        return Vec::new();
+    };
+    let mut starts = Vec::new();
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        starts.push(at);
+        at += l.len();
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let indent_of = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let strip_indent = |l: &str, n: usize| -> String {
+        if l.trim().is_empty() {
+            String::new()
+        } else {
+            let cut = n.min(l.len() - l.trim_start_matches(' ').len());
+            l[cut..].to_owned()
+        }
+    };
+
+    let mut out = Vec::new();
+    let mut arm_counter = 0usize;
+    let mut top_scope = String::new();
+    let mut member_scope = String::new();
+    let mut sub_scope = String::new();
+    let mut seen_in_scope: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i].trim_end_matches('\n');
+        let indent = indent_of(line);
+        let s = line.trim_start();
+        let line_no = i + 1;
+        if s.ends_with('{') && !s.starts_with("//") && !s.starts_with("/*") && !s.starts_with('*') {
+            if indent == 0 {
+                top_scope = s.to_owned();
+                member_scope.clear();
+                sub_scope.clear();
+            } else if indent == 4 {
+                member_scope = s.to_owned();
+                sub_scope.clear();
+            } else if indent == 8 && (s.starts_with("guard") || s.starts_with("run")) {
+                sub_scope = s.to_owned();
+            }
+        }
+        if s == "raw {" || s == "dead_nodes {" {
+            let close = format!("{}}}", " ".repeat(indent));
+            i += 1;
+            while i < lines.len() && lines[i].trim_end_matches('\n') != close {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        let current_scope = format!("{top_scope}::{member_scope}::{sub_scope}");
+
+        // Case 1: `if cond { ... } [else if ... { ... }] else { ... }`
+        if syms.if_lines.contains(&line_no)
+            && let Some(first_cond) = s
+                .strip_prefix("if ")
+                .and_then(|rest| rest.strip_suffix(" {"))
+            && !first_cond.starts_with("let ")
+            && !slice_has_comment(first_cond)
+            && !first_cond.contains(['{', '}'])
+        {
+            let mut conds: Vec<Option<String>> = vec![Some(first_cond.to_owned())];
+            let mut spans: Vec<(usize, usize)> = Vec::new();
+            let mut body_start = i + 1;
+            let mut has_else = false;
+            let mut j = i + 1;
+            let end = loop {
+                let Some(l) = lines.get(j).map(|l| l.trim_end_matches('\n')) else {
+                    break None;
+                };
+                if l.trim().is_empty() || indent_of(l) > indent {
+                    j += 1;
+                    continue;
+                }
+                if indent_of(l) != indent {
+                    break None;
+                }
+                let sj = l.trim_start();
+                if let Some(rest) = sj.strip_prefix("} else ") {
+                    if has_else {
+                        break None;
+                    }
+                    spans.push((body_start, j));
+                    if rest == "{" {
+                        conds.push(None);
+                        has_else = true;
+                    } else if let Some(c) =
+                        rest.strip_prefix("if ").and_then(|r| r.strip_suffix(" {"))
+                        && !c.starts_with("let ")
+                        && !slice_has_comment(c)
+                        && !c.contains(['{', '}'])
+                    {
+                        conds.push(Some(c.to_owned()));
+                    } else {
+                        break None;
+                    }
+                    body_start = j + 1;
+                    j += 1;
+                    continue;
+                }
+                if sj == "}" {
+                    spans.push((body_start, j));
+                    break Some(j);
+                }
+                break None;
+            };
+            if let Some(end) = end
+                && has_else
+                && spans.len() >= 2
+            {
+                let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
+                let snippet = text[starts[i]..close_end].to_owned();
+                let occ = {
+                    let entry = seen_in_scope
+                        .entry((current_scope.clone(), snippet.clone()))
+                        .or_insert(0);
+                    let n = *entry;
+                    *entry += 1;
+                    n
+                };
+                let key = (current_scope.clone(), occ, snippet);
+                if !refused.contains(&key) {
+                    let body_indent = indent + 4;
+                    let arm_bodies: Vec<Vec<String>> = spans
+                        .iter()
+                        .map(|&(from, to)| {
+                            lines[from..to]
+                                .iter()
+                                .map(|l| strip_indent(l.trim_end_matches('\n'), body_indent))
+                                .collect()
+                        })
+                        .collect();
+                    if let Some((yielding, au)) = partition_branch_arms(&arm_bodies, &syms, false) {
+                        let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
+                        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                        let binding = format_const_tuple(&name_refs);
+                        let pad = " ".repeat(indent);
+                        let mut rewritten: Vec<String> = Vec::new();
+
+                        let arm_val_str = |arm_idx: usize| -> Option<String> {
+                            let y_pos = yielding.iter().position(|&idx| idx == arm_idx)?;
+                            let vals: Vec<&str> =
+                                au.unique_values.iter().map(|v| v[y_pos].as_str()).collect();
+                            Some(format_const_tuple(&vals))
+                        };
+
+                        let try_one_line = conds.len() == 2
+                            && yielding.len() == 2
+                            && arm_val_str(0).is_some()
+                            && arm_val_str(1).is_some();
+                        let one_line = if try_one_line {
+                            let line = format!(
+                                "{pad}const {binding} = if {} {{ {} }} else {{ {} }};",
+                                conds[0].as_deref().unwrap_or(""),
+                                arm_val_str(0).unwrap_or_default(),
+                                arm_val_str(1).unwrap_or_default(),
+                            );
+                            (line.len() <= 100).then_some(line)
+                        } else {
+                            None
+                        };
+
+                        if let Some(single) = one_line {
+                            rewritten.push(single);
+                        } else {
+                            for (ai, cond) in conds.iter().enumerate() {
+                                match (ai, cond) {
+                                    (0, Some(c)) => {
+                                        rewritten.push(format!("{pad}const {binding} = if {c} {{"));
+                                    }
+                                    (_, Some(c)) => {
+                                        rewritten.push(format!("{pad}}} else if {c} {{"));
+                                    }
+                                    (_, None) => {
+                                        rewritten.push(format!("{pad}}} else {{"));
+                                    }
+                                }
+                                if let Some(val) = arm_val_str(ai) {
+                                    rewritten.push(format!("{pad}    {val}"));
+                                } else {
+                                    for l in &arm_bodies[ai] {
+                                        if l.is_empty() {
+                                            rewritten.push(String::new());
+                                        } else {
+                                            rewritten.push(format!("{pad}    {l}"));
+                                        }
+                                    }
+                                }
+                            }
+                            rewritten.push(format!("{pad}}};"));
+                        }
+
+                        let mut unified = arm_bodies[yielding[0]].clone();
+                        for (li, range, hole_idx) in au.occurrences.iter().rev() {
+                            unified[*li].replace_range(range.clone(), &names[*hole_idx]);
+                        }
+                        for l in unified {
+                            if l.is_empty() {
+                                rewritten.push(String::new());
+                            } else {
+                                rewritten.push(format!("{pad}{l}"));
+                            }
+                        }
+
+                        let orig_lines = end - i + 1;
+                        if orig_lines >= rewritten.len() + 2 {
+                            out.push(ConstBranchCandidate {
+                                rewrite: Rewrite {
+                                    range: starts[i]..close_end,
+                                    text: rewritten.join("\n"),
+                                },
+                                key,
+                            });
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Case 2: `match scrutinee { pat => ... _ => ... }`
+        if syms.match_lines.contains(&line_no)
+            && let Some(scrutinee) = s
+                .strip_prefix("match ")
+                .and_then(|rest| rest.strip_suffix(" {"))
+            && !slice_has_comment(scrutinee)
+            && !scrutinee.contains(['{', '}'])
+        {
+            let mut j = i + 1;
+            let end = loop {
+                let Some(l) = lines.get(j).map(|l| l.trim_end_matches('\n')) else {
+                    break None;
+                };
+                if l.trim().is_empty() || indent_of(l) > indent {
+                    j += 1;
+                    continue;
+                }
+                if indent_of(l) == indent && l.trim_start() == "}" {
+                    break Some(j);
+                }
+                break None;
+            };
+            if let Some(end) = end {
+                let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
+                let snippet = text[starts[i]..close_end].to_owned();
+                let occ = {
+                    let entry = seen_in_scope
+                        .entry((current_scope.clone(), snippet.clone()))
+                        .or_insert(0);
+                    let n = *entry;
+                    *entry += 1;
+                    n
+                };
+                let key = (current_scope, occ, snippet);
+                if !refused.contains(&key) {
+                    let arm_indent = indent + 4;
+                    let mut pats: Vec<String> = Vec::new();
+                    let mut arm_bodies: Vec<Vec<String>> = Vec::new();
+                    let mut k = i + 1;
+                    let mut valid = true;
+                    while k < end {
+                        let lk = lines[k].trim_end_matches('\n');
+                        if lk.trim().is_empty() {
+                            k += 1;
+                            continue;
+                        }
+                        if indent_of(lk) != arm_indent {
+                            valid = false;
+                            break;
+                        }
+                        let sk = lk.trim_start();
+                        let Some((pat, rhs)) = sk.split_once(" => ") else {
+                            valid = false;
+                            break;
+                        };
+                        if slice_has_comment(pat) || pat.trim().is_empty() {
+                            valid = false;
+                            break;
+                        }
+                        pats.push(pat.trim().to_owned());
+                        if rhs == "{" {
+                            let mut m = k + 1;
+                            let mut closed = None;
+                            while m < end {
+                                let lm = lines[m].trim_end_matches('\n');
+                                if !lm.trim().is_empty() {
+                                    let im = indent_of(lm);
+                                    if im < arm_indent {
+                                        valid = false;
+                                        break;
+                                    }
+                                    if im == arm_indent {
+                                        let sm = lm.trim_start();
+                                        if sm == "}" || sm == "}," {
+                                            closed = Some(m);
+                                            break;
+                                        }
+                                        valid = false;
+                                        break;
+                                    }
+                                }
+                                m += 1;
+                            }
+                            let Some(m) = closed else {
+                                valid = false;
+                                break;
+                            };
+                            let body: Vec<String> = lines[k + 1..m]
+                                .iter()
+                                .map(|l| strip_indent(l.trim_end_matches('\n'), arm_indent + 4))
+                                .collect();
+                            arm_bodies.push(body);
+                            k = m + 1;
+                        } else {
+                            let stmt = rhs.strip_suffix(',').unwrap_or(rhs).trim();
+                            if slice_has_comment(stmt) || stmt.is_empty() {
+                                valid = false;
+                                break;
+                            }
+                            let with_semi = if stmt.ends_with(';') {
+                                stmt.to_owned()
+                            } else {
+                                format!("{stmt};")
+                            };
+                            arm_bodies.push(vec![with_semi]);
+                            k += 1;
+                        }
+                    }
+
+                    if valid
+                        && pats.len() >= 2
+                        && pats.last().is_some_and(|p| p == "_")
+                        && let Some((yielding, au)) =
+                            partition_branch_arms(&arm_bodies, &syms, true)
+                    {
+                        let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
+                        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                        let binding = format_const_tuple(&name_refs);
+                        let pad = " ".repeat(indent);
+                        let mut rewritten: Vec<String> = Vec::new();
+                        rewritten.push(format!("{pad}const {binding} = match {scrutinee} {{"));
+
+                        for (ai, pat) in pats.iter().enumerate() {
+                            if let Some(y_pos) = yielding.iter().position(|&idx| idx == ai) {
+                                let vals: Vec<&str> =
+                                    au.unique_values.iter().map(|v| v[y_pos].as_str()).collect();
+                                let val = format_const_tuple(&vals);
+                                rewritten.push(format!("{pad}    {pat} => {val},"));
+                            } else {
+                                let body = &arm_bodies[ai];
+                                let non_empty: Vec<&str> = body
+                                    .iter()
+                                    .map(String::as_str)
+                                    .filter(|l| !l.trim().is_empty())
+                                    .collect();
+                                if non_empty.len() == 1 && is_bare_exit_stmt(non_empty[0].trim()) {
+                                    let bare = non_empty[0]
+                                        .trim()
+                                        .strip_suffix(';')
+                                        .unwrap_or(non_empty[0].trim());
+                                    rewritten.push(format!("{pad}    {pat} => {bare},"));
+                                } else {
+                                    rewritten.push(format!("{pad}    {pat} => {{"));
+                                    for l in body {
+                                        if l.is_empty() {
+                                            rewritten.push(String::new());
+                                        } else {
+                                            rewritten.push(format!("{pad}        {l}"));
+                                        }
+                                    }
+                                    rewritten.push(format!("{pad}    }},"));
+                                }
+                            }
+                        }
+                        rewritten.push(format!("{pad}}};"));
+
+                        let mut unified = arm_bodies[yielding[0]].clone();
+                        for (li, range, hole_idx) in au.occurrences.iter().rev() {
+                            unified[*li].replace_range(range.clone(), &names[*hole_idx]);
+                        }
+                        for l in unified {
+                            if l.is_empty() {
+                                rewritten.push(String::new());
+                            } else {
+                                rewritten.push(format!("{pad}{l}"));
+                            }
+                        }
+
+                        let orig_lines = end - i + 1;
+                        if orig_lines >= rewritten.len() + 2 {
+                            out.push(ConstBranchCandidate {
+                                rewrite: Rewrite {
+                                    range: starts[i]..close_end,
+                                    text: rewritten.join("\n"),
+                                },
+                                key,
+                            });
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+
+        i += 1;
+    }
+    out
+}
+
 /// `text` with the `use` lines of its leading block that import single names from one
 /// module joined into one braced, sorted line (`use std::flags::{Expansions, ObjectFlags};`).
 /// A glob or already-braced line stays as it is.
@@ -3072,7 +4497,7 @@ fn group_imports(text: &str) -> String {
 
 /// One text rewrite of the final source: a byte range and its replacement (an `if f(..) {}`
 /// statement written `let _ = f(..);`, a cell written by name, a flag method).
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Rewrite {
     range: std::ops::Range<usize>,
     text: String,
@@ -5890,6 +7315,35 @@ impl Model {
                 }
             }
             text = apply_rewrites(&text, &kept);
+        }
+        // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
+        // only in compile-time constants -> `const` branch specialization + one unified body,
+        // outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
+        // so budget-deferred candidates and combination failures can still compete on a later pass.
+        let mut const_refused = BTreeSet::new();
+        for _ in 0..CONST_BRANCH_PASSES {
+            let folds = const_branch_spellings(&text, &const_refused);
+            if folds.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let ok = |f: &[ConstBranchCandidate]| {
+                let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
+                same(&apply_rewrites(&base, &rws))
+            };
+            let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
+            let mut added_refused = false;
+            for r in &rejected {
+                if const_refused.insert(r.key.clone()) {
+                    added_refused = true;
+                }
+            }
+            if kept.is_empty() && !added_refused {
+                break;
+            }
+            let kept_rewrites: Vec<Rewrite> = kept.into_iter().map(|c| c.rewrite).collect();
+            text = apply_rewrites(&text, &kept_rewrites);
         }
         let grouped = group_imports(&text);
         if grouped != text && same(&grouped) {
@@ -15332,5 +16786,440 @@ object \"V2.10 Callee Wait Verify\" {
         let text = tree_text(&generated);
         assert!(!text.contains("match 3 {"), "{text}");
         assert!(!generated.literal_compares.contains(&4200), "{text}");
+    }
+
+    #[test]
+    fn const_branch_spellings_rejects_one_line_region_with_trailing_exit() {
+        let src = r#"object "Fable Unit" {
+    guid: 0x7E00_0920;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn f() -> bool {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            return true;
+        } else {
+            temp[1] = 20;
+            return true;
+        }
+    }
+}
+"#;
+        let rewrites = const_branch_spellings(src, &BTreeSet::new());
+        assert!(
+            rewrites.is_empty(),
+            "1-line specialized region + trailing return must not fold: {rewrites:?}"
+        );
+    }
+
+    #[test]
+    fn const_branch_spellings_semantic_named_args_avoid_shadowing_outer_const() {
+        let src = r#"object "Fable Stage" {
+    guid: 0x7E00_0921;
+    const ADULT = 1;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn act(sim: Sim) {
+        if temp[0] == 1 {
+            animate(sim, adult: 10, child: 20);
+            temp[1] = 10;
+            animate(sim, adult: 10, child: 20);
+        } else {
+            animate(sim, adult: 30, child: 40);
+            temp[1] = 30;
+            animate(sim, adult: 30, child: 40);
+        }
+    }
+}
+"#;
+        let rewrites = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(rewrites.len(), 1, "{rewrites:?}");
+        let rws: Vec<Rewrite> = rewrites.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
+        // Hole 0 `(10, 30)` is used both as `adult: 10` AND positionally `temp[1] = 10`, so it
+        // falls back to `ARM_1_A`; hole 1 `(20, 40)` is unanimously `child:` -> `CHILD`.
+        assert!(out.contains("const (ARM_1_A, CHILD) = "), "{out}");
+        assert!(!out.contains("const (ADULT"), "{out}");
+
+        // Now test unanimous `adult:` when `const ADULT` already exists -> gets `ADULT_2`!
+        let src2 = r#"object "Fable Stage 2" {
+    guid: 0x7E00_0922;
+    const ADULT = 1;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn act(sim: Sim) {
+        if temp[0] == 1 {
+            animate(sim, adult: 10, child: 20);
+            animate(sim, adult: 10, child: 20);
+        } else {
+            animate(sim, adult: 30, child: 40);
+            animate(sim, adult: 30, child: 40);
+        }
+    }
+}
+"#;
+        let rewrites2 = const_branch_spellings(src2, &BTreeSet::new());
+        assert_eq!(rewrites2.len(), 1, "{rewrites2:?}");
+        let rws2: Vec<Rewrite> = rewrites2.into_iter().map(|c| c.rewrite).collect();
+        let out2 = apply_rewrites(src2, &rws2);
+        assert!(out2.contains("const (ADULT_2, CHILD) = "), "{out2}");
+    }
+
+    #[test]
+    fn const_branch_spellings_rejects_hygiene_and_density_hazards() {
+        let cases = [
+            // `if let` is not valid in a const selector.
+            r#"object "Fable Bad IfLet" {
+    guid: 0x7E00_0923;
+    #[bhav(id = 4300, locals = 1)]
+    fn f() {
+        if let Some(x) = globals::find_best_object() {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+}
+"#,
+            // Comment inside arm.
+            r#"object "Fable Comment" {
+    guid: 0x7E00_0924;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() {
+        if temp[0] == 1 {
+            // note
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            // note
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+}
+"#,
+            // Top-level `let` in arm.
+            r#"object "Fable Let" {
+    guid: 0x7E00_0925;
+    #[bhav(id = 4300, locals = 1)]
+    fn f() {
+        if temp[0] == 1 {
+            let x: i16 = 10;
+            temp[1] = x;
+        } else {
+            let x: i16 = 20;
+            temp[1] = x;
+        }
+    }
+}
+"#,
+            // Too many holes for a 2-line region (3 holes > 2 lines).
+            r#"object "Fable Dense" {
+    guid: 0x7E00_0926;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() {
+        if temp[0] == 1 {
+            temp[1] = 10 + 11;
+            temp[2] = 12;
+        } else {
+            temp[1] = 20 + 21;
+            temp[2] = 22;
+        }
+    }
+}
+"#,
+            // Qualifying `if` inside a multiline `/* ... */` block comment must never be rewritten.
+            r#"object "Fable Block Comment" {
+    guid: 0x7E00_092A;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() {
+        /*
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+        */
+        temp[0] = 0;
+    }
+}
+"#,
+        ];
+        for (idx, src) in cases.iter().enumerate() {
+            let r = const_branch_spellings(src, &BTreeSet::new());
+            assert!(r.is_empty(), "case {idx} should not fold: {r:?}");
+        }
+    }
+
+    #[test]
+    fn const_branch_spellings_handles_diverging_else_and_refused_outer_descent() {
+        let src = r#"object "Fable Diverge" {
+    guid: 0x7E00_0927;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() -> bool {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+            temp[3] = 30;
+            temp[4] = 99;
+        } else if temp[0] == 2 {
+            temp[1] = 40;
+            temp[2] = 50;
+            temp[3] = 60;
+            temp[4] = 99;
+        } else {
+            return false;
+        }
+        return true;
+    }
+}
+"#;
+        let r = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(r.len(), 1, "{r:?}");
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
+        assert!(
+            out.contains("const (ARM_1_A, ARM_1_B, ARM_1_C) = if temp[0] == 1 {")
+                && out.contains("} else {\n            return false;\n        };"),
+            "{out}"
+        );
+
+        // If an outer `if` is in `refused`, the inner qualifying `if` is still proposed.
+        let nested = r#"object "Fable Nested" {
+    guid: 0x7E00_0928;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() {
+        if temp[0] == 1 {
+            if temp[1] == 2 {
+                temp[2] = 10;
+                temp[3] = 20;
+            } else {
+                temp[2] = 30;
+                temp[3] = 40;
+            }
+        } else {
+            if temp[1] == 2 {
+                temp[2] = 11;
+                temp[3] = 21;
+            } else {
+                temp[2] = 31;
+                temp[3] = 41;
+            }
+        }
+    }
+}
+"#;
+        let first = const_branch_spellings(nested, &BTreeSet::new());
+        assert_eq!(first.len(), 1);
+        let mut refused = BTreeSet::new();
+        refused.insert(first[0].key.clone());
+        let second = const_branch_spellings(nested, &refused);
+        assert_eq!(
+            second.len(),
+            2,
+            "both inner ifs should be proposed when outer is refused"
+        );
+    }
+
+    #[test]
+    fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
+        // 32 candidates: 0..16 fail individually, 16..32 succeed together and individually.
+        let items: Vec<usize> = (0..32).collect();
+        let ok = |slice: &[usize]| slice.iter().all(|&x| x >= 16);
+        let mut refused = BTreeSet::new();
+        let mut kept_all = Vec::new();
+        for _ in 0..CONST_BRANCH_PASSES {
+            let remaining: Vec<usize> = items
+                .iter()
+                .copied()
+                .filter(|x| !refused.contains(x) && !kept_all.contains(x))
+                .collect();
+            if remaining.is_empty() {
+                break;
+            }
+            let (kept, rejected) = keep_joint_tracked(&remaining, &ok, POLISH_CONST_BRANCH_BUILDS);
+            kept_all.extend(kept);
+            refused.extend(rejected);
+        }
+        kept_all.sort_unstable();
+        assert_eq!(
+            kept_all,
+            (16..32).collect::<Vec<_>>(),
+            "all 16 valid candidates must survive budget exhaustion on the failing prefix"
+        );
+        assert_eq!(refused, (0..16).collect::<BTreeSet<_>>());
+
+        // Combination failure: candidate 1 fails when combined with already-kept candidate 0, so
+        // pass 1 keeps [0] and must NOT permanently reject [1] while `kept` is non-empty.
+        let (kept_comb, rejected_comb) =
+            keep_joint_tracked(&[0usize, 1], &|s| s == [0], POLISH_CONST_BRANCH_BUILDS);
+        assert_eq!(kept_comb, vec![0]);
+        assert!(
+            rejected_comb.is_empty(),
+            "combination failure with non-empty `kept` must not enter permanent refusals"
+        );
+    }
+
+    #[test]
+    fn const_branch_spellings_scopes_refusals_by_function_and_occurrence() {
+        let src = r#"object "Fable Scoped Refusal" {
+    guid: 0x7E00_092B;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn first() {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+
+    #[bhav(id = 4301, locals = 0)]
+    fn second() {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+}
+"#;
+        let all = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(all.len(), 3, "{all:?}");
+        // All three keys must be distinct even though their snippet texts are byte-identical.
+        let keys: BTreeSet<_> = all.iter().map(|c| c.key.clone()).collect();
+        assert_eq!(keys.len(), 3);
+        // Refusing only the first occurrence in `first()` leaves the second occurrence in `first()`
+        // and the occurrence in `second()` untouched.
+        let mut refused = BTreeSet::new();
+        refused.insert(all[0].key.clone());
+        let after = const_branch_spellings(src, &refused);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(after[0].key, all[1].key);
+        assert_eq!(after[1].key, all[2].key);
+    }
+
+    #[test]
+    fn const_branch_spellings_keeps_profitable_subset_when_third_arm_blows_hole_cap() {
+        let src = r#"object "Fable Match Subset" {
+    guid: 0x7E00_0929;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn dispatch() -> bool {
+        match temp[0] {
+            0 => {
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                temp[1] += 1;
+                return true;
+            }
+            1 => {
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                temp[2] += 3;
+                return true;
+            }
+            _ => {
+                temp[4] += 4;
+                temp[5] += 5;
+                temp[6] += 6;
+                temp[7] += 7;
+                return true;
+            }
+        }
+    }
+}
+"#;
+        let r = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(r.len(), 1, "{r:?}");
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
+        assert!(
+            out.contains("const (ARM_1_A, ARM_1_B) = match temp[0] {")
+                && out.contains("0 => (1, 1),")
+                && out.contains("1 => (2, 3),")
+                && out.contains("_ => {"),
+            "{out}"
+        );
+        // Must compile to identical bytes as `src`.
+        let orig = compile_source(src);
+        let rewritten = compile_source(&out);
+        assert_eq!(orig.bytes, rewritten.bytes);
+    }
+
+    #[test]
+    fn const_branch_spellings_ranks_all_diverging_partitions_by_rendered_line_savings() {
+        // Five diverging match arms: three 2-line arms (saves 7 lines) vs two 8-line arms
+        // (saves 10 lines). Ranking by rendered line savings must pick the two 8-line arms.
+        let src = r#"object "Fable Match Savings" {
+    guid: 0x7E00_092C;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn dispatch() -> bool {
+        match temp[0] {
+            0 => {
+                temp[1] = 10;
+                return true;
+            }
+            1 => {
+                temp[1] = 20;
+                return true;
+            }
+            2 => {
+                temp[1] = 30;
+                return true;
+            }
+            3 => {
+                temp[2] = 100;
+                temp[3] = 100;
+                temp[4] = 100;
+                temp[5] = 100;
+                temp[6] = 100;
+                temp[2] += 1;
+                temp[7] = 100;
+                return true;
+            }
+            _ => {
+                temp[2] = 200;
+                temp[3] = 200;
+                temp[4] = 200;
+                temp[5] = 200;
+                temp[6] = 200;
+                temp[2] += 1;
+                temp[7] = 200;
+                return true;
+            }
+        }
+    }
+}
+"#;
+        let r = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(r.len(), 1, "{r:?}");
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
+        assert!(
+            out.contains("3 => 100,") && out.contains("_ => 200,"),
+            "expected the two 8-line arms (saving 10 lines) to beat the three 2-line arms (saving 7):\n{out}"
+        );
+        let orig = compile_source(src);
+        let rewritten = compile_source(&out);
+        assert_eq!(orig.bytes, rewritten.bytes);
     }
 }
