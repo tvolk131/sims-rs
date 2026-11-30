@@ -80,7 +80,10 @@
 //!
 //! Classes come from the frame at run time, with no stored masks:
 //!
-//! - `panel`: the control panel ([`Game::over_panel`]);
+//! - `panel`: the control panel ([`Game::over_panel`], read after the
+//!   frame's own changes are undone: a scene's pie menu, which takes
+//!   every press while open, is counted in the classes of what it covers,
+//!   and the `frame` class and the hash cover it);
 //! - `people`: pixels a person drew last ([`Canvas::id_at`] names a
 //!   person);
 //! - `objects`: pixels any other object drew last;
@@ -122,7 +125,7 @@ use sims_game::game::goth_house;
 use sims_game::{Game, Options};
 use sims_render::{Camera, Canvas, Walls, Zoom};
 use sims_sim::neighborhood_store::NeighborhoodStore;
-use sims_ui::command::Command;
+use sims_ui::command::{Command, Panel as LivePanel};
 use sims_ui::hud::Kind;
 use sims_vm::boot::Frames;
 use sims_vm::{PanelMode, SpecialPanelRequest, SpecialPanelResponse};
@@ -137,7 +140,7 @@ const HEIGHT: usize = 600;
 const CLASSES: [&str; 5] = ["frame", "surface", "objects", "people", "panel"];
 /// The scenes the manifest must keep: removing one is not a way to pass.
 /// A PR that adds a scene adds its name here.
-const BASELINE: [&str; 16] = [
+const BASELINE: [&str; 21] = [
     "near-r2-0712-bench",
     "near-r2-0805",
     "far-r0-cut-0816",
@@ -154,6 +157,11 @@ const BASELINE: [&str; 16] = [
     "downtown-bella-mortimer-near-2",
     "downtown-post-outfit-sim",
     "downtown-home-after-return",
+    "night-interior-1",
+    "pie-open-a",
+    "panel-job",
+    "panel-house",
+    "panel-needs-exact",
 ];
 
 fn manifest_path() -> PathBuf {
@@ -908,7 +916,9 @@ fn self_check() -> Result<(), String> {
                     recording.name, leg.house
                 ));
             }
-            if leg.frames.is_some_and(|f| !f.is_sorted_by(|a, b| a < b)) {
+            // An update may be followed by more than one frame (while the
+            // Help topics window stopped the updates, Scenario 4's seg4j).
+            if leg.frames.is_some_and(|f| !f.is_sorted_by(|a, b| a <= b)) {
                 return Err(format!(
                     "recording {}: house {}'s frames are not in order",
                     recording.name, leg.house
@@ -1038,6 +1048,15 @@ struct Scene {
     camera: Camera,
     paused: bool,
     strip: bool,
+    /// The live-mode panel the strip shows, opened with its own button.
+    panel: Option<LivePanel>,
+    /// Where the player pressed to open the selected Sim's pie menu on the
+    /// object under that point, for the frame only.
+    pie: Option<[i32; 2]>,
+    /// The points the pointer moves to, in order, before the frame, so the
+    /// cutaway holds the rooms the original's pointer passed over. The
+    /// scene's camera starts with none.
+    pointer: Vec<[i32; 2]>,
     file: String,
     original_sha256: String,
     ours_sha256: String,
@@ -1141,7 +1160,7 @@ fn hundredths(word: &str) -> Option<u32> {
 }
 
 fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
-    const KEYS: [&str; 16] = [
+    const KEYS: [&str; 19] = [
         "about",
         "recording",
         "streams",
@@ -1154,6 +1173,9 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         "walls",
         "paused",
         "strip",
+        "panel",
+        "pie",
+        "pointer",
         "original",
         "ours",
         "leave_out",
@@ -1312,6 +1334,73 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
     if recording.is_some() && paused_ticks != 0 {
         return Err(format!("{name}: `paused_ticks` is not run on a replay"));
     }
+    let strip = yes("strip")?;
+    let panel = match fields.iter().find(|f| f.1 == "panel") {
+        Some((_, _, value)) => {
+            if !strip {
+                return Err(format!("{name}: `panel` requires `strip = yes`"));
+            }
+            Some(match *value {
+                "needs" => LivePanel::Needs,
+                "interests" => LivePanel::Interests,
+                "relationships" => LivePanel::Relationships,
+                "personality" => LivePanel::Personality,
+                "job" => LivePanel::Job,
+                "gifts" => LivePanel::Gifts,
+                "house" => LivePanel::House,
+                other => return Err(format!("{name}: panel {other:?}")),
+            })
+        }
+        None => None,
+    };
+    let pie = match fields.iter().find(|f| f.1 == "pie") {
+        Some((_, _, value)) => {
+            let words: Vec<i64> = value
+                .split_whitespace()
+                .map(|w| number("pie", w))
+                .collect::<Result<_, _>>()?;
+            let [x, y] = words[..] else {
+                return Err(format!("{name}: `pie` is two numbers"));
+            };
+            if !(0..WIDTH as i64).contains(&x) || !(0..HEIGHT as i64).contains(&y) {
+                return Err(format!("{name}: `pie` ({x}, {y}) is outside the frame"));
+            }
+            if recording.is_none() {
+                return Err(format!(
+                    "{name}: `pie` is only for a scene a recording reaches"
+                ));
+            }
+            Some([x as i32, y as i32])
+        }
+        None => None,
+    };
+    let pointer = match fields.iter().find(|f| f.1 == "pointer") {
+        Some((_, _, value)) => {
+            let words: Vec<i64> = value
+                .split_whitespace()
+                .map(|w| number("pointer", w))
+                .collect::<Result<_, _>>()?;
+            if words.is_empty() || !words.len().is_multiple_of(2) {
+                return Err(format!("{name}: `pointer` is pairs of numbers"));
+            }
+            if recording.is_none() {
+                return Err(format!(
+                    "{name}: `pointer` is only for a scene a recording reaches"
+                ));
+            }
+            words
+                .chunks(2)
+                .map(|pair| {
+                    let [x, y] = [pair[0], pair[1]];
+                    if !(0..WIDTH as i64).contains(&x) || !(0..HEIGHT as i64).contains(&y) {
+                        return Err(format!("{name}: `pointer` ({x}, {y}) is outside the frame"));
+                    }
+                    Ok([x as i32, y as i32])
+                })
+                .collect::<Result<_, _>>()?
+        }
+        None => Vec::new(),
+    };
     Ok(Scene {
         name: name.to_string(),
         recording,
@@ -1320,7 +1409,10 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         paused_ticks,
         camera,
         paused,
-        strip: yes("strip")?,
+        strip,
+        panel,
+        pie,
+        pointer,
         file: file.to_string(),
         original_sha256: original_sha256.to_string(),
         ours_sha256: ours.to_string(),
@@ -1353,6 +1445,86 @@ fn set_strip(game: &mut Game, open: bool) -> Result<(), String> {
         "the strip does not {}",
         if open { "open" } else { "close" }
     ))
+}
+
+/// Opens the live-mode panel `panel` with its own button, as the player
+/// does, if it is not the one shown.
+fn set_panel(game: &mut Game, panel: Option<LivePanel>) -> Result<(), String> {
+    let Some(panel) = panel else {
+        return Ok(());
+    };
+    if game.live_panel() != Some(panel) {
+        game.render();
+        let button = game
+            .panel()
+            .iter()
+            .find(|i| i.command == Some(Command::OpenPanel(panel)))
+            .ok_or(format!("the panel has no button that opens {panel:?}"))?
+            .rect;
+        game.press([button.x + button.width / 2, button.y + button.height / 2]);
+    }
+    if game.live_panel() != Some(panel) {
+        return Err(format!("the {panel:?} panel does not open"));
+    }
+    Ok(())
+}
+
+/// Moves the pointer along `points`, as the original's did before its
+/// screenshot, so the cutaway holds the rooms it passed over. A point on
+/// the lot must have no object under it: reaching one lists the selected
+/// Sim's pie menu on it, which changes the lot. So no menu may be listed
+/// at any step: checked after each move (which follows the pointer on the
+/// last frame) and after each frame drawn with the cutaway the move left
+/// (which follows it again, and may expose an object there).
+fn move_pointer(game: &mut Game, points: &[[i32; 2]]) -> Result<(), String> {
+    let listed = |game: &Game, step: &str| match game.listed() {
+        Some(listed) => Err(format!("{step} lists a pie menu {listed:?}")),
+        None => Ok(()),
+    };
+    if points.is_empty() {
+        return Ok(());
+    }
+    game.render();
+    listed(game, "the frame before the pointer's path")?;
+    for &point in points {
+        if !game.over_panel(point)
+            && let Some(object) = game.under(point)
+        {
+            return Err(format!(
+                "the pointer's point {point:?} is on object {object}, which would list a pie menu"
+            ));
+        }
+        game.hover(point);
+        listed(game, &format!("the move to {point:?}"))?;
+        game.render();
+        listed(game, &format!("the frame after the move to {point:?}"))?;
+    }
+    Ok(())
+}
+
+/// Shows `panel` again after a scene's frame, if one was shown before
+/// it, so a later scene does not depend on which scenes came before it.
+fn restore_panel(game: &mut Game, panel: Option<LivePanel>) -> Result<(), String> {
+    if panel.is_some() {
+        set_panel(game, panel)?;
+    }
+    Ok(())
+}
+
+/// Opens the selected Sim's pie menu on the object under `point`, as the
+/// player's press there does (it lists the menu on the lot).
+fn open_pie(game: &mut Game, point: [i32; 2]) -> Result<(), String> {
+    game.render();
+    let object = game
+        .under(point)
+        .ok_or(format!("nothing is under the pie's press at {point:?}"))?;
+    game.press(point);
+    if game.menu().is_none() {
+        return Err(format!(
+            "object {object}'s pie menu does not open at {point:?}"
+        ));
+    }
+    Ok(())
 }
 
 fn sha256(bytes: &[u8]) -> String {
@@ -1537,6 +1709,25 @@ enum Input {
         person: u16,
         uid: i32,
     },
+    /// A portrait click: `person` becomes the selected Sim.
+    Select {
+        person: u16,
+    },
+    /// The panel's rotate button: the view's rotation becomes this, which
+    /// the simulation reads (Find Location For's mode 5, `0x43491c`).
+    Rotate(u8),
+    /// `person`'s pie menu on `object` listed as the pointer reached it
+    /// (`0x48c834`), with no menu opened or entry picked.
+    List {
+        person: u16,
+        object: u16,
+    },
+    /// An animator refresh of `person` (`0x58da12` with 0) that the
+    /// original's interface made and no input of the recording explains
+    /// (`Lot::refresh_animator`).
+    Refresh {
+        person: u16,
+    },
 }
 
 /// The player's answer to a special panel the lot shows.
@@ -1635,6 +1826,11 @@ struct Leg {
     /// the default schedule. A frame's first draw snaps a walker's
     /// animation, so the lot's streams follow them.
     frames: Option<&'static [u32]>,
+    /// The objects whose types' instance lists the lot is given as the
+    /// original's game kept them (`Lot::hold_instance_lists`), as the lot
+    /// loads: the game, not the lot, keeps them, and a trip does not carry
+    /// them yet (docs/decisions/20261129-scenario4-goth-night-parity.md).
+    held_lists: &'static [u16],
     /// The player's input, by update from the lot's load.
     inputs: &'static [(u32, Input)],
     /// The answer to every dialog the lot shows, notices included, in
@@ -1715,6 +1911,61 @@ const DOWNTOWN_26_FRAMES: [u32; 140] = [
     3590, 3620, 3650, 3680, 3710,
 ];
 
+/// The frames the original drew on house 5 at the end of the second
+/// recording: seg3u's, then Scenario 4's seg4a to seg4k, counted from the
+/// load. 45 follow seg4j's update 861 (leg update 16955), while the Help
+/// topics window stopped the updates.
+const HOME_5_FRAMES: [u32; 693] = [
+    1, 18, 19, 49, 79, 109, 121, 151, 181, 211, 241, 271, 301, 331, 361, 391, 421, 451, 481, 511,
+    541, 571, 601, 631, 661, 691, 721, 751, 781, 811, 841, 871, 901, 931, 961, 991, 1021, 1051,
+    1081, 1111, 1141, 1171, 1201, 1231, 1261, 1291, 1321, 1351, 1381, 1411, 1441, 1471, 1501, 1531,
+    1561, 1591, 1621, 1651, 1681, 1711, 1741, 1771, 1801, 1831, 1861, 1891, 1921, 1951, 1981, 2011,
+    2041, 2071, 2101, 2131, 2161, 2191, 2221, 2251, 2281, 2311, 2341, 2371, 2401, 2431, 2461, 2491,
+    2521, 2534, 2535, 2565, 2566, 2577, 2594, 2624, 2654, 2684, 2714, 2744, 2774, 2804, 2834, 2847,
+    2877, 2907, 2937, 2967, 2997, 3027, 3057, 3087, 3117, 3147, 3177, 3207, 3237, 3267, 3297, 3327,
+    3357, 3387, 3417, 3447, 3477, 3507, 3537, 3567, 3597, 3627, 3657, 3687, 3717, 3747, 3777, 3807,
+    3837, 3867, 3897, 3927, 3957, 3987, 4017, 4047, 4077, 4107, 4137, 4167, 4197, 4227, 4257, 4287,
+    4317, 4347, 4377, 4407, 4437, 4467, 4497, 4527, 4557, 4587, 4617, 4647, 4677, 4707, 4737, 4767,
+    4788, 4789, 4819, 4849, 4879, 4909, 4939, 4969, 4999, 5029, 5059, 5089, 5119, 5149, 5179, 5209,
+    5239, 5269, 5299, 5329, 5359, 5389, 5419, 5449, 5479, 5509, 5539, 5569, 5599, 5629, 5659, 5689,
+    5719, 5749, 5779, 5809, 5839, 5869, 5899, 5929, 5959, 5989, 6019, 6049, 6079, 6109, 6139, 6169,
+    6199, 6229, 6259, 6289, 6319, 6349, 6379, 6409, 6439, 6469, 6499, 6529, 6559, 6589, 6619, 6649,
+    6679, 6709, 6739, 6769, 6786, 6787, 6817, 6847, 6877, 6907, 6937, 6967, 6997, 7027, 7057, 7087,
+    7117, 7147, 7177, 7207, 7237, 7267, 7297, 7327, 7357, 7387, 7417, 7447, 7477, 7507, 7537, 7567,
+    7597, 7627, 7657, 7687, 7717, 7747, 7777, 7807, 7837, 7867, 7897, 7927, 7957, 7987, 8017, 8047,
+    8077, 8107, 8137, 8167, 8197, 8227, 8257, 8287, 8317, 8347, 8377, 8407, 8437, 8467, 8497, 8527,
+    8557, 8587, 8617, 8647, 8677, 8707, 8737, 8767, 8797, 8827, 8857, 8887, 8917, 8947, 8977, 9007,
+    9037, 9067, 9097, 9127, 9157, 9187, 9217, 9247, 9277, 9307, 9337, 9367, 9397, 9427, 9457, 9487,
+    9517, 9547, 9577, 9607, 9637, 9667, 9697, 9727, 9757, 9787, 9817, 9847, 9877, 9907, 9937, 9967,
+    9997, 10027, 10057, 10087, 10117, 10147, 10177, 10207, 10237, 10267, 10297, 10327, 10357,
+    10387, 10417, 10447, 10477, 10507, 10537, 10567, 10597, 10627, 10657, 10687, 10717, 10747,
+    10777, 10807, 10824, 10825, 10855, 10885, 10915, 10945, 10975, 11005, 11035, 11065, 11095,
+    11125, 11155, 11185, 11215, 11245, 11275, 11305, 11335, 11365, 11395, 11425, 11455, 11485,
+    11515, 11545, 11575, 11605, 11635, 11665, 11695, 11725, 11755, 11785, 11815, 11845, 11875,
+    11905, 11935, 11965, 11995, 12025, 12055, 12085, 12115, 12145, 12175, 12205, 12235, 12265,
+    12295, 12325, 12355, 12385, 12415, 12445, 12475, 12505, 12535, 12565, 12595, 12625, 12655,
+    12685, 12715, 12745, 12775, 12805, 12835, 12865, 12895, 12925, 12955, 12985, 13015, 13045,
+    13075, 13105, 13135, 13165, 13195, 13225, 13255, 13285, 13315, 13319, 13320, 13350, 13380,
+    13410, 13440, 13470, 13500, 13530, 13560, 13590, 13591, 13621, 13651, 13681, 13711, 13741,
+    13771, 13801, 13831, 13861, 13891, 13921, 13951, 13981, 14011, 14041, 14071, 14101, 14102,
+    14132, 14162, 14192, 14222, 14252, 14282, 14312, 14342, 14372, 14402, 14432, 14433, 14463,
+    14493, 14523, 14553, 14583, 14613, 14643, 14673, 14703, 14733, 14763, 14793, 14823, 14853,
+    14883, 14899, 14929, 14959, 14989, 15019, 15049, 15057, 15087, 15117, 15147, 15177, 15207,
+    15237, 15267, 15297, 15327, 15357, 15387, 15417, 15447, 15477, 15507, 15537, 15567, 15597,
+    15627, 15657, 15687, 15717, 15747, 15777, 15807, 15837, 15867, 15897, 15914, 15944, 15974,
+    16004, 16034, 16064, 16094, 16124, 16154, 16184, 16214, 16244, 16274, 16304, 16334, 16364,
+    16394, 16424, 16454, 16484, 16514, 16521, 16551, 16581, 16611, 16641, 16671, 16701, 16731,
+    16761, 16775, 16805, 16835, 16865, 16895, 16925, 16955, 16955, 16955, 16955, 16955, 16955,
+    16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955,
+    16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955,
+    16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955, 16955,
+    16985, 17015, 17045, 17075, 17105, 17135, 17165, 17195, 17225, 17255, 17285, 17315, 17345,
+    17375, 17405, 17435, 17465, 17495, 17525, 17555, 17585, 17615, 17645, 17675, 17705, 17735,
+    17765, 17795, 17825, 17855, 17885, 17915, 17945, 17975, 17976, 18006, 18036, 18066, 18096,
+    18126, 18156, 18186, 18216, 18246, 18276, 18306, 18336, 18366, 18396, 18426, 18427, 18457,
+    18487, 18517, 18547, 18577, 18607, 18637, 18667, 18697, 18727, 18757, 18787, 18817, 18847,
+];
+
 /// The trips the recordings make: the Magic Town portal round trip
 /// (`goth-magic-town-portal-20261127`), where Bella leaves the Goth house
 /// by the hole for lot 96, buys at the food cart and goes home; and the
@@ -1742,6 +1993,7 @@ const RECORDINGS: [Recording; 2] = [
                 house: 96,
                 via: Via::Depart,
                 frames: None,
+                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     (488, Input::Pause),
@@ -1778,6 +2030,7 @@ const RECORDINGS: [Recording; 2] = [
                 house: 5,
                 via: Via::Home,
                 frames: None,
+                held_lists: &[],
                 inputs: &[(373, Input::Pause), (463, Input::Unpause)],
                 answers: &[
                     // The Help System's question, No.
@@ -1848,6 +2101,7 @@ const RECORDINGS: [Recording; 2] = [
                 house: 21,
                 via: Via::Depart,
                 frames: Some(&DOWNTOWN_21_FRAMES),
+                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     // The date's kiss (action 134), and its cancel.
@@ -1905,6 +2159,7 @@ const RECORDINGS: [Recording; 2] = [
                     host_clock: 8_846_399,
                 },
                 frames: Some(&DOWNTOWN_26_FRAMES),
+                held_lists: &[],
                 inputs: &[
                     (1, Input::Options),
                     // Buy... Formalwear twice: the first walk ends without
@@ -1985,17 +2240,94 @@ const RECORDINGS: [Recording; 2] = [
                 // From the first outfit editor's preview.
                 global_from: Some(1206),
             },
+            // Home, then on into the night: Scenario 4's recording
+            // (`goth-night-ui-chrome-20261127`, seg4a to seg4k) follows on
+            // from this leg's 52 updates (seg3u), so its update u of a
+            // segment is this leg's u plus the segment's offset: seg4a 52,
+            // seg4b 13319, seg4c 13634, seg4d 13807, seg4e 13899, seg4f
+            // 14081, seg4g 14714, seg4h 15190, seg4i 15837, seg4j 16094,
+            // seg4k 17555 (docs/decisions/20261129-ratchet-scenario4-goth-night.md).
             Leg {
                 house: 5,
                 via: Via::Home,
-                frames: None,
-                inputs: &[],
+                frames: Some(&HOME_5_FRAMES),
+                // The portal's list, in the order the original's game
+                // kept it across the trip.
+                held_lists: &[6],
+                inputs: &[
+                    // seg4a 2693: 21's animator refresh, which no input explains.
+                    (2745, Input::Refresh { person: 21 }),
+                    // seg4b: the rotate button (1 to 0), the portrait click
+                    // on 18, and key p twice.
+                    (13343, Input::Rotate(0)),
+                    (13441, Input::Select { person: 18 }),
+                    (13501, Input::Pause),
+                    (13591, Input::Unpause),
+                    // seg4c, paused from 18 to seg4f's 20: the pointer
+                    // reaches 21, which lists 18's pie menu on it.
+                    (13652, Input::Pause),
+                    (
+                        13744,
+                        Input::List {
+                            person: 18,
+                            object: 21,
+                        },
+                    ),
+                    (14102, Input::Unpause),
+                    // seg4f 142 to 351, paused.
+                    (14223, Input::Pause),
+                    (14433, Input::Unpause),
+                    // seg4g: the portrait click on 16.
+                    (14794, Input::Select { person: 16 }),
+                    // seg4k 331 to 420 and 782 to 871, paused.
+                    (17886, Input::Pause),
+                    (17976, Input::Unpause),
+                    (18337, Input::Pause),
+                ],
                 answers: &[
                     // The trip's tail asks; the answer came with no press.
                     Reply {
                         update: 18,
                         caller: 15,
                         status: 3,
+                        pressed: false,
+                    },
+                    // seg4a's six dialogs, each closed by the game's own
+                    // timer with no input.
+                    Reply {
+                        update: 2534,
+                        caller: 21,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 2565,
+                        caller: 21,
+                        status: 3,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 4788,
+                        caller: 21,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 6786,
+                        caller: 21,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 10_824,
+                        caller: 21,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 13_319,
+                        caller: 8,
+                        status: 2,
                         pressed: false,
                     },
                 ],
@@ -2005,8 +2337,43 @@ const RECORDINGS: [Recording; 2] = [
                 checks: &[
                     (1, [101_229, 263_395_280, 11_154_055, 1_353_842_904]),
                     (18, [101_246, 2_990_799_566, 11_154_055, 1_353_842_904]),
+                    // seg4a 2692, the last update before the original's
+                    // frames draw from the global stream.
+                    (2744, [103_972, 4_087_676_714, 11_154_055, 3_307_541_592]),
+                    // The segments' last updates, seg4a to seg4j.
+                    (
+                        13_319,
+                        [114_547, 2_335_157_527, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (
+                        13_634,
+                        [114_772, 3_245_699_017, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (
+                        13_807,
+                        [114_789, 3_259_550_972, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (
+                        14_714,
+                        [115_192, 1_292_930_479, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (15_190, [115_668, 78_725_207, 1_850_247_632, 2_749_212_584]),
+                    (
+                        15_837,
+                        [116_315, 3_644_139_759, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (
+                        16_094,
+                        [116_572, 2_915_303_965, 1_850_247_632, 2_749_212_584],
+                    ),
+                    (
+                        17_555,
+                        [118_033, 3_606_319_073, 2_000_216_954, 3_338_744_855],
+                    ),
                 ],
-                global_from: None,
+                // From seg4a 2693 the original's frames draw from the global
+                // stream; nothing on the lot does (Scenario 4's residual 2).
+                global_from: Some(2745),
             },
         ],
     },
@@ -2243,11 +2610,13 @@ impl Replay {
         )
         .map_err(|e| format!("the trip to house {destination} fails: {e}"))?;
         let family = departed.session.home_family;
+        let mut destination_lot = departed.destination_lot;
+        hold_lists(&mut destination_lot, &recording.legs[0])?;
         let game = wrap(
             install,
             &store,
             &dir.0.join(NEIGHBORHOOD),
-            departed.destination_lot,
+            destination_lot,
             &recording.legs[0],
             |n| n.families.get(&family).map(|f| f.members.clone()),
         )?;
@@ -2322,6 +2691,8 @@ impl Replay {
                     return Err(format!("house {}: only the first leg departs", next.house));
                 }
             };
+            let mut arrived = arrived;
+            hold_lists(&mut arrived, next)?;
             let reached = arrived.load_report().house;
             if reached != next.house {
                 return Err(format!(
@@ -2406,6 +2777,21 @@ impl Replay {
                         if !cancel.counts {
                             return Err(format!("update {next}: {input:?} cancelled nothing"));
                         }
+                    }
+                    Input::Select { person } => {
+                        game.select(person);
+                        if game.lot().world().selected() != Some(person) {
+                            return Err(format!("update {next}: {input:?} selected nobody"));
+                        }
+                    }
+                    Input::Rotate(rotation) => lot.set_view_rotation(rotation),
+                    Input::List { person, object } => {
+                        lot.pie_menu(person, object)
+                            .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
+                    }
+                    Input::Refresh { person } => {
+                        lot.refresh_animator(person)
+                            .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
                     }
                 }
             }
@@ -2555,6 +2941,30 @@ impl Replay {
         }
         Ok(())
     }
+}
+
+/// Gives the lot of `leg`, as loaded and before its first update, the
+/// instance lists of its `held_lists` objects' types as the original's
+/// game kept them.
+fn hold_lists(lot: &mut sims_vm::boot::Lot, leg: &Leg) -> Result<(), String> {
+    let types = leg
+        .held_lists
+        .iter()
+        .map(|id| {
+            lot.world()
+                .objects
+                .get(id)
+                .map(|object| object.guid)
+                .ok_or(format!(
+                    "house {}: no object {id} to hold the list of",
+                    leg.house
+                ))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if !types.is_empty() {
+        lot.hold_instance_lists(&types);
+    }
+    Ok(())
 }
 
 /// Checks a trip request the lot holds, the first time it is seen: the
@@ -2960,10 +3370,38 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
             game.view.camera = scene.camera;
             set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
+            let panel = game.live_panel();
+            set_panel(game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            move_pointer(game, &scene.pointer).map_err(|e| fail(format!("{name}: {e}")))?;
+            if let Some(point) = scene.pie {
+                open_pie(game, point).map_err(|e| fail(format!("{name}: {e}")))?;
+            }
             game.render();
             let canvas = game.canvas().clone();
+            // The pie menu was opened for the frame only: the recording's
+            // stayed open longer, and no entry was picked from it.
+            if scene.pie.is_some() {
+                game.close_menu();
+            }
+            // What the scene changed for its frame goes back, so a later
+            // scene does not depend on which scenes came before it: the
+            // pointer, which would list a pie menu at the next frame if it
+            // rested on an object (taken off before the panel's press draws
+            // one), and the panel shown.
+            game.leave();
+            restore_panel(game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            game.leave();
             game.lot_mut().set_view_rotation(rotation);
             game.lot_mut().set_view_centre(centre);
+            // Opening the pie menu runs its entries' checks on the lot;
+            // none of what the scene did may move the tick or a stream,
+            // which the later checks would then measure.
+            let after = streams_of(game);
+            if after != got {
+                return Err(fail(format!(
+                    "{name}: the scene's frame moved the tick and streams from {got:?} to {after:?}"
+                )));
+            }
             (&*game, canvas)
         } else if scene.paused_ticks == 0 {
             if matches!(paused_branch, Some((tick, _, _)) if tick != scene.tick) {
@@ -2972,6 +3410,8 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             run_to(&mut game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
             game.view.camera = scene.camera;
             set_strip(&mut game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
+            let panel = game.live_panel();
+            set_panel(&mut game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             // The original was paused for its screenshot. Paused, the lot's
             // clock stands, so the game runs on unpaused after the frame.
             if scene.paused {
@@ -2982,6 +3422,7 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             if scene.paused {
                 game.toggle_pause();
             }
+            restore_panel(&mut game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
             (&game, canvas)
         } else {
             let needs_new = !matches!(
@@ -3000,8 +3441,11 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             let (_, _, branch) = paused_branch.as_mut().expect("paused branch");
             branch.view.camera = scene.camera;
             set_strip(branch, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
+            let panel = branch.live_panel();
+            set_panel(branch, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             branch.render();
             let canvas = branch.canvas().clone();
+            restore_panel(branch, panel).map_err(|e| fail(format!("{name}: {e}")))?;
             (&*branch, canvas)
         };
         let mut image = diff.as_ref().map(|_| Canvas::new(WIDTH, HEIGHT, [0, 0, 0]));

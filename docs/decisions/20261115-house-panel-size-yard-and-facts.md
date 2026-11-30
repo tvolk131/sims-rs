@@ -40,6 +40,10 @@ from the exe.
   - A room the last update counted and did not mark again is left out.
     That is the original's test, read as is. It looks odd. The Goths'
     rooms are all still marked after the load.
+  - *Superseded 2026-11-29:* +0x34 is not the mark (that is byte +0x70).
+    Every room the lot holds has it set, so every indoor room counts; see
+    [the Scenario 4 ratchet record](20261129-ratchet-scenario4-goth-night.md),
+    Decision 3.
   - Each counted room adds its half tiles halved, rounded toward zero
     (0x46810a), times 9, to the square feet.
   - A counted room is a bedroom if it counted an object of category 4

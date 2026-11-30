@@ -18,6 +18,15 @@
 #   x then y) and walls (up, cutaway or down);
 # - paused and strip: whether the original was paused and its panel's
 #   strip open (yes or no);
+# - panel (optional, only with `strip = yes`): the live-mode panel the
+#   strip shows, opened with its own button (needs, interests,
+#   relationships, personality, job, gifts or house);
+# - pie (optional, only on a recording): the point (x, y) the player
+#   pressed to open the selected Sim's pie menu on the object under it,
+#   for the frame only;
+# - pointer (optional, only on a recording): points (x then y, in order)
+#   the pointer moves to before the frame, so the cutaway holds the rooms
+#   the original's pointer passed over; none may rest on an object;
 # - original: the screenshot's plain file name in SIMS_RATCHET (no
 #   folder; with links resolved it stays in that folder) and its SHA-256;
 # - ours: the SHA-256 of our frame's 8-bit colours;
@@ -310,3 +319,96 @@ strip = yes
 original = downtown-home-after-return.ppm 8628a06fea70326dfc5aa2b5f04da02b3fb1a7591038a99970d210c25fbf3f59
 ours = c89673a4ba5a1e0743d03d336250429d107aba0bf6c35123d543424d3c27b7a0
 floors = frame 99.76 surface 99.91 objects 99.88 panel 99.25
+
+[night-interior-1]
+about = 9:06 PM, paused, back home into the night (Scenario 4's seg4b, update 216): the view turned to 0 and zoomed in, person 18 selected, the lamps lit (objects 123, 131 and 194); the needs panel. Scroll (344, -508).
+recording = downtown-date-outfit 5
+streams = 114728 2490695707 1850247632 2749212584
+tick = 13535
+zoom = medium
+rotation = 0
+level = 1
+origin = 343 -508
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+original = night-interior-1.ppm b9a574c7c2817c585c05f20e6a117be8b7dd6911323ecb15a107de87cd407b5f
+ours = 3ea9ef2fa7ae035dd65f88541b0f1d96fd590e644276040c5447d9f154f472ad
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.67 surface 99.85 objects 98.63 people 59.22 panel 99.81
+
+[pie-open-a]
+about = 9:49 PM, the clock running (seg4h, update 350): person 16 selected, its pie menu open on the fish tank with its head in the middle. The original's screenshot was taken while ticks 116018 to 116045 ran.
+recording = downtown-date-outfit 5
+streams = 116018 3982346271 1850247632 2749212584
+tick = 15540
+zoom = medium
+rotation = 0
+level = 1
+origin = 343 -508
+walls = cutaway
+paused = no
+strip = yes
+panel = needs
+pie = 248 312
+original = pie-open-a.ppm 0358769938527921768a406bf812f101c4b25309c3b9e3fb7375ef06c8df7685
+ours = 8c9d8acf9e6b4b9298c96d928fe7e4be4b4f800d6824ad91910a42132d1731c1
+floors = frame 99.08 surface 99.35 objects 97.74 people 76.91 panel 99.25
+
+[panel-job]
+about = 10:20 PM, the clock running (seg4j, update 383): person 16 selected, the job panel shows a child's school grade. The original's screenshot was taken while ticks 116955 to 116963 ran.
+recording = downtown-date-outfit 5
+streams = 116955 1534251571 1850247632 2749212584
+tick = 16477
+zoom = medium
+rotation = 0
+level = 1
+origin = 343 -508
+walls = cutaway
+paused = no
+strip = yes
+panel = job
+pointer = 200 290 502 548
+original = panel-job.ppm aecbdb0c008eb201e43ef664e735e87e636710ecf91b1926250a4f7c48086b08
+ours = 30bee99c2e7d93b0060656f278cf6cffe7ab24a9aaecccd03dd374ae150125c0
+floors = frame 97.78 surface 97.80 objects 95.62 people 0.00 panel 99.30
+
+[panel-house]
+about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot was taken while ticks 117238 to 117240 ran.
+recording = downtown-date-outfit 5
+streams = 117238 1542344815 1850247632 2749212584
+tick = 16760
+zoom = medium
+rotation = 0
+level = 1
+origin = 343 -508
+walls = cutaway
+paused = no
+strip = yes
+panel = house
+pointer = 200 290 502 578
+original = panel-house.ppm b4f42002c80433bbde95d992959a64a9c31f1b412795d255f3792146510e480f
+ours = 7c2c3a9506d0c76863a2576fb2fdcc53df1dc284813e3045a68444e55177f768
+floors = frame 98.49 surface 98.92 objects 95.31 people 0.00 panel 99.79
+
+[panel-needs-exact]
+about = 11:20 PM, paused (seg4k, update 824): person 16 selected, the needs panel.
+recording = downtown-date-outfit 5
+streams = 118724 1840900225 3705930772 3338744855
+tick = 18379
+zoom = medium
+rotation = 0
+level = 1
+origin = 343 -508
+walls = cutaway
+paused = yes
+strip = yes
+panel = needs
+pointer = 200 290 398 466 437 548
+original = panel-needs-exact.ppm 7def76e3bd2094d8ec4a9db39199f5cde273b0b89ac7a1406725d72126e8cceb
+ours = 9e0e293c685c745e7549cdec6a86a702b05015f1d12d026bf1cb7a06eba4ea5a
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+floors = frame 99.10 surface 99.05 objects 98.43 people 70.00 panel 99.68
