@@ -587,6 +587,12 @@ impl<'a> TreeLowerer<'a> {
                             0,
                             255,
                         )?;
+                        if field == "attr"
+                            && self.is_frame_me(rname)
+                            && matches!(self.tree_ctx, TreeContext::ObjectSelf)
+                        {
+                            self.env.self_attr_indices.borrow_mut().insert(idx);
+                        }
                         return Ok(LValue::Direct {
                             air: format!("my.{field}[{idx}]"),
                             ty: if field == "slot" {
@@ -690,7 +696,13 @@ impl<'a> TreeLowerer<'a> {
                     if self.is_self_ident(rname) {
                         let idx = self.eval_const_i16(index)?;
                         return match field.as_str() {
-                            "attr" => Ok(self.self_cell(&format!("attr[{idx}]"), ValueType::I16)),
+                            "attr" => {
+                                self.env
+                                    .self_attr_indices
+                                    .borrow_mut()
+                                    .insert(i64::from(idx));
+                                Ok(self.self_cell(&format!("attr[{idx}]"), ValueType::I16))
+                            }
                             "data" => Ok(self.self_cell(&format!("data[{idx}]"), ValueType::I16)),
                             other => Err(Error::at(
                                 *span,

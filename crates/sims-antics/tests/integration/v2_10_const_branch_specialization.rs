@@ -538,3 +538,290 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
         "expected duplicated while loops to be unified:\n{body}"
     );
 }
+
+struct TempPack(std::path::PathBuf);
+
+impl TempPack {
+    fn new(label: &str, files: &[(&str, &str)]) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "sims-antics-v2-10-const-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp pack");
+        std::fs::write(dir.join("pack.toml"), "[pack]\nname = \"ConstProbe\"\n")
+            .expect("pack.toml");
+        for (path, source) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
+            std::fs::write(path, source).expect("write source");
+        }
+        Self(dir)
+    }
+
+    fn lint(&self) -> Vec<sims_antics::v2::lint::LintDiagnostic> {
+        sims_antics::v2::lint::lint_v2_paths(std::slice::from_ref(&self.0))
+            .expect("lint")
+            .0
+    }
+
+    fn lint_files(&self, files: &[&str]) -> Vec<sims_antics::v2::lint::LintDiagnostic> {
+        let paths: Vec<_> = files.iter().map(|f| self.0.join(f)).collect();
+        sims_antics::v2::lint::lint_v2_paths(&paths)
+            .expect("lint")
+            .0
+    }
+}
+
+impl Drop for TempPack {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn lint_resolves_imported_const_slot_strictly_by_module_not_unrelated_modules() {
+    let pack = TempPack::new(
+        "module-const-isolation",
+        &[
+            ("alpha.antics", "pub const SLOT = 7;\n"),
+            ("zeta.antics", "pub const SLOT = 8;\n"),
+            (
+                "user.antics",
+                r#"use crate::alpha::SLOT;
+
+object "Fable Module User" {
+    guid: 0x7E00_0931;
+    #[slot(6)]
+    state six: i16;
+    #[slot(7)]
+    state seven: i16;
+    #[slot(8)]
+    state unused_eight: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn bump() {
+        const IDX = if temp[0] == 1 { SLOT } else { 6 };
+        self.attr[IDX] += 1;
+        self.attr[IDX] += 1;
+    }
+}
+"#,
+            ),
+        ],
+    );
+
+    for (label, diags) in [
+        ("full pack", pack.lint()),
+        ("single file", pack.lint_files(&["user.antics"])),
+    ] {
+        let unused: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.rule == "unused_decl")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            unused,
+            vec!["state `unused_eight` is never used"],
+            "{label}: expected only slot 8 unused (alpha::SLOT == 7, not zeta::SLOT == 8), got {diags:#?}"
+        );
+    }
+}
+
+#[test]
+fn lint_resolves_template_alias_and_object_const_override() {
+    let pack = TempPack::new(
+        "template-alias-override",
+        &[
+            (
+                "base.antics",
+                r#"pub template BaseFixture {
+    const SLOT = 7;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn bump() {
+        const IDX = if temp[0] == 1 { SLOT } else { 6 };
+        self.attr[IDX] += 1;
+        self.attr[IDX] += 1;
+    }
+}
+"#,
+            ),
+            (
+                "aliased.antics",
+                r#"use crate::base::BaseFixture as Alias;
+
+object "Fable Aliased" from Alias {
+    guid: 0x7E00_0932;
+    #[slot(6)]
+    state six: i16;
+    #[slot(7)]
+    state seven: i16;
+}
+
+object "Fable Override" from Alias {
+    guid: 0x7E00_0933;
+    const SLOT = 8;
+    #[slot(6)]
+    state six: i16;
+    #[slot(7)]
+    state overridden_seven: i16;
+    #[slot(8)]
+    state eight: i16;
+}
+"#,
+            ),
+        ],
+    );
+
+    for (label, diags) in [
+        ("full pack", pack.lint()),
+        ("single file", pack.lint_files(&["aliased.antics"])),
+    ] {
+        let unused_states: Vec<&str> = diags
+            .iter()
+            .filter(|d| d.rule == "unused_decl" && d.message.starts_with("state `"))
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            unused_states,
+            vec!["state `overridden_seven` is never used"],
+            "{label}: aliased template should credit slot 7 on Fable Aliased and slot 8 (not 7) on Fable Override, got {diags:#?}"
+        );
+    }
+}
+
+#[test]
+fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
+    // 1. `fn probe(me: ObjectId)` lowers `me.attr[IDX]` to foreign `stack.attr`, so it must NOT
+    //    credit the owning object's `#[slot(7)] state alpha`.
+    let shadowed_me = r#"object "Fable Shadowed Me" {
+    guid: 0x7E00_0934;
+    #[slot(7)]
+    state alpha: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn probe(me: ObjectId) {
+        const IDX = if temp[0] == 1 { 7 } else { 8 };
+        me.attr[IDX] += 1;
+        me.attr[IDX] += 1;
+    }
+}"#;
+    sims_antics::v2::expand_v2_source_to_objects(
+        "shadowed_me.antics",
+        shadowed_me,
+        &PackResolverConfig::default(),
+    )
+    .expect("shadowed_me must expand cleanly");
+    let diags = sims_antics::v2::lint::lint_v2_source(shadowed_me, "shadowed_me.antics")
+        .expect("lint shadowed me");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("alpha")),
+        "foreign `me: ObjectId` parameter must not credit owning state `alpha`: {diags:#?}"
+    );
+
+    // 2. Uncalled top-level helper must NOT credit any object; called top-level helper credits
+    //    only the object that actually calls it.
+    let helper_scope = r#"fn unused_helper() {
+    const IDX = if temp[0] == 1 { 7 } else { 6 };
+    self.attr[IDX] += 1;
+    self.attr[IDX] += 1;
+}
+
+fn shared_helper() {
+    const IDX = if temp[0] == 1 { 9 } else { 8 };
+    self.attr[IDX] += 1;
+    self.attr[IDX] += 1;
+}
+
+object "Fable Caller" {
+    guid: 0x7E00_0935;
+    #[slot(7)]
+    state uncalled_seven: i16;
+    #[slot(9)]
+    state called_nine: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn run_it() {
+        shared_helper();
+    }
+}
+
+object "Fable Bystander" {
+    guid: 0x7E00_0936;
+    #[slot(9)]
+    state bystander_nine: i16;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn noop() {
+        temp[0] = 1;
+    }
+}
+"#;
+    sims_antics::v2::expand_v2_source_to_objects(
+        "helper_scope.antics",
+        helper_scope,
+        &PackResolverConfig::default(),
+    )
+    .expect("helper_scope must expand cleanly");
+    let diags = sims_antics::v2::lint::lint_v2_source(helper_scope, "helper_scope.antics")
+        .expect("lint helper scope");
+    let unused_states: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.rule == "unused_decl" && d.message.starts_with("state `"))
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        unused_states,
+        vec![
+            "state `uncalled_seven` is never used",
+            "state `bystander_nine` is never used",
+        ],
+        "expected only uncalled_seven and bystander_nine unused (not called_nine): {diags:#?}"
+    );
+}
+
+#[test]
+fn lint_credits_expression_guard_and_cast_enum_attr_index() {
+    let source = r#"enum SlotKind {
+    First = 6,
+    Second = 7,
+}
+
+object "Fable Guard And Cast" {
+    guid: 0x7E00_0937;
+    const GUARD_SLOT = 5;
+    #[slot(5)]
+    state guard_flag: i16;
+    #[slot(6)]
+    state first_slot: i16;
+    #[slot(7)]
+    state second_slot: i16;
+    #[slot(8)]
+    state unused_slot: i16;
+
+    interaction "Inspect" {
+        guard(sim) => self.attr[GUARD_SLOT] != 0;
+        run(sim) {
+            const IDX = if temp[0] == 1 { SlotKind::First } else { SlotKind::Second };
+            self.attr[IDX as i16] += 1;
+            self.attr[IDX as i16] += 1;
+        }
+    }
+}
+"#;
+    let diags = sims_antics::v2::lint::lint_v2_source(source, "guard_cast.antics")
+        .expect("lint guard cast");
+    let unused: Vec<&str> = diags
+        .iter()
+        .filter(|d| d.rule == "unused_decl")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        unused,
+        vec!["state `unused_slot` is never used"],
+        "expected guard_flag (expr guard) and first_slot/second_slot (enum cast) to lint clean: {diags:#?}"
+    );
+}

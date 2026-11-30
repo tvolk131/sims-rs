@@ -1929,8 +1929,9 @@ fn keep_joint_onto<T: Clone>(
 }
 
 /// Like [`keep_joint`], returning `(kept, rejected_singletons)`: only candidates that failed
-/// an individual 1-element trial are recorded in `rejected_singletons`, leaving candidates
-/// deferred by budget exhaustion unrejected so a later pass can still try them.
+/// an individual 1-element trial on their own (with no prior kept edits in the combination)
+/// are recorded in `rejected_singletons`, leaving budget-deferred candidates and combination
+/// failures unrejected so a later pass can retry them against the updated baseline.
 fn keep_joint_tracked<T: Clone>(
     fixes: &[T],
     ok: &dyn Fn(&[T]) -> bool,
@@ -1954,7 +1955,9 @@ fn keep_joint_tracked<T: Clone>(
             return;
         }
         if part.len() == 1 {
-            rejected.push(part[0].clone());
+            if kept.is_empty() {
+                rejected.push(part[0].clone());
+            }
         } else {
             let (a, b) = part.split_at(part.len() / 2);
             go(kept, rejected, a, ok, budget);
@@ -3309,7 +3312,7 @@ fn branch_line_units(line: &str) -> Option<Vec<BranchUnit>> {
     Some(out)
 }
 
-/// File-wide identifier inventory for [`const_branch_spellings`].
+/// File-wide identifier and parsed-statement inventory for [`const_branch_spellings`].
 struct BranchSymbols {
     used_idents: BTreeSet<String>,
     declared_consts: BTreeSet<String>,
@@ -3317,6 +3320,10 @@ struct BranchSymbols {
     /// `#[slot(N)] state name` slots whose field `name` is never referenced as `.name` in the
     /// file, so `lint` relies on literal `attr[N]` tokens to keep the state declaration used.
     unreferenced_state_slots: BTreeSet<i64>,
+    /// 1-based start lines of parsed `V2Stmt::If` statements (excludes comments, strings, raw).
+    if_lines: BTreeSet<usize>,
+    /// 1-based start lines of parsed `V2Stmt::Match` statements (excludes comments, strings, raw).
+    match_lines: BTreeSet<usize>,
 }
 
 impl BranchSymbols {
@@ -3357,8 +3364,15 @@ impl BranchSymbols {
         let mut declared_consts = BTreeSet::new();
         let mut declared_locals = BTreeSet::new();
         let mut unreferenced_state_slots = BTreeSet::new();
+        let mut if_lines = BTreeSet::new();
+        let mut match_lines = BTreeSet::new();
 
-        fn collect_stmts(stmts: &[V2Stmt], locals: &mut BTreeSet<String>) {
+        fn collect_stmts(
+            stmts: &[V2Stmt],
+            locals: &mut BTreeSet<String>,
+            if_lines: &mut BTreeSet<usize>,
+            match_lines: &mut BTreeSet<usize>,
+        ) {
             for s in stmts {
                 match s {
                     V2Stmt::Let { name, .. }
@@ -3375,10 +3389,16 @@ impl BranchSymbols {
                     } => {
                         locals.insert(ev.clone());
                     }
+                    V2Stmt::If { span, .. } => {
+                        if_lines.insert(span.line);
+                    }
+                    V2Stmt::Match { span, .. } => {
+                        match_lines.insert(span.line);
+                    }
                     _ => {}
                 }
                 for body in crate::v2::specialize::stmt_bodies(s) {
-                    collect_stmts(body, locals);
+                    collect_stmts(body, locals, if_lines, match_lines);
                 }
             }
         }
@@ -3387,6 +3407,8 @@ impl BranchSymbols {
             members: &[ObjectMember],
             declared_consts: &mut BTreeSet<String>,
             declared_locals: &mut BTreeSet<String>,
+            if_lines: &mut BTreeSet<usize>,
+            match_lines: &mut BTreeSet<usize>,
         ) {
             for m in members {
                 match m {
@@ -3408,20 +3430,20 @@ impl BranchSymbols {
                         for p in &f.params {
                             declared_locals.insert(p.name.clone());
                         }
-                        collect_stmts(&f.body, declared_locals);
+                        collect_stmts(&f.body, declared_locals, if_lines, match_lines);
                     }
                     ObjectMember::Tree(t) => {
                         for p in &t.params {
                             declared_locals.insert(p.name.clone());
                         }
-                        collect_stmts(&t.body, declared_locals);
+                        collect_stmts(&t.body, declared_locals, if_lines, match_lines);
                     }
                     ObjectMember::Init(b)
                     | ObjectMember::Main(b)
                     | ObjectMember::Load(b)
                     | ObjectMember::Reset(b)
                     | ObjectMember::Cleanup(b) => {
-                        collect_stmts(&b.body, declared_locals);
+                        collect_stmts(&b.body, declared_locals, if_lines, match_lines);
                     }
                     ObjectMember::Functional(f) => {
                         for p in &f.params {
@@ -3432,9 +3454,9 @@ impl BranchSymbols {
                             ..
                         }) = &f.guard
                         {
-                            collect_stmts(body, declared_locals);
+                            collect_stmts(body, declared_locals, if_lines, match_lines);
                         }
-                        collect_stmts(&f.body, declared_locals);
+                        collect_stmts(&f.body, declared_locals, if_lines, match_lines);
                     }
                     ObjectMember::Interaction(i) => {
                         if let Some(GuardDecl {
@@ -3442,9 +3464,9 @@ impl BranchSymbols {
                             ..
                         }) = &i.guard
                         {
-                            collect_stmts(body, declared_locals);
+                            collect_stmts(body, declared_locals, if_lines, match_lines);
                         }
-                        collect_stmts(&i.run_body, declared_locals);
+                        collect_stmts(&i.run_body, declared_locals, if_lines, match_lines);
                     }
                     _ => {}
                 }
@@ -3463,7 +3485,12 @@ impl BranchSymbols {
                     for p in &f.params {
                         declared_locals.insert(p.name.clone());
                     }
-                    collect_stmts(&f.body, &mut declared_locals);
+                    collect_stmts(
+                        &f.body,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
                 }
                 V2Item::Object(o) => {
                     for m in &o.members {
@@ -3475,10 +3502,22 @@ impl BranchSymbols {
                             unreferenced_state_slots.insert(i64::from(slot));
                         }
                     }
-                    add_members(&o.members, &mut declared_consts, &mut declared_locals);
+                    add_members(
+                        &o.members,
+                        &mut declared_consts,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
                 }
                 V2Item::Template(t) => {
-                    add_members(&t.members, &mut declared_consts, &mut declared_locals);
+                    add_members(
+                        &t.members,
+                        &mut declared_consts,
+                        &mut declared_locals,
+                        &mut if_lines,
+                        &mut match_lines,
+                    );
                 }
                 _ => {}
             }
@@ -3489,6 +3528,8 @@ impl BranchSymbols {
             declared_consts,
             declared_locals,
             unreferenced_state_slots,
+            if_lines,
+            match_lines,
         })
     }
 
@@ -3835,6 +3876,7 @@ fn anti_unify_bodies(bodies: &[&[String]], syms: &BranchSymbols) -> Option<AntiU
 fn partition_branch_arms(
     arm_bodies: &[Vec<String>],
     syms: &BranchSymbols,
+    is_match: bool,
 ) -> Option<(Vec<usize>, AntiUnified)> {
     let all_refs: Vec<&[String]> = arm_bodies.iter().map(Vec::as_slice).collect();
     if let Some(au) = anti_unify_bodies(&all_refs, syms) {
@@ -3892,7 +3934,17 @@ fn partition_branch_arms(
     }
 
     // All arms diverge: search from each seed, growing only with whole-group compatibility,
-    // and pick the largest valid yielding subset (ties broken by fewest unique holes).
+    // and pick the valid yielding subset with the highest rendered line savings (ties broken
+    // by fewest unique holes, then largest group).
+    let line_savings = |indices: &[usize]| -> isize {
+        let k = indices.len() as isize;
+        let l = arm_bodies[indices[0]].len() as isize;
+        if is_match {
+            k * (l + 1) - l
+        } else {
+            k * (l - 1) - l
+        }
+    };
     let mut best: Option<(Vec<usize>, AntiUnified)> = None;
     for (seed, seed_body) in arm_bodies.iter().enumerate() {
         let target_len = seed_body.len();
@@ -3914,12 +3966,20 @@ fn partition_branch_arms(
             }
         }
         if let Some(au) = cur_au {
+            let score = (
+                line_savings(&group),
+                std::cmp::Reverse(au.unique_values.len()),
+                group.len(),
+            );
             let better = match &best {
                 None => true,
                 Some((bg, bau)) => {
-                    group.len() > bg.len()
-                        || (group.len() == bg.len()
-                            && au.unique_values.len() < bau.unique_values.len())
+                    score
+                        > (
+                            line_savings(bg),
+                            std::cmp::Reverse(bau.unique_values.len()),
+                            bg.len(),
+                        )
                 }
             };
             if better {
@@ -3938,6 +3998,18 @@ fn format_const_tuple(items: &[&str]) -> String {
     }
 }
 
+/// Identifies one candidate branch occurrence by `(enclosing member scope, occurrence index
+/// of identical snippet within that scope, snippet text)`, so refusing one candidate never
+/// suppresses an identical branch in another function or another occurrence in the same scope.
+type ConstBranchKey = (String, usize, String);
+
+/// One candidate `const` branch-specialization rewrite together with its scoped refusal key.
+#[derive(Clone, Debug)]
+struct ConstBranchCandidate {
+    rewrite: Rewrite,
+    key: ConstBranchKey,
+}
+
 /// Outermost structurally isomorphic `if`/`else if`/`else` and `match` statements whose
 /// multi-line bodies (`>= 2` non-empty lines) differ only in compile-time constant operands
 /// (`Int`, `-Int`, `Bool`, `Str`, `Path`, capitalized `Table.entry`, or declared `const`/`sound`
@@ -3947,8 +4019,12 @@ fn format_const_tuple(items: &[&str]) -> String {
 /// Supports correlated multi-`const` tuples (deduplicating repeated holes), multi-arm `if`
 /// chains and `match` statements ending in `_`, and mixed yielding + diverging arms.
 /// Blocks already in `refused` are skipped so nested candidates inside their arms can still
-/// be tried on a later pass.
-fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
+/// be tried on a later pass. Only lines that start a parsed `V2Stmt::If` or `V2Stmt::Match`
+/// are considered, so commented-out blocks (including `/* ... */`) are never rewritten.
+fn const_branch_spellings(
+    text: &str,
+    refused: &BTreeSet<ConstBranchKey>,
+) -> Vec<ConstBranchCandidate> {
     let Some(mut syms) = BranchSymbols::collect(text) else {
         return Vec::new();
     };
@@ -3971,11 +4047,28 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
 
     let mut out = Vec::new();
     let mut arm_counter = 0usize;
+    let mut top_scope = String::new();
+    let mut member_scope = String::new();
+    let mut sub_scope = String::new();
+    let mut seen_in_scope: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i].trim_end_matches('\n');
         let indent = indent_of(line);
         let s = line.trim_start();
+        let line_no = i + 1;
+        if s.ends_with('{') && !s.starts_with("//") && !s.starts_with("/*") && !s.starts_with('*') {
+            if indent == 0 {
+                top_scope = s.to_owned();
+                member_scope.clear();
+                sub_scope.clear();
+            } else if indent == 4 {
+                member_scope = s.to_owned();
+                sub_scope.clear();
+            } else if indent == 8 && (s.starts_with("guard") || s.starts_with("run")) {
+                sub_scope = s.to_owned();
+            }
+        }
         if s == "raw {" || s == "dead_nodes {" {
             let close = format!("{}}}", " ".repeat(indent));
             i += 1;
@@ -3985,11 +4078,13 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
             i += 1;
             continue;
         }
+        let current_scope = format!("{top_scope}::{member_scope}::{sub_scope}");
 
         // Case 1: `if cond { ... } [else if ... { ... }] else { ... }`
-        if let Some(first_cond) = s
-            .strip_prefix("if ")
-            .and_then(|rest| rest.strip_suffix(" {"))
+        if syms.if_lines.contains(&line_no)
+            && let Some(first_cond) = s
+                .strip_prefix("if ")
+                .and_then(|rest| rest.strip_suffix(" {"))
             && !first_cond.starts_with("let ")
             && !slice_has_comment(first_cond)
             && !first_cond.contains(['{', '}'])
@@ -4044,7 +4139,17 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
                 && spans.len() >= 2
             {
                 let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
-                if !refused.contains(&text[starts[i]..close_end]) {
+                let snippet = text[starts[i]..close_end].to_owned();
+                let occ = {
+                    let entry = seen_in_scope
+                        .entry((current_scope.clone(), snippet.clone()))
+                        .or_insert(0);
+                    let n = *entry;
+                    *entry += 1;
+                    n
+                };
+                let key = (current_scope.clone(), occ, snippet);
+                if !refused.contains(&key) {
                     let body_indent = indent + 4;
                     let arm_bodies: Vec<Vec<String>> = spans
                         .iter()
@@ -4055,7 +4160,7 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
                                 .collect()
                         })
                         .collect();
-                    if let Some((yielding, au)) = partition_branch_arms(&arm_bodies, &syms) {
+                    if let Some((yielding, au)) = partition_branch_arms(&arm_bodies, &syms, false) {
                         let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
                         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
                         let binding = format_const_tuple(&name_refs);
@@ -4129,9 +4234,12 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
 
                         let orig_lines = end - i + 1;
                         if orig_lines >= rewritten.len() + 2 {
-                            out.push(Rewrite {
-                                range: starts[i]..close_end,
-                                text: rewritten.join("\n"),
+                            out.push(ConstBranchCandidate {
+                                rewrite: Rewrite {
+                                    range: starts[i]..close_end,
+                                    text: rewritten.join("\n"),
+                                },
+                                key,
                             });
                             i = end + 1;
                             continue;
@@ -4142,9 +4250,10 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
         }
 
         // Case 2: `match scrutinee { pat => ... _ => ... }`
-        if let Some(scrutinee) = s
-            .strip_prefix("match ")
-            .and_then(|rest| rest.strip_suffix(" {"))
+        if syms.match_lines.contains(&line_no)
+            && let Some(scrutinee) = s
+                .strip_prefix("match ")
+                .and_then(|rest| rest.strip_suffix(" {"))
             && !slice_has_comment(scrutinee)
             && !scrutinee.contains(['{', '}'])
         {
@@ -4164,7 +4273,17 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
             };
             if let Some(end) = end {
                 let close_end = starts[end] + lines[end].trim_end_matches('\n').len();
-                if !refused.contains(&text[starts[i]..close_end]) {
+                let snippet = text[starts[i]..close_end].to_owned();
+                let occ = {
+                    let entry = seen_in_scope
+                        .entry((current_scope.clone(), snippet.clone()))
+                        .or_insert(0);
+                    let n = *entry;
+                    *entry += 1;
+                    n
+                };
+                let key = (current_scope, occ, snippet);
+                if !refused.contains(&key) {
                     let arm_indent = indent + 4;
                     let mut pats: Vec<String> = Vec::new();
                     let mut arm_bodies: Vec<Vec<String>> = Vec::new();
@@ -4242,7 +4361,8 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
                     if valid
                         && pats.len() >= 2
                         && pats.last().is_some_and(|p| p == "_")
-                        && let Some((yielding, au)) = partition_branch_arms(&arm_bodies, &syms)
+                        && let Some((yielding, au)) =
+                            partition_branch_arms(&arm_bodies, &syms, true)
                     {
                         let names = syms.alloc_names(&au.arg_keys, &mut arm_counter);
                         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -4299,9 +4419,12 @@ fn const_branch_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite
 
                         let orig_lines = end - i + 1;
                         if orig_lines >= rewritten.len() + 2 {
-                            out.push(Rewrite {
-                                range: starts[i]..close_end,
-                                text: rewritten.join("\n"),
+                            out.push(ConstBranchCandidate {
+                                rewrite: Rewrite {
+                                    range: starts[i]..close_end,
+                                    text: rewritten.join("\n"),
+                                },
+                                key,
                             });
                             i = end + 1;
                             continue;
@@ -7195,9 +7318,9 @@ impl Model {
         }
         // Structurally isomorphic multi-line `if`/`else if`/`else` and `match` arms differing
         // only in compile-time constants -> `const` branch specialization + one unified body,
-        // outermost first, byte-verified. Only confirmed failing singletons are recorded in
-        // `const_refused`, so candidates deferred by budget exhaustion can still compete on a
-        // later pass.
+        // outermost first, byte-verified. Only confirmed standalone failing singletons (keyed by
+        // enclosing scope + per-scope occurrence + snippet) are recorded in `const_refused`,
+        // so budget-deferred candidates and combination failures can still compete on a later pass.
         let mut const_refused = BTreeSet::new();
         for _ in 0..CONST_BRANCH_PASSES {
             let folds = const_branch_spellings(&text, &const_refused);
@@ -7205,18 +7328,22 @@ impl Model {
                 break;
             }
             let base = text.clone();
-            let ok = |f: &[Rewrite]| same(&apply_rewrites(&base, f));
+            let ok = |f: &[ConstBranchCandidate]| {
+                let rws: Vec<Rewrite> = f.iter().map(|c| c.rewrite.clone()).collect();
+                same(&apply_rewrites(&base, &rws))
+            };
             let (kept, rejected) = keep_joint_tracked(&folds, &ok, POLISH_CONST_BRANCH_BUILDS);
             let mut added_refused = false;
             for r in &rejected {
-                if const_refused.insert(text[r.range.clone()].to_owned()) {
+                if const_refused.insert(r.key.clone()) {
                     added_refused = true;
                 }
             }
             if kept.is_empty() && !added_refused {
                 break;
             }
-            text = apply_rewrites(&text, &kept);
+            let kept_rewrites: Vec<Rewrite> = kept.into_iter().map(|c| c.rewrite).collect();
+            text = apply_rewrites(&text, &kept_rewrites);
         }
         let grouped = group_imports(&text);
         if grouped != text && same(&grouped) {
@@ -16707,7 +16834,8 @@ object \"V2.10 Callee Wait Verify\" {
 "#;
         let rewrites = const_branch_spellings(src, &BTreeSet::new());
         assert_eq!(rewrites.len(), 1, "{rewrites:?}");
-        let out = apply_rewrites(src, &rewrites);
+        let rws: Vec<Rewrite> = rewrites.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
         // Hole 0 `(10, 30)` is used both as `adult: 10` AND positionally `temp[1] = 10`, so it
         // falls back to `ARM_1_A`; hole 1 `(20, 40)` is unanimously `child:` -> `CHILD`.
         assert!(out.contains("const (ARM_1_A, CHILD) = "), "{out}");
@@ -16732,7 +16860,8 @@ object \"V2.10 Callee Wait Verify\" {
 "#;
         let rewrites2 = const_branch_spellings(src2, &BTreeSet::new());
         assert_eq!(rewrites2.len(), 1, "{rewrites2:?}");
-        let out2 = apply_rewrites(src2, &rewrites2);
+        let rws2: Vec<Rewrite> = rewrites2.into_iter().map(|c| c.rewrite).collect();
+        let out2 = apply_rewrites(src2, &rws2);
         assert!(out2.contains("const (ADULT_2, CHILD) = "), "{out2}");
     }
 
@@ -16801,6 +16930,24 @@ object \"V2.10 Callee Wait Verify\" {
     }
 }
 "#,
+            // Qualifying `if` inside a multiline `/* ... */` block comment must never be rewritten.
+            r#"object "Fable Block Comment" {
+    guid: 0x7E00_092A;
+    #[bhav(id = 4300, locals = 0)]
+    fn f() {
+        /*
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+        */
+        temp[0] = 0;
+    }
+}
+"#,
         ];
         for (idx, src) in cases.iter().enumerate() {
             let r = const_branch_spellings(src, &BTreeSet::new());
@@ -16833,7 +16980,8 @@ object \"V2.10 Callee Wait Verify\" {
 "#;
         let r = const_branch_spellings(src, &BTreeSet::new());
         assert_eq!(r.len(), 1, "{r:?}");
-        let out = apply_rewrites(src, &r);
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
         assert!(
             out.contains("const (ARM_1_A, ARM_1_B, ARM_1_C) = if temp[0] == 1 {")
                 && out.contains("} else {\n            return false;\n        };"),
@@ -16868,7 +17016,7 @@ object \"V2.10 Callee Wait Verify\" {
         let first = const_branch_spellings(nested, &BTreeSet::new());
         assert_eq!(first.len(), 1);
         let mut refused = BTreeSet::new();
-        refused.insert(nested[first[0].range.clone()].to_owned());
+        refused.insert(first[0].key.clone());
         let second = const_branch_spellings(nested, &refused);
         assert_eq!(
             second.len(),
@@ -16878,7 +17026,7 @@ object \"V2.10 Callee Wait Verify\" {
     }
 
     #[test]
-    fn keep_joint_tracked_defers_untested_candidates_instead_of_refusing_them() {
+    fn keep_joint_tracked_defers_untested_candidates_and_combination_failures() {
         // 32 candidates: 0..16 fail individually, 16..32 succeed together and individually.
         let items: Vec<usize> = (0..32).collect();
         let ok = |slice: &[usize]| slice.iter().all(|&x| x >= 16);
@@ -16904,6 +17052,66 @@ object \"V2.10 Callee Wait Verify\" {
             "all 16 valid candidates must survive budget exhaustion on the failing prefix"
         );
         assert_eq!(refused, (0..16).collect::<BTreeSet<_>>());
+
+        // Combination failure: candidate 1 fails when combined with already-kept candidate 0, so
+        // pass 1 keeps [0] and must NOT permanently reject [1] while `kept` is non-empty.
+        let (kept_comb, rejected_comb) =
+            keep_joint_tracked(&[0usize, 1], &|s| s == [0], POLISH_CONST_BRANCH_BUILDS);
+        assert_eq!(kept_comb, vec![0]);
+        assert!(
+            rejected_comb.is_empty(),
+            "combination failure with non-empty `kept` must not enter permanent refusals"
+        );
+    }
+
+    #[test]
+    fn const_branch_spellings_scopes_refusals_by_function_and_occurrence() {
+        let src = r#"object "Fable Scoped Refusal" {
+    guid: 0x7E00_092B;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn first() {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+
+    #[bhav(id = 4301, locals = 0)]
+    fn second() {
+        if temp[0] == 1 {
+            temp[1] = 10;
+            temp[2] = 20;
+        } else {
+            temp[1] = 30;
+            temp[2] = 40;
+        }
+    }
+}
+"#;
+        let all = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(all.len(), 3, "{all:?}");
+        // All three keys must be distinct even though their snippet texts are byte-identical.
+        let keys: BTreeSet<_> = all.iter().map(|c| c.key.clone()).collect();
+        assert_eq!(keys.len(), 3);
+        // Refusing only the first occurrence in `first()` leaves the second occurrence in `first()`
+        // and the occurrence in `second()` untouched.
+        let mut refused = BTreeSet::new();
+        refused.insert(all[0].key.clone());
+        let after = const_branch_spellings(src, &refused);
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert_eq!(after[0].key, all[1].key);
+        assert_eq!(after[1].key, all[2].key);
     }
 
     #[test]
@@ -16941,7 +17149,8 @@ object \"V2.10 Callee Wait Verify\" {
 "#;
         let r = const_branch_spellings(src, &BTreeSet::new());
         assert_eq!(r.len(), 1, "{r:?}");
-        let out = apply_rewrites(src, &r);
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
         assert!(
             out.contains("const (ARM_1_A, ARM_1_B) = match temp[0] {")
                 && out.contains("0 => (1, 1),")
@@ -16950,6 +17159,65 @@ object \"V2.10 Callee Wait Verify\" {
             "{out}"
         );
         // Must compile to identical bytes as `src`.
+        let orig = compile_source(src);
+        let rewritten = compile_source(&out);
+        assert_eq!(orig.bytes, rewritten.bytes);
+    }
+
+    #[test]
+    fn const_branch_spellings_ranks_all_diverging_partitions_by_rendered_line_savings() {
+        // Five diverging match arms: three 2-line arms (saves 7 lines) vs two 8-line arms
+        // (saves 10 lines). Ranking by rendered line savings must pick the two 8-line arms.
+        let src = r#"object "Fable Match Savings" {
+    guid: 0x7E00_092C;
+
+    #[bhav(id = 4300, locals = 0)]
+    fn dispatch() -> bool {
+        match temp[0] {
+            0 => {
+                temp[1] = 10;
+                return true;
+            }
+            1 => {
+                temp[1] = 20;
+                return true;
+            }
+            2 => {
+                temp[1] = 30;
+                return true;
+            }
+            3 => {
+                temp[2] = 100;
+                temp[3] = 100;
+                temp[4] = 100;
+                temp[5] = 100;
+                temp[6] = 100;
+                temp[2] += 1;
+                temp[7] = 100;
+                return true;
+            }
+            _ => {
+                temp[2] = 200;
+                temp[3] = 200;
+                temp[4] = 200;
+                temp[5] = 200;
+                temp[6] = 200;
+                temp[2] += 1;
+                temp[7] = 200;
+                return true;
+            }
+        }
+    }
+}
+"#;
+        let r = const_branch_spellings(src, &BTreeSet::new());
+        assert_eq!(r.len(), 1, "{r:?}");
+        let rws: Vec<Rewrite> = r.into_iter().map(|c| c.rewrite).collect();
+        let out = apply_rewrites(src, &rws);
+        assert!(
+            out.contains("3 => 100,") && out.contains("_ => 200,"),
+            "expected the two 8-line arms (saving 10 lines) to beat the three 2-line arms (saving 7):\n{out}"
+        );
         let orig = compile_source(src);
         let rewritten = compile_source(&out);
         assert_eq!(orig.bytes, rewritten.bytes);

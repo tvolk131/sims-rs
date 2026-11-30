@@ -368,7 +368,6 @@ fn lint_v2_sources_inner(
             .bcon_paths
             .extend(bcon_path_reads(input, ast, tokens));
     }
-    symbols.add_specialized_attrs(&parsed);
 
     let mut out = Vec::new();
     for (input, ast, tokens) in &parsed {
@@ -386,6 +385,15 @@ fn lint_v2_sources_inner(
                 .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
                 .collect()
         });
+        let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+            .as_ref()
+            .map(|objects| {
+                objects
+                    .iter()
+                    .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let compiled: Option<Vec<crate::compile::CompiledObject>> = expanded.and_then(|objects| {
             objects
                 .into_iter()
@@ -413,6 +421,7 @@ fn lint_v2_sources_inner(
             states: file_states(ast),
             body_scope: None,
             frames,
+            self_attr_indices,
             object: None,
             object_template: None,
             foreign_template: false,
@@ -1119,11 +1128,6 @@ struct Symbols {
     template_fns: BTreeMap<String, BTreeSet<String>>,
     /// Literal `attr[N]` indices (from raw tokens and `raw { }` blocks).
     attr_indices: BTreeSet<i64>,
-    /// Post-expansion `self.attr[idx]` / owning-object `me.attr[idx]` slot uses resolved per
-    /// scope (`object:<file>:Name`, `template:Name`, or `module`), including `const`-specialized
-    /// literal and named-constant indices. Foreign receivers (`stack_obj.attr[...]`) are never
-    /// credited to an object's `state` slots.
-    specialized_attr_indices: BTreeMap<String, BTreeSet<i64>>,
     /// Identifier-like words in `raw { }` code (not its comments or strings), less the
     /// names a block declares as its own `.air` constants: lowering resolves every other
     /// v2 `const` a raw block names.
@@ -1259,225 +1263,6 @@ impl Symbols {
                     add_members(&t.members, self);
                 }
                 _ => {}
-            }
-        }
-    }
-
-    /// Populates [`Self::specialized_attr_indices`] from post-expansion ASTs across the file set,
-    /// scoping each object/template separately, crediting only owning-object receivers (`self` or
-    /// `me` in object/inherit trees, never foreign `stack_obj`), and resolving both integer
-    /// literals and in-scope `const` / enum indices.
-    fn add_specialized_attrs(
-        &mut self,
-        parsed: &[(&LintInput, V2File, Vec<crate::v2::lexer::Token>)],
-    ) {
-        // Gather pack-wide `pub const` and template-member `const` values for cross-file /
-        // template-inherited constant index resolution.
-        let mut pub_consts: BTreeMap<String, i64> = BTreeMap::new();
-        let mut template_consts: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
-        let mut pub_enums: BTreeMap<(String, String), i64> = BTreeMap::new();
-        for (_, ast, _) in parsed {
-            for item in &ast.items {
-                match item {
-                    V2Item::Const(c) if c.is_pub => {
-                        pub_consts.insert(c.name.clone(), c.value);
-                    }
-                    V2Item::Enum(e) if e.is_pub => {
-                        for v in &e.variants {
-                            pub_enums.insert((e.name.clone(), v.name.clone()), i64::from(v.value));
-                        }
-                    }
-                    V2Item::Template(t) => {
-                        let entry = template_consts.entry(t.name.clone()).or_default();
-                        for m in &t.members {
-                            if let ObjectMember::Const(c) = m {
-                                entry.insert(c.name.clone(), c.value);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        fn record_stmts(
-            stmts: &[V2Stmt],
-            me_is_object: bool,
-            consts: &BTreeMap<String, i64>,
-            enums: &BTreeMap<(String, String), i64>,
-            out: &mut BTreeSet<i64>,
-        ) {
-            for s in stmts {
-                for e in crate::v2::specialize::stmt_exprs(s) {
-                    crate::v2::specialize::visit_expr(e, &mut |x| {
-                        let V2Expr::Index { base, index, .. } = x else {
-                            return;
-                        };
-                        let owns_attr = match base.as_ref() {
-                            V2Expr::Field {
-                                base: recv, field, ..
-                            } if field == "attr" => match recv.as_ref() {
-                                V2Expr::Ident(_, r) if r == "self" => true,
-                                V2Expr::Ident(_, r) if r == "me" => me_is_object,
-                                _ => false,
-                            },
-                            _ => false,
-                        };
-                        if !owns_attr {
-                            return;
-                        }
-                        let resolved = match index.as_ref() {
-                            V2Expr::Int(_, n) => Some(*n),
-                            V2Expr::Ident(_, name) => consts.get(name).copied(),
-                            V2Expr::Path(_, segs) if segs.len() == 2 => {
-                                enums.get(&(segs[0].clone(), segs[1].clone())).copied()
-                            }
-                            _ => None,
-                        };
-                        if let Some(n) = resolved {
-                            out.insert(n);
-                        }
-                    });
-                }
-                for body in crate::v2::specialize::stmt_bodies(s) {
-                    record_stmts(body, me_is_object, consts, enums, out);
-                }
-            }
-        }
-
-        fn record_members(
-            members: &[ObjectMember],
-            base_consts: &BTreeMap<String, i64>,
-            base_enums: &BTreeMap<(String, String), i64>,
-            out: &mut BTreeSet<i64>,
-        ) {
-            let mut consts = base_consts.clone();
-            let mut enums = base_enums.clone();
-            for m in members {
-                match m {
-                    ObjectMember::Const(c) => {
-                        consts.insert(c.name.clone(), c.value);
-                    }
-                    ObjectMember::Enum(e) => {
-                        for v in &e.variants {
-                            enums.insert((e.name.clone(), v.name.clone()), i64::from(v.value));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for m in members {
-                match m {
-                    ObjectMember::Fn(f) => {
-                        let me_obj = !f.params.iter().any(|p| p.ty == V2Type::Sim);
-                        record_stmts(&f.body, me_obj, &consts, &enums, out);
-                    }
-                    ObjectMember::Tree(t) => {
-                        let me_obj = t.sim_binding.is_none();
-                        record_stmts(&t.body, me_obj, &consts, &enums, out);
-                    }
-                    ObjectMember::Init(b)
-                    | ObjectMember::Main(b)
-                    | ObjectMember::Load(b)
-                    | ObjectMember::Reset(b)
-                    | ObjectMember::Cleanup(b) => {
-                        record_stmts(&b.body, true, &consts, &enums, out);
-                    }
-                    ObjectMember::Functional(f) => {
-                        if let Some(GuardDecl {
-                            kind: GuardBody::Block(body),
-                            ..
-                        }) = &f.guard
-                        {
-                            record_stmts(body, false, &consts, &enums, out);
-                        }
-                        record_stmts(&f.body, false, &consts, &enums, out);
-                    }
-                    ObjectMember::Interaction(i) => {
-                        if let Some(GuardDecl {
-                            kind: GuardBody::Block(body),
-                            ..
-                        }) = &i.guard
-                        {
-                            record_stmts(body, false, &consts, &enums, out);
-                        }
-                        record_stmts(&i.run_body, false, &consts, &enums, out);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        for (input, ast, _) in parsed {
-            let mut file_consts = BTreeMap::new();
-            let mut file_enums = BTreeMap::new();
-            for u in &ast.uses {
-                for item in &u.items {
-                    if item.name == "*" {
-                        file_consts.extend(pub_consts.iter().map(|(k, &v)| (k.clone(), v)));
-                        file_enums.extend(
-                            pub_enums
-                                .iter()
-                                .map(|((e, v), &val)| ((e.clone(), v.clone()), val)),
-                        );
-                    } else {
-                        let local = item.alias.as_deref().unwrap_or(&item.name);
-                        if let Some(&v) = pub_consts.get(&item.name) {
-                            file_consts.insert(local.to_owned(), v);
-                        }
-                        for ((e, v), &val) in &pub_enums {
-                            if e == &item.name {
-                                file_enums.insert((local.to_owned(), v.clone()), val);
-                            }
-                        }
-                    }
-                }
-            }
-            for item in &ast.items {
-                match item {
-                    V2Item::Const(c) => {
-                        file_consts.insert(c.name.clone(), c.value);
-                    }
-                    V2Item::Enum(e) => {
-                        for v in &e.variants {
-                            file_enums.insert((e.name.clone(), v.name.clone()), i64::from(v.value));
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            for item in &ast.items {
-                match item {
-                    V2Item::Fn(f) => {
-                        let me_obj = !f.params.iter().any(|p| p.ty == V2Type::Sim);
-                        let out = self
-                            .specialized_attr_indices
-                            .entry("module".to_owned())
-                            .or_default();
-                        record_stmts(&f.body, me_obj, &file_consts, &file_enums, out);
-                    }
-                    V2Item::Template(t) => {
-                        let out = self
-                            .specialized_attr_indices
-                            .entry(format!("template:{}", t.name))
-                            .or_default();
-                        record_members(&t.members, &file_consts, &file_enums, out);
-                    }
-                    V2Item::Object(o) => {
-                        let mut consts = file_consts.clone();
-                        if let Some((tpl, _)) = &o.from_template
-                            && let Some(tc) = template_consts.get(tpl)
-                        {
-                            consts.extend(tc.iter().map(|(k, &v)| (k.clone(), v)));
-                        }
-                        let out = self
-                            .specialized_attr_indices
-                            .entry(format!("object:{}:{}", input.name, o.name))
-                            .or_default();
-                        record_members(&o.members, &consts, &file_enums, out);
-                    }
-                    _ => {}
-                }
             }
         }
     }
@@ -2092,6 +1877,9 @@ struct FileLinter<'a> {
     /// The lowered `.air` frames of each object the file expands to, by object name
     /// (`None` when the file does not expand on its own).
     frames: Option<BTreeMap<String, Vec<AirFrame>>>,
+    /// Compiler-resolved owning-object `self.attr[idx]` / object-tree `me.attr[idx]` slot
+    /// numbers for each expanded object in this file, by object name.
+    self_attr_indices: BTreeMap<String, BTreeSet<i64>>,
     /// The object being linted.
     object: Option<String>,
     /// The template it is built `from`, if any.
@@ -3316,22 +3104,10 @@ impl FileLinter<'_> {
                             let slot = i64::from(n);
                             self.symbols.attr_indices.contains(&slot)
                                 || self.object.as_ref().is_some_and(|o| {
-                                    self.symbols
-                                        .specialized_attr_indices
-                                        .get(&format!("object:{}:{}", self.file, o))
+                                    self.self_attr_indices
+                                        .get(o)
                                         .is_some_and(|set| set.contains(&slot))
                                 })
-                                || self.object_template.as_ref().is_some_and(|t| {
-                                    self.symbols
-                                        .specialized_attr_indices
-                                        .get(&format!("template:{t}"))
-                                        .is_some_and(|set| set.contains(&slot))
-                                })
-                                || self
-                                    .symbols
-                                    .specialized_attr_indices
-                                    .get("module")
-                                    .is_some_and(|set| set.contains(&slot))
                         });
                     if !used && !s.name.starts_with('_') {
                         self.emit(

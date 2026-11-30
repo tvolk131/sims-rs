@@ -6,10 +6,12 @@
 - **Scope:**
   - `crates/sims-antics/src/v2/decompile.rs` (`const_branch_spellings`, `keep_joint_tracked`,
     and helpers wired into `Model::polish`, plus unit tests);
-  - `crates/sims-antics/src/v2/lint.rs` (per-scope expanded-AST `self.attr[idx]` /
-    owning-object `me.attr[idx]` index recording in `Symbols::add_specialized_attrs`,
-    resolving integer literals, in-scope `const`s, and enum variants while never crediting
-    foreign `stack_obj.attr[...]` or cross-object accesses);
+  - `crates/sims-antics/src/v2/lower/{mod,object,lvalue}.rs` & `crates/sims-antics/src/v2/lint.rs`
+    (diagnostic-only `ExpandedV2Object::self_attr_indices` recorded at the compiler's two
+    owning-object `self.attr[..]` / object-tree `me.attr[..]` lowering sites and consumed
+    per-object by `FileLinter` so `unused_decl` reflects exact module resolution, template
+    aliases/overrides, receiver shadowing, expression guards, constant casts, and helper
+    reachability with zero changes to compiler output);
   - new `crates/sims-antics/tests/integration/v2_10_const_branch_specialization.rs`.
 - **Track:** Track 8 / Track 9 (lifter readability polish + lint soundness).
 - **Builds on:**
@@ -40,12 +42,14 @@ engine (`crates/sims-antics/src/v2/specialize.rs`) expanded at block close in `p
 
 One small lint soundness gap was found in `lint.rs`: `Symbols` previously only recorded
 literal `attr[Int]` indices from the unexpanded token stream, so accessing a `#[slot(N)] state`
-via `const IDX = ...; me.attr[IDX]` (with either integer literals or named constants) could
-emit a false `unused_decl` warning. Recording post-expansion `self.attr[idx]` / owning-object
-`me.attr[idx]` indices per object/template/module scope in `Symbols::add_specialized_attrs`
-(resolving literals, in-scope `const`s, and enum variants while never crediting foreign
-`stack_obj.attr[...]` or cross-object accesses) closes that gap without changing compilation
-or existing warnings.
+via `const IDX = ...; self.attr[IDX]` (with integer literals, imported/template-overridden
+constants, enum casts, or expression guards) could emit a false `unused_decl` warning.
+Recording diagnostic-only `self_attr_indices` on `ExpandedV2Object` at the compiler's two
+owning-object `self.attr[..]` / object-tree `me.attr[..]` lowering sites in `lower/lvalue.rs`
+(never read by lowering or compilation) and consulting it per object in `FileLinter` closes
+that gap with exact compiler resolution (module imports, template aliases/overrides, `me`
+parameter shadowing, expression guards, constant-index evaluation, and called-helper
+reachability) while keeping generated `.air` and IFF bytes 100% untouched.
 
 ### Pre-change corpus census (1,191 objects, behavioral + strict)
 
@@ -75,14 +79,18 @@ showed:
 `polish_raw_builtins`, `collapse_else_if`, guard-chain/nested-`if` collapse, and `match`
 reconstruction, and before `group_imports`), over up to `CONST_BRANCH_PASSES = 3` rounds
 gated by `keep_joint_tracked` (`POLISH_CONST_BRANCH_BUILDS = 24`) against exact
-`recompiled.iff_bytes` (only confirmed failing singletons are recorded in `const_refused`,
-so candidates deferred by budget exhaustion still compete on a later pass):
+`recompiled.iff_bytes` (only confirmed standalone failing singletons, keyed by enclosing
+scope + per-scope occurrence + snippet, are recorded in `const_refused`, so budget-deferred
+candidates and combination failures still compete on a later pass):
 
 1. **Constructs covered:**
    - `if cond { ... } [else if ... { ... }] else { ... }` (2+ arms, no `if let`), and
-   - `match scrutinee { ... _ => ... }` (2+ arms ending in wildcard `_`).
+   - `match scrutinee { ... _ => ... }` (2+ arms ending in wildcard `_`), gated on parsed
+     `V2Stmt::If` / `V2Stmt::Match` start lines so commented-out blocks (`/* ... */`) are
+     never touched.
    - Both all-yielding arms and mixed yielding (`>= 2` isomorphic arms) + diverging arms
-     (`return`, `break`, `continue`, `panic!()`).
+     (`return`, `break`, `continue`, `panic!()`), ranking all-diverging subsets by rendered
+     line savings before breaking ties by hole count.
 2. **Operand anti-unification & hole deduplication:**
    - Each arm line is lexed into UTF-8 byte spans grouped into atomic compile-time operands
      (`-Int`, `A::B(::C)*`, `Upper.field`, `Int`, `Bool`, `Str`, and non-local declared
@@ -123,16 +131,16 @@ so candidates deferred by budget exhaustion still compete on a later pass):
 - **Backwards compatibility (`522c60a7a` baseline):**
   - `open-pack/`: 100% byte-identical FAR/IFF/WAV output, `sims-antics lint --deny-warnings open-pack` = `0` warnings.
   - All 2,382 existing v2.8 lifts (`lift-v2-8-final-{beh,strict}`): `0` diffs across all 2,382 files.
-- **Full 1,191-object relift (before vs after, across all 26,205 trees):**
+- **Full 1,191-object relift (before vs after, across all 26,206 trees):**
 
 | Metric | Behavioral (before -> after) | Strict (before -> after) |
 | --- | --- | --- |
 | Objects lifted / errors | 1,191 / 0 | 1,191 / 0 |
-| `Identical` / `Equivalent` / `Inconclusive` / `Different` | 1,153 / 6,393 / 18,659 / **0** (0 per-file verdict diffs) | 4,808 / 2,738 / 18,659 / **0** (0 per-file verdict diffs) |
+| `Identical` / `Equivalent` / `Inconclusive` / `Omitted` / `Different` | 1,153 / 6,393 / 18,659 / 1 / **0** (0 per-file verdict diffs) | 4,808 / 2,738 / 18,659 / 1 / **0** (0 per-file verdict diffs) |
 | `raw { }` blocks | 2,716 -> 2,716 (0 regressions) | 13,243 -> 13,243 (0 regressions) |
-| Total lines | 872,937 -> 858,499 (**-14,438**, -1.65%) | 930,209 -> 925,844 (**-4,365**, -0.47%) |
-| Objects improved | 402 | 309 |
-| `const ... = if` bindings | 1,557 -> 2,423 (**+866**) | 1,022 -> 1,556 (**+534**) |
+| Total lines | 872,937 -> 858,182 (**-14,755**, -1.69%) | 930,209 -> 925,766 (**-4,443**, -0.48%) |
+| Objects improved | 402 | 308 |
+| `const ... = if` bindings | 1,557 -> 2,427 (**+870**) | 1,022 -> 1,554 (**+532**) |
 | `const ... = match` bindings | 0 -> 212 (**+212**) | 0 -> 46 (**+46**) |
-| `sims-antics fmt --check` on changed objects | 402 / 402 canonical (0 failures) | 309 / 309 canonical (0 failures) |
+| `sims-antics fmt --check` on changed objects | 402 / 402 canonical (0 failures) | 308 / 308 canonical (0 failures) |
 | `sims-antics lint` delta on changed objects | **0** regressions, 3 improvements | **0** regressions |

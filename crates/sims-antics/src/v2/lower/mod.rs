@@ -87,6 +87,11 @@ pub struct ExpandedV2Object {
     /// FWAV chunks that share another declaration's sound name, as `(id, placeholder, name)`:
     /// the manifest carries the unique placeholder, and the compiled FWAV gets `name` back.
     pub shared_sound_names: Vec<(u16, String, String)>,
+    /// Attribute slot numbers of this object read or written through `self.attr[..]` (or
+    /// object-tree `me.attr[..]`) during lowering, after module/template resolution,
+    /// constant-index evaluation, and `const` specialization. Diagnostic-only metadata for
+    /// `lint`; never read by lowering or compilation.
+    pub(crate) self_attr_indices: BTreeSet<i64>,
 }
 
 /// One extra catalog variant of an object: the primary OBJD with these words replaced.
@@ -416,6 +421,9 @@ struct ObjectEnv<'a> {
     /// A finished tree keeps its layout: it may read a frame word another tree's call left
     /// there (`local[N]`, a raw block), so no tree of the object may change its frame.
     saw_keep_layout: Cell<bool>,
+    /// Diagnostic-only record of owning-object `self.attr[idx]` / object-tree `me.attr[idx]`
+    /// indices lowered for this object (see [`ExpandedV2Object::self_attr_indices`]).
+    self_attr_indices: RefCell<BTreeSet<i64>>,
     local_fns: BTreeMap<String, (String, FnDecl)>,
     /// Object/template-local enums by short name -> canonical key.
     local_enums: BTreeMap<String, String>,
