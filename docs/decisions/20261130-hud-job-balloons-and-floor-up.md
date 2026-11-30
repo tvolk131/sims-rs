@@ -153,12 +153,15 @@ before the text is laid out.
 
 - **The job balloon's text is rebuilt on each frame** from the person's
   current job. The original builds it once, at the press. The two differ
-  only if the job changes while the balloon is open.
+  only if the job changes while the balloon is open. Since resolved:
+  `20261130-hud-residuals-polish.md`.
 - **Community lots** give the job panel other offsets (`0x52f418`).
-  Those offsets are not ported.
+  Those offsets are not ported. Since resolved: they are by language,
+  not by lot (`20261130-hud-residuals-polish.md`).
 - **The skill labels overlap the career and salary gadgets** at x 93 to
   97. The port gives that overlap to the labels; the original's order of
-  hit-testing there was not traced.
+  hit-testing there was not traced. Since resolved: the gadgets are on
+  top (`20261130-hud-residuals-polish.md`).
 - **The viewer's HUD** (`sims-viewer`) keeps its own help-press check,
   without the expanded-Live guard of Decision 1. It is outside this
   change. Since synced: `20261130-pie-head-and-lighting-parity.md`.
@@ -168,4 +171,5 @@ before the text is laid out.
   directly.
 - **The article's scrollbar:** whether the original's text pane has one
   at all was not traced. The port keeps it, and it now draws the vertical
-  cells too.
+  cells too. Since resolved: it has none
+  (`20261130-hud-residuals-polish.md`).

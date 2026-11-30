@@ -117,7 +117,7 @@ impl Game {
         self.dirty = false;
         self.restore_dirty_on_quit_cancel = false;
         self.pending_after_save_note = None;
-        self.edge_scroll_rem = [0, 0];
+        self.edge_scroll_rem = None;
         self.camera_pan = None;
         self.camera_pan_moved = false;
         // A new world's objects are new people: loading destroys the old

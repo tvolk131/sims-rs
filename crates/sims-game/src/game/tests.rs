@@ -1245,6 +1245,45 @@ fn enter_and_a_double_click_toggle_the_follow_and_scrolling_ends_it() {
     assert_eq!(game.followed(), Some(person));
     let _ = game.apply(Move::Scroll([8, 0]));
     assert_eq!(game.followed(), None);
+    // So does edge scrolling: its start ends it (`0x4d4b06` ->
+    // `0x4d53f7`), before the view has moved a whole pixel and whether or
+    // not it can move that way.
+    game.set_followed(Some(person));
+    game.hud.controls.options.play.edge_scrolling = true;
+    game.hover([400, 2]);
+    assert_eq!(game.followed(), Some(person));
+    assert!(game.edge_scroll(1));
+    assert_eq!(game.followed(), None);
+    // The scroll under way leaves a follow taken up again alone; it is
+    // only the start that ends it.
+    game.set_followed(Some(person));
+    let _ = game.edge_scroll(16_000);
+    let _ = game.edge_scroll(16_000);
+    assert_eq!(game.followed(), Some(person));
+    // Out of the band the scroll ends, and the next one starts again.
+    game.hover([400, 300]);
+    assert!(!game.edge_scroll(16_000));
+    game.hover([400, 2]);
+    assert!(game.edge_scroll(1));
+    assert_eq!(game.followed(), None);
+    // So does a pause in the ticks (a drag, a shell window in front).
+    game.set_followed(Some(person));
+    game.end_edge_scroll();
+    assert!(game.edge_scroll(1));
+    assert_eq!(game.followed(), None);
+    // The co-op lobby holds the scroll, and with it the follow's end.
+    game.set_followed(Some(person));
+    game.end_edge_scroll();
+    game.open_coop_lobby(None);
+    assert!(!game.is_edge_scrolling(false));
+    assert!(!game.edge_scroll(16_000));
+    assert_eq!(game.followed(), Some(person));
+    game.close_coop_lobby();
+    assert!(game.is_edge_scrolling(false));
+    assert!(game.edge_scroll(1));
+    assert_eq!(game.followed(), None);
+    game.hover([400, 300]);
+    game.hud.controls.options.play.edge_scrolling = false;
     // A followed person who is gone is no longer followed.
     game.set_followed(Some(u16::MAX));
     game.follow_camera();

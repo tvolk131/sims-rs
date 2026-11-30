@@ -51,6 +51,12 @@ impl Game {
         if matches!(command, Move::Scroll(_)) {
             self.set_followed(None);
         }
+        self.move_camera(command)
+    }
+
+    /// [`Game::apply`] without the follow's end, for an edge scroll that
+    /// is already under way.
+    pub(super) fn move_camera(&mut self, command: Move) -> bool {
         let cancelled_pan = self.camera_pan.take().is_some();
         let cleared_roof = matches!(command, Move::Walls(_)) && self.roof_view;
         if cleared_roof {

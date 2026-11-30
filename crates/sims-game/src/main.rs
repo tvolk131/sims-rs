@@ -1761,6 +1761,9 @@ impl App {
                     || shell.travel_dialog_open()
         );
         if shell_modal_open {
+            if let Some(game) = self.session.game_mut() {
+                game.end_edge_scroll();
+            }
             let mut redraw = match &mut self.session {
                 Session::Shell(shell) => shell.tick_shell(clock_us),
                 Session::Standalone { .. } | Session::Starting(_) => false,
@@ -1804,7 +1807,12 @@ impl App {
         self.wake_clock.finish(now, Instant::now(), capped);
         let asking_now = game.asking().is_some() || game.asking_special_panel().is_some();
         let mut redraw = ran > 0 || (!waited && asking_now);
-        let scrolled = self.drag.is_none() && game.edge_scroll(clock_us);
+        let scrolled = if self.drag.is_none() {
+            game.edge_scroll(clock_us)
+        } else {
+            game.end_edge_scroll();
+            false
+        };
         let pie_anim = game.pie_animating();
         let ui_anim = game.ui_animating();
         let panning = game.take_camera_pan_moved() || game.camera_panning();
@@ -2421,6 +2429,8 @@ impl ApplicationHandler for App {
                         Key::Named(NamedKey::ArrowDown) => game.help_key(HelpKey::Down),
                         Key::Named(NamedKey::PageUp) => game.help_key(HelpKey::PageUp),
                         Key::Named(NamedKey::PageDown) => game.help_key(HelpKey::PageDown),
+                        Key::Named(NamedKey::Home) => game.help_key(HelpKey::Home),
+                        Key::Named(NamedKey::End) => game.help_key(HelpKey::End),
                         Key::Named(NamedKey::Enter) if !event.repeat => {
                             game.dialog_confirm_key(sims_game::hud::DialogKey::Enter)
                                 .redraw

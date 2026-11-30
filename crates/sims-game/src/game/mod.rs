@@ -574,8 +574,10 @@ pub struct Game {
     /// carried across `edge_scroll` ticks so straight-edge (`562.5` px/s,
     /// `0x4d499d`, `0x4d4a06`, `0x4d4839`, `0x4d4946`) and corner-capped
     /// (`0x4d4ab5`) scroll speeds are completely independent of event-loop
-    /// wakeup splitting.
-    edge_scroll_rem: [i128; 2],
+    /// wakeup splitting. `None` while the pointer is not scrolling the
+    /// view: the original's scroll mode (`[+4]`), whose start ends the
+    /// follow (`0x4d53f7`).
+    edge_scroll_rem: Option<[i128; 2]>,
     canvas: Canvas,
     lot_cache: sims_render::LotCache,
     /// The pointed object and what moves for now, kept from frame to

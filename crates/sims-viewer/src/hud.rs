@@ -58,6 +58,9 @@ pub struct Hud {
     /// The dialog the world waits on, until it is answered here.
     message: Option<Message>,
     dialog: Option<dialog::Layout>,
+    /// The job as it stood when the open job gadget's balloon was
+    /// pressed, which the balloon keeps showing (`0x530af1`).
+    job_help: Option<hud::JobHelpPress>,
 }
 
 impl Hud {
@@ -180,6 +183,7 @@ impl Hud {
             items: Vec::new(),
             message,
             dialog: None,
+            job_help: None,
         })
     }
 
@@ -246,6 +250,9 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
+        if let Some(press) = &self.job_help {
+            press.pin(&mut self.items);
+        }
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         let balloon_guids: Vec<u32> = hud::balloon_objects(&self.items).collect();
         for guid in balloon_guids {
@@ -444,6 +451,10 @@ impl Hud {
         };
         let before = self.controls;
         self.controls.apply(&command);
+        // A job gadget's balloon is filled once, at the press (`0x530af1`).
+        if let Command::Help(_) = command {
+            self.job_help = hud::JobHelpPress::take(self.controls.help, &snapshot);
+        }
         (view, self.controls != before)
     }
 }

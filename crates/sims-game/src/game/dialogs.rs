@@ -588,24 +588,14 @@ impl Game {
     /// `0x4d25b6..0x4d25c7` -> `0x4d45f3` -> `0x4d4709..0x4d4ade`) and the
     /// pointer rests within the 32-pixel windowed edge band of the house
     /// viewport in any mode with no modal dialog or pie menu open. Returns
-    /// whether the camera moved.
+    /// whether the camera moved or the follow ended.
     pub fn edge_scroll(&mut self, elapsed_us: u64) -> bool {
-        if !self.hud.controls.options.play.edge_scrolling
-            || self.hud.has_ui_dialog()
-            || self.help_dialog().is_some()
-            || self.lot.asking().is_some()
-            || self.lot.asking_special_panel().is_some()
-            || self.shop_dialog.is_open()
-            || self.book_dialog.is_open()
-            || self.phonebook_dialog.is_open()
-            || self.hud.menu.is_some()
-            || self.cheat_console_open()
-        {
-            self.edge_scroll_rem = [0, 0];
+        if self.edge_scroll_blocked() {
+            self.edge_scroll_rem = None;
             return false;
         }
         let Some([px, py]) = self.pointer else {
-            self.edge_scroll_rem = [0, 0];
+            self.edge_scroll_rem = None;
             return false;
         };
         // `0x4d45c8` -> `0x4d4843`: subtract the expanded HUD strip height so
@@ -617,7 +607,7 @@ impl Game {
         // (`0x20`) edge scroll band inside the house viewport.
         const EDGE: i32 = 32;
         if w <= EDGE * 2 || h <= EDGE * 2 || px < 0 || py < 0 || px >= w || py >= h {
-            self.edge_scroll_rem = [0, 0];
+            self.edge_scroll_rem = None;
             return false;
         }
         let dir_x: i128 = if px < EDGE {
@@ -634,12 +624,26 @@ impl Game {
         } else {
             0
         };
-        if dir_x == 0 || dir_x * self.edge_scroll_rem[0] < 0 {
-            self.edge_scroll_rem[0] = 0;
+        if dir_x == 0 && dir_y == 0 {
+            self.edge_scroll_rem = None;
+            return false;
         }
-        if dir_y == 0 || dir_y * self.edge_scroll_rem[1] < 0 {
-            self.edge_scroll_rem[1] = 0;
+        // `0x4d4b06` -> `0x4d53f7`: entering the scroll mode ends the follow,
+        // once, before any whole pixel has moved; the steps after it leave
+        // the follow alone.
+        let started = self.edge_scroll_rem.is_none();
+        let unfollowed = started && self.followed.is_some();
+        if started {
+            self.set_followed(None);
         }
+        let mut rem = self.edge_scroll_rem.unwrap_or_default();
+        if dir_x == 0 || dir_x * rem[0] < 0 {
+            rem[0] = 0;
+        }
+        if dir_y == 0 || dir_y * rem[1] < 0 {
+            rem[1] = 0;
+        }
+        self.edge_scroll_rem = Some(rem);
         // `0x4d4440`: `[esi + 0x60] = -562.5` px/s and `[esi + 0x64] = 562.5` px/s.
         // Straight edges (`0x4d4839`, `0x4d4946`, `0x4d499d`, `0x4d4a06`) scroll
         // at 562.5 px/s = 9 / 16_000 px/us exactly. Corners (`0x4d4893`,
@@ -647,8 +651,8 @@ impl Game {
         // `0x4d4ab0..0x4d4ad8` (`0x4d4ab5`) to magnitude 562.5 px/s
         // (`(1125 / sqrt(5), 562.5 / sqrt(5))` px/s). `0x4d50ef..0x4d5160` caps
         // each step at 100 ms and skips movement when `dt == 0`.
-        if elapsed_us == 0 || (dir_x == 0 && dir_y == 0) {
-            return false;
+        if elapsed_us == 0 {
+            return unfollowed;
         }
         const SCALE: i128 = 16_000_000_000;
         const STRAIGHT_PER_US: i128 = 9_000_000; // 562.5 px/s exactly
@@ -660,19 +664,44 @@ impl Game {
             (STRAIGHT_PER_US, STRAIGHT_PER_US)
         };
         let dt_us = i128::from(elapsed_us.min(100_000));
-        let acc_x = self.edge_scroll_rem[0] + dir_x * dt_us * rate_x;
-        let acc_y = self.edge_scroll_rem[1] + dir_y * dt_us * rate_y;
+        let acc_x = rem[0] + dir_x * dt_us * rate_x;
+        let acc_y = rem[1] + dir_y * dt_us * rate_y;
         let dx = (acc_x / SCALE) as i32;
         let dy = (acc_y / SCALE) as i32;
-        self.edge_scroll_rem = [acc_x % SCALE, acc_y % SCALE];
+        self.edge_scroll_rem = Some([acc_x % SCALE, acc_y % SCALE]);
         if dx == 0 && dy == 0 {
-            return false;
+            return unfollowed;
         }
-        let moved = self.apply(Move::Scroll([dx, dy]));
+        let moved = self.move_camera(Move::Scroll([dx, dy]));
         if moved && let Some(point) = self.pointer {
             let _ = self.refresh_mode_hover(point);
         }
-        moved
+        moved || unfollowed
+    }
+
+    /// Whether edge scrolling is off or something in front of the lot holds
+    /// it: a dialog, the help reader, the pie menu, the cheat console, the
+    /// co-op lobby or the destination picker.
+    pub(super) fn edge_scroll_blocked(&self) -> bool {
+        !self.hud.controls.options.play.edge_scrolling
+            || self.hud.has_ui_dialog()
+            || self.help_dialog().is_some()
+            || self.lot.asking().is_some()
+            || self.lot.asking_special_panel().is_some()
+            || self.shop_dialog.is_open()
+            || self.book_dialog.is_open()
+            || self.phonebook_dialog.is_open()
+            || self.hud.menu.is_some()
+            || self.cheat_console_open()
+            || self.coop_lobby.is_open()
+            || self.destination_picker.is_some()
+    }
+
+    /// Ends the scroll mode while the edge scroll is not run (a drag, or a
+    /// shell window in front), so the next one starts afresh and ends the
+    /// follow again (`0x4d53f7`).
+    pub fn end_edge_scroll(&mut self) {
+        self.edge_scroll_rem = None;
     }
 
     /// Refreshes Buy/Build hover previews (including held furniture in Build

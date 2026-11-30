@@ -24,7 +24,7 @@ impl Game {
         dialog.open();
         self.hud.dismiss_help();
         self.camera_pan = None;
-        self.edge_scroll_rem = [0, 0];
+        self.edge_scroll_rem = None;
         self.pace.restart();
         Outcome::redraw()
     }
@@ -37,9 +37,9 @@ impl Game {
     }
 
     pub fn help_key(&mut self, key: Key) -> bool {
-        self.help_dialog.as_mut().is_some_and(|dialog| {
-            dialog.is_open() && dialog.key(key, self.view.size, &self.hud.art)
-        })
+        self.help_dialog
+            .as_mut()
+            .is_some_and(|dialog| dialog.is_open() && dialog.key(key))
     }
 
     pub fn help_wheel(&mut self, delta: f64) -> bool {
