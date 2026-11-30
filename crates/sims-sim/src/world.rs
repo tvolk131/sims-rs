@@ -1481,6 +1481,40 @@ impl World {
         self.highest_freed = 0;
     }
 
+    /// Gives the lot the instance lists a read in the running game leaves:
+    /// one for every type in `types` and every type that has one already.
+    /// The original keeps the lists in its registry by definition
+    /// (`+0x70`), and a load's clear deletes the objects without dropping
+    /// the lists (0x44279a), so they belong to the game and outlive lots.
+    /// The read then appends each object it makes to its type's list
+    /// (0x445857), in the order it makes them, which is the registration
+    /// order ([`World::order`]). The objects in `stripped` the read does
+    /// not make.
+    pub fn reread_instance_lists(
+        &mut self,
+        types: impl IntoIterator<Item = u32>,
+        stripped: &[u16],
+    ) {
+        let mut lists: BTreeMap<u32, Vec<u16>> = self
+            .instances
+            .keys()
+            .copied()
+            .chain(types)
+            .map(|guid| (guid, Vec::new()))
+            .collect();
+        for &id in &self.order {
+            if stripped.contains(&id) {
+                continue;
+            }
+            if let Some(object) = self.objects.get(&id)
+                && let Some(list) = lists.get_mut(&object.guid)
+            {
+                list.push(id);
+            }
+        }
+        self.instances = lists;
+    }
+
     /// The canonical encoding: postcard, which writes fields in declaration
     /// order, integers as little-endian varints, floats as their raw bits,
     /// and maps in key order. It is the same on every platform, and it is

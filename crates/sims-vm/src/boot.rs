@@ -817,6 +817,24 @@ impl Lot {
         crate::objects::raise_action_serial(&mut self.world, &[]);
     }
 
+    /// Gives the lot the instance lists of the types in `types`, for a lot
+    /// loaded from a save in a running game whose earlier play asked for
+    /// those types' instances (Set To Next mode 4). The original keeps the
+    /// lists in the game, not the lot ([`World::reread_instance_lists`]): a
+    /// load appends the objects it reads to them, in registration order,
+    /// where a list made afresh holds them in ID order. A trip does not
+    /// carry them yet ([`crate::travel`] loads each lot with lists made
+    /// afresh), so a host replaying a recording of the original across a
+    /// trip names the types here. A recording shows them only by what its
+    /// scripts pick.
+    ///
+    /// Call it on the lot as loaded, before its first step: the lists are
+    /// built from the registration order, where an object made since the
+    /// load sits at the head, not after the objects the load read.
+    pub fn hold_instance_lists(&mut self, types: &[u32]) {
+        self.world.reread_instance_lists(types.iter().copied(), &[]);
+    }
+
     /// Records `trip` as the trip a script asked for with Generic Sims Call
     /// 17 ([`World::trip_request`]), for a lot loaded from a save taken
     /// after the call wrote its tokens and before the departure carried it
@@ -2233,6 +2251,58 @@ impl Lot {
         // refreshing the selected Sim's family-friends cache on non-residential
         // lots (and global 9's family on residential lots).
         interpreter.refresh_family_panel(&mut world);
+        self.world = world;
+        Ok(sounds.into_inner())
+    }
+
+    /// Refreshes the animator of the person `person` between steps, at the
+    /// lot's tick count, as the original's interface does with 0x58da12
+    /// and 0 (deselecting a Sim, putting an interface marker in its head;
+    /// [`Interpreter::refresh_animator`]). The refresh can end a clip a
+    /// step early and so move the person's next script a tick earlier,
+    /// which changes the lot.
+    ///
+    /// This is for a host replaying a recording of the original that made
+    /// such a refresh from interface code not ported (Scenario 4's
+    /// seg4a, docs/decisions/20261129-scenario4-goth-night-parity.md); a
+    /// host of its own play has no use for it. A refresh that fails
+    /// changes nothing, as for [`Lot::queue_interaction`]. The sounds the
+    /// refresh's clip events play are returned, as [`Lot::select`]'s are.
+    pub fn refresh_animator(&mut self, person: u16) -> Result<Vec<crate::SoundEvent>, OrderError> {
+        self.ready()?;
+        if self
+            .world
+            .objects
+            .get(&person)
+            .is_none_or(|object| object.person.is_none())
+        {
+            return Err(OrderError::Refused(crate::Fault {
+                object: person,
+                at: None,
+                trap: crate::fault::Trap::Invalid(format!(
+                    "object {person} is not a person on the lot"
+                )),
+            }));
+        }
+        let sounds = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        interpreter
+            .refresh_animator(&mut world, person)
+            .map_err(|trap| {
+                OrderError::Refused(crate::Fault {
+                    object: person,
+                    at: None,
+                    trap,
+                })
+            })?;
         self.world = world;
         Ok(sounds.into_inner())
     }
