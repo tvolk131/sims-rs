@@ -2348,6 +2348,14 @@ impl<'a> TreeLowerer<'a> {
                             if fname == "set_dynamic_sprite" {
                                 return self.lower_set_dynamic_sprite(args, *span);
                             }
+                            // `expr(a > b, pad4: 0xNN);`: the padded comparison's node, both
+                            // exits on to the next statement (as `if expr(..) {}`).
+                            if fname == "expr" {
+                                let cmp = self.format_padded_compare(args, *span)?;
+                                self.line(format!("if {cmp} {{"));
+                                self.line("}".to_owned());
+                                return Ok(());
+                            }
                             if let Some(prim) = self.format_prim_builtin(fname, args, *span)? {
                                 if matches!(fname.as_str(), "inc_lt" | "dec_gt") {
                                     self.line(format!("if {prim} {{"));

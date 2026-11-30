@@ -1070,8 +1070,10 @@ impl<'a> TreeLowerer<'a> {
                             | "dialog"
                             | "route_to"
                             | "snap"
-                    ) || (matches!(fname.as_str(), "create_object" | "find_best_object")
-                        && !self.user_callable_named(callee, *span)?)
+                    ) || (matches!(
+                        fname.as_str(),
+                        "create_object" | "find_best_object" | "expr"
+                    ) && !self.user_callable_named(callee, *span)?)
                     {
                         let tmp = self.fresh("call");
                         self.line(format!("let {tmp} = 0;"));

@@ -169,13 +169,13 @@ fn lower_module_on_stack(module: &Module) -> Result<LoweredModule> {
                     }
                     table_entries.push(StringEntry::with_comment(&entry.text, &entry.comment));
                 }
-                let chunk = StringTableChunk::new(
-                    *b"STR#",
-                    decl.id,
-                    &decl.label,
-                    StringFormat::Localized,
-                    table_entries,
-                );
+                let format = if decl.mac_resource {
+                    StringFormat::MacResource
+                } else {
+                    StringFormat::Localized
+                };
+                let chunk =
+                    StringTableChunk::new(*b"STR#", decl.id, &decl.label, format, table_entries);
                 if strings.insert(chunk.id, chunk).is_some() {
                     return Err(Error::at(
                         decl.span,

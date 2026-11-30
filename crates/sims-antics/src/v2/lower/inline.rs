@@ -722,6 +722,7 @@ impl<'a> TreeLowerer<'a> {
                     | "route_to"
                     | "snap"
                     | "find_best_object"
+                    | "expr"
             )
         {
             return Ok(None);

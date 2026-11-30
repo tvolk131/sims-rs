@@ -405,6 +405,58 @@ impl<'a> TreeLowerer<'a> {
         })
     }
 
+    /// `expr(a > b, pad4: 0xNN)`: the comparison `a > b` as one Expression node whose operand
+    /// byte 4 holds `0xNN`. No primitive reads that byte (`canonicalize_primitive_operands`),
+    /// so it changes nothing the comparison does; a tree lifted from a shipped object keeps it to
+    /// encode byte for byte. Both operands must be plain (one operand each, no node before the
+    /// comparison), and the `.air` `pad(4: ..)` clause refuses a byte that would change nothing.
+    pub(super) fn format_padded_compare(&mut self, args: &[CallArg], span: Span) -> Result<String> {
+        const USAGE: &str = "expr(<a> <op> <b>, pad4: 0xNN) takes one comparison of two plain \
+                             operands ('==', '!=', '<', '<=', '>', '>=' or 'flag_test') and its \
+                             operand byte 4";
+        // Bytes 0-3 and 5-7 hold the operands and the operator: only byte 4 is free.
+        let (rest, pad) = self.split_pad_args("expr", args, &[0, 1, 2, 3, 5, 6, 7])?;
+        let [arg] = rest.as_slice() else {
+            return Err(Error::at(span, USAGE));
+        };
+        if arg.name.is_some() {
+            return Err(Error::at(arg.span, USAGE));
+        }
+        let V2Expr::Binary {
+            span: cmp_span,
+            lhs,
+            op:
+                op @ (V2BinOp::Eq
+                | V2BinOp::Ne
+                | V2BinOp::Lt
+                | V2BinOp::Le
+                | V2BinOp::Gt
+                | V2BinOp::Ge
+                | V2BinOp::FlagTest),
+            rhs,
+        } = &arg.value
+        else {
+            return Err(Error::at(arg.span, USAGE));
+        };
+        if pad.is_empty() {
+            return Err(Error::at(
+                span,
+                "expr(..) without 'pad4:' is the comparison itself: write it without 'expr'",
+            ));
+        }
+        for side in [lhs, rhs] {
+            if !self.is_pure_single_operand(side) {
+                return Err(Error::at(
+                    side.span(),
+                    "expr(..) compares two plain operands: a value that needs its own nodes \
+                     goes in a 'let' first",
+                ));
+            }
+        }
+        let (l, r) = self.lower_cmp_operands(lhs, *op, rhs, *cmp_span)?;
+        Ok(format!("expr({l} {} {r}){pad}", cmp_op_str(*op)))
+    }
+
     /// Tries to lower a boolean condition into a single `.air` `Condition` string (no `&&`/`||`).
     pub(super) fn try_lower_simple_air_cond(&mut self, expr: &V2Expr) -> Result<Option<String>> {
         match expr {
@@ -506,6 +558,14 @@ impl<'a> TreeLowerer<'a> {
                             return Ok(Some(self.format_alter_budget(args, *span, false, true)?));
                         }
                         "dialog" => return Ok(Some(self.format_dialog(args, *span)?)),
+                        "expr"
+                            if self
+                                .env
+                                .lookup_fn(&self.owner_module, fname, self.in_object_scope)
+                                .is_none() =>
+                        {
+                            return Ok(Some(self.format_padded_compare(args, *span)?));
+                        }
                         "route_to" => {
                             return Ok(Some(self.format_slot_prim("route_to", args, *span)?));
                         }
