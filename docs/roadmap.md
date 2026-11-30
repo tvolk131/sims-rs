@@ -2700,6 +2700,28 @@ Progress:
       | `lot96-vendor-1046` | frame 99.41% → 99.43%, surface 99.83% → 99.88%: the box matches pixel for pixel |
       | lot 26, after the outfit | the 53×14 leave-out over the sign is gone; shares unchanged |
       | `pet-groceries` | re-pinned hash; the box matches but falls inside the pause notice's left-out box |
+  - Batch 39:
+    - #574 runs the Needs panel's trend arrows on the interface's clock
+      and replays the recorded frame schedules, panel presses and pie
+      menu. Ten scenes raise floors, no floor drops, two more scenes
+      (lot 21, near 2 and `pie-open-a`) take new hashes with the same
+      shares, the other 16 scenes keep their hashes, and the help window
+      stays at 0 differing pixels. Across the 17 scenes showing the
+      Needs panel (136 scored needs), differing arrows drop from 60 to
+      41:
+
+      | scene | frame | panel |
+      |---|---:|---:|
+      | lot 21, near | 99.87% → 99.88% | 99.96% → 99.98% |
+      | lot 26, after the outfit | 99.80% → 99.81% | 99.59% → 99.60% |
+      | `night-interior-1` | 99.67% | 99.81% → 99.82% |
+      | `panel-needs-exact` | 99.12% → 99.14% | 99.79% → 99.87% |
+      | `pet-dog-near-1` | 97.55% → 97.56% | 99.39% → 99.44% |
+      | `pet-dog-near-3` | 97.65% | 99.38% → 99.39% |
+      | `pet-kneel` | 99.56% → 99.57% | 99.66% |
+      | `pet-kitchen` | 99.44% | 99.92% → 99.94% |
+      | `pet-groceries` | 99.60% → 99.61% | 99.23% → 99.28% |
+      | `pet-plate` | 99.37% | 99.33% → 99.35% |
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5863,6 +5885,93 @@ through their public interfaces only; the simulation never depends on it.
       The indexed-tree object now writes its classic table, and its trees
       that read it are proven.
   - **Follow-ups:** see Next.
+- **Done (Batch 39 — callers dropping callees' `inherit` first, `#[pad4]`
+  assignments, lint scoping, and the needs trend on the interface's clock,
+  #573–#574):**
+  - **Callee `inherit`, `#[pad4]` assignments and two lint gaps (Tracks 8
+    and 9, #573,
+    `docs/decisions/20261130-antics-callee-inherit-and-pad4-assign.md`):**
+    - **Lifter ladder (`Plan::drop_callee_inherit`):** sits between
+      `unmerge` and `drop_wave3` in strict mode only (in behavioral mode
+      it saved nothing and cost 11 tables and desks 3 statements each).
+      An unproven caller writes its `inherit` callees in their own
+      context before giving up its own spellings. It is tentative once
+      per caller — if the caller is still unproven a round later, each
+      callee that no proven caller needs gets its context back — and a
+      caller waits for the next build when another caller or the
+      callee's own ladder already took that context in the same round.
+    - **`#[pad4(0xNN)] a = b;`** (`ast`, `attrs`, `parser`,
+      `lower/stmt.rs`): the assignment form of `expr(.., pad4:)`,
+      writing one Expression node with unread byte 4 set across every
+      assignment operator and bracketed targets (`scope(22, 0)`).
+      Refused for byte 0 or >255, non-assignments, multi-node
+      assignments, and local or `stack_obj` targets. The lifter emits it
+      for padded assignments when pads are kept and PR I-4 spellings are
+      on; `fmt` keeps the attribute on the assignment's line. Corrects
+      #571: `dialog(kind: 6, ..)` was already spelled, and the clothing
+      racks' padded assignments were what turned those trees raw.
+    - **Lint (`src/v2/lint.rs`):** closes both #571 blind spots.
+      `dialog_local_slot_mismatch` and the unused-`let` check now map
+      `0xa1` → `o` and `0xd5` → `'` on `$Local:N` / `$TimeLocal:N`
+      tokens. Call checks are scoped per object (top-level functions,
+      imports, object members and extended template members), so a
+      helper named `expr` in another object or an unrelated template no
+      longer hides the builtin; the no-yield check stays file-set wide
+      where scope is unknown (aliased or glob template imports) and
+      inside template bodies.
+    - **Measurements:** all 2,382 v2.8 lifts and the open pack build the
+      same bytes as `main` (`ac3eb4e34`). A full relift of all 1,191
+      installed objects has 0 DIFFERENT and unchanged identical,
+      equivalent and inconclusive counts:
+
+      | metric | `main` | #573 |
+      |---|---:|---:|
+      | strict raw statements | 27,144 | 17,011 |
+      | strict raw trees | 1,166 | 1,165 |
+      | behavioral raw statements | 3,008 | 2,996 |
+
+      Strict: 931 objects better, 244 unchanged, 16 worse; behavioral: 2
+      better, none worse. #571's 8 objects drop 300 → 33 (against 263
+      before #571), the three clothing racks drop 46/45/48 → 29/28/31,
+      and the strict lifts write 6,101 `#[pad4(..)]` assignments in 946
+      objects.
+  - **The needs trend on the interface's clock, and the live panel's
+    clock (Game parity wave, #574,
+    `docs/decisions/20261130-needs-trend-interface-clock-and-panel-clock.md`):**
+    - **Interface clock (`sims_ui::interface_clock`, `0x6e54e0`):**
+      ticked once per pass (`0x5d5e49` → `0x473509`), moving at most
+      2000 ms a tick (`MAX_STEP_MS`). The needs pacer, arrow fades and
+      HUD wakeups (`peek`) all read it.
+    - **Needs button press (`0x51d694`):** pressing it in live mode
+      points the bars and samples at once (`NeedsTrend::open_panel`),
+      and the next frame samples again for flag 1 (`0x4ceceb(1)`).
+      Switching to Needs without a press does neither.
+    - **Open pie menu (measured, not traced):** while a pie menu is
+      open, the live panel's update is held (no sampling, pointing,
+      redraw or wakeup for a held sample), while the bars keep drawing
+      and fading and the interface clock keeps ticking.
+    - **Arrow ownership:** drawn arrows belong to the selection the last
+      live-panel update (or press) pointed the bars at. A still frame
+      shows them only for that selection; hiding them for one still
+      frame (strip closed) does not lose them.
+    - **Ratchet replay:** runs `Game::interface_frame` at each capture's
+      recorded frames with recorded panel presses (`Input::Panel`) and
+      pie menu (`Input::Menu`), applying inputs before the frame
+      (model C). Legs without recorded frame schedules run no interface
+      passes; stopping at update T leaves the same state as running
+      straight through; a scene's strip goes back before the replay
+      continues; and scenes check the recorded panel rather than
+      pressing panel buttons.
+    - **Live panel clock:** traced from the 0xdb minute signal
+      (`0x46d3a2` / `0x46d4d3` → `0x40760d` → `0x4f65bf` → flag 0x2000 →
+      `0x4ce81c` → strip `+0x170`). The port already writes 10:29 at
+      `panel-house`, matching the capture's globals at that tick,
+      closing the Scenario 4 panel-clock residual with no code change
+      (panel floor stays 99.99%).
+    - New API: `sims_ui::interface_clock` (`InterfaceClock`,
+      `MAX_STEP_MS`), `Hud::interface_frame`, `Game::interface_frame`.
+      No format changes.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5923,11 +6032,14 @@ through their public interfaces only; the simulation never depends on it.
       mode. Checking them in a ratchet scene needs a recording that notes
       the pointer, and checking the tints' pixels needs a capture with
       person words 68, 74 or 84 set.
-    - The need bars' trend arrows in the still frames (#537): the ratchet
-      draws still frames with no presentation clock, earlier HUD samples
-      or fade phase, so the arrows differ (62, 18 and 62 pixels on the lot
-      96 frames, 45 on the return-home frame). Revisit if a replay can
-      supply the presentation times, selections and motive samples.
+    - The need bars' trend arrows on legs without recorded frames (#537,
+      #574): #574 ported the interface clock and recorded-frame replay
+      for legs with recorded frames, but lot 96 and the home leg after
+      the portal have no frame schedules in their captures, so they run
+      no interface passes (62, 18 and 62 pixels on the lot 96 frames, 45
+      on the return-home frame; the default schedule would gain up to
+      +0.04 panel on lot 96 but lose 0.03 on the home scene, where the
+      Help System question was answered in real time).
     - Community visits (#537): the Build rectangle keeps five corner
       pixels different on the last community frame. (Batch 32, #553,
       gates the keyboard mode shortcuts.) `+0x64` is computed from a
@@ -5972,9 +6084,28 @@ through their public interfaces only; the simulation never depends on it.
         checked; the sound kind still fails the tick;
       - the lot 69 scenes (#568): walkers' phases (`pet-dog-near-1`
         people 2.97%; interpolation was tried again and lowered every
-        scene), the trend arrows still frames do not draw, one- or
-        two-step RGB565 noise across the person in the kitchen scenes,
-        and the selection marker's spin phase;
+        scene), one- or two-step RGB565 noise across the person in the
+        kitchen scenes, and the selection marker's spin phase;
+      - the needs trend arrows (#574; 41 of 136 scored needs still differ
+        across the 17 Needs-panel scenes):
+        - the pets' second bar set (`+0x134`): ours keeps one;
+          `pet-dog-near-1` now matches, while `pet-dog-near-3` still
+          differs on one need with five lit arrows and one more by a fade
+          step;
+        - the pie menu's modal loop, to replace the measured hold:
+          `pie-open-a` still differs on three needs from pre-press sample
+          ordering (a trend of 0 sets settle `+0xdd`, cleared only when
+          the bar stops drawing);
+        - frame schedules for lot 96 and the home leg after the portal;
+        - co-op snapshot restores keep the live panel's needs histories
+          and bars, so a reused object ID after restore can carry a
+          trend;
+        - press clock ordering: whether the Needs press (`0x51d694`)
+          comes after that pass's clock tick (`0x5d5e49`) is untraced
+          (press fades start up to one frame's step earlier if so);
+        - one arrow off on `night-interior-1` (one need) and
+          `panel-needs-exact` (two needs) by one slot or fade step;
+        - real-time play is not checked against a real-time capture;
       - the ratchet cannot place a scene inside the funds flash's 450 ms,
         since the capture does not log the original's milliseconds clock
         (#568);
@@ -6006,8 +6137,8 @@ through their public interfaces only; the simulation never depends on it.
       - the night scenes (#551):
         - walkers' positions and phases (`panel-job` people 21.76%;
           #561 raised `panel-house` to 99.79%);
-        - the panel clock at `panel-house` (10:29 against ours 10:30);
-        - a few pixels at the need bars' ends;
+        - a few pixels at the need bars' ends (left open by #574, along
+          with the source of `POINT_RIGHT`);
         - a lawn speckle;
         - the help window over the house panel, not a scene;
       - (Batch 32, #553, closed the portrait action icons, the floor-2
@@ -6017,7 +6148,9 @@ through their public interfaces only; the simulation never depends on it.
         folders. Batch 34, #558, closed the Build-mode floor-up byte
         `+0x81`. Batch 35, #561, closed lot 26's flower display and
         `panel-job`'s living-room floor. Batch 38, #570, closed the
-        expense balloon and the portrait tips' sign.)
+        expense balloon and the portrait tips' sign. Batch 39, #574,
+        closed the Scenario 4 panel clock at `panel-house` and ported
+        the needs trend arrows on recorded legs.)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
@@ -6125,13 +6258,15 @@ through their public interfaces only; the simulation never depends on it.
     - Track 9 (#544): 2,029 behavioral and 11,222 strict raw temps calls
       remain. Nearly all are inside raw blocks kept raw by other
       statements, or call callees wider than 8 words.
-    - The strict gap (#534, unchanged by #542 and #544): the 1,166 strict
-      raw-fallback trees are the node-layout gap. Of the 1,021 the census
-      parsed, 979 lift cleanly in behavioral mode, so strict pins cannot
-      match their layout. 540 objects still stop at the 24-build strict
-      cap, and #544's one strict object went 21 → 50 raw statements. From
-      #505's census, still open: a partial-sharing mode, and a per-node
-      dead-false marker for mixed trees.
+    - The strict gap (#534, unchanged by #542 and #544; Batch 39, #573,
+      took strict raw trees to 1,165 and strict raw statements from
+      27,144 to 17,011): the 1,166 strict raw-fallback trees are the
+      node-layout gap. Of the 1,021 the census parsed, 979 lift cleanly
+      in behavioral mode, so strict pins cannot match their layout. 540
+      objects still stop at the 24-build strict cap, and #544's one
+      strict object went 21 → 50 raw statements. From #505's census,
+      still open: a partial-sharing mode, and a per-node dead-false
+      marker for mixed trees.
     - Track 9 / verifier (#542): `without_unused_operands` could ignore
       the pad opcodes' unread bytes, so trees proven only by their bytes
       could drop their pads too. This needs its own soundness review.
@@ -6158,21 +6293,32 @@ through their public interfaces only; the simulation never depends on it.
       splitting passes the 245-node budget.
     - Track 8 (#532, #534): unwrapping labelled loops in a single pass.
       (Batch 38, #571, closed `expr(cmp, padN:)`.)
-    - #571's follow-ups:
-      - 8 strict lifts gain 37 raw statements: 2 shared trees, each in 4
-        objects, are now proven in round 0 and keep `context = inherit`,
-        while their callers stay unproven long enough for the ladder to
-        write PR I-4 spellings raw. The ladder should ask a callee's
-        header before a caller's spellings;
+    - #571 and #573 follow-ups (Batch 39, #573, closed #571's +37 strict
+      raw-statement regression, the clothing-rack padded assignments —
+      correcting #571 that `dialog(kind: 6, ..)` was already spelled —
+      and both advisory lint blind spots):
       - one tree in the indexed-tree object stays inconclusive because
-        its rebuilt label differs in case (a lifter label issue);
-      - `dialog(kind: 6 ..)` keeps two padded comparisons in each of
-        three objects inside `raw`;
-      - the lint's text-token analysis does not map the loader's byte
-        swap, and a helper named `expr` in another object hides the
-        builtin from its call checks (both advisory);
+        its rebuilt label differs in case (a lifter label issue, #571);
       - `sims-vm` still reports classic tables as unported strings, so a
-        tree that shows one's text is checked by its bytes alone.
+        tree that shows one's text is checked by its bytes alone (#571);
+      - 16 strict objects get worse by 1 to 68 raw statements (#573;
+        worst 29 → 97, where callee 4122 ends in its own context and
+        goes mostly raw with 79 raw blocks while caller 4098 leaves raw
+        and loses 8 raw blocks): the ladder needs a cost measure for the
+        callee-context trade-off;
+      - clothing-rack tree 4134's `if dialog(kind: 6, ..)` stays raw
+        because its callee 4141 is proven only raw: the checker cannot
+        follow its `inc_lt` loop past the 2,048-instruction limit, so
+        both sides fault at different nodes (#573; a checker limit, not
+        a spelling);
+      - the optimizer cannot see inside a `#[pad4]` store (opaque to MIR
+        passes, like a `raw` padded line), so a `let` copy feeding one
+        is not forwarded (#573);
+      - `#[pad4]` refuses a local variable or `stack_obj` target, so
+        shipped padded stores writing `stack_obj` stay `raw` (#573);
+      - lint: `sure_callables` and the return-kind table (`returns`)
+        remain file-set wide (no rule has hit a case where that matters,
+        #573).
     - Option bindings still keep their copies under a kept layout and
       beside frame-word (`$Local:N`) text; in #503's probe, raw blocks
       kept the layout in 46 behavioral and 58 strict trees.
