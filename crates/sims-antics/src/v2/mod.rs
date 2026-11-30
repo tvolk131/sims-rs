@@ -240,6 +240,62 @@ pub fn compile_v2_object_file(file_path: &Path, pack_dir: Option<&Path>) -> Resu
     compile_expanded_v2_object(expanded.remove(0))
 }
 
+thread_local! {
+    static TRIAL_BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    static TRIAL_EXHAUSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII scope that enforces a per-thread compile budget across every v2 compile path
+/// (decompiler, locals census, and linter byte checks) during a `try_drop_callee_inherit` trial.
+pub(crate) struct TrialBudgetGuard {
+    active: bool,
+}
+
+impl TrialBudgetGuard {
+    pub(crate) fn start(budget: usize) -> Self {
+        TRIAL_BUDGET.with(|b| b.set(Some(budget)));
+        TRIAL_EXHAUSTED.with(|e| e.set(false));
+        Self { active: true }
+    }
+
+    pub(crate) fn finish(mut self) -> (usize, bool) {
+        self.active = false;
+        let remaining = TRIAL_BUDGET.with(|b| b.replace(None).unwrap_or(0));
+        let exhausted = TRIAL_EXHAUSTED.with(|e| e.replace(false));
+        (remaining, exhausted)
+    }
+}
+
+impl Drop for TrialBudgetGuard {
+    fn drop(&mut self) {
+        if self.active {
+            TRIAL_BUDGET.with(|b| b.set(None));
+            TRIAL_EXHAUSTED.with(|e| e.set(false));
+        }
+    }
+}
+
+/// Whether the active trial budget on this thread has been exhausted.
+pub(crate) fn trial_exhausted() -> bool {
+    TRIAL_EXHAUSTED.with(std::cell::Cell::get)
+}
+
+/// Charges one compile against the active trial budget on this thread, returning `false`
+/// (and setting [`trial_exhausted`]) if the budget is already zero. Outside a trial, returns `true`.
+pub(crate) fn take_trial_build() -> bool {
+    TRIAL_BUDGET.with(|b| match b.get() {
+        None => true,
+        Some(0) => {
+            TRIAL_EXHAUSTED.with(|e| e.set(true));
+            false
+        }
+        Some(n) => {
+            b.set(Some(n - 1));
+            true
+        }
+    })
+}
+
 /// Compiles an already-expanded [`ExpandedV2Object`] through the `.air` compiler and IFF encoder.
 pub fn compile_expanded_v2_object(expanded: ExpandedV2Object) -> Result<CompiledObject> {
     let air_label = format!("{}.air", expanded.slug);
