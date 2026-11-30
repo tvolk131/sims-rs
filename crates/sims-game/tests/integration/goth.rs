@@ -2249,9 +2249,9 @@ fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
     };
     let mut game = Game::open(&Options {
         play: true,
-        ..options(install)
+        ..options(install.clone())
     })
-    .expect("the Goth house opens");
+    .expect("the installed house opens");
     assert_eq!(game.run(20), 20);
     game.resize([800, 600]);
     game.render();
@@ -2425,6 +2425,161 @@ fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
     assert!(!int_balloon.title.is_empty());
     assert!(!int_balloon.lines.is_empty());
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
+
+    // Store-backed lot opening (`open_from_store`) must also populate family
+    // surnames from `StoredNeighborhood.family_surnames` (`0x4e9af8`) for
+    // eligible off-lot neighbors (`data[32] != 0 && data[32] != 4 && data[61] != 0`).
+    let open_with_off_lot_relation = |g: &mut Game| -> (u32, String, String) {
+        assert_eq!(g.run(5), 5);
+        g.resize([800, 600]);
+        let selected = g.lot().world().selected().expect("selected Sim");
+        let selected_guid = g.lot().world().objects[&selected].guid;
+        let saved = g.save().expect("save lot");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        let viewer_nid = world
+            .neighbors
+            .first_of(selected_guid)
+            .expect("selected neighbor")
+            .id;
+        let on_lot_guids: std::collections::BTreeSet<u32> = world
+            .objects
+            .values()
+            .filter(|o| o.person.is_some())
+            .map(|o| o.guid)
+            .collect();
+        let off_lot = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| {
+                n.id != viewer_nid
+                    && !on_lot_guids.contains(&n.guid)
+                    && n.data.get(61).copied().unwrap_or(0) != 0
+            })
+            .expect("installed neighborhood has an off-lot family neighbor");
+        // Mark as visitor (`data[32] = 1`) so `0x4e9af8` appends its family surname.
+        off_lot.data[32] = 1;
+        let off_lot_nid = off_lot.id;
+        let off_lot_guid = off_lot.guid;
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == viewer_nid)
+        {
+            n.relationships
+                .retain(|r| r.target != i32::from(off_lot_nid));
+            n.relationships.push(sims_sim::neighbors::Row {
+                target: i32::from(off_lot_nid),
+                values: vec![100, 0, 50, 0],
+            });
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        g.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore lot");
+        g.render();
+        let rb = g
+            .panel()
+            .iter()
+            .find(|item| {
+                item.command
+                    == Some(sims_ui::command::Command::OpenPanel(
+                        sims_ui::command::Panel::Relationships,
+                    ))
+            })
+            .expect("Relationships button")
+            .rect;
+        g.press(centre(rb));
+        g.render();
+        let (rect, surname) = g
+            .panel()
+            .iter()
+            .find_map(|item| match &item.kind {
+                Kind::Relation { relation, .. } if relation.guid == off_lot_guid => {
+                    Some((item.rect, relation.surname.clone()))
+                }
+                _ => None,
+            })
+            .expect("off-lot family neighbor listed on Relationships panel");
+        assert!(g.press(centre(rect)).redraw);
+        g.render();
+        let body_text = g
+            .panel()
+            .iter()
+            .find_map(|item| match &item.kind {
+                Kind::Balloon(b) => Some(b.lines.join(" ")),
+                _ => None,
+            })
+            .expect("off-lot neighbor balloon laid out");
+        (off_lot_guid, surname, body_text)
+    };
+
+    let mut file_game = Game::open(&Options {
+        play: true,
+        ..options(install.clone())
+    })
+    .expect("file-backed house opens");
+    let (off_lot_guid, file_surname, file_body) = open_with_off_lot_relation(&mut file_game);
+    assert!(
+        !file_surname.is_empty(),
+        "file-backed house must resolve off-lot neighbor surname"
+    );
+    assert!(
+        file_body.contains(&file_surname),
+        "file-backed balloon must include surname {file_surname:?}: {file_body}"
+    );
+    assert_eq!(file_game.caught(), 0, "{:?}", file_game.errors());
+
+    struct StoreGuard(PathBuf);
+    impl Drop for StoreGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let store_dir =
+        StoreGuard(std::env::temp_dir().join(format!("sims-rel-store-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&store_dir.0);
+    std::fs::create_dir_all(&store_dir.0).expect("create temp store dir");
+    let store_path = store_dir.0.join("store.redb");
+    let shell = sims_game::neighborhood::NeighborhoodShell::open(
+        install.clone(),
+        store_path,
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+    let mut store_game = Game::open_from_store(
+        &install,
+        shell.store(),
+        "UserData",
+        5,
+        &[3],
+        true,
+        Frames::default(),
+    )
+    .expect("store-backed house opens");
+    let (store_guid, store_surname, store_body) = open_with_off_lot_relation(&mut store_game);
+    assert_eq!(store_guid, off_lot_guid);
+    assert_eq!(
+        store_surname, file_surname,
+        "store-backed lot must populate the same relation surname as file-backed lot"
+    );
+    assert!(
+        store_body.contains(&store_surname),
+        "store-backed balloon must include surname {store_surname:?}: {store_body}"
+    );
+    assert_eq!(store_game.caught(), 0, "{:?}", store_game.errors());
 }
 
 /// A press on the selected Sim's portrait centres the view on him even

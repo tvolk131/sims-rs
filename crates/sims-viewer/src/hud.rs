@@ -432,6 +432,12 @@ impl Hud {
                     return (None, false);
                 }
                 if let Help::Relation(slot) = help {
+                    let Some((hit_slot, hit_guid)) = hud::relation_at(&self.items, point) else {
+                        return (None, false);
+                    };
+                    if hit_slot != slot {
+                        return (None, false);
+                    }
                     let size = self
                         .items
                         .iter()
@@ -445,7 +451,7 @@ impl Hud {
                     if hud::visible_relations(&snapshot, &self.controls, size)
                         .2
                         .get(usize::from(slot))
-                        .is_none()
+                        .is_none_or(|r| r.guid != hit_guid)
                     {
                         return (None, false);
                     }

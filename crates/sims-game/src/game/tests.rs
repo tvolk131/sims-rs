@@ -4088,3 +4088,385 @@ fn relationships_and_interests_round1_regressions_sync_selection_clamping_modal_
     assert_eq!(game.hud.controls.help, None);
     assert!(has_whoosh(&game.take_sounds()));
 }
+
+#[test]
+fn relationships_round2_regressions_stale_page_press_modal_resize_missing_slot_and_sign_dismiss() {
+    use sims_sim::neighbors::{Neighbor, Row};
+    use sims_ui::balloon::{Help, Texts};
+    use sims_ui::command::{Command, Panel as UiPanel, Relations};
+    use sims_ui::household::{ZODIAC, nearest_zodiac_sign};
+    use sims_ui::hud::Kind;
+    use sims_vm::SoundEvent;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+
+    let first = game.lot.world().selected().expect("selected Sim");
+    let second = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second Sim");
+    let first_guid = game.lot.world().objects[&first].guid;
+    let second_guid = game.lot.world().objects[&second].guid;
+
+    let guids: Vec<u32> = (0u32..20).map(|i| 0x7F00_B000 + i).collect();
+
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.lot
+            .restore(Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+    }
+
+    patch_world(&mut game, |world| {
+        if let Some(p) = world
+            .objects
+            .get_mut(&first)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[65] = 0;
+            p.data[ZODIAC] = 1; // Aries
+        }
+        if let Some(p) = world
+            .objects
+            .get_mut(&second)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[65] = 0;
+            p.data[ZODIAC] = 2; // Taurus (different sign from `first`)
+        }
+        let mut next_id = world
+            .neighbors
+            .slots
+            .iter()
+            .flatten()
+            .map(|n| n.id)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let mut ensure = |guid: u32, data: Vec<i16>| -> i16 {
+            if let Some(n) = world.neighbors.first_of(guid) {
+                return n.id;
+            }
+            let id = next_id;
+            next_id += 1;
+            world.neighbors.slots.push(Some(Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+            id
+        };
+        let first_nid = ensure(first_guid, vec![0i16; 88]);
+        let second_nid = ensure(second_guid, vec![0i16; 88]);
+        let mut nids = Vec::new();
+        for (i, &g) in guids.iter().enumerate() {
+            let mut d = vec![0i16; 88];
+            d[32] = 1;
+            d[61] = 2;
+            d[ZODIAC] = 0;
+            d[6] = 800 - (i as i16 * 15);
+            d[2] = 300;
+            d[5] = 400;
+            d[7] = 500;
+            d[3] = 600;
+            nids.push(ensure(g, d));
+        }
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == first_nid)
+        {
+            n.relationships.clear();
+            for (i, &nid) in nids.iter().enumerate() {
+                let s = 100 - (i as i32 * 4);
+                n.relationships.push(Row {
+                    target: i32::from(nid),
+                    values: vec![s, 0, s, 0],
+                });
+            }
+        }
+        // `second` knows only `nids[0]` (1 card).
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == second_nid)
+        {
+            n.relationships.clear();
+            n.relationships.push(Row {
+                target: i32::from(nids[0]),
+                values: vec![50, 0, 50, 0],
+            });
+        }
+    });
+
+    {
+        let known = game.hud.known_mut();
+        known.friendship = 50;
+        for g in [first_guid, second_guid]
+            .into_iter()
+            .chain(guids.iter().copied())
+        {
+            known.characters.insert(g);
+            if !known.portraits.contains(&g) {
+                known.portraits.push(g);
+            }
+        }
+        let faces = game.hud.faces_mut();
+        for (i, &g) in guids.iter().enumerate() {
+            faces.insert_name(g, &format!("N{i}"));
+            faces.insert_bio(g, &format!("Bio {i}."));
+        }
+    }
+    let sign_names: Vec<String> = (1..=12).map(|n| format!("Sign{n}")).collect();
+    let mut texts = Texts::signs(&sign_names, &sign_names, &sign_names);
+    let mut rel_table = vec!["Relationships".to_owned()];
+    for i in 0..5 {
+        rel_table.push(format!("T{i}"));
+        rel_table.push(format!("B{i}"));
+    }
+    texts.set_relations(&rel_table);
+    *game.hud.texts_mut() = texts;
+
+    let balloon_body = |game: &Game| {
+        game.panel().iter().find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b.lines.join(" ")),
+            _ => None,
+        })
+    };
+    let has_whoosh = |sounds: &[SoundEvent]| {
+        sounds
+            .iter()
+            .any(|s| matches!(s, SoundEvent::Play { name, .. } if name == "UI_whoosh"))
+    };
+
+    // 1. P1: Press Next Page arrow, then click still-displayed slot 0 BEFORE redraw:
+    //    must reject the stale hit and write NEITHER page 0 slot 0 (`guids[0]`) NOR
+    //    page 1 slot 0 (`guids[5]`).
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Relationships);
+    game.hud.controls.relations = Relations::Everyone;
+    game.hud.controls.relations_page = 0;
+    game.render();
+    let next_arrow = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::RelationsPage(1)))
+        .expect("Next Page arrow")
+        .rect;
+    let stale_slot0 = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::Relation(0))))
+        .expect("page 0 slot 0")
+        .rect;
+    assert!(game.press([next_arrow.x + 2, next_arrow.y + 2]).redraw);
+    assert_eq!(game.hud.controls.relations_page, 1);
+    // Press the still-displayed page-0 slot-0 card without redrawing first.
+    let _ = game.press([stale_slot0.x + 2, stale_slot0.y + 2]);
+    assert_eq!(
+        game.hud.controls.help, None,
+        "stale slot-0 press after page arrow before redraw must be rejected"
+    );
+    assert_eq!(
+        game.lot.world().neighbors.first_of(guids[0]).unwrap().data[ZODIAC],
+        0,
+        "page 0 slot 0 must stay untouched"
+    );
+    assert_eq!(
+        game.lot.world().neighbors.first_of(guids[5]).unwrap().data[ZODIAC],
+        0,
+        "page 1 slot 0 must not be written by a stale page-0 hit rect"
+    );
+
+    // 2. P2 #2: Resizing during `DoModal` (800 -> 1024 on page 1 slot 0, and 1024 -> 800 on slot 7)
+    //    must keep the held balloon pinned to its original neighbor and leave `guids[10]` at 0.
+    game.render(); // renders page 1 at 800 px -> slot 0 is `guids[5]` (N5)
+    let r0_p1 = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::Relation(0))))
+        .expect("page 1 slot 0")
+        .rect;
+    assert!(game.press([r0_p1.x + 2, r0_p1.y + 2]).redraw);
+    game.render();
+    let held_n5 = balloon_body(&game).expect("N5 balloon before modal resize");
+    assert!(held_n5.contains("N5 ("), "{held_n5}");
+    assert_eq!(
+        game.lot.world().neighbors.first_of(guids[10]).unwrap().data[ZODIAC],
+        0
+    );
+
+    game.set_shell_modal(true);
+    assert!(game.resize([1024, 600]));
+    game.render();
+    assert_eq!(
+        balloon_body(&game).as_deref(),
+        Some(held_n5.as_str()),
+        "resizing 800->1024 during DoModal must not rebind held balloon from N5 to N10"
+    );
+    assert_eq!(
+        game.lot.world().neighbors.first_of(guids[10]).unwrap().data[ZODIAC],
+        0,
+        "N10 data[70] must stay 0 while DoModal holds live updates"
+    );
+    game.set_shell_modal(false);
+    game.render();
+    // After resuming at 1024 px, slot 0 is N10 and gets its zodiac write.
+    let expected_10 = {
+        let d = &game.lot.world().neighbors.first_of(guids[10]).unwrap().data;
+        i16::from(nearest_zodiac_sign(|n| d[n]))
+    };
+    assert_eq!(
+        game.lot.world().neighbors.first_of(guids[10]).unwrap().data[ZODIAC],
+        expected_10
+    );
+
+    // Narrow resize during `DoModal`: open slot 7 at 1024 px (N17), enter DoModal,
+    // resize to 800 px (5/page) -> held balloon stays visible showing N17!
+    let r7 = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::Relation(7))))
+        .expect("slot 7 at 1024px")
+        .rect;
+    assert!(game.press([r7.x + 2, r7.y + 2]).redraw);
+    game.render();
+    let held_n17 = balloon_body(&game).expect("N17 balloon before narrow modal resize");
+    assert!(held_n17.contains("N17 ("), "{held_n17}");
+    game.set_shell_modal(true);
+    assert!(game.resize([800, 600]));
+    game.render();
+    assert_eq!(
+        balloon_body(&game).as_deref(),
+        Some(held_n17.as_str()),
+        "narrow resize during DoModal must not hide the held slot-7 balloon"
+    );
+    game.set_shell_modal(false);
+    game.render();
+    assert_eq!(game.hud.controls.help, None);
+
+    // 3. P2 #3: Missing Relationships slot clears immediately on synchronous selection switch
+    //    so cycling A (20 cards, slot 2 open) -> B (1 card) -> A BEFORE render does NOT resurrect slot 2.
+    game.hud.controls.relations_page = 0;
+    game.render();
+    let r2 = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::Relation(2))))
+        .expect("slot 2 on first")
+        .rect;
+    assert!(game.press([r2.x + 2, r2.y + 2]).redraw);
+    assert_eq!(game.hud.controls.help, Some(Help::Relation(2)));
+    game.render();
+    game.take_sounds();
+
+    assert!(game.select_next_sim()); // -> `second` (1 card, no slot 2)
+    assert_eq!(
+        game.hud.controls.help, None,
+        "missing slot must clear synchronously during select_next_sim before render"
+    );
+    assert!(has_whoosh(&game.take_sounds()));
+    assert!(game.select_next_sim()); // -> back to `first` BEFORE any render
+    assert_eq!(
+        game.hud.controls.help, None,
+        "cycling back to first before render must not resurrect the dismissed balloon"
+    );
+
+    // 4. P2 #4: Direct portrait press on Personality panel with `Help::Sign(1)` open
+    //    must not leave the previous Sim's zodiac balloon open on a Sim with sign 2.
+    game.hud.controls.panel = Some(UiPanel::Personality);
+    game.render();
+    let sign_rect = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::Sign(1))))
+        .expect("Aries sign button on first")
+        .rect;
+    assert!(game.press([sign_rect.x + 2, sign_rect.y + 2]).redraw);
+    assert_eq!(game.hud.controls.help, Some(Help::Sign(1)));
+    game.render();
+    let portrait2 = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Select { sim: second }))
+        .expect("second Sim portrait")
+        .rect;
+    assert!(game.press([portrait2.x + 2, portrait2.y + 2]).redraw);
+    assert_eq!(game.lot.world().selected(), Some(second));
+    assert_eq!(
+        game.hud.controls.help, None,
+        "direct portrait press must clear previous Sim's Help::Sign(1)"
+    );
+    game.render();
+    assert!(
+        !game
+            .panel()
+            .iter()
+            .any(|i| matches!(i.kind, Kind::Balloon(_)))
+    );
+
+    // 5. P2 #1: `Game::families_from_stored` preserves stored surnames and net assets.
+    let mut stored = sims_sim::neighborhood_store::StoredNeighborhood {
+        name: "TestNeighborhood".into(),
+        families: std::collections::BTreeMap::new(),
+        family_surnames: std::collections::BTreeMap::new(),
+        neighbors: Vec::new(),
+        inventories: Vec::new(),
+        data: [0; 16],
+        options: None,
+        type_attributes: None,
+        zoning: std::collections::BTreeMap::new(),
+        lot_rows: Vec::new(),
+        made_characters: Default::default(),
+        deleted_characters: std::collections::BTreeSet::new(),
+        deletion_epoch: 0,
+        deleted_at_epoch: std::collections::BTreeMap::new(),
+        instance_id: 0,
+        revision: 0,
+    };
+    stored.families.insert(
+        7,
+        sims_formats::neighborhood::Family {
+            version: 9,
+            house: 5,
+            number: 7,
+            budget: 1500,
+            architecture_value: 2500,
+            friends: 0,
+            flags: 1,
+            members: Vec::new(),
+            tail: Vec::new(),
+        },
+    );
+    stored.family_surnames.insert(7, "StoredFamily".into());
+    stored.family_surnames.insert(99, "Orphan".into());
+    let fams = Game::families_from_stored(&stored);
+    assert_eq!(fams.len(), 1);
+    assert_eq!(fams[&7].name, "StoredFamily");
+    assert_eq!(fams[&7].assets, 4000);
+}

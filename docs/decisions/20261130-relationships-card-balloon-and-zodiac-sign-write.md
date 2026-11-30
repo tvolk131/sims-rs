@@ -7,7 +7,7 @@
   - `crates/sims-content/src/neighborhood.rs`
   - `crates/sims-vm/src/boot.rs`
   - `crates/sims-ui/src/{balloon.rs, household.rs, hud.rs}`
-  - `crates/sims-game/src/{hud.rs, game/{commands.rs, drawing.rs, pointer.rs, ticking.rs, tests.rs}}`
+  - `crates/sims-game/src/{hud.rs, game/{commands.rs, drawing.rs, opening.rs, pointer.rs, ticking.rs, tests.rs}, neighborhood/travel_shell.rs}`
   - `crates/sims-game/tests/integration/goth.rs`
   - `crates/sims-viewer/src/hud.rs`
 - **Track:** Game parity wave.
@@ -21,8 +21,8 @@ Public API changes:
 - `sims_vm::boot::Lot::save_sign_for_guid` (writes `data[70]` when `0` via `0x4ea662` on-lot person / off-lot neighbor-record fallback);
 - `sims_ui::household::{nearest_zodiac_sign, relation_zodiac, person_data_for_guid}`, `Snapshot::with_relation_surnames`, and `Relation::{sign, surname_family, surname}`;
 - `sims_ui::balloon::{Help::Relation(u16), Help::Interest(u8), Help::same_balloon, Texts::set_relations, Texts::set_interests, Texts::relation, format_relation_full_name}`;
-- `sims_ui::hud::{Kind::RelationHelp, visible_relations, clamp_pages}`;
-- `sims_game::hud::Hud::relation_sign_to_save`.
+- `sims_ui::hud::{Kind::RelationHelp, visible_relations, clamp_pages, relation_at}`;
+- `sims_game::{Game::set_families, hud::Hud::relation_sign_to_save}`.
 
 There are no snapshot, store, or save format changes.
 
@@ -46,13 +46,13 @@ Decompiling `0x528bdd`, `0x527ef7`, `0x4e9af8`, `0x4e9a81`, and `0x4ea042` estab
 
 - **String table (`Live.iff STR# 132`, `0x51d756` -> `0x527ef7`):** entry `0` is the panel title; pairs `[1..=10]` hold five `(title, body)` score-band entries (`0x6f3bf8` / `0x6f3c0c`); `[11..=12]` hold the friends pair (`0x6f3bb8` / `0x6f3bd8`); `[13..=14]` hold the pink-heart pair (`0x6f3ba8` / `0x6f3bc8`).
 - **Lifetime band selection (`0x528bfd..0x528e19`):** `[card + 0x19c]` (lifetime score, clamped `-100..=100` from `0x4ea042`) is matched against `ftol((i + 1) * 40.0f - 100.0f + 0.5)` for `i in 0..5` -> upper bounds `[-59, -19, 20, 60, 100]`, permuted through `[0, 3, 1, 4, 2]`. In the top band (`lifetime >= 61`, index `2`), `[card + 0x1a5]` (`pink_heart`) overrides `[card + 0x1a4]` (`friends`), which overrides `bands[2]`.
-- **`0x4e9af8` is full-name formatting, not a traits-present check:** `0x4e9af8(neighbor_id, &out)` copies the neighbor's first name (`0x4e893e` -> `0x457d3b`) and appends `" "` plus the family surname (`0x425d69(data[61])`, `0x4e9b8b`) when `data[32] != 0 && data[32] != 4 && data[61] != 0` — keeping the leading `" "` even if the first name is empty. Both `sims-game` and `sims-viewer` share `Neighborhood::family_surnames_from_file` so registered `FAMI` surnames and non-English fallback match identically.
+- **`0x4e9af8` is full-name formatting, not a traits-present check:** `0x4e9af8(neighbor_id, &out)` copies the neighbor's first name (`0x4e893e` -> `0x457d3b`) and appends `" "` plus the family surname (`0x425d69(data[61])`, `0x4e9b8b`) when `data[32] != 0 && data[32] != 4 && data[61] != 0` — keeping the leading `" "` even if the first name is empty. File-backed lots (`sims-game` and `sims-viewer`) share `Neighborhood::family_surnames_from_file`, while store-backed and travel lots (`open_from_store_cached`, `travel_shell.rs`) populate the same family map from `StoredNeighborhood.family_surnames`.
 - **Zodiac-sign read/write (`0x528c67..0x528d14`):** when `0x4e9af8` returns an **empty** name, `0x528bdd` skips the zodiac lookup/write, skips `" (Sign)"`, and skips `" -- "`. When non-empty, it calls `0x4ea662(neighbor_id)` (`0x4e9608` first live person on the lot, else `0x4ea192` first neighbor record). Unlike `0x51cd11` on the Personality panel, `0x528c6d` has **no `data[65] < 2` pet guard**: if `data[70] == 0`, `0x528c96` calls `0x4841fc(data)` and writes `data[70]` at `0x528c9c` for humans and pets alike, on-lot or off-lot. If the resulting `data[70] > 0`, `" ("`, the sign name (`0x4842de`, clamped `1..=12`), and `")"` are appended; `" -- "` (`0x6cc6c8`) follows, then the neighbor's character bio (`0x4e9a81`). Finally, if the relationship description is non-empty, `"\n\n"` (`0x6c2b6c`) separates it from the name/sign/bio block.
 - **Co-op safety:** matching `0x51cd44` (`Game::save_selected_sign`), `0x528c9c` (`Game::save_relation_sign`) runs only in single-player so local HUD clicks never diverge co-op lockstep world hashes, while the balloon still computes and renders the resolved sign.
 
 ## Decision 3: Selection-change refresh (`0x51cb1e`) and Interests balloon parity (`0x50f171`, `0x51c20d`, `0x51cb76`)
 
-- **Relationships refresh (`0x51ce79` -> `0x51d756` -> `0x51c5a6` at `0x51cb04..0x51cb23`, `0x51bd8f`, `0x51db4b`):** when selection changes via `Space` (`select_next_sim`), direct portrait press (`Command::Select` without prior pointer-leave dismissal), or before a live lot tick (`advance_while`), `clamp_pages` commits any clamped `relations_page` / `interests_page` (`0x51db4b` / `0x51e1cc`), `0x51d756` re-binds slot `k` to the new selected Sim's visible neighbor, and `0x51cb04` runs `0x528bdd` (including `0x528c9c`) + `0x50fbdf` synchronously before the next tick or render. During `cGZWinMgr::DoModal` (`0x5dab4b`), the HUD retains its last applied live snapshot so background selection changes neither rebind/dismiss an open balloon nor write `data[70]` until `DoModal` ends. If the new selected Sim has no card in slot `k` once live updates run, the port cleanly dismisses the balloon with `UI_whoosh`.
+- **Relationships refresh (`0x51ce79` -> `0x51d756` -> `0x51c5a6` at `0x51cb04..0x51cb23`, `0x51bd8f`, `0x51db4b`):** when selection changes via `Space` (`select_next_sim`), direct portrait press (`Command::Select` without prior pointer-leave dismissal, which preserves only `Help::Relation`/`Help::Interest`/`Help::JobGadget` and clears `Help::Sign`/`Help::Portrait`), or before a live lot tick (`advance_while`), `sync_live_selection_refresh` commits any clamped `relations_page` / `interests_page` (`0x51db4b` / `0x51e1cc`), immediately dismisses any vanished card slot or invalid balloon with `UI_whoosh`, and runs `0x528bdd` (including `0x528c9c`) + `0x50fbdf` synchronously before the next tick or render. `Hud::press` also validates the hit `Kind::Relation` item's `(slot, guid)` (`relation_at`) against the live slot before opening or writing so stale presses after page/filter/selection/score changes before redraw are rejected. During `cGZWinMgr::DoModal` (`0x5dab4b`), the HUD retains both `last_live_snapshot` and `modal_held_relation` so background selection changes and viewport resizes neither rebind/hide an open balloon nor write `data[70]` until `DoModal` ends.
 - **Interests balloons (`0x50f171`, `0x50f440`, `0x51c20d..0x51c2f5`, `0x51cb37..0x51cb81`):** `Live.iff STR# 140[1..=19]` (titles) and `STR# 142[1..=19]` (bodies) populate `Help::Interest(0..19)` with no picture slots, anchored to the live strip. Paging (`Command::InterestsPage`) and switching between human household members keep the open Interests balloon alive (`0x51cb76`), while switching to a pet switches away from panel 6 (`0x51ce13`) and dismisses it.
 
 ## Residuals

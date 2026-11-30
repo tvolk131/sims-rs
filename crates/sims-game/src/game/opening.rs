@@ -586,6 +586,7 @@ impl Game {
             )
         });
         let mut hud = hud_res?;
+        hud.set_families(families_from_stored(&snapshot.neighborhood));
         hud.sync_clock_blink(lot.world(), 0);
         let free_will = hud.controls.options.play.free_will;
         if lot.world().globals.get(30).copied().unwrap_or(1) != i16::from(free_will) {
@@ -746,6 +747,20 @@ impl Game {
             game.set_mode(Mode::Buy);
         }
         Ok(game)
+    }
+
+    /// Populates the HUD's neighborhood family names and assets (`$Family` /
+    /// `$FamilyAssets:N` and `0x4e9af8` Relationships card surnames).
+    pub fn set_families(&mut self, families: BTreeMap<i32, sims_ui::dialog::FamilyInfo>) {
+        self.hud.set_families(families);
+    }
+
+    /// Builds the HUD family map (`$Family` / `$FamilyAssets:N` and `0x4e9af8`
+    /// Relationships card surnames) from a REDB [`StoredNeighborhood`].
+    pub(crate) fn families_from_stored(
+        stored: &sims_sim::neighborhood_store::StoredNeighborhood,
+    ) -> BTreeMap<i32, sims_ui::dialog::FamilyInfo> {
+        families_from_stored(stored)
     }
 
     /// Wraps an already-booted [`Lot`] (e.g. from `sims_vm::travel::depart_to_destination`,
@@ -1432,4 +1447,18 @@ fn load_people_assets(
     let content_assets = ContentAssets::scan(install_root)?;
     let people_library = PeopleLibrary::scan_with_pool(&content_assets, pool)?;
     Ok((content_assets, people_library))
+}
+
+fn families_from_stored(
+    stored: &sims_sim::neighborhood_store::StoredNeighborhood,
+) -> BTreeMap<i32, sims_ui::dialog::FamilyInfo> {
+    stored
+        .families
+        .iter()
+        .map(|(&id, fam)| {
+            let name = stored.family_surnames.get(&id).cloned().unwrap_or_default();
+            let assets = fam.budget.saturating_add(fam.architecture_value);
+            (i32::from(id), sims_ui::dialog::FamilyInfo { name, assets })
+        })
+        .collect()
 }

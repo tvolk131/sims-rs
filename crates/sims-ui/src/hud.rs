@@ -515,11 +515,15 @@ impl Controls {
     /// if it would now show other text (`0x51c025` compares the balloon,
     /// not the text), when another panel opens (`0x51d375`), when the strip
     /// closes, or when a control outside the live panel takes a press
-    /// (`0x51d312`, `0x51d354`: portraits, cluster, speed, camera, mode,
-    /// help dialog, or action queue). Pointer motion/exits outside the
-    /// subpanel (including onto the balloon itself, `0x51a0a2..0x51a0b5`,
-    /// `0x51d312`) and presses outside both the subpanel and balloon are
-    /// dismissed by the host via [`in_subpanel`] and [`on_balloon`].
+    /// (`0x51d312`, `0x51d354`: cluster, speed, camera, mode, help dialog, or
+    /// action queue). Direct portrait presses (`Command::Select`, `0x51bd8f`
+    /// -> `0x51c5a6`) preserve open balloons refreshed by selection switches
+    /// (`Help::Relation`, `Help::Interest`, `Help::JobGadget`) and close
+    /// others (such as `Help::Sign` and `Help::Portrait`), while pointer
+    /// motion/exits outside the subpanel (including onto a portrait or the
+    /// balloon itself, `0x51a0a2..0x51a0b5`, `0x51d2ee`, `0x51d312`) and
+    /// presses outside both the subpanel and balloon are dismissed by the host
+    /// via [`in_subpanel`] and [`on_balloon`].
     pub fn apply(&mut self, command: &Command) {
         match command {
             Command::TogglePanel => {
@@ -570,12 +574,17 @@ impl Controls {
                 self.help = None;
                 self.options.help = None;
             }
-            // `0x51bd8f` -> `0x51c5a6`: a portrait press refreshes an open
-            // live-panel balloon (`0x51cb04`, `0x51cb76`) rather than clearing
-            // it upfront; pointer motion off the subpanel dismisses it
-            // independently (`0x51d2ee`). Only a portrait tooltip itself clears.
+            // `0x51bd8f` -> `0x51c5a6`: a direct portrait press preserves
+            // balloons refreshed across selection changes (`0x51cb04`
+            // Relationships, `0x51cb76` Interests, `0x51cb81..0x51ccfc` Job
+            // gadgets) and clears others (such as a previous Sim's zodiac sign
+            // or portrait tooltip); pointer motion off the subpanel dismisses
+            // any open balloon independently (`0x51d2ee`).
             Command::Select { .. } => {
-                if matches!(self.help, Some(Help::Portrait { .. })) {
+                if !matches!(
+                    self.help,
+                    Some(Help::Relation(_) | Help::Interest(_) | Help::JobGadget(_))
+                ) {
                     self.help = None;
                 }
                 self.options.help = None;
@@ -1254,7 +1263,12 @@ pub fn layout_with_options_lot(
     // The help balloon, over everything, while its owning subpanel shows.
     if let Some(help) = controls.help {
         let owner = items.iter().find_map(|i| match (help, &i.kind) {
-            (Help::Sign(_), Kind::Personality { pet: false, .. }) => Some(i.rect),
+            (
+                Help::Sign(sign),
+                Kind::Personality {
+                    pet: false, zodiac, ..
+                },
+            ) if *zodiac == Some(sign) => Some(i.rect),
             (Help::Need { pet, .. }, Kind::Needs { pet: shown }) if *shown == pet => Some(i.rect),
             (Help::PetSkill { cat, .. }, Kind::PetSkills { kind, .. })
                 if (*kind == PetKind::Cat) == cat =>
@@ -1374,8 +1388,8 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
         return false;
     };
     match help {
-        Help::Sign(_) => {
-            panel == Some(Panel::Personality) && !resident.pet && resident.zodiac.is_some()
+        Help::Sign(sign) => {
+            panel == Some(Panel::Personality) && !resident.pet && resident.zodiac == Some(sign)
         }
         Help::Need { pet, .. } => panel == Some(Panel::Needs) && resident.pet == pet,
         Help::PetSkill { cat, .. } => {
@@ -2043,6 +2057,23 @@ pub fn portrait_at(items: &[Item], [x, y]: [i32; 2]) -> Option<(u16, Rect)> {
         }
         _ => None,
     })
+}
+
+/// The Relationships card `(slot, guid)` at `point` in the laid-out `items`,
+/// matching [`press`]'s top-down hit order so hosts can reject stale presses
+/// after page, filter, selection, or score changes before redraw.
+pub fn relation_at(items: &[Item], [x, y]: [i32; 2]) -> Option<(u16, u32)> {
+    items
+        .iter()
+        .rev()
+        .find_map(|i| match (&i.kind, &i.command) {
+            (Kind::Relation { relation, .. }, Some(Command::Help(Help::Relation(slot))))
+                if i.rect.contains(x, y) =>
+            {
+                Some((*slot, relation.guid))
+            }
+            _ => None,
+        })
 }
 
 /// The personality's labels in the panel's order (Live.iff STR# 131).

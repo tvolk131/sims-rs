@@ -393,6 +393,10 @@ pub struct Hud {
     /// held across modal redraws so a background selection change does not
     /// rebind or dismiss an open balloon until the live-panel update resumes.
     last_live_snapshot: Option<Snapshot>,
+    /// Open Relationships card relation captured outside `cGZWinMgr::DoModal`
+    /// (`0x5dab4b`), pinned across modal redraws and resizes so width changes
+    /// during `DoModal` never rebind or hide the held balloon.
+    modal_held_relation: Option<sims_ui::household::Relation>,
     /// Zodiac write resolved directly from the Relationships card hit by the
     /// most recent [`Hud::press`], consumed synchronously by `Game::command`
     /// (`0x51c0c5` / `0x51c0dd` -> `0x528c9c`).
@@ -886,6 +890,7 @@ impl Hud {
             funds_flash: FundsFlash::default(),
             sign_hook: SignHook::default(),
             last_live_snapshot: None,
+            modal_held_relation: None,
             pressed_relation_sign: None,
             overheads: std::collections::BTreeMap::new(),
             idle_speed: false,
@@ -1409,6 +1414,7 @@ impl Hud {
         self.needs_trend_reuse_redraw = false;
         self.external_modal = false;
         self.last_live_snapshot = None;
+        self.modal_held_relation = None;
         self.pressed_relation_sign = None;
         self.controls.trends = [None; 8];
         self.controls.meters = None;
@@ -2027,6 +2033,9 @@ impl Hud {
             Some(&self.art),
         );
         self.pin_job_help();
+        if self.do_modal_held() {
+            self.pin_modal_held_relation();
+        }
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(size);
         self.layout_buy_for_lot(size, world, lot_zoning, assets, sell);
@@ -3363,6 +3372,14 @@ impl Hud {
             Some(&self.art),
         );
         self.pin_job_help();
+        if do_modal {
+            self.pin_modal_held_relation();
+        } else {
+            self.modal_held_relation = self.items.iter().find_map(|item| match &item.kind {
+                hud::Kind::RelationHelp { relation, .. } => Some(relation.clone()),
+                _ => None,
+            });
+        }
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(view.size);
         // A job panel that blinks starts its timer the frame it is first laid
@@ -4354,9 +4371,57 @@ impl Hud {
         Some((relation.guid, i16::from(sign)))
     }
 
+    /// Pins the Relationships card balloon captured before `DoModal` so a
+    /// viewport resize while modal cannot rebind or hide the held balloon.
+    fn pin_modal_held_relation(&mut self) {
+        let Some(held) = self.modal_held_relation.as_ref() else {
+            return;
+        };
+        if !self.controls.expanded
+            || self.controls.mode != Mode::Live
+            || self.controls.panel != Some(UiPanel::Relationships)
+            || !matches!(self.controls.help, Some(Help::Relation(_)))
+        {
+            return;
+        }
+        let mut pinned = false;
+        let mut strip_owner = None;
+        for item in &mut self.items {
+            if item.kind == hud::Kind::Stretched(hud::id::STRIP) {
+                strip_owner = Some(item.rect);
+            }
+            match &mut item.kind {
+                hud::Kind::Relation { relation, lit } => {
+                    *lit = relation.guid == held.guid
+                        || self
+                            .controls
+                            .pointer
+                            .is_some_and(|[px, py]| item.rect.contains(px, py));
+                }
+                hud::Kind::RelationHelp { relation, .. } => {
+                    *relation = held.clone();
+                    pinned = true;
+                }
+                _ => {}
+            }
+        }
+        if !pinned && let Some(owner) = strip_owner {
+            self.items.push(Item {
+                rect: owner,
+                kind: hud::Kind::RelationHelp {
+                    relation: held.clone(),
+                    owner,
+                },
+                command: None,
+            });
+        }
+    }
+
     /// Commits clamped Relationships/Interests pages (`0x51db4b`, `0x51e1cc`)
-    /// for the current selection when not held by `cGZWinMgr::DoModal`.
-    pub(crate) fn clamp_live_pages(
+    /// and dismisses any open balloon that became invalid for the current
+    /// selection (such as a missing Relationships card slot or a mismatched
+    /// zodiac sign) when not held by `cGZWinMgr::DoModal`.
+    pub(crate) fn sync_live_selection_refresh(
         &mut self,
         world: &World,
         residential: bool,
@@ -4365,15 +4430,32 @@ impl Hud {
         if self.do_modal_held() || !self.controls.expanded || self.controls.mode != Mode::Live {
             return;
         }
-        if !matches!(
-            self.controls.panel,
-            Some(UiPanel::Relationships | UiPanel::Interests)
-        ) {
-            return;
-        }
         let household = self.household(world, residential, self.drawn_selection);
         let snapshot = self.for_panel(household, world);
         hud::clamp_pages(&mut self.controls, &snapshot, view_size);
+        let relation_slot = match self.controls.help {
+            Some(Help::Relation(slot)) => Some(
+                hud::visible_relations(&snapshot, &self.controls, view_size)
+                    .2
+                    .get(usize::from(slot))
+                    .copied()
+                    .cloned(),
+            ),
+            _ => None,
+        };
+        let relation_slot_missing = matches!(relation_slot, Some(None));
+        if let Some(help) = self.controls.help
+            && (!hud::help_stays_open(help, &snapshot, self.controls.panel)
+                || relation_slot_missing)
+        {
+            self.controls.help = None;
+            self.job_help = None;
+            self.modal_held_relation = None;
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+        } else if let Some(Some(relation)) = relation_slot {
+            self.modal_held_relation = Some(relation);
+        }
     }
 
     /// Consumes the Relationships card zodiac write resolved directly from the
@@ -4622,12 +4704,19 @@ impl Hud {
                     return None;
                 }
                 if let Help::Relation(slot) = help {
+                    let (hit_slot, hit_guid) = hud::relation_at(&self.items, point)?;
+                    if hit_slot != slot {
+                        return None;
+                    }
                     let (_, _, visible) = hud::visible_relations(
                         &snapshot,
                         &self.controls,
                         self.laid_out_view_size(),
                     );
                     let relation = visible.get(usize::from(slot)).copied()?;
+                    if relation.guid != hit_guid {
+                        return None;
+                    }
                     pressed_relation = Some(relation.clone());
                 }
                 help_snapshot = Some(snapshot);
@@ -4684,6 +4773,9 @@ impl Hud {
             && matches!(self.controls.help, Some(Help::Relation(_)))
         {
             self.pressed_relation_sign = self.relation_sign_for(world, &relation);
+            self.modal_held_relation = Some(relation);
+        } else if !matches!(self.controls.help, Some(Help::Relation(_))) {
+            self.modal_held_relation = None;
         }
         // 0x5e4478 -> 0x5e4510: a press on a portrait (tooltip flag 2,
         // 0x51f0cf) arms its tip timer; hovering alone never does.
