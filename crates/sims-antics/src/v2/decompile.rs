@@ -339,6 +339,7 @@ pub fn decompile_iff_to_v2_report(
                 // proven only with its callees), so such a round lowers nothing else.
                 let mut changed = false;
                 plan.callee_inherit_dropped.clear();
+                plan.inherit_dropped_this_round.clear();
                 for &id in &unproven {
                     changed |= plan.add_frame(&model, id);
                 }
@@ -7290,6 +7291,10 @@ struct Plan {
     /// inherit, so it waits for the next round too instead of giving up its own spellings.
     /// Cleared at the start of each check round.
     callee_inherit_dropped: BTreeSet<u16>,
+    /// Trees [`Self::drop_inherit`] took the context of in the current check round, by any
+    /// step (a callee's own ladder too): a caller checked with one of them still inherit
+    /// waits for the next build. Cleared with [`Self::callee_inherit_dropped`].
+    inherit_dropped_this_round: BTreeSet<u16>,
     /// Caller -> the callees [`Self::drop_callee_inherit`] took the context of for it. The
     /// step is tried once per caller: a caller still not proven a round later gives them
     /// their context back (once, [`Self::callee_inherit_restored`]) before stepping down.
@@ -7465,6 +7470,7 @@ impl Plan {
             inherit,
             inherit_dropped: BTreeSet::new(),
             callee_inherit_dropped: BTreeSet::new(),
+            inherit_dropped_this_round: BTreeSet::new(),
             callee_drops: BTreeMap::new(),
             callee_inherit_restored: BTreeSet::new(),
             swapped: BTreeMap::new(),
@@ -7753,9 +7759,13 @@ impl Plan {
     /// inherit. Tried before its other extras: a callee the closure made inherit may depend
     /// on the context, and its other idioms may still hold in its own.
     fn drop_inherit(&mut self, model: &Model, id: u16) -> bool {
-        model.tree(id).is_some_and(|t| self.inherits(t))
+        let dropped = model.tree(id).is_some_and(|t| self.inherits(t))
             && self.inherit.remove(&id)
-            && self.inherit_dropped.insert(id)
+            && self.inherit_dropped.insert(id);
+        if dropped {
+            self.inherit_dropped_this_round.insert(id);
+        }
+        dropped
     }
 
     /// Writes the trees `id` calls in their own context from now on, when the last round
@@ -7764,9 +7774,11 @@ impl Plan {
     /// callees), so a caller that is not proven may be missing only that. The callees keep
     /// their other extras; each may still drop more on its own.
     ///
-    /// Also `true` when another caller already took a callee's context in this check round
-    /// ([`Self::callee_inherit_dropped`]): `id` was checked with the callee inherit too, so
-    /// it waits for the build without it before stepping further down.
+    /// Also `true` when a callee's context was already taken in this check round, by another
+    /// caller's step ([`Self::callee_inherit_dropped`]) or by the callee's own ladder
+    /// ([`Self::inherit_dropped_this_round`]): `id` was checked with the callee inherit, so
+    /// it waits for the build without it before stepping further down. Only the first case
+    /// makes the callee one `id` may give the context back to.
     ///
     /// Tried once per caller. When `id` is still not proven a round later, the step did not
     /// help it, and the callees' other callers may need their `inherit` (a caller in the
@@ -7775,8 +7787,8 @@ impl Plan {
     ///
     /// Strict mode only. A behavioral check compares neither node numbers nor frame storage,
     /// so a callee's context seldom decides its caller's check there. Across the shipped
-    /// objects the step proved two objects' callers in behavioral mode and cost eleven
-    /// others (callers of the callee in the other context, written raw), on balance a loss.
+    /// objects the step spared no behavioral lift a raw statement, and cost eleven of them
+    /// three each (the callee's callers in the other context, written raw).
     fn drop_callee_inherit(&mut self, model: &Model, id: u16, unproven: &[u16]) -> bool {
         if model.behavioral {
             return false;
@@ -7809,19 +7821,22 @@ impl Plan {
             }
         });
         let mut dropped = BTreeSet::new();
+        let mut waits = false;
         for callee in callees {
             if self.drop_inherit(model, callee) {
                 self.callee_inherit_dropped.insert(callee);
                 dropped.insert(callee);
             } else if self.callee_inherit_dropped.contains(&callee) {
                 dropped.insert(callee);
+            } else if self.inherit_dropped_this_round.contains(&callee) {
+                waits = true;
             }
         }
-        if dropped.is_empty() {
-            return false;
+        if !dropped.is_empty() {
+            self.callee_drops.insert(id, dropped);
+            return true;
         }
-        self.callee_drops.insert(id, dropped);
-        true
+        waits
     }
 
     /// Gives tree `id` its extras, inherit included, another try.
@@ -13113,6 +13128,7 @@ object "Fable Lamp" {
             // A tree calling no inherit tree has nothing to drop.
             assert!(!plan.drop_callee_inherit(&model, 4302, &both));
             plan.callee_inherit_dropped.clear();
+            plan.inherit_dropped_this_round.clear();
             plan
         };
 
@@ -13132,6 +13148,17 @@ object "Fable Lamp" {
         // A new order gives the callee its context back (`retry_extras`).
         plan.retry_extras(4301);
         assert!(inherits(&plan, 4301));
+
+        // The callee's own ladder took its context first in the round: 4300 was checked with
+        // it inherit, so it waits a round, but has nothing of its own to give back later.
+        let mut plan = Plan::initial(&model);
+        assert!(plan.drop_inherit(&model, 4301));
+        assert!(plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(!plan.callee_drops.contains_key(&4300));
+        plan.callee_inherit_dropped.clear();
+        plan.inherit_dropped_this_round.clear();
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(!inherits(&plan, 4301));
 
         // Behavioral mode never takes the step.
         let options = DecompileV2Options {

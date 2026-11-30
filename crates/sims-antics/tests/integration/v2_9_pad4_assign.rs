@@ -354,6 +354,60 @@ mod lint {
         );
     }
 
+    /// An object extending a template of another file, imported under an alias or by a
+    /// glob, has a scope the linter does not resolve: a call no file of the set declares is
+    /// still the builtin there, so a loop of builtins is flagged as before.
+    #[test]
+    fn an_imported_template_leaves_undeclared_builtins_builtin() {
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "v2-9-pad4-assign-{}-imported-template",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("pack dir");
+        std::fs::write(dir.join("pack.toml"), "[pack]\nname = \"V29 Probe\"\n").unwrap();
+        std::fs::write(
+            dir.join("mixin.antics"),
+            "pub template V29Base {\n    fn bump(a: i16) -> i16 { a + 1 }\n}\n",
+        )
+        .unwrap();
+        for (file, import, base, guid) in [
+            (
+                "direct.antics",
+                "use crate::mixin::V29Base;",
+                "V29Base",
+                "0x7F40_0945",
+            ),
+            (
+                "alias.antics",
+                "use crate::mixin::V29Base as V29Alias;",
+                "V29Alias",
+                "0x7F40_0946",
+            ),
+            (
+                "glob.antics",
+                "use crate::mixin::*;",
+                "V29Base",
+                "0x7F40_0947",
+            ),
+        ] {
+            std::fs::write(
+                dir.join(file),
+                format!(
+                    "{import}\n\nobject \"V2.9 Imported {file}\" from {base} {{\n    guid: {guid};\n    price: 1;\n    #[bhav(id = 4384)] fn spin() {{\n        loop {{\n            refresh(target: 0, mode: 0);\n        }}\n    }}\n}}\n"
+                ),
+            )
+            .unwrap();
+            let found: Vec<_> =
+                sims_antics::v2::lint::lint_v2_paths(&[dir.join(file), dir.join("mixin.antics")])
+                    .expect("lint")
+                    .0
+                    .into_iter()
+                    .filter(|d| d.rule == "unbounded_loop_without_yield")
+                    .collect();
+            assert_eq!(found.len(), 1, "{file}: {found:#?}");
+        }
+    }
+
     /// In a template, a call no file of the set declares is the builtin: a loop of
     /// non-yielding builtins is flagged there as it was before the per-object scope.
     #[test]

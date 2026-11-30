@@ -43,9 +43,11 @@ spellings.
 - It is `drop_inherit` applied to each callee, so `retry_extras` (a new order or context)
   gives the context back as it already does.
 - The callees keep their other extras, and each can still drop more on its own ladder.
-- **Two callers of one callee in the same round.** Both were checked with the callee
-  inherit. The second caller finds the context already taken, so it waits for the next build
-  too instead of stepping down to `drop_wave3`.
+- **The context already taken in the same round.** Both of these were checked with the callee
+  inherit, so the caller waits for the next build too instead of stepping down to
+  `drop_wave3`:
+  - another caller of the same callee took it first;
+  - the callee's own ladder dropped it (`drop_inherit`).
 - **Tentative, once per caller.** If the caller is still not proven a round later, the step
   did not help it. Without `inherit`, the callee's callers in the other context can only call
   it raw, so the caller gives the context back, once: to each callee that no proven caller
@@ -91,6 +93,13 @@ and the lifter wrote it at round 0. For example, tree 4134 begins
   token scans that find temp and stack-object writes (`may_write_temp`,
   `may_write_stack_obj`) still see a padded cell write as a write.
 
+**The optimizer does not see inside it.** Like a `raw` `expr(..) pad` line, a padded
+assignment is opaque to the MIR passes, which track writes by the plain `a := b` spelling.
+So a `let` copy feeding it is not forwarded. `let v = k; #[pad4(1)] self.n = v;` keeps the
+copy node that the plain assignment would lose, and a tree at the 251-node limit can go over
+it. Behaviour is unchanged. Keeping the node opaque also means a lifted padded node is built
+back as the very node it was. Write the value straight into the assignment instead.
+
 **Lifter.** The lifter writes `#[pad4(0xNN)]` before a padded Expression assignment when the
 same conditions as `expr(.., pad4:)` hold: the pad is byte 4 alone and not zero, the tree
 keeps its pads, and PR I-4 spellings are on. It also requires that the assignment's text is
@@ -109,8 +118,10 @@ know about it.
   - the call checks (`user_fn`, which `call_free` uses) see the file's top-level functions,
     its imports, the members of the object being linted, and the members of the template
     it extends (any template's, outside an object);
-  - the no-yield check uses `user_fn` instead of the file-set-wide `user_defined`, except
-    in a template body;
+  - the no-yield check counts a call as a user's only when the file set declares the name
+    (`user_defined`, as before) and, outside a template body, the body can call it
+    (`user_fn`). Where the scope is not known, for example an object extending a template
+    imported under an alias or by a glob, `user_fn` is true and the check is as before;
   - `dropped_bool_call` and the `Result`-callee check take a pure builtin's kind (`expr`,
     `can_afford`) where no user function of that name is in scope.
 
@@ -124,8 +135,47 @@ know about it.
 the same bytes with this change and with `main` (`ac3eb4e34`). The open pack builds the same
 bytes too.
 
-**Relift.** MEASUREMENTS
+**Relift.** All 1,191 objects of the v2.8 lift set, relifted from the installed game with
+`main` (`ac3eb4e34`) and with this change, in both modes. Every check is unchanged: 0
+DIFFERENT, and the same counts of identical, equivalent and inconclusive trees.
+
+| | `main` | this change |
+|---|---:|---:|
+| strict raw statements | 27,144 | 17,011 |
+| strict raw trees | 1,166 | 1,165 |
+| behavioral raw statements | 3,008 | 2,996 |
+
+In strict mode, 931 objects have fewer raw statements, 244 are unchanged, and 16 have more
+(see Residuals). In behavioral mode, 2 objects have fewer and none has more.
+
+- **#571's 8 objects** (the +37): 300 → 33 strict raw statements, against 263 before #571.
+  FoodGoulash goes 33 → 1 and Souvenirs 33 → 8.
+- **The three clothing racks:** 46 → 29, 45 → 28 and 48 → 31.
+- **`#[pad4]` is everywhere.** The strict lifts write 6,101 `#[pad4(..)]` assignments in 946
+  objects. Before this change, each of those assignments failed its tree's strict check and
+  turned the tree's spellings off.
 
 ## Residuals
 
-RESIDUALS
+- **`dialog(kind: 6 ..)` in the clothing racks is still raw where its caller is.** In tree
+  4134 the `if dialog(kind: 6, ..)` sits in a raw block because callee 4141 ("Outfit -
+  Store") is proven only raw. The checker cannot follow its `inc_lt` loop: it runs past 2,048
+  instructions, and both sides fault at different nodes. A raw callee keeps its callers'
+  calls raw. This is a checker limit, not a spelling.
+- **16 strict objects get worse,** by 1 to 68 raw statements (MechanicalBull 29 → 97,
+  CanningStation 16 → 42, FoodCounterSuperstar 35 → 44, the rest by 1 to 5). In
+  MechanicalBull, the one inspected, all of the change is one callee and one caller:
+  - callee 4122 ("ride fall") ends in its own context, where its own ladder writes it
+    mostly raw (79 raw blocks);
+  - caller 4098 loses its 8 raw blocks.
+
+  The ladder has no measure of which of the two costs more.
+- **The step is strict-mode only.** A behavioral check compares neither node numbers nor
+  frame storage. With the step in both modes, behavioral lifts went 3,008 → 3,028. Without
+  it in behavioral mode, they go 3,008 → 2,996 with no object worse: the step spared no
+  behavioral lift a raw statement, and it cost eleven tables and desks three statements
+  each.
+- **`#[pad4]` refuses a local variable or `stack_obj` as its target** (section 2). The
+  shipped padded stores that write `stack_obj` stay `raw`.
+- **Lint:** `sure_callables` and the return-kind table (`returns`) are still file-set wide.
+  No rule found a case where that matters.

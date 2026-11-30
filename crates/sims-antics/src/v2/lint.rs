@@ -4480,14 +4480,13 @@ impl FileLinter<'_> {
             V2Expr::Try { .. } => true,
             V2Expr::Call { callee, .. } => match callee.as_ref() {
                 V2Expr::Ident(_, n) => {
-                    // In a template any name may be a user's (an object in another file
-                    // may declare it), so only one no file of the set declares counts as
-                    // the builtin there.
-                    let user = if self.in_template {
-                        self.symbols.user_defined(n)
-                    } else {
-                        self.user_fn(n)
-                    };
+                    // A user's only when some file of the set declares the name and, outside
+                    // a template, this body can call it: a helper of the name in another
+                    // object hides no builtin. An unknown scope (a glob, an imported
+                    // template) stays as wide as the file set. In a template any name may
+                    // be a user's, since an object in another file may extend it.
+                    let user =
+                        self.symbols.user_defined(n) && (self.in_template || self.user_fn(n));
                     user || !NON_YIELDING_CALLS.contains(&n.as_str())
                 }
                 _ => true,
