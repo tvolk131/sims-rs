@@ -205,7 +205,11 @@ impl Game {
     /// (without mutating accumulator state), used to schedule display-refresh
     /// wakeups.
     pub fn is_edge_scrolling(&self, dragging: bool) -> bool {
-        if dragging || self.edge_scroll_blocked() {
+        if dragging
+            || self.edge_scroll_blocked()
+            || (self.edge_scroll_rem.is_some()
+                && (self.camera_pan.is_some() || self.follow_holds_camera()))
+        {
             return false;
         }
         let Some([px, py]) = self.pointer else {
@@ -300,13 +304,20 @@ impl Game {
                     consider(anim_interval_us.max(1_000));
                 }
             }
-            if let Some(us) = self.hud.next_blink_us(self.clock_us) {
+            if let Some(us) = self
+                .hud
+                .next_blink_us_with_modal(self.clock_us, self.external_modal_active())
+            {
                 consider(us);
             }
             // When the last frame ticked the interface clock past the next
             // need-sample period, wake for the next pass to take the sample
             // without busy-spinning while a frame is already dirty.
-            if self.clock_us > 0 && !frame_dirty && self.hud.needs_sample_ready() {
+            if self.clock_us > 0
+                && !frame_dirty
+                && !self.external_modal_active()
+                && self.hud.needs_sample_ready()
+            {
                 consider(anim_interval_us.max(1_000));
             }
             // A portrait's tip opens on a drawn frame; until then a due
@@ -387,9 +398,7 @@ impl Game {
     ) -> (u32, bool) {
         self.clock_us = self.clock_us.saturating_add(clock_elapsed_us);
         self.hud.set_clock_us(self.clock_us);
-        if self.help_dialog().is_some() && !self.coop.is_active_or_starting() {
-            self.hud.delay_auto_answer(clock_elapsed_us);
-        }
+        self.sync_do_modal();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
         {
@@ -572,6 +581,17 @@ impl Game {
             // in play mode, as the original does. Set before every step: no
             // save holds it, so a restore or a trip turns it off.
             self.lot.present_non_modal_dialogs(self.play);
+            // A blocking dialog answered directly through `Lot::answer` cleared
+            // `self.lot.asking()` without going through `Game::answer`; drop
+            // the outgoing modal widget before replaying the tick so both
+            // `Ok(update)` and a second identical prompt in the same tick
+            // (`Err(StepError::Asking)`) start clean with fresh entry text and
+            // a fresh 40 s auto-answer timer (`0x523825`).
+            let cleared_direct_answer =
+                self.lot.asking().is_none() && self.hud.has_modal_vm_dialog();
+            if cleared_direct_answer {
+                self.hud.clear_vm_dialog();
+            }
             let step = if self.play {
                 self.lot.step_play()
             } else {
@@ -581,6 +601,10 @@ impl Game {
                 Ok(update) => {
                     ran += 1;
                     self.commit_tick_outfits();
+                    if cleared_direct_answer {
+                        self.hud.read_dialog(self.lot.world(), &self.assets);
+                    }
+                    self.sync_do_modal();
                     if !update.non_modal_shown.is_empty() {
                         // Read now, as the original makes the widget at the
                         // end of the update (0x436da0): an informing
@@ -623,6 +647,7 @@ impl Game {
                     if let Some(asking) = self.lot.asking() {
                         self.hud.read_dialog(&asking.world, &self.assets);
                     }
+                    self.sync_do_modal();
                     break;
                 }
                 Err(error) => {
@@ -733,6 +758,7 @@ impl Game {
     /// again after.
     pub fn set_shell_modal(&mut self, open: bool) {
         self.shell_modal = open;
+        self.sync_do_modal();
     }
 
     /// The control the tutorial marker is over, while it is shown.

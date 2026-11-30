@@ -26,6 +26,7 @@ impl Game {
         self.camera_pan = None;
         self.edge_scroll_rem = None;
         self.pace.restart();
+        self.sync_do_modal();
         Outcome::redraw()
     }
 
@@ -33,6 +34,7 @@ impl Game {
         if let Some(dialog) = &mut self.help_dialog {
             dialog.close();
         }
+        self.sync_do_modal();
         Outcome::redraw()
     }
 

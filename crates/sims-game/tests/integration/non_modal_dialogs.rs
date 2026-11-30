@@ -172,7 +172,7 @@ fn dismiss(game: &mut Game) -> [i32; 2] {
 }
 
 #[test]
-fn help_preserves_the_remaining_time_of_a_non_modal_auto_answer() {
+fn help_lets_a_non_modal_auto_answer_fire_at_40_s() {
     use sims_ui::command::Command;
     use sims_ui::dialog_timer::AUTO_ANSWER_US;
 
@@ -184,7 +184,6 @@ fn help_preserves_the_remaining_time_of_a_non_modal_auto_answer() {
         world.dialogs.records.push(record(phone, YES_NO, ONE));
     });
     assert_eq!(game.run(1), 1);
-    game.toggle_pause();
     game.render();
     assert!(game.auto_answer_running());
     game.advance(1_000);
@@ -196,13 +195,19 @@ fn help_preserves_the_remaining_time_of_a_non_modal_auto_answer() {
         .rect;
     game.press([button.x + 1, button.y + 1]);
     assert!(game.help_dialog().is_some());
-    game.advance(AUTO_ANSWER_US * 2);
+    // `0x4f6b95` -> `0x5dab4b` (`DoModal`): lot ticks pause (`[game+0x119]=1`),
+    // while `DoModal`'s idle branch (`0x5dac77` -> `0x5d5e49` -> `0x5ef849`)
+    // still pumps `cGZWinMgr` wall-clock timers (`0x5da820` -> `0x5248a8`) and
+    // posted messages (`0x5da782`), so the non-modal dialog behind Help Topics
+    // still auto-answers at 40 s while Help Topics stays open.
+    assert_eq!(game.advance(AUTO_ANSWER_US - 1_001), 0);
     assert_eq!(status(&game, phone), SHOWN);
-    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
-    game.advance(AUTO_ANSWER_US - 1_001);
-    assert_eq!(status(&game, phone), SHOWN);
-    game.advance(1);
+    assert!(game.help_dialog().is_some());
+    assert_eq!(game.advance(1), 0);
     assert_eq!(status(&game, phone), FIRST + 1);
+    assert!(game.help_dialog().is_some());
+    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+    assert!(game.help_dialog().is_none());
 }
 
 #[test]

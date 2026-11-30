@@ -223,9 +223,10 @@ impl Hud {
         // silently.
         self.controls.follow(Selected::of(&snapshot));
         if let Some(help) = self.controls.help
-            && !hud::help_matches_snapshot(help, &snapshot, self.controls.panel)
+            && !hud::help_stays_open(help, &snapshot, self.controls.panel)
         {
             self.controls.help = None;
+            self.job_help = None;
         }
         // The lookup goes through every neighborhood record, so only
         // while the panel shows it.

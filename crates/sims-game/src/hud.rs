@@ -201,7 +201,7 @@ fn tip_delay_us(quick_tips: bool) -> u64 {
 
 /// The HUD state snapshot that a pre-tick [`Hud::prepare_needs_trend_pass`]
 /// (or [`Hud::interface_update`]) ran under. If interactive input changes
-/// mode, panel, selected Sim, or pie-menu state before the pass's draw runs,
+/// mode, panel, selected Sim, or `DoModal` state before the pass's draw runs,
 /// `step_needs_trend` sees the mismatch and runs `update_needs_trend` with the
 /// updated state so mode transitions (`NeedsTrend::live`) and re-pointing are
 /// never skipped or deferred.
@@ -210,7 +210,7 @@ struct PreparedNeedsPass {
     mode: Mode,
     panel: Option<UiPanel>,
     selected: Option<u16>,
-    menu_open: bool,
+    do_modal: bool,
 }
 
 pub struct Hud {
@@ -375,6 +375,10 @@ pub struct Hud {
     /// arrows, latched meters, and interface clock without re-sampling or
     /// double-ticking.
     needs_trend_reuse_redraw: bool,
+    /// Whether a `Game`-level `cGZWinMgr::DoModal` window (`0x5dab4b`, such as
+    /// Help Topics, a blocking simulation prompt, a special panel, or a shell
+    /// modal) is currently open and skipping `0x604ae6` → `0x4ce390`.
+    external_modal: bool,
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -868,6 +872,7 @@ impl Hud {
             needs_trend_meters_drawn: None,
             needs_trend_pass_updated: None,
             needs_trend_reuse_redraw: false,
+            external_modal: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -1392,6 +1397,7 @@ impl Hud {
         self.needs_trend_meters_drawn = None;
         self.needs_trend_pass_updated = None;
         self.needs_trend_reuse_redraw = false;
+        self.external_modal = false;
         self.controls.trends = [None; 8];
         self.controls.meters = None;
     }
@@ -1463,6 +1469,28 @@ impl Hud {
         drawn
     }
 
+    /// Records whether a `Game`-level `cGZWinMgr::DoModal` window (`0x5dab4b`)
+    /// is open in front of the live panel (Help Topics, blocking simulation
+    /// prompt, special panel, shop/book/phonebook, destination picker, co-op
+    /// lobby, or shell modal).
+    pub fn set_external_modal(&mut self, modal: bool) {
+        self.external_modal = modal;
+    }
+
+    /// Whether a `cGZWinMgr::DoModal` loop (`0x5dab4b`) is currently active.
+    ///
+    /// In `Sims.exe` 1.91, `cGZWinMgr::DoModal`'s idle branch (`0x5dac72..
+    /// 0x5dac77`) invokes `cSimsFramework::OnIdle` (`0x5d5e49`) directly,
+    /// skipping the normal main loop's `0x604ae6` (`0x4f59d5` → `0x4ce390`)
+    /// live-panel update while still ticking the interface clock (`0x5d5e51`),
+    /// `cGZWinMgr` timers (`0x5da820`), and window redraws / need-bar arrow
+    /// fades (`0x5d98a4` → `0x50c2fa`). Non-modal simulation dialogs
+    /// (`0x4f6c0e`) do not enter `DoModal` and therefore do not hold
+    /// `0x4ce390`.
+    pub fn do_modal_held(&self) -> bool {
+        self.menu.is_some() || self.has_dialog() || self.external_modal
+    }
+
     /// The live panel's selection hook (`0x51c5a6`), run once per frame
     /// before the panel draws: the person whose sign it works out into
     /// person data 70 (`0x51cd2d..0x51cd44`), with that sign, if any.
@@ -1471,9 +1499,10 @@ impl Hud {
     /// (`0x51d23f`): a selection sets it (`0x4cf9c4`, at `0x4cfa57`), and
     /// going to live mode sets every flag (`0x4ce432`). A press on a
     /// portrait runs it at once (`0x51bd8f`). The update reaches the live
-    /// panel only in live mode (`0x50a98d`). So the hook runs on the first
-    /// live frame after a change of the selected person, and on the first
-    /// frame in live mode.
+    /// panel only in live mode (`0x50a98d`) and outside `cGZWinMgr::DoModal`
+    /// (`0x5dab4b`). So the hook runs on the first non-modal live frame after
+    /// a change of the selected person, and on the first non-modal frame in
+    /// live mode.
     ///
     /// It looks for the selected person among the family's members
     /// (`0x51c5ef..0x51c607`), as their neighbor's first person on the lot
@@ -1487,6 +1516,9 @@ impl Hud {
     /// The original also writes the sign when the Relationships panel's
     /// card tip opens (`0x528c9c`); the port has no card tip.
     pub fn sign_to_save(&mut self, world: &World) -> Option<(u16, i16)> {
+        if self.do_modal_held() {
+            return None;
+        }
         let live = self.controls.mode == Mode::Live;
         let selected = world
             .objects
@@ -1508,9 +1540,10 @@ impl Hud {
     /// which runs BEFORE `0x5d5e51` ticks the interface clock and BEFORE
     /// `0x46d9d6` runs the pass's lot updates: it reads `[0x6e54e0]` as the
     /// last pass left it (`self.interface_clock.now()`) and the motives from
-    /// before this pass's lot updates.
-    fn update_needs_trend(&mut self, world: &World, household: &Snapshot, menu_open: bool) {
-        if menu_open {
+    /// before this pass's lot updates. Skipped during any `cGZWinMgr::DoModal`
+    /// loop (`0x5dab4b`, `do_modal == true`).
+    fn update_needs_trend(&mut self, world: &World, household: &Snapshot, do_modal: bool) {
+        if do_modal {
             return;
         }
         let live = self.controls.mode == Mode::Live;
@@ -1574,16 +1607,19 @@ impl Hud {
     /// (the bars are pointed at a new selection only by an update). Hiding
     /// them for one still frame does not lose them for the next.
     ///
-    /// While a pie menu is open (`menu_open`), the interface's clock ticks
-    /// and the bars draw, but the live panel's update does not run: it
-    /// neither samples nor points the bars, so the arrows shown fade out,
-    /// the latched meters stay frozen, and no new arrow lights up.
+    /// While any `cGZWinMgr::DoModal` window is open (`do_modal`, `0x5dab4b`:
+    /// pie menu, Help Topics, modal UI dialog, blocking simulation dialog, or
+    /// special panel), `DoModal`'s idle branch (`0x5dac77` → `0x5d5e49`) still
+    /// ticks the interface clock and draws the bars, but skips `0x604ae6` →
+    /// `0x4ce390`, so the live panel neither samples nor points the bars,
+    /// arrows shown fade out, latched meters stay frozen, and no new arrow
+    /// lights up.
     fn step_needs_trend(
         &mut self,
         world: &World,
         household: &Snapshot,
         clock_us: u64,
-        menu_open: bool,
+        do_modal: bool,
     ) {
         let reuse_redraw = std::mem::take(&mut self.needs_trend_reuse_redraw);
         let shown = household.selected_resident();
@@ -1607,10 +1643,10 @@ impl Hud {
             mode: self.controls.mode,
             panel: self.controls.panel,
             selected: household.selected,
-            menu_open,
+            do_modal,
         };
         if self.needs_trend_pass_updated != Some(key) {
-            self.update_needs_trend(world, household, menu_open);
+            self.update_needs_trend(world, household, do_modal);
         }
         self.draw_needs_trend(household, clock_us);
     }
@@ -1668,17 +1704,17 @@ impl Hud {
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
-        let menu_open = self.menu.is_some();
+        let do_modal = self.do_modal_held();
         let key = PreparedNeedsPass {
             mode: self.controls.mode,
             panel: self.controls.panel,
             selected: household.selected,
-            menu_open,
+            do_modal,
         };
         if self.needs_trend_pass_updated == Some(key) {
             return;
         }
-        self.update_needs_trend(world, &household, menu_open);
+        self.update_needs_trend(world, &household, do_modal);
         self.needs_trend_pass_updated = Some(key);
     }
 
@@ -1707,19 +1743,19 @@ impl Hud {
         world: &World,
         residential: bool,
         selected_override: Option<Option<u16>>,
-        menu_open: bool,
+        do_modal: bool,
     ) {
         let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
-        let menu_open = menu_open || self.menu.is_some();
-        self.update_needs_trend(world, &household, menu_open);
+        let do_modal = do_modal || self.do_modal_held();
+        self.update_needs_trend(world, &household, do_modal);
         self.needs_trend_pass_updated = Some(PreparedNeedsPass {
             mode: self.controls.mode,
             panel: self.controls.panel,
             selected: household.selected,
-            menu_open,
+            do_modal,
         });
     }
 
@@ -1762,23 +1798,23 @@ impl Hud {
         residential: bool,
         selected_override: Option<Option<u16>>,
         clock_us: u64,
-        menu_open: bool,
+        do_modal: bool,
     ) {
         let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
-        let menu_open = menu_open || self.menu.is_some();
-        self.step_needs_trend(world, &household, clock_us, menu_open);
+        let do_modal = do_modal || self.do_modal_held();
+        self.step_needs_trend(world, &household, clock_us, do_modal);
     }
 
     /// Whether the live panel's next need sample is due at `clock_us`, so
     /// a frame should be drawn to take it.
-    /// Never while a pie menu holds the live panel's update.
+    /// Never while a `cGZWinMgr::DoModal` loop (`0x5dab4b`) holds `0x4ce390`.
     pub fn needs_sample_due(&self, clock_us: u64) -> bool {
         clock_us > 0
             && self.controls.mode == Mode::Live
-            && self.menu.is_none()
+            && !self.do_modal_held()
             && self
                 .needs_trend
                 .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
@@ -1790,7 +1826,7 @@ impl Hud {
     /// sample immediately.
     pub fn needs_sample_ready(&self) -> bool {
         self.controls.mode == Mode::Live
-            && self.menu.is_none()
+            && !self.do_modal_held()
             && self.needs_trend.due_in(self.interface_clock.now()) == Some(0)
     }
 
@@ -2614,6 +2650,13 @@ impl Hud {
             }
     }
 
+    /// Whether a modal simulation dialog is currently cached in [`Hud::message`].
+    pub(crate) fn has_modal_vm_dialog(&self) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|(message, _)| message.presentation.modal)
+    }
+
     /// Whether the dialog shown is a non-modal simulation dialog: drawn
     /// with a dismiss box, taking presses on it only, so the game goes on
     /// being played around it.
@@ -2691,6 +2734,17 @@ impl Hud {
     /// text-entry caret, or cheat-console caret) needs a wakeup, or `None`
     /// when no blink is active.
     pub fn next_blink_us(&self, clock_us: u64) -> Option<u64> {
+        self.next_blink_us_with_modal(clock_us, false)
+    }
+
+    /// Like [`Hud::next_blink_us`], also suppressing future needs-sample
+    /// wakeups while `external_modal` reports a `Game`-level `DoModal` loop
+    /// (`0x5dab4b`).
+    pub(crate) fn next_blink_us_with_modal(
+        &self,
+        clock_us: u64,
+        external_modal: bool,
+    ) -> Option<u64> {
         let mut best: Option<u64> = None;
         let mut consider = |us: u64| {
             best = Some(best.map_or(us, |prev| prev.min(us)));
@@ -2716,11 +2770,12 @@ impl Hud {
         // (`0x4ce390`). A sample already due made the advance at this clock
         // mark the frame dirty (`needs_sample_due`), so the redraw pacer owns
         // that deadline; only a later one needs a wakeup.
-        // An open pie menu holds the update, so its sample is not waited
-        // for.
+        // Any `cGZWinMgr::DoModal` loop (`0x5dab4b`) holds `0x4ce390`, so its
+        // future sample deadline is not waited for.
         if clock_us > 0
             && self.controls.mode == Mode::Live
-            && self.menu.is_none()
+            && !self.do_modal_held()
+            && !external_modal
             && let Some(ms) = self
                 .needs_trend
                 .due_in(self.interface_clock.peek((clock_us / 1_000) as u32))
@@ -2823,6 +2878,7 @@ impl Hud {
         if candidates.is_empty() {
             self.disarm_auto_answer();
             if self.message.take().is_some() && self.ui_dialog.is_none() {
+                self.dialog = None;
                 self.dialog_fade = DialogFadeState::hidden();
             }
             return;
@@ -2842,7 +2898,10 @@ impl Hud {
             }
         }
         self.disarm_auto_answer();
-        self.message = None;
+        if self.message.take().is_some() && self.ui_dialog.is_none() {
+            self.dialog = None;
+            self.dialog_fade = DialogFadeState::hidden();
+        }
     }
 
     /// Reads `record`'s dialog from `world`, or None when it cannot be
@@ -2950,10 +3009,6 @@ impl Hud {
             // starts the whole 40 s (`0x524a13`).
             self.auto_answer.restart(self.last_clock_us);
         }
-    }
-
-    pub(crate) fn delay_auto_answer(&mut self, elapsed_us: u64) {
-        self.auto_answer.delay(elapsed_us);
     }
 
     /// Whether the simulation dialog shown has its 40 s timer running.
@@ -3220,7 +3275,7 @@ impl Hud {
                 self.play(WHOOSH);
             }
         }
-        self.step_needs_trend(world, &household, clock_us, self.menu.is_some());
+        self.step_needs_trend(world, &household, clock_us, self.do_modal_held());
         if self.controls.expanded && residential && self.controls.panel == Some(UiPanel::House) {
             self.kinds.learn(world, assets.index(), assets.catalog());
         }
@@ -3239,9 +3294,10 @@ impl Hud {
         self.open_portrait_tip(&snapshot, clock_us);
         self.controls.funds = self.funds_flash.step(snapshot.funds, clock_us);
         if let Some(help) = self.controls.help
-            && !hud::help_matches_snapshot(help, &snapshot, self.controls.panel)
+            && !hud::help_stays_open(help, &snapshot, self.controls.panel)
         {
             self.controls.help = None;
+            self.job_help = None;
             self.play(WHOOSH);
         }
         self.items = hud::layout_with_options_lot(
