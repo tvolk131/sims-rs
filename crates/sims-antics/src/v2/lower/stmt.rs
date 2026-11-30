@@ -5,9 +5,16 @@ use super::*;
 
 impl<'a> TreeLowerer<'a> {
     pub(super) fn lower_stmts(&mut self, stmts: &[V2Stmt]) -> Result<()> {
-        for stmt in stmts {
-            self.lower_stmt(stmt)?;
+        let after_block = self.next_ignores_last_result;
+        for (i, stmt) in stmts.iter().enumerate() {
+            self.next_ignores_last_result =
+                self.stmts_ignore_last_result(&stmts[i + 1..], after_block);
+            if let Err(e) = self.lower_stmt(stmt) {
+                self.next_ignores_last_result = after_block;
+                return Err(e);
+            }
         }
+        self.next_ignores_last_result = after_block;
         Ok(())
     }
 
@@ -297,7 +304,10 @@ impl<'a> TreeLowerer<'a> {
                     continue_step: None,
                     ..ScopeFrame::block()
                 });
+                let prev_next = self.next_ignores_last_result;
+                self.next_ignores_last_result = false;
                 let res = self.lower_stmts(body);
+                self.next_ignores_last_result = prev_next;
                 let pop_res = if stmts_always_return(
                     body,
                     self.env,
@@ -365,6 +375,7 @@ impl<'a> TreeLowerer<'a> {
                 self.line(format!("let {counter} = 0;"));
                 self.line(format!("{lp}while {counter} < {limit_air} {{"));
                 self.em.indent();
+                let after_loop = self.next_ignores_last_result;
                 self.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
                     is_loop_body: true,
@@ -375,6 +386,8 @@ impl<'a> TreeLowerer<'a> {
                     restore_stack_on_break: false,
                     continue_step: Some(ContinueStep::Counter(counter.clone())),
                     jump,
+                    break_ignores_last_result: after_loop,
+                    continue_ignores_last_result: true,
                     ..ScopeFrame::block()
                 });
                 if let Some(flag) = &cancel_flag {
@@ -385,7 +398,9 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                 }
+                self.next_ignores_last_result = true;
                 let res = self.lower_stmts(body);
+                self.next_ignores_last_result = after_loop;
                 let pop_res = self.pop_scope_and_run_cleanups();
                 self.line(format!("{counter} += 1;"));
                 self.em.dedent();
@@ -452,7 +467,13 @@ impl<'a> TreeLowerer<'a> {
                 } else {
                     None
                 };
+                let after_loop = self.next_ignores_last_result;
                 if let Some(simple_cond) = header {
+                    let continue_ignores = if simple_cond == "true" {
+                        self.stmts_ignore_last_result(body, false)
+                    } else {
+                        self.expr_starts_with_infallible_test(cond)
+                    };
                     self.line(format!("{lp}while {simple_cond} {{"));
                     self.em.indent();
                     self.push_scope(ScopeFrame {
@@ -465,6 +486,8 @@ impl<'a> TreeLowerer<'a> {
                         restore_stack_on_break: false,
                         continue_step: None,
                         jump,
+                        break_ignores_last_result: after_loop,
+                        continue_ignores_last_result: continue_ignores,
                         ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
@@ -475,7 +498,9 @@ impl<'a> TreeLowerer<'a> {
                         self.em.dedent();
                         self.line("}".to_owned());
                     }
+                    self.next_ignores_last_result = continue_ignores;
                     let res = self.lower_stmts(body);
+                    self.next_ignores_last_result = after_loop;
                     let pop_res = self.pop_scope_and_run_cleanups();
                     self.em.dedent();
                     self.line("}".to_owned());
@@ -493,6 +518,8 @@ impl<'a> TreeLowerer<'a> {
                         restore_stack_on_break: false,
                         continue_step: None,
                         jump,
+                        break_ignores_last_result: after_loop,
+                        continue_ignores_last_result: false,
                         ..ScopeFrame::block()
                     });
                     if let Some(flag) = &cancel_flag {
@@ -507,8 +534,10 @@ impl<'a> TreeLowerer<'a> {
                     // single `.air` condition (a call, `!f()`) needs no local to hold it. The
                     // exit swaps the test's exits rather than inverting it, so the body starts
                     // after the test came out as the source wrote it.
+                    let mut continue_ignores = false;
                     let cond_res = match self.try_lower_simple_air_cond(cond) {
                         Ok(Some(test)) => {
+                            continue_ignores = self.expr_starts_with_infallible_test(cond);
                             self.line(format!("if {} {{", swap_exits(&test)));
                             Ok(())
                         }
@@ -521,11 +550,16 @@ impl<'a> TreeLowerer<'a> {
                         }
                         Err(e) => Err(e),
                     };
+                    if let Some(frame) = self.cleanup_scopes.last_mut() {
+                        frame.continue_ignores_last_result = continue_ignores;
+                    }
                     self.em.indent();
                     self.line("break;".to_owned());
                     self.em.dedent();
                     self.line("}".to_owned());
+                    self.next_ignores_last_result = continue_ignores;
                     let body_res = cond_res.and_then(|()| self.lower_stmts(body));
+                    self.next_ignores_last_result = after_loop;
                     let pop_res = self.pop_scope_and_run_cleanups();
                     self.em.dedent();
                     self.line("}".to_owned());
@@ -708,6 +742,8 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                 }
+                let after_loop = self.next_ignores_last_result;
+                let continue_ignores = !matches!(iter, ForEachIter::SelfParts);
                 let own_air_label = jump.as_ref().and_then(|j| j.air.clone());
                 self.push_scope(ScopeFrame {
                     cleanups: Vec::new(),
@@ -724,6 +760,8 @@ impl<'a> TreeLowerer<'a> {
                     // before the body is seen).
                     exit_restores_stack: else_body.is_none() || restore_on_exhaustion,
                     loop_saved_cursor: loop_saved.clone(),
+                    break_ignores_last_result: after_loop,
+                    continue_ignores_last_result: continue_ignores,
                     ..ScopeFrame::block()
                 });
                 if else_body.is_some() {
@@ -744,7 +782,9 @@ impl<'a> TreeLowerer<'a> {
                     },
                 );
                 let body_start = self.em.mark();
+                self.next_ignores_last_result = continue_ignores;
                 let res = self.lower_stmts(body);
+                self.next_ignores_last_result = after_loop;
                 let pop_res = self.pop_scope_and_run_cleanups();
                 res.and(pop_res)?;
                 // The exhaustion block sees the iterator's false result, which a restore store
@@ -926,6 +966,7 @@ impl<'a> TreeLowerer<'a> {
                     owner_defer_id: self.current_defer_id,
                     jump,
                     is_label_block: true,
+                    break_ignores_last_result: self.next_ignores_last_result,
                     ..ScopeFrame::block()
                 });
                 let res = self.lower_stmts(body);
@@ -1445,6 +1486,7 @@ impl<'a> TreeLowerer<'a> {
             });
         }
         self.em.indent();
+        let after_loop = self.next_ignores_last_result;
         self.push_scope(ScopeFrame {
             cleanups: Vec::new(),
             is_loop_body: true,
@@ -1455,6 +1497,8 @@ impl<'a> TreeLowerer<'a> {
             restore_stack_on_break: false,
             continue_step: edge_step.clone(),
             jump,
+            break_ignores_last_result: after_loop,
+            continue_ignores_last_result: true,
             ..ScopeFrame::block()
         });
         // A `#[temp]` counter is a read-only operand, not a frame local: a helper it is passed
@@ -1474,7 +1518,9 @@ impl<'a> TreeLowerer<'a> {
         let (body_mark, raw_before) = (self.em.mark(), self.raw_blocks);
         let in_temp_loop = usize::from(temp.is_some());
         self.temp_loops += in_temp_loop;
+        self.next_ignores_last_result = true;
         let res = self.lower_stmts(body);
+        self.next_ignores_last_result = after_loop;
         let pop_res = self.pop_scope_and_run_cleanups();
         self.temp_loops -= in_temp_loop;
         if let Some(step) = &edge_step {

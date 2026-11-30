@@ -764,6 +764,12 @@ struct ScopeFrame {
     /// The cursor an object `for` loop recorded before it started, when the tree may have
     /// moved it off the entry object: its exits put this back instead of the entry object.
     loop_saved_cursor: Option<String>,
+    /// Whether jumping out of this loop or labelled block (`break`) immediately overwrites
+    /// `last_result` before anything can read it.
+    break_ignores_last_result: bool,
+    /// Whether jumping back to this loop's next iteration (`continue`) immediately overwrites
+    /// `last_result` before anything can read it.
+    continue_ignores_last_result: bool,
 }
 
 /// A loop's or block's label: the source name, and the `.air` label its `while` / block
@@ -803,6 +809,8 @@ impl ScopeFrame {
             is_handler: false,
             exit_restores_stack: false,
             loop_saved_cursor: None,
+            break_ignores_last_result: false,
+            continue_ignores_last_result: false,
         }
     }
 }
@@ -909,6 +917,9 @@ struct TreeLowerer<'a> {
     /// while that edge's code is emitted: the node's polarity on that edge, `None` when
     /// unknown (a stack restore follows it). A constant leaf later in the chain reads it.
     edge_node_result: Option<bool>,
+    /// Whether the statement immediately following the statement currently being lowered is
+    /// guaranteed to overwrite `last_result` before anything can observe it.
+    next_ignores_last_result: bool,
     /// Resolving a held place ([`Self::resolve_borrowed_lvalue`]).
     borrowing_place: bool,
     /// The source assigns `stack_obj` itself (`stack_obj = x;`), so the stack object the tree

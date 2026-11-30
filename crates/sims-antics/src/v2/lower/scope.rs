@@ -338,9 +338,12 @@ impl<'a> TreeLowerer<'a> {
                     let prev_vars = std::mem::replace(&mut self.var_scopes, saved_bindings.clone());
                     self.in_object_scope = *in_object_scope;
                     let res = self.with_owner_module(owner_module, |c| {
+                        let prev_next = c.next_ignores_last_result;
+                        c.next_ignores_last_result = false;
                         c.push_scope(ScopeFrame::block());
                         let r = c.lower_stmts(body);
                         let p = c.pop_scope_and_run_cleanups();
+                        c.next_ignores_last_result = prev_next;
                         r.and(p)
                     });
                     self.current_defer_id = prev_defer_id;

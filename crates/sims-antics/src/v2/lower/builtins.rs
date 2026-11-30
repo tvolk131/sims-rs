@@ -472,7 +472,10 @@ impl<'a> TreeLowerer<'a> {
             };
             self.bind_var(name.to_owned(), binding);
         }
+        let prev_next = self.next_ignores_last_result;
+        self.next_ignores_last_result = false;
         let res = self.lower_stmts(body);
+        self.next_ignores_last_result = prev_next;
         let pop_res = self.pop_scope_and_run_cleanups();
         self.em.dedent();
         self.line("}".to_owned());
