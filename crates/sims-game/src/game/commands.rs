@@ -860,10 +860,23 @@ impl Game {
         }
     }
 
+    /// Whether the upper floor can be shown now: the floor-up button's
+    /// enabled state ([`crate::hud::floor_up_enabled`]).
+    pub fn floor_up_enabled(&self) -> bool {
+        crate::hud::floor_up_enabled(self.hud.controls.mode, self.lot.world())
+    }
+
     /// Toggles between ground floor (`1`) and upper floor (`2`) (`Tab` in
-    /// `OnKeyDown`, `0x4d1324 -> 0x4d150c`).
+    /// `OnKeyDown`, `0x4d1324 -> 0x4d150c`). Going up plays `UI_error`
+    /// instead when the upper floor cannot be shown (`0x4d1524..0x4d156d`,
+    /// the floor-up button's test).
     pub fn toggle_floor(&mut self) -> bool {
         if self.view.camera.level <= 1 {
+            if !self.floor_up_enabled() {
+                self.hud.play(crate::hud::ERROR);
+                self.flush_hud_sounds();
+                return false;
+            }
             self.apply(Move::LevelUp)
         } else {
             self.apply(Move::LevelDown)

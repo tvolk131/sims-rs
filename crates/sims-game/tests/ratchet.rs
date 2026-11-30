@@ -102,12 +102,17 @@
 //! written. The replay departs from the recorded trip request, runs each
 //! lot (a leg) in strict mode with the player's recorded input at the
 //! update it came in and the player's answers to its dialogs, and goes
-//! home when the leg's script asks to. The scene's `tick` counts updates
-//! from its leg's load, paused ones included. The replay must hold the
-//! recording's tick and streams at each leg's checks and at every scene's
-//! `streams`. The scenes of one recording share its replay, by leg and
-//! then tick, after every Goth house scene. Each puts the view's rotation and centre, which the
-//! simulation reads, back after its frame.
+//! on to the next destination or home when the leg's script asks to. A
+//! leg may give the updates after which the original drew a frame (the
+//! capture's frame hook) and the update from which its global stream is
+//! left unchecked (the port does not model the original interface's
+//! draws from it; the decision records name each). The scene's `tick`
+//! counts updates from its leg's load, paused ones included. The replay
+//! must hold the recording's tick and streams at each leg's checks and at
+//! every scene's `streams`. The scenes of one recording share its replay,
+//! by leg and then tick, after every Goth house scene. Each puts the
+//! view's rotation and centre, which the simulation reads, back after its
+//! frame.
 //!
 //! The test has its own harness (`harness = false`), so the skip and the
 //! table of shares are printed even when it passes.
@@ -119,8 +124,8 @@ use sims_render::{Camera, Canvas, Walls, Zoom};
 use sims_sim::neighborhood_store::NeighborhoodStore;
 use sims_ui::command::Command;
 use sims_ui::hud::Kind;
-use sims_vm::PanelMode;
 use sims_vm::boot::Frames;
+use sims_vm::{PanelMode, SpecialPanelRequest, SpecialPanelResponse};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -132,7 +137,7 @@ const HEIGHT: usize = 600;
 const CLASSES: [&str; 5] = ["frame", "surface", "objects", "people", "panel"];
 /// The scenes the manifest must keep: removing one is not a way to pass.
 /// A PR that adds a scene adds its name here.
-const BASELINE: [&str; 12] = [
+const BASELINE: [&str; 16] = [
     "near-r2-0712-bench",
     "near-r2-0805",
     "far-r0-cut-0816",
@@ -145,6 +150,10 @@ const BASELINE: [&str; 12] = [
     "lot96-vendor-1031",
     "lot96-vendor-1046",
     "home-1002-after-portal",
+    "downtown-bella-mortimer-near",
+    "downtown-bella-mortimer-near-2",
+    "downtown-post-outfit-sim",
+    "downtown-home-after-return",
 ];
 
 fn manifest_path() -> PathBuf {
@@ -874,22 +883,52 @@ fn self_check() -> Result<(), String> {
             }
         }
     }
-    // Every leg but the last leaves, after its checks and answers; the last
-    // stays. (`run` checks that the last leg's come before its last scene.)
+    // Every leg but the last asks for a trip and leaves, after its checks
+    // and answers; the last stays. (`run` checks that the last leg's come before its last scene.)
     for recording in &RECORDINGS {
         let Some((last, earlier)) = recording.legs.split_last() else {
             return Err(format!("recording {} has no legs", recording.name));
         };
-        if last.leaves_after.is_some() {
+        if last.leaves_after.is_some() || last.asks_trip_at.is_some() {
             return Err(format!("recording {}: its last leg leaves", recording.name));
+        }
+        // The first leg departs and no other does; frames are in order.
+        for (i, leg) in recording.legs.iter().enumerate() {
+            if (i == 0) != (leg.via == Via::Depart) {
+                return Err(format!(
+                    "recording {}: house {} is reached by {:?} as leg {i}",
+                    recording.name, leg.house, leg.via
+                ));
+            }
+            // Two panels can show in one update; the answers' order holds
+            // them to theirs.
+            if !leg.panels.is_sorted_by(|a, b| a.0 <= b.0) {
+                return Err(format!(
+                    "recording {}: house {}'s special panels are not in order",
+                    recording.name, leg.house
+                ));
+            }
+            if leg.frames.is_some_and(|f| !f.is_sorted_by(|a, b| a < b)) {
+                return Err(format!(
+                    "recording {}: house {}'s frames are not in order",
+                    recording.name, leg.house
+                ));
+            }
         }
         for leg in earlier {
             let leaves = leg.leaves_after.ok_or(format!(
                 "recording {}: house {} is not the last leg and never leaves",
                 recording.name, leg.house
             ))?;
+            if leg.asks_trip_at.is_none_or(|at| at > leaves) {
+                return Err(format!(
+                    "recording {}: house {} leaves at {leaves}, not after its trip request",
+                    recording.name, leg.house
+                ));
+            }
             if leg.checks.iter().any(|(at, _)| *at > leaves)
                 || leg.answers.iter().any(|reply| reply.update > leaves)
+                || leg.panels.iter().any(|(at, _, _)| *at > leaves)
             {
                 return Err(format!(
                     "recording {}: house {} has a check or answer after it leaves",
@@ -1480,14 +1519,54 @@ enum Input {
         person: u16,
         object: u16,
     },
+    /// The entry of `object`'s pie menu whose name holds `text`, for
+    /// `person`.
+    Named {
+        person: u16,
+        object: u16,
+        text: &'static str,
+    },
+    /// The entry of `object`'s pie menu that runs `routine`, for `person`.
+    Routine {
+        person: u16,
+        object: u16,
+        routine: u16,
+    },
+    /// Cancels `person`'s action of that unique number.
+    Cancel {
+        person: u16,
+        uid: i32,
+    },
+}
+
+/// The player's answer to a special panel the lot shows.
+#[derive(Debug, Clone, Copy)]
+enum Panel {
+    /// The lot picker picks this house.
+    Lot(i16),
+    /// The selection panel (the outfit editor) takes entry `index`, or is
+    /// cancelled.
+    Selection { accepted: bool, index: i16 },
+}
+
+impl Panel {
+    fn response(self) -> SpecialPanelResponse {
+        match self {
+            Panel::Lot(house) => SpecialPanelResponse::Lot(Some(house)),
+            Panel::Selection { accepted, index } => {
+                SpecialPanelResponse::Selection { accepted, index }
+            }
+        }
+    }
 }
 
 /// A recording of the original that scenes replay: the private capture
 /// their screenshots come from. It starts from the neighborhood as the
-/// recorded departure saved it, departs from the trip request the hole's
-/// Jump In wrote, and runs each lot with the player's input at the update
-/// it came in, in strict mode, so that the lot stays in step with the
-/// recording (the legs' checks and the scenes' `streams` hold it to that).
+/// recorded departure saved it, departs from the trip request recorded
+/// (the hole's Jump In, the cab's), and runs each lot with the player's
+/// input at the update it came in, in strict mode, so that the lot stays
+/// in step with the recording (the legs' checks and the scenes' `streams`
+/// hold it to that).
 ///
 /// What the recording does not hold is given here: the host clock the
 /// destination's streams are seeded from, the C runtime's stream after
@@ -1502,9 +1581,16 @@ struct Recording {
     home: u32,
     /// The home object that went, whose GUID leads the trip.
     traveler: u16,
-    /// The neighbor whose inventory the Jump In saved the traveler's
+    /// The neighbor whose inventory the trip's call saved the traveler's
     /// state in.
     saved: i16,
+    /// Whether a tree asked for the trip, whose rest the trip home runs
+    /// (`Lot::set_trip_request_from_tree`); otherwise the request has no
+    /// tree behind it (`Lot::set_trip_request`).
+    from_tree: bool,
+    /// The action serial the home lot had given when it left (the
+    /// game's, which no save holds), if the recording logs it.
+    action_serial: Option<i32>,
     host_clock: u32,
     crt_at_departure: u32,
     /// The lots the recording runs, in order: the destination first,
@@ -1527,9 +1613,28 @@ struct Reply {
     pressed: bool,
 }
 
+/// How the replay reaches a leg's lot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// The departure from the home lot (the recording's first leg only).
+    Depart,
+    /// A trip on from the leg before, which asked for it, to another
+    /// destination; `host_clock` is the reading its streams are seeded
+    /// from.
+    On { host_clock: u32 },
+    /// The trip home from the leg before, which asked for it.
+    Home,
+}
+
 /// One lot of a recording, from its load.
 struct Leg {
     house: u32,
+    via: Via,
+    /// The updates after which the original drew a frame between updates
+    /// (the capture's frame hook), counted from the lot's load; none for
+    /// the default schedule. A frame's first draw snaps a walker's
+    /// animation, so the lot's streams follow them.
+    frames: Option<&'static [u32]>,
     /// The player's input, by update from the lot's load.
     inputs: &'static [(u32, Input)],
     /// The answer to every dialog the lot shows, notices included, in
@@ -1538,114 +1643,374 @@ struct Leg {
     /// it names; any other dialog, or an answer whose dialog ours does not
     /// show by its update, fails the replay.
     answers: &'static [Reply],
-    /// The update whose script asked for the trip home, after which the
-    /// recording goes on to the next leg; none on the last.
+    /// The answer to every special panel the lot shows, in order, by the
+    /// update that shows it and the request it shows. The lot asks for
+    /// each (none is queued), and another panel or update, or an answer
+    /// whose panel ours does not show by its update, fails the replay.
+    panels: &'static [(u32, SpecialPanelRequest, Panel)],
+    /// The update whose script asked for the trip to the next leg; none on
+    /// the last.
+    asks_trip_at: Option<u32>,
+    /// The update after which the lot left for the next leg, at or after
+    /// the update whose script asked for the trip (the original runs on
+    /// until its shell leaves); none on the last.
     leaves_after: Option<u32>,
     /// Updates where the replay must hold the recording's tick and
     /// streams (as a scene's `streams`), checked as the replay passes
     /// them (update 0 at the load).
     checks: &'static [(u32, [u32; 4])],
+    /// The update from which the global stream is the port's, not the
+    /// original's: the original's interface draws from it there and the
+    /// port does not model that (the decision records name each). From
+    /// it on, the checks and scenes hold the tick, the lot stream and the
+    /// C runtime stream alone.
+    global_from: Option<u32>,
 }
 
-/// The Magic Town portal round trip (`goth-magic-town-portal-20261127`):
-/// Bella leaves the Goth house by the hole for lot 96, buys at the food
-/// cart and goes home.
-const RECORDINGS: [Recording; 1] = [Recording {
-    name: "magic-town-portal",
-    archive: "magic-town-portal-after-departure.tar",
-    archive_sha256: "6f536c2ed148273666d38610d49a4b8bf2e79a685a6ec94eb6e10dcd295527c3",
-    home: 5,
-    traveler: 18,
-    saved: 33,
-    host_clock: 4_946_598,
-    // After the map screen. The game's avatar registry keeps the adult
-    // skeleton across the trip, so lot 96's load does not read its catalog
-    // again (1,392 draws the value before counted in the load).
-    crt_at_departure: 314_505_820,
-    legs: &[
-        Leg {
-            house: 96,
-            inputs: &[
-                (1, Input::Options),
-                (488, Input::Pause),
-                (578, Input::Unpause),
-                (
-                    944,
-                    Input::Choose {
-                        person: 959,
-                        object: 429,
+impl Leg {
+    /// Whether the replay's words `got` hold the recording's `want` at
+    /// update `at`.
+    fn holds(&self, at: u32, got: [u32; 4], want: [u32; 4]) -> bool {
+        let skip = self.global_from.is_some_and(|from| at >= from);
+        (0..4).all(|i| (skip && i == 2) || got[i] == want[i])
+    }
+
+    /// The frame schedule the lot is loaded with.
+    fn frames(&self) -> Frames {
+        match self.frames {
+            Some(after) => Frames {
+                after: after.to_vec(),
+                every: Vec::new(),
+            },
+            None => Frames::default(),
+        }
+    }
+}
+
+/// The frames the original drew on lot 21 of the Downtown recording,
+/// between updates (the capture's frame hook; the 97 updates the capture
+/// lost, 2891 to 2987, drew theirs every 30 ticks as around them).
+const DOWNTOWN_21_FRAMES: [u32; 146] = [
+    1, 12, 42, 72, 102, 132, 162, 192, 222, 252, 282, 312, 342, 372, 402, 432, 462, 476, 506, 536,
+    553, 583, 595, 608, 620, 650, 680, 695, 725, 755, 785, 815, 845, 867, 897, 927, 957, 987, 1017,
+    1047, 1077, 1107, 1137, 1167, 1197, 1227, 1257, 1287, 1317, 1320, 1350, 1380, 1410, 1440, 1470,
+    1500, 1530, 1560, 1590, 1620, 1650, 1680, 1710, 1740, 1770, 1800, 1828, 1838, 1851, 1881, 1890,
+    1903, 1933, 1963, 1993, 2023, 2053, 2083, 2113, 2143, 2173, 2203, 2217, 2247, 2277, 2307, 2337,
+    2367, 2385, 2386, 2416, 2446, 2476, 2506, 2536, 2566, 2596, 2626, 2656, 2686, 2716, 2746, 2776,
+    2806, 2836, 2866, 2896, 2926, 2956, 2986, 3016, 3046, 3076, 3106, 3136, 3152, 3182, 3212, 3242,
+    3272, 3302, 3332, 3362, 3392, 3422, 3452, 3482, 3512, 3542, 3572, 3602, 3632, 3662, 3692, 3722,
+    3752, 3782, 3812, 3842, 3872, 3902, 3932, 3962, 3992, 4022, 4069,
+];
+
+/// The frames the original drew on lot 26 of the Downtown recording.
+const DOWNTOWN_26_FRAMES: [u32; 140] = [
+    1, 12, 42, 51, 81, 111, 141, 171, 201, 231, 261, 283, 296, 306, 322, 325, 335, 365, 395, 425,
+    455, 485, 515, 545, 575, 605, 635, 665, 695, 725, 755, 785, 815, 845, 871, 901, 931, 948, 961,
+    974, 1002, 1010, 1024, 1054, 1084, 1114, 1144, 1174, 1204, 1236, 1266, 1296, 1320, 1350, 1380,
+    1410, 1440, 1470, 1500, 1530, 1531, 1560, 1590, 1620, 1650, 1680, 1710, 1740, 1770, 1800, 1830,
+    1843, 1854, 1878, 1890, 1901, 1931, 1961, 1991, 2010, 2040, 2070, 2100, 2130, 2160, 2190, 2220,
+    2249, 2281, 2311, 2313, 2343, 2373, 2403, 2433, 2463, 2493, 2523, 2553, 2583, 2613, 2643, 2673,
+    2703, 2733, 2763, 2793, 2823, 2831, 2832, 2862, 2892, 2922, 2952, 2982, 3012, 3042, 3072, 3102,
+    3132, 3162, 3192, 3222, 3252, 3282, 3312, 3342, 3372, 3402, 3410, 3440, 3470, 3500, 3530, 3560,
+    3590, 3620, 3650, 3680, 3710,
+];
+
+/// The trips the recordings make: the Magic Town portal round trip
+/// (`goth-magic-town-portal-20261127`), where Bella leaves the Goth house
+/// by the hole for lot 96, buys at the food cart and goes home; and the
+/// Downtown date (`goth-downtown-date-outfit-20261127`), where she takes
+/// the cab to lot 21, kisses her date and cancels it, takes the cab on to
+/// the clothing shop on lot 26, buys the Formalwear through the outfit
+/// editor, cancels a second editor and takes the cab home.
+const RECORDINGS: [Recording; 2] = [
+    Recording {
+        name: "magic-town-portal",
+        archive: "magic-town-portal-after-departure.tar",
+        archive_sha256: "6f536c2ed148273666d38610d49a4b8bf2e79a685a6ec94eb6e10dcd295527c3",
+        home: 5,
+        traveler: 18,
+        saved: 33,
+        from_tree: false,
+        action_serial: None,
+        host_clock: 4_946_598,
+        // After the map screen. The game's avatar registry keeps the adult
+        // skeleton across the trip, so lot 96's load does not read its catalog
+        // again (1,392 draws the value before counted in the load).
+        crt_at_departure: 314_505_820,
+        legs: &[
+            Leg {
+                house: 96,
+                via: Via::Depart,
+                frames: None,
+                inputs: &[
+                    (1, Input::Options),
+                    (488, Input::Pause),
+                    (578, Input::Unpause),
+                    (
+                        944,
+                        Input::Choose {
+                            person: 959,
+                            object: 429,
+                        },
+                    ),
+                    (1034, Input::Pause),
+                    (1124, Input::Unpause),
+                    (1575, Input::Pause),
+                    (1665, Input::Unpause),
+                    // Go Home through the hole.
+                    (
+                        2224,
+                        Input::Choose {
+                            person: 959,
+                            object: 537,
+                        },
+                    ),
+                ],
+                answers: &[],
+                panels: &[],
+                asks_trip_at: Some(2492),
+                leaves_after: Some(2492),
+                // The update that asks to go home.
+                checks: &[(2492, [259_138, 806_183_168, 3_362_678_232, 2_088_731_831])],
+                global_from: None,
+            },
+            Leg {
+                house: 5,
+                via: Via::Home,
+                frames: None,
+                inputs: &[(373, Input::Pause), (463, Input::Unpause)],
+                answers: &[
+                    // The Help System's question, No.
+                    Reply {
+                        update: 3,
+                        caller: 15,
+                        status: 3,
+                        pressed: true,
                     },
-                ),
-                (1034, Input::Pause),
-                (1124, Input::Unpause),
-                (1575, Input::Pause),
-                (1665, Input::Unpause),
-                // Go Home through the hole.
-                (
-                    2224,
-                    Input::Choose {
-                        person: 959,
-                        object: 537,
+                    // A notice, OK.
+                    Reply {
+                        update: 31,
+                        caller: 362,
+                        status: 2,
+                        pressed: true,
                     },
-                ),
-            ],
-            answers: &[],
-            leaves_after: Some(2492),
-            // The update that asks to go home.
-            checks: &[(2492, [259_138, 806_183_168, 3_362_678_232, 2_088_731_831])],
-        },
-        Leg {
-            house: 5,
-            inputs: &[(373, Input::Pause), (463, Input::Unpause)],
-            answers: &[
-                // The Help System's question, No.
-                Reply {
-                    update: 3,
-                    caller: 15,
-                    status: 3,
-                    pressed: true,
+                    // Four notices, closed with no press.
+                    Reply {
+                        update: 101,
+                        caller: 360,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 101,
+                        caller: 363,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 101,
+                        caller: 364,
+                        status: 2,
+                        pressed: false,
+                    },
+                    Reply {
+                        update: 101,
+                        caller: 365,
+                        status: 2,
+                        pressed: false,
+                    },
+                ],
+                panels: &[],
+                asks_trip_at: None,
+                leaves_after: None,
+                checks: &[
+                    (1, [94_440, 902_173_813, 3_202_590_978, 968_249_527]),
+                    (2, [94_441, 104_925_104, 3_202_590_978, 968_249_527]),
+                ],
+                global_from: None,
+            },
+        ],
+    },
+    Recording {
+        name: "downtown-date-outfit",
+        archive: "downtown-date-outfit-after-departure.tar",
+        archive_sha256: "75c3448a84d3aca566d1ca9d760ae826a587cf22d0aed6bf6630780cec750a76",
+        home: 5,
+        traveler: 18,
+        saved: 33,
+        // The phone's Go Downtown, from its tree.
+        from_tree: true,
+        action_serial: Some(122),
+        host_clock: 7_787_115,
+        crt_at_departure: 1_915_592_654,
+        legs: &[
+            Leg {
+                house: 21,
+                via: Via::Depart,
+                frames: Some(&DOWNTOWN_21_FRAMES),
+                inputs: &[
+                    (1, Input::Options),
+                    // The date's kiss (action 134), and its cancel.
+                    (
+                        621,
+                        Input::Named {
+                            person: 811,
+                            object: 46,
+                            text: "Kiss",
+                        },
+                    ),
+                    (
+                        1441,
+                        Input::Cancel {
+                            person: 811,
+                            uid: 134,
+                        },
+                    ),
+                    // The phone's cab, Go Somewhere Else, and the map's
+                    // lot 26.
+                    (
+                        1904,
+                        Input::Routine {
+                            person: 811,
+                            object: 239,
+                            routine: 4100,
+                        },
+                    ),
+                ],
+                // The map's lot picker, house 26.
+                panels: &[(4039, SpecialPanelRequest::DowntownLotPicker, Panel::Lot(26))],
+                answers: &[
+                    // The cab's "Do you need a ride?", Yes.
+                    Reply {
+                        update: 2385,
+                        caller: 811,
+                        status: 2,
+                        pressed: true,
+                    },
+                ],
+                asks_trip_at: Some(4040),
+                leaves_after: Some(4069),
+                checks: &[
+                    (1, [247_781, 7_787_115, 4_086_003_230, 457_646_526]),
+                    // The map's pick asks for the trip on.
+                    (4040, [251_820, 944_647_505, 2_274_266_007, 1_753_417_928]),
+                    (4069, [251_849, 3_050_477_612, 2_274_266_007, 1_753_417_928]),
+                ],
+                // From the zoom out after the kiss's cancel.
+                global_from: Some(1501),
+            },
+            Leg {
+                house: 26,
+                via: Via::On {
+                    host_clock: 8_846_399,
                 },
-                // A notice, OK.
-                Reply {
-                    update: 31,
-                    caller: 362,
-                    status: 2,
-                    pressed: true,
-                },
-                // Four notices, closed with no press.
-                Reply {
-                    update: 101,
-                    caller: 360,
-                    status: 2,
-                    pressed: false,
-                },
-                Reply {
-                    update: 101,
-                    caller: 363,
-                    status: 2,
-                    pressed: false,
-                },
-                Reply {
-                    update: 101,
-                    caller: 364,
-                    status: 2,
-                    pressed: false,
-                },
-                Reply {
-                    update: 101,
-                    caller: 365,
-                    status: 2,
-                    pressed: false,
-                },
-            ],
-            leaves_after: None,
-            checks: &[
-                (1, [94_440, 902_173_813, 3_202_590_978, 968_249_527]),
-                (2, [94_441, 104_925_104, 3_202_590_978, 968_249_527]),
-            ],
-        },
-    ],
-}];
+                frames: Some(&DOWNTOWN_26_FRAMES),
+                inputs: &[
+                    (1, Input::Options),
+                    // Buy... Formalwear twice: the first walk ends without
+                    // the purchase, the second opens the outfit editor,
+                    // whose second outfit the player takes.
+                    (
+                        336,
+                        Input::Named {
+                            person: 739,
+                            object: 681,
+                            text: "Formalwear",
+                        },
+                    ),
+                    (
+                        1025,
+                        Input::Named {
+                            person: 739,
+                            object: 681,
+                            text: "Formalwear",
+                        },
+                    ),
+                    (1441, Input::Pause),
+                    (1531, Input::Unpause),
+                    // The phone's cab, Go Home, and the second outfit
+                    // editor (the cab's wait), cancelled.
+                    (
+                        1902,
+                        Input::Routine {
+                            person: 739,
+                            object: 281,
+                            routine: 4219,
+                        },
+                    ),
+                ],
+                answers: &[
+                    // The cab home's question, Yes.
+                    Reply {
+                        update: 2831,
+                        caller: 739,
+                        status: 2,
+                        pressed: true,
+                    },
+                ],
+                // The first outfit editor takes the second outfit; the
+                // second (the cab's wait) is cancelled.
+                panels: &[
+                    (
+                        1206,
+                        SpecialPanelRequest::WardrobeShop {
+                            person: 739,
+                            mode: 1,
+                        },
+                        Panel::Selection {
+                            accepted: true,
+                            index: 1,
+                        },
+                    ),
+                    (
+                        2251,
+                        SpecialPanelRequest::WardrobeShop {
+                            person: 739,
+                            mode: 1,
+                        },
+                        Panel::Selection {
+                            accepted: false,
+                            index: 0,
+                        },
+                    ),
+                ],
+                asks_trip_at: Some(3688),
+                leaves_after: Some(3710),
+                checks: &[
+                    (1, [277_368, 8_846_399, 4_027_211_357, 3_086_362_168]),
+                    // The cab home asks for the trip.
+                    (3688, [280_965, 3_959_484_721, 4_142_860_001, 2_745_887_189]),
+                    (3710, [280_987, 3_502_252_398, 4_142_860_001, 2_745_887_189]),
+                ],
+                // From the first outfit editor's preview.
+                global_from: Some(1206),
+            },
+            Leg {
+                house: 5,
+                via: Via::Home,
+                frames: None,
+                inputs: &[],
+                answers: &[
+                    // The trip's tail asks; the answer came with no press.
+                    Reply {
+                        update: 18,
+                        caller: 15,
+                        status: 3,
+                        pressed: false,
+                    },
+                ],
+                panels: &[],
+                asks_trip_at: None,
+                leaves_after: None,
+                checks: &[
+                    (1, [101_229, 263_395_280, 11_154_055, 1_353_842_904]),
+                    (18, [101_246, 2_990_799_566, 11_154_055, 1_353_842_904]),
+                ],
+                global_from: None,
+            },
+        ],
+    },
+];
 
 /// Checks [`untar`] on archives made here: a good one unpacks, and a
 /// member outside the folder, one running past the end, and an end that
@@ -1794,6 +2159,11 @@ struct Replay {
     leg: usize,
     /// How many of the leg's answers have been given.
     answered: usize,
+    /// How many of the leg's special panels have been answered.
+    panelled: usize,
+    /// Whether the leg's trip request has been seen (and its update
+    /// checked).
+    asked_trip: bool,
     // Declared before the store and the folder, so the game drops first.
     game: Game,
     install: PathBuf,
@@ -1843,16 +2213,27 @@ impl Replay {
             .guid;
         home.set_crt_rng(sims_core::CrtRng::from_state(recording.crt_at_departure));
         home.set_host_clock(Some(recording.host_clock));
-        home.set_trip_request(Some(sims_sim::TripRequest {
+        if let Some(serial) = recording.action_serial {
+            home.set_action_serial(serial);
+        }
+        let request = sims_sim::TripRequest {
             house: i16::try_from(destination).map_err(|e| format!("house {destination}: {e}"))?,
             leader_guid: guid,
             family: 0,
             caller: recording.traveler,
             saved: vec![recording.saved],
-        }));
+        };
+        if recording.from_tree {
+            home.set_trip_request_from_tree(request);
+        } else {
+            home.set_trip_request(Some(request));
+        }
         // No scripted answers on the destination: each leg queues its own
         // at its load.
-        let departure = sims_vm::travel::TripDeparture::default();
+        let departure = sims_vm::travel::TripDeparture {
+            frames: recording.legs[0].frames(),
+            ..Default::default()
+        };
         let departed = sims_vm::travel::depart_from_request_with(
             install,
             &store,
@@ -1874,6 +2255,8 @@ impl Replay {
             index,
             leg: 0,
             answered: 0,
+            panelled: 0,
+            asked_trip: false,
             game,
             install: install.to_path_buf(),
             session: departed.session,
@@ -1883,7 +2266,8 @@ impl Replay {
     }
 
     /// Runs the recording on to `update` of the leg `leg`, with the
-    /// recorded input, going home first if `leg` is later.
+    /// recorded input, travelling on or going home first if `leg` is
+    /// later.
     fn run_to(&mut self, leg: usize, update: u32) -> Result<(), String> {
         while self.leg < leg {
             let legs = RECORDINGS[self.index].legs;
@@ -1892,38 +2276,74 @@ impl Replay {
                 .leaves_after
                 .ok_or(format!("house {house} is the recording's last leg"))?;
             self.run_leg_to(leaves)?;
-            let lot = self.game.lot_mut();
-            if lot.world().trip_request.is_none() {
+            let next = &legs[self.leg + 1];
+            if !self.asked_trip {
                 return Err(format!(
-                    "house {house} asked for no trip home by update {leaves}"
+                    "house {house} asked for no trip by update {leaves}"
                 ));
             }
-            let returned = sims_vm::travel::return_from_request(
-                &self.install,
-                &self.store,
-                &self.session,
-                lot,
-                &[],
-                Frames::default(),
-            )
-            .map_err(|e| format!("the trip home from house {house} fails: {e}"))?;
-            let next = &legs[self.leg + 1];
-            if returned.report.home_house != next.house {
+            let lot = self.game.lot_mut();
+            let (arrived, family) = match next.via {
+                Via::Home => {
+                    let returned = sims_vm::travel::return_from_request(
+                        &self.install,
+                        &self.store,
+                        &self.session,
+                        lot,
+                        &[],
+                        next.frames(),
+                    )
+                    .map_err(|e| format!("the trip home from house {house} fails: {e}"))?;
+                    if returned.report.home_house != next.house {
+                        return Err(format!(
+                            "the trip from house {house} went home to house {}, not {}",
+                            returned.report.home_house, next.house
+                        ));
+                    }
+                    (returned.home_lot, None)
+                }
+                Via::On { host_clock } => {
+                    lot.set_host_clock(Some(host_clock));
+                    let on = sims_vm::travel::travel_on_from_request(
+                        &self.install,
+                        &self.store,
+                        &self.session,
+                        lot,
+                        &sims_vm::travel::TripDeparture {
+                            frames: next.frames(),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(|e| format!("the trip on from house {house} fails: {e}"))?;
+                    self.session = on.session;
+                    (on.destination_lot, Some(self.session.home_family))
+                }
+                Via::Depart => {
+                    return Err(format!("house {}: only the first leg departs", next.house));
+                }
+            };
+            let reached = arrived.load_report().house;
+            if reached != next.house {
                 return Err(format!(
-                    "the trip from house {house} went home to house {}, not {}",
-                    returned.report.home_house, next.house
+                    "the trip from house {house} reached house {reached}, not {}",
+                    next.house
                 ));
             }
             self.game = wrap(
                 &self.install,
                 &self.store,
                 &self.dir.0.join(NEIGHBORHOOD),
-                returned.home_lot,
+                arrived,
                 next,
-                |n| n.family_in(next.house).map(|(_, f)| f.members.clone()),
+                |n| match family {
+                    Some(family) => n.families.get(&family).map(|f| f.members.clone()),
+                    None => n.family_in(next.house).map(|(_, f)| f.members.clone()),
+                },
             )?;
             self.leg += 1;
             self.answered = 0;
+            self.panelled = 0;
+            self.asked_trip = false;
         }
         if self.leg > leg {
             return Err("the replay is past that leg".into());
@@ -1934,7 +2354,7 @@ impl Replay {
     /// Runs the current leg on to `update`, with the recorded input.
     fn run_leg_to(&mut self, update: u32) -> Result<(), String> {
         let leg = &RECORDINGS[self.index].legs[self.leg];
-        let (inputs, answers) = (leg.inputs, leg.answers);
+        let (inputs, answers, panels) = (leg.inputs, leg.answers, leg.panels);
         let checks = leg.checks;
         let game = &mut self.game;
         while game.lot().ticks() < update {
@@ -1954,19 +2374,38 @@ impl Replay {
                         }
                         game.toggle_pause();
                     }
-                    Input::Choose { person, object } => {
+                    Input::Choose { person, object }
+                    | Input::Named { person, object, .. }
+                    | Input::Routine { person, object, .. } => {
                         let menu = lot
                             .pie_menu(person, object)
                             .map_err(|e| format!("update {next}: the pie menu: {e:?}"))?;
                         let action = menu
                             .entries
-                            .first()
-                            .ok_or(format!("update {next}: object {object}'s pie is empty"))?
+                            .iter()
+                            .find(|entry| match input {
+                                Input::Named { text, .. } => {
+                                    entry.name.as_deref().is_some_and(|n| n.contains(text))
+                                }
+                                Input::Routine { routine, .. } => entry.action.action == routine,
+                                _ => true,
+                            })
+                            .ok_or(format!(
+                                "update {next}: object {object}'s pie has no {input:?}"
+                            ))?
                             .action
                             .clone();
                         lot.pick(person, action)
                             .map_err(|e| format!("update {next}: the pick: {e:?}"))?
                             .ok_or(format!("update {next}: the pick was refused"))?;
+                    }
+                    Input::Cancel { person, uid } => {
+                        let cancel = lot
+                            .cancel(person, uid)
+                            .map_err(|e| format!("update {next}: the cancel: {e:?}"))?;
+                        if !cancel.counts {
+                            return Err(format!("update {next}: {input:?} cancelled nothing"));
+                        }
                     }
                 }
             }
@@ -1986,15 +2425,61 @@ impl Replay {
             // again, so the count is the lot's, not ours.
             let target = if options { next } else { last };
             while game.lot().ticks() < target {
+                if game.trip_request().is_some() {
+                    // The game stops at a trip request; the original runs
+                    // the lot on until its shell leaves. No dialog or
+                    // special panel is recorded there, so a step that
+                    // shows one fails.
+                    let at = game.lot().ticks() + 1;
+                    game.lot_mut()
+                        .step()
+                        .map_err(|e| format!("update {at}, after the trip request: {e:?}"))?;
+                    continue;
+                }
                 game.run(target - game.lot().ticks());
                 if let Some(stop) = game.stopped() {
                     return Err(format!("update {next}: {stop}"));
                 }
-                if game.lot().ticks() == target {
-                    break;
+                note_trip(game, leg, &mut self.asked_trip)?;
+                if game.lot().ticks() == target || game.trip_request().is_some() {
+                    continue;
+                }
+                let shown = game.lot().ticks() + 1;
+                if let Some(asking) = game.asking_special_panel() {
+                    // A special panel: the recording's answer for it.
+                    let request = &asking.shown.request;
+                    let kind = request.kind();
+                    let reply = match panels.get(self.panelled) {
+                        Some(&(at, ref want, panel))
+                            if at == shown
+                                && want == request
+                                && request.accepts(&panel.response()) =>
+                        {
+                            panel
+                        }
+                        _ => {
+                            return Err(format!(
+                                "house {}: update {shown}: the lot shows the special panel \
+                                 {request:?} (kind {kind}), and the recording has no answer \
+                                 for it",
+                                leg.house
+                            ));
+                        }
+                    };
+                    // As the panel answers: the update runs again.
+                    if !game.answer_special_panel(reply.response()) {
+                        return Err(format!(
+                            "update {shown}: the special panel of kind {kind} refuses {reply:?}"
+                        ));
+                    }
+                    if let Some(stop) = game.stopped() {
+                        return Err(format!("update {shown}: {stop}"));
+                    }
+                    self.panelled += 1;
+                    note_trip(game, leg, &mut self.asked_trip)?;
+                    continue;
                 }
                 // A dialog: the recording's answer for it.
-                let shown = game.lot().ticks() + 1;
                 let asking = game
                     .asking()
                     .ok_or(format!("the replay stopped short in update {shown}"))?;
@@ -2033,6 +2518,7 @@ impl Replay {
                     return Err(format!("update {shown}: {stop}"));
                 }
                 self.answered += 1;
+                note_trip(game, leg, &mut self.asked_trip)?;
             }
             if game.lot().ticks() != target {
                 return Err(format!(
@@ -2050,6 +2536,16 @@ impl Replay {
                     leg.house, reply.caller, reply.update
                 ));
             }
+            if let Some((at, _, panel)) = panels
+                .get(self.panelled)
+                .filter(|(at, _, _)| *at <= game.lot().ticks())
+            {
+                return Err(format!(
+                    "house {}: the recording answers a special panel with {panel:?} at update \
+                     {at} that ours did not show",
+                    leg.house
+                ));
+            }
             if options {
                 game.lot_mut()
                     .set_mode(PanelMode::Live)
@@ -2059,6 +2555,23 @@ impl Replay {
         }
         Ok(())
     }
+}
+
+/// Checks a trip request the lot holds, the first time it is seen: the
+/// update that asked for it must be the leg's `asks_trip_at`.
+fn note_trip(game: &Game, leg: &Leg, seen: &mut bool) -> Result<(), String> {
+    if *seen || game.trip_request().is_none() {
+        return Ok(());
+    }
+    let at = game.lot().ticks();
+    if leg.asks_trip_at != Some(at) {
+        return Err(format!(
+            "house {}: update {at} asks for a trip, where the recording's leg asks at {:?}",
+            leg.house, leg.asks_trip_at
+        ));
+    }
+    *seen = true;
+    Ok(())
 }
 
 /// The game over a leg's freshly loaded `lot`, which asks for every
@@ -2110,7 +2623,7 @@ fn check(game: &Game, leg: &Leg) -> Result<(), String> {
     let at = game.lot().ticks();
     for (_, want) in leg.checks.iter().filter(|(check, _)| *check == at) {
         let got = streams_of(game);
-        if got != *want {
+        if !leg.holds(at, got, *want) {
             return Err(format!(
                 "house {}: the replay left tick and streams {got:?} at update {at}, \
                  not the recording's {want:?}",
@@ -2335,15 +2848,52 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
     let mut order: Vec<usize> = (0..scenes.len()).collect();
     // The Goth house's scenes first, then each recording's, in tick order.
     order.sort_by_key(|&i| (scenes[i].recording, scenes[i].tick, scenes[i].paused_ticks));
-    // A replay runs to its last scene: each check and answer on the leg of
-    // that scene must come by then, or it would be skipped.
+    // A replay runs to its last scene: it must be on the recording's last
+    // leg, and each check, answer and special panel on that leg must come
+    // by then, or it would be skipped. A scene on a leg that leaves must
+    // come by the update that asks for the trip.
     for (index, recording) in RECORDINGS.iter().enumerate() {
+        for scene in scenes {
+            let Some((_, leg)) = scene.recording.filter(|r| r.0 == index) else {
+                continue;
+            };
+            let leg = &recording.legs[leg];
+            // Past the trip request the replay steps the lot itself, not
+            // through the game, whose refresh of the people and the lot's
+            // shape a frame draws from.
+            if leg.asks_trip_at.is_some_and(|asks| scene.tick > asks) {
+                return Err(fail(format!(
+                    "{}: update {} of house {} comes after the lot asks for its trip",
+                    scene.name, scene.tick, leg.house
+                )));
+            }
+        }
         let last = scenes
             .iter()
             .filter_map(|s| s.recording.filter(|r| r.0 == index).map(|r| (r.1, s.tick)))
             .max();
-        if let Some((leg, tick)) = last {
+        {
+            let Some((leg, tick)) = last else {
+                return Err(fail(format!(
+                    "recording {}: no scene replays it, so none of its legs would run",
+                    recording.name
+                )));
+            };
+            if leg + 1 != recording.legs.len() {
+                return Err(fail(format!(
+                    "recording {}: no scene is on its last leg, so the legs after house {} \
+                     would not run",
+                    recording.name, recording.legs[leg].house
+                )));
+            }
             let leg = &recording.legs[leg];
+            if let Some((at, _, _)) = leg.panels.iter().find(|(at, _, _)| *at > tick) {
+                return Err(fail(format!(
+                    "recording {}: house {}'s special panel at update {at} comes after its \
+                     last scene (update {tick}), so it would not be checked",
+                    recording.name, leg.house
+                )));
+            }
             if let Some((at, _)) = leg.checks.iter().find(|(at, _)| *at > tick) {
                 return Err(fail(format!(
                     "recording {}: house {}'s check at update {at} comes after its last scene \
@@ -2383,9 +2933,13 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             replay
                 .run_to(leg, scene.tick)
                 .map_err(|e| fail(format!("{name}: {e}")))?;
+            let held = &RECORDINGS[index].legs[leg];
             let game = &mut replay.game;
             let got = streams_of(game);
-            if let Some(want) = scene.streams.filter(|&want| want != got) {
+            if let Some(want) = scene
+                .streams
+                .filter(|&want| !held.holds(scene.tick, got, want))
+            {
                 return Err(fail(format!(
                     "{name}: the replay left tick and streams {got:?} at update {}, not the \
                      recording's {want:?}",

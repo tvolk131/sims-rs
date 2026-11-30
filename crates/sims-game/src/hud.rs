@@ -2614,6 +2614,7 @@ impl Hud {
         let camera = &view.camera;
         self.controls.camera = hud::CameraState {
             floor: u8::try_from(camera.level).unwrap_or(1),
+            floor_up: floor_up_enabled(self.controls.mode, world),
             walls: match camera.walls {
                 Walls::Up => UiWalls::Up,
                 Walls::Cutaway => UiWalls::Cutaway,
@@ -3804,6 +3805,61 @@ impl Hud {
 
 /// The residential Buy Mode catalog with its popup rating, sell prompt and
 /// category button labels, loaded on first use.
+/// Whether the lot's upper level holds anything: a floor, a wall or an
+/// object on one of its tiles inside the lot's size. The original works
+/// this out with the rooms (`0x479d9a`: for each tile of level 2, the
+/// tile's first object `0x432500`, its floor word, or its wall cell's
+/// segment byte, `0x479efe..0x479f3e`) into the lot's byte `+0x80`
+/// (read by `0x4cfab1`). Here it is read from the lot's arrays as they
+/// are; it differs from the original's only for an object on the upper
+/// level's tile grid with no floor or wall there, put since the rooms
+/// were last worked out.
+pub(crate) fn upper_level_holds_anything(world: &World) -> bool {
+    const FULL: usize = 64;
+    let size = usize::try_from(world.size).unwrap_or(0).min(FULL);
+    // Of each array, how many bytes from a cell's start to test: the first
+    // object's ID, the floor's pattern (one byte or two, as the lot holds
+    // it), and the wall cell's segments.
+    let arrays: Vec<(&sims_formats::lot::Array, usize)> = [
+        (UPPER_GRID, 2),
+        (sims_sim::load::FLOORS[1], 2),
+        (sims_sim::load::WALLS[1], 1),
+    ]
+    .into_iter()
+    .filter_map(|(id, len)| {
+        let array = world.arrays.get(&id)?;
+        Some((array, len.min(array.stride)))
+    })
+    .collect();
+    (0..size).any(|x| {
+        (0..size).any(|y| {
+            let cell = x * FULL + y;
+            arrays.iter().any(|&(array, len)| {
+                // Checked: a malformed lot's stride reads as nothing there.
+                cell.checked_mul(array.stride)
+                    .and_then(|at| array.data.get(at..at.checked_add(len)?))
+                    .is_some_and(|bytes| bytes.iter().any(|&b| b != 0))
+            })
+        })
+    })
+}
+
+/// The upper level's object grid ([`sims_sim::load::GROUND_GRID`]'s
+/// counterpart): for each tile, the ID of the first object on it, or 0.
+const UPPER_GRID: u16 = 103;
+
+/// Whether the floor-up button is enabled (`0x53acaf..0x53ad0c`): in
+/// Live and Buy modes (the controller's `+8` non-zero, `0x416920`) when
+/// the upper level holds anything ([`upper_level_holds_anything`]). In
+/// Build mode the original also enables it when anything on the upper
+/// level is supported (the lot's byte `+0x81`, `0x4cfabd`, which the
+/// rooms' rebuild sets from the upper level's tile flags,
+/// `0x47aedf`/`0x47af54`); that is not modeled, so Build mode keeps it
+/// enabled.
+pub(crate) fn floor_up_enabled(mode: Mode, world: &World) -> bool {
+    mode == Mode::Build || upper_level_holds_anything(world)
+}
+
 fn load_buy_catalog(
     assets: &Assets,
     rating_labels: &RatingLabels,
@@ -4204,6 +4260,49 @@ mod tests {
     use sims_ui::command::{Mode, Speed};
     use sims_ui::frame::Rect;
     use sims_ui::queue::{Icon, Picture};
+
+    #[test]
+    fn floor_up_needs_something_on_the_upper_level_outside_build_mode() {
+        let full = 64 * 64;
+        let mut world = World::empty();
+        world.size = 10;
+        assert!(!upper_level_holds_anything(&world), "no arrays");
+        for (id, stride) in [(101, 2), (102, 14), (103, 2)] {
+            world.arrays.insert(
+                id,
+                sims_formats::lot::Array {
+                    width: 64,
+                    height: 64,
+                    stride,
+                    encoding: 0,
+                    data: vec![0; full * stride],
+                },
+            );
+        }
+        assert!(!upper_level_holds_anything(&world));
+        assert!(!floor_up_enabled(Mode::Live, &world));
+        assert!(!floor_up_enabled(Mode::Buy, &world));
+        assert!(floor_up_enabled(Mode::Build, &world));
+        let cell = |x: usize, y: usize| x * 64 + y;
+        // A tile outside the lot's size does not count.
+        for (id, at) in [(101, cell(10, 3) * 2), (103, cell(3, 10) * 2)] {
+            world.arrays.get_mut(&id).unwrap().data[at] = 1;
+        }
+        assert!(!upper_level_holds_anything(&world));
+        // A wall cell's style words without segments do not count.
+        world.arrays.get_mut(&102).unwrap().data[cell(2, 2) * 14 + 2] = 1;
+        assert!(!upper_level_holds_anything(&world));
+        for (id, at) in [
+            (101, cell(9, 0) * 2 + 1),
+            (102, cell(0, 9) * 14),
+            (103, cell(4, 4) * 2 + 1),
+        ] {
+            let mut one = world.clone();
+            one.arrays.get_mut(&id).unwrap().data[at] = 1;
+            assert!(upper_level_holds_anything(&one), "array {id}");
+            assert!(floor_up_enabled(Mode::Live, &one));
+        }
+    }
 
     #[test]
     fn the_performance_blinks_green_every_333_ms_and_stops_unlit() {

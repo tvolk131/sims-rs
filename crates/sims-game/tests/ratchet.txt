@@ -184,11 +184,11 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
-ours = e65d38d50ec56db07add5bf89ac3f8e328d07df2cd3cdabd06b884875f7311ce
+ours = 389a7e11e92cb8bd27d5bf222a7a29f96f07749345aab7a7777f7a16b82b0836
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
-floors = frame 99.77 surface 99.89 objects 99.88 people 65.11 panel 99.71
+floors = frame 99.82 surface 99.89 objects 99.88 people 65.11 panel 99.92
 
 [lot96-vendor-1031]
 about = 10:31 AM, paused, on lot 96 1072 updates after the arrival; Bella is at the food cart. Scroll (192, -86).
@@ -203,10 +203,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = c65d388608fa9ed9edfcd0d405535086f7ddfde1d29ed2aad5dfda7fd2ef4737
+ours = 2986874f17c7dc35356b7e3163870651cbd71e7fe0bfd46fd10f2a9401d66d50
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.50 surface 99.78 objects 99.73 people 38.25 panel 99.45
+floors = frame 99.54 surface 99.78 objects 99.73 people 38.25 panel 99.65
 
 [lot96-vendor-1046]
 about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
@@ -221,10 +221,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = 8398cbccb42199c7e96c85a1b626891d57e073898c3906dec91e280600c9292e
+ours = c1ea1d56179383e5e63b6ec61519f75747521d626eb0480735015cfdcd5820e0
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.32 surface 99.75 objects 99.61 people 25.95 panel 99.23
+floors = frame 99.37 surface 99.75 objects 99.61 people 25.95 panel 99.43
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
@@ -243,3 +243,70 @@ ours = d38a42470c9484185c7ed67879043e6a69ce759276c190468479e83d822a4266
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.45 surface 99.48 objects 99.79 people 82.84 panel 99.34
+
+[downtown-bella-mortimer-near]
+about = On lot 21 (Downtown), 1288 updates after the arrival, zoomed near on Bella and Mortimer, the clock running. The original's screenshot was taken while updates 1288 to 1302 ran; its frame matches update 1288's best. The replay gives the recording's inputs (the kiss at update 621).
+recording = downtown-date-outfit 21
+streams = 249068 1040341058 4086003230 441226183
+tick = 1288
+zoom = near
+rotation = 2
+level = 1
+origin = 1599 -2064
+walls = cutaway
+paused = no
+strip = yes
+original = downtown-bella-mortimer-near.ppm feb76cb0e9993a802f243b3cbf502f064d22e662f8abbbb5b095a065ce6bb34e
+ours = 572257b87592c1b375d114e804538e6b1a69a81193e489075f71f671e54bb06b
+floors = frame 99.29 surface 99.89 objects 99.74 people 65.76 panel 99.96
+
+[downtown-bella-mortimer-near-2]
+about = On lot 21, the same view 121 updates later, the clock running. The original's screenshot was taken while updates 1402 to 1411 ran; its frame matches update 1409's best.
+recording = downtown-date-outfit 21
+streams = 249189 1814164433 4086003230 441226183
+tick = 1409
+zoom = near
+rotation = 2
+level = 1
+origin = 1599 -2064
+walls = cutaway
+paused = no
+strip = yes
+original = downtown-bella-mortimer-near-2.ppm 37457b437b5148cc93e14f6729140fec50f74ed7258e33111acdc76e75ae21cb
+ours = 23fae92e174428c86578533abb2c3ee24d47f7da46efc233d6df6cad2e3c3372
+floors = frame 98.53 surface 99.34 objects 99.61 people 34.90 panel 98.95
+
+[downtown-post-outfit-sim]
+about = Paused on lot 26 (the clothing shop) 1482 updates after the trip on from lot 21, Bella back from the outfit editor in her new formal wear. The pointer rests on her portrait (the click at (251, 527)).
+recording = downtown-date-outfit 26
+streams = 278807 4092536843 4169853076 2856882063
+tick = 1482
+zoom = medium
+rotation = 0
+level = 1
+origin = -145 -128
+walls = cutaway
+paused = yes
+strip = yes
+original = downtown-post-outfit-sim.ppm 0c29d546b3003d1d1bc707267cffa1b185791c874cd44fc2f514dc24b164622b
+ours = 0e24cd42b966f29c3e9ab58573e4c4344b0e736874d7a1c2f744e6ca1b32882f
+leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
+leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
+leave_out = 241 373 800 500 the original's tooltip for the portrait under the pointer (Bella's description); ours draws no portrait tooltips
+floors = frame 99.28 surface 99.99 objects 98.39 people 94.20 panel 99.31
+
+[downtown-home-after-return]
+about = Back at the Goth house 47 updates after the cab brought Bella home from lot 26, the clock running. The original's screenshot was taken while updates 47 to 50 ran; its clock (1:37 PM) is update 47's.
+recording = downtown-date-outfit 5
+streams = 101275 2834948348 11154055 1353842904
+tick = 47
+zoom = far
+rotation = 1
+level = 1
+origin = 183 -252
+walls = cutaway
+paused = no
+strip = yes
+original = downtown-home-after-return.ppm 8628a06fea70326dfc5aa2b5f04da02b3fb1a7591038a99970d210c25fbf3f59
+ours = c89673a4ba5a1e0743d03d336250429d107aba0bf6c35123d543424d3c27b7a0
+floors = frame 99.76 surface 99.91 objects 99.88 panel 99.25
