@@ -667,6 +667,12 @@ impl Art {
                 [54, 102, 162],
             ),
         );
+        // Scrollbar sheet: twelve 17x20 cells (up, up pressed, thumb, track,
+        // down, down pressed, twice).
+        art.insert(
+            crate::help::SCROLLBAR,
+            build_button_strip(17, 20, 12, [54, 102, 162]),
+        );
         art.insert(
             crate::dialog::BACKGROUND,
             build_nine_slice(

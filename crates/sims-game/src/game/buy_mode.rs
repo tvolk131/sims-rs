@@ -348,7 +348,7 @@ impl Game {
         self.shift_held = held;
         if self.hud.controls.mode == Mode::Build
             && let Some(pt) = self.pointer
-            && !self.hud.covers(pt)
+            && !self.over_panel(pt)
         {
             self.hover_build(pt);
         }
@@ -363,7 +363,7 @@ impl Game {
         self.ctrl_held = held;
         if self.hud.controls.mode == Mode::Build
             && let Some(pt) = self.pointer
-            && !self.hud.covers(pt)
+            && !self.over_panel(pt)
         {
             self.hover_build(pt);
         }

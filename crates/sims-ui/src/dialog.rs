@@ -143,8 +143,8 @@ pub const CARET_BLINK_US: u64 = 500_000;
 /// Button text colors from `CtrlMgr::SetTextColors(4)` (`0x4ff509..0x4ff538`):
 /// normal `[0x6f2a94]`, selected/pressed `[0x6f2a9c]`, hover `[0x6f2a98]`,
 /// disabled `[0x6f2aa0]`.
-const BUTTON_SELECTED: [u8; 3] = [0, 255, 255];
-const BUTTON_HOVER: [u8; 3] = [255, 255, 255];
+pub(crate) const BUTTON_SELECTED: [u8; 3] = [0, 255, 255];
+pub(crate) const BUTTON_HOVER: [u8; 3] = [255, 255, 255];
 const BUTTON_DISABLED: [u8; 3] = [0x40, 0x5d, 0x5f];
 /// `cTSWinTextEdit2` background fill color (`[0x6f2aa4]`, initialized from
 /// `RGB(0, 0, 0x52)` at `0x4ff3dd..0x4ff3ef` and passed to `SetColors` at
@@ -319,6 +319,13 @@ impl Labels {
     /// Localized No shortcut key from `UIText.iff STR# 161[8]` (`[0x6d7531]`).
     pub fn no_key(&self) -> char {
         self.no_key
+    }
+
+    /// Label `n` as [`Labels::get`] numbers them, if the table has it.
+    pub fn label(&self, n: usize) -> Option<&str> {
+        n.checked_sub(1)
+            .and_then(|i| self.labels.get(i))
+            .map(String::as_str)
     }
 
     /// Label `n`, counting from 1 as the table's users do (1 OK, 2 Cancel,
@@ -1687,7 +1694,7 @@ const PAD: i32 = 9;
 /// icon (0x524257).
 const GAP: i32 = 18;
 /// A button is at least 100 wide (0x52373c); its height is the art's.
-const BUTTON_SIZE: [i32; 2] = [100, 33];
+pub(crate) const BUTTON_SIZE: [i32; 2] = [100, 33];
 /// The text is at least 30 wider than each button, together (0x524257).
 const BUTTON_ROOM: i32 = 30;
 /// The text's least width with neither title nor icon (0x524257).
@@ -3721,28 +3728,42 @@ pub fn draw_with_state(
             draw_dismiss(frame, art, *rect, cell_idx, rgb);
             continue;
         }
-        if let Some(cell) = art.cell(BUTTON, 4, cell_idx) {
-            let w = i32::try_from(cell.width).unwrap_or(0);
-            let h = i32::try_from(cell.height).unwrap_or(0);
-            // Measured: each half of the cell goes to its end of the
-            // button as it is, and the column in the middle fills the gap.
-            let end = (w / 2).min(rect.width / 2);
-            let right = rect.x.saturating_add(rect.width - end);
-            frame.draw(&cell, Rect::new(0, 0, end, h), [rect.x, rect.y]);
-            // Only the middle columns inside the frame are visited.
-            let first = rect.x.saturating_add(end).max(0);
-            let last = right.min(i32::try_from(frame.width()).unwrap_or(i32::MAX));
-            for x in first..last {
-                frame.draw(&cell, Rect::new(w / 2, 0, 1, h), [x, rect.y]);
-            }
-            frame.draw(&cell, Rect::new(w - end, 0, end, h), [right, rect.y]);
+        draw_button(frame, art, *rect, label, cell_idx, rgb);
+    }
+}
+
+/// Draws a `WinBtn` button (`BUTTON`) at `rect` in state `cell` (0 normal,
+/// 1 pressed or selected, 2 hover, 3 disabled) with `label` centred on it in
+/// `rgb` (0x5e3b40..0x5e3c3e).
+pub(crate) fn draw_button(
+    frame: &mut Frame,
+    art: &Art,
+    rect: Rect,
+    label: &str,
+    cell: u32,
+    rgb: [u8; 3],
+) {
+    if let Some(cell) = art.cell(BUTTON, 4, cell) {
+        let w = i32::try_from(cell.width).unwrap_or(0);
+        let h = i32::try_from(cell.height).unwrap_or(0);
+        // Measured: each half of the cell goes to its end of the
+        // button as it is, and the column in the middle fills the gap.
+        let end = (w / 2).min(rect.width / 2);
+        let right = rect.x.saturating_add(rect.width - end);
+        frame.draw(&cell, Rect::new(0, 0, end, h), [rect.x, rect.y]);
+        // Only the middle columns inside the frame are visited.
+        let first = rect.x.saturating_add(end).max(0);
+        let last = right.min(i32::try_from(frame.width()).unwrap_or(i32::MAX));
+        for x in first..last {
+            frame.draw(&cell, Rect::new(w / 2, 0, 1, h), [x, rect.y]);
         }
-        if let Some(font) = art.font(BODY_FONT) {
-            // Measured: "OK" starts 37 pixels into the 100-pixel button.
-            let offset = (i64::from(rect.width) - 1 - i64::from(font.width(label))).div_euclid(2);
-            let x = (i64::from(rect.x) + offset).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
-            font.draw(frame, label, [x as i32, rect.y.saturating_add(5)], rgb);
-        }
+        frame.draw(&cell, Rect::new(w - end, 0, end, h), [right, rect.y]);
+    }
+    if let Some(font) = art.font(BODY_FONT) {
+        // Measured: "OK" starts 37 pixels into the 100-pixel button.
+        let offset = (i64::from(rect.width) - 1 - i64::from(font.width(label))).div_euclid(2);
+        let x = (i64::from(rect.x) + offset).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+        font.draw(frame, label, [x as i32, rect.y.saturating_add(5)], rgb);
     }
 }
 

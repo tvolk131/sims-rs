@@ -387,6 +387,10 @@ pub struct Controls {
     /// [`crate::needs_history::NeedsTrend::draw`] (0x50c2fa); none while a
     /// bar does not draw.
     pub trends: [Option<needs_history::Arrows>; 8],
+    /// Whether a modal window holds the view (`[game + 0x119]`, set by
+    /// `0x4d3d98` around the Help Topics dialog at 0x53ab01..0x53ab2e):
+    /// unpaused in Live mode, the pause button then shows state 1.
+    pub modal_pause: bool,
 }
 
 /// What the camera buttons show. The host's camera owns it.
@@ -443,6 +447,7 @@ impl Default for Controls {
             options: OptionsState::default(),
             pressed_options_action: None,
             trends: [None; 8],
+            modal_pause: false,
         }
     }
 }
@@ -1023,8 +1028,10 @@ pub fn layout_with_options_lot(
     //   0x53b58a -> 0x53b5d5 -> 0x53b5e8).
     // - While unpaused outside Live mode, state 1 holds Pause steady
     //   selected on lit row 1 (red) without blinking (0x53b55c -> 0x53b690).
-    // - While unpaused in Live mode, state 0 draws unselected row 0.
-    let steady_red = !snapshot.paused && controls.mode != Mode::Live;
+    // - While unpaused in Live mode, state 0 draws unselected row 0, unless
+    //   a modal window holds the view (`[game + 0x119]`, 0x53b67b..0x53b690),
+    //   which is state 1 too.
+    let steady_red = !snapshot.paused && (controls.mode != Mode::Live || controls.modal_pause);
     items.push(Item {
         rect: at(85, 135, 15, 15),
         kind: Kind::Pause {
@@ -1033,12 +1040,13 @@ pub fn layout_with_options_lot(
         },
         command: Some(Command::TogglePause),
     });
-    let ultra_blinking = clock_blink_mode(
-        snapshot.paused,
-        controls.mode,
-        snapshot.idle_speed,
-        controls.speed,
-    ) == ClockBlinkMode::Ultra;
+    let ultra_blinking = !steady_red
+        && clock_blink_mode(
+            snapshot.paused,
+            controls.mode,
+            snapshot.idle_speed,
+            controls.speed,
+        ) == ClockBlinkMode::Ultra;
     for (id, speed, x, w) in [
         (id::NORMAL, Speed::Normal, 105, 11),
         (id::FAST, Speed::Fast, 120, 20),
@@ -5562,6 +5570,34 @@ mod tests {
                 lit: true
             }
         );
+        // In Live mode a modal window's hold (`[game + 0x119]`) is state 1
+        // too (0x53b67b..0x53b690); a paused lot keeps blinking.
+        for (snapshot, pause_lit, expected) in [
+            (&unpaused_snap, false, (true, true)),
+            (&s, false, (true, false)),
+            (&s, true, (true, true)),
+        ] {
+            let held = layout(
+                [800, 600],
+                snapshot,
+                &Controls {
+                    mode: Mode::Live,
+                    pause_lit,
+                    modal_pause: true,
+                    ..controls
+                },
+            )
+            .into_iter()
+            .find(|i| matches!(i.kind, Kind::Pause { .. }))
+            .expect("held pause");
+            assert_eq!(
+                held.kind,
+                Kind::Pause {
+                    paused: expected.0,
+                    lit: expected.1
+                }
+            );
+        }
         for pause_lit in [false, true] {
             let buy_paused = layout(
                 [800, 600],

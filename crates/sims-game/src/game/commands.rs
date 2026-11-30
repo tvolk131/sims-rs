@@ -106,6 +106,9 @@ impl Game {
         self.live_panel_expanded = true;
         self.submitted_coop_special_panel = None;
         self.close_special_panel_ui();
+        if let Some(dialog) = &mut self.help_dialog {
+            dialog.close();
+        }
         self.pending_travel_lot = None;
         self.ui_animating_prev = false;
         self.hud.forget();
@@ -566,10 +569,7 @@ impl Game {
                 }
                 Outcome::redraw()
             }
-            Command::OpenHelp => {
-                self.note = Some("The Help System dialog is not ported yet.".into());
-                Outcome::redraw()
-            }
+            Command::OpenHelp => self.open_help(),
             Command::SetMode(mode) => {
                 self.set_mode(mode);
                 Outcome::redraw()

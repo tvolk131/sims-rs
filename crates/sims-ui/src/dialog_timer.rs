@@ -92,6 +92,13 @@ impl AutoAnswer {
         }
     }
 
+    /// Keeps the time remaining across a presentation modal's elapsed time.
+    pub fn delay(&mut self, elapsed_us: u64) {
+        if let Some(deadline) = &mut self.deadline_us {
+            *deadline = deadline.saturating_add(elapsed_us);
+        }
+    }
+
     /// Whether the timer runs (it is armed and no press holds it).
     pub fn running(&self) -> bool {
         self.deadline_us.is_some()
@@ -135,6 +142,19 @@ mod tests {
             assert_eq!(auto_answer_status(&operands(kind), false), None);
         }
         assert_eq!(auto_answer_status(&operands(1), true), None);
+    }
+
+    #[test]
+    fn delaying_a_timer_preserves_its_remaining_time() {
+        let mut timer = AutoAnswer::default();
+        timer.delay(AUTO_ANSWER_US);
+        assert!(!timer.running());
+        timer.arm(0);
+        let remaining = timer.remaining_us(1_000);
+        timer.delay(AUTO_ANSWER_US);
+        assert_eq!(timer.remaining_us(AUTO_ANSWER_US + 1_000), remaining);
+        assert!(!timer.take_due(2 * AUTO_ANSWER_US - 1));
+        assert!(timer.take_due(2 * AUTO_ANSWER_US));
     }
 
     #[test]

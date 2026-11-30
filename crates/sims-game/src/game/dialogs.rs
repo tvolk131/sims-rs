@@ -23,6 +23,7 @@ impl Game {
     /// panel `Dialog` kinds `5..=15`) is open.
     pub fn has_dialog(&self) -> bool {
         self.hud.has_dialog()
+            || self.help_dialog().is_some()
             || self.book_dialog.is_open()
             || self.phonebook_dialog.is_open()
             || self.destination_picker.is_some()
@@ -59,7 +60,8 @@ impl Game {
     /// 40 s timer until it closes: a shell modal, a special panel, or the
     /// co-op lobby.
     pub(super) fn auto_answer_held(&self) -> bool {
-        self.ui_modal_in_front()
+        self.special_ui_modal_in_front()
+            || (self.help_dialog().is_some() && !self.coop.is_active_or_starting())
             || self.lot.asking_special_panel().is_some()
             || self.coop_lobby.is_open()
     }
@@ -134,6 +136,12 @@ impl Game {
     /// Handles a native modal confirmation key (`Enter`, `Escape`, or localized
     /// Yes/No from `STR# 161`, `0x5e5b3b..0x5e5bfd`, `0x6d7530`).
     pub fn dialog_confirm_key(&mut self, key: DialogKey) -> Outcome {
+        if self.help_dialog().is_some() {
+            return match key {
+                DialogKey::Enter | DialogKey::Escape => self.close_help(),
+                _ => Outcome::default(),
+            };
+        }
         if self.phonebook_dialog.is_open() {
             return match key {
                 DialogKey::Enter => self.phonebook_submit(),
@@ -278,6 +286,10 @@ impl Game {
     /// panel or destination picker) sits in front of any HUD or VM dialog.
     /// Keys then go to it, never to a text field behind it.
     pub(super) fn ui_modal_in_front(&self) -> bool {
+        self.help_dialog().is_some() || self.special_ui_modal_in_front()
+    }
+
+    fn special_ui_modal_in_front(&self) -> bool {
         self.phonebook_dialog.is_open()
             || self.book_dialog.is_open()
             || self.shop_dialog.is_open()
@@ -498,7 +510,8 @@ impl Game {
     pub fn dialog_submit(&mut self) -> Outcome {
         // The foreground modal takes Enter first, so it never reaches a VM
         // prompt waiting behind it.
-        if self.phonebook_dialog.is_open()
+        if self.help_dialog().is_some()
+            || self.phonebook_dialog.is_open()
             || self.book_dialog.is_open()
             || self.shop_dialog.is_open()
         {
@@ -527,6 +540,7 @@ impl Game {
     pub fn edge_scroll(&mut self, elapsed_us: u64) -> bool {
         if !self.hud.controls.options.play.edge_scrolling
             || self.hud.has_ui_dialog()
+            || self.help_dialog().is_some()
             || self.lot.asking().is_some()
             || self.lot.asking_special_panel().is_some()
             || self.shop_dialog.is_open()

@@ -109,7 +109,12 @@ impl Game {
     /// panel hides it (`0x487d4e`). A point outside the canvas is treated as
     /// [`Game::leave`].
     pub fn hover(&mut self, point: [i32; 2]) -> bool {
-        if !self.in_view(point) {
+        let in_view = self.in_view(point);
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            self.pointer = in_view.then_some(point);
+            return dialog.drag(point, self.view.size, &self.hud.art);
+        }
+        if !in_view {
             return self.leave();
         }
         let pointed_before = self.pointed();
@@ -189,6 +194,13 @@ impl Game {
     /// (0x5eb3d1 with `+0x170` clear); the entry is chosen, or the menu
     /// closed, on the matching [`Game::release`] (0x5eb433).
     pub fn press(&mut self, point: [i32; 2]) -> Outcome {
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            self.pointer = Some(point);
+            return Outcome {
+                redraw: dialog.press(point, self.view.size, &self.hud.art),
+                ..Outcome::default()
+            };
+        }
         // A new press starts clean: a non-modal dialog's capture from a press
         // whose release never came (focus lost, an overlay took it) is
         // dropped before anything else sees this one.
@@ -524,6 +536,17 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            self.pointer = Some(point);
+            return if dialog.release(Some(point), self.view.size) {
+                self.hud.play(crate::hud::CLICK);
+                let sounds = self.hud.take_sounds();
+                self.keep_sounds(sounds);
+                self.close_help()
+            } else {
+                Outcome::redraw()
+            };
+        }
         if self.coop_lobby.is_open() {
             self.pointer = Some(point);
             let snap = self.coop_snapshot();
@@ -819,6 +842,10 @@ impl Game {
     /// a Buy Mode drag, settles an opening press on a moved menu, or closes the
     /// pie without checking or choosing any entry.
     pub fn release_outside(&mut self) -> Outcome {
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            dialog.release(None, self.view.size);
+            return Outcome::redraw();
+        }
         let _ = self.coop_overlay_buttons.release(None);
         if let Some(picker) = &mut self.destination_picker {
             let redraw = picker.leave(self.clock_us);
@@ -892,6 +919,9 @@ impl Game {
         let pointed_before = self.pointed();
         self.pointer = None;
         self.highlighted = None;
+        if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            return dialog.leave();
+        }
         if let Some(picker) = &mut self.destination_picker {
             return picker.leave(self.clock_us);
         }

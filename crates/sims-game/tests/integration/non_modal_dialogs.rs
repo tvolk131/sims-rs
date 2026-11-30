@@ -153,6 +153,40 @@ fn dismiss(game: &mut Game) -> [i32; 2] {
 }
 
 #[test]
+fn help_preserves_the_remaining_time_of_a_non_modal_auto_answer() {
+    use sims_ui::command::Command;
+    use sims_ui::dialog_timer::AUTO_ANSWER_US;
+
+    let mut game = open();
+    let phone = object(&game, PHONE);
+    let phone_type = own_type(&game, PHONE);
+    patch(&mut game, |world| {
+        set_owner(world, phone, phone_type);
+        world.dialogs.records.push(record(phone, YES_NO, ONE));
+    });
+    assert_eq!(game.run(1), 1);
+    game.toggle_pause();
+    game.render();
+    assert!(game.auto_answer_running());
+    game.advance(1_000);
+    let button = game
+        .panel()
+        .iter()
+        .find(|item| item.command == Some(Command::OpenHelp))
+        .unwrap()
+        .rect;
+    game.press([button.x + 1, button.y + 1]);
+    assert!(game.help_dialog().is_some());
+    game.advance(AUTO_ANSWER_US * 2);
+    assert_eq!(status(&game, phone), SHOWN);
+    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+    game.advance(AUTO_ANSWER_US - 1_001);
+    assert_eq!(status(&game, phone), SHOWN);
+    game.advance(1);
+    assert_eq!(status(&game, phone), FIRST + 1);
+}
+
+#[test]
 fn the_hud_keeps_each_records_text_and_passes_over_one_it_cannot_read() {
     let mut game = open();
     let phone = object(&game, PHONE);
