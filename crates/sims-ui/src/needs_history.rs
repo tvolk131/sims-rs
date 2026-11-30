@@ -571,10 +571,11 @@ impl NeedsTrend {
     /// update runs at once (0x51d70e..0x51d727), so the needs are sampled
     /// at the press, with whatever the pacer kept from the last frame.
     /// Flag 1 stays up until the next frame's update has passed it on
-    /// (0x4ce409), so that update samples too.
-    pub fn open_panel(&mut self, frame: &PanelFrame) {
+    /// (0x4ce409), so that update samples too. Returns whether it ran (in
+    /// live mode).
+    pub fn open_panel(&mut self, frame: &PanelFrame) -> bool {
         if !frame.live {
-            return;
+            return false;
         }
         self.start(frame);
         self.point(frame);
@@ -583,6 +584,7 @@ impl NeedsTrend {
             self.sample(frame);
         }
         self.pressed = true;
+        true
     }
 
     fn start(&mut self, frame: &PanelFrame) {
@@ -1065,7 +1067,7 @@ mod tests {
         let mut frame = panel(0, &start, Some(1));
         frame.live = false;
         let mut trend = NeedsTrend::default();
-        trend.open_panel(&frame);
+        assert!(!trend.open_panel(&frame));
         assert!(trend.histories().is_empty());
         assert_eq!(trend.due_in(0), None, "not started");
     }

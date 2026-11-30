@@ -121,6 +121,12 @@ Three rules keep the replay the same whichever scenes stop it:
   the passes before `pet-dog-near-1`, whose screenshot shows it open.
 - **The clock.** The replay's system count is a `u64` that only grows.
   Only the interface's clock wraps, as the original's does.
+- **The panel.** A replay's scene no longer presses a panel button for
+  its screenshot, nor presses the panel back after it. The Needs button
+  samples the needs (Decision 3), so a press the recording did not make
+  would change the histories of every later scene. A scene's `panel`
+  must be the one the recording opened (`Input::Panel`), or the scene
+  fails and says so. Every scene already was.
 
 ## Decision 3: opening the Needs panel samples at once
 
@@ -138,15 +144,23 @@ Ours does the same at the press (`NeedsTrend::open_panel`, from the
 HUD's press on the Needs button when it opens the panel in live mode).
 It points the bars, samples, and drains the pacer. It reads the
 interface's clock as the last frame left it, and the motives as they
-stand at the press. Then the next frame samples as usual, and once more
+stand at the press. The bars go to the Sim the last frame drew the
+panel for (in co-op, the local player's). Then the next frame samples as usual, and once more
 for flag 1. Only the press does this. A frame that finds the Needs panel
 open without one (a pet's selection that switches the panel to it) does
 not. A selection change still samples first and points after (`0x51d149`
 → `0x51d23f` → `0x51c5a6`).
 
-A still frame (no clock) shows the arrows the last frame drew only for
-the same selection. The bars are pointed at a new Sim only by a frame's
-update, so a still frame after a selection change shows none.
+The HUD keeps the selection the live panel's last update (or the press)
+ran for, which the bars are pointed at, and the arrows the last timed
+frame drew for it:
+
+- a timed frame shows its arrows only for that selection;
+- a still frame (no clock) shows the kept arrows only while the bars
+  show, for that selection. A still frame that hides them (the strip
+  closed) does not lose them for the next;
+- after a selection change, neither shows any until an update has
+  pointed the bars at the new Sim.
 
 ## Decision 4: an open pie menu holds the live panel's update
 
@@ -168,7 +182,9 @@ loop was not found.
 
 The HUD holds the update while its own menu is open (`Hud::menu`).
 While it does, a due sample asks for no redraw and no wakeup, as no
-frame could take it. The replay opens no menu of its own, so it records the original's
+frame could take it. A selection that changes under the menu (a co-op
+player's) shows no arrows until the update runs again. Until then the
+bars still hold the last Sim's trends. The replay opens no menu of its own, so it records the original's
 (`Input::Menu`): opened at leg 15418, by the press that seg4h ended at
 update 198, and closed at leg 16155, by the Escape that seg4j ended at
 update 31.
@@ -222,8 +238,12 @@ at 99.99%.
   - the Needs button, pressed from the Job panel, samples at once;
   - two passes under a menu add none;
   - the first pass after the menu takes every period since;
-  - once the lot has run until an arrow lights, a still frame keeps the
-    arrows, and a still frame after another Sim's selection shows none.
+  - once the lot has run until an arrow lights:
+    - a still frame keeps the arrows;
+    - a still frame with the strip closed hides them, and the next one
+      shows them again;
+    - after another Sim's selection, neither a still frame nor a frame
+      under a menu shows any.
 - The ratchet: the scenes and floors above, with the recorded inputs and
   the menu.
 
@@ -248,6 +268,10 @@ at 99.99%.
   pointed the same way. Ours keeps one. `pet-dog-near-1` now matches.
   `pet-dog-near-3` still differs on one need with a full row of arrows
   (five lit), and on one more by a fade step.
+- **Co-op snapshot restores** keep the live panel's histories and bars,
+  as they did before this change. If a restored world reuses an object
+  number, a trend can carry across the restore. Clearing them on every
+  restore would also clear them on every routine snapshot a peer takes.
 - **The press's clock.** The Needs press samples on the interface's
   clock as the last frame left it. Whether the original's press comes
   after that pass's tick of the clock (`0x5d5e49`) was not traced. The

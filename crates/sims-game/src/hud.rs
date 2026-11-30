@@ -35,7 +35,7 @@ use sims_ui::house;
 use sims_ui::household::{Acquaintances, Careers, Faces, Fame, Snapshot};
 use sims_ui::hud::{self, Controls, Item, Selected};
 use sims_ui::interface_clock::InterfaceClock;
-use sims_ui::needs_history::{NeedsTrend, PanelFrame};
+use sims_ui::needs_history::{Arrows, NeedsTrend, PanelFrame};
 use sims_ui::options::{self, OptionsTexts};
 use sims_ui::overhead::{self, Overhead};
 use sims_ui::pie;
@@ -338,8 +338,12 @@ pub struct Hud {
     interface_clock: InterfaceClock,
     /// Whether the last frame drew the need bars (the Needs panel shown).
     needs_trend_shown: bool,
-    /// The selection the last frame drew the arrows for.
-    needs_trend_selected: Option<u16>,
+    /// The selection the live panel's last update ran for: the bars are
+    /// pointed at it, so its arrows are the only ones to show.
+    needs_trend_owner: Option<u16>,
+    /// The arrows the last timed frame drew for the owner, which a still
+    /// frame shows again while the bars show.
+    needs_trend_drawn: [Option<Arrows>; 8],
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -826,7 +830,8 @@ impl Hud {
             needs_trend: NeedsTrend::default(),
             interface_clock: InterfaceClock::default(),
             needs_trend_shown: false,
-            needs_trend_selected: None,
+            needs_trend_owner: None,
+            needs_trend_drawn: [None; 8],
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -921,7 +926,8 @@ impl Hud {
         // need histories and bars start empty.
         self.needs_trend = NeedsTrend::default();
         self.needs_trend_shown = false;
-        self.needs_trend_selected = None;
+        self.needs_trend_owner = None;
+        self.needs_trend_drawn = [None; 8];
         self.controls.trends = [None; 8];
     }
 
@@ -1458,9 +1464,10 @@ impl Hud {
     /// that.
     ///
     /// A still frame (`clock_us == 0`) neither samples nor draws the bars:
-    /// it shows the arrows the last frame drew, while the Needs panel still
-    /// shows them for the same selection, and none otherwise (the bars are
-    /// pointed at a new selection only by a frame's update).
+    /// it shows the arrows the last timed frame drew, while the bars show
+    /// for the selection they were drawn for, and none otherwise (the bars
+    /// are pointed at a new selection only by an update). Hiding them for
+    /// one still frame does not lose them for the next.
     ///
     /// While a pie menu is open (`menu_open`), the interface's clock ticks
     /// and the bars draw, but the live panel's update does not run: it
@@ -1483,7 +1490,9 @@ impl Hud {
         // condition in `live_strip`).
         let showing = live && open && self.controls.expanded && shown.is_some();
         if clock_us == 0 {
-            if !showing || self.needs_trend_selected != household.selected {
+            if showing && self.needs_trend_owner == household.selected {
+                self.controls.trends = self.needs_trend_drawn;
+            } else {
                 self.controls.trends = [None; 8];
                 self.needs_trend_shown = false;
             }
@@ -1491,17 +1500,25 @@ impl Hud {
         }
         self.controls.trends = [None; 8];
         self.needs_trend_shown = false;
+        self.needs_trend_drawn = [None; 8];
         let now = self.interface_clock.tick((clock_us / 1_000) as u32);
         if !menu_open {
             let members = Self::panel_members(household);
             self.needs_trend.update(&Self::panel_frame(
                 world, household, &members, now, live, open,
             ));
+            self.needs_trend_owner = household.selected;
         }
         if showing {
-            self.controls.trends = self.needs_trend.draw(now);
+            // The bars draw (and fade) whoever they show. A menu that held
+            // the update over a new selection (a co-op player's) leaves
+            // them on the last one's trends, which this frame leaves out.
+            let drawn = self.needs_trend.draw(now);
             self.needs_trend_shown = true;
-            self.needs_trend_selected = household.selected;
+            if self.needs_trend_owner == household.selected {
+                self.controls.trends = drawn;
+                self.needs_trend_drawn = drawn;
+            }
         }
     }
 
@@ -1535,14 +1552,17 @@ impl Hud {
 
     /// The Needs button's press in live mode (`0x51d694`): the live panel
     /// points its bars and samples at once, on the interface's clock as
-    /// the last frame left it, before any frame.
+    /// the last frame left it, before any frame. The bars go to the Sim
+    /// the last frame drew the panel for (a co-op player's own).
     fn needs_pressed(&mut self, world: &World, residential: bool) {
-        let household = self.household(world, residential, None);
+        let household = self.household(world, residential, self.drawn_selection);
         let members = Self::panel_members(&household);
         let now = self.interface_clock.now();
-        self.needs_trend.open_panel(&Self::panel_frame(
+        if self.needs_trend.open_panel(&Self::panel_frame(
             world, &household, &members, now, true, true,
-        ));
+        )) {
+            self.needs_trend_owner = household.selected;
+        }
     }
 
     /// One pass of the main loop's interface update with no picture drawn

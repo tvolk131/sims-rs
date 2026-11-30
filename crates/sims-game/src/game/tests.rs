@@ -1547,8 +1547,16 @@ fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
     let trends = game.hud.controls.trends;
     game.render();
     assert_eq!(game.hud.controls.trends, trends, "a still frame keeps them");
-    // But not for another Sim: the bars are pointed at them only by a
-    // frame's update.
+    // A still frame with the strip closed hides them, and the next one
+    // with it open shows them again.
+    game.hud.controls.expanded = false;
+    game.render();
+    assert_eq!(game.hud.controls.trends, [None; 8], "hidden");
+    game.hud.controls.expanded = true;
+    game.render();
+    assert_eq!(game.hud.controls.trends, trends, "shown again");
+    // But not for another Sim: the bars are pointed at them only by an
+    // update, which a menu holds.
     let first_sim = game.lot.world().selected().expect("a Sim selected");
     let other = game
         .lot
@@ -1561,4 +1569,12 @@ fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
     game.select(other);
     game.render();
     assert_eq!(game.hud.controls.trends, [None; 8], "not on another Sim");
+    system += 30_000;
+    game.interface_frame(system + 60_000, true);
+    assert_eq!(game.hud.controls.trends, [None; 8], "nor under a menu");
+    game.render();
+    assert_eq!(
+        game.hud.controls.trends, [None; 8],
+        "nor the still frame after"
+    );
 }

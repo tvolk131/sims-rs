@@ -1083,7 +1083,8 @@ struct Scene {
     camera: Camera,
     paused: bool,
     strip: bool,
-    /// The live-mode panel the strip shows, opened with its own button.
+    /// The live-mode panel the strip shows: opened with its own button,
+    /// or, in a replay, the one the recording opened.
     panel: Option<LivePanel>,
     /// Where the player pressed to open the selected Sim's pie menu on the
     /// object under that point, for the frame only.
@@ -4381,8 +4382,20 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             game.view.camera = scene.camera;
             let strip = game.panel_expanded();
             set_strip(game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            let panel = game.live_panel();
-            set_panel(game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            // The panel's buttons run the live panel's update (the Needs
+            // button samples the needs), so a replay's scene shows the
+            // panel the recording opened ([`Input::Panel`]), pressing
+            // nothing.
+            if let Some(want) = scene.panel
+                && game.live_panel() != Some(want)
+            {
+                return Err(fail(format!(
+                    "{name}: the scene shows the {want:?} panel, and the recording has the {:?} \
+                     panel open at update {}: add the recording's press (`Input::Panel`)",
+                    game.live_panel(),
+                    scene.tick
+                )));
+            }
             move_pointer(game, &scene.pointer).map_err(|e| fail(format!("{name}: {e}")))?;
             if let Some(point) = scene.tip {
                 press_portrait(game, point, scene.camera)
@@ -4401,12 +4414,10 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
             // What the scene changed for its frame goes back, so a later
             // scene does not depend on which scenes came before it: the
             // pointer, which would list a pie menu at the next frame if it
-            // rested on an object (taken off before the panel's press draws
-            // one), and the panel shown. The strip goes back before the
-            // replay goes on (`strip_back`): its state is read with the
-            // frame's classes below.
+            // rested on an object. The strip goes back before the replay
+            // goes on (`strip_back`): its state is read with the frame's
+            // classes below.
             game.leave();
-            restore_panel(game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
             strip_back = Some(strip);
             game.leave();
             game.lot_mut().set_view_rotation(rotation);
