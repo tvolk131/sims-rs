@@ -849,7 +849,7 @@ mod tests {
             node: 5,
         });
         let not_ported = [
-            Trap::Unsupported("a pet's pie menu".into()),
+            Trap::Unsupported("negative indexed BHAV entry".into()),
             Trap::Unsupported("check tree 0x2000, which names a primitive".into()),
             Trap::UnsupportedScope { scope: 12 },
             Trap::Unimplemented { opcode: 0x50 },

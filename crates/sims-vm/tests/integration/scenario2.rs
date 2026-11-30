@@ -530,7 +530,8 @@ fn downtown_trip_and_outfit_match_the_recording() {
 /// it).
 pub(crate) struct TripHome {
     pub(crate) home: Lot,
-    _store: NeighborhoodStore,
+    /// The neighborhoods as the game's saves left them.
+    pub(crate) store: NeighborhoodStore,
     _data: Unpacked,
 }
 
@@ -724,7 +725,7 @@ pub(crate) fn trip_home(home_frames: Frames) -> Option<TripHome> {
     assert_eq!(scenes, SCENES);
     Some(TripHome {
         home,
-        _store: store,
+        store,
         _data: departed_data,
     })
 }

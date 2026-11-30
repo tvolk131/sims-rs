@@ -773,6 +773,7 @@ fn an_opened_neighborhood_matches_the_originals_import() {
     let handoff = Handoff {
         skeletons_read: vec!["adult".to_owned()],
         indicators_made: true,
+        game: None,
     };
     let lot =
         Lot::load_after_pools(&root, neighborhood, &house, &[2; 8], frames, crt, &handoff).unwrap();

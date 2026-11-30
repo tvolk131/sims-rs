@@ -20,7 +20,8 @@ play must note those moments as inputs. The hover's highlight bits
 
 Ported from code alone; **unverified** until goal step 4's recordings.
 Taken as clear: the interface flag 0x6f2a54, which hides every entry.
-Fails loudly: a pet's menu (it reads interface state 0x6e4f68), a check
+Fails loudly: a pet's menu (it reads interface state 0x6e4f68; ported
+since, see `20261130-scenario3-house69-pet-parity.md`), a check
 tree that adds its own entry (opcode 50 in the menu build, 0x458789),
 the entry to join another person's joinable interaction (0x45866d), and
 an object that offers nothing, where the original lists the objects on
