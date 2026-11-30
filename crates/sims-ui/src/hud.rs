@@ -12,7 +12,7 @@
 //! the original does when its window is wider than 800.
 
 use crate::art::Art;
-use crate::balloon::{self, Balloon, Help, Texts};
+use crate::balloon::{self, Balloon, Help, JobGadget, Texts};
 use crate::command::{
     Camera, Command, InventoryTab, Mode, Panel, Relations, Speed, VolumeChannel, Walls,
 };
@@ -724,6 +724,12 @@ pub enum Kind {
     /// A transparent clickable hit region for a subpanel control (Need
     /// meter, Pet Skills label, or Superstar button). Draws nothing.
     Area,
+    /// One of the job panel's left-column gadgets in `panel`, which opens
+    /// its help balloon when pressed. [`fit`] sizes `rect` from the
+    /// fonts and the career icons, as the panel stacks them
+    /// ([`job_gadget_rect`]); until then it is empty. Draws nothing: the
+    /// column is drawn with [`Kind::Work`].
+    JobGadget { gadget: JobGadget, panel: Rect },
     /// A person in the relationship panel, `rect` the entry: their face
     /// for the lifetime relationship, the two relationships as numbers
     /// and bars, and the icons. `lit` while the pointer is on it.
@@ -751,6 +757,15 @@ pub enum Kind {
     /// The help balloon open over `owner`, the subpanel that opened it,
     /// before [`fit`] lays it out ([`Kind::Balloon`]). Draws nothing.
     Help { help: Help, owner: Rect },
+    /// A job gadget's balloon open over `owner`, the job subpanel, with
+    /// what its text is made from ([`Texts::job`]), before [`fit`] lays
+    /// it out. Draws nothing.
+    JobHelp {
+        gadget: JobGadget,
+        owner: Rect,
+        work: Work,
+        performance: i16,
+    },
     /// A help balloon, laid out.
     Balloon(Balloon),
     /// An Options-panel setting help balloon (`cWinOptions`, `0x516719..0x51679a`).
@@ -1178,10 +1193,34 @@ pub fn layout_with_options_lot(
             }
             _ => None,
         });
-        if let Some(owner) = owner {
+        // A job gadget's balloon belongs to the job subpanel, as the skill
+        // labels' do, and is made from the column the panel shows.
+        let balloon = match help {
+            // The friends balloon only while its gadget shows (`0x531050`).
+            Help::JobGadget(gadget) => items.iter().find_map(|i| match &i.kind {
+                Kind::Work {
+                    work,
+                    performance,
+                    family_friends,
+                } if gadget != JobGadget::Friends || job_friends_shown(work, *family_friends) => {
+                    Some((
+                        i.rect,
+                        Kind::JobHelp {
+                            gadget,
+                            owner: i.rect,
+                            work: work.clone(),
+                            performance: *performance,
+                        },
+                    ))
+                }
+                _ => None,
+            }),
+            _ => owner.map(|owner| (owner, Kind::Help { help, owner })),
+        };
+        if let Some((owner, kind)) = balloon {
             items.push(Item {
                 rect: Rect::new(owner.x + owner.width, owner.y, 0, 0),
-                kind: Kind::Help { help, owner },
+                kind,
                 command: None,
             });
         }
@@ -1231,6 +1270,14 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
         Help::JobSkill(_) => {
             panel == Some(Panel::Job) && resident.job_panel(snapshot.superstar) == JobPanel::Adult
         }
+        // The friends gadget is hidden while the family has enough
+        // (`0x531050`), and takes no press then.
+        Help::JobGadget(gadget) => {
+            panel == Some(Panel::Job)
+                && resident.job_panel(snapshot.superstar) == JobPanel::Adult
+                && (gadget != JobGadget::Friends
+                    || job_friends_shown(&resident.work, snapshot.family_friends))
+        }
         Help::Portrait { .. } => false,
     }
 }
@@ -1276,6 +1323,23 @@ pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
                 let laid = balloon::lay_out(art, &text, *owner);
                 item.rect = laid.rect;
                 item.kind = Kind::Balloon(laid);
+            }
+            Kind::JobGadget { gadget, panel } => {
+                if let Some(rect) = job_gadget_rect(art, *panel, *gadget) {
+                    item.rect = rect;
+                }
+            }
+            Kind::JobHelp {
+                gadget,
+                owner,
+                work,
+                performance,
+            } => {
+                if let Some(text) = texts.job(*gadget, work, *performance) {
+                    let laid = balloon::lay_out(art, &text, *owner);
+                    item.rect = laid.rect;
+                    item.kind = Kind::Balloon(laid);
+                }
             }
             Kind::Help { help, owner } => {
                 if let Some(text) = texts.get(*help) {
@@ -1633,6 +1697,21 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
                     },
                     command: None,
                 });
+                // The left column's gadgets open their help balloons
+                // through the same handler (`0x53074c` code 1); the
+                // friends gadget only while it shows (`0x531050`).
+                for gadget in JobGadget::ALL {
+                    if gadget == JobGadget::Friends
+                        && !job_friends_shown(&resident.work, snapshot.family_friends)
+                    {
+                        continue;
+                    }
+                    items.push(Item {
+                        rect: Rect::default(),
+                        kind: Kind::JobGadget { gadget, panel },
+                        command: Some(Command::Help(Help::JobGadget(gadget))),
+                    });
+                }
                 // The six skill labels open their help balloons (`0x53074c`
                 // code 1), as the Superstar panel's do.
                 let [lx, ly, lw, lh] = JOB_SKILL_BUTTON;
@@ -2408,6 +2487,36 @@ fn work_icon(art: &Art, id: i32, rows: u32, row: u32) -> Option<(&Image, Rect)> 
 /// [`performance_blinks`]; `0x52c659` swaps the gadget's text color, not
 /// its icon). **Not drawn:** the tooltips. Which lines of a title that
 /// wraps past its box show is **unverified**: here the lines that fit.
+/// Whether the job panel shows the family friends the next level needs:
+/// only while the family has fewer (`0x531050`, `0x410260`).
+fn job_friends_shown(work: &Work, family_friends: i32) -> bool {
+    work.friends > family_friends
+}
+
+/// Where `gadget` is in the job subpanel `panel` (tables `0x6f4270` and
+/// `0x6f4210`, `0x52fcd8..0x52fe37`): 95 wide at the column's left,
+/// stacked from its top. The career's is a row of the career icons tall
+/// plus two of its font's lines; the others are one line of their font
+/// ([`WORK_FONTS`]). `None` without the fonts.
+pub fn job_gadget_rect(art: &Art, panel: Rect, gadget: JobGadget) -> Option<Rect> {
+    let [career, salary, rating, friends] = WORK_FONTS.map(|size| art.font(size));
+    let cell = work_icon(art, id::CAREERS, CAREER_ROWS, 0).map_or(22, |(_, source)| source.height);
+    let heights = [
+        cell.saturating_add(career?.line_height.saturating_mul(2)),
+        salary?.line_height,
+        rating?.line_height,
+        friends?.line_height,
+    ];
+    let n = usize::from(gadget.index());
+    let top: i32 = heights[..n].iter().fold(0, |sum, &h| sum.saturating_add(h));
+    Some(Rect::new(
+        panel.x.saturating_add(WORK_LEFT[0]),
+        panel.y.saturating_add(WORK_LEFT[1]).saturating_add(top),
+        WORK_WIDTH,
+        heights[n],
+    ))
+}
+
 fn draw_work(
     frame: &mut Frame,
     art: &Art,
@@ -2485,7 +2594,7 @@ fn draw_work(
         y = y.saturating_add(font.line_height);
     }
 
-    if work.friends > family_friends {
+    if job_friends_shown(work, family_friends) {
         let text = format!("Need {}", work.friends);
         friends.draw(frame, &text, [x, y], LABEL);
         if let Some((image, source)) = work_icon(art, id::FRIENDS_NEEDED, 1, 0) {
@@ -3498,8 +3607,10 @@ pub fn draw_with_thumbnails(
             Kind::Needs { .. }
             | Kind::ReportCardButton { .. }
             | Kind::Area
+            | Kind::JobGadget { .. }
             | Kind::Sign { .. }
-            | Kind::Help { .. } => {}
+            | Kind::Help { .. }
+            | Kind::JobHelp { .. } => {}
             Kind::Balloon(b) => balloon::draw_with_thumbnails(frame, art, thumbnails, b),
             Kind::OptionsBalloon(b) => options::draw_balloon(frame, art, b),
             Kind::OptionsTooltip(tip) => options::draw_tooltip(frame, art, r, tip),
@@ -3547,6 +3658,7 @@ impl Item {
                     | Kind::Work { .. }
                     | Kind::Relation { .. }
                     | Kind::Help { .. }
+                    | Kind::JobHelp { .. }
                     | Kind::OptionsTooltip(_)
             )
     }
@@ -5379,8 +5491,10 @@ mod tests {
             level: Some(WorkLevel {
                 title: "Test Subject".into(),
                 salary: 155,
+                ..WorkLevel::default()
             }),
             friends: 1,
+            promotes: true,
         };
         s.family_friends = 4;
         let controls = Controls {
@@ -5467,8 +5581,10 @@ mod tests {
             level: Some(WorkLevel {
                 title: "M".into(),
                 salary: 155,
+                ..WorkLevel::default()
             }),
             friends: 5,
+            promotes: true,
         };
         let frame = draw(&work, 4);
         // Row 9, state 0, 28 by 22 at (3, 4), and the title under it.
@@ -5500,7 +5616,10 @@ mod tests {
         // that start above the box's bottom (45) show.
         let word = "M".repeat(16);
         let mut title = |title: String| {
-            work.level = Some(WorkLevel { title, salary: 0 });
+            work.level = Some(WorkLevel {
+                title,
+                ..WorkLevel::default()
+            });
             draw(&work, 5)
         };
         let frame = title([word.as_str(); 7].join(" "));
@@ -6365,8 +6484,10 @@ mod tests {
                 level: level.then(|| crate::household::WorkLevel {
                     title: "M".into(),
                     salary: 1,
+                    ..Default::default()
                 }),
                 friends: 0,
+                promotes: true,
             },
             performance,
             family_friends: 0,
@@ -6434,6 +6555,144 @@ mod tests {
         ));
         controls.apply(&Command::Help(Help::JobSkill(4)));
         assert_eq!(controls.help, None);
+    }
+
+    #[test]
+    fn an_adults_job_gadgets_open_balloons_made_for_the_person() {
+        let art = Art::clean_room_procedural();
+        let mut s = snapshot();
+        s.residents[0].school_age = false;
+        s.residents[0].child = false;
+        s.residents[0].performance = 45;
+        s.residents[0].work = Work {
+            icon: 9,
+            level: Some(crate::household::WorkLevel {
+                title: "T".into(),
+                salary: 155,
+                hours: [9, 17],
+                description: "D".into(),
+            }),
+            friends: 3,
+            promotes: true,
+        };
+        s.family_friends = 1;
+        let mut controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Job),
+            ..Controls::default()
+        };
+        let mut texts = Texts::default();
+        let table: Vec<String> = (0..32).map(|n| format!("J{n}")).collect();
+        texts.set_live(&[], &[], &[], &[], &table);
+        let faces = Faces::default();
+        let laid = |controls: &Controls, s: &Snapshot| {
+            let mut items = layout([800, 600], s, controls);
+            fit(&mut items, &art, &texts, &faces);
+            items
+        };
+        let items = laid(&controls, &s);
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Work { .. }))
+            .expect("the adult job panel")
+            .rect;
+        // Stacked down the column from (3, 4), 95 wide, as `draw_work`
+        // draws them.
+        let rects: Vec<Rect> = JobGadget::ALL
+            .map(|gadget| job_gadget_rect(&art, panel, gadget).unwrap())
+            .to_vec();
+        let [career, salary, rating, friends] =
+            WORK_FONTS.map(|n| art.font(n).unwrap().line_height);
+        let cell = work_icon(&art, id::CAREERS, CAREER_ROWS, 0).map_or(22, |(_, r)| r.height);
+        let heights = [cell + 2 * career, salary, rating, friends];
+        let mut y = panel.y + 4;
+        for (rect, height) in rects.iter().zip(heights) {
+            assert_eq!(*rect, Rect::new(panel.x + 3, y, 95, height));
+            y += height;
+        }
+        for (gadget, rect) in JobGadget::ALL.into_iter().zip(&rects) {
+            assert_eq!(
+                press(&items, [rect.x + 1, rect.y + rect.height / 2]),
+                Some(Command::Help(Help::JobGadget(gadget))),
+                "{gadget:?}"
+            );
+            assert!(help_matches_snapshot(
+                Help::JobGadget(gadget),
+                &s,
+                Some(Panel::Job)
+            ));
+        }
+        assert_eq!(press(&items, [panel.x + 2, rects[0].y + 1]), None);
+
+        // A press opens the balloon over the job subpanel, made for the
+        // person; another gadget replaces it, the same one closes it.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Performance)));
+        let balloon = |items: &[Item]| {
+            items.iter().find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b.clone()),
+                _ => None,
+            })
+        };
+        let open = balloon(&laid(&controls, &s)).expect("the performance balloon");
+        assert_eq!(open.title, "J16");
+        assert_eq!(open.lines.concat(), "J25");
+        let expected = balloon::lay_out(
+            &art,
+            &texts
+                .job(JobGadget::Performance, &s.residents[0].work, 45)
+                .unwrap(),
+            panel,
+        );
+        assert_eq!(open, expected, "owned by the job subpanel");
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Career)));
+        let career = balloon(&laid(&controls, &s)).expect("the career balloon");
+        assert_eq!(career.title, "T");
+        assert!(career.pictures[0].is_some());
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Career)));
+        assert_eq!(controls.help, None);
+
+        // The friends gadget shows, and takes presses, only while the
+        // family has fewer than the next level needs.
+        s.family_friends = 3;
+        let items = laid(&controls, &s);
+        assert!(!items.iter().any(|i| matches!(
+            i.kind,
+            Kind::JobGadget {
+                gadget: JobGadget::Friends,
+                ..
+            }
+        )));
+        assert_eq!(press(&items, [rects[3].x + 1, rects[3].y + 1]), None);
+        // An open friends balloon is not laid out once its gadget hides.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
+        assert_eq!(balloon(&laid(&controls, &s)), None);
+        s.family_friends = 2;
+        assert!(balloon(&laid(&controls, &s)).is_some());
+        s.family_friends = 3;
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
+        assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Friends),
+            &s,
+            Some(Panel::Job)
+        ));
+        // Not on another panel, or for a child.
+        assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Salary),
+            &s,
+            Some(Panel::Needs)
+        ));
+        s.residents[0].child = true;
+        s.residents[0].school_age = true;
+        assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Salary),
+            &s,
+            Some(Panel::Job)
+        ));
+        assert!(
+            !laid(&controls, &s)
+                .iter()
+                .any(|i| matches!(i.kind, Kind::JobGadget { .. }))
+        );
     }
 
     #[test]

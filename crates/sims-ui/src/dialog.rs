@@ -888,7 +888,7 @@ fn replace_token_safe(text: &str, token: &str, replacement: &str) -> String {
 
 /// Formats an hour in `[0, 24)` in US English (`0x4a6ab1` -> `0x5fe51e`:
 /// `"%2u:00 am/pm"`).
-fn format_hour(hour: i16) -> String {
+pub(crate) fn format_hour(hour: i16) -> String {
     let suffix = if hour < 12 { "am" } else { "pm" };
     let display = if hour == 0 {
         12

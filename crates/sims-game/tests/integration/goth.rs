@@ -4150,6 +4150,201 @@ fn pet_subpanels_ultra_speed_blink_and_duplicate_instance_selection() {
     );
 }
 
+/// The adult job panel's four gadgets on the test house: each opens a
+/// balloon made from the install's job table for the selected adult
+/// (`0x530af1`); another gadget replaces it in place, and the same one
+/// closes it, as the skill labels' do.
+#[test]
+fn the_job_panels_gadgets_open_balloons_from_the_install() {
+    use sims_game::hud::{Hud, INTERFACE, WHOOSH};
+    use sims_game::pace::Pace;
+    use sims_ui::balloon::{Help, JobGadget, Picture, Texts};
+    use sims_ui::command::{Command, Panel};
+
+    let Some(install) = install() else {
+        return;
+    };
+    let house = goth_house(&install);
+    let game = Game::open(&options(install.clone())).expect("the test house opens");
+    let opened = open_house(&install, &house).expect("the test house opens");
+    let lot = game.lot();
+    let mut hud = Hud::open(
+        &install,
+        &house,
+        &opened.assets,
+        lot.world(),
+        lot.program().autonomy_constants().friendship_threshold,
+    )
+    .expect("HUD opens");
+    let view = View::new([800, 600], [0, 0], opened.rotation);
+    let mut canvas = Canvas::new(800, 600, [0; 3]);
+    let mut draw = |hud: &mut Hud| {
+        hud.draw(
+            lot.world(),
+            true,
+            &opened.assets,
+            &view,
+            &Pace::default(),
+            None,
+            &mut canvas,
+        );
+    };
+    hud.controls.panel = Some(Panel::Job);
+    draw(&mut hud);
+    let (work, performance, family_friends) = hud
+        .items()
+        .iter()
+        .find_map(|i| match &i.kind {
+            Kind::Work {
+                work,
+                performance,
+                family_friends,
+            } => Some((work.clone(), *performance, *family_friends)),
+            _ => None,
+        })
+        .expect("the selected adult's job panel");
+    let level = work.level.clone().expect("the selected adult has a job");
+    let gadget = |hud: &Hud, wanted: JobGadget| {
+        hud.items().iter().find_map(|i| match i.kind {
+            Kind::JobGadget { gadget, .. } if gadget == wanted => Some(i.rect),
+            _ => None,
+        })
+    };
+    let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
+    let balloon = |hud: &Hud| {
+        hud.items().iter().find_map(|i| match &i.kind {
+            Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+    };
+    let whoosh = [SoundEvent::Play {
+        object: INTERFACE,
+        name: WHOOSH.into(),
+    }];
+    let _ = hud.take_sounds();
+
+    // The career: the level's title over its hours and description, with
+    // the career's row of the popup strip.
+    let career = gadget(&hud, JobGadget::Career).expect("the career gadget");
+    assert!(career.width == 95 && career.height > 0);
+    assert_eq!(
+        hud.press(centre(career), lot.world(), true),
+        Some(Command::Help(Help::JobGadget(JobGadget::Career)))
+    );
+    assert_eq!(hud.take_sounds(), whoosh);
+    draw(&mut hud);
+    let shown = balloon(&hud).expect("the career balloon");
+    assert_eq!(shown.title, level.title);
+    assert!(!level.description.is_empty() && !shown.lines.is_empty());
+    assert_eq!(
+        shown.pictures[0],
+        Some(Picture::Row {
+            id: sims_ui::hud::id::JOB_POPUP,
+            rows: 22,
+            row: u32::try_from(work.icon).unwrap(),
+        })
+    );
+    let texts = Texts::load(&sims_content::Install::detect(&install).unwrap()).unwrap();
+    let job = |gadget, work: &sims_ui::household::Work| {
+        texts
+            .job(gadget, work, performance)
+            .expect("the install's job table")
+    };
+    let text = job(JobGadget::Career, &work);
+    assert!(text.body.ends_with(&level.description));
+    assert!(!text.body.contains('$'), "every token is replaced");
+
+    // The salary replaces it in place, with no sound, laid out from the
+    // install's text.
+    let salary = gadget(&hud, JobGadget::Salary).expect("the salary gadget");
+    assert_eq!(
+        hud.press(centre(salary), lot.world(), true),
+        Some(Command::Help(Help::JobGadget(JobGadget::Salary)))
+    );
+    assert!(hud.take_sounds().is_empty());
+    draw(&mut hud);
+    let shown = balloon(&hud).expect("the salary balloon");
+    let text = job(JobGadget::Salary, &work);
+    assert!(!text.title.is_empty() && !text.body.is_empty());
+    assert_eq!(shown.title, text.title);
+    assert_eq!(
+        shown.lines.concat().replace(' ', ""),
+        text.body.replace([' ', '\n', '\r'], "")
+    );
+    assert_ne!(
+        text.body,
+        job(JobGadget::Salary, &Default::default()).body,
+        "a job's salary text, not the unemployed one"
+    );
+
+    // The performance replaces it in place, with no sound; its body is
+    // the person's band.
+    let rating = gadget(&hud, JobGadget::Performance).expect("the performance gadget");
+    assert_eq!(
+        hud.press(centre(rating), lot.world(), true),
+        Some(Command::Help(Help::JobGadget(JobGadget::Performance)))
+    );
+    assert!(hud.take_sounds().is_empty());
+    draw(&mut hud);
+    let shown = balloon(&hud).expect("the performance balloon");
+    let text = job(JobGadget::Performance, &work);
+    assert_eq!(shown.title, text.title);
+    assert!(!text.title.is_empty() && !text.body.is_empty());
+    assert_ne!(
+        text.body,
+        job(JobGadget::Performance, &Default::default()).body,
+        "a job's band, not the unemployed text"
+    );
+
+    // The same gadget closes it.
+    assert_eq!(
+        hud.press(centre(rating), lot.world(), true),
+        Some(Command::Help(Help::JobGadget(JobGadget::Performance)))
+    );
+    assert_eq!(hud.take_sounds(), whoosh);
+    draw(&mut hud);
+    assert_eq!(balloon(&hud), None);
+    assert_eq!(hud.controls.help, None);
+
+    // The friends gadget, while the family has fewer than the next level
+    // needs; otherwise it is not there to press.
+    let friends = gadget(&hud, JobGadget::Friends);
+    assert_eq!(friends.is_some(), work.friends > family_friends);
+    if let Some(friends) = friends {
+        assert_eq!(
+            hud.press(centre(friends), lot.world(), true),
+            Some(Command::Help(Help::JobGadget(JobGadget::Friends)))
+        );
+        draw(&mut hud);
+        let text = job(JobGadget::Friends, &work);
+        assert_eq!(
+            balloon(&hud).expect("the friends balloon").title,
+            text.title
+        );
+        assert!(hud.hover([5, 5]), "the pointer leaves the subpanel");
+        assert_eq!(hud.controls.help, None);
+        let _ = hud.take_sounds();
+        draw(&mut hud);
+    }
+
+    // The pointer leaving the subpanel closes an open gadget balloon.
+    assert!(hud.press(centre(career), lot.world(), true).is_some());
+    draw(&mut hud);
+    assert!(balloon(&hud).is_some());
+    let _ = hud.take_sounds();
+    assert!(hud.hover([5, 5]));
+    assert_eq!(hud.controls.help, None);
+    assert_eq!(hud.take_sounds(), whoosh);
+    draw(&mut hud);
+
+    // A press laid out before the strip collapsed (F10) opens nothing.
+    hud.controls.apply(&Command::TogglePanel);
+    assert!(!hud.controls.expanded);
+    assert_eq!(hud.press(centre(career), lot.world(), true), None);
+    assert_eq!(hud.controls.help, None);
+    assert!(hud.take_sounds().is_empty());
+}
+
 /// Install-backed verification of Child Report Card (`[esi + 0x124]`),
 /// Superstar / Fame (`[esi + 0x11c]`), and Needs / Pet Needs / Pet Skills /
 /// Report Card / Fame help balloons on the Complete Collection install.

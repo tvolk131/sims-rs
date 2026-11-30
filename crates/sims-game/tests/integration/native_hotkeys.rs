@@ -354,7 +354,9 @@ fn a_view_on_the_upper_floor_drops_to_the_ground_floor_once_floor_up_is_disabled
     game.render();
     assert_eq!(game.level(), 2, "floor-up is enabled: the view stays up");
 
-    // Build mode keeps floor-up enabled with nothing upstairs.
+    // With nothing upstairs, Build mode keeps floor-up enabled while the
+    // ground floor's walls could hold a floor above them (the lot's byte
+    // +0x81, from the last room rebuild's upper-level flags).
     game.hotkey_mode(Mode::Build);
     empty_upper_level(&mut game);
     game.render();
@@ -366,7 +368,40 @@ fn a_view_on_the_upper_floor_drops_to_the_ground_floor_once_floor_up_is_disabled
     assert_eq!(game.level(), 1, "the view drops to the ground floor");
     assert!(!game.toggle_floor(), "floor-up stays refused");
     assert_eq!(game.level(), 1);
+
+    // Build mode lets the view up again over the supported tiles.
+    game.hotkey_mode(Mode::Build);
+    assert!(game.toggle_floor(), "the walls below support a floor");
+    assert_eq!(game.level(), 2);
+
+    // Tear the ground floor's walls down and rebuild the rooms, as a wall
+    // commit does: nothing upstairs is supported any more, and Build mode
+    // drops the view too.
+    patch_world(&mut game, |world| {
+        world
+            .arrays
+            .get_mut(&GROUND_WALLS)
+            .expect("ground walls")
+            .data
+            .fill(0);
+        world.rebuild_rooms().expect("the rooms rebuild");
+        let flags = &world.arrays[&UPPER_FLAGS].data;
+        assert!(flags.iter().all(|&b| b & 1 == 0), "no upper tile supported");
+    });
+    game.render();
+    assert_eq!(game.level(), 1, "nothing upstairs could hold a floor");
+    assert!(
+        !game.toggle_floor(),
+        "floor-up is refused in Build mode too"
+    );
+    assert_eq!(game.level(), 1);
 }
+
+/// The upper level's tile flags: bit 1 marks a tile that could hold a
+/// floor.
+const UPPER_FLAGS: u16 = 108;
+/// The ground floor's walls.
+const GROUND_WALLS: u16 = 2;
 
 /// Global 10, the lot's number in the neighborhood.
 const LOT: usize = 10;
