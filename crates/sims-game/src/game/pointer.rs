@@ -14,23 +14,18 @@ impl Game {
         self.hud.resize_menu(size);
         self.hud.relayout_dialog(size);
         self.hud.layout_camera_strip(size);
-        if matches!(
-            self.hud.controls.mode,
-            Mode::Buy | Mode::Build | Mode::Options
-        ) {
-            let sell = self.buy_sell_info();
-            self.hud.relayout_panel(
-                size,
-                self.lot.world(),
-                self.lot.residential(),
-                self.lot.lot_zoning(),
-                self.lot_visibility(),
-                &self.assets,
-                sell.as_ref(),
-            );
-            if self.hud.controls.mode == Mode::Build {
-                self.layout_build();
-            }
+        let sell = self.buy_sell_info();
+        self.hud.relayout_panel(
+            size,
+            self.lot.world(),
+            self.lot.residential(),
+            self.lot.lot_zoning(),
+            self.lot_visibility(),
+            &self.assets,
+            sell.as_ref(),
+        );
+        if self.hud.controls.mode == Mode::Build {
+            self.layout_build();
         }
         true
     }

@@ -176,11 +176,12 @@ impl Game {
         self.draw_frame(false);
     }
 
-    /// The live panel's selection hook ([`Hud::sign_to_save`]): writes
-    /// the selected person's sign into their data 70 where it is 0. In a
-    /// co-op session the hook neither runs nor writes: the write is the
-    /// local interface's, which the other players' lots would not make,
-    /// and the session compares the lots' worlds.
+    /// The live panel's selection hook ([`Hud::sign_to_save`]) and open
+    /// Relationships card balloon hook ([`Hud::relation_sign_to_save`]):
+    /// writes person data 70 where it is 0 (`0x51cd44`, `0x528c9c`). In a
+    /// co-op session neither hook writes: the write is the local interface's,
+    /// which the other players' lots would not make, and the session compares
+    /// the lots' worlds.
     pub(super) fn save_selected_sign(&mut self) {
         if self.coop.is_active_or_starting() {
             return;
@@ -188,6 +189,30 @@ impl Game {
         self.sync_do_modal();
         if let Some((person, sign)) = self.hud.sign_to_save(self.lot.world()) {
             self.lot.save_sign(person, sign);
+        }
+        if !self.hud.do_modal_held() {
+            self.hud.sync_live_selection_refresh(
+                self.lot.world(),
+                self.lot.residential(),
+                self.view.size,
+            );
+            self.save_relation_sign();
+        }
+    }
+
+    /// Writes `data[70]` for the open Relationships card balloon's neighbor
+    /// (`0x528bdd` -> `0x528c9c`) in single-player when its `0x4e9af8` full
+    /// name is non-empty and its `0x4ea662` person or neighbor-record
+    /// `data[70]` is still `0`.
+    pub(super) fn save_relation_sign(&mut self) {
+        if self.coop.is_active_or_starting() {
+            return;
+        }
+        if let Some((guid, sign)) =
+            self.hud
+                .relation_sign_to_save(self.lot.world(), self.lot.residential(), self.view.size)
+        {
+            self.lot.save_sign_for_guid(guid, sign);
         }
     }
 

@@ -389,6 +389,18 @@ pub struct Hud {
     funds_flash: FundsFlash,
     /// What the live panel's selection hook last saw ([`Hud::sign_to_save`]).
     sign_hook: SignHook,
+    /// Last live-panel snapshot applied outside `cGZWinMgr::DoModal` (`0x5dab4b`),
+    /// held across modal redraws so a background selection change does not
+    /// rebind or dismiss an open balloon until the live-panel update resumes.
+    last_live_snapshot: Option<Snapshot>,
+    /// Open Relationships card relation captured outside `cGZWinMgr::DoModal`
+    /// (`0x5dab4b`), pinned across modal redraws and resizes so width changes
+    /// during `DoModal` never rebind or hide the held balloon.
+    modal_held_relation: Option<sims_ui::household::Relation>,
+    /// Zodiac write resolved directly from the Relationships card hit by the
+    /// most recent [`Hud::press`], consumed synchronously by `Game::command`
+    /// (`0x51c0c5` / `0x51c0dd` -> `0x528c9c`).
+    pressed_relation_sign: Option<(u32, i16)>,
     /// The boxes shown over people, by person ([`Hud::show_overhead`]).
     overheads: std::collections::BTreeMap<u16, Shown>,
     /// Native `[control_panel + 0x1ec]` idle-blink flag: set on `0x109(1)`
@@ -877,6 +889,9 @@ impl Hud {
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
             sign_hook: SignHook::default(),
+            last_live_snapshot: None,
+            modal_held_relation: None,
+            pressed_relation_sign: None,
             overheads: std::collections::BTreeMap::new(),
             idle_speed: false,
             buy_catalog: None,
@@ -1398,6 +1413,9 @@ impl Hud {
         self.needs_trend_pass_updated = None;
         self.needs_trend_reuse_redraw = false;
         self.external_modal = false;
+        self.last_live_snapshot = None;
+        self.modal_held_relation = None;
+        self.pressed_relation_sign = None;
         self.controls.trends = [None; 8];
         self.controls.meters = None;
     }
@@ -1513,8 +1531,9 @@ impl Hud {
     /// record instead (`0x4ea693`), which the port leaves out: the panel
     /// shows only people on the lot.
     ///
-    /// The original also writes the sign when the Relationships panel's
-    /// card tip opens (`0x528c9c`); the port has no card tip.
+    /// The original also writes the sign when a Relationships card balloon
+    /// opens or refreshes (`0x528c9c`), handled by [`Hud::relation_sign_to_save`]
+    /// and [`Hud::take_pressed_relation_sign`].
     pub fn sign_to_save(&mut self, world: &World) -> Option<(u16, i16)> {
         if self.do_modal_held() {
             return None;
@@ -1990,7 +2009,21 @@ impl Hud {
         assets: &Assets,
         sell: Option<&SellInfo>,
     ) {
-        let snapshot = self.snapshot(world, residential);
+        let snapshot = if self.do_modal_held() {
+            self.last_live_snapshot.clone().unwrap_or_else(|| {
+                self.for_panel(
+                    self.household(world, residential, self.drawn_selection),
+                    world,
+                )
+            })
+        } else {
+            let s = self.for_panel(
+                self.household(world, residential, self.drawn_selection),
+                world,
+            );
+            hud::clamp_pages(&mut self.controls, &s, size);
+            s
+        };
         self.items = hud::layout_with_options_lot(
             size,
             &snapshot,
@@ -2000,6 +2033,9 @@ impl Hud {
             Some(&self.art),
         );
         self.pin_job_help();
+        if self.do_modal_held() {
+            self.pin_modal_held_relation();
+        }
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(size);
         self.layout_buy_for_lot(size, world, lot_zoning, assets, sell);
@@ -3110,9 +3146,11 @@ impl Hud {
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
-            Some(UiPanel::Relationships) => {
-                snapshot.with_relations(world, self.members(world), &self.known)
-            }
+            Some(UiPanel::Relationships) => snapshot
+                .with_relations(world, self.members(world), &self.known)
+                .with_relation_surnames(|fam_id| {
+                    self.families.get(&fam_id).map(|info| info.name.as_str())
+                }),
             Some(UiPanel::Gifts) if self.controls.expanded => {
                 snapshot.with_inventory(world, |guid| {
                     self.buy_catalog
@@ -3260,46 +3298,71 @@ impl Hud {
         };
         self.controls.speed = hud::speed_for(world);
         // The panel follows the selection first, so that the snapshot
-        // reads what the open panel needs.
-        self.drawn_selection = selected_override;
-        let household = self.household(world, residential, selected_override);
-        if self.controls.follow(Selected::of(&household)) {
-            self.play(WHOOSH);
-        }
-        // 0x51d3f9..0x51d412: rejecting House on a non-residential lot stores
-        // panel 0 (`None`) so a reused HUD does not reopen House on a later
-        // residential lot.
-        if !residential && self.controls.panel == Some(UiPanel::House) {
-            self.controls.panel = None;
-            if self.controls.help.take().is_some() {
+        // reads what the open panel needs. While `cGZWinMgr::DoModal`
+        // (`0x5dab4b`) holds `0x4ce390` -> `0x51ce79`, retain the last applied
+        // live snapshot so a background selection change does not rebind or
+        // dismiss an open balloon until the live-panel update resumes.
+        let do_modal = self.do_modal_held();
+        let live_household = self.household(world, residential, selected_override);
+        let snapshot = if do_modal {
+            self.step_needs_trend(world, &live_household, clock_us, true);
+            self.last_live_snapshot
+                .clone()
+                .unwrap_or_else(|| self.for_panel(live_household, world))
+        } else {
+            self.drawn_selection = selected_override;
+            if self.controls.follow(Selected::of(&live_household)) {
                 self.play(WHOOSH);
             }
-        }
-        self.step_needs_trend(world, &household, clock_us, self.do_modal_held());
-        if self.controls.expanded && residential && self.controls.panel == Some(UiPanel::House) {
-            self.kinds.learn(world, assets.index(), assets.catalog());
-        }
-        if self.controls.expanded && self.controls.panel == Some(UiPanel::Gifts) {
-            self.ensure_buy_catalog(assets);
-        }
-        // The pause button shows global 17, which the game's pause sets.
-        let snapshot = self.for_panel(household, world);
-        if self.controls.expanded && self.controls.panel == Some(UiPanel::Gifts) {
-            for entry in &snapshot.inventory {
-                let _ = self
-                    .thumbnails
-                    .read(assets.index(), assets.catalog(), entry.guid);
+            // 0x51d3f9..0x51d412: rejecting House on a non-residential lot stores
+            // panel 0 (`None`) so a reused HUD does not reopen House on a later
+            // residential lot.
+            if !residential && self.controls.panel == Some(UiPanel::House) {
+                self.controls.panel = None;
+                if self.controls.help.take().is_some() {
+                    self.play(WHOOSH);
+                }
             }
-        }
-        self.open_portrait_tip(&snapshot, clock_us);
-        self.controls.funds = self.funds_flash.step(snapshot.funds, clock_us);
-        if let Some(help) = self.controls.help
-            && !hud::help_stays_open(help, &snapshot, self.controls.panel)
-        {
-            self.controls.help = None;
-            self.job_help = None;
-            self.play(WHOOSH);
-        }
+            self.step_needs_trend(world, &live_household, clock_us, false);
+            if self.controls.expanded && residential && self.controls.panel == Some(UiPanel::House)
+            {
+                self.kinds.learn(world, assets.index(), assets.catalog());
+            }
+            if self.controls.expanded && self.controls.panel == Some(UiPanel::Gifts) {
+                self.ensure_buy_catalog(assets);
+            }
+            // The pause button shows global 17, which the game's pause sets.
+            let snapshot = self.for_panel(live_household, world);
+            hud::clamp_pages(&mut self.controls, &snapshot, view.size);
+            if self.controls.expanded && self.controls.panel == Some(UiPanel::Gifts) {
+                for entry in &snapshot.inventory {
+                    let _ = self
+                        .thumbnails
+                        .read(assets.index(), assets.catalog(), entry.guid);
+                }
+            }
+            self.open_portrait_tip(&snapshot, clock_us);
+            self.controls.funds = self.funds_flash.step(snapshot.funds, clock_us);
+            let relation_slot_missing = matches!(
+                self.controls.help,
+                Some(Help::Relation(slot))
+                    if hud::visible_relations(&snapshot, &self.controls, view.size)
+                        .2
+                        .get(usize::from(slot))
+                        .is_none()
+            );
+            if let Some(help) = self.controls.help
+                && (!hud::help_stays_open(help, &snapshot, self.controls.panel)
+                    || relation_slot_missing)
+            {
+                self.controls.help = None;
+                self.job_help = None;
+                self.close_balloon_fade();
+                self.play(WHOOSH);
+            }
+            self.last_live_snapshot = Some(snapshot.clone());
+            snapshot
+        };
         self.items = hud::layout_with_options_lot(
             view.size,
             &snapshot,
@@ -3309,6 +3372,14 @@ impl Hud {
             Some(&self.art),
         );
         self.pin_job_help();
+        if do_modal {
+            self.pin_modal_held_relation();
+        } else {
+            self.modal_held_relation = self.items.iter().find_map(|item| match &item.kind {
+                hud::Kind::RelationHelp { relation, .. } => Some(relation.clone()),
+                _ => None,
+            });
+        }
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(view.size);
         // A job panel that blinks starts its timer the frame it is first laid
@@ -4262,6 +4333,176 @@ impl Hud {
         &mut self.art
     }
 
+    /// The HUD's balloon texts, for tests that supply synthetic tables.
+    #[cfg(test)]
+    pub(crate) fn texts_mut(&mut self) -> &mut Texts {
+        &mut self.texts
+    }
+
+    /// The HUD's cached faces/names/bios, for tests that supply synthetic people.
+    #[cfg(test)]
+    pub(crate) fn faces_mut(&mut self) -> &mut Faces {
+        &mut self.faces
+    }
+
+    /// The HUD's acquaintance registry, for tests that add synthetic neighbors.
+    #[cfg(test)]
+    pub(crate) fn known_mut(&mut self) -> &mut Acquaintances {
+        &mut self.known
+    }
+
+    fn relation_sign_for(
+        &self,
+        world: &World,
+        relation: &sims_ui::household::Relation,
+    ) -> Option<(u32, i16)> {
+        let full_name = balloon::format_relation_full_name(
+            self.faces.name(relation.guid).unwrap_or_default(),
+            &relation.surname,
+        );
+        if full_name.is_empty() {
+            return None;
+        }
+        let data = sims_ui::household::person_data_for_guid(world, relation.guid)?;
+        if data.get(sims_ui::household::ZODIAC).copied() != Some(0) {
+            return None;
+        }
+        let sign = sims_ui::household::nearest_zodiac_sign(|n| data.get(n).copied().unwrap_or(0));
+        Some((relation.guid, i16::from(sign)))
+    }
+
+    /// Pins the Relationships card balloon captured before `DoModal` so a
+    /// viewport resize while modal cannot rebind or hide the held balloon.
+    fn pin_modal_held_relation(&mut self) {
+        let Some(held) = self.modal_held_relation.as_ref() else {
+            return;
+        };
+        if !self.controls.expanded
+            || self.controls.mode != Mode::Live
+            || self.controls.panel != Some(UiPanel::Relationships)
+            || !matches!(self.controls.help, Some(Help::Relation(_)))
+        {
+            return;
+        }
+        let mut pinned = false;
+        let mut strip_owner = None;
+        for item in &mut self.items {
+            if item.kind == hud::Kind::Stretched(hud::id::STRIP) {
+                strip_owner = Some(item.rect);
+            }
+            match &mut item.kind {
+                hud::Kind::Relation { relation, lit } => {
+                    *lit = relation.guid == held.guid
+                        || self
+                            .controls
+                            .pointer
+                            .is_some_and(|[px, py]| item.rect.contains(px, py));
+                }
+                hud::Kind::RelationHelp { relation, .. } => {
+                    *relation = held.clone();
+                    pinned = true;
+                }
+                _ => {}
+            }
+        }
+        if !pinned && let Some(owner) = strip_owner {
+            self.items.push(Item {
+                rect: owner,
+                kind: hud::Kind::RelationHelp {
+                    relation: held.clone(),
+                    owner,
+                },
+                command: None,
+            });
+        }
+    }
+
+    /// Commits clamped Relationships/Interests pages (`0x51db4b`, `0x51e1cc`)
+    /// and dismisses any open balloon that became invalid for the current
+    /// selection (such as a missing Relationships card slot or a mismatched
+    /// zodiac sign) when not held by `cGZWinMgr::DoModal`.
+    pub(crate) fn sync_live_selection_refresh(
+        &mut self,
+        world: &World,
+        residential: bool,
+        view_size: [i32; 2],
+    ) {
+        if self.do_modal_held() || !self.controls.expanded || self.controls.mode != Mode::Live {
+            return;
+        }
+        let household = self.household(world, residential, self.drawn_selection);
+        let snapshot = self.for_panel(household, world);
+        hud::clamp_pages(&mut self.controls, &snapshot, view_size);
+        let relation_slot = match self.controls.help {
+            Some(Help::Relation(slot)) => Some(
+                hud::visible_relations(&snapshot, &self.controls, view_size)
+                    .2
+                    .get(usize::from(slot))
+                    .copied()
+                    .cloned(),
+            ),
+            _ => None,
+        };
+        let relation_slot_missing = matches!(relation_slot, Some(None));
+        if let Some(help) = self.controls.help
+            && (!hud::help_stays_open(help, &snapshot, self.controls.panel)
+                || relation_slot_missing)
+        {
+            self.controls.help = None;
+            self.job_help = None;
+            self.modal_held_relation = None;
+            self.close_balloon_fade();
+            self.play(WHOOSH);
+        } else if let Some(Some(relation)) = relation_slot {
+            self.modal_held_relation = Some(relation);
+        }
+    }
+
+    /// Consumes the Relationships card zodiac write resolved directly from the
+    /// hit layout during [`Hud::press`].
+    pub(crate) fn take_pressed_relation_sign(&mut self) -> Option<(u32, i16)> {
+        self.pressed_relation_sign.take()
+    }
+
+    /// The Relationships card balloon's zodiac-sign write hook (`0x528bdd` ->
+    /// `0x528c9c`): when a Relationships card balloon is open on the live strip,
+    /// returns `(guid, sign)` for the open card's neighbor when its `0x4e9af8`
+    /// full name is non-empty and its `0x4ea662` person or neighbor-record
+    /// `data[70]` is still `0`.
+    pub fn relation_sign_to_save(
+        &self,
+        world: &World,
+        residential: bool,
+        view_size: [i32; 2],
+    ) -> Option<(u32, i16)> {
+        if !self.controls.expanded
+            || self.controls.mode != Mode::Live
+            || self.controls.panel != Some(UiPanel::Relationships)
+        {
+            return None;
+        }
+        let Help::Relation(slot) = self.controls.help? else {
+            return None;
+        };
+        let household = self.household(world, residential, self.drawn_selection);
+        let snapshot = self.for_panel(household, world);
+        let (_, _, visible) = hud::visible_relations(&snapshot, &self.controls, view_size);
+        let relation = *visible.get(usize::from(slot))?;
+        self.relation_sign_for(world, relation)
+    }
+
+    fn laid_out_view_size(&self) -> [i32; 2] {
+        self.items
+            .iter()
+            .find(|i| i.kind == hud::Kind::Stretched(hud::id::STRIP))
+            .map_or([800, 600], |i| {
+                [
+                    i.rect.x.saturating_add(i.rect.width),
+                    i.rect.y.saturating_add(i.rect.height),
+                ]
+            })
+    }
+
     /// Draws the tutorial highlight marker over `target` on `canvas`,
     /// `elapsed_us` after it was shown ([`sims_ui::tutorial`]). Returns
     /// whether it drew (not without its bitmap).
@@ -4438,7 +4679,9 @@ impl Hud {
                 }
             }
         };
+        self.pressed_relation_sign = None;
         let mut help_snapshot = None;
+        let mut pressed_relation = None;
         let command = match command {
             Command::OpenPanel(_) => {
                 let snapshot = Snapshot::read(world, self.members(world));
@@ -4455,9 +4698,26 @@ impl Hud {
                 if !self.controls.takes_help_press() {
                     return None;
                 }
-                let snapshot = self.household(world, residential, self.drawn_selection);
+                let household = self.household(world, residential, self.drawn_selection);
+                let snapshot = self.for_panel(household, world);
                 if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
                     return None;
+                }
+                if let Help::Relation(slot) = help {
+                    let (hit_slot, hit_guid) = hud::relation_at(&self.items, point)?;
+                    if hit_slot != slot {
+                        return None;
+                    }
+                    let (_, _, visible) = hud::visible_relations(
+                        &snapshot,
+                        &self.controls,
+                        self.laid_out_view_size(),
+                    );
+                    let relation = visible.get(usize::from(slot)).copied()?;
+                    if relation.guid != hit_guid {
+                        return None;
+                    }
+                    pressed_relation = Some(relation.clone());
                 }
                 help_snapshot = Some(snapshot);
                 command
@@ -4508,6 +4768,14 @@ impl Hud {
         // from the household the press was checked against.
         if let Some(snapshot) = &help_snapshot {
             self.job_help = hud::JobHelpPress::take(self.controls.help, snapshot);
+        }
+        if let Some(relation) = pressed_relation
+            && matches!(self.controls.help, Some(Help::Relation(_)))
+        {
+            self.pressed_relation_sign = self.relation_sign_for(world, &relation);
+            self.modal_held_relation = Some(relation);
+        } else if !matches!(self.controls.help, Some(Help::Relation(_))) {
+            self.modal_held_relation = None;
         }
         // 0x5e4478 -> 0x5e4510: a press on a portrait (tooltip flag 2,
         // 0x51f0cf) arms its tip timer; hovering alone never does.
@@ -5189,23 +5457,7 @@ fn load_neighborhood_families(
     neighborhood: &Neighborhood,
 ) -> std::collections::BTreeMap<i32, dialog::FamilyInfo> {
     let mut out = std::collections::BTreeMap::new();
-    let mut surnames: std::collections::BTreeMap<u16, String> = std::collections::BTreeMap::new();
-    let iff_path = neighborhood.directory.join("Neighborhood.iff");
-    if let Ok(bytes) = std::fs::read(&iff_path)
-        && let Ok(iff) = sims_formats::iff::Iff::parse(bytes)
-    {
-        for chunk in &iff.chunks {
-            if chunk.kind() == "FAMs"
-                && let Ok(table) = sims_formats::strings::StringTable::parse(iff.data(chunk))
-                && let Some(name) = table
-                    .get(0, US_ENGLISH)
-                    .or_else(|| table.entries.first().map(|e| e.text.as_str()))
-                && !name.is_empty()
-            {
-                surnames.insert(chunk.id, name.to_owned());
-            }
-        }
-    }
+    let mut surnames = neighborhood.family_surnames();
     for (&id, fam) in &neighborhood.families {
         let name = surnames.remove(&id).unwrap_or_default();
         let assets = fam.budget.saturating_add(fam.architecture_value);

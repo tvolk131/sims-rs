@@ -4167,6 +4167,47 @@ impl Lot {
         true
     }
 
+    /// Writes `sign` into data word 70 (the sign of the zodiac) of the person
+    /// or off-lot neighbor record resolved by `0x4ea662` (`0x4e9608` first live
+    /// person of `guid`, else `0x4ea192` first neighbor record of `guid`),
+    /// where the word is `0`, as the Relationships card balloon does
+    /// (`0x528c6d..0x528c9c`). Returns whether it wrote.
+    pub fn save_sign_for_guid(&mut self, guid: u32, sign: i16) -> bool {
+        let on_lot_id = if !self.world.people.is_empty() {
+            self.world.people.iter().copied().find(|id| {
+                self.world
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.guid == guid && o.person.is_some())
+            })
+        } else {
+            self.world
+                .objects
+                .values()
+                .find(|o| o.guid == guid && o.person.is_some())
+                .map(|o| o.id)
+        };
+        if let Some(person) = on_lot_id {
+            return self.save_sign(person, sign);
+        }
+        let Some(word) = self
+            .world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.guid == guid)
+            .and_then(|r| r.data.get_mut(SIGN))
+        else {
+            return false;
+        };
+        if *word != 0 {
+            return false;
+        }
+        *word = sign;
+        true
+    }
+
     /// The current lot number (`world.globals[10]`, house `+0x24`).
     pub fn lot_id(&self) -> i16 {
         self.world.globals.get(10).copied().unwrap_or(0)
@@ -5418,5 +5459,134 @@ mod tests {
         assert!(!lot.save_sign(3, 7), "not a person");
         assert!(!lot.save_sign(4, 7), "no such object");
         assert_eq!(lot.world.objects[&3].data[..], [0; 72][..]);
+    }
+
+    /// The Relationships card balloon's write (`0x528c9c` -> `0x4ea662`) updates
+    /// data word 70 on the first live person of `guid` (`0x4e9608`), or else
+    /// falls back to the first neighbor record (`0x4ea192`), and only writes
+    /// when `data[70] == 0`.
+    #[test]
+    fn save_sign_for_guid_writes_on_lot_person_or_off_lot_neighbor_record_when_zero() {
+        use sims_formats::saved_objects::{Interaction, Person, Slot};
+        use sims_sim::Object;
+        use sims_sim::neighbors::Neighbor;
+
+        let interaction = Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let make_person_obj = |id: u16, guid: u32, sign: i16| {
+            let mut data = vec![0; 88];
+            data[70] = sign;
+            Object {
+                id,
+                guid,
+                footprint: [0; 4],
+                position: [0; 3],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![Slot {
+                    unknown: 0,
+                    object: 0,
+                }],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: Some(Person {
+                    animation_events: 0,
+                    engaged: 0,
+                    appearance: Default::default(),
+                    accessories: Vec::new(),
+                    animations: Default::default(),
+                    routing_state: 0,
+                    floats: [0.0; 9],
+                    previous_motives: [0.0; 16],
+                    motives: [0.0; 16],
+                    data,
+                    routing_frames: 0,
+                    active: interaction.clone(),
+                    last: interaction.clone(),
+                    queue: Vec::new(),
+                    object_uses: Vec::new(),
+                    motive_deltas: Vec::new(),
+                }),
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            }
+        };
+        let make_neighbor = |id: i16, guid: u32, sign: i16| {
+            let mut data = vec![0; 88];
+            data[70] = sign;
+            Neighbor {
+                id,
+                guid,
+                revision: 1,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }
+        };
+
+        let mut world = World::empty();
+        // GUID 100: on-lot person (`data[70] == 0`) + neighbor record (`data[70] == 0`)
+        world.objects.insert(1, make_person_obj(1, 100, 0));
+        world.people.push(1);
+        // GUID 101: on-lot person (`data[70] == 5`) + neighbor record (`data[70] == 0`)
+        world.objects.insert(2, make_person_obj(2, 101, 5));
+        world.people.push(2);
+        // GUID 200: off-lot neighbor (`data[70] == 0`)
+        // GUID 201: off-lot neighbor (`data[70] == 8`)
+        // GUID 202: off-lot neighbor (`data[70] == -2`, negative stays untouched)
+        world.neighbors.slots = vec![
+            Some(make_neighbor(1, 100, 0)),
+            Some(make_neighbor(2, 101, 0)),
+            Some(make_neighbor(3, 200, 0)),
+            Some(make_neighbor(4, 201, 8)),
+            Some(make_neighbor(5, 202, -2)),
+        ];
+        let mut lot = lot(world, true, Frames::parse("none").unwrap());
+
+        // On-lot GUID 100: writes on-lot person only, leaves neighbor record 0 (`0x4ea662`).
+        assert!(lot.save_sign_for_guid(100, 3));
+        assert_eq!(lot.world.objects[&1].person.as_ref().unwrap().data[70], 3);
+        assert_eq!(lot.world.neighbors.first_of(100).unwrap().data[70], 0);
+        assert!(!lot.save_sign_for_guid(100, 7));
+
+        // On-lot GUID 101 with nonzero on-lot sign: does NOT fall back to neighbor record.
+        assert!(!lot.save_sign_for_guid(101, 9));
+        assert_eq!(lot.world.objects[&2].person.as_ref().unwrap().data[70], 5);
+        assert_eq!(lot.world.neighbors.first_of(101).unwrap().data[70], 0);
+
+        // Off-lot GUID 200: falls back to neighbor record (`0x4ea693` -> `0x4ea192`).
+        assert!(lot.save_sign_for_guid(200, 11));
+        assert_eq!(lot.world.neighbors.first_of(200).unwrap().data[70], 11);
+        assert!(!lot.save_sign_for_guid(200, 4));
+        assert_eq!(lot.world.neighbors.first_of(200).unwrap().data[70], 11);
+
+        // Off-lot nonzero (positive or negative) stays untouched.
+        assert!(!lot.save_sign_for_guid(201, 2));
+        assert_eq!(lot.world.neighbors.first_of(201).unwrap().data[70], 8);
+        assert!(!lot.save_sign_for_guid(202, 2));
+        assert_eq!(lot.world.neighbors.first_of(202).unwrap().data[70], -2);
+        assert!(!lot.save_sign_for_guid(999, 2));
     }
 }

@@ -480,6 +480,8 @@ impl Game {
         }
         let due = self.pace.due(step_elapsed_us, self.lot.world().speed());
         if due > 0 && self.clock_us > 0 {
+            self.save_selected_sign();
+            self.flush_hud_sounds();
             self.hud
                 .prepare_needs_trend_pass(self.lot.world(), self.lot.residential(), None);
         }

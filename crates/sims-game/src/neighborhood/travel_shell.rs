@@ -166,6 +166,7 @@ impl NeighborhoodShell {
                 return Err(err);
             }
         };
+        game.set_families(Game::families_from_stored(&snapshot.neighborhood));
         self.load_saved_options(&mut game);
         game.coop_set_player_name(self.coop_player_name.clone());
         game.coop_set_iroh_config(self.coop_iroh_config);
@@ -713,7 +714,7 @@ impl NeighborhoodShell {
                 .get(&trip.home_family)
                 .map(|f| f.members.clone())
                 .unwrap_or_default();
-            let game = Game::from_loaded_lot_cached(
+            let mut game = Game::from_loaded_lot_cached(
                 &self.install_root,
                 departure.destination_lot,
                 members,
@@ -722,6 +723,7 @@ impl NeighborhoodShell {
                 self.play,
                 Some(&install_assets),
             )?;
+            game.set_families(Game::families_from_stored(&snapshot.neighborhood));
             Ok((game, snapshot.neighborhood))
         })();
         let (mut game, next_stored) = match post_commit_res {
@@ -880,7 +882,7 @@ impl NeighborhoodShell {
                 .family_in(home_house)
                 .map(|(_, f)| f.members.clone())
                 .unwrap_or_default();
-            let game = Game::from_loaded_lot_cached(
+            let mut game = Game::from_loaded_lot_cached(
                 &self.install_root,
                 ret.home_lot,
                 members,
@@ -889,6 +891,7 @@ impl NeighborhoodShell {
                 self.play,
                 Some(&install_assets),
             )?;
+            game.set_families(Game::families_from_stored(&snapshot.neighborhood));
             Ok((game, snapshot.neighborhood))
         })();
         let (mut game, next_stored) = match post_commit_res {
@@ -1044,6 +1047,7 @@ impl NeighborhoodShell {
             }
         };
         game.bind_outfit_store(Arc::clone(&self.store), &self.neighborhood_id, Some(&trip));
+        game.set_families(Game::families_from_stored(&snapshot.neighborhood));
         self.load_saved_options(&mut game);
         game.coop_set_player_name(self.coop_player_name.clone());
         game.coop_set_iroh_config(self.coop_iroh_config);

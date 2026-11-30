@@ -291,6 +291,44 @@ impl Neighborhood {
             .find(|(_, f)| u32::try_from(f.house).ok() == Some(house))
             .map(|(&id, f)| (id, f))
     }
+
+    /// Family surnames (`FAMs` chunk entry 0) for families registered in
+    /// [`Self::families`] (`0x425d69`), parsed from `neighborhood_file` bytes:
+    /// prefers US English (`language == 1`), falls back to the first string
+    /// table entry when English is absent (non-English saves), and skips empty
+    /// strings and orphaned `FAMs` chunks without a matching `FAMI` record.
+    pub fn family_surnames_from_file(&self, neighborhood_file: &[u8]) -> BTreeMap<u16, String> {
+        let mut out = BTreeMap::new();
+        let Ok(iff) = Iff::parse(neighborhood_file.to_vec()) else {
+            return out;
+        };
+        for chunk in iff.all(b"FAMs") {
+            if !self.families.contains_key(&chunk.id) {
+                continue;
+            }
+            if let Ok(table) = StringTable::parse(iff.data(chunk))
+                && let Some(name) = table
+                    .get(0, crate::ui_graphics::US_ENGLISH)
+                    .or_else(|| table.entries.first().map(|e| e.text.as_str()))
+                && !name.is_empty()
+            {
+                out.insert(chunk.id, name.to_owned());
+            }
+        }
+        out
+    }
+
+    /// Reads [`Self::family_surnames_from_file`] from this neighborhood's
+    /// `Neighborhood.iff` on disk.
+    pub fn family_surnames(&self) -> BTreeMap<u16, String> {
+        let Ok(Some(path)) = resolve(&self.directory, "Neighborhood.iff") else {
+            return BTreeMap::new();
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            return BTreeMap::new();
+        };
+        self.family_surnames_from_file(&bytes)
+    }
 }
 
 /// A saved lot, as stored in an original house file.
@@ -459,4 +497,84 @@ fn leading_number(text: &str) -> i32 {
 fn read_iff(path: &Path) -> Result<Iff> {
     let bytes = std::fs::read(path).map_err(|e| Error::io(path, e))?;
     Iff::parse(bytes).map_err(|e| Error::format(&path.display().to_string(), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fams_chunk(entries: &[(u8, &str)]) -> Vec<u8> {
+        // Format -3 (0xFFFD) STR# / FAMs table with explicit language byte per entry.
+        let mut out = Vec::new();
+        out.extend_from_slice(&(-3i16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(lang, text) in entries {
+            out.push(lang);
+            out.extend_from_slice(text.as_bytes());
+            out.push(0);
+            out.push(0);
+        }
+        out
+    }
+
+    fn iff_with_chunks(chunks: &[(&[u8; 4], u16, &[u8])]) -> Vec<u8> {
+        let mut out = vec![0u8; 64];
+        out[..13].copy_from_slice(b"IFF FILE 2.5:");
+        for &(tag, id, payload) in chunks {
+            out.extend_from_slice(tag);
+            let size = (76 + payload.len()) as u32;
+            out.extend_from_slice(&size.to_be_bytes());
+            out.extend_from_slice(&id.to_be_bytes());
+            out.extend_from_slice(&0u16.to_be_bytes());
+            out.extend_from_slice(&[0u8; 64]);
+            out.extend_from_slice(payload);
+        }
+        out
+    }
+
+    fn dummy_family(number: i32) -> Family {
+        Family {
+            version: 9,
+            house: 0,
+            number,
+            budget: 0,
+            architecture_value: 0,
+            friends: 0,
+            flags: 0,
+            members: Vec::new(),
+            tail: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn family_surnames_falls_back_to_localized_entry_and_skips_orphans() {
+        let mut families = BTreeMap::new();
+        families.insert(1, dummy_family(1));
+        families.insert(2, dummy_family(2));
+        families.insert(3, dummy_family(3));
+        let neighborhood = Neighborhood {
+            directory: PathBuf::new(),
+            families,
+            type_attributes: None,
+            neighbors: Vec::new(),
+            inventories: Vec::new(),
+            data: [0; 16],
+            options: None,
+        };
+        let en_chunk = fams_chunk(&[(2, "AltOne"), (1, "Alpha")]);
+        let localized_only = fams_chunk(&[(2, "Zwei")]);
+        let empty_chunk = fams_chunk(&[(1, "")]);
+        let orphan_chunk = fams_chunk(&[(1, "Orphan")]);
+        let iff = iff_with_chunks(&[
+            (b"FAMs", 1, &en_chunk),
+            (b"FAMs", 2, &localized_only),
+            (b"FAMs", 3, &empty_chunk),
+            (b"FAMs", 99, &orphan_chunk),
+        ]);
+        let names = neighborhood.family_surnames_from_file(&iff);
+        assert_eq!(names.get(&1).map(String::as_str), Some("Alpha"));
+        assert_eq!(names.get(&2).map(String::as_str), Some("Zwei"));
+        assert_eq!(names.get(&3), None, "empty surname omitted");
+        assert_eq!(names.get(&99), None, "orphan FAMs without FAMI omitted");
+    }
 }

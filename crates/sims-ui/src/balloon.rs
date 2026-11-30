@@ -11,7 +11,7 @@
 
 use crate::art::Art;
 use crate::frame::{Frame, Rect};
-use crate::household::Work;
+use crate::household::{Relation, Work};
 use crate::hud::{LABEL, id};
 use crate::thumbnail::Thumbnails;
 use crate::{Error, Result};
@@ -254,6 +254,16 @@ pub enum Help {
     /// argument of `0x530af1`, which fills the balloon). Its text is made
     /// for the person ([`Texts::job`]).
     JobGadget(JobGadget),
+    /// One of the 19 Interests panel entries (`0x50f171`, `0x50f440`,
+    /// `0x51c20d..0x51c290`), index `0..19` in `cWinInterests` order
+    /// (`Live.iff STR# 140[1..=19]` title, `STR# 142[1..=19]` body).
+    Interest(u8),
+    /// A visible card slot (`0..per_page`) on the Relationships panel
+    /// (`0x51c050..0x51c0ef` -> `0x528bdd`). Its text is built from the
+    /// slot's neighbor ([`Texts::relation`]) and refreshes in place across
+    /// selected-Sim switches (`0x51cb04..0x51cb23`) and score updates
+    /// (`0x528e9b`).
+    Relation(u16),
 }
 
 /// The job panel's left-column gadgets, in the panel's order: the career
@@ -291,20 +301,45 @@ impl Help {
     /// - Job panel skills (`0x530825..0x5309aa`): compares the clicked label.
     /// - Portraits (`0x51ba11`, `0x51f447`): the portrait it was opened for.
     /// - Job panel gadgets (`0x530a0c..0x530a45`): the clicked gadget.
-    pub fn balloon(self) -> u8 {
+    pub fn balloon(self) -> u32 {
         match self {
             Self::Sign(_) => 0,
-            Self::Need { pet: false, index } => 1 + index.min(7),
-            Self::Need { pet: true, index } => 9 + index.min(7),
-            Self::PetSkill { cat: false, index } => 17 + index.min(2),
-            Self::PetSkill { cat: true, index } => 20 + index.min(2),
+            Self::Need { pet: false, index } => 1 + u32::from(index.min(7)),
+            Self::Need { pet: true, index } => 9 + u32::from(index.min(7)),
+            Self::PetSkill { cat: false, index } => 17 + u32::from(index.min(2)),
+            Self::PetSkill { cat: true, index } => 20 + u32::from(index.min(2)),
             Self::ReportCard => 23,
-            Self::FameSkill(index) => 24 + index.min(5),
+            Self::FameSkill(index) => 24 + u32::from(index.min(5)),
             Self::FameLevel(_) => 30,
             Self::FameFriends => 31,
-            Self::JobSkill(index) => 32 + index.min(5),
+            Self::JobSkill(index) => 32 + u32::from(index.min(5)),
             Self::Portrait { .. } => 38,
-            Self::JobGadget(gadget) => 39 + gadget.index(),
+            Self::JobGadget(gadget) => 39 + u32::from(gadget.index()),
+            Self::Interest(index) => 43 + u32::from(index.min(18)),
+            Self::Relation(slot) => 62 + u32::from(slot),
+        }
+    }
+
+    /// Whether `self` and `other` belong to the same toggle button (`0x50fa95`
+    /// / `0x50fb7f`): pressing the same button toggles the balloon closed,
+    /// while pressing any distinct button replaces it in place.
+    pub fn same_balloon(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Sign(_), Self::Sign(_))
+            | (Self::ReportCard, Self::ReportCard)
+            | (Self::FameLevel(_), Self::FameLevel(_))
+            | (Self::FameFriends, Self::FameFriends)
+            | (Self::Portrait { .. }, Self::Portrait { .. }) => true,
+            (Self::Need { pet: a, index: i }, Self::Need { pet: b, index: j }) => a == b && i == j,
+            (Self::PetSkill { cat: a, index: i }, Self::PetSkill { cat: b, index: j }) => {
+                a == b && i == j
+            }
+            (Self::FameSkill(a), Self::FameSkill(b))
+            | (Self::JobSkill(a), Self::JobSkill(b))
+            | (Self::Interest(a), Self::Interest(b)) => a == b,
+            (Self::JobGadget(a), Self::JobGadget(b)) => a == b,
+            (Self::Relation(a), Self::Relation(b)) => a == b,
+            _ => false,
         }
     }
 
@@ -314,12 +349,24 @@ impl Help {
             Self::Sign(sign) => (1..=12).contains(&sign),
             Self::Need { index, .. } => index < 8,
             Self::PetSkill { index, .. } => index < 3,
-            Self::ReportCard | Self::FameFriends | Self::JobGadget(_) => true,
+            Self::ReportCard | Self::FameFriends | Self::JobGadget(_) | Self::Relation(_) => true,
             Self::FameSkill(index) | Self::JobSkill(index) => index < 6,
             Self::FameLevel(level) => level <= 10,
             Self::Portrait { sign, .. } => sign <= 12,
+            Self::Interest(index) => index < 19,
         }
     }
+}
+
+/// Relationship card balloon string table loaded from `Live.iff STR# 132`
+/// (`0x51d756` -> `0x527ef7`): five `(title, body)` score-band pairs at
+/// indices `1..=10`, followed by the friends pair (`11..=12`) and the
+/// pink-heart/love pair (`13..=14`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RelationTexts {
+    bands: [[String; 2]; 5],
+    friends: [String; 2],
+    crush: [String; 2],
 }
 
 /// A balloon's text and optional left/right picture slots.
@@ -358,6 +405,12 @@ pub struct Texts {
     /// order at `0x52f77e..0x52fb3a`), for its gadgets' balloons
     /// ([`Texts::job`]).
     job: Vec<String>,
+    /// Relationships card balloon strings (`Live.iff STR# 132`, `0x527ef7`),
+    /// for [`Texts::relation`].
+    relations: Option<RelationTexts>,
+    /// Interests panel balloon texts (`Live.iff STR# 140` titles and
+    /// `STR# 142` bodies, 19 entries at indices `1..=19`, `0x50f171`).
+    interests: Vec<Text>,
 }
 
 /// The job gadgets' strings in `Live.iff STR# 137` (`0x530af1`): each
@@ -383,10 +436,19 @@ const CAR_TOKEN: &str = "$CarTime";
 /// panel names them.
 const PERFORMANCE_BOUNDS: [i16; 4] = [-60, -30, 30, 60];
 
-/// The portrait balloon's title around the sign's name (`0x6ccb0c`,
-/// `0x6c3ce4`).
+/// The portrait and relationship balloons' punctuation around the sign's name
+/// (`0x6ccb0c`, `0x6c3ce4`), between name/sign and bio (`0x6cc6c8`), and
+/// between the relationship description and bio block (`0x6c2b6c`).
 const SIGN_OPEN: &str = " (";
 const SIGN_CLOSE: &str = ")";
+const RELATION_NAME_SEP: &str = " -- ";
+const RELATION_BODY_SEP: &str = "\n\n";
+
+/// Lifetime relationship score upper bounds for the 5 bands in `0x528bdd`
+/// (`0x528c03..0x528c25`: `ftol((i + 1) * 40.0f - 100.0f + 0.5)`).
+const RELATION_BOUNDS: [i32; 5] = [-59, -19, 20, 60, 100];
+/// Band-to-table permutation in `0x528bdd` (`0x528d2f..0x528d4e`).
+const RELATION_BAND_INDEX: [usize; 5] = [0, 3, 1, 4, 2];
 
 /// UIText.iff's tables the sign balloons read (`0x519e68..0x51a00f`): the
 /// signs' titles and bodies, two entries a sign; the signs' names; and
@@ -398,12 +460,15 @@ const PANEL_LABELS: u16 = 154;
 const MOST_LABEL: usize = 6;
 const LEAST_LABEL: usize = 7;
 
-/// `Live.iff` string tables for Needs, Pet Needs, Pet Skills, Report Card,
-/// and Skill popups (`0x519621`, `0x51980d`, `0x5318a5`, `0x532310`,
-/// `0x532aae`, `0x52c1de`).
+/// `Live.iff` string tables for Needs, Relationships, Skill popups, Report
+/// Card, Interests, Pet Skills, and Pet Needs (`0x519621`, `0x51d756`,
+/// `0x52c1de`, `0x532aae`, `0x50f171`, `0x5318a5`, `0x532310`, `0x51980d`).
 const LIVE_NEEDS: u16 = 130;
+const LIVE_RELATIONS: u16 = 132;
 const LIVE_SKILL_POPUPS: u16 = 137;
 const LIVE_REPORT_CARD: u16 = 139;
+const LIVE_INTEREST_TITLES: u16 = 140;
+const LIVE_INTEREST_BODIES: u16 = 142;
 const LIVE_PET_SKILLS: u16 = 172;
 const LIVE_PET_NEEDS: u16 = 180;
 
@@ -591,6 +656,11 @@ impl Texts {
                 &read_table(&live, LIVE_PET_SKILLS),
                 &read_table(&live, LIVE_REPORT_CARD),
                 &read_table(&live, LIVE_SKILL_POPUPS),
+            );
+            out.set_relations(&read_table(&live, LIVE_RELATIONS));
+            out.set_interests(
+                &read_table(&live, LIVE_INTEREST_TITLES),
+                &read_table(&live, LIVE_INTEREST_BODIES),
             );
         }
         if let Some(fame) = read_optional_iff(install, "GameData/fame.iff") {
@@ -839,6 +909,93 @@ impl Texts {
         });
     }
 
+    /// Populates the Relationships card balloon strings from `Live.iff STR# 132`
+    /// (`0x51d756` -> `0x527ef7`): entry 0 is the panel title, pairs `1..=10`
+    /// are the 5 score-band `(title, body)` entries, `11..=12` are friends, and
+    /// `13..=14` are pink-heart/love.
+    pub fn set_relations(&mut self, table: &[String]) {
+        if table.is_empty() {
+            return;
+        }
+        let get = |n: usize| table.get(n).cloned().unwrap_or_default();
+        self.relations = Some(RelationTexts {
+            bands: std::array::from_fn(|i| [get(1 + 2 * i), get(2 + 2 * i)]),
+            friends: [get(11), get(12)],
+            crush: [get(13), get(14)],
+        });
+    }
+
+    /// Populates the 19 Interests panel balloon entries from `Live.iff STR# 140`
+    /// (titles) and `STR# 142` (bodies) at indices `1..=19` (`0x50f171`).
+    pub fn set_interests(&mut self, titles: &[String], bodies: &[String]) {
+        if titles.is_empty() || bodies.is_empty() {
+            return;
+        }
+        let get = |list: &[String], n: usize| list.get(n).cloned().unwrap_or_default();
+        self.interests = (0..19)
+            .map(|i| Text {
+                title: get(titles, 1 + i),
+                body: get(bodies, 1 + i),
+                pictures: [None, None],
+            })
+            .collect();
+    }
+
+    /// Builds a Relationships card balloon (`0x528bdd`) for `relation` using
+    /// `full_name` (`0x4e9af8`), resolved zodiac `sign` (`0` for none, else
+    /// `1..=12` from `0x528c6d..0x528cac`), and character `bio` (`0x4e9a81`).
+    ///
+    /// Returns `None` when `Live.iff STR# 132` was not loaded.
+    pub fn relation(
+        &self,
+        relation: &Relation,
+        full_name: &str,
+        sign: u8,
+        bio: &str,
+    ) -> Option<Text> {
+        let rel = self.relations.as_ref()?;
+        let band = RELATION_BOUNDS
+            .iter()
+            .position(|&limit| relation.lifetime <= limit)?;
+        let table_idx = RELATION_BAND_INDEX[band];
+        let [title, desc] = if table_idx == 2 {
+            if relation.pink_heart {
+                &rel.crush
+            } else if relation.friends {
+                &rel.friends
+            } else {
+                &rel.bands[2]
+            }
+        } else {
+            &rel.bands[table_idx]
+        };
+        let mut bio_block = full_name.to_owned();
+        if !bio_block.is_empty() {
+            if sign > 0
+                && let Some(sign_name) = self
+                    .sign_names
+                    .get(usize::from(sign.min(12)) - 1)
+                    .filter(|name| !name.is_empty())
+            {
+                bio_block.push_str(SIGN_OPEN);
+                bio_block.push_str(sign_name);
+                bio_block.push_str(SIGN_CLOSE);
+            }
+            bio_block.push_str(RELATION_NAME_SEP);
+        }
+        bio_block.push_str(bio);
+        let mut body = desc.clone();
+        if !body.is_empty() {
+            body.push_str(RELATION_BODY_SEP);
+        }
+        body.push_str(&bio_block);
+        Some(Text {
+            title: title.clone(),
+            body,
+            pictures: [None, None],
+        })
+    }
+
     /// What `help` shows; `None` if out of range or its table was not loaded.
     pub fn get(&self, help: Help) -> Option<&Text> {
         match help {
@@ -853,9 +1010,23 @@ impl Texts {
             }
             Help::FameLevel(level) => self.fame_levels.get(usize::from(level)),
             Help::FameFriends => self.fame_friends.as_ref(),
-            // Made for the person: [`Texts::portrait`] and [`Texts::job`].
-            Help::Portrait { .. } | Help::JobGadget(_) => None,
+            Help::Interest(index) => self.interests.get(usize::from(index)),
+            // Made dynamically from the person/neighbor: [`Texts::portrait`],
+            // [`Texts::job`], and [`Texts::relation`].
+            Help::Portrait { .. } | Help::JobGadget(_) | Help::Relation(_) => None,
         }
+    }
+}
+
+/// Formats a neighbor's full name for a Relationships card balloon (`0x4e9af8`):
+/// first name, optionally followed by `" "` and the family surname (`0x4e9b8b`)
+/// whenever an eligible non-empty surname is present (preserving the leading
+/// space even when the first name is empty, as `0x4e9b8b` does).
+pub fn format_relation_full_name(first: &str, surname: &str) -> String {
+    if surname.is_empty() {
+        first.to_owned()
+    } else {
+        format!("{first} {surname}")
     }
 }
 
@@ -1673,7 +1844,7 @@ mod tests {
         );
 
         // A distinct balloon for each gadget, apart from every other help.
-        let ids: Vec<u8> = JobGadget::ALL
+        let ids: Vec<u32> = JobGadget::ALL
             .map(|gadget| Help::JobGadget(gadget).balloon())
             .to_vec();
         assert_eq!(ids, [39, 40, 41, 42]);
@@ -1690,5 +1861,151 @@ mod tests {
         short.set_live(&[], &[], &[], &[], &["S0".to_owned()]);
         let bare = short.job(JobGadget::Salary, &work, 0).unwrap();
         assert_eq!((bare.title.as_str(), bare.body.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn relation_balloon_formats_all_five_bands_friends_crush_sign_and_empty_guards() {
+        let sign_names: Vec<String> = (1..=12).map(|n| format!("Sign{n}")).collect();
+        let mut texts = Texts::signs(&[], &sign_names, &[]);
+        // Without STR# 132 loaded there is no balloon.
+        assert_eq!(
+            texts.relation(&Relation::default(), "Alex Doe", 2, "Bio"),
+            None
+        );
+
+        let mut table = vec!["PanelTitle".to_owned()];
+        for i in 0..5 {
+            table.push(format!("T{i}"));
+            table.push(format!("B{i}"));
+        }
+        table.push("TFriends".to_owned());
+        table.push("BFriends".to_owned());
+        table.push("TCrush".to_owned());
+        table.push("BCrush".to_owned());
+        texts.set_relations(&table);
+
+        // Exact `0x528bdd` thresholds: [-59, -19, 20, 60, 100] -> [0, 3, 1, 4, 2].
+        for (lifetime, expected_title, expected_desc) in [
+            (-100, "T0", "B0"),
+            (-59, "T0", "B0"),
+            (-58, "T3", "B3"),
+            (-19, "T3", "B3"),
+            (-18, "T1", "B1"),
+            (20, "T1", "B1"),
+            (21, "T4", "B4"),
+            (60, "T4", "B4"),
+            (61, "T2", "B2"),
+            (100, "T2", "B2"),
+        ] {
+            let rel = Relation {
+                lifetime,
+                ..Relation::default()
+            };
+            let got = texts
+                .relation(&rel, "Alex Doe", 2, "Bio text.")
+                .expect("relation balloon");
+            assert_eq!(got.title, expected_title, "lifetime={lifetime}");
+            assert_eq!(
+                got.body,
+                format!("{expected_desc}\n\nAlex Doe (Sign2) -- Bio text."),
+                "lifetime={lifetime}"
+            );
+            assert_eq!(got.pictures, [None, None]);
+        }
+
+        // At lifetime >= 61 (band 4 / table_idx 2), pink_heart beats friends,
+        // and friends beats plain band 2; at lifetime == 60 neither overrides.
+        let both_high = Relation {
+            lifetime: 61,
+            friends: true,
+            pink_heart: true,
+            ..Relation::default()
+        };
+        assert_eq!(
+            texts.relation(&both_high, "Alex", 1, "Bio").unwrap().title,
+            "TCrush"
+        );
+        let friends_high = Relation {
+            lifetime: 61,
+            friends: true,
+            pink_heart: false,
+            ..Relation::default()
+        };
+        assert_eq!(
+            texts
+                .relation(&friends_high, "Alex", 1, "Bio")
+                .unwrap()
+                .title,
+            "TFriends"
+        );
+        let both_mid = Relation {
+            lifetime: 60,
+            friends: true,
+            pink_heart: true,
+            ..Relation::default()
+        };
+        assert_eq!(
+            texts.relation(&both_mid, "Alex", 1, "Bio").unwrap().title,
+            "T4"
+        );
+
+        // sign == 0 omits " (Sign)"; sign > 12 clamps to 12; empty full_name omits " -- ".
+        let rel = Relation {
+            lifetime: 0,
+            ..Relation::default()
+        };
+        assert_eq!(
+            texts.relation(&rel, "Alex", 0, "Bio").unwrap().body,
+            "B1\n\nAlex -- Bio"
+        );
+        assert_eq!(
+            texts.relation(&rel, "Alex", 99, "Bio").unwrap().body,
+            "B1\n\nAlex (Sign12) -- Bio"
+        );
+        assert_eq!(
+            texts.relation(&rel, "", 3, "Only bio").unwrap().body,
+            "B1\n\nOnly bio"
+        );
+
+        // Empty description omits leading "\n\n" (`0x528e19..0x528e46`).
+        let mut empty_desc_table = table.clone();
+        empty_desc_table[4] = String::new(); // B1
+        texts.set_relations(&empty_desc_table);
+        assert_eq!(
+            texts.relation(&rel, "Alex", 3, "Bio").unwrap().body,
+            "Alex (Sign3) -- Bio"
+        );
+
+        // Interests STR# 140 / STR# 142 (19 entries at 1..=19) and balloon IDs.
+        let titles: Vec<String> = (0..20).map(|i| format!("IT{i}")).collect();
+        let bodies: Vec<String> = (0..20).map(|i| format!("IB{i}")).collect();
+        texts.set_interests(&titles, &bodies);
+        assert_eq!(texts.get(Help::Interest(0)).unwrap().title, "IT1");
+        assert_eq!(texts.get(Help::Interest(0)).unwrap().body, "IB1");
+        assert_eq!(texts.get(Help::Interest(18)).unwrap().title, "IT19");
+        assert_eq!(texts.get(Help::Interest(18)).unwrap().body, "IB19");
+        assert_eq!(texts.get(Help::Interest(19)), None);
+        assert!(!Help::Interest(19).is_valid());
+        assert_eq!(Help::Interest(0).balloon(), 43);
+        assert_eq!(Help::Interest(18).balloon(), 61);
+        assert_eq!(Help::Relation(0).balloon(), 62);
+        assert_eq!(Help::Relation(4).balloon(), 66);
+        assert_eq!(Help::Relation(190).balloon(), 252);
+        assert_eq!(Help::Relation(191).balloon(), 253);
+        assert_eq!(Help::Relation(256).balloon(), 318);
+        assert!(!Help::Relation(190).same_balloon(Help::Relation(191)));
+        assert!(!Help::Relation(0).same_balloon(Help::Relation(256)));
+        assert!(Help::Relation(256).same_balloon(Help::Relation(256)));
+        assert_eq!(format_relation_full_name("Alex", "Doe"), "Alex Doe");
+        assert_eq!(format_relation_full_name("Rex", ""), "Rex");
+        assert_eq!(format_relation_full_name("", "Doe"), " Doe");
+        assert_eq!(format_relation_full_name("", ""), "");
+        assert_eq!(
+            texts
+                .relation(&rel, &format_relation_full_name("", "Doe"), 3, "Bio")
+                .unwrap()
+                .body,
+            " Doe (Sign3) -- Bio"
+        );
     }
 }

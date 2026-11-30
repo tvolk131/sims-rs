@@ -2242,6 +2242,346 @@ fn the_relationship_panel_lists_who_the_selected_goth_knows() {
     assert_eq!(game.caught(), 0, "{:?}", game.errors());
 }
 
+#[test]
+fn the_relationship_card_balloon_loads_live_strings_and_writes_zodiac_sign() {
+    let Some(install) = install() else {
+        return;
+    };
+    let mut game = Game::open(&Options {
+        play: true,
+        ..options(install.clone())
+    })
+    .expect("the installed house opens");
+    assert_eq!(game.run(20), 20);
+    game.resize([800, 600]);
+    game.render();
+    let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
+
+    let rel_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Relationships,
+                ))
+        })
+        .expect("Relationships button")
+        .rect;
+    game.press(centre(rel_btn));
+    game.render();
+
+    // Clear slot 0's target `data[70]` to 0 before pressing so a preexisting
+    // saved sign cannot satisfy the assertion, then verify `0x528c9c` writes
+    // its computed zodiac sign synchronously on press before rendering and
+    // `Kind::Balloon` renders `Live.iff STR# 132` + `"Name (Sign) -- Bio"`.
+    let target_guid = game
+        .panel()
+        .iter()
+        .find_map(|item| match (&item.kind, &item.command) {
+            (
+                Kind::Relation { relation, .. },
+                Some(sims_ui::command::Command::Help(sims_ui::balloon::Help::Relation(0))),
+            ) => Some(relation.guid),
+            _ => None,
+        })
+        .expect("slot 0 relationship card");
+    {
+        let saved = game.save().expect("save lot");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        for obj in world.objects.values_mut() {
+            if obj.guid == target_guid
+                && let Some(p) = obj.person.as_mut()
+            {
+                p.data[sims_ui::household::ZODIAC] = 0;
+            }
+        }
+        for n in world.neighbors.slots.iter_mut().flatten() {
+            if n.guid == target_guid {
+                n.data[sims_ui::household::ZODIAC] = 0;
+            }
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore lot");
+    }
+    game.render();
+    let rel_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Relationships,
+                ))
+        })
+        .expect("Relationships button after restore")
+        .rect;
+    game.press(centre(rel_btn));
+    game.render();
+    let card_rect = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::Help(
+                    sims_ui::balloon::Help::Relation(0),
+                ))
+        })
+        .expect("slot 0 relationship card after restore")
+        .rect;
+    let before_data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
+        .expect("target person data");
+    assert_eq!(
+        before_data[sims_ui::household::ZODIAC],
+        0,
+        "target data[70] must start at 0 before pressing its Relationships card"
+    );
+    let expected_sign = i16::from(sims_ui::household::nearest_zodiac_sign(|n| {
+        before_data.get(n).copied().unwrap_or(0)
+    }));
+    assert!(game.press(centre(card_rect)).redraw);
+    let data = sims_ui::household::person_data_for_guid(game.lot().world(), target_guid)
+        .expect("target person data");
+    assert_eq!(
+        data[sims_ui::household::ZODIAC],
+        expected_sign,
+        "0x528c9c must write computed zodiac sign synchronously on press"
+    );
+    assert!((1..=12).contains(&data[sims_ui::household::ZODIAC]));
+    game.render();
+
+    let balloon = game
+        .panel()
+        .iter()
+        .find_map(|item| match &item.kind {
+            Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+        .expect("Relationships card balloon laid out from Live.iff STR# 132");
+    assert!(!balloon.title.is_empty(), "STR# 132 title must load");
+    let full_body = balloon.lines.join(" ");
+    assert!(
+        full_body.contains(" -- "),
+        "balloon body must include `0x528bdd` name/sign/bio separator: {full_body}"
+    );
+    assert!(
+        full_body.contains('(') && full_body.contains(')'),
+        "balloon body must include zodiac sign in parens: {full_body}"
+    );
+
+    // Re-pressing the card toggles the balloon closed.
+    assert!(game.press(centre(card_rect)).redraw);
+    game.render();
+    assert!(
+        !game
+            .panel()
+            .iter()
+            .any(|item| matches!(item.kind, Kind::Balloon(_)))
+    );
+
+    // Interests panel loads `Live.iff STR# 140/142` and opens a balloon on press.
+    let int_btn = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::OpenPanel(
+                    sims_ui::command::Panel::Interests,
+                ))
+        })
+        .expect("Interests button")
+        .rect;
+    game.press(centre(int_btn));
+    game.render();
+    let int0 = game
+        .panel()
+        .iter()
+        .find(|item| {
+            item.command
+                == Some(sims_ui::command::Command::Help(
+                    sims_ui::balloon::Help::Interest(0),
+                ))
+        })
+        .expect("Interest 0 button")
+        .rect;
+    assert!(game.press(centre(int0)).redraw);
+    game.render();
+    let int_balloon = game
+        .panel()
+        .iter()
+        .find_map(|item| match &item.kind {
+            Kind::Balloon(b) => Some(b.clone()),
+            _ => None,
+        })
+        .expect("Interests balloon laid out from Live.iff STR# 140/142");
+    assert!(!int_balloon.title.is_empty());
+    assert!(!int_balloon.lines.is_empty());
+    assert_eq!(game.caught(), 0, "{:?}", game.errors());
+
+    // Store-backed lot opening (`open_from_store`) must also populate family
+    // surnames from `StoredNeighborhood.family_surnames` (`0x4e9af8`) for
+    // eligible off-lot neighbors (`data[32] != 0 && data[32] != 4 && data[61] != 0`).
+    let open_with_off_lot_relation = |g: &mut Game| -> (u32, String, String) {
+        assert_eq!(g.run(5), 5);
+        g.resize([800, 600]);
+        let selected = g.lot().world().selected().expect("selected Sim");
+        let selected_guid = g.lot().world().objects[&selected].guid;
+        let saved = g.save().expect("save lot");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        let viewer_nid = world
+            .neighbors
+            .first_of(selected_guid)
+            .expect("selected neighbor")
+            .id;
+        let on_lot_guids: std::collections::BTreeSet<u32> = world
+            .objects
+            .values()
+            .filter(|o| o.person.is_some())
+            .map(|o| o.guid)
+            .collect();
+        let off_lot = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| {
+                n.id != viewer_nid
+                    && !on_lot_guids.contains(&n.guid)
+                    && n.data.get(61).copied().unwrap_or(0) != 0
+            })
+            .expect("installed neighborhood has an off-lot family neighbor");
+        // Mark as visitor (`data[32] = 1`) so `0x4e9af8` appends its family surname.
+        off_lot.data[32] = 1;
+        let off_lot_nid = off_lot.id;
+        let off_lot_guid = off_lot.guid;
+        if let Some(n) = world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|n| n.id == viewer_nid)
+        {
+            n.relationships
+                .retain(|r| r.target != i32::from(off_lot_nid));
+            n.relationships.push(sims_sim::neighbors::Row {
+                target: i32::from(off_lot_nid),
+                values: vec![100, 0, 50, 0],
+            });
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        g.restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore lot");
+        g.render();
+        let rb = g
+            .panel()
+            .iter()
+            .find(|item| {
+                item.command
+                    == Some(sims_ui::command::Command::OpenPanel(
+                        sims_ui::command::Panel::Relationships,
+                    ))
+            })
+            .expect("Relationships button")
+            .rect;
+        g.press(centre(rb));
+        g.render();
+        let (rect, surname) = g
+            .panel()
+            .iter()
+            .find_map(|item| match &item.kind {
+                Kind::Relation { relation, .. } if relation.guid == off_lot_guid => {
+                    Some((item.rect, relation.surname.clone()))
+                }
+                _ => None,
+            })
+            .expect("off-lot family neighbor listed on Relationships panel");
+        assert!(g.press(centre(rect)).redraw);
+        g.render();
+        let body_text = g
+            .panel()
+            .iter()
+            .find_map(|item| match &item.kind {
+                Kind::Balloon(b) => Some(b.lines.join(" ")),
+                _ => None,
+            })
+            .expect("off-lot neighbor balloon laid out");
+        (off_lot_guid, surname, body_text)
+    };
+
+    let mut file_game = Game::open(&Options {
+        play: true,
+        ..options(install.clone())
+    })
+    .expect("file-backed house opens");
+    let (off_lot_guid, file_surname, file_body) = open_with_off_lot_relation(&mut file_game);
+    assert!(
+        !file_surname.is_empty(),
+        "file-backed house must resolve off-lot neighbor surname"
+    );
+    assert!(
+        file_body.contains(&file_surname),
+        "file-backed balloon must include surname {file_surname:?}: {file_body}"
+    );
+    assert_eq!(file_game.caught(), 0, "{:?}", file_game.errors());
+
+    struct StoreGuard(PathBuf);
+    impl Drop for StoreGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let store_dir =
+        StoreGuard(std::env::temp_dir().join(format!("sims-rel-store-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&store_dir.0);
+    std::fs::create_dir_all(&store_dir.0).expect("create temp store dir");
+    let store_path = store_dir.0.join("store.redb");
+    let shell = sims_game::neighborhood::NeighborhoodShell::open(
+        install.clone(),
+        store_path,
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("open neighborhood shell");
+    let mut store_game = Game::open_from_store(
+        &install,
+        shell.store(),
+        "UserData",
+        5,
+        &[3],
+        true,
+        Frames::default(),
+    )
+    .expect("store-backed house opens");
+    let (store_guid, store_surname, store_body) = open_with_off_lot_relation(&mut store_game);
+    assert_eq!(store_guid, off_lot_guid);
+    assert_eq!(
+        store_surname, file_surname,
+        "store-backed lot must populate the same relation surname as file-backed lot"
+    );
+    assert!(
+        store_body.contains(&store_surname),
+        "store-backed balloon must include surname {store_surname:?}: {store_body}"
+    );
+    assert_eq!(store_game.caught(), 0, "{:?}", store_game.errors());
+}
+
 /// A press on the selected Sim's portrait centres the view on him even
 /// after the view has been scrolled further than 16 bits of screen hold:
 /// where the drawing puts him then is the middle of the screen, a little
