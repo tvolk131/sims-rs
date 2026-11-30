@@ -1760,6 +1760,9 @@ impl App {
                     || shell.album_open()
                     || shell.travel_dialog_open()
         );
+        if let Some(game) = self.session.game_mut() {
+            game.set_shell_modal(shell_modal_open);
+        }
         if shell_modal_open {
             if let Some(game) = self.session.game_mut() {
                 game.end_edge_scroll();

@@ -1248,14 +1248,15 @@ pub fn layout_with_options_lot(
             }
             _ => None,
         });
-        // A job gadget's balloon belongs to the Job subpanel (`[balloon +
-        // 0x114] = cTSWinJobPanel`, child of `cTSWinLivePanel` `[+0x158]`).
-        // Neither selection changes (`0x51c5a6`, panel 3 at `0x51cb81..0x51ccfc`)
-        // nor hiding the friends gadget (`0x531050`) dismiss `cTSWinBalloon`
-        // (`0x50fb7f`): it keeps drawing over the Job subpanel rect with its
-        // press-time text (`JobHelpPress::pin`) until the panel changes
-        // (`0x51d375`), a press lands outside the live panel (`0x51d2ee`,
-        // `0x51d32c`), or another help button is pressed.
+        // A job gadget's balloon is stored in `[live_panel + 0x158]` and
+        // attached to the game window (`0x51a0a2..0x51a0b5`), not a child of
+        // `cTSWinJobPanel` (`[balloon + 0x114]`, used only for positioning at
+        // `0x51004b`). Neither selection changes (`0x51c5a6`, panel 3 at
+        // `0x51cb81..0x51ccfc`) nor hiding the friends gadget (`0x531050`)
+        // dismiss `cTSWinBalloon` (`0x50fb7f`): it keeps drawing over the Job
+        // subpanel rect with its press-time text (`JobHelpPress::pin`) until
+        // the panel changes (`0x51d375`), a press lands outside the live panel
+        // (`0x51d2ee`, `0x51d32c`), or another help button is pressed.
         let balloon = match help {
             Help::JobGadget(gadget) => items.iter().find_map(|i| match &i.kind {
                 Kind::Work {
@@ -1354,12 +1355,12 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
 /// Whether an already-open `help` balloon stays visible for `snapshot` and
 /// `panel`.
 ///
-/// For `Help::JobGadget(_)`, `cTSWinBalloon` (`[live_panel + 0x158]`) is a
-/// child of `cTSWinLivePanel`, not of `cTSWinJobPanel` (`+0x110`). Neither a
-/// selection change on panel 3 (`0x51c5a6`, `0x51cb81..0x51ccfc`) nor hiding
-/// the friends gadget (`0x531050`) dismisses it (`0x50fb7f`): it stays open
-/// with its press-time text ([`JobHelpPress`]) while `Panel::Job` remains open
-/// for any selected resident.
+/// For `Help::JobGadget(_)`, `cTSWinBalloon` is stored in `[live_panel + 0x158]`
+/// and attached to the game window (`0x51a0a2..0x51a0b5`), not a child of
+/// `cTSWinJobPanel` (`+0x110`). Neither a selection change on panel 3
+/// (`0x51c5a6`, `0x51cb81..0x51ccfc`) nor hiding the friends gadget (`0x531050`)
+/// dismisses it (`0x50fb7f`): it stays open with its press-time text
+/// ([`JobHelpPress`]) while `Panel::Job` remains open for any selected resident.
 pub fn help_stays_open(help: Help, snapshot: &Snapshot, panel: Option<Panel>) -> bool {
     if !help.is_valid() {
         return false;

@@ -709,15 +709,7 @@ impl Game {
         // followed person. Leaving the camera untouched while a smooth pan or
         // live follow is active avoids displacing the glide or jittering by
         // one frame when `Enter` is pressed during an ongoing edge scroll.
-        if self.camera_pan.is_some()
-            || self.followed.is_some_and(|person| {
-                self.lot
-                    .world()
-                    .objects
-                    .get(&person)
-                    .is_some_and(|o| o.person.is_some())
-            })
-        {
+        if self.camera_pan.is_some() || self.follow_holds_camera() {
             return unfollowed;
         }
         let moved = self.move_camera(Move::Scroll([dx, dy]));
@@ -725,6 +717,17 @@ impl Game {
             let _ = self.refresh_mode_hover(point);
         }
         moved || unfollowed
+    }
+
+    /// Whether camera follow currently targets a live person on the lot.
+    pub(super) fn follow_holds_camera(&self) -> bool {
+        self.followed.is_some_and(|person| {
+            self.lot
+                .world()
+                .objects
+                .get(&person)
+                .is_some_and(|o| o.person.is_some())
+        })
     }
 
     /// Whether edge scrolling is off or something in front of the lot holds

@@ -205,7 +205,11 @@ impl Game {
     /// (without mutating accumulator state), used to schedule display-refresh
     /// wakeups.
     pub fn is_edge_scrolling(&self, dragging: bool) -> bool {
-        if dragging || self.edge_scroll_blocked() {
+        if dragging
+            || self.edge_scroll_blocked()
+            || (self.edge_scroll_rem.is_some()
+                && (self.camera_pan.is_some() || self.follow_holds_camera()))
+        {
             return false;
         }
         let Some([px, py]) = self.pointer else {
@@ -585,10 +589,14 @@ impl Game {
                     self.commit_tick_outfits();
                     if self.hud.has_modal_vm_dialog() {
                         // A blocking dialog answered directly through `Lot::answer`
-                        // finished when this tick stepped; refresh `Hud`'s cached
-                        // dialog so a stale modal does not linger until redraw.
+                        // finished when this tick stepped; clear the outgoing modal
+                        // widget and layout, then refresh any remaining non-modal
+                        // dialog so a stale modal never holds `has_dialog()` until
+                        // the next redraw.
+                        self.hud.clear_vm_dialog();
                         self.hud.read_dialog(self.lot.world(), &self.assets);
                     }
+                    self.sync_do_modal();
                     if !update.non_modal_shown.is_empty() {
                         // Read now, as the original makes the widget at the
                         // end of the update (0x436da0): an informing
@@ -631,6 +639,7 @@ impl Game {
                     if let Some(asking) = self.lot.asking() {
                         self.hud.read_dialog(&asking.world, &self.assets);
                     }
+                    self.sync_do_modal();
                     break;
                 }
                 Err(error) => {

@@ -2866,6 +2866,7 @@ impl Hud {
         if candidates.is_empty() {
             self.disarm_auto_answer();
             if self.message.take().is_some() && self.ui_dialog.is_none() {
+                self.dialog = None;
                 self.dialog_fade = DialogFadeState::hidden();
             }
             return;
@@ -2885,7 +2886,10 @@ impl Hud {
             }
         }
         self.disarm_auto_answer();
-        self.message = None;
+        if self.message.take().is_some() && self.ui_dialog.is_none() {
+            self.dialog = None;
+            self.dialog_fade = DialogFadeState::hidden();
+        }
     }
 
     /// Reads `record`'s dialog from `world`, or None when it cannot be

@@ -1970,8 +1970,42 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
     game.hud.controls.expanded = true;
     game.hud.controls.panel = Some(UiPanel::Needs);
 
-    // Prime two passes: pass 1 points the bars (`0x513aa8`), pass 2 latches
-    // the meter integers (`[esi + 0x194]`).
+    let first = game.lot.world().selected().expect("selected Sim");
+    let second = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second household Sim");
+    // Clear `second`'s zodiac sign (`data[70] = 0`) so selecting `second` makes
+    // `second` eligible for `sign_to_save` (`0x51cd3e` -> `0x51cd44`).
+    {
+        let saved = game.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(p) = world
+            .objects
+            .get_mut(&second)
+            .and_then(|o| o.person.as_mut())
+        {
+            p.data[70] = 0;
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.lot
+            .restore(Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+    }
+
+    // Prime two passes on `first`: pass 1 points the bars (`0x513aa8`),
+    // pass 2 latches the meter integers (`[esi + 0x194]`).
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
     game.advance_while(1_000_000, 0, |_| true);
@@ -1980,9 +2014,23 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
     assert_eq!(samples_after_prime, 2);
     let latched = game.hud.controls.meters.expect("latched meters");
 
+    // Select `second` (whose `data[70] == 0`) right before opening Help Topics
+    // without an intervening draw, so `sign_to_save` would fire on the next
+    // non-modal Live frame.
+    game.select(second);
+    assert_eq!(
+        game.lot.world().objects[&second]
+            .person
+            .as_ref()
+            .unwrap()
+            .data[70],
+        0
+    );
+
     // Open Help Topics (`0x4f6b95` -> `0x5dab4b` `DoModal`): `0x4ce390` is
-    // skipped, so no new sample is taken even across 20 s of wall clock and
-    // `needs_sample_due` / `needs_sample_ready` stay false.
+    // skipped, so no new sample is taken even across 20 s of wall clock,
+    // `needs_sample_due` / `needs_sample_ready` stay false, and `second`'s
+    // unset sign stays 0 across the modal draw.
     assert!(game.open_help().redraw);
     assert!(!game.hud.needs_sample_due(game.clock_us + 20_000_000));
     game.advance_while(20_000_000, 0, |_| true);
@@ -1992,44 +2040,69 @@ fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not
         samples_after_prime,
         "Help Topics DoModal must hold live-panel needs sampling"
     );
-    assert_eq!(
-        game.hud.controls.meters,
-        Some(latched),
-        "latched meters must stay frozen under Help Topics DoModal"
-    );
     assert!(!game.hud.needs_sample_ready());
     assert_eq!(
-        game.hud.sign_to_save(game.lot.world()),
-        None,
-        "sign hook must not run while DoModal holds 0x4ce390"
+        game.lot.world().objects[&second]
+            .person
+            .as_ref()
+            .unwrap()
+            .data[70],
+        0,
+        "sign hook must not write data[70] while DoModal holds 0x4ce390"
     );
 
-    // Closing Help Topics releases the DoModal hold; the next pass samples
-    // (catching up against the interface clock that kept ticking under DoModal).
+    // Closing Help Topics releases the DoModal hold: the first resumed draw
+    // both resumes needs sampling and writes `second`'s computed sign.
     assert!(game.close_help().redraw);
     game.advance_while(1_000_000, 0, |_| true);
     game.render();
+    assert_ne!(
+        game.lot.world().objects[&second]
+            .person
+            .as_ref()
+            .unwrap()
+            .data[70],
+        0,
+        "first resumed draw after DoModal must write the eligible person's sign"
+    );
     let samples_after_help = game.hud.needs_trend().histories()[0][0].samples().len();
     assert!(
         samples_after_help > samples_after_prime,
         "closing Help Topics must resume live-panel needs sampling"
     );
+    // Keep `first` selected to also verify latched meters freeze on the same
+    // owner under a UI modal dialog (`DoModal`).
+    game.select(first);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    let samples_before_ui_modal = game.hud.needs_trend().histories()[0][0].samples().len();
+    let latched_before_ui_modal = game.hud.controls.meters.expect("latched meters");
+    assert_eq!(latched.len(), latched_before_ui_modal.len());
 
-    // A UI confirmation modal (`DoModal`) also holds sampling.
+    // A UI confirmation modal (`DoModal`) also holds sampling and freezes meters.
     game.show_notice("Test", "Modal notice");
     assert!(game.has_ui_dialog());
     game.advance_while(20_000_000, 0, |_| true);
     game.render();
     assert_eq!(
         game.hud.needs_trend().histories()[0][0].samples().len(),
-        samples_after_help,
+        samples_before_ui_modal,
         "UI modal dialog must hold live-panel needs sampling"
+    );
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(latched_before_ui_modal),
+        "latched meters must stay frozen under UI modal DoModal"
     );
     assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
     assert!(!game.has_ui_dialog());
 
     // A non-modal simulation dialog (`0x4f6c0e`) does NOT enter `DoModal`,
-    // so needs sampling keeps running while it is shown.
+    // so needs sampling keeps running while it is shown. Reset the 10-slot
+    // sample ring so growth is directly observable.
+    game.hud.clear_needs_trend();
     let phone = *game
         .lot
         .world()
@@ -2128,11 +2201,16 @@ fn enter_during_edge_scroll_completes_smooth_pan_and_holds_follow() {
     assert_eq!(game.followed(), Some(person));
 
     // Finish the 250 ms glide: camera lands on the followed Sim and holds there
-    // across subsequent edge-scroll steps while the pointer stays in the band.
+    // across subsequent edge-scroll steps while the pointer stays in the band,
+    // without keeping display-cadence edge-scroll wakeups running.
     game.advance_while(200_000, 0, |_| true);
     assert!(!game.camera_panning(), "glide completes by 325 ms");
     let followed_origin = game.view.camera.origin;
     assert_ne!(followed_origin, scrolled_origin);
+    assert!(
+        !game.is_edge_scrolling(false),
+        "follow owning an already-entered edge band must suppress edge-scroll wakeups"
+    );
     assert!(!game.edge_scroll(32_000));
     game.render();
     assert_eq!(game.followed(), Some(person));
@@ -2141,12 +2219,23 @@ fn enter_during_edge_scroll_completes_smooth_pan_and_holds_follow() {
         "per-frame follow (0x4a8a18) must hold the camera on the person during edge scroll"
     );
 
-    // Pressing Enter again toggles follow off; edge scroll immediately resumes
-    // without needing to leave the edge band.
+    // Pressing Enter again toggles follow off; edge-scroll wakeups and movement
+    // immediately resume without needing to leave the edge band.
     assert!(game.toggle_follow_selected());
     assert_eq!(game.followed(), None);
+    assert!(game.is_edge_scrolling(false));
     assert!(game.edge_scroll(32_000));
     assert_ne!(game.view.camera.origin, followed_origin);
+
+    // Leaving and re-entering the edge band while following must still wake on
+    // the first edge entry so `0x4d53f7` ends follow.
+    game.end_edge_scroll();
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), Some(person));
+    assert!(
+        game.is_edge_scrolling(false),
+        "fresh edge entry while following must wake so 0x4d53f7 can end follow"
+    );
 }
 
 #[test]
@@ -2232,4 +2321,178 @@ fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
         .rect;
     assert!(game.press([needs_rect.x + 2, needs_rect.y + 2]).redraw);
     assert_eq!(game.hud.controls.help, None);
+}
+
+#[test]
+fn direct_lot_answer_clears_modal_dialog_hold_before_next_render() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+
+    let phone = *game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    // Inject a blocking (modal) simulation dialog record (`operands[7] = 0`,
+    // `status = 0`) so the next tick stops in `StepError::Asking`.
+    let saved = game.lot.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    if let Some(obj) = world.objects.get_mut(&phone) {
+        obj.set_flags(1, false);
+    }
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: phone,
+        operands: [0, 0, 2, 0, 0, 1, 0, 0],
+        status: 0,
+    });
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.lot
+        .restore(Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+
+    assert_eq!(game.run(1), 0, "tick pauses on the blocking dialog");
+    assert!(game.asking().is_some());
+    // Render once so `Hud::dialog` caches the laid-out modal dialog widget.
+    game.render();
+    assert!(
+        game.dialog().is_some(),
+        "modal dialog layout must be cached"
+    );
+    assert!(game.has_dialog());
+    assert!(game.hud.do_modal_held());
+
+    // Answer directly via `Lot::answer` (bypassing `Game::answer`) and step
+    // once without rendering again: both `Hud::message` and the stale
+    // `Hud::dialog` layout must clear immediately so the hold ends before the
+    // next redraw.
+    game.lot.answer(2).expect("direct lot answer");
+    assert_eq!(game.run(1), 1);
+    assert!(game.asking().is_none());
+    assert!(
+        !game.hud.has_dialog(),
+        "stale modal layout must clear on Ok(update) before redraw"
+    );
+    assert!(
+        !game.has_dialog(),
+        "Game::has_dialog must clear before redraw after direct Lot::answer"
+    );
+    assert!(
+        !game.hud.do_modal_held(),
+        "DoModal hold must clear before redraw after direct Lot::answer"
+    );
+}
+
+#[test]
+fn shell_modal_updates_coop_do_modal_hold_without_intervening_redraw() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+    use sims_ui::command::{Panel as UiPanel, Speed};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+    host.set_speed(Speed::Normal);
+    host.hud.controls.expanded = true;
+    host.hud.controls.panel = Some(UiPanel::Needs);
+
+    let mesh = MemoryMesh::new(11);
+    let host_tx = mesh.add_node("mem://host-modal");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-modal");
+    let manifest = ManifestDigest([0x5A; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+    for _ in 0..40 {
+        let _ = mesh.step_n(4);
+        let _ = host.advance(10_000);
+        let _ = mesh.step_n(4);
+        let _ = peer.advance(10_000);
+        if host.coop_active() && peer.coop_active() {
+            break;
+        }
+    }
+    assert!(host.coop_active() && peer.coop_active());
+
+    // Prime live sampling on host with a rendered frame so the pacer is warm.
+    host.advance(1_000_000);
+    host.render();
+    let advance_coop_batch = |host: &mut Game, peer: &mut Game| {
+        let before_ticks = host.lot.ticks();
+        for _ in 0..60 {
+            let _ = mesh.step_n(4);
+            let _ = host.advance_while(50_000, 50_000, |_| true);
+            let _ = mesh.step_n(4);
+            let _ = peer.advance_while(50_000, 50_000, |_| true);
+            if host.lot.ticks() > before_ticks {
+                break;
+            }
+        }
+        assert!(host.lot.ticks() > before_ticks, "co-op batch must advance");
+    };
+
+    // Advance one batch, then advance the presentation clock by 2 s and render
+    // once: `draw_needs_trend` ticks the interface clock past the next sample
+    // deadline (`needs_sample_ready() == true`) without taking that sample yet.
+    advance_coop_batch(&mut host, &mut peer);
+    host.advance_while(2_000_000, 0, |_| true);
+    host.render();
+    assert!(
+        host.hud.needs_sample_ready(),
+        "next pass must be ready to sample before opening shell modal"
+    );
+    let samples_before_modal = host.hud.needs_trend().histories()[0][0].samples().len();
+    // Open a shell modal with NO intervening render(): the next ready co-op
+    // batch must NOT sample under the modal.
+    host.set_shell_modal(true);
+    assert!(!host.hud.needs_sample_ready());
+    advance_coop_batch(&mut host, &mut peer);
+    assert_eq!(
+        host.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_before_modal,
+        "set_shell_modal(true) must hold co-op prepare_needs_trend_pass without an intervening redraw"
+    );
+
+    // Close the shell modal with NO intervening render(): `needs_sample_ready`
+    // immediately flips back to true and the next ready co-op batch samples.
+    host.set_shell_modal(false);
+    assert!(host.hud.needs_sample_ready());
+    advance_coop_batch(&mut host, &mut peer);
+    assert!(
+        host.hud.needs_trend().histories()[0][0].samples().len() > samples_before_modal,
+        "set_shell_modal(false) must resume co-op prepare_needs_trend_pass without an intervening redraw"
+    );
 }
