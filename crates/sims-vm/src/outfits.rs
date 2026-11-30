@@ -1470,18 +1470,26 @@ fn bind_slot(
     people: &People,
     world: &mut World,
     slot: &mut Option<BoundSlot>,
+    next_order: &mut u64,
     suit: &str,
     texture: &str,
 ) {
     if suit.is_empty() {
         return;
     }
+    let alloc_order = |next_order: &mut u64| {
+        let seq = (*next_order).max(1);
+        *next_order = seq.saturating_add(1);
+        seq
+    };
     match resolve_suit(people, world, suit) {
-        ResolvedSuit::Found(has_head) => {
+        ResolvedSuit::Found(has_head, catalog) => {
             *slot = Some(BoundSlot {
                 suit: suit.to_owned(),
                 texture: texture.to_owned(),
                 has_head: Some(has_head),
+                order: alloc_order(next_order),
+                catalog,
             });
         }
         ResolvedSuit::Missing => {
@@ -1492,6 +1500,8 @@ fn bind_slot(
                 suit: suit.to_owned(),
                 texture: texture.to_owned(),
                 has_head: None,
+                order: alloc_order(next_order),
+                catalog: None,
             });
         }
     }
@@ -1583,13 +1593,21 @@ pub(crate) fn dress_person(
         // `raw_suit` onto the primary body slot (`0x583559`) without touching
         // the head slot or calling `0x4eb0cc`.
         let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
+        outfit.initialized = true;
         if outfit.last_dressed[0] == i32::from(raw_suit) {
             world.person_outfits.insert(person_id, outfit);
             return Ok(());
         }
         outfit.last_dressed[0] = i32::from(raw_suit);
         let (suit, tex) = row_desc(raw_suit as usize);
-        bind_slot(&program.people, world, &mut outfit.body, &suit, &tex);
+        bind_slot(
+            &program.people,
+            world,
+            &mut outfit.body,
+            &mut outfit.next_attachment_order,
+            &suit,
+            &tex,
+        );
         world.person_outfits.insert(person_id, outfit);
         return Ok(());
     }
@@ -1618,6 +1636,7 @@ pub(crate) fn dress_person(
     ];
 
     let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
+    outfit.initialized = true;
 
     // 0x58a2ed..0x58a333: when `force == false` and `[ebx + 0x1b0..0x1bc]`
     // match `(data[8], data[21], data[22], data[23])`, exit immediately.
@@ -1866,6 +1885,7 @@ pub(crate) fn dress_person(
                             &program.people,
                             world,
                             &mut outfit.extra_left,
+                            &mut outfit.next_attachment_order,
                             &extra_left_suit,
                             &extra_left_tex,
                         );
@@ -1875,6 +1895,7 @@ pub(crate) fn dress_person(
                             &program.people,
                             world,
                             &mut outfit.extra_right,
+                            &mut outfit.next_attachment_order,
                             &extra_right_suit,
                             &extra_right_tex,
                         );
@@ -1971,6 +1992,7 @@ pub(crate) fn dress_person(
             &program.people,
             world,
             &mut outfit.head,
+            &mut outfit.next_attachment_order,
             &head_suit,
             &head_tex,
         );
@@ -1980,6 +2002,7 @@ pub(crate) fn dress_person(
             &program.people,
             world,
             &mut outfit.body,
+            &mut outfit.next_attachment_order,
             &body_suit,
             &body_tex,
         );
@@ -1989,6 +2012,7 @@ pub(crate) fn dress_person(
             &program.people,
             world,
             &mut outfit.body_alt,
+            &mut outfit.next_attachment_order,
             &body_alt_suit,
             "",
         );
@@ -2003,6 +2027,7 @@ pub(crate) fn dress_person(
                 &program.people,
                 world,
                 &mut outfit.extra_left,
+                &mut outfit.next_attachment_order,
                 &extra_left_suit,
                 &extra_left_tex,
             );
@@ -2012,6 +2037,7 @@ pub(crate) fn dress_person(
                 &program.people,
                 world,
                 &mut outfit.extra_right,
+                &mut outfit.next_attachment_order,
                 &extra_right_suit,
                 &extra_right_tex,
             );

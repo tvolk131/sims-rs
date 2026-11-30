@@ -951,6 +951,10 @@ struct CoopWorldFingerprintTail<'a> {
     dialog_texts: BTreeMap<u16, Vec<String>>,
     /// The non-modal prompt table ([`NonModalPrompts`]).
     non_modal_prompts: Option<&'a NonModalPrompts>,
+    /// Live outfit attachment order & winning catalog metadata and
+    /// runtime-loaded `.ndx` suit catalog locations (`Saved` format 15).
+    loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
+    person_outfit_meta: BTreeMap<u16, sims_sim::PersonOutfitMeta>,
 }
 
 /// Writes fixed session globals (`Free Will` 30, `Machine Level` 33,
@@ -3174,6 +3178,12 @@ impl Lot {
             // Each record's own, whatever removals left since the prune.
             dialog_texts: w.dialogs.aligned_texts(),
             non_modal_prompts: self.coop.as_ref().map(|c| &c.non_modal_prompts),
+            loaded_indexed_suit_catalogs: &w.loaded_indexed_suit_catalogs,
+            person_outfit_meta: w
+                .person_outfits
+                .iter()
+                .map(|(&id, outfit)| (id, outfit.meta()))
+                .collect(),
         };
         let mut hasher = Sha256::new();
         hasher.update(COOP_WORLD_HASH_DOMAIN);
@@ -6163,5 +6173,111 @@ mod tests {
         lot_a.attach_coop(session).unwrap();
         assert!(matches!(lot_a.add_funds(1000), Err(OrderError::Refused(_))));
         assert!(matches!(lot_a.set_hour(12), Err(OrderError::Refused(_))));
+    }
+
+    #[test]
+    fn coop_fingerprint_agrees_across_case_varied_catalog_filenames() {
+        struct ScratchDir(std::path::PathBuf);
+        impl ScratchDir {
+            fn new(tag: &str) -> Self {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static SEQ: AtomicU64 = AtomicU64::new(0);
+                let n = SEQ.fetch_add(1, Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!(
+                    "sims-vm-coop-case-{tag}-{}-{n}",
+                    std::process::id()
+                ));
+                std::fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+            fn write(&self, rel: &str, bytes: &[u8]) {
+                let path = self.0.join(rel);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).unwrap();
+                }
+                std::fs::write(path, bytes).unwrap();
+            }
+        }
+        impl Drop for ScratchDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let mut empty_iff =
+            b"IFF FILE 2.5:TYPE FOLLOWED BY SIZE\0 JAMIE DOORNBOS & MAXIS 1996\0".to_vec();
+        empty_iff.resize(64, 0);
+        let cmx = b"// Synthetic CMX\nversion 300\n0\n1\ncustom_suit\n0\n0\n1\nROOT\nxskin-c-ROOT-BODY\n0\n0\n0\n";
+        let peer_a = ScratchDir::new("upper");
+        let peer_b = ScratchDir::new("lower");
+        peer_a.write("GameData/Global/Global.iff", &empty_iff);
+        peer_b.write("GameData/Global/Global.iff", &empty_iff);
+        peer_a.write("GameData/Skins/Custom.cmx", cmx);
+        peer_b.write("GameData/Skins/custom.cmx", cmx);
+
+        let manifest_a =
+            sims_net::manifest::FileManifest::from_directory(&peer_a.0, |_| true).unwrap();
+        let manifest_b =
+            sims_net::manifest::FileManifest::from_directory(&peer_b.0, |_| true).unwrap();
+        assert_eq!(
+            manifest_a.digest(),
+            manifest_b.digest(),
+            "case-varied installs must pass the co-op manifest check"
+        );
+
+        let install_a = sims_content::Install {
+            root: peer_a.0.clone(),
+            layout: sims_content::Layout::Cd,
+            expansions: sims_content::Expansions(0),
+        };
+        let install_b = sims_content::Install {
+            root: peer_b.0.clone(),
+            layout: sims_content::Layout::Cd,
+            expansions: sims_content::Expansions(0),
+        };
+        let index_a = sims_content::Index::build(&install_a).unwrap();
+        let index_b = sims_content::Index::build(&install_b).unwrap();
+        let empty_cat = sims_content::Catalog::build(&index_a).unwrap();
+        let people_a = sims_content::People::load(&install_a, &index_a, &empty_cat, []).unwrap();
+        let people_b = sims_content::People::load(&install_b, &index_b, &empty_cat, []).unwrap();
+
+        let (program, catalog, world) = run_expr_world();
+        let mut lot_a = synthetic_coop_lot(
+            program.clone(),
+            catalog.clone(),
+            world.clone(),
+            Frames::default(),
+        );
+        let mut lot_b = synthetic_coop_lot(program, catalog, world, Frames::default());
+
+        let cat_a = match crate::people::resolve_suit(&people_a, &mut lot_a.world, "custom_suit") {
+            crate::people::ResolvedSuit::Found(_, cat) => cat,
+            other => panic!("expected peer A suit to resolve, got {other:?}"),
+        };
+        let cat_b = match crate::people::resolve_suit(&people_b, &mut lot_b.world, "custom_suit") {
+            crate::people::ResolvedSuit::Found(_, cat) => cat,
+            other => panic!("expected peer B suit to resolve, got {other:?}"),
+        };
+        assert_eq!(cat_a.as_deref(), Some("gamedata/skins/custom.cmx"));
+        assert_eq!(cat_a, cat_b);
+
+        for (lot, cat) in [(&mut lot_a, cat_a), (&mut lot_b, cat_b)] {
+            let mut outfit = sims_sim::PersonOutfit::new();
+            outfit.initialized = true;
+            let order = outfit.next_order();
+            outfit.body = Some(sims_sim::BoundSlot {
+                suit: "custom_suit".into(),
+                texture: String::new(),
+                has_head: Some(false),
+                order,
+                catalog: cat,
+            });
+            lot.world.person_outfits.insert(1, outfit);
+        }
+        assert_eq!(
+            lot_a.coop_world_hash(),
+            lot_b.coop_world_hash(),
+            "case-varied catalog filenames must produce identical co-op fingerprints"
+        );
     }
 }

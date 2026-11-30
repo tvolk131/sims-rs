@@ -529,6 +529,12 @@ pub struct World {
     /// to preserve snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
     #[serde(skip)]
     pub loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    /// Winning `.bcf` catalog location (`Resource::location`) for each
+    /// runtime-loaded `.ndx` suit in [`World::loaded_indexed_suits`]
+    /// (`0x59f34c..0x59f35f`). Kept out of [`World::encode`] to preserve
+    /// snapshot format 32; `sims_vm::boot::save::Saved` preserves it.
+    #[serde(skip)]
+    pub loaded_indexed_suit_catalogs: BTreeMap<String, String>,
     /// `STR# 200` outfit rows rewritten by `Make New Character` (`0x40d183`,
     /// `0x40d4e7`, `0x40a5e2` rows 2 and 30–34, `0x40a667` rows 30 and 34,
     /// `0x40ac57` rows 1, 2, and 15–18) for runtime-made characters, kept out
@@ -762,11 +768,45 @@ impl IndicatorQueues {
 /// One appearance attachment slot on `cTSPerson` (`0x583559`: suit name at
 /// `[slot + 4]`, texture string at `[slot + 0x10]`, and whether the bound
 /// appearance defines a valid `"HEAD"` mesh binding).
+///
+/// `order` and `catalog` are omitted from `BoundSlot`'s legacy postcard layout
+/// (`#[serde(skip)]`) so historical `SavedV8..V14` and travel envelopes decode
+/// unchanged, and are persisted alongside `PersonOutfit` in `Saved` format 15
+/// via [`PersonOutfitMeta`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct BoundSlot {
     pub suit: String,
     pub texture: String,
     pub has_head: Option<bool>,
+    /// Monotonic attachment sequence (`0x599427` appends new attachments,
+    /// `0x583559` removes replaced ones); `0` for migrated or hand-built slots
+    /// which fall back to `cTSPerson::Read` order.
+    #[serde(skip)]
+    pub order: u64,
+    /// Winning catalog location (`Resource::location`) from `AvatarRegistry`
+    /// (`0x5a044d` / `0x5a38da`), when known.
+    #[serde(skip)]
+    pub catalog: Option<String>,
+}
+
+/// Persisted attachment metadata for one [`BoundSlot`] (`Saved` format 15).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BoundSlotMeta {
+    pub order: u64,
+    pub catalog: Option<String>,
+}
+
+/// Persisted attachment metadata for one [`PersonOutfit`] (`Saved` format 15).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PersonOutfitMeta {
+    pub initialized: bool,
+    pub next_attachment_order: u64,
+    pub head: Option<BoundSlotMeta>,
+    pub body: Option<BoundSlotMeta>,
+    pub body_alt: Option<BoundSlotMeta>,
+    pub extra_left: Option<BoundSlotMeta>,
+    pub extra_right: Option<BoundSlotMeta>,
+    pub accessories: Vec<BoundSlotMeta>,
 }
 
 /// Cached career workwear descriptor on `cXPerson` (`0x45ee5f`: `[esi + 0xb2c]`
@@ -802,6 +842,15 @@ pub struct PersonOutfit {
     pub last_dressed: [i32; 4],
     /// `[esi + 0xb2c..0xbc8]` cached workwear descriptors (`0x45ee5f`).
     pub workwear_cache: Option<WorkwearCache>,
+    /// Whether the simulation has initialized live attachment state for this
+    /// person (including deliberately empty state after `cTSPerson::Read`,
+    /// `GROWN` load skipping serialized attachments, `cTSPerson::Reset`, or
+    /// `cTSPerson::Dress`), independent of `last_dressed` and slot occupancy.
+    #[serde(skip)]
+    pub initialized: bool,
+    /// Next monotonic attachment order assigned when binding a live slot.
+    #[serde(skip)]
+    pub next_attachment_order: u64,
 }
 
 impl PersonOutfit {
@@ -817,6 +866,65 @@ impl PersonOutfit {
             accessories: Vec::new(),
             last_dressed: [-1; 4],
             workwear_cache: None,
+            initialized: false,
+            next_attachment_order: 1,
+        }
+    }
+
+    /// Allocates the next strictly increasing live attachment sequence number
+    /// (starting at `1`, so newly bound slots always sort after migrated or
+    /// hand-constructed `order == 0` slots).
+    pub fn next_order(&mut self) -> u64 {
+        let seq = self.next_attachment_order.max(1);
+        self.next_attachment_order = seq.saturating_add(1);
+        seq
+    }
+
+    /// Snapshots attachment order and catalog metadata for `Saved` format 15.
+    pub fn meta(&self) -> PersonOutfitMeta {
+        let slot_meta = |slot: &Option<BoundSlot>| {
+            slot.as_ref().map(|s| BoundSlotMeta {
+                order: s.order,
+                catalog: s.catalog.clone(),
+            })
+        };
+        PersonOutfitMeta {
+            initialized: self.initialized,
+            next_attachment_order: self.next_attachment_order,
+            head: slot_meta(&self.head),
+            body: slot_meta(&self.body),
+            body_alt: slot_meta(&self.body_alt),
+            extra_left: slot_meta(&self.extra_left),
+            extra_right: slot_meta(&self.extra_right),
+            accessories: self
+                .accessories
+                .iter()
+                .map(|s| BoundSlotMeta {
+                    order: s.order,
+                    catalog: s.catalog.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Restores attachment order and catalog metadata from `Saved` format 15.
+    pub fn apply_meta(&mut self, meta: &PersonOutfitMeta) {
+        self.initialized = meta.initialized;
+        self.next_attachment_order = meta.next_attachment_order.max(1);
+        let apply_one = |slot: &mut Option<BoundSlot>, m: &Option<BoundSlotMeta>| {
+            if let (Some(slot), Some(m)) = (slot.as_mut(), m.as_ref()) {
+                slot.order = m.order;
+                slot.catalog = m.catalog.clone();
+            }
+        };
+        apply_one(&mut self.head, &meta.head);
+        apply_one(&mut self.body, &meta.body);
+        apply_one(&mut self.body_alt, &meta.body_alt);
+        apply_one(&mut self.extra_left, &meta.extra_left);
+        apply_one(&mut self.extra_right, &meta.extra_right);
+        for (slot, m) in self.accessories.iter_mut().zip(&meta.accessories) {
+            slot.order = m.order;
+            slot.catalog = m.catalog.clone();
         }
     }
 }
@@ -1360,6 +1468,7 @@ impl World {
             loaded_indexed_skeletons: BTreeMap::new(),
             loaded_indexed_suits: BTreeMap::new(),
             loaded_indexed_suit_bones: BTreeMap::new(),
+            loaded_indexed_suit_catalogs: BTreeMap::new(),
             made_outfits: BTreeMap::new(),
             person_outfits: BTreeMap::new(),
             scratch_ptrs: ScratchPtrs::new(),

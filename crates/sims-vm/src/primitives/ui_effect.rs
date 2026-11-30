@@ -287,7 +287,7 @@ pub(crate) fn can_render_person_portrait(
                     let lower = acc.name.to_ascii_lowercase();
                     let acc_status =
                         match crate::people::peek_suit_head(&program.people, world, &lower) {
-                            crate::people::ResolvedSuit::Found(h) => {
+                            crate::people::ResolvedSuit::Found(h, _) => {
                                 Some(crate::people::suit_head_matches_skeleton(
                                     &program.people,
                                     world,

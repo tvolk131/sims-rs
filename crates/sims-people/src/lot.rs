@@ -100,7 +100,9 @@
 //! lights and 5-6-5 skin texels expand by MSB bit-replication".
 
 use crate::animation::{Clip, Library};
-use crate::appearance::{Body, Outfit, Part};
+use crate::appearance::{
+    Body, Outfit, Part, person_outfit_is_authoritative, person_outfit_ordered_slots,
+};
 use crate::assets::Assets;
 use crate::attach::{self, Attach};
 use crate::bob::{self, Bob};
@@ -1209,18 +1211,42 @@ fn rotate(rotation: u8, [x, y]: [f32; 2], size: f32) -> [f32; 2] {
     }
 }
 
+/// One rendered live slot entry in [`OutfitKey::Authoritative`], stored in live
+/// attachment order (`0x599427`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LiveSlotKey {
+    suit: String,
+    texture: String,
+    catalog: Option<String>,
+}
+
+/// Which outfit source built a cached [`Body`], and the inputs that invalidate it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum OutfitKey {
+    /// Built directly from `World::person_outfits[&id]` (`cTSPerson::Dress`,
+    /// `0x58a178`, and `cTSPerson::Read`, `0x591a52`), keyed by live attachment
+    /// order, exact suit/texture strings, and VM-selected catalog identity.
+    Authoritative(Vec<LiveSlotKey>),
+    /// Built from the fallback `Person` record / default body strings and
+    /// [`crate::suit::dress`] when `World::person_outfits` is absent or an
+    /// undressed `PersonOutfit::new()` placeholder.
+    Fallback {
+        appearance: Box<[String; 10]>,
+        accessories: Vec<(String, String)>,
+        suit: [i16; 5],
+    },
+}
+
 /// What makes a person's body: their type, the rows the simulation wrote
-/// over its body strings ([`crate::house::written_rows`]), the appearances
-/// and accessories their record names, and the data words their suit's
-/// clothes are chosen by ([`crate::suit`]). When any of it changes, the
-/// body is loaded again.
+/// over its body strings ([`crate::house::written_rows`]), and either their
+/// live `World::person_outfits` attachment slots or (when absent/undressed)
+/// the saved record's appearances, accessories, and suit words
+/// ([`crate::suit`]). When any of it changes, the body is loaded again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     guid: u32,
     written: BTreeMap<usize, String>,
-    appearance: [String; 10],
-    accessories: Vec<(String, String)>,
-    suit: [i16; 5],
+    outfit: OutfitKey,
 }
 
 impl Key {
@@ -1228,18 +1254,34 @@ impl Key {
         guid: u32,
         written: BTreeMap<usize, String>,
         person: &sims_formats::saved_objects::Person,
+        authoritative: Option<&sims_sim::PersonOutfit>,
     ) -> Self {
+        let outfit = match authoritative {
+            Some(po) => OutfitKey::Authoritative(
+                person_outfit_ordered_slots(po)
+                    .into_iter()
+                    .map(|slot| LiveSlotKey {
+                        suit: slot.suit.clone(),
+                        texture: slot.texture.clone(),
+                        catalog: slot.catalog.clone(),
+                    })
+                    .collect(),
+            ),
+            None => OutfitKey::Fallback {
+                appearance: Box::new(person.appearance.clone()),
+                accessories: person
+                    .accessories
+                    .iter()
+                    .map(|a| (a.name.clone(), a.binding.clone()))
+                    .collect(),
+                suit: [SUIT, JOB, JOB_LEVEL, AGE, GENDER]
+                    .map(|n| person.data.get(n).copied().unwrap_or(0)),
+            },
+        };
         Self {
             guid,
             written,
-            appearance: person.appearance.clone(),
-            accessories: person
-                .accessories
-                .iter()
-                .map(|a| (a.name.clone(), a.binding.clone()))
-                .collect(),
-            suit: [SUIT, JOB, JOB_LEVEL, AGE, GENDER]
-                .map(|n| person.data.get(n).copied().unwrap_or(0)),
+            outfit,
         }
     }
 
@@ -1248,29 +1290,49 @@ impl Key {
         guid: u32,
         written: &BTreeMap<usize, String>,
         person: &sims_formats::saved_objects::Person,
+        authoritative: Option<&sims_sim::PersonOutfit>,
     ) -> bool {
         if self.guid != guid || &self.written != written {
             return false;
         }
-        let suit =
-            [SUIT, JOB, JOB_LEVEL, AGE, GENDER].map(|n| person.data.get(n).copied().unwrap_or(0));
-        if self.suit != suit {
-            return false;
+        match (&self.outfit, authoritative) {
+            (OutfitKey::Authoritative(cached), Some(po)) => {
+                let current = person_outfit_ordered_slots(po);
+                cached.len() == current.len()
+                    && cached.iter().zip(current).all(|(a, b)| {
+                        a.suit == b.suit
+                            && a.texture == b.texture
+                            && a.catalog.as_deref() == b.catalog.as_deref()
+                    })
+            }
+            (
+                OutfitKey::Fallback {
+                    appearance,
+                    accessories,
+                    suit,
+                },
+                None,
+            ) => {
+                let current_suit = [SUIT, JOB, JOB_LEVEL, AGE, GENDER]
+                    .map(|n| person.data.get(n).copied().unwrap_or(0));
+                if *suit != current_suit {
+                    return false;
+                }
+                if appearance
+                    .iter()
+                    .zip(&person.appearance)
+                    .any(|(a, b)| a != b)
+                {
+                    return false;
+                }
+                accessories.len() == person.accessories.len()
+                    && accessories
+                        .iter()
+                        .zip(&person.accessories)
+                        .all(|((n, b), a)| n == &a.name && b == &a.binding)
+            }
+            _ => false,
         }
-        if self
-            .appearance
-            .iter()
-            .zip(&person.appearance)
-            .any(|(a, b)| a != b)
-        {
-            return false;
-        }
-        self.accessories.len() == person.accessories.len()
-            && self
-                .accessories
-                .iter()
-                .zip(&person.accessories)
-                .all(|((n, b), a)| n == &a.name && b == &a.binding)
     }
 }
 
@@ -1629,15 +1691,19 @@ impl People {
             let Some(person) = &object.person else {
                 continue;
             };
+            let authoritative = world
+                .person_outfits
+                .get(&id)
+                .filter(|po| person_outfit_is_authoritative(po));
             let written = crate::house::written_rows(world, object.guid);
             if self
                 .people
                 .get(&id)
-                .is_some_and(|l| l.key.matches(object.guid, &written, person))
+                .is_some_and(|l| l.key.matches(object.guid, &written, person, authoritative))
             {
                 continue;
             }
-            let key = Key::of(object.guid, written, person);
+            let key = Key::of(object.guid, written, person, authoritative);
             let body = self
                 .cast
                 .residents_in(world, [(id, object.guid, person)])
@@ -1646,17 +1712,25 @@ impl People {
                         .into_iter()
                         .next()
                         .ok_or_else(|| format!("person {id} is not a person type"))?;
-                    let outfit = match self.dress(world, object.guid, person) {
-                        Ok(Some(outfit)) => outfit,
-                        Ok(None) => resident.outfit,
-                        Err(e) => {
-                            problems.push(format!(
-                                "person {id} is drawn in their record's clothes: {e}"
-                            ));
-                            resident.outfit
+                    let (body, warnings) = match authoritative {
+                        Some(po) => Body::load_lenient_live(&self.assets, &resident.skeleton, po)?,
+                        None => {
+                            let outfit = match self.dress(world, object.guid, person) {
+                                Ok(Some(outfit)) => outfit,
+                                Ok(None) => resident.outfit,
+                                Err(e) => {
+                                    problems.push(format!(
+                                        "person {id} is drawn in their record's clothes: {e}"
+                                    ));
+                                    resident.outfit
+                                }
+                            };
+                            Body::load_lenient(&self.assets, &resident.skeleton, &outfit)?
                         }
                     };
-                    let body = Body::load(&self.assets, &resident.skeleton, &outfit)?;
+                    for warning in warnings {
+                        problems.push(format!("person {id}: {warning}"));
+                    }
                     Ok((body, resident.skeleton))
                 })
                 .map_err(|e| format!("person {id} is not drawn: {e}"));
@@ -3245,5 +3319,111 @@ mod tests {
             "same-tile lamps must have distinct light vectors to pin ordering"
         );
         assert_eq!(bits(&got), bits(&want));
+    }
+
+    #[test]
+    fn body_cache_key_invalidates_on_authoritative_outfit_changes_and_fallback_transitions() {
+        let slot = |suit: &str, texture: &str, has_head: Option<bool>| sims_sim::BoundSlot {
+            suit: suit.into(),
+            texture: texture.into(),
+            has_head,
+            order: 0,
+            catalog: None,
+        };
+        let mut person = crate::person::tests::blank_person();
+        person.data = vec![0; 80];
+        let written = BTreeMap::new();
+        let po = sims_sim::PersonOutfit {
+            head: Some(slot("head_a", "HEAD-HEAD=h1", Some(true))),
+            body: Some(slot("body_a", "BODY=b1", Some(false))),
+            body_alt: None,
+            extra_left: Some(slot("hand_l", "HAND=hl1", Some(false))),
+            extra_right: Some(slot("hand_r", "HAND=hr1", Some(false))),
+            accessories: Vec::new(),
+            last_dressed: [0, 0, 0, 0],
+            workwear_cache: None,
+            initialized: true,
+            next_attachment_order: 1,
+        };
+        let key = Key::of(100, written.clone(), &person, Some(&po));
+        assert!(key.matches(100, &written, &person, Some(&po)));
+
+        // Non-visual metadata changes on `PersonOutfit` (`last_dressed`,
+        // `workwear_cache`, `has_head`) do not spuriously invalidate the body.
+        let mut meta_only = po.clone();
+        meta_only.last_dressed = [41, 2, 1, 0];
+        meta_only.body.as_mut().unwrap().has_head = None;
+        meta_only.workwear_cache = Some(sims_sim::WorkwearCache {
+            job_type: 1,
+            job_level: 2,
+            body_suit: "work".into(),
+            body_tex: "BODY=work".into(),
+            body_alt_suit: String::new(),
+        });
+        assert!(key.matches(100, &written, &person, Some(&meta_only)));
+
+        // Each rendered slot change invalidates immediately.
+        let mut body_changed = po.clone();
+        body_changed.body = Some(slot("body_costume", "BODY=b1", Some(false)));
+        assert!(!key.matches(100, &written, &person, Some(&body_changed)));
+
+        let mut tex_changed = po.clone();
+        tex_changed.body.as_mut().unwrap().texture = "BODY=b2".into();
+        assert!(!key.matches(100, &written, &person, Some(&tex_changed)));
+
+        let mut cat_changed = po.clone();
+        cat_changed.body.as_mut().unwrap().catalog = Some("GameData/Skins/alt.cmx".into());
+        assert!(!key.matches(100, &written, &person, Some(&cat_changed)));
+
+        let mut alt_added = po.clone();
+        alt_added.body_alt = Some(slot("hat_alt", "", Some(false)));
+        assert!(!key.matches(100, &written, &person, Some(&alt_added)));
+
+        let mut hand_changed = po.clone();
+        hand_changed.extra_left = Some(slot("hand_l_point", "HAND=hl2", Some(false)));
+        assert!(!key.matches(100, &written, &person, Some(&hand_changed)));
+
+        let mut head_changed = po.clone();
+        head_changed.head = Some(slot("head_costume", "HEAD-HEAD=h2", Some(true)));
+        assert!(!key.matches(100, &written, &person, Some(&head_changed)));
+
+        let mut acc_added = po.clone();
+        acc_added
+            .accessories
+            .push(slot("prop_item", "", Some(false)));
+        assert!(!key.matches(100, &written, &person, Some(&acc_added)));
+
+        // Reordering live attachments (e.g., rebinding head after attaching
+        // headwear) invalidates the cache key.
+        let mut reordered = acc_added.clone();
+        reordered.head.as_mut().unwrap().order = 10;
+        reordered.accessories[0].order = 5;
+        let acc_key = Key::of(100, written.clone(), &person, Some(&acc_added));
+        assert!(!acc_key.matches(100, &written, &person, Some(&reordered)));
+
+        // Accessory-only live outfit is authoritative and invalidates on live
+        // accessory changes even when `person.accessories` is unchanged.
+        let mut acc_only = sims_sim::PersonOutfit::new();
+        acc_only.accessories.push(slot("prop_a", "", Some(false)));
+        assert!(person_outfit_is_authoritative(&acc_only));
+        let acc_only_key = Key::of(100, written.clone(), &person, Some(&acc_only));
+        assert!(acc_only_key.matches(100, &written, &person, Some(&acc_only)));
+        acc_only.accessories[0].suit = "prop_b".into();
+        assert!(!acc_only_key.matches(100, &written, &person, Some(&acc_only)));
+
+        // Transitioning between authoritative and fallback invalidates.
+        assert!(!key.matches(100, &written, &person, None));
+        let fb_key = Key::of(100, written.clone(), &person, None);
+        assert!(fb_key.matches(100, &written, &person, None));
+        assert!(!fb_key.matches(100, &written, &person, Some(&po)));
+
+        // Fallback invalidates on accessory add even when `appearance[0]` is empty.
+        person
+            .accessories
+            .push(sims_formats::saved_objects::Accessory {
+                name: "prop_item".into(),
+                binding: String::new(),
+            });
+        assert!(!fb_key.matches(100, &written, &person, None));
     }
 }

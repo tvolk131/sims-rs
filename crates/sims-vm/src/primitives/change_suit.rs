@@ -168,7 +168,7 @@ pub(crate) fn put_on(
         None
     } else {
         match crate::people::resolve_suit(people, world, &name) {
-            crate::people::ResolvedSuit::Found(has_head) => Some(has_head),
+            crate::people::ResolvedSuit::Found(has_head, catalog) => Some((has_head, catalog)),
             crate::people::ResolvedSuit::Missing => None,
             crate::people::ResolvedSuit::Unknown => {
                 let errors = &people.suit_errors;
@@ -194,12 +194,16 @@ pub(crate) fn put_on(
         .accessories;
     dress(accessories, name.clone(), found);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
+        outfit.initialized = true;
         outfit.accessories.retain(|slot| slot.suit != name);
-        if let Some(has_head) = resolved {
+        if let Some((has_head, catalog)) = resolved {
+            let order = outfit.next_order();
             outfit.accessories.push(sims_sim::BoundSlot {
                 suit: name,
                 texture: String::new(),
                 has_head: Some(has_head),
+                order,
+                catalog,
             });
         }
     }
@@ -217,6 +221,7 @@ pub(crate) fn undress_person(world: &mut sims_sim::World, id: u16, name: &str) -
         .accessories;
     undress(accessories, name);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
+        outfit.initialized = true;
         outfit.accessories.retain(|slot| slot.suit != name);
     }
     Ok(())

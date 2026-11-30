@@ -37,8 +37,9 @@ use std::fmt;
 /// and the non-modal prompt table in the fingerprint; 6 for `Saved`
 /// format 13 (the registry table's freed slots) and its fingerprint; 7 for
 /// `Saved` format 14 (each text-entry dialog's own text) and its
-/// fingerprint.
-pub const PROTOCOL_VERSION: u32 = 7;
+/// fingerprint; 8 for `Saved` format 15 (live outfit attachment order and
+/// winning catalog identity) and its fingerprint.
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.
