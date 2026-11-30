@@ -38,8 +38,14 @@ impl Game {
     /// Moves the camera. The view's rotation and screen-centre pick are the
     /// lot's inputs too ([`Lot::set_view_rotation`], [`Lot::set_view_centre`]),
     /// synced only when the picker's camera geometry actually changes so
-    /// no-op or wall-mode commands preserve a restored pick.
+    /// no-op or wall-mode commands preserve a restored pick. Going up a
+    /// floor does nothing while the upper floor cannot be shown
+    /// ([`Game::floor_up_enabled`]): the original's panel puts the view
+    /// back on the ground floor at its next update (`0x53ad12..0x53ad31`).
     pub fn apply(&mut self, command: Move) -> bool {
+        if command == Move::LevelUp && !self.floor_up_enabled() {
+            return false;
+        }
         let cancelled_pan = self.camera_pan.take().is_some();
         let cleared_roof = matches!(command, Move::Walls(_)) && self.roof_view;
         if cleared_roof {

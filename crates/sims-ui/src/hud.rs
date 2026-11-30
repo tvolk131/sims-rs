@@ -394,6 +394,10 @@ pub struct Controls {
 pub struct CameraState {
     /// The floor shown: 1 or 2.
     pub floor: u8,
+    /// Whether the upper floor can be shown: the floor-up button is
+    /// enabled (`0x53acaf..0x53ad0c`, the button's byte `+0x168`). The host
+    /// decides it from the lot and the mode.
+    pub floor_up: bool,
     pub walls: Walls,
     pub roof: bool,
     /// Whether the camera can zoom in, or out, any further.
@@ -407,6 +411,7 @@ impl Default for CameraState {
     fn default() -> Self {
         Self {
             floor: 1,
+            floor_up: true,
             walls: Walls::Cutaway,
             roof: false,
             zoom_in: true,
@@ -968,7 +973,7 @@ pub fn layout_with_options_lot(
             id::FLOOR_UP,
             at(5, 77, 22, 15),
             camera.floor == 2,
-            true,
+            camera.floor_up,
             Camera::FloorUp,
         ),
         view(
@@ -3968,6 +3973,63 @@ mod tests {
         let mut frame = Frame::new(1, 1, [0; 3]);
         draw(&mut frame, &art, &Faces::default(), &[item], &controls);
         assert_eq!(frame.pixel(0, 0), Some([4, 0, 0]));
+    }
+
+    #[test]
+    fn floor_up_follows_the_hosts_floor_up() {
+        // `0x53acaf..0x53ad0c`: the floor-up button is enabled only while
+        // the upper floor can be shown; floor-down stays enabled.
+        let s = snapshot();
+        let mut art = Art::default();
+        for id in [id::FLOOR_UP, id::FLOOR_DOWN] {
+            art.insert(
+                id,
+                Image {
+                    width: 4,
+                    height: 1,
+                    rgba: vec![1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255],
+                },
+            );
+        }
+        for floor_up in [true, false] {
+            let controls = Controls {
+                camera: CameraState {
+                    floor_up,
+                    ..CameraState::default()
+                },
+                ..Controls::default()
+            };
+            let items = layout([800, 600], &s, &controls);
+            let rect = |want: i32| {
+                items
+                    .iter()
+                    .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == want))
+                    .expect("camera button")
+                    .rect
+            };
+            let up = rect(id::FLOOR_UP);
+            let point = [up.x + up.width / 2, up.y + up.height / 2];
+            assert_eq!(
+                press(&items, point),
+                floor_up.then_some(Command::Camera(Camera::FloorUp))
+            );
+            let controls = Controls {
+                pointer: Some(point),
+                ..controls
+            };
+            let mut frame = Frame::new(800, 600, [0; 3]);
+            draw(&mut frame, &art, &Faces::default(), &items, &controls);
+            // The one-pixel cell lands on the button's corner.
+            assert_eq!(
+                frame.pixel(up.x, up.y),
+                Some([if floor_up { 3 } else { 4 }, 0, 0])
+            );
+            let down = rect(id::FLOOR_DOWN);
+            assert_eq!(
+                press(&items, [down.x + down.width / 2, down.y + down.height / 2]),
+                Some(Command::Camera(Camera::FloorDown))
+            );
+        }
     }
 
     #[test]

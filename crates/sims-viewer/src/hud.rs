@@ -478,6 +478,8 @@ fn lot_visibility(world: &sims_sim::World, zoning: &BTreeMap<i16, i32>) -> optio
 fn sync_controls(controls: &mut Controls, world: &sims_sim::World, camera: &sims_render::Camera) {
     controls.camera = hud::CameraState {
         floor: u8::try_from(camera.level).unwrap_or(1),
+        // The viewer leaves the floor moves alone.
+        floor_up: true,
         walls: match camera.walls {
             Walls::Up => UiWalls::Up,
             Walls::Cutaway => UiWalls::Cutaway,
