@@ -26,6 +26,7 @@ use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
 use sims_sim::{Dialog, World};
 use sims_vm::boot::Frames;
 use sims_vm::boot::save::Saved;
+use std::collections::BTreeMap;
 
 /// The open pack's wall phone, whose file holds the strings shown.
 const PHONE: u32 = 0x7F00_0030;
@@ -122,6 +123,24 @@ fn status(game: &Game, caller: u16) -> u8 {
         .find(|r| r.caller == caller)
         .expect("the record")
         .status
+}
+
+/// Each caller's text-entry answer not yet read.
+fn texts(game: &Game) -> BTreeMap<u16, Vec<String>> {
+    game.lot().world().dialogs.texts.clone()
+}
+
+/// Empties the drawn dialog's field and types `text` in it.
+fn type_text(game: &mut Game, text: &str) {
+    assert!(game.dialog_end(false, false));
+    let typed = game.dialog_entry().expect("a field").chars().count();
+    for _ in 0..typed {
+        assert!(game.dialog_backspace());
+    }
+    for ch in text.chars() {
+        assert!(game.type_dialog_char(ch));
+    }
+    assert_eq!(game.dialog_entry(), Some(text));
 }
 
 /// Makes `caller`'s shown record new again, as its caller's next `Dialog`
@@ -385,10 +404,13 @@ fn a_non_modal_text_field_takes_the_keys_after_a_modal_dialog() {
     assert_eq!(game.dialog_entry(), Some("Abe"));
 
     // Enter answers with the first button and the text typed, which the
-    // caller's next `Dialog` reads.
+    // record keeps until the caller's next `Dialog` reads it.
     let _ = game.dialog_submit();
     assert_eq!(status(&game, phone), FIRST);
-    assert_eq!(game.last_dialog_text(), "Abe");
+    assert_eq!(
+        texts(&game),
+        BTreeMap::from([(phone, vec!["Abe".to_owned()])])
+    );
     assert_eq!(drawn(&mut game), None);
     assert!(!game.has_non_modal_dialog_entry());
     assert!(!game.type_dialog_char('x'), "no field takes keys now");
@@ -410,6 +432,11 @@ fn pump(mesh: &MemoryMesh, host: &mut Game, peer: &mut Game) {
 /// prime tick at the start shows them; without, the first lockstep tick.
 /// Returns once the peer has the host's snapshot.
 fn co_op(prime: bool) -> (MemoryMesh, Game, Game, u16, u16) {
+    co_op_of(prime, [YES_NO, YES_NO])
+}
+
+/// [`co_op`] with the phone's and the lamp's records of `kinds`.
+fn co_op_of(prime: bool, kinds: [u8; 2]) -> (MemoryMesh, Game, Game, u16, u16) {
     let mut host = open();
     let mut peer = open();
     let phone = object(&host, PHONE);
@@ -417,8 +444,8 @@ fn co_op(prime: bool) -> (MemoryMesh, Game, Game, u16, u16) {
     let phone_type = own_type(&host, PHONE);
     patch(&mut host, |world| {
         set_owner(world, lamp, phone_type);
-        world.dialogs.records.push(record(phone, YES_NO, ONE));
-        world.dialogs.records.push(record(lamp, YES_NO, OTHER));
+        world.dialogs.records.push(record(phone, kinds[0], ONE));
+        world.dialogs.records.push(record(lamp, kinds[1], OTHER));
     });
     let mesh = MemoryMesh::new(7);
     let host_tx = mesh.add_node("mem://host");
@@ -524,4 +551,100 @@ fn a_co_op_answer_closes_a_non_modal_dialog_on_every_peer() {
     assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
     assert_eq!(drawn(&mut host), None);
     assert_eq!(drawn(&mut peer), None);
+}
+
+/// Two text fields answered one after the other keep their own text, each
+/// on its own record (+0x44), until its caller's `Dialog` reads it into the
+/// global the game reads (`0x451a6b..0x451a85`): a second answer does not
+/// overwrite the first, and both go through a save and a restore.
+#[test]
+fn each_text_field_keeps_its_own_text_through_a_save() {
+    let mut game = open();
+    let phone = object(&game, PHONE);
+    let lamp = object(&game, LAMP);
+    let phone_type = own_type(&game, PHONE);
+    let before = game.last_dialog_text().to_owned();
+    patch(&mut game, |world| {
+        set_owner(world, phone, phone_type);
+        set_owner(world, lamp, phone_type);
+        world.dialogs.records.push(record(phone, TEXT, ONE));
+        world.dialogs.records.push(record(lamp, TEXT, OTHER));
+    });
+    assert_eq!(game.run(1), 1, "neither stops the game");
+    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == phone));
+    type_text(&mut game, "Ann");
+    let _ = game.dialog_submit();
+    assert_eq!(status(&game, phone), FIRST);
+    assert!(drawn(&mut game).is_some_and(|(caller, _)| caller == lamp));
+    type_text(&mut game, "Bob");
+    let _ = game.dialog_submit();
+    assert_eq!(status(&game, lamp), FIRST);
+    let both = BTreeMap::from([
+        (phone, vec!["Ann".to_owned()]),
+        (lamp, vec!["Bob".to_owned()]),
+    ]);
+    assert_eq!(texts(&game), both);
+    assert_eq!(
+        game.last_dialog_text(),
+        before,
+        "the global waits for a caller to read its answer"
+    );
+
+    // A tick in which neither caller reads keeps both.
+    assert_eq!(game.run(1), 1);
+    assert_eq!(texts(&game), both);
+
+    // Through a save and a restore, with the world hash the same.
+    let hash = game.lot().world().hash();
+    let lot = game.lot_mut();
+    let bytes = lot.save().expect("save").encode();
+    lot.restore(Saved::decode(&bytes).expect("decode"))
+        .expect("restore");
+    assert_eq!(texts(&game), both);
+    assert_eq!(game.lot().world().hash(), hash);
+
+    // A record its caller is done with takes its text with it.
+    patch(&mut game, |world| {
+        world.dialogs.records.retain(|r| r.caller != phone);
+    });
+    assert_eq!(game.run(1), 1);
+    assert_eq!(
+        texts(&game),
+        BTreeMap::from([(lamp, vec!["Bob".to_owned()])])
+    );
+}
+
+/// In co-op each player's text-field answer goes by command with its
+/// text: every peer keeps each caller's own, and the worlds agree.
+#[test]
+fn co_op_text_fields_keep_each_answers_text_on_every_peer() {
+    let (mesh, mut host, mut peer, phone, lamp) = co_op_of(false, [TEXT, TEXT]);
+    // The peer answers the phone's, the host then the lamp's.
+    assert!(drawn(&mut peer).is_some_and(|(caller, _)| caller == phone));
+    type_text(&mut peer, "Ann");
+    let _ = peer.dialog_submit();
+    for _ in 0..20 {
+        pump(&mesh, &mut host, &mut peer);
+        if status(&host, phone) == FIRST && status(&peer, phone) == FIRST {
+            break;
+        }
+    }
+    assert_eq!(status(&host, phone), FIRST);
+    assert_eq!(status(&peer, phone), FIRST);
+    assert!(drawn(&mut host).is_some_and(|(caller, _)| caller == lamp));
+    type_text(&mut host, "Bob");
+    let _ = host.dialog_submit();
+    for _ in 0..20 {
+        pump(&mesh, &mut host, &mut peer);
+        if status(&host, lamp) == FIRST && status(&peer, lamp) == FIRST {
+            break;
+        }
+    }
+    let both = BTreeMap::from([
+        (phone, vec!["Ann".to_owned()]),
+        (lamp, vec!["Bob".to_owned()]),
+    ]);
+    assert_eq!(texts(&host), both);
+    assert_eq!(texts(&peer), both);
+    assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
 }

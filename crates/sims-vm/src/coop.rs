@@ -945,6 +945,10 @@ struct CoopWorldFingerprintTail<'a> {
     /// object (`World::highest_freed`): the lot snapshot carries it
     /// (`Saved` format 13).
     highest_freed: u16,
+    /// The text of each text-entry dialog answered and not yet read by its
+    /// caller (`sims_sim::Dialogs::texts`): the lot snapshot carries it
+    /// (`Saved` format 14).
+    dialog_texts: BTreeMap<u16, Vec<String>>,
     /// The non-modal prompt table ([`NonModalPrompts`]).
     non_modal_prompts: Option<&'a NonModalPrompts>,
 }
@@ -3167,6 +3171,8 @@ impl Lot {
             pending_speed_sync: self.coop.as_ref().is_some_and(|c| c.pending_speed_sync),
             indicator_queues: &w.indicator_queues,
             highest_freed: w.highest_freed,
+            // Each record's own, whatever removals left since the prune.
+            dialog_texts: w.dialogs.aligned_texts(),
             non_modal_prompts: self.coop.as_ref().map(|c| &c.non_modal_prompts),
         };
         let mut hasher = Sha256::new();
@@ -4603,6 +4609,118 @@ mod tests {
                 .all(|r| r.status != 1),
             "the peer's answer took the record"
         );
+    }
+
+    /// Two text-entry dialogs that do not stop the game, answered by
+    /// command with different text: every peer keeps each caller's own
+    /// text, the fingerprint holds them, and a joiner's snapshot carries
+    /// them (`Saved` format 14).
+    #[test]
+    fn each_text_entry_answer_in_co_op_keeps_its_own_text_on_every_peer() {
+        use sims_sim::Dialog;
+        let (mut program, catalog, mut world) = run_expr_world();
+        for chunk in 1..=4 {
+            program
+                .libraries
+                .get_mut(&0)
+                .unwrap()
+                .definitions
+                .insert(chunk, [0; crate::DEFINITION_WORDS]);
+        }
+        for obj in world.objects.values_mut() {
+            obj.set_flags(SCHEDULER_READY, false);
+        }
+        // Two NEW non-modal text fields (kind 3, operand 7 bit 7 set).
+        let operands = [0, 0, 0, 0, 0, 3, 0, 0x80];
+        for caller in [30, 40] {
+            world.dialogs.records.push(Dialog {
+                caller,
+                operands,
+                status: 0,
+            });
+        }
+        let frames = || Frames::parse("none").unwrap();
+        let mut host_lot =
+            synthetic_coop_lot(program.clone(), catalog.clone(), world.clone(), frames());
+        let mut peer_lot = synthetic_coop_lot(program.clone(), catalog.clone(), world, frames());
+        let mut session = two_player_session(Some(10), Some(20));
+        let mut peer_session = session.clone();
+        for lot in [&mut host_lot, &mut peer_lot] {
+            lot.attach_coop_context(
+                CoopVmContext::new(session.clone())
+                    .with_frames(frames())
+                    .with_play_mode(true),
+            )
+            .expect("attach");
+        }
+        let epoch = session.epoch;
+        let batch = |tick: u64, commands: Vec<(u32, Command)>| TickBatch {
+            epoch,
+            tick: Tick(tick),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: commands
+                .into_iter()
+                .enumerate()
+                .map(|(sequence, (player, command))| StampedCommand {
+                    tick: Tick(tick),
+                    sequence: sequence as u32,
+                    issuer: PlayerId(player),
+                    command,
+                })
+                .collect(),
+        };
+        let answer = |caller: u16, text: &str| Command::AnswerNonModalDialog {
+            caller,
+            operands,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: Some(text.to_owned()),
+            },
+        };
+        let mut step = |tick: u64, commands: Vec<(u32, Command)>| {
+            let b = batch(tick, commands);
+            let h = host_lot
+                .apply_coop_batch(&session.apply_batch(&b).unwrap(), &mut session)
+                .unwrap();
+            let p = peer_lot
+                .apply_coop_batch(&peer_session.apply_batch(&b).unwrap(), &mut peer_session)
+                .unwrap();
+            assert_eq!(h.state_fingerprint, p.state_fingerprint);
+            h.command_results
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+        };
+        assert!(step(1, Vec::new()).is_empty());
+        assert_eq!(
+            step(2, vec![(2, answer(40, "Bob")), (1, answer(30, "Ann"))]),
+            [CoopCommandStatus::Applied, CoopCommandStatus::Applied]
+        );
+        let texts = BTreeMap::from([(30, vec!["Ann".to_owned()]), (40, vec!["Bob".to_owned()])]);
+        assert_eq!(host_lot.world().dialogs.texts, texts);
+        assert_eq!(peer_lot.world().dialogs.texts, texts);
+        // The global is untouched until a caller reads its answer.
+        assert_eq!(host_lot.last_dialog_text(), "");
+
+        // A joiner restores both texts from the snapshot, and the
+        // fingerprint holds them: one text changed, it differs.
+        let fingerprint = host_lot.coop_state_fingerprint(&session);
+        let snap = host_lot.coop_snapshot_bytes().expect("snapshot");
+        let mut joiner =
+            synthetic_coop_lot(program.clone(), catalog.clone(), World::empty(), frames());
+        joiner
+            .restore_coop_snapshot_verified(&snap, session.clone(), fingerprint)
+            .expect("restore with the texts");
+        assert_eq!(joiner.world().dialogs.texts, texts);
+        let hash = joiner.coop_world_hash();
+        joiner
+            .world
+            .dialogs
+            .texts
+            .insert(40, vec!["Bea".to_owned()]);
+        assert_ne!(joiner.coop_world_hash(), hash, "the fingerprint holds them");
     }
 
     /// `Command::AnswerNonModalPrompt`: a prompt keeps its identity while

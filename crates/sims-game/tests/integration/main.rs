@@ -13,6 +13,7 @@ mod dialog_timer;
 mod downtown_arrival;
 mod goth;
 mod help;
+mod install_non_modal_dialog;
 mod magic_town_arrival;
 mod native_hotkeys;
 mod neighborhood_shell;

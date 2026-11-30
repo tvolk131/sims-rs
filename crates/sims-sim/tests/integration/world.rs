@@ -164,6 +164,7 @@ fn world() -> World {
                 status: 2,
             }],
             declined: -1,
+            texts: BTreeMap::new(),
         },
         person_ticks: BTreeMap::from([(
             5,
@@ -1232,6 +1233,7 @@ fn without_dialogs_or_person_ticks_the_encoding_is_format_8_and_three_zero_bytes
     world.dialogs = Dialogs {
         records: Vec::new(),
         declined: 0,
+        texts: BTreeMap::new(),
     };
     world.person_ticks.clear();
     *world.neighbors = Neighbors::default();
@@ -1240,6 +1242,66 @@ fn without_dialogs_or_person_ticks_the_encoding_is_format_8_and_three_zero_bytes
     assert_eq!(digest(&bytes), PINNED_8);
 }
 const PINNED_8: &str = "c30d0c3a346a5580c68f56b2e3101730b34a69357685be38a071c7b8f47250e0";
+
+#[test]
+fn a_dialogs_text_is_left_out_of_the_encoding_and_kept_while_its_answer_waits() {
+    // The text a kind-3 answer leaves for its caller is kept beside the
+    // world, not in snapshot format 32.
+    let plain = world();
+    let mut typed = world();
+    let texts = |entries: &[(u16, &[&str])]| -> BTreeMap<u16, Vec<String>> {
+        entries
+            .iter()
+            .map(|(caller, t)| (*caller, t.iter().map(|s| (*s).to_owned()).collect()))
+            .collect()
+    };
+    typed.dialogs.texts = texts(&[(5, &["typed"]), (6, &["other"])]);
+    assert_eq!(typed.encode(), plain.encode());
+    assert_eq!(typed.hash(), plain.hash());
+
+    // Caller 5's record, a text-entry dialog (kind 3), waits with a
+    // first-button answer (status 2); caller 6 has no record, so its text
+    // goes.
+    typed.dialogs.records[0].operands[5] = 3;
+    typed.dialogs.prune_texts();
+    assert_eq!(typed.dialogs.texts, texts(&[(5, &["typed"])]));
+    // A record of the same caller before it, still shown, does not take
+    // the text.
+    let waiting = typed.dialogs.records[0].clone();
+    typed.dialogs.records.insert(
+        0,
+        sims_sim::Dialog {
+            status: 1,
+            ..waiting.clone()
+        },
+    );
+    typed.dialogs.prune_texts();
+    assert_eq!(typed.dialogs.texts, texts(&[(5, &["typed"])]));
+    // That one answered too, before the other: its text goes before.
+    typed.dialogs.records[0].status = 2;
+    typed.dialogs.keep_text(0, "earlier".to_owned());
+    assert_eq!(typed.dialogs.texts, texts(&[(5, &["earlier", "typed"])]));
+    // A record after both, answered: its text goes last.
+    typed.dialogs.records.push(waiting);
+    typed.dialogs.keep_text(2, "later".to_owned());
+    assert_eq!(
+        typed.dialogs.texts,
+        texts(&[(5, &["earlier", "typed", "later"])])
+    );
+    // The caller's reads take them in order, each its own record's.
+    assert_eq!(typed.dialogs.take_text(5).as_deref(), Some("earlier"));
+    typed.dialogs.records.remove(0);
+    assert_eq!(typed.dialogs.take_text(5).as_deref(), Some("typed"));
+    typed.dialogs.records.remove(0);
+    assert_eq!(typed.dialogs.texts, texts(&[(5, &["later"])]));
+    // Once the last is read (done, 5), its text goes too.
+    typed.dialogs.records[0].status = 5;
+    typed.dialogs.prune_texts();
+    assert!(typed.dialogs.texts.is_empty());
+    // A record that holds a text none was kept for reads empty.
+    typed.dialogs.records[0].status = 2;
+    assert_eq!(typed.dialogs.take_text(5).as_deref(), Some(""));
+}
 
 #[test]
 fn encoding_round_trips_bit_for_bit() {

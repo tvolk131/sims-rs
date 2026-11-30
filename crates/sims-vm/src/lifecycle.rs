@@ -1263,6 +1263,10 @@ pub(crate) fn purge_orphaned_person(
     world.indicator_queues.forget(id);
     world.frame_storage.remove(&id);
     world.headlines.remove(&id);
+    // Its dialog records and their texts go with it, as the deletion's do
+    // (`removal.rs`), so an object that reuses the id reads none of them.
+    world.dialogs.records.retain(|r| r.caller != id);
+    world.dialogs.texts.remove(&id);
     world.fires.retain(|&other| other != id);
     world.order.retain(|&other| other != id);
     world.people.retain(|&other| other != id);
@@ -5580,6 +5584,81 @@ mod tests {
             house7_after.step().unwrap();
         }
         save_and_leave_lot(&root, &store, "UserData", &mut house7_after).unwrap();
+    }
+
+    /// #539: a lot vacated with a trip request pending, by an eviction or
+    /// a bulldozing, is saved asking for no trip: the request and the
+    /// frame that asked are gone from the stored bytes, and the lot
+    /// reloads and plays on asking for none.
+    #[test]
+    fn a_vacated_lot_drops_its_pending_trip_request_through_a_reload() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        const HOUSE: u32 = 5;
+        let no_frames = || Frames::parse("none").unwrap();
+        let stored = |store: &NeighborhoodStore| {
+            let bytes = store
+                .load_lot_snapshot("UserData", HOUSE)
+                .unwrap()
+                .unwrap()
+                .saved_lot
+                .expect("a saved lot");
+            Saved::decode(&bytes).expect("decode")
+        };
+        for do_bulldoze in [false, true] {
+            let db = TempDb::new(if do_bulldoze {
+                "vacated-trip-bulldoze"
+            } else {
+                "vacated-trip-evict"
+            });
+            let store = NeighborhoodStore::open(&db.0).unwrap();
+            store
+                .import_directory("UserData", &root.join("UserData"), 0xff)
+                .unwrap();
+            let mut lot = enter_lot(&root, &store, "UserData", HOUSE, &[3], no_frames()).unwrap();
+            let caller = lot.world.people[0];
+            let trip = sims_sim::TripRequest {
+                house: 21,
+                leader_guid: lot.world.objects[&caller].guid,
+                family: 0,
+                caller,
+                saved: Vec::new(),
+            };
+            lot.set_trip_request(Some(trip.clone()));
+            lot.world.trip_request_tail = Some(sims_sim::TripTail {
+                depth: 1,
+                tree: lot.world.objects[&caller].stack[0].tree,
+            });
+            save_and_leave_lot(&root, &store, "UserData", &mut lot).unwrap();
+            // A save keeps a pending request (`Saved` format 12).
+            let before = stored(&store);
+            assert_eq!(before.world.trip_request.as_ref(), Some(&trip));
+            assert_eq!(before.trip_request.as_ref(), Some(&trip));
+            assert!(before.world.trip_request_tail.is_some());
+
+            if do_bulldoze {
+                bulldoze(&root, &store, "UserData", HOUSE).unwrap();
+            } else {
+                evict(&root, &store, "UserData", HOUSE).unwrap();
+            }
+            let after = stored(&store);
+            assert_eq!(after.world.trip_request, None);
+            assert_eq!(after.world.trip_request_tail, None);
+            assert_eq!(after.trip_request, None);
+            assert_eq!(after.trip_request_tail, None);
+
+            let mut reloaded =
+                enter_lot(&root, &store, "UserData", HOUSE, &[3], no_frames()).unwrap();
+            assert_eq!(reloaded.world.trip_request, None);
+            assert_eq!(reloaded.world.trip_request_tail, None);
+            for _ in 0..30 {
+                reloaded.step().unwrap();
+            }
+            assert_eq!(reloaded.world.trip_request, None, "nothing asks again");
+            save_and_leave_lot(&root, &store, "UserData", &mut reloaded).unwrap();
+            assert_eq!(stored(&store).world.trip_request, None);
+        }
     }
 
     #[test]

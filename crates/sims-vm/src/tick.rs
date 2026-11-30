@@ -1433,6 +1433,11 @@ impl Interpreter<'_> {
                     } else {
                         FIRST
                     };
+                    // A text-entry dialog so answered keeps an empty text
+                    // at its own place in its caller's list.
+                    if record.holds_text() {
+                        world.dialogs.keep_text(index, String::new());
+                    }
                     update.errors.push(ScriptError {
                         tick: world.ticks,
                         object: caller,
@@ -1479,14 +1484,17 @@ impl Interpreter<'_> {
             } else {
                 answer.status
             };
+            let caller = record.caller;
             if record.operands[5] & 0x7f == 3 {
                 let text = answer.text.unwrap_or_default();
-                if let Some(slot) = self.dialog_text {
-                    *slot.borrow_mut() = text.clone();
+                // The record keeps it until its caller reads the answer
+                // (`sims_sim::Dialogs::texts`).
+                if record.status == FIRST {
+                    world.dialogs.keep_text(index, text.clone());
                 }
                 update.dialog_text = Some(text);
             }
-            update.answered.push((record.caller, answer.status));
+            update.answered.push((caller, answer.status));
         }
         self.end_of_update_special_panels(world, player, update)?;
         if partial
@@ -1651,6 +1659,9 @@ impl Interpreter<'_> {
                 world.neighbors.relationships_changed = false;
             }
         }
+        // A text goes with its record: read, closed, or removed with its
+        // caller above.
+        world.dialogs.prune_texts();
         let lot = global(world, LOT)?;
         let reselect = match selected(world) {
             // `0x445501` (`0x4455e8..0x4456e3`): when the active family

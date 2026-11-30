@@ -8519,6 +8519,10 @@ fn strip_person_for_travel_deferred(
     world.indicator_queues.forget(id);
     world.frame_storage.remove(&id);
     world.headlines.remove(&id);
+    // Its dialog records and their texts go with it, as the deletion's do
+    // (`removal.rs`), so an object that reuses the id reads none of them.
+    world.dialogs.records.retain(|r| r.caller != id);
+    world.dialogs.texts.remove(&id);
     world.fires.retain(|&other| other != id);
     world.order.retain(|&other| other != id);
     world.people.retain(|&other| other != id);

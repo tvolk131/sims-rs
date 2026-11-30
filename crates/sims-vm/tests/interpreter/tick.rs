@@ -174,6 +174,135 @@ fn a_text_entry_dialog_captures_entered_text_and_takes_true_branch() {
     assert_eq!(fx.lamp().data[0], 1);
 }
 
+/// Two text-entry dialogs asked in the same tick keep their own text
+/// until each caller reads its answer (`0x451a6b..0x451a85` copies the
+/// record's +0x44 to the global the game reads): the lamp held back from
+/// the next tick still gets its own text, not the one read after it.
+#[test]
+fn two_text_entry_dialogs_each_deliver_their_own_text() {
+    const OTHER: u16 = 3;
+    let mut fx = lot(asking(3, 0));
+    fx.add_object(OTHER).registry_word = Some(0x0001_ffff);
+    fx.world.objects.get_mut(&OTHER).unwrap().data[25] = 0;
+    fx.thread(OTHER, 4096, &[5, 0, 0, 0]);
+    let mut player = Answers::replay(&[
+        Answer {
+            status: 2,
+            bitmap_id: None,
+            text: Some("Ann".into()),
+        },
+        Answer {
+            status: 2,
+            bitmap_id: None,
+            text: Some("Bob".into()),
+        },
+    ]);
+    let slot = RefCell::new(String::new());
+    let tuning = tuning();
+    let step = |fx: &mut Fixture, player: &mut Answers| {
+        let mut interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.dialog_text = Some(&slot);
+        interpreter
+            .lot_update(&mut fx.world, &tuning, player)
+            .unwrap()
+    };
+    let first = step(&mut fx, &mut player);
+    assert_eq!(first.answered, [(LAMP, 2), (OTHER, 2)]);
+    assert_eq!(
+        fx.world.dialogs.texts,
+        BTreeMap::from([
+            (LAMP, vec!["Ann".to_owned()]),
+            (OTHER, vec!["Bob".to_owned()])
+        ])
+    );
+    assert_eq!(*slot.borrow(), "", "not read until a caller reads it");
+
+    // Only the lamp runs: it reads its own text; the other's waits.
+    fx.world
+        .objects
+        .get_mut(&OTHER)
+        .unwrap()
+        .set_flags(1, false);
+    step(&mut fx, &mut player);
+    assert_eq!(fx.lamp().data[0], 1);
+    assert_eq!(*slot.borrow(), "Ann");
+    assert_eq!(
+        fx.world.dialogs.texts,
+        BTreeMap::from([(OTHER, vec!["Bob".to_owned()])])
+    );
+
+    // Then the other reads its own.
+    fx.world.objects.get_mut(&OTHER).unwrap().set_flags(1, true);
+    step(&mut fx, &mut player);
+    assert_eq!(fx.world.objects[&OTHER].data[0], 1);
+    assert_eq!(*slot.borrow(), "Bob");
+    assert!(fx.world.dialogs.texts.is_empty());
+    assert!(fx.world.dialogs.records.is_empty());
+}
+
+/// One caller can hold two answered text-entry records: a caller whose
+/// first record is a shown inform closes it and makes a new record
+/// (0x44435c finds no record), so a caller that posted two informs and
+/// then asks a text-entry dialog makes one record per inform it closes.
+/// Both answered, its reads take the first record's text first, as the
+/// original's read of the caller's first record does.
+#[test]
+fn one_caller_with_two_answered_text_records_reads_them_in_order() {
+    let mut fx = lot(asking(3, 0));
+    let record = Dialog {
+        caller: LAMP,
+        operands: dialog(3, 0),
+        status: 0,
+    };
+    fx.world.dialogs.records = vec![record.clone(), record];
+    let mut player = Answers::replay(&[
+        Answer {
+            status: 2,
+            bitmap_id: None,
+            text: Some("A".into()),
+        },
+        Answer {
+            status: 2,
+            bitmap_id: None,
+            text: Some("B".into()),
+        },
+    ]);
+    let slot = RefCell::new(String::new());
+    let tuning = tuning();
+    let step = |fx: &mut Fixture, player: &mut Answers| {
+        let mut interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+        interpreter.dialog_text = Some(&slot);
+        interpreter
+            .lot_update(&mut fx.world, &tuning, player)
+            .unwrap()
+    };
+    let first = step(&mut fx, &mut player);
+    assert_eq!(first.answered, [(LAMP, 2), (LAMP, 2)]);
+    assert_eq!(
+        fx.world.dialogs.texts,
+        BTreeMap::from([(LAMP, vec!["A".to_owned(), "B".to_owned()])])
+    );
+
+    // The first read takes the first record's text; the second's waits.
+    step(&mut fx, &mut player);
+    assert_eq!(fx.lamp().data[0], 1);
+    assert_eq!(*slot.borrow(), "A");
+    assert_eq!(
+        fx.world.dialogs.texts,
+        BTreeMap::from([(LAMP, vec!["B".to_owned()])])
+    );
+
+    // Woken from its Sleep and run again, its next read takes the
+    // second's.
+    fx.thread(LAMP, 4096, &[5, 0, 0, 0]);
+    fx.lamp_mut().set_countdown(-1);
+    fx.lamp_mut().data[0] = 0;
+    step(&mut fx, &mut player);
+    assert_eq!(fx.lamp().data[0], 1);
+    assert_eq!(*slot.borrow(), "B");
+    assert!(fx.world.dialogs.texts.is_empty());
+}
+
 #[test]
 fn a_three_button_dialog_writes_its_temp() {
     for (answer, data, temp) in [(2, 1, 9), (3, 2, 0), (4, 2, 1)] {
@@ -3047,6 +3176,49 @@ fn play_mode_non_modal_choice_dialog_advances_caller_on_next_tick() {
     assert!(u2.errors.is_empty(), "{:?}", u2.errors);
     assert_eq!(fx.lamp().temps[0], 42);
     assert!(fx.world.dialogs.records.is_empty());
+}
+
+/// Play mode answers a non-modal text-entry dialog at once with an empty
+/// text, kept at its own record's place: a modal text-entry dialog of the
+/// same caller ahead of it keeps the text typed into it, read first.
+#[test]
+fn play_mode_keeps_an_empty_text_for_a_non_modal_text_entry_after_a_modal_one() {
+    let mut fx = lot(asking(3, 0));
+    let mut non_modal = dialog(3, 0);
+    non_modal[7] |= 0x80;
+    fx.world.dialogs.records = vec![
+        Dialog {
+            caller: LAMP,
+            operands: dialog(3, 0),
+            status: 0,
+        },
+        Dialog {
+            caller: LAMP,
+            operands: non_modal,
+            status: 0,
+        },
+    ];
+    let mut player = Answers::replay(&[Answer {
+        status: 2,
+        bitmap_id: None,
+        text: Some("first".into()),
+    }]);
+    let tuning = tuning();
+    let interpreter = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let u = interpreter
+        .lot_update_with(
+            &mut fx.world,
+            &tuning,
+            &mut player,
+            Some(&mut Play::default()),
+        )
+        .expect("play mode carries on");
+    assert_eq!(u.errors.len(), 1, "the non-modal one is not presented");
+    assert_eq!(
+        fx.world.dialogs.texts,
+        BTreeMap::from([(LAMP, vec!["first".to_owned(), String::new()])])
+    );
+    assert_eq!(fx.world.dialogs.take_text(LAMP).as_deref(), Some("first"));
 }
 
 /// Play mode with `SpecialPanels::present_non_modal` set and no co-op, as

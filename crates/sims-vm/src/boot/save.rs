@@ -33,16 +33,16 @@ use sims_sim::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Earliest [`Saved::encode`] layout version supported by the explicit forward
-/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 13`).
+/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 14`).
 pub const MIN_FORMAT: u32 = 6;
 
 /// The version of [`Saved::encode`]'s layout: the fields of [`Saved`],
 /// their order and their types (postcard is not self-describing). Bump it
 /// in the commit that changes any of them. The world inside is versioned
 /// by [`sims_sim::SNAPSHOT_FORMAT`], which is written too. Formats in
-/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=13`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
+/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=14`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
 /// are upgraded deterministically through [`SAVED_MIGRATIONS`]; older (`< 6`),
-/// future (`> 13`), or mismatched world-format saves are refused cleanly. Layout 2
+/// future (`> 14`), or mismatched world-format saves are refused cleanly. Layout 2
 /// keeps each pending dialog answer's bitmap ID ([`crate::Answer`]); layout 3
 /// kept the pre-resolved house view centre; layout 4 keeps the house file's saved
 /// floor rotation baseline (`HOUS 0` `camera_direction & 3`); layout 5
@@ -67,14 +67,16 @@ pub const MIN_FORMAT: u32 = 6;
 /// departure goes on to the same trip, with the same tail; layout 13
 /// keeps the highest object ID freed since the load
 /// (`World::highest_freed`), the length of the registry's table of objects
-/// a scheduler pass runs to.
+/// a scheduler pass runs to; layout 14 keeps the text of each text-entry
+/// dialog answered and not yet read by its caller
+/// (`sims_sim::Dialogs::texts`).
 ///
 /// **A new format also bumps `sims_net::PROTOCOL_VERSION`.** A co-op host
 /// sends the lot as a [`Saved`], so a joiner on an older format would
 /// reject it after the handshake; the protocol bump turns it away at the
 /// handshake with a message instead. The same holds for a change to what
 /// the co-op world fingerprint covers (`crate::coop`).
-pub const FORMAT: u32 = 13;
+pub const FORMAT: u32 = 14;
 
 /// Historical `Answers` layout in [`Saved`] format 6 (before `choices_after`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -625,7 +627,7 @@ struct SavedV12 {
 /// table is as long as its highest object ID (`World::highest_freed`).
 fn migrate_v12_to_v13(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
     let v12: SavedV12 = decode_postcard_exact(record, 12, body)?;
-    let v13 = Saved {
+    let v13 = SavedV13 {
         world: v12.world,
         ticks: v12.ticks,
         start: v12.start,
@@ -670,6 +672,115 @@ fn migrate_v12_to_v13(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         record: record.to_owned(),
         from: 12,
         to: 13,
+        detail: error.to_string(),
+    })
+}
+
+/// Historical [`Saved`] layout 13 (before format-14 `dialog_texts`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedV13 {
+    world: World,
+    ticks: u32,
+    start: u32,
+    answers: Answers,
+    fresh: BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: [u8; 32],
+    view_centre: Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: String,
+    character_names: BTreeMap<u32, String>,
+    lot_name: String,
+    lot_description: String,
+    deletion_epoch: u64,
+    generated_portrait_2002: BTreeSet<PortraitFile>,
+    made_portrait_head: BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: BTreeSet<u32>,
+    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: BTreeSet<u16>,
+    scratch_ptr_set_to_next: BTreeSet<u16>,
+    scratch_ptr_expression: BTreeSet<u16>,
+    scratch_ptr_arg_slot: BTreeSet<u16>,
+    runtime_added_suits: Vec<String>,
+    suit_scan_cache: Option<Vec<String>>,
+    special_panels: SpecialPanels,
+    special_panel_responses: VecDeque<SpecialPanelResponse>,
+    family_flags: Option<BTreeMap<i32, u32>>,
+    indicator_queues: sims_sim::IndicatorQueues,
+    trip_request: Option<sims_sim::TripRequest>,
+    trip_request_tail: Option<sims_sim::TripTail>,
+    highest_freed: u16,
+}
+/// A layout-13 save kept the text of a text-entry dialog (kind 3) in the
+/// lot's global as the answer came, before its caller read it. Each record
+/// still waiting for its caller to read a first-button answer
+/// ([`sims_sim::Dialog::holds_text`]) gets that text, so its caller reads
+/// what it would have.
+fn migrate_v13_to_v14(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
+    let v13: SavedV13 = decode_postcard_exact(record, 13, body)?;
+    let mut dialog_texts: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+    for dialog in &v13.world.dialogs.records {
+        if dialog.holds_text() {
+            dialog_texts
+                .entry(dialog.caller)
+                .or_default()
+                .push(v13.last_dialog_text.clone());
+        }
+    }
+    let v14 = Saved {
+        world: v13.world,
+        ticks: v13.ticks,
+        start: v13.start,
+        answers: v13.answers,
+        fresh: v13.fresh,
+        view_rotation: v13.view_rotation,
+        answered: v13.answered,
+        house: v13.house,
+        family: v13.family,
+        loaded: v13.loaded,
+        view_centre: v13.view_centre,
+        floor_rotation: v13.floor_rotation,
+        replay_view: v13.replay_view,
+        last_dialog_text: v13.last_dialog_text,
+        character_names: v13.character_names,
+        lot_name: v13.lot_name,
+        lot_description: v13.lot_description,
+        deletion_epoch: v13.deletion_epoch,
+        generated_portrait_2002: v13.generated_portrait_2002,
+        made_portrait_head: v13.made_portrait_head,
+        ambiguous_portraits: v13.ambiguous_portraits,
+        loaded_indexed_skeletons: v13.loaded_indexed_skeletons,
+        loaded_indexed_suits: v13.loaded_indexed_suits,
+        loaded_indexed_suit_bones: v13.loaded_indexed_suit_bones,
+        made_outfits: v13.made_outfits,
+        person_outfits: v13.person_outfits,
+        scratch_ptr_set: v13.scratch_ptr_set,
+        scratch_ptr_set_to_next: v13.scratch_ptr_set_to_next,
+        scratch_ptr_expression: v13.scratch_ptr_expression,
+        scratch_ptr_arg_slot: v13.scratch_ptr_arg_slot,
+        runtime_added_suits: v13.runtime_added_suits,
+        suit_scan_cache: v13.suit_scan_cache,
+        special_panels: v13.special_panels,
+        special_panel_responses: v13.special_panel_responses,
+        family_flags: v13.family_flags,
+        indicator_queues: v13.indicator_queues,
+        trip_request: v13.trip_request,
+        trip_request_tail: v13.trip_request_tail,
+        highest_freed: v13.highest_freed,
+        dialog_texts,
+    };
+    postcard::to_allocvec(&v14).map_err(|error| MigrationError::StepFailed {
+        record: record.to_owned(),
+        from: 13,
+        to: 14,
         detail: error.to_string(),
     })
 }
@@ -722,10 +833,16 @@ static SAVED_STEPS: &[MigrationStep] = &[
         description: "add format-13 World::highest_freed (0: the table as long as the highest ID held)",
         apply: migrate_v12_to_v13,
     },
+    MigrationStep {
+        from: 13,
+        to: 14,
+        description: "add format-14 World::dialogs texts (a waiting kind-3 answer takes the last text)",
+        apply: migrate_v13_to_v14,
+    },
 ];
 
 /// Registered forward schema migration chain for [`Saved`] (`v6 -> v7 -> v8 -> v9 ->
-/// v10 -> v11 -> v12 -> v13`).
+/// v10 -> v11 -> v12 -> v13 -> v14`).
 ///
 /// Expects bytes framed with `[layout: u32 LE][postcard body]` (i.e. after
 /// verifying the 4-byte `world_format == sims_sim::SNAPSHOT_FORMAT` header).
@@ -813,6 +930,10 @@ pub struct Saved {
     /// registry's table of objects keeps a freed slot, and a scheduler
     /// pass runs to the table's length.
     pub(crate) highest_freed: u16,
+    /// Format 14 on: the text of each text-entry dialog (kind 3) answered
+    /// and not yet read by its caller (`sims_sim::Dialogs::texts`),
+    /// omitted from [`World::encode`].
+    pub(crate) dialog_texts: BTreeMap<u16, Vec<String>>,
 }
 
 /// Why a lot could not be saved or restored.
@@ -887,6 +1008,14 @@ impl Saved {
         self.world.trip_request_tail = None;
     }
 
+    /// Forgets every unread text-entry text (`sims_sim::Dialogs::texts`),
+    /// for a save whose world was replaced by one that came without them:
+    /// each record that holds one then reads an empty text.
+    pub fn forget_dialog_texts(&mut self) {
+        self.dialog_texts.clear();
+        self.world.dialogs.texts.clear();
+    }
+
     /// Save Card lot name (`0x50e1f8..0x50e42c`).
     pub fn lot_name(&self) -> &str {
         &self.lot_name
@@ -959,11 +1088,15 @@ impl Saved {
         self.world.trip_request = self.trip_request.clone();
         self.world.trip_request_tail = self.trip_request_tail;
         self.world.highest_freed = self.highest_freed;
+        self.world.dialogs.texts = self.dialog_texts.clone();
+        // One text per record that holds one, whatever the bytes held.
+        self.world.dialogs.prune_texts();
+        self.dialog_texts = self.world.dialogs.texts.clone();
         self.world.mark_all_frame_storage_dirty();
     }
 
     /// Reads [`Saved::encode`]'s bytes, deterministically migrating supported
-    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13`) forward
+    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14`) forward
     /// through [`SAVED_MIGRATIONS`]. Truncated payloads, trailing bytes,
     /// unsupported layout versions, and mismatched world formats are refused.
     pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -1216,6 +1349,9 @@ impl Lot {
         let trip_request = world.trip_request.clone();
         let trip_request_tail = world.trip_request_tail;
         let highest_freed = world.highest_freed;
+        // Only the texts of the records saved (some may have gone above).
+        world.dialogs.prune_texts();
+        let dialog_texts = world.dialogs.texts.clone();
         Ok(Saved {
             world,
             ticks: self.ticks,
@@ -1256,6 +1392,7 @@ impl Lot {
             trip_request,
             trip_request_tail,
             highest_freed,
+            dialog_texts,
         })
     }
 
@@ -1409,6 +1546,7 @@ mod tests {
             trip_request: None,
             trip_request_tail: None,
             highest_freed: 0,
+            dialog_texts: BTreeMap::new(),
         };
         let bytes = saved.encode();
         let decoded = Saved::decode(&bytes).unwrap();
@@ -1541,11 +1679,11 @@ mod tests {
             Err(SaveError::Format(_))
         ));
 
-        // Migrating decode upgrades 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 deterministically.
+        // Migrating decode upgrades 6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 deterministically.
         let (migrated_v6, report_v6) = Saved::decode_with_report(&bytes_v6_replay).unwrap();
         assert_eq!(report_v6.original_version, 6);
         assert_eq!(report_v6.final_version, FORMAT);
-        assert_eq!(report_v6.steps_applied, 7);
+        assert_eq!(report_v6.steps_applied, 8);
         assert!(report_v6.was_migrated());
         assert_eq!(migrated_v6.ticks, 123);
         assert_eq!(migrated_v6.start, 10);
@@ -1618,7 +1756,7 @@ mod tests {
         let (migrated_v7, report_v7) = Saved::decode_with_report(&bytes_v7).unwrap();
         assert_eq!(report_v7.original_version, 7);
         assert_eq!(report_v7.final_version, FORMAT);
-        assert_eq!(report_v7.steps_applied, 6);
+        assert_eq!(report_v7.steps_applied, 7);
         assert_eq!(migrated_v7.answers, v7_answers);
         assert_eq!(migrated_v7.deletion_epoch, 19);
         assert_eq!(migrated_v7.lot_name(), "7 Sim Lane");
@@ -1652,7 +1790,7 @@ mod tests {
         let direct_v6 = SAVED_MIGRATIONS.migrate_bytes("test", &raw_v6).unwrap();
         assert_eq!(direct_v6.original_version, 6);
         assert_eq!(direct_v6.final_version, FORMAT);
-        assert_eq!(direct_v6.steps_applied, 7);
+        assert_eq!(direct_v6.steps_applied, 8);
 
         let mut raw_v8 = FORMAT.to_le_bytes().to_vec();
         raw_v8.extend_from_slice(&canonical_v8[8..]);
@@ -1729,8 +1867,8 @@ mod tests {
 
         let (dec_v6, rep_v6) = Saved::decode_with_report(&v6_bytes).unwrap();
         let (dec_v7, rep_v7) = Saved::decode_with_report(&v7_bytes).unwrap();
-        assert_eq!(rep_v6.steps_applied, 7);
-        assert_eq!(rep_v7.steps_applied, 6);
+        assert_eq!(rep_v6.steps_applied, 8);
+        assert_eq!(rep_v7.steps_applied, 7);
 
         let mut from_v6 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
         let mut from_v7 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
@@ -1826,7 +1964,7 @@ mod tests {
         let (dec6, rep6) = Saved::decode_with_report(&raw_2ddea688).unwrap();
         assert_eq!(rep6.original_version, 6);
         assert_eq!(rep6.final_version, FORMAT);
-        assert_eq!(rep6.steps_applied, 7);
+        assert_eq!(rep6.steps_applied, 8);
         assert_eq!(dec6.ticks, 777);
         assert_eq!(dec6.start, 33);
         assert_eq!(
@@ -1891,7 +2029,7 @@ mod tests {
         let (dec7, rep7) = Saved::decode_with_report(&raw_50106efb).unwrap();
         assert_eq!(rep7.original_version, 7);
         assert_eq!(rep7.final_version, FORMAT);
-        assert_eq!(rep7.steps_applied, 6);
+        assert_eq!(rep7.steps_applied, 7);
         let mut expected_ans7 = Answers::replay(&[Answer::from(2)]);
         expected_ans7.extend_choices_after(&[3, 4]);
         assert_eq!(dec7.ticks, 888);
@@ -1947,7 +2085,7 @@ mod tests {
         let (mut dec8, rep8) = Saved::decode_with_report(&raw_v8).unwrap();
         assert_eq!(rep8.original_version, 8);
         assert_eq!(rep8.final_version, FORMAT);
-        assert_eq!(rep8.steps_applied, 5);
+        assert_eq!(rep8.steps_applied, 6);
         assert_eq!(dec8.ticks, 999);
         assert_eq!(dec8.deletion_epoch, 77);
         assert_eq!(dec8.special_panels, SpecialPanels::default());
@@ -2045,7 +2183,7 @@ mod tests {
         let (from10, rep) = Saved::decode_with_report(&raw_v10).unwrap();
         assert_eq!(rep.original_version, 10);
         assert_eq!(rep.final_version, FORMAT);
-        assert_eq!(rep.steps_applied, 3);
+        assert_eq!(rep.steps_applied, 4);
         assert_eq!(from10.world.hash(), with_stars.hash());
         assert_eq!(from10.world.family_flags, dec10.world.family_flags);
         assert_eq!(from10.special_panels, dec10.special_panels);
@@ -2164,7 +2302,7 @@ mod tests {
         let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (11, FORMAT, 2)
+            (11, FORMAT, 3)
         );
         assert_eq!(
             (from11.trip_request, from11.trip_request_tail),
@@ -2178,6 +2316,112 @@ mod tests {
         assert_eq!(from11.world.hash(), hash);
         // A truncated layout-11 body is refused, not read as layout 12.
         assert!(Saved::decode(&raw_v11[..raw_v11.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn format_14_keeps_each_dialogs_text_and_13_gives_a_waiting_one_the_last() {
+        // Two text-entry dialogs answered with their button (status 2),
+        // one that only informs, and one still shown.
+        let record = |caller, flags, status| sims_sim::Dialog {
+            caller,
+            operands: [0, 0, 0, 0, 0, 3, 0, flags],
+            status,
+        };
+        let mut world = World::empty();
+        world.dialogs.records = vec![
+            record(10, 0x80, 2),
+            record(11, 0x80, 2),
+            record(12, 0x81, 5),
+            record(13, 0x80, 1),
+        ];
+        world.dialogs.texts = BTreeMap::from([
+            (10, vec!["first".to_owned()]),
+            (11, vec!["second".to_owned()]),
+        ]);
+        let mut saved = bare_saved(world);
+        saved.dialog_texts = saved.world.dialogs.texts.clone();
+        saved.last_dialog_text = "read before".to_owned();
+        let hash = saved.world.hash();
+
+        let back = Saved::decode_strict(&saved.encode()).unwrap();
+        assert_eq!(back.dialog_texts, saved.dialog_texts);
+        assert_eq!(back.world.dialogs.texts, saved.dialog_texts);
+        assert_eq!(back.last_dialog_text, "read before");
+        assert_eq!(
+            back.world.hash(),
+            hash,
+            "the texts are not in the world bytes"
+        );
+        // A world spliced in without its texts forgets the lot's: its
+        // records that hold one read an empty text.
+        let mut forgot = Saved::decode_strict(&saved.encode()).unwrap();
+        forgot.forget_dialog_texts();
+        let forgot = Saved::decode_strict(&forgot.encode()).unwrap();
+        assert!(forgot.dialog_texts.is_empty());
+        assert!(forgot.world.dialogs.texts.is_empty());
+        assert_eq!(forgot.world.hash(), hash);
+
+        // A layout-13 record kept one text, the lot's: each record still
+        // waiting for its caller gets it, as its caller would have read.
+        let v13 = SavedV13 {
+            world: saved.world.clone(),
+            ticks: saved.ticks,
+            start: saved.start,
+            answers: saved.answers.clone(),
+            fresh: saved.fresh.clone(),
+            view_rotation: saved.view_rotation,
+            answered: saved.answered,
+            house: saved.house,
+            family: saved.family,
+            loaded: saved.loaded,
+            view_centre: saved.view_centre,
+            floor_rotation: saved.floor_rotation,
+            replay_view: saved.replay_view,
+            last_dialog_text: saved.last_dialog_text.clone(),
+            character_names: saved.character_names.clone(),
+            lot_name: saved.lot_name.clone(),
+            lot_description: saved.lot_description.clone(),
+            deletion_epoch: saved.deletion_epoch,
+            generated_portrait_2002: saved.generated_portrait_2002.clone(),
+            made_portrait_head: saved.made_portrait_head.clone(),
+            ambiguous_portraits: saved.ambiguous_portraits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
+            made_outfits: saved.made_outfits.clone(),
+            person_outfits: saved.person_outfits.clone(),
+            scratch_ptr_set: saved.scratch_ptr_set.clone(),
+            scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
+            scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
+            scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
+            runtime_added_suits: saved.runtime_added_suits.clone(),
+            suit_scan_cache: saved.suit_scan_cache.clone(),
+            special_panels: saved.special_panels.clone(),
+            special_panel_responses: saved.special_panel_responses.clone(),
+            family_flags: saved.family_flags.clone(),
+            indicator_queues: saved.indicator_queues.clone(),
+            trip_request: saved.trip_request.clone(),
+            trip_request_tail: saved.trip_request_tail,
+            highest_freed: saved.highest_freed,
+        };
+        let mut raw_v13 = Vec::new();
+        raw_v13.extend_from_slice(&13u32.to_le_bytes());
+        raw_v13.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+        raw_v13.extend_from_slice(&postcard::to_allocvec(&v13).unwrap());
+        let (from13, rep) = Saved::decode_with_report(&raw_v13).unwrap();
+        assert_eq!(
+            (rep.original_version, rep.final_version, rep.steps_applied),
+            (13, FORMAT, 1)
+        );
+        let last = BTreeMap::from([
+            (10, vec!["read before".to_owned()]),
+            (11, vec!["read before".to_owned()]),
+        ]);
+        assert_eq!(from13.dialog_texts, last);
+        assert_eq!(from13.world.dialogs.texts, last);
+        assert_eq!(from13.world.hash(), hash);
+        // A truncated layout-13 body is refused, not read as layout 14.
+        assert!(Saved::decode(&raw_v13[..raw_v13.len() - 1]).is_err());
     }
 
     #[test]
@@ -2260,6 +2504,7 @@ mod tests {
             trip_request: None,
             trip_request_tail: None,
             highest_freed: 0,
+            dialog_texts: BTreeMap::new(),
         }
     }
 }

@@ -602,6 +602,10 @@ impl NeighborhoodShell {
                 // snapshot's own (`World::encode_snapshot`).
                 let mut spliced = Saved::decode(&spliced).map_err(|e| e.to_string())?;
                 spliced.set_indicator_queues(queues);
+                // Nor the base lot's unread text-entry texts, which belong
+                // to its records: the snapshot kept none, so each of its
+                // records that holds one reads an empty text.
+                spliced.forget_dialog_texts();
                 let spliced = spliced.encode();
                 (spliced, Some(loaded.metadata.sim_tick))
             }
