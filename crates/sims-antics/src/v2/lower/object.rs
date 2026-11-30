@@ -106,7 +106,7 @@ fn lower_object_with(
     let mut slot_order: Vec<String> = Vec::new();
 
     let mut strings: BTreeMap<u16, StringsDecl> = BTreeMap::new();
-    let mut string_names: BTreeMap<String, u16> = BTreeMap::new();
+    let mut string_const_tables: BTreeMap<String, u16> = BTreeMap::new();
 
     let mut init_blocks: Vec<OwnedStmtBlock> = Vec::new();
     let mut init_pinned_id: Option<u16> = None;
@@ -207,7 +207,9 @@ fn lower_object_with(
         for member in members {
             match member {
                 ObjectMember::Const(c) => {
-                    if !seen_consts_here.insert(c.name.clone()) {
+                    if !seen_consts_here.insert(c.name.clone())
+                        || string_const_tables.contains_key(&c.name)
+                    {
                         return Err(Error::at(c.span, format!("duplicate const '{}'", c.name)));
                     }
                     local_consts.insert(c.name.clone(), c.value);
@@ -369,14 +371,13 @@ fn lower_object_with(
                             format!("duplicate strings table id {}", st.id),
                         ));
                     }
-                    for (espan, ename, _) in &st.entries {
-                        if string_names.insert(ename.clone(), st.id).is_some() {
-                            return Err(Error::at(
-                                *espan,
-                                format!("duplicate string entry name '{ename}'"),
-                            ));
-                        }
+                    if !seen_consts_here.insert(st.name.clone())
+                        || string_const_tables.contains_key(&st.name)
+                        || local_consts.contains_key(&st.name)
+                    {
+                        return Err(Error::at(st.span, format!("duplicate const '{}'", st.name)));
                     }
+                    string_const_tables.insert(st.name.clone(), st.id);
                     strings.insert(st.id, st.clone());
                 }
                 ObjectMember::Enum(e) => {
@@ -1031,7 +1032,7 @@ fn lower_object_with(
         sounds,
         slots,
         strings,
-        string_names,
+        string_const_tables,
         dialog_strings,
         inherit_calls: RefCell::default(),
         text_reads,

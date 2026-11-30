@@ -124,8 +124,8 @@ object "Fable Polish Flags" {
         if !self.flags.contains(ObjectFlags::Passable) {
             temp[1] = 1;
         }
-        temp[2] flag_set 3;
-        if temp[3] flag_test 2 {
+        temp[2].set_bit(3);
+        if temp[3].has_bit(2) {
             temp[4] = 1;
         }
     }
@@ -139,37 +139,33 @@ object "Fable Polish Flags" {
                 "self.flags.clear(ObjectFlags::NotSolid);",
                 "if self.flags.contains(ObjectFlags::InUse) {",
                 "if !self.flags.contains(ObjectFlags::Passable) {",
-                // A bit number on an untyped cell keeps the operator.
-                "temp[2] flag_set 3;",
-                "temp[3] flag_test 2",
+                // A bit number on an untyped cell keeps `.set_bit` / `.has_bit`.
+                "temp[2].set_bit(3);",
+                "temp[3].has_bit(2)",
             ],
         );
         lacks(
             &lifted,
-            &[
-                "flag_set ObjectFlags",
-                "flag_clear",
-                "flag_test ObjectFlags",
-            ],
+            &["set_bit(ObjectFlags", "clear_bit(", "has_bit(ObjectFlags"],
         );
         same_bytes_as(
             &lifted,
             &[
                 (
                     "self.flags.set(ObjectFlags::InTheWay);",
-                    "self.flags flag_set ObjectFlags::InTheWay;",
+                    "self.flags.set_bit(ObjectFlags::InTheWay);",
                 ),
                 (
                     "self.flags.clear(ObjectFlags::NotSolid);",
-                    "self.flags flag_clear ObjectFlags::NotSolid;",
+                    "self.flags.clear_bit(ObjectFlags::NotSolid);",
                 ),
                 (
                     "self.flags.contains(ObjectFlags::InUse)",
-                    "self.flags flag_test ObjectFlags::InUse",
+                    "self.flags.has_bit(ObjectFlags::InUse)",
                 ),
                 (
                     "!self.flags.contains(ObjectFlags::Passable)",
-                    "!(self.flags flag_test ObjectFlags::Passable)",
+                    "!self.flags.has_bit(ObjectFlags::Passable)",
                 ),
             ],
         );

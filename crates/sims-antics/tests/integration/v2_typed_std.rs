@@ -82,7 +82,7 @@ fn from_raw_and_as_i16_cost_nothing() {
             "let d: Direction = Direction::from_raw(self.n); \
              self.n = d as i16; \
              let w = WallPlacement::from_raw(self.n); \
-             if w flag_test WallPlacement::NoCorner { self.n = 1; }",
+             if w.has_bit(WallPlacement::NoCorner) { self.n = 1; }",
         ),
     );
     expect_lines(
@@ -174,9 +174,9 @@ fn typed_engine_fields_lower_to_their_words() {
             "self.facing = Direction::South; \
              self.n = self.weight + self.support_strength; \
              self.n = self.value + self.category; \
-             if self.flags2 flag_test ObjectFlags2::LightSource { self.n = 1; } \
-             self.buy_flags flag_clear BuyFlags::CanSell; \
-             self.wall_placement flag_set WallPlacement::NeedsCorner; \
+             if self.flags2.has_bit(ObjectFlags2::LightSource) { self.n = 1; } \
+             self.buy_flags.clear_bit(BuyFlags::CanSell); \
+             self.wall_placement.set_bit(WallPlacement::NeedsCorner); \
              stack_obj = self.container; \
              match sim.gender_kind { PersonKind::Female => { self.n = 2; } _ => {} } \
              sim.date_partner = 0; \
@@ -252,11 +252,11 @@ fn engine_flag_words_keep_their_numeric_spellings() {
         "numeric.antics",
         &sim_tree(
             "",
-            "self.wall_placement flag_set 3; \
+            "self.wall_placement.set_bit(3); \
              self.wall_placement = 5; \
              self.n = self.wall_placement; \
              self.n = self.wall_placement & 4; \
-             if self.wall_placement flag_test 2 { self.n = 1; }",
+             if self.wall_placement.has_bit(2) { self.n = 1; }",
         ),
     );
     expect_lines(
@@ -277,9 +277,9 @@ fn an_i16_word_takes_a_typed_single_flag() {
         "i16_flags.antics",
         &sim_tree(
             "use std::flags::{Expansions, WallPlacement};",
-            "if world.expansions flag_test Expansions::Pets { self.n = 1; } \
-             global[20] flag_set Expansions::Magic; \
-             self.n flag_clear WallPlacement::NoCorner;",
+            "if world.expansions.has_bit(Expansions::Pets) { self.n = 1; } \
+             global[20].set_bit(Expansions::Magic); \
+             self.n.clear_bit(WallPlacement::NoCorner);",
         ),
     );
     expect_lines(
@@ -295,7 +295,7 @@ fn an_i16_word_takes_a_typed_single_flag() {
         "i16_mask.antics",
         &sim_tree(
             "use std::flags::Expansions;",
-            "self.n flag_set Expansions::Pets | Expansions::Magic;",
+            "self.n.set_bit(Expansions::Pets | Expansions::Magic);",
         ),
         "requires a single flag constant",
     );
@@ -307,7 +307,7 @@ object "P" {
     guid: 0x7F40_0250;
     state n: i16;
     state m: Mine;
-    #[bhav] fn t(sim: Sim) { self.m flag_set 2; }
+    #[bhav] fn t(sim: Sim) { self.m.set_bit(2); }
 }
 "#,
         "requires a single flag constant",
@@ -416,25 +416,25 @@ fn std_globals_call_the_documented_trees() {
 fn flag_operations_never_take_a_mask_as_a_bit() {
     expect_err(
         "runtime_mask.antics",
-        &sim_tree("", "let f = Height::from_raw(8); temp[0] flag_set f;"),
+        &sim_tree("", "let f = Height::from_raw(8); temp[0].set_bit(f);"),
         "takes a single flag constant or an i16 bit number, found 'Height'",
     );
     expect_err(
         "runtime_mask_engine.antics",
-        &sim_tree("", "let f = Height::from_raw(8); self.flags flag_clear f;"),
+        &sim_tree("", "let f = Height::from_raw(8); self.flags.clear_bit(f);"),
         "takes a single flag constant or an i16 bit number",
     );
     let two = "bitflags First { One = 5 }\nbitflags Second { Two = 5 }";
     expect_err(
         "mixed_set.antics",
-        &sim_tree(two, "temp[0] flag_set First::One | Second::Two;"),
+        &sim_tree(two, "temp[0].set_bit(First::One | Second::Two);"),
         "type mismatch",
     );
     expect_err(
         "mixed_test.antics",
         &sim_tree(
             two,
-            "if temp[0] flag_test First::One | Second::Two { temp[1] = 1; }",
+            "if temp[0].has_bit(First::One | Second::Two) { temp[1] = 1; }",
         ),
         "type mismatch",
     );
@@ -574,7 +574,7 @@ fn casts_and_raw_conversions_stay_sound() {
             "use std::engine::Direction;",
             "drop_onto(src: -32768 as i16, dst: 2); \
              refresh(target: Direction::from_raw(1) as i16, mode: 0); \
-             temp[0] flag_set sim.id;",
+             temp[0].set_bit(sim.id);",
         ),
     );
     expect_lines(

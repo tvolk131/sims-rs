@@ -28,7 +28,8 @@ const LAMP: &str = r#"object "Synth Lamp" {
     #[slot(5)] state level: i16;
     sound click = preset("ui_click");
 
-    bcon 4097 "Tuning" { cheap = 10, bright = 25 }
+    #[bcon(id = 4097, label = "Tuning")]
+    mod Tuning { const cheap: i16 = 10; const bright: i16 = 25; }
 
     #[bhav(id = 4200, label = "Helper Tree")]
     fn helper(sim: Sim) {
@@ -74,7 +75,8 @@ const COUNTER: &str = r#"object "Synth Counter" {
     #[slot(3)] state count: i16;
     #[slot(4)] state limit: i16;
 
-    bcon 4100 "Limits" { low = 2, high = 9 }
+    #[bcon(id = 4100, label = "Limits")]
+    mod Limits { const low: i16 = 2; const high: i16 = 9; }
 
     #[bhav(id = 4300, label = "Bump")]
     fn bump() {
@@ -213,7 +215,7 @@ fn synthetic_lamp_round_trips_with_idioms() {
         "fn can_turn_on(sim: Sim) {",
         "sim.motive.room += SynthLampTuning::e0;",
         "guid: 0x7E00_0001;",
-        "bcon 4097 \"Tuning\" {",
+        "#[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning {",
         // The FWAV keeps its ID and event name.
         "= fwav(1, wav: ",
     ] {
@@ -439,13 +441,19 @@ fn constant_tables_follow_the_vm() {
         report.trees
     );
     assert!(
-        source.contains("bcon 4100 \"Limits\" {\n        e0 = 3,\n        e1 = 7,"),
+        source.contains("#[bcon(id = 4100, label = \"Limits\")]\n    mod Limits {\n        const e0: i16 = 3;\n        const e1: i16 = 7;"),
         "{source}"
     );
-    assert!(source.contains("bcon 4101 \"Limits4102\""), "{source}");
-    assert!(source.contains("bcon 4102 \"Limits4102_2\""), "{source}");
     assert!(
-        source.contains("e127 = 127,") && !source.contains("e128"),
+        source.contains("#[bcon(id = 4101, label = \"Limits4102\")]\n    mod Limits4102 {"),
+        "{source}"
+    );
+    assert!(
+        source.contains("#[bcon(id = 4102, label = \"Limits4102_2\")]\n    mod Limits4102_2 {"),
+        "{source}"
+    );
+    assert!(
+        source.contains("const e127: i16 = 127;") && !source.contains("e128"),
         "{source}"
     );
 }
@@ -608,18 +616,29 @@ fn constant_table_names_stay_distinct_for_the_compiler() {
     let report =
         decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("decompile");
     let source = &report.source;
-    assert!(source.contains("bcon 4104 \"LIMITS4104\""), "{source}");
     assert!(
-        source.contains("bcon 4105 \"LibraryConsts4105\""),
+        source.contains("#[bcon(id = 4104, label = \"LIMITS4104\")]\n    mod LIMITS4104 {"),
+        "{source}"
+    );
+    assert!(
+        source.contains(
+            "#[bcon(id = 4105, label = \"LibraryConsts4105\")]\n    mod LibraryConsts4105 {"
+        ),
         "{source}"
     );
     let long = "Long".repeat(15);
     assert!(
-        source.contains(&format!("bcon 4106 \"{long}\"")),
+        source.contains(&format!(
+            "#[bcon(id = 4106, label = \"{long}\")]\n    mod {long} {{"
+        )),
         "{source}"
     );
     assert!(
-        source.contains(&format!("bcon 4107 \"{}4107\"", &long[..51])),
+        source.contains(&format!(
+            "#[bcon(id = 4107, label = \"{}4107\")]\n    mod {}4107 {{",
+            &long[..51],
+            &long[..51]
+        )),
         "{source}"
     );
     assert!(
@@ -925,7 +944,8 @@ object   "Synth Messy"{guid:0x7E00_0003;price:5;
 sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
     // A line comment before a state.
   #[slot(3)] state n: i16; /* trailing block /* nested */ comment */
-    bcon 4097 "K" { a = 1, b = 2 }
+    #[bcon(id = 4097, label = "K")]
+    mod K { const a: i16 = 1; const b: i16 = 2; }
     #[bhav(id = 4200, label = "T")]
     fn t() {
         if self.n>K.a{self.n-=1;}else{self.n=-K.b;}   // trailing line comment

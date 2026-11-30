@@ -30,6 +30,7 @@ mod open_pack_household_sim;
 mod structured_equiv;
 mod v2_10_const_branch_specialization;
 mod v2_10_readability_guards_and_engine_words;
+mod v2_11_syntax_mod_bcon_strings_bits;
 mod v2_2_bitflags_and_return_error;
 mod v2_2_lift_polish;
 mod v2_2_lint_polish;

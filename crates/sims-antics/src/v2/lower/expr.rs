@@ -1137,6 +1137,16 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_bool_into_local(expr, &tmp)?;
                 Ok((tmp, ValueType::Bool))
             }
+            V2Expr::MethodCall { span, method, .. }
+                if matches!(method.as_str(), "set_bit" | "clear_bit") =>
+            {
+                Err(Error::at(
+                    *span,
+                    format!(
+                        "'.{method}(...)' is a statement and cannot be used as a value expression"
+                    ),
+                ))
+            }
             V2Expr::Try { span, inner } => {
                 if let V2Expr::Call {
                     span: cspan,

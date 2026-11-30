@@ -334,7 +334,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
         &[
             (
                 "base.antics",
-                "pub template Base {\n    extern bcon me {\n        #[addr(16521)] visitor_kind;\n        #[addr(16522)] pace;\n    }\n}\n",
+                "pub template Base {\n    #[bcon]\n    extern mod me {\n        #[addr(16521)] const visitor_kind: i16;\n        #[addr(16522)] const pace: i16;\n    }\n}\n",
             ),
             (
                 "derived.antics",

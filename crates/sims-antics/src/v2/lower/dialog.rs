@@ -309,17 +309,56 @@ impl<'a> TreeLowerer<'a> {
                 let interned = self.env.dialog_strings.borrow_mut().intern(text, *sspan)?;
                 Ok(format!("{field}: str.{interned}"))
             }
-            V2Expr::Ident(ispan, sname) => {
-                if !self.env.string_names.contains_key(sname) {
+            V2Expr::Index { base, index, .. } => {
+                let V2Expr::Ident(tspan, tname) = base.as_ref() else {
+                    return Err(Error::at(span, format!("invalid dialog {field}")));
+                };
+                let Some(&table_id) = self.env.string_const_tables.get(tname) else {
                     return Err(Error::at(
-                        *ispan,
+                        *tspan,
                         format!(
-                            "unknown string entry '{sname}' (declare it in 'strings {{ ... }}' or pass an inline string literal \"...\")"
+                            "unknown strings const '{tname}' (declare '#[strings(id = 301)] const {tname}: &[&str] = &[...];' or pass an inline string literal \"...\")"
+                        ),
+                    ));
+                };
+                if table_id != 301 {
+                    return Err(Error::at(
+                        *tspan,
+                        format!(
+                            "dialog {field} must reference table 301 (found '{tname}' with id = {table_id})"
                         ),
                     ));
                 }
-                Ok(format!("{field}: str.{sname}"))
+                let idx = self.eval_const_i16(index)?;
+                let Some(st) = self.env.strings.get(&301) else {
+                    return Err(Error::at(span, format!("invalid dialog {field}")));
+                };
+                let Ok(uidx) = usize::try_from(idx) else {
+                    return Err(Error::at(
+                        index.span(),
+                        format!(
+                            "strings index {idx} out of bounds for '{tname}' (len {})",
+                            st.entries.len()
+                        ),
+                    ));
+                };
+                let Some((_, ename, _)) = st.entries.get(uidx) else {
+                    return Err(Error::at(
+                        index.span(),
+                        format!(
+                            "strings index {idx} out of bounds for '{tname}' (len {})",
+                            st.entries.len()
+                        ),
+                    ));
+                };
+                Ok(format!("{field}: str.{ename}"))
             }
+            V2Expr::Ident(ispan, sname) => Err(Error::at(
+                *ispan,
+                format!(
+                    "unknown string reference '{sname}' (pass an inline string literal \"...\", a table index like 'DIALOG[0]', or a 1-based integer index)"
+                ),
+            )),
             V2Expr::Int(_, n) => Ok(format!("{field}: {n}")),
             _ => Err(Error::at(span, format!("invalid dialog {field}"))),
         }

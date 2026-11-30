@@ -35,6 +35,22 @@ pub(crate) struct Attr {
     pub args: Option<Vec<AttrArg>>,
 }
 
+/// Parsed `#[bcon(id = N[, label = "..."])]` metadata on a local BCON `mod`.
+#[derive(Debug, Clone)]
+pub(crate) struct BconTableAttr {
+    pub span: Span,
+    pub id: u16,
+    pub label: Option<String>,
+}
+
+/// Parsed `#[strings([id = N][, label = "..."])]` metadata on a `STR#` `const`.
+#[derive(Debug, Clone)]
+pub(crate) struct StringsAttr {
+    pub span: Span,
+    pub id: u16,
+    pub label: Option<String>,
+}
+
 /// The facts a run of attributes gives an item.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ItemAttrs {
@@ -62,7 +78,13 @@ pub(crate) struct ItemAttrs {
     pub temp: Option<(Span, u8)>,
     /// `#[addr(N)]` or `#[bcon(T, E)]`: an encoded constant operand address.
     pub address: Option<(Span, u16)>,
-    /// `#[mac_resource]` on a `strings` table: written as a classic Mac resource.
+    /// Bare `#[bcon]` on an `extern mod` (external BCON constant table).
+    pub bcon_bare: Option<Span>,
+    /// `#[bcon(id = N[, label = "..."])]` on a `mod` (local private BCON table).
+    pub bcon_table: Option<BconTableAttr>,
+    /// `#[strings([id = N][, label = "..."])]` on a `const` (`STR#` string table).
+    pub strings: Option<StringsAttr>,
+    /// `#[mac_resource]` on a `#[strings]` table: written as a classic Mac resource.
     pub mac_resource: Option<Span>,
     /// `#[pad4(0xNN)]` on an assignment: its Expression node's operand byte 4.
     pub pad4: Option<(Span, u8)>,
@@ -251,23 +273,131 @@ impl ItemAttrs {
                 )?;
             }
             "bcon" => {
-                let args = needs_args(args)?;
-                let [table, entry] = args.as_slice() else {
-                    return Err(Error::at(span, "expected '#[bcon(<chunk id>, <entry>)]'"));
-                };
-                let (AttrValue::Int(t), AttrValue::Int(e), None, None) =
-                    (&table.value, &entry.value, &table.key, &entry.key)
-                else {
-                    return Err(Error::at(span, "expected '#[bcon(<chunk id>, <entry>)]'"));
-                };
-                let address = bcon_entry_address(table.span, *t, *e)?;
-                set_once(&mut self.address, span, (span, address), "constant address")?;
+                if self.bcon_bare.is_some() || self.bcon_table.is_some() {
+                    return Err(Error::at(span, "duplicate #[bcon]"));
+                }
+                match args {
+                    None => {
+                        if self.address.is_some() {
+                            return Err(Error::at(span, "duplicate #[bcon]"));
+                        }
+                        self.bcon_bare = Some(span);
+                    }
+                    Some(args) if args.is_empty() => {
+                        return Err(Error::at(
+                            span,
+                            "'#[bcon]' takes no parentheses on 'extern mod', '(id = N[, label = \"...\"])' on 'mod', or '(<chunk id>, <entry>)' on an extern BCON entry",
+                        ));
+                    }
+                    Some(args) if args.iter().any(|a| a.key.is_some()) => {
+                        if self.address.is_some() {
+                            return Err(Error::at(span, "duplicate #[bcon]"));
+                        }
+                        let mut id = None;
+                        let mut label = None;
+                        for arg in args {
+                            match arg.key.as_deref() {
+                                Some("id") => {
+                                    let v = arg_u16(&arg, "BCON chunk id")?;
+                                    set_once(&mut id, arg.span, v, "BCON id")?;
+                                }
+                                Some("label") => {
+                                    let AttrValue::Str(s) = arg.value else {
+                                        return Err(Error::at(
+                                            arg.span,
+                                            "'label' takes a string (label = \"Name\")",
+                                        ));
+                                    };
+                                    set_once(&mut label, arg.span, s, "BCON label")?;
+                                }
+                                Some(other) => {
+                                    return Err(Error::at(
+                                        arg.span,
+                                        format!(
+                                            "unknown '#[bcon(..)]' field '{other}' (expected 'id' or 'label')"
+                                        ),
+                                    ));
+                                }
+                                None => {
+                                    return Err(Error::at(
+                                        arg.span,
+                                        "expected named argument 'id = N' or 'label = \"...\"' in '#[bcon(..)]'",
+                                    ));
+                                }
+                            }
+                        }
+                        let Some(id) = id else {
+                            return Err(Error::at(
+                                span,
+                                "'#[bcon(..)]' on a local BCON 'mod' requires 'id = <chunk id>'",
+                            ));
+                        };
+                        self.bcon_table = Some(BconTableAttr { span, id, label });
+                    }
+                    Some(args) => {
+                        let [table, entry] = args.as_slice() else {
+                            return Err(Error::at(
+                                span,
+                                "expected '#[bcon(<chunk id>, <entry>)]' or '#[bcon(id = N[, label = \"...\"])]'",
+                            ));
+                        };
+                        let (AttrValue::Int(t), AttrValue::Int(e)) = (&table.value, &entry.value)
+                        else {
+                            return Err(Error::at(span, "expected '#[bcon(<chunk id>, <entry>)]'"));
+                        };
+                        let address = bcon_entry_address(table.span, *t, *e)?;
+                        set_once(&mut self.address, span, (span, address), "constant address")?;
+                    }
+                }
+            }
+            "strings" => {
+                if self.strings.is_some() {
+                    return Err(Error::at(span, "duplicate #[strings]"));
+                }
+                let mut id = None;
+                let mut label = None;
+                for arg in args.unwrap_or_default() {
+                    match arg.key.as_deref() {
+                        Some("id") => {
+                            let v = arg_u16(&arg, "STR# chunk id")?;
+                            set_once(&mut id, arg.span, v, "STR# id")?;
+                        }
+                        Some("label") => {
+                            let AttrValue::Str(s) = arg.value else {
+                                return Err(Error::at(
+                                    arg.span,
+                                    "'label' takes a string (label = \"Name\")",
+                                ));
+                            };
+                            set_once(&mut label, arg.span, s, "STR# label")?;
+                        }
+                        Some(other) => {
+                            return Err(Error::at(
+                                arg.span,
+                                format!(
+                                    "unknown '#[strings(..)]' field '{other}' (expected 'id' or 'label')"
+                                ),
+                            ));
+                        }
+                        None => {
+                            return Err(Error::at(
+                                arg.span,
+                                "expected named argument 'id = N' or 'label = \"...\"' in '#[strings(..)]'",
+                            ));
+                        }
+                    }
+                }
+                self.strings = Some(StringsAttr {
+                    span,
+                    id: id.unwrap_or(301),
+                    label,
+                });
             }
             other => {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, bcon, or mac_resource)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, bcon, strings, mac_resource, or pad4)"
                     ),
                 ));
             }

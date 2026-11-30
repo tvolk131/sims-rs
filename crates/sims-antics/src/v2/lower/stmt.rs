@@ -148,7 +148,7 @@ impl<'a> TreeLowerer<'a> {
                         return Err(Error::at(
                             value.span(),
                             format!(
-                                "'flag_set'/'flag_clear' on '{}' requires a single flag constant (use '.set(...)' / '.clear(...)' for masks)",
+                                "'.set_bit(...)'/'.clear_bit(...)' on '{}' requires a single flag constant (use '.set(...)' / '.clear(...)' for masks)",
                                 self.env.display_value_type(&target_ty)
                             ),
                         ));
@@ -199,7 +199,7 @@ impl<'a> TreeLowerer<'a> {
                     return Err(Error::at(
                         value.span(),
                         format!(
-                            "'flag_set'/'flag_clear' takes a single flag constant or an i16 bit number, found '{}'",
+                            "'.set_bit(...)'/'.clear_bit(...)' takes a single flag constant or an i16 bit number, found '{}'",
                             self.env.display_value_type(&val_ty)
                         ),
                     ));

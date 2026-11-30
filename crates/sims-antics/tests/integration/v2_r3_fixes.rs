@@ -22,7 +22,8 @@ fn obj(message: &str, members: &str) -> String {
         r#"object "Round Three" {{
     guid: 0x7F40_0900;
     state value: i16;
-    strings 301 "Notes" {{ title = "T", msg = "{message}" }}
+    #[strings(id = 301, label = "Notes")]
+    const NOTES: &[&str] = &["T", "{message}"];
 {members}
 }}
 "#
@@ -73,7 +74,7 @@ const DIALOG_TREE: &str = r#"    #[bhav]
         }
         let n = sim.person[3];
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
 
 /// The unread entry save of a dialog tree drops when no string of the object can read a frame
@@ -92,7 +93,7 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
             return false;
         }
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = expand("save_pinned.antics", &obj("Was $Local:1", pinned));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
@@ -107,7 +108,7 @@ fn dialog_entry_save_drops_when_no_text_reads_a_moved_word() {
             return false;
         }
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = expand("save_highest.antics", &obj("Was $Local:0", highest));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
@@ -166,7 +167,8 @@ fn random_into_a_constant_range_defines_its_destination() {
         random_into(n, Limits.draw)?;
         stack_obj.attr[0] = n;
     }
-    bcon 4097 "Limits" { draw = 6 }"#;
+    #[bcon(id = 4097, label = "Limits")]
+    mod Limits { const draw: i16 = 6; }"#;
     let air = expand("random_bcon.antics", &obj("Plain", members));
     assert!(!tree(&air, "a").contains(SAVE), "{air}");
 }
@@ -433,7 +435,7 @@ fn dialog_entry_save_stays_when_text_may_read_the_idle_scratch_word() {
         }
         stack_obj.attr[0] = param[0];
         sleep(1);
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = expand("save_scratch.antics", &obj("Was $Local:1", members));
     assert!(tree(&air, "a").contains(SAVE), "{air}");
@@ -475,7 +477,7 @@ fn frame_locals_sets_no_allocation_floor() {
         }
         temp[2] = param[0];
         sleep(1);
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = expand("frame_floor.antics", &obj("Was $Local:1", members));
     let a = tree(&air, "a");
@@ -650,7 +652,7 @@ fn a_tree_that_may_read_global_34_keeps_its_entry_save() {
     fn a(sim: Sim) {
         raw { @entry: if 0 == global[34] { return true; } }
         set_to_next(all, dest: stack_obj);
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
         return false;
     }"#,
     );
@@ -716,7 +718,7 @@ fn a_raw_op_with_a_named_opcode_may_read_global_34() {
     fn a(sim: Sim) {{
         set_to_next(all, dest: stack_obj);
         {raw}
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }}"#
             ),
         )
@@ -836,7 +838,7 @@ fn a_callee_that_may_read_global_34_keeps_main_rules_in_its_caller() {
         reader();
         if temp[4] == 0 {{ return true; }}
         set_to_next(all, dest: stack_obj);
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }}"#
             ),
         )
@@ -924,7 +926,8 @@ fn a_raw_layout_tree_that_may_read_global_34_keeps_its_entry_save() {
         random_into(n, Limits.draw)?;
         temp[3] = n;
     }
-    bcon 4097 "Limits" { draw = 6 }"#,
+    #[bcon(id = 4097, label = "Limits")]
+    mod Limits { const draw: i16 = 6; }"#,
     );
     let air = expand("raw_global34.antics", &src);
     assert!(tree(&air, "a").contains(SAVE), "{air}");
@@ -978,14 +981,15 @@ fn push_interaction_pins_only_where_main_pins() {
         {text}
         push_interaction(menu: 1, object: h, priority: 0);
     }}
-    bcon 4097 "Limits" {{ draw = 1 }}"#
+    #[bcon(id = 4097, label = "Limits")]
+    mod Limits {{ const draw: i16 = 1; }}"#
         )
     };
     // A BCON range is not one main's analysis reads, so the copy stays, with or without text.
     for (name, text) in [
         (
             "Was $Local:1",
-            "dialog(kind: ok, title: title, message: msg);",
+            "dialog(kind: ok, title: NOTES[0], message: NOTES[1]);",
         ),
         ("Plain", ""),
     ] {
@@ -1001,7 +1005,7 @@ fn push_interaction_pins_only_where_main_pins() {
         "pin_literal.antics",
         &obj(
             "Was $Local:1",
-            &members("1", "dialog(kind: ok, title: title, message: msg);"),
+            &members("1", "dialog(kind: ok, title: NOTES[0], message: NOTES[1]);"),
         ),
     );
     let a = tree(&air, "a");
@@ -1028,7 +1032,10 @@ fn a_bottom_frame_text_tree_keeps_main_text_rule() {
             ),
         )
     };
-    let (locals, _) = compiled(&src("dialog(kind: ok, title: title, message: msg);"), 4097);
+    let (locals, _) = compiled(
+        &src("dialog(kind: ok, title: NOTES[0], message: NOTES[1]);"),
+        4097,
+    );
     assert_eq!(locals, 1);
     let (locals, _) = compiled(&src(""), 4097);
     assert_eq!(locals, 0);
@@ -1036,7 +1043,7 @@ fn a_bottom_frame_text_tree_keeps_main_text_rule() {
     let read_first = obj(
         "Plain",
         "    main {\n        let spare: i16;\n        let inherited: i16;\n        \
-         me.data[11] = inherited;\n        dialog(kind: ok, title: title, message: msg);\n    }",
+         me.data[11] = inherited;\n        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);\n    }",
     );
     assert_eq!(compiled(&read_first, 4097).0, 2);
     // The inherit check's Sim pass over such a tree takes the same rule, so both passes agree.
@@ -1046,7 +1053,7 @@ fn a_bottom_frame_text_tree_keeps_main_text_rule() {
             "Plain",
             "    #[bhav(context = inherit)]
     fn a() {\n        let spare: i16 = 7;\n        temp[1] = 1;\n        \
-             dialog(kind: ok, title: title, message: msg);\n    }",
+             dialog(kind: ok, title: NOTES[0], message: NOTES[1]);\n    }",
         ),
     );
 }

@@ -201,15 +201,16 @@ fn raw_blocks_that_restore_the_stack_object_drop_the_save() {
 fn text_formatting_keeps_user_locals_in_place() {
     let air = expand(
         "text.antics",
-        &obj(r#"    strings 301 "Notes" {
-        title = "Count",
-        msg = "From $Local:0 to $Local:1",
-    }
+        &obj(r#"    #[strings(id = 301, label = "Notes")]
+    const NOTES: &[&str] = &[
+        "Count",
+        "From $Local:0 to $Local:1",
+    ];
     #[bhav]
     fn t() {
         let start = self.n;
         let stop = self.n + 4;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#),
     );
     let body = tree(&air, "t");
@@ -663,9 +664,10 @@ fn raw_blocks_resolve_consts_and_tuning_entries() {
     const mine = 9;
     const exit = 4;
     const part = 2;
-    bcon 4097 "Tuning" {
-        cheap = 10,
-        dear = 25,
+    #[bcon(id = 4097, label = "Tuning")]
+    mod Tuning {
+        const cheap: i16 = 10;
+        const dear: i16 = 25;
     }
 "#;
     let named = obj(&format!(
@@ -803,10 +805,11 @@ fn slot_lets_pin_their_word_and_pack_the_rest() {
 fn slot_lets_share_words_with_raw_and_text() {
     let air = expand(
         "slotraw.antics",
-        &obj(r#"    strings 301 "Notes" {
-        title = "Count",
-        msg = "Left $Local:2",
-    }
+        &obj(r#"    #[strings(id = 301, label = "Notes")]
+    const NOTES: &[&str] = &[
+        "Count",
+        "Left $Local:2",
+    ];
     #[bhav]
     fn u(sim: Sim) {
         #[slot(5)] let pref: i16;
@@ -824,7 +827,7 @@ fn slot_lets_share_words_with_raw_and_text() {
     #[bhav]
     fn v() {
         #[slot(2)] let left = self.n + 4;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }
 "#),
     );

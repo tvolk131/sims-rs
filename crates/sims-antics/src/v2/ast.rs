@@ -151,7 +151,7 @@ pub struct ConstDecl {
     pub value: i64,
 }
 
-/// External constant bindings (`[pub] extern bcon name { entry @ 16521; ... }`).
+/// External constant bindings (`#[bcon] [pub] extern mod name { #[addr(16521)] const entry: i16; ... }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternBconDecl {
     pub span: Span,
@@ -160,11 +160,14 @@ pub struct ExternBconDecl {
     pub entries: Vec<ExternBconEntry>,
 }
 
-/// Explicit private BCON table (`bcon 4097 "LampTuning" { cheap = 10, ... }`).
+/// Explicit private BCON table (`#[bcon(id = 4097, label = "LampTuning")] mod LampTuning { const cheap: i16 = 10; ... }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BconTableDecl {
     pub span: Span,
     pub id: u16,
+    /// Module identifier (`mod Name { ... }`), used for `Name::entry` path references.
+    pub name: String,
+    /// Chunk label written into the IFF (from `label = "..."`, defaulting to `name`).
     pub label: String,
     pub entries: Vec<(Span, String, i16)>,
 }
@@ -546,16 +549,19 @@ pub struct SlotDecl {
     pub resolution: i32,
 }
 
-/// Named string table (`strings [301] { title = "...", ... }`).
+/// Named string table (`#[strings(id = 301, label = "Dialog")] const DIALOG: &[&str] = &["...", ...];`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StringsDecl {
     pub span: Span,
+    /// Constant identifier (`const NAME: &[&str] = &[...];`).
+    pub name: String,
     pub id: u16,
     pub label: Option<String>,
     /// `#[mac_resource]`: the table is written as a classic Mac resource (a big-endian
     /// count, then each text with a length byte) in a chunk without flag 0x10, as some
     /// original objects hold one. `sims-vm` does not read such a table.
     pub mac_resource: Option<Span>,
+    /// `(entry_span, internal_air_name, text)` in 1-based `STR#` order.
     pub entries: Vec<(Span, String, String)>,
 }
 

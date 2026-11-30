@@ -1466,7 +1466,7 @@ object "V2.10 Person Words" {
         if sim.person[37] == 128 {
             temp[0] = 8;
         }
-        if sim.person[37] flag_test 5 {
+        if sim.person[37].has_bit(5) {
             temp[1] = 1;
         }
         sim.person[21] = 0;
@@ -1577,7 +1577,7 @@ object "V2.10 Lift RouteSide" {
         if sim.person[37] == 16 {
             sim.person[73] = 0;
         }
-        if sim.person[37] flag_test 1 {
+        if sim.person[37].has_bit(1) {
             sim.person[68] = 1;
         }
         temp[0] = sim.person[62];

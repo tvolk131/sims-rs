@@ -1903,14 +1903,14 @@ object "Open Double Bed V2" {
     state occupancy_mask: i16 = 0;
 
     interaction "Sleep Left" {
-        guard(sim) => !(self.occupancy_mask flag_test 1),
+        guard(sim) => !self.occupancy_mask.has_bit(1),
         run(sim) {
-            self.occupancy_mask flag_set 1;
+            self.occupancy_mask.set_bit(1);
             for part in self.parts() {
                 part.attr[0] = self.occupancy_mask;
             }
             sleep(1);
-            self.occupancy_mask flag_clear 1;
+            self.occupancy_mask.clear_bit(1);
             for part in self.parts() {
                 part.attr[0] = self.occupancy_mask;
             }
@@ -2659,7 +2659,7 @@ object "Bad Wav" {
     // P3-1: control character inside string literal escapes cleanly for `.air`
     compile_v2_source(
         "ctrl_str.antics",
-        "object \"Ctrl\" {\n    guid: 0x7F31_0010;\n    strings 300 {\n        msg = \"hi\x07there\",\n    }\n}\n",
+        "object \"Ctrl\" {\n    guid: 0x7F31_0010;\n    #[strings(id = 300)]\n    const CTRL: &[&str] = &[\n        \"hi\x07there\",\n    ];\n}\n",
         &empty_cfg,
     )
     .expect("control char in string must escape cleanly");
@@ -3736,15 +3736,16 @@ object "Dead Branch Diagnostic" {
     // Sol R2 P2-1: Helpers can forward constant bool args into built-in compile-time options (`inform:`, `change_icon:`).
     let fwd_opt_src = r#"
 fn show_notice(is_inform: bool) {
-    dialog(kind: ok, title: title, message: msg, inform: is_inform);
+    dialog(kind: ok, title: PROBE_STR[0], message: PROBE_STR[1], inform: is_inform);
 }
 
 object "Forward Option Probe" {
     guid: 0x7F34_0006;
-    strings 301 "ProbeStr" {
-        title = "Notice",
-        msg = "Hello",
-    }
+    #[strings(id = 301, label = "ProbeStr")]
+    const PROBE_STR: &[&str] = &[
+        "Notice",
+        "Hello",
+    ];
 
     interaction "Notify" {
         run(sim) {
@@ -5127,9 +5128,10 @@ object "Dialog Tester" {
     guid: 0x7F50_0001;
     state choice: i16 = 0;
 
-    strings 301 "ExistingDialogs" {
-        existing_title = "Dialog Tester",
-    }
+    #[strings(id = 301, label = "ExistingDialogs")]
+    const EXISTING_DIALOGS: &[&str] = &[
+        "Dialog Tester",
+    ];
 
     interaction "Three Way" {
         run(sim) {
@@ -6142,12 +6144,14 @@ object "Dialog Edge" {
     assert_eq!(vm.obj_attr(oid, 3), 1);
 
     // 255 explicit entries (including empty placeholder + numeric ref) succeed; 256th auto-interned fails!
-    let mut s255 = String::from("object \"StrCap\" {\n    guid: 0x7F52_0021;\n    strings 301 {\n");
-    s255.push_str("        s0: \"\",\n");
+    let mut s255 = String::from(
+        "object \"StrCap\" {\n    guid: 0x7F52_0021;\n    #[strings(id = 301)]\n    const CAP: &[&str] = &[\n",
+    );
+    s255.push_str("        \"\",\n");
     for i in 1..255 {
-        s255.push_str(&format!("        s{i}: \"entry_{i}\",\n"));
+        s255.push_str(&format!("        \"entry_{i}\",\n"));
     }
-    s255.push_str("    }\n    interaction \"Ok\" {\n        run(sim) {\n");
+    s255.push_str("    ];\n    interaction \"Ok\" {\n        run(sim) {\n");
     // Referencing existing text deduplicates cleanly & numeric ref 0 works at 255 entries!
     s255.push_str("            dialog(kind: ok, title: 0, message: \"entry_1\", inform: true);\n");
     s255.push_str("        }\n    }\n}\n");
@@ -6829,9 +6833,10 @@ extern mod lamp_semi {
     #[id(8192)] #[ret(temp = 1)] fn doubled(x: i16) -> Result<i16>;
 }
 
-extern bcon light_consts {
-    #[addr(16521)] table_height_flag;
-    #[bcon(257, 3)] by_chunk;
+#[bcon]
+extern mod light_consts {
+    #[addr(16521)] const table_height_flag: i16;
+    #[bcon(257, 3)] const by_chunk: i16;
 }
 
 object "Interop Lamp" {
@@ -6846,9 +6851,10 @@ object "Interop Lamp" {
     state scored: i16;
     state fridge_hits: i16;
 
-    bcon 4097 "LampTuning" {
-        cheap = 10,
-        bright = 25,
+    #[bcon(id = 4097, label = "LampTuning")]
+    mod LampTuning {
+        const cheap: i16 = 10;
+        const bright: i16 = 25;
     }
 
     #[bhav(id = 4143, label = "CT - Is Fridge")]
@@ -7304,7 +7310,8 @@ object "Rebind" {
         let n = actor.count;
         self.count = n + 1;
     }
-    extern bcon ext { #[bcon(257, 0)] first; #[bcon(257, 1)] second; }
+    #[bcon]
+    extern mod ext { #[bcon(257, 0)] const first: i16; #[bcon(257, 1)] const second: i16; }
     #[bhav(label = "Take")]
     fn take(#[temp(0)] a: i16, #[temp(1)] b: i16) {
     }
@@ -7353,7 +7360,7 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "bcon_id.antics",
-        &obj("    bcon 300 \"Bad\" { a = 1 }"),
+        &obj("    #[bcon(id = 300, label = \"Bad\")] mod Bad { const a: i16 = 1; }"),
         "must be a private BCON chunk id in 4096..=4159",
     );
     expect_err(
@@ -7382,7 +7389,9 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "bcon_write.antics",
-        &obj("    bcon 4097 \"T\" { a = 1 }\n    init { T.a = 2; }"),
+        &obj(
+            "    #[bcon(id = 4097, label = \"T\")] mod T { const a: i16 = 1; }\n    init { T.a = 2; }",
+        ),
         "read-only",
     );
     expect_err(
@@ -7404,7 +7413,7 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "bcon_addr.antics",
-        &obj("    extern bcon c { #[addr(30000)] x; }"),
+        &obj("    #[bcon] extern mod c { #[addr(30000)] const x: i16; }"),
         "out of range",
     );
     expect_err(
@@ -7414,7 +7423,9 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "bcon_4096.antics",
-        &obj("    param power: i16 = 3;\n    bcon 4096 \"Mine\" { a = 1 }"),
+        &obj(
+            "    param power: i16 = 3;\n    #[bcon(id = 4096, label = \"Mine\")] mod Mine { const a: i16 = 1; }",
+        ),
         "reserved for this object's i16 params",
     );
     expect_err(

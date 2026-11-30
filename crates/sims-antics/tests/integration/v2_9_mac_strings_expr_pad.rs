@@ -60,7 +60,7 @@ fn mac_bytes(texts: &[&str]) -> Vec<u8> {
 mod mac_strings {
     use super::*;
 
-    const TABLE: &str = "    #[mac_resource]\n    strings 300 \"Synth editor set\" {\n        step_1 = \"step 1\",\n        step_2 = \"step 2\",\n        past = \"step > 2\",\n    }\n    #[bhav(id = 4300)] fn say() { show_string(table: 300, index: 2); }";
+    const TABLE: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n        \"step > 2\",\n    ];\n    #[bhav(id = 4300)] fn say() { show_string(table: 300, index: 2); }";
 
     /// The table is written as the classic layout, with flags 0 in its header and the map.
     #[test]
@@ -109,21 +109,27 @@ mod mac_strings {
     fn refusals() {
         // The dialog table takes the dialogs' texts, and is always plain.
         expect_err(
-            &object("    #[mac_resource]\n    strings 301 \"Synth dialogs\" { a = \"x\" }"),
+            &object(
+                "    #[mac_resource]\n    #[strings(id = 301, label = \"Synth dialogs\")]\n    const DLG: &[&str] = &[\"x\"];",
+            ),
             "'#[mac_resource]' is not allowed on table 301",
         );
         // An empty classic table's count would read as a format word.
         expect_err(
-            &object("    #[mac_resource]\n    strings 300 \"Synth empty\" {}"),
+            &object(
+                "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth empty\")]\n    const EMPTY: &[&str] = &[];",
+            ),
             "'#[mac_resource]' needs at least one entry",
         );
         expect_err(
-            &object("    #[mac_resource(1)]\n    strings 300 \"Synth\" { a = \"x\" }"),
+            &object(
+                "    #[mac_resource(1)]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"x\"];",
+            ),
             "'#[mac_resource]' takes no arguments",
         );
         expect_err(
             &object(
-                "    #[mac_resource]\n    #[mac_resource]\n    strings 300 \"Synth\" { a = \"x\" }",
+                "    #[mac_resource]\n    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"x\"];",
             ),
             "#[mac_resource]",
         );
@@ -143,7 +149,7 @@ mod mac_strings {
         let long = "x".repeat(256);
         expect_err(
             &object(&format!(
-                "    #[mac_resource]\n    strings 300 \"Synth long\" {{ a = \"{long}\" }}"
+                "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth long\")]\n    const LONG: &[&str] = &[\"{long}\"];"
             )),
             "exceeds 255 bytes",
         );
@@ -157,7 +163,7 @@ mod mac_strings {
             let src = format!(
                 "use std::globals::*;\n{}",
                 object(&format!(
-                    "    #[mac_resource]\n    strings 300 \"Synth\" {{ a = \"{text}\", }}\n    #[bhav(id = 4200)] fn t(x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(x: i16) {{ action_label(table: 300, index: 1); }}"
+                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(x: i16) {{ action_label(table: 300, index: 1); }}"
                 ))
             );
             compiled(&src)
@@ -183,7 +189,7 @@ mod dialog_table {
     #[test]
     fn a_declared_empty_301_is_written() {
         let src = object(
-            "    strings 301 \"Synth dialog set\" {}\n    #[bhav(id = 4310)] fn t() { self.n = 1; }",
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[];\n    #[bhav(id = 4310)] fn t() { self.n = 1; }",
         );
         let (flags, _, data) = str_chunk(&src, 301).expect("STR# 301");
         assert_eq!(flags & 0x10, 0x10);
@@ -233,8 +239,8 @@ mod expr_pad {
                 "while expr(self.n < 5, pad4: 0xfe) { self.n += 1; }",
             ),
             (
-                "return self.n flag_test 3;",
-                "return expr(self.n flag_test 3, pad4: 0xff);",
+                "return self.n.has_bit(3);",
+                "return expr(self.n.has_bit(3), pad4: 0xff);",
             ),
             (
                 "if self.n >= 1 && self.m <= 3 { self.m = 0; }",
@@ -246,8 +252,8 @@ mod expr_pad {
                 "let b = !expr(self.n > k, pad4: 0xff);\n        if b { self.m = 1; }",
             ),
             (
-                "let b = !(self.n flag_test 2);\n        if b { self.m = 1; }",
-                "let b = !expr(self.n flag_test 2, pad4: 0xff);\n        if b { self.m = 1; }",
+                "let b = !self.n.has_bit(2);\n        if b { self.m = 1; }",
+                "let b = !expr(self.n.has_bit(2), pad4: 0xff);\n        if b { self.m = 1; }",
             ),
             (
                 "if self.n > 2 || self.m < 1 { self.m = 0; }",
@@ -435,7 +441,7 @@ mod expr_pad {
     #[test]
     fn the_vm_reads_the_padded_comparison_as_the_plain_one() {
         let src = tree(
-            "        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.n flag_test 1, pad4: 0x06) { self.m += 10; }\n        let b = expr(self.n != k, pad4: 0xfe);\n        if b { self.m += 100; }",
+            "        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.n.has_bit(1), pad4: 0x06) { self.m += 10; }\n        let b = expr(self.n != k, pad4: 0xfe);\n        if b { self.m += 100; }",
         );
         let dir = scratch("vm");
         std::fs::write(dir.join("subject.antics"), &src).unwrap();
@@ -512,14 +518,16 @@ mod lift {
             .check
     }
 
-    const READER: &str = "    #[mac_resource]\n    strings 300 \"Synth editor set\" {\n        step_1 = \"step 1\",\n        step_2 = \"step 2\",\n    }\n    #[bhav(id = 4330)] fn say(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 300, index: 2); } }";
+    const READER: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n    ];\n    #[bhav(id = 4330)] fn say(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 300, index: 2); } }";
 
     /// A classic table lifts as `#[mac_resource]`, and its reader proves identical.
     #[test]
     fn a_classic_table_lifts_back_and_its_reader_is_identical() {
         let report = lift(&built(&object(READER), |_| {}));
         assert!(
-            report.source.contains("#[mac_resource]\n    strings 300"),
+            report
+                .source
+                .contains("#[mac_resource]\n    #[strings(id = 300"),
             "{}",
             report.source
         );
@@ -555,7 +563,7 @@ mod lift {
     #[test]
     fn a_classic_301_is_not_written_and_the_rest_are() {
         let src = object(
-            "    strings 300 \"Synth plain\" { a = \"plain one\" }\n    #[mac_resource]\n    strings 302 \"Synth classic\" { b = \"classic one\" }\n    #[bhav(id = 4350)] fn t(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
+            "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
         );
         let iff = Iff::parse(compiled(&src).iff_bytes).expect("parse IFF");
         // The classic table moves to 301; the map goes, so the headers' flags are the
@@ -578,9 +586,15 @@ mod lift {
             .collect();
         let iff = Iff::parse(write_iff(&chunks).expect("write IFF")).expect("parse IFF");
         let report = lift(&iff);
-        assert!(report.source.contains("strings 300"), "{}", report.source);
         assert!(
-            !report.source.contains("#[mac_resource]\n    strings 301"),
+            report.source.contains("#[strings(id = 300"),
+            "{}",
+            report.source
+        );
+        assert!(
+            !report
+                .source
+                .contains("#[mac_resource]\n    #[strings(id = 301"),
             "{}",
             report.source
         );

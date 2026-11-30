@@ -62,8 +62,8 @@ mod lowering {
             ("self.n = 3;", "#[pad4(0xff)] self.n = 3;"),
             ("self.m += k;", "#[pad4(0x06)] self.m += k;"),
             ("self.n -= 2;", "#[pad4(0x01)] self.n -= 2;"),
-            ("self.n flag_set 2;", "#[pad4(0xff)] self.n flag_set 2;"),
-            ("self.n flag_clear 3;", "#[pad4(0xff)] self.n flag_clear 3;"),
+            ("self.n.set_bit(2);", "#[pad4(0xff)] self.n.set_bit(2);"),
+            ("self.n.clear_bit(3);", "#[pad4(0xff)] self.n.clear_bit(3);"),
             ("temp[1] = self.n;", "#[pad4(0xfe)] temp[1] = self.n;"),
             ("local[0] = 7;", "#[pad4(0xff)] local[0] = 7;"),
             // A computed index writes through the stack object's scope, still one node.
@@ -170,7 +170,7 @@ mod lowering {
     #[test]
     fn the_vm_runs_the_padded_assignment_as_the_plain_one() {
         let src = tree(
-            "        #[pad4(0xff)] self.m = k;\n        #[pad4(0x06)] self.m += self.n;\n        #[pad4(0xfe)] self.n flag_set 2;",
+            "        #[pad4(0xff)] self.m = k;\n        #[pad4(0x06)] self.m += self.n;\n        #[pad4(0xfe)] self.n.set_bit(2);",
         );
         let dir = scratch("vm");
         std::fs::write(dir.join("subject.antics"), &src).unwrap();
@@ -230,7 +230,7 @@ mod lift {
     #[test]
     fn a_padded_assignment_lifts_back_identical() {
         let src = object(
-            "    strings 301 \"Synth dialog set\" { ask = \"Try it?\" }\n    #[bhav(id = 4370)] fn t(k: i16) {\n        #[pad4(0xff)] self.n = 1;\n        if dialog(kind: 6, message: 1, title: 0) {\n            #[pad4(0xff)] self.m flag_set 3;\n            while !expr(self.n == k, pad4: 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[param[0]] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n    }",
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"Try it?\"];\n    #[bhav(id = 4370)] fn t(k: i16) {\n        #[pad4(0xff)] self.n = 1;\n        if dialog(kind: 6, message: 1, title: 0) {\n            #[pad4(0xff)] self.m.set_bit(3);\n            while !expr(self.n == k, pad4: 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[param[0]] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n    }",
         );
         let report = lift(&src);
         for want in [
@@ -270,7 +270,7 @@ mod lint {
 
     fn dialog_tree(text: &str, body: &str) -> String {
         super::object(&format!(
-            "    strings 301 \"Synth dialog set\" {{ hi = \"{text}\" }}\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.n = 0;\n{body}\n        dialog(kind: 0, message: hi, title: hi)?;\n    }}"
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.n = 0;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
         ))
     }
 

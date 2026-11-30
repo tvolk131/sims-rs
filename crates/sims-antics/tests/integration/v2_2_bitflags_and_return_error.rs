@@ -94,28 +94,28 @@ mod wall_placement {
         for (method, raw) in [
             (
                 "self.wall_placement.set(WallPlacement::NoWallLeft);",
-                "self.wall_placement flag_set 12;",
+                "self.wall_placement.set_bit(12);",
             ),
             (
                 "self.wall_placement.clear(WallPlacement::NoCorner);",
-                "self.wall_placement flag_clear 5;",
+                "self.wall_placement.clear_bit(5);",
             ),
             (
                 "if self.wall_placement.contains(WallPlacement::NeedsCorner) { self.n = 1; }",
-                "if self.wall_placement flag_test 6 { self.n = 1; }",
+                "if self.wall_placement.has_bit(6) { self.n = 1; }",
             ),
             (
                 "if !self.wall_placement.contains(WallPlacement::NoWallFront) { self.n = 1; }",
-                "if !(self.wall_placement flag_test 9) { self.n = 1; }",
+                "if !self.wall_placement.has_bit(9) { self.n = 1; }",
             ),
             (
                 "stack_obj.wall_placement.set(WallPlacement::NoWallRight);",
-                "stack_obj.wall_placement flag_set 10;",
+                "stack_obj.wall_placement.set_bit(10);",
             ),
-            // A typed constant on the operator is the same bit.
+            // A typed constant on `.set_bit` is the same bit.
             (
                 "self.wall_placement.set(WallPlacement::NoWallBehind);",
-                "self.wall_placement flag_set WallPlacement::NoWallBehind;",
+                "self.wall_placement.set_bit(WallPlacement::NoWallBehind);",
             ),
         ] {
             same_iff(method, method, raw);
@@ -146,12 +146,12 @@ mod wall_placement {
         same_bytes(
             "sim",
             &sim_obj("sim.wall_placement.set(WallPlacement::NoWallLeft);"),
-            &sim_obj("sim.wall_placement flag_set 12;"),
+            &sim_obj("sim.wall_placement.set_bit(12);"),
         );
         same_iff(
             "handle local",
             "let h = stack_obj; if h.wall_placement.contains(WallPlacement::NoCorner) { self.n = 1; }",
-            "let h = stack_obj; if h.wall_placement flag_test 5 { self.n = 1; }",
+            "let h = stack_obj; if h.wall_placement.has_bit(5) { self.n = 1; }",
         );
     }
 
@@ -161,7 +161,7 @@ mod wall_placement {
     fn keeps_every_i16_use() {
         let body = |w: &str| {
             format!(
-                "{w} flag_set 12; if {w} == 0 {{ self.n = 1; }} {w} = 5; {w} += 1; \
+                "{w}.set_bit(12); if {w} == 0 {{ self.n = 1; }} {w} = 5; {w} += 1; \
                  self.n = {w}; self.n = {w} * 2 + 1; let x: i16 = {w}; self.n = x; \
                  random_into({w}, 6); if {w} > 3 {{ self.n = 2; }} \
                  match {w} {{ 1 | 2 => {{ self.n = 9; }} _ => {{}} }} \
@@ -178,7 +178,7 @@ mod wall_placement {
         same_iff(
             "local",
             "let w = self.wall_placement; let v: i16 = w; w.set(WallPlacement::NoCorner); self.n = w + v;",
-            "let w = self.data[13]; let v: i16 = w; w flag_set 5; self.n = w + v;",
+            "let w = self.data[13]; let v: i16 = w; w.set_bit(5); self.n = w + v;",
         );
     }
 
@@ -187,7 +187,7 @@ mod wall_placement {
     fn refuses_another_flag_type() {
         expect_err(
             "other type.antics",
-            &obj("", "self.wall_placement flag_set WallAdjacency::WallFront;"),
+            &obj("", "self.wall_placement.set_bit(WallAdjacency::WallFront);"),
             "type mismatch: expected bitflags 'WallPlacement', found 'WallAdjacency'",
         );
         expect_err(
@@ -212,29 +212,29 @@ mod expansions {
         for (method, raw) in [
             (
                 "if world.expansions.contains(Expansions::Pets) { self.n = 1; }",
-                "if world.expansions flag_test 6 { self.n = 1; }",
+                "if world.expansions.has_bit(6) { self.n = 1; }",
             ),
             (
                 "if world.expansions.contains(Expansions::Magic) { self.n = 1; }",
-                "if world.expansions flag_test Expansions::Magic { self.n = 1; }",
+                "if world.expansions.has_bit(Expansions::Magic) { self.n = 1; }",
             ),
             (
                 "if !world.expansions.contains(Expansions::Dating) { self.n = 1; }",
-                "if !(world.expansions flag_test 3) { self.n = 1; }",
+                "if !world.expansions.has_bit(3) { self.n = 1; }",
             ),
             // `global[20]` written out is the same word.
             (
                 "if global[20].contains(Expansions::Fame) { self.n = 1; }",
-                "if world.expansions flag_test 7 { self.n = 1; }",
+                "if world.expansions.has_bit(7) { self.n = 1; }",
             ),
             // Writable, as it was.
             (
                 "world.expansions.set(Expansions::Vacations);",
-                "world.expansions flag_set 4;",
+                "world.expansions.set_bit(4);",
             ),
             (
                 "world.expansions.clear(Expansions::Vacations);",
-                "world.expansions flag_clear 4;",
+                "world.expansions.clear_bit(4);",
             ),
         ] {
             same_iff(method, method, raw);
@@ -298,7 +298,7 @@ object "Step Two" {{
             "other type.antics",
             &obj(
                 "",
-                "if world.expansions flag_test WallPlacement::NoCorner { self.n = 1; }",
+                "if world.expansions.has_bit(WallPlacement::NoCorner) { self.n = 1; }",
             ),
             "type mismatch: expected bitflags 'Expansions', found 'WallPlacement'",
         );
@@ -342,18 +342,18 @@ mod former_i16_uses {
         for w in ["self.wall_placement", "world.expansions"] {
             expect_err(
                 "index.antics",
-                &obj("", &format!("temp[0] flag_set {w};")),
+                &obj("", &format!("temp[0].set_bit({w});")),
                 "takes a single flag constant or an i16 bit number",
             );
             expect_err(
                 "local.antics",
-                &obj("", &format!("let w = {w}; temp[0] flag_clear w;")),
+                &obj("", &format!("let w = {w}; temp[0].clear_bit(w);")),
                 "takes a single flag constant or an i16 bit number",
             );
             expect_err(
                 "test.antics",
-                &obj("", &format!("if temp[0] flag_test {w} {{ self.n = 1; }}")),
-                "'flag_test' requires matching bitflags or i16 operands",
+                &obj("", &format!("if temp[0].has_bit({w}) {{ self.n = 1; }}")),
+                "'.has_bit(...)' requires matching bitflags or i16 operands",
             );
         }
     }
@@ -428,7 +428,7 @@ mod former_i16_uses {
     /// Arithmetic between two engine words builds as numbers, as with `flags2`.
     #[test]
     fn two_engine_words_in_arithmetic() {
-        let body = "self.n = A + B; if A flag_test 3 { self.n = 3; }";
+        let body = "self.n = A + B; if A.has_bit(3) { self.n = 3; }";
         let src = |a: &str, b: &str| obj("", &body.replace('A', a).replace('B', b));
         same_bytes(
             "two words",
@@ -470,9 +470,9 @@ mod lint_and_lift {
     fn lint_suggests_the_methods() {
         let source = obj(
             "",
-            "self.wall_placement flag_set WallPlacement::NoWallLeft;\n        \
-             if world.expansions flag_test Expansions::Pets { self.n = 1; }\n        \
-             stack_obj.wall_placement flag_clear WallPlacement::NoCorner;",
+            "self.wall_placement.set_bit(WallPlacement::NoWallLeft);\n        \
+             if world.expansions.has_bit(Expansions::Pets) { self.n = 1; }\n        \
+             stack_obj.wall_placement.clear_bit(WallPlacement::NoCorner);",
         );
         let got = method_suggestions(&source);
         assert_eq!(
@@ -487,26 +487,26 @@ mod lint_and_lift {
         // Each suggestion builds the same bytes.
         let fixed = source
             .replace(
-                "self.wall_placement flag_set WallPlacement::NoWallLeft",
+                "self.wall_placement.set_bit(WallPlacement::NoWallLeft)",
                 &got[0],
             )
-            .replace("world.expansions flag_test Expansions::Pets", &got[1])
+            .replace("world.expansions.has_bit(Expansions::Pets)", &got[1])
             .replace(
-                "stack_obj.wall_placement flag_clear WallPlacement::NoCorner",
+                "stack_obj.wall_placement.clear_bit(WallPlacement::NoCorner)",
                 &got[2],
             );
         same_bytes("lint fixes", &source, &fixed);
         // `global[20]` written out gets `untyped_engine_field` first, no method form.
         let source = obj(
             "",
-            "if global[20] flag_test Expansions::Pets { self.n = 1; }",
+            "if global[20].has_bit(Expansions::Pets) { self.n = 1; }",
         );
         assert!(method_suggestions(&source).is_empty(), "{source}");
         // On an object-loop handle too (v2.3 step 2): the method form there builds the
         // operator's bytes (`v2_3_if_let_and_fixes`).
         let source = obj(
             "",
-            "for o in lot.objects() { o.wall_placement flag_set WallPlacement::NoCorner; }",
+            "for o in lot.objects() { o.wall_placement.set_bit(WallPlacement::NoCorner); }",
         );
         let got = method_suggestions(&source);
         assert_eq!(
@@ -514,7 +514,7 @@ mod lint_and_lift {
             ["o.wall_placement.set(WallPlacement::NoCorner)"],
             "{source}"
         );
-        let fixed = source.replace("o.wall_placement flag_set WallPlacement::NoCorner", &got[0]);
+        let fixed = source.replace("o.wall_placement.set_bit(WallPlacement::NoCorner)", &got[0]);
         same_bytes("loop-handle fix", &source, &fixed);
     }
 
@@ -525,11 +525,11 @@ object "Fable Step Two" {
     guid: 0x7E00_0190;
     #[bhav(id = 4300, locals = 0)]
     fn t() {
-        self.wall_placement flag_set 12;
-        if world.expansions flag_test 6 {
+        self.wall_placement.set_bit(12);
+        if world.expansions.has_bit(6) {
             temp[0] = 1;
         }
-        stack_obj.wall_placement flag_clear 5;
+        stack_obj.wall_placement.clear_bit(5);
     }
 }"#;
         for behavioral in [false, true] {

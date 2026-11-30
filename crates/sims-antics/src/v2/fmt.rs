@@ -553,18 +553,7 @@ impl Frame {
 fn is_space_keyword(s: &str) -> bool {
     matches!(
         s,
-        "if" | "while"
-            | "match"
-            | "return"
-            | "in"
-            | "else"
-            | "for"
-            | "repeat"
-            | "strings"
-            | "flag_set"
-            | "flag_clear"
-            | "flag_test"
-            | "const"
+        "if" | "while" | "match" | "return" | "in" | "else" | "for" | "repeat" | "const"
     )
 }
 
@@ -579,12 +568,11 @@ fn member_keyword(s: &str) -> Option<&'static str> {
         "enum" => "enum",
         "bitflags" => "bitflags",
         "extern" => "extern",
+        "mod" => "mod",
         "param" => "param",
         "state" => "state",
         "sound" => "sound",
         "slot" => "slot",
-        "strings" => "strings",
-        "bcon" => "bcon",
         "init" | "main" | "load" | "reset" | "cleanup" => "lifecycle",
         "functional" => "functional",
         "interaction" => "interaction",
@@ -911,8 +899,9 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
                     j += 1;
                     continue;
                 };
-                let non_empty_block =
-                    a.frame[j] == Some(Frame::Block) && (c > j + 1 || !toks[c].leading.is_empty());
+                let non_empty_block = (a.frame[j] == Some(Frame::Block)
+                    || (kind == "strings" && a.frame[j] == Some(Frame::BrokenGroup)))
+                    && (c > j + 1 || !toks[c].leading.is_empty());
                 if a.frame[j] == Some(Frame::Block)
                     && matches!(kind, "object" | "template")
                     && !seen_container_body
@@ -921,7 +910,8 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
                     scan_members(toks, a, j + 1, c, forced);
                 }
                 j = c;
-                ends_block = non_empty_block && is_punct(j, "}");
+                ends_block = non_empty_block
+                    && (is_punct(j, "}") || (kind == "strings" && is_punct(j, "]")));
                 if is_punct(j, "}") {
                     match toks.get(j + 1) {
                         Some(next)
@@ -958,11 +948,18 @@ fn scan_members(toks: &[Tok], a: &Analysis, start: usize, end: usize, forced: &m
 }
 
 fn member_kind(toks: &[Tok], a: &Analysis, mut i: usize) -> &'static str {
+    let mut is_strings = false;
     loop {
         let Some(t) = toks.get(i) else {
             return "field";
         };
         if t.class == Class::Punct && t.text == "#[" && a.attr_at[i] {
+            if toks
+                .get(i + 1)
+                .is_some_and(|n| n.class == Class::Ident && n.text == "strings")
+            {
+                is_strings = true;
+            }
             // Skip `#[...]`.
             match a.partner.get(i).copied().flatten() {
                 Some(c) => {
@@ -977,6 +974,9 @@ fn member_kind(toks: &[Tok], a: &Analysis, mut i: usize) -> &'static str {
             continue;
         }
         if t.class == Class::Ident {
+            if is_strings && t.text == "const" {
+                return "strings";
+            }
             return member_keyword(&t.text).unwrap_or("field");
         }
         return "field";

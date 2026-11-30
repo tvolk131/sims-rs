@@ -168,7 +168,7 @@ fn flag_words_are_named_by_their_typed_field() {
         ("self.data[43]", "self.buy_flags"),
     ] {
         // A bit with no name: only the word is reported.
-        let source = tree("", &format!("        {cell} flag_set 16;"));
+        let source = tree("", &format!("        {cell}.set_bit(16);"));
         rewrites(&source, "untyped_engine_field", cell, typed);
         none(&source, "untyped_engine_constant");
     }
@@ -386,11 +386,11 @@ fn every_std_global_declared_locally_is_a_duplicate() {
 
 #[test]
 fn a_flag_bit_gets_its_name_and_the_use_it_needs() {
-    let source = tree("", "        self.flags2 flag_set 6;");
+    let source = tree("", "        self.flags2.set_bit(6);");
     let fixed = rewrites_in(
         &source,
         "untyped_engine_constant",
-        "flag_set 6",
+        ".set_bit(6)",
         "6",
         "ObjectFlags2::CatchesFire",
     );
@@ -405,25 +405,25 @@ fn a_flag_bit_gets_its_name_and_the_use_it_needs() {
 #[test]
 fn flag_bits_by_word_number_and_by_name() {
     for (stmt, original, want) in [
-        ("self.data[8] flag_clear 6;", "6;", "ObjectFlags::InUse"),
+        ("self.data[8].clear_bit(6);", "6);", "ObjectFlags::InUse"),
         (
-            "stack_obj.flags flag_clear 3;",
-            "3;",
+            "stack_obj.flags.clear_bit(3);",
+            "3);",
             "ObjectFlags::NotSolid",
         ),
         (
-            "self.wall_placement flag_set 5;",
-            "5;",
+            "self.wall_placement.set_bit(5);",
+            "5);",
             "WallPlacement::NoCorner",
         ),
-        ("self.buy_flags flag_set 2;", "2;", "BuyFlags::CanPickUp"),
-        ("self.placement flag_set 10;", "10;", "Placement::Air"),
+        ("self.buy_flags.set_bit(2);", "2);", "BuyFlags::CanPickUp"),
+        ("self.placement.set_bit(10);", "10);", "Placement::Air"),
     ] {
         let source = tree("use std::flags::*;\n", &format!("        {stmt}"));
         let d = one(&source, "untyped_engine_constant");
         assert_eq!(import_of(&d), None, "glob import: {d:#?}");
         // The statement's own word may also be untyped; rewrite the bit alone.
-        let fixed = source.replacen(stmt, &stmt.replacen(original, &format!("{want};"), 1), 1);
+        let fixed = source.replacen(stmt, &stmt.replacen(original, &format!("{want});"), 1), 1);
         assert_eq!(d.suggestion.as_deref(), Some(want));
         assert_eq!(iff(&source), iff(&fixed));
     }
@@ -433,12 +433,12 @@ fn flag_bits_by_word_number_and_by_name() {
 fn the_expansions_mask_and_flag_tests() {
     let source = tree(
         "",
-        "        if world.expansions flag_test 6 {\n            temp[0] = 1;\n        }",
+        "        if world.expansions.has_bit(6) {\n            temp[0] = 1;\n        }",
     );
     rewrites_in(
         &source,
         "untyped_engine_constant",
-        "flag_test 6",
+        ".has_bit(6)",
         "6",
         "Expansions::Pets",
     );
@@ -446,14 +446,14 @@ fn the_expansions_mask_and_flag_tests() {
 
 #[test]
 fn prelude_flags_need_no_use() {
-    let source = tree("", "        self.allowed_heights flag_set 3;");
+    let source = tree("", "        self.allowed_heights.set_bit(3);");
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.suggestion.as_deref(), Some("Height::Table"));
     assert_eq!(import_of(&d), None);
     rewrites_in(
         &source,
         "untyped_engine_constant",
-        "flag_set 3",
+        ".set_bit(3)",
         "3",
         "Height::Table",
     );
@@ -463,18 +463,18 @@ fn prelude_flags_need_no_use() {
 fn no_constant_for_an_unnamed_bit_a_named_constant_or_a_plain_word() {
     // Bit 3 of data 40 has no name.
     none(
-        &tree("", "        self.flags2 flag_set 3;"),
+        &tree("", "        self.flags2.set_bit(3);"),
         "untyped_engine_constant",
     );
     // Already a constant.
     let source = obj(
         "",
-        "    const BIT = 6;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags2 flag_set BIT;\n    }",
+        "    const BIT = 6;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags2.set_bit(BIT);\n    }",
     );
     none(&source, "untyped_engine_constant");
     // A temp is no engine flag word.
     none(
-        &tree("", "        temp[0] flag_set 6;"),
+        &tree("", "        temp[0].set_bit(6);"),
         "untyped_engine_constant",
     );
 }
@@ -483,7 +483,7 @@ fn no_constant_for_an_unnamed_bit_a_named_constant_or_a_plain_word() {
 fn an_aliased_import_spells_the_alias_and_a_clashing_name_is_left_alone() {
     let source = tree(
         "use std::flags::ObjectFlags2 as Flags2;\n",
-        "        self.flags2 flag_set 6;",
+        "        self.flags2.set_bit(6);",
     );
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.suggestion.as_deref(), Some("Flags2::CatchesFire"));
@@ -491,7 +491,7 @@ fn an_aliased_import_spells_the_alias_and_a_clashing_name_is_left_alone() {
     // The file's own `ObjectFlags2` is another type.
     let source = tree(
         "bitflags ObjectFlags2 { Mine = 6 }\n",
-        "        self.flags2 flag_set 6;",
+        "        self.flags2.set_bit(6);",
     );
     none(&source, "untyped_engine_constant");
 }
@@ -811,7 +811,7 @@ fn an_allow_the_budget_did_not_reach_is_not_stale() {
     let mut body = String::new();
     for i in 0..50 {
         body.push_str(&format!(
-            "        let bits{i} = self.data[40]; bits{i} flag_set Height::Table; temp[0] = bits{i};\n"
+            "        let bits{i} = self.data[40]; bits{i}.set_bit(Height::Table); temp[0] = bits{i};\n"
         ));
     }
     body.push_str(
@@ -826,7 +826,7 @@ fn an_allow_the_budget_did_not_reach_is_not_stale() {
 fn a_typed_handles_state_is_no_engine_flag_word() {
     let source = obj(
         "",
-        "    state flags2: i16;\n    #[bhav(label = \"Probe\")] fn probe(h: Self) {\n        h.flags2 flag_set 6;\n        stack_obj.flags2 flag_set 6;\n    }",
+        "    state flags2: i16;\n    #[bhav(label = \"Probe\")] fn probe(h: Self) {\n        h.flags2.set_bit(6);\n        stack_obj.flags2.set_bit(6);\n    }",
     );
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.line, line_of(&source, "stack_obj.flags2"), "{d:#?}");

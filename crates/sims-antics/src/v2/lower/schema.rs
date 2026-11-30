@@ -66,7 +66,7 @@ pub(super) fn resolve_bcon_tables(
             return Err(Error::at(
                 d.span,
                 format!(
-                    "BCON table id {} must be a private BCON chunk id in 4096..=4159 (use 'extern bcon' for global/semi-global constants)",
+                    "BCON table id {} must be a private BCON chunk id in 4096..=4159 (use '#[bcon] extern mod' for global/semi-global constants)",
                     d.id
                 ),
             ));
@@ -109,15 +109,20 @@ pub(super) fn resolve_bcon_tables(
             entries,
             values,
         };
-        let mut names = vec![object_type_ident(&d.label), snake_case_ident(&d.label)];
+        let mut names = vec![
+            d.name.clone(),
+            object_type_ident(&d.name),
+            snake_case_ident(&d.name),
+        ];
+        names.sort();
         names.dedup();
         for name in names {
             if local_extern_bcons.contains_key(&name) {
                 return Err(Error::at(
                     d.span,
                     format!(
-                        "BCON table '{}' reference name '{name}' collides with an 'extern bcon' block",
-                        d.label
+                        "BCON table '{}' reference name '{name}' collides with a '#[bcon] extern mod' block",
+                        d.name
                     ),
                 ));
             }

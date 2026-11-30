@@ -425,7 +425,7 @@ fn lint_v2_sources_inner(
             object: None,
             object_template: None,
             foreign_template: false,
-            strings: BTreeMap::new(),
+            string_tables_by_name: BTreeMap::new(),
             dialog_strings: Vec::new(),
             tables: BTreeMap::new(),
             tree: None,
@@ -1216,7 +1216,7 @@ impl Symbols {
             for m in members {
                 match m {
                     ObjectMember::Bcon(b) => {
-                        this.bcon_names.extend(bcon_names(&b.label));
+                        this.bcon_names.extend(bcon_names(&b.name));
                     }
                     ObjectMember::ExternBcon(b) => {
                         this.bcon_names.insert(b.name.clone());
@@ -1676,6 +1676,18 @@ fn print_expr(e: &V2Expr) -> Option<String> {
             };
             format!("{op}{}", child(inner)?)
         }
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::FlagTest,
+            rhs,
+            ..
+        } => {
+            let receiver = match lhs.as_ref() {
+                V2Expr::Unary { .. } => format!("({})", print_expr(lhs)?),
+                _ => child(lhs)?,
+            };
+            format!("{receiver}.has_bit({})", print_expr(rhs)?)
+        }
         V2Expr::Binary { lhs, op, rhs, .. } => {
             format!("{} {} {}", child(lhs)?, binop_str(*op), child(rhs)?)
         }
@@ -1886,8 +1898,8 @@ struct FileLinter<'a> {
     object_template: Option<String>,
     /// Whether that template is declared outside the object's file ([`foreign_template`]).
     foreign_template: bool,
-    /// The linted object's `strings` entries: name -> text.
-    strings: BTreeMap<String, String>,
+    /// The linted object's `#[strings]` tables by const name: name -> (table_id, entries).
+    string_tables_by_name: BTreeMap<String, (u16, Vec<String>)>,
     /// Its dialog strings (`STR#` 301), in order: a dialog's numeric string is 1-based.
     dialog_strings: Vec<String>,
     /// Its `strings` tables by ID, each entry's text in order.
@@ -2868,15 +2880,16 @@ impl FileLinter<'_> {
                         .from_template
                         .as_ref()
                         .is_some_and(|(t, _)| !self.symbols.template_names.contains(t));
-                    self.strings = o
+                    self.string_tables_by_name = o
                         .members
                         .iter()
                         .filter_map(|m| match m {
-                            ObjectMember::Strings(s) => Some(&s.entries),
+                            ObjectMember::Strings(s) => Some((
+                                s.name.clone(),
+                                (s.id, s.entries.iter().map(|(_, _, t)| t.clone()).collect()),
+                            )),
                             _ => None,
                         })
-                        .flatten()
-                        .map(|(_, name, text)| (name.clone(), text.clone()))
                         .collect();
                     self.dialog_strings = o
                         .members
@@ -2907,7 +2920,7 @@ impl FileLinter<'_> {
                     self.object_template = None;
                     self.foreign_template = false;
                     self.body_scope = None;
-                    self.strings.clear();
+                    self.string_tables_by_name.clear();
                     self.dialog_strings.clear();
                     self.tables.clear();
                 }
@@ -3127,7 +3140,7 @@ impl FileLinter<'_> {
                     // `Table::entry` reads the table too (see `bcon_path_reads`): in this
                     // object's body, or in its template's unless this object declares a type
                     // of the table's name, which wins the path in the merged scope.
-                    let tables = bcon_names(&b.label);
+                    let tables = bcon_names(&b.name);
                     let own_types = member_type_names(members);
                     let mut bodies = vec![("module".to_owned(), false)];
                     if let Some(o) = &self.object {
@@ -3202,7 +3215,7 @@ impl FileLinter<'_> {
                     UNUSED_DECL,
                     e.span,
                     format!(
-                        "`extern bcon` entry `{}` of `{}` is never read",
+                        "`#[bcon] extern mod` entry `{}` of `{}` is never read",
                         e.name, b.name
                     ),
                     Some("remove it".to_owned()),
@@ -3815,7 +3828,7 @@ impl FileLinter<'_> {
         let mut tokens: BTreeMap<usize, Vec<(Span, String, String)>> = BTreeMap::new();
         let mut lets = BTreeSet::new();
         let mut unknown_strings = false;
-        let strings = &self.strings;
+        let string_tables_by_name = &self.string_tables_by_name;
         let dialog_strings = &self.dialog_strings;
         let tables = &self.tables;
         let mut note = |span: Span, text: &str, from: String| {
@@ -3913,14 +3926,18 @@ impl FileLinter<'_> {
             for (callee, value) in args {
                 match value {
                     V2Expr::Str(span, text) => note(*span, text, "this string".to_owned()),
-                    V2Expr::Ident(span, name) if strings.contains_key(name) => {
-                        note(*span, &strings[name], format!("string `{name}`"));
-                    }
-                    V2Expr::Path(span, segments) => {
-                        if let Some(name) = segments.last()
-                            && let Some(text) = strings.get(name)
+                    V2Expr::Index { span, base, index } => {
+                        if let V2Expr::Ident(_, tname) = base.as_ref()
+                            && let Some((_, entries)) = string_tables_by_name.get(tname)
                         {
-                            note(*span, text, format!("string `{name}`"));
+                            if let V2Expr::Int(_, idx) = index.as_ref()
+                                && let Some(text) =
+                                    usize::try_from(*idx).ok().and_then(|i| entries.get(i))
+                            {
+                                note(*span, text, format!("string `{tname}[{idx}]`"));
+                            } else {
+                                unknown_strings = true;
+                            }
                         }
                     }
                     V2Expr::Int(span, n) if callee == "dialog" && *n > 0 => {
@@ -4233,9 +4250,9 @@ impl FileLinter<'_> {
         {
             self.flag_constant(target, value);
             let (op, method) = if *op == V2AssignOp::FlagSet {
-                ("flag_set", "set")
+                ("set_bit", "set")
             } else {
-                ("flag_clear", "clear")
+                ("clear_bit", "clear")
             };
             self.flag_method(target, value, op, method);
         }
@@ -4334,7 +4351,7 @@ impl FileLinter<'_> {
                     ..
                 } => {
                     self.flag_constant(lhs, rhs);
-                    self.flag_method(lhs, rhs, "flag_test", "contains");
+                    self.flag_method(lhs, rhs, "has_bit", "contains");
                 }
                 V2Expr::Binary {
                     lhs,
@@ -5653,9 +5670,11 @@ impl FileLinter<'_> {
         };
         let stmt = match op {
             ":=" => format!("{written} = {read};"),
-            "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear" => {
+            "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" => {
                 format!("{written} {op} {read};")
             }
+            "flag_set" => format!("{written}.set_bit({read});"),
+            "flag_clear" => format!("{written}.clear_bit({read});"),
             _ => return None,
         };
         Some((format!("`{}`", &stmt[..stmt.len() - 1]), Some(stmt)))
@@ -8518,24 +8537,41 @@ impl FileLinter<'_> {
                 .next()
                 .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
         };
-        // The receiver, the operator and the operand, as written, with nothing else.
+        // The receiver, `.op(`, the operand, and `)`, as written, with nothing else.
         let receiver_end = start + receiver.len();
-        let end = bit_start + path.len();
+        let path_end = bit_start + path.len();
         if bit_start < receiver_end
             || src.get(start..receiver_end) != Some(receiver.as_str())
-            || src.get(bit_start..end) != Some(path.as_str())
+            || src.get(bit_start..path_end) != Some(path.as_str())
             || !word_ends(receiver_end)
-            || !word_ends(end)
-            || src[receiver_end..bit_start].trim() != op
+            || !word_ends(path_end)
         {
             return;
         }
+        let Some(after_dot) = src[receiver_end..bit_start].trim_start().strip_prefix('.') else {
+            return;
+        };
+        let Some(after_op) = after_dot.trim_start().strip_prefix(op) else {
+            return;
+        };
+        let Some(after_lparen) = after_op.trim_start().strip_prefix('(') else {
+            return;
+        };
+        if !after_lparen.trim().is_empty() {
+            return;
+        }
+        let tail = &src[path_end..];
+        let ws_len = tail.len() - tail.trim_start().len();
+        if !tail[ws_len..].starts_with(')') {
+            return;
+        }
+        let end = path_end + ws_len + 1;
         let text = format!("{receiver}.{method}({path})");
         self.secondary = true;
         self.propose(
             PREFER_METHOD_SYNTAX,
             at,
-            format!("`{op}` on a typed flag word has a method form"),
+            format!("`.{op}(...)` on a typed flag word has a method form"),
             format!("write `{text}`; it builds the same nodes"),
             text.clone(),
             vec![Fix { start, end, text }],
@@ -9655,11 +9691,13 @@ fn item_name(item: &V2Item) -> Option<&str> {
     }
 }
 
-fn bcon_names(label: &str) -> Vec<String> {
+fn bcon_names(ident: &str) -> Vec<String> {
     let mut names = vec![
-        crate::v2::ast::object_type_ident(label),
-        crate::v2::parser::snake_case_ident(label),
+        ident.to_owned(),
+        crate::v2::ast::object_type_ident(ident),
+        crate::v2::parser::snake_case_ident(ident),
     ];
+    names.sort();
     names.dedup();
     names
 }
@@ -9739,7 +9777,7 @@ fn air_consts(file: &V2File, members: &[ObjectMember]) -> BTreeMap<String, Strin
                 };
                 for (i, (_, entry, _)) in b.entries.iter().enumerate() {
                     let at = (u32::from(table) << 7) | i as u32;
-                    for name in bcon_names(&b.label) {
+                    for name in bcon_names(&b.name) {
                         out.insert(format!("{name}.{entry}"), format!("bcon[{at}]"));
                     }
                 }
@@ -9830,14 +9868,39 @@ fn block_const_names(tokens: &[crate::v2::lexer::Token]) -> BTreeSet<String> {
 fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBinding> {
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
     let mut out = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
+    let mut i = 0;
+    while i < tokens.len() {
+        // Skip `mod Name { ... }` blocks (`#[bcon(...)] mod` and `[#[bcon]] extern mod`):
+        // their `const` items are BCON table entries, not block constants or `const` parameters.
+        if matches!(&tokens[i].kind, TokenKind::Ident(k) if k == "mod")
+            && matches!(kind(i + 1), Some(TokenKind::Ident(_)))
+            && matches!(kind(i + 2), Some(TokenKind::LBrace))
+        {
+            let mut depth = 1usize;
+            i += 3;
+            while i < tokens.len() && depth > 0 {
+                match tokens[i].kind {
+                    TokenKind::LBrace => depth += 1,
+                    TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let t = &tokens[i];
         if !matches!(&t.kind, TokenKind::Ident(k) if k == "const") {
+            i += 1;
             continue;
         }
         match kind(i + 1) {
             Some(TokenKind::Ident(name)) => {
-                let param = matches!(kind(i + 2), Some(TokenKind::Colon));
-                if param || matches!(kind(i + 2), Some(TokenKind::Assign)) {
+                let param = matches!(kind(i + 2), Some(TokenKind::Colon))
+                    && i > 0
+                    && matches!(kind(i - 1), Some(TokenKind::LParen | TokenKind::Comma));
+                let is_strings_const = matches!(kind(i + 2), Some(TokenKind::Assign))
+                    && matches!(kind(i + 3), Some(TokenKind::Amp));
+                if param || (matches!(kind(i + 2), Some(TokenKind::Assign)) && !is_strings_const) {
                     out.push(ConstBinding {
                         at: t.span,
                         names: vec![(i + 1, name.clone())],
@@ -9872,6 +9935,7 @@ fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBinding> {
             }
             _ => {}
         }
+        i += 1;
     }
     out
 }

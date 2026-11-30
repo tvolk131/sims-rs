@@ -2239,7 +2239,8 @@ expect = { result = "unavailable" }
     price: 1;
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
 
-    strings 301 "Runner names" { renamed = "Displayed Only", }
+    #[strings(id = 301, label = "Runner names")]
+    const RUNNER_NAMES: &[&str] = &["Displayed Only"];
     state count: i16 = 0;
     state seen: i16 = 0;
 

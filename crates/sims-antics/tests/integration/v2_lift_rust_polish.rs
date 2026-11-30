@@ -171,9 +171,10 @@ use std::flags::ObjectFlags;
 
 object "Fable Polish Paths" {
     guid: 0x7E00_0172;
-    bcon 4096 "Tuning" {
-        e0 = 5,
-        e1 = 10,
+    #[bcon(id = 4096, label = "Tuning")]
+    mod Tuning {
+        const e0: i16 = 5;
+        const e1: i16 = 10;
     }
     #[bhav(id = 4300)]
     fn feed(sim: Sim) {
@@ -186,10 +187,10 @@ object "Fable Polish Paths" {
         raw {
             temp[1] := Tuning.e0;
         }
-        if stack_obj.flags flag_test ObjectFlags::InUse {
+        if stack_obj.flags.has_bit(ObjectFlags::InUse) {
             temp[2] = 1;
         }
-        if world.expansions flag_test Expansions::Magic {
+        if world.expansions.has_bit(Expansions::Magic) {
             temp[3] = 1;
         }
     }

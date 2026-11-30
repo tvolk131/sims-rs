@@ -170,8 +170,10 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
     let iff = compile(
         r#"object "Fable Ringer" {
     guid: 0x7E00_00A3;
-    bcon 4100 "Dial" { first = 2, second = 5, third = 8 }
-    bcon 4101 "Range" { chosen = 13 }
+    #[bcon(id = 4100, label = "Dial")]
+    mod Dial { const first: i16 = 2; const second: i16 = 5; const third: i16 = 8; }
+    #[bcon(id = 4101, label = "Range")]
+    mod Range { const chosen: i16 = 13; }
     sound original = preset("ui_click", wav: "Fable-Ping", id: 6);
     sound other = preset("ui_click", wav: "Fable_Ping", id: 8);
     #[bhav(id = 4300)]
@@ -331,11 +333,13 @@ fn trees_showing_text_prove_through_lifted_strings() {
     // The lift writes the tables the trees show text from as `strings` members.
     let source = r#"object "Fable Sign" {
     guid: 0x7E00_00A4;
-    strings 301 "Dialog prim string set" { ask = "Go on? $Local:0", head = "Sign \"A\"" }
-    strings 431 "Action labels" { a = "Read", b = "Wave" }
+    #[strings(id = 301, label = "Dialog prim string set")]
+    const DLG: &[&str] = &["Go on? $Local:0", "Sign \"A\""];
+    #[strings(id = 431, label = "Action labels")]
+    const LABELS: &[&str] = &["Read", "Wave"];
     #[bhav(id = 4300)]
     fn confirm() {
-        dialog(kind: yes_no, message: ask, title: head, icon_mode: 1)?;
+        dialog(kind: yes_no, message: DLG[0], title: DLG[1], icon_mode: 1)?;
     }
     #[bhav(id = 4301)]
     fn label() {
@@ -349,11 +353,13 @@ fn trees_showing_text_prove_through_lifted_strings() {
     let iff = compile(source);
     let lifted = round_trip(&iff, &DecompileV2Options::default());
     for line in [
-        "strings 301 \"Dialog prim string set\" {",
-        "go_on = \"Go on? $Local:0\",",
-        "sign_a = \"Sign \\\"A\\\"\",",
-        "strings 431 \"Action labels\" {",
-        "wave = \"Wave\",",
+        "#[strings(id = 301, label = \"Dialog prim string set\")]",
+        "const STR_301: &[&str] = &[",
+        "\"Go on? $Local:0\",",
+        "\"Sign \\\"A\\\"\",",
+        "#[strings(id = 431, label = \"Action labels\")]",
+        "const STR_431: &[&str] = &[",
+        "\"Wave\",",
     ] {
         assert!(lifted.contains(line), "missing {line}\n{lifted}");
     }
@@ -413,7 +419,8 @@ fn check_of(iff: &Iff, id: u16) -> (TreeCheck, String) {
 fn tables_the_vm_reads_another_way_are_not_written() {
     let source = r#"object "Fable Notice" {
     guid: 0x7E00_00A6;
-    strings 301 "Dialog prim string set" { ask = "Alpha" }
+    #[strings(id = 301, label = "Dialog prim string set")]
+    const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
     fn confirm() {
         dialog(kind: 0, message: 1, title: 1)?;
@@ -511,11 +518,13 @@ fn fallback_text_tables_and_tableless_dialogs() {
     let iff = compile(
         r#"object "Fable Board" {
     guid: 0x7E00_00A5;
-    strings 301 "Dialog prim string set" { ask = "Go on?" }
-    strings 431 "Notes" { a = "Read" }
+    #[strings(id = 301, label = "Dialog prim string set")]
+    const DLG: &[&str] = &["Go on?"];
+    #[strings(id = 431, label = "Notes")]
+    const NOTES: &[&str] = &["Read"];
     #[bhav(id = 4300)]
     fn confirm() {
-        dialog(kind: yes_no, message: ask)?;
+        dialog(kind: yes_no, message: DLG[0])?;
     }
     #[bhav(id = 4301)]
     fn note() {
@@ -921,13 +930,18 @@ fn an_empty_string_table_lifts_empty() {
     let iff = compile(
         r#"object "Fable Sign" {
     guid: 0x7E00_00B3;
-    strings 431 "Empty" {}
+    #[strings(id = 431, label = "Empty")]
+    const EMPTY: &[&str] = &[];
     #[bhav(id = 4300)]
     fn label() { action_label(table: 431, index: 1); }
 }"#,
     );
     let lifted = round_trip(&iff, &DecompileV2Options::default());
-    assert!(lifted.contains("strings 431 \"Empty\" {}"), "{lifted}");
+    assert!(
+        lifted
+            .contains("#[strings(id = 431, label = \"Empty\")]\n    const STR_431: &[&str] = &[];"),
+        "{lifted}"
+    );
 }
 
 #[test]
@@ -936,7 +950,8 @@ fn picker_dialogs_read_no_strings() {
     // does not make its tree inconclusive.
     let source = r#"object "Fable Map" {
     guid: 0x7E00_00B4;
-    strings 301 "Dialog prim string set" { ask = "Alpha" }
+    #[strings(id = 301, label = "Dialog prim string set")]
+    const DLG: &[&str] = &["Alpha"];
     #[bhav(id = 4300)]
     fn pick() { dialog(kind: 5, message: 1)?; }
 }"#;

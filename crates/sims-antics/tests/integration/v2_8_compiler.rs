@@ -382,12 +382,12 @@ mod spellings {
                 ),
                 (
                     "",
-                    "stack_obj.type_attr[1] flag_set 3;",
+                    "stack_obj.type_attr[1].set_bit(3);",
                     "scope(37, 1) flag_set 3;",
                 ),
                 (
                     "",
-                    "if stack_obj.type_attr[1] flag_test 2 { self.n = 1; }",
+                    "if stack_obj.type_attr[1].has_bit(2) { self.n = 1; }",
                     "if scope(37, 1) flag_test 2 { my.attr[0] := 1; }",
                 ),
                 (

@@ -3,7 +3,7 @@
 // Bits are 1-based (`Floor = 1` is mask 0x0001). Every bit below is one the engine reads or
 // writes (see `crates/sims-vm`); a bit with no confirmed meaning is left out, and a raw word
 // still converts both ways (`ObjectFlags::from_raw(w)`, `flags as i16`). An engine word also
-// takes raw `i16` operands exactly as before (`self.wall_placement flag_set 3`). The names are
+// takes raw `i16` operands exactly as before (`self.wall_placement.set_bit(3);`). The names are
 // our own descriptions; only the word and bit positions are engine facts.
 //
 // `Height` and `Placement` are prelude types: every module sees them without a `use`.
