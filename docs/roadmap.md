@@ -6224,6 +6224,92 @@ through their public interfaces only; the simulation never depends on it.
     `Camera::rotate_fine` / `Camera::project_fine` (`387` harness tests
     passing; pause-pair counting deferred).
   - **Follow-ups:** see Next.
+- **Done (Batch 42 — Relationships card balloon, `0x528c9c` zodiac
+  write, Interests balloons, and `.antics` twin-branch/multi-arm `const`
+  branch-specialization anti-unification, #583–#584):**
+  - **Relationships card balloon, `0x528c9c` zodiac write and Interests
+    balloons (Game parity wave, #583,
+    `docs/decisions/20261130-relationships-card-balloon-and-zodiac-sign-write.md`):**
+    - **Relationships card balloon (`0x51c050..0x51c1e0`, `0x528bdd`,
+      `0x527ef7`, `0x5281c6`, `0x52838f`):** activates on mouse press
+      (`Help::Relation(u16)`), toggles closed on re-press with
+      `UI_whoosh`, replaces in place without `UI_whoosh` on another
+      card, draws lit bar colors (`LIT_GREEN`/`LIT_RED`) while hovered
+      or open, and dismisses on paging or filter buttons (resetting
+      `relations_page = 0`). Exact `Live.iff STR# 132` formatting:
+      lifetime bands (`[-59, -19, 20, 60, 100]` permuted `[0, 3, 1, 4,
+      2]`), top-band `pink_heart` > `friends` > band override,
+      `0x4e9af8` full name (`data[32] != 0 && data[32] != 4 &&
+      data[61] != 0`, preserving leading space on surname-only),
+      `" (Sign) -- <bio>"`, and `"\n\n"` before relationship text.
+      Shared `Neighborhood::family_surnames_from_file` /
+      `family_surnames` (`sims-content`, used by file-backed `sims-game`
+      and `sims-viewer`) and `Game::families_from_stored` (wired into
+      `open_from_store_cached` and `travel_shell.rs`) supply registered
+      family surnames while skipping orphan `FAMs` chunks.
+    - **`0x528c9c` zodiac-sign write (`Lot::save_sign_for_guid`,
+      `0x4ea662`):** resolves `data[0..]` on the first on-lot person
+      matching GUID with off-lot neighbor-record fallback (`0x4ea693`),
+      writing `data[70]` when `0` for humans and pets alike (skipped
+      when `0x4e9af8` is empty, and skipped in co-op while the balloon
+      still renders the resolved sign).
+    - **Selection-change refresh (`0x51cb04..0x51cb23`) and Interests
+      balloons (`Live.iff STR# 140/142`, `0x50f171`,
+      `0x51c20d..0x51c2f5`, `0x51cb37..0x51cb81`):**
+      `Help::Interest(0..19)` anchored to the live strip stays open
+      across paging and human switches and dismisses on switching to a
+      pet. `sync_live_selection_refresh` commits clamped pages
+      (`hud::clamp_pages`), immediately dismisses vanished slots or
+      mismatched balloons with `UI_whoosh`, and runs `0x528c9c`
+      synchronously; `Hud::press` validates hit card identity via
+      `hud::relation_at`; `DoModal` pins both `last_live_snapshot` and
+      `modal_held_relation` across resizes and background selection
+      changes.
+    - Verification: 28/28 ratchet scenes pass (0 floor drops), Help
+      Topics at 0 diff px, `ui_oracle_tour` 5/5. New API:
+      `Neighborhood::{family_surnames_from_file, family_surnames}`,
+      `Lot::save_sign_for_guid`, `household::{nearest_zodiac_sign,
+      relation_zodiac, person_data_for_guid}`,
+      `Snapshot::with_relation_surnames`, `Relation::{sign,
+      surname_family, surname}`, `Help::{Relation, Interest,
+      same_balloon}`, `Texts::{set_relations, set_interests, relation}`,
+      `format_relation_full_name`, `Kind::RelationHelp`,
+      `hud::{visible_relations, clamp_pages, relation_at}`,
+      `Game::set_families`, `Hud::relation_sign_to_save`. No format
+      changes.
+  - **Twin-branch and multi-arm `const` branch-specialization
+    anti-unification (Tracks 8 and 9, #584,
+    `docs/decisions/20261130-antics-const-branch-specialization.md`):**
+    - **Byte-verified `const_branch_spellings` + `keep_joint_tracked`
+      (`decompile.rs`):** runs in `Model::polish` after
+      `match_spellings` (`CONST_BRANCH_PASSES = 3`,
+      `POLISH_CONST_BRANCH_BUILDS = 24`) on 2+ arm `if`/`else if`/`else`
+      (no `if let`) and `match ... _ => ...` (including mixed yielding +
+      diverging arms), anti-unifying multi-line (`>= 2` non-empty lines)
+      arm bodies across atomic compile-time constant operands (including
+      `[index]` positions) with hole deduplication, parsed-statement
+      start-line gating, scoped refusal keys, rendered line savings
+      ranking, and crisp profitability gates (`1 <= unique_holes <=
+      region_lines.min(6)`, `orig_lines >= rewritten_lines + 2`).
+    - **Compiler-backed `unused_decl` slot tracking
+      (`lower/{mod,object,lvalue}.rs`, `lint.rs`):** records
+      diagnostic-only `ExpandedV2Object::self_attr_indices` at the
+      compiler's two owning-object `self.attr[..]` / `me.attr[..]`
+      lowering sites (zero change to `.air` or IFF output) so
+      `FileLinter` accurately honors module imports, template
+      aliases/overrides, receiver shadowing, expression guards, constant
+      casts, and helper reachability for `#[slot(N)] state`.
+    - **Measurements:** all 2,382 existing v2.8 lifts and `open-pack`
+      are byte-identical (`0` open-pack lint warnings). Full
+      1,191-object relift (`0 DIFFERENT`, 0 verdict diffs across 26,206
+      trees, 0 `raw { }` regressions, 100% `fmt --check` canonical, 0
+      lint regressions):
+      - behavioral: `872,937 → 858,182` (`−14,755` lines, `−1.69%`, 402
+        objects; `+870` `const = if`, `+212` `const = match`, 3 lint
+        improvements);
+      - strict: `930,209 → 925,766` (`−4,443` lines, `−0.48%`, 308
+        objects; `+532` `const = if`, `+46` `const = match`).
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -6358,15 +6444,15 @@ through their public interfaces only; the simulation never depends on it.
         (#558);
       - portrait badges (#553): when the career row is out of range, the
         original keeps the previous overlay and the port draws nothing;
-      - the sign (#570, traced in #579): not yet wired for a family
-        member off the lot (`0x4ea693` neighbor-record fallback in
-        `0x4ea662` → `0x51cd44`, waiting on off-lot family member
-        selection in the live panel), when a Relationships card balloon
-        opens (`0x528c9c` in `0x528bdd`, waiting on Relationships card
-        tooltips), or in co-op; the hook is not run again on a press of
-        the selected portrait or a trip out of live mode and back
-        between frames; the write does not mark the lot as changed
-        (untraced in the original);
+      - the sign (#570, traced in #579, `0x528c9c` wired in #583):
+        `0x4ea693` is now wired for `0x528c9c` (Relationships cards),
+        while `0x51cd09` (Personality panel selection) still applies to
+        on-lot household members until off-lot portrait selection is
+        supported in the live panel; co-op skips both writes; the
+        selection hook is not run again on a press of the selected
+        portrait or a trip out of live mode and back between frames;
+        the write does not mark the lot as changed (untraced in the
+        original);
       - the pointer's highlight cannot be set from a recording that
         never put the pointer on the object, so lot 26's display box is
         left out (#561);
@@ -6402,7 +6488,10 @@ through their public interfaces only; the simulation never depends on it.
         needs-history reset. Batch 41, #579, closed the pie-menu modal
         loop hold (generalized across `cGZWinMgr::DoModal`, `0x5dab4b`)
         and traced the remaining zodiac-sign write sites (`0x4ea693`,
-        `0x528c9c`).)
+        `0x528c9c`). Batch 42, #583, closed the Relationships card
+        balloon, `0x528c9c` zodiac-sign write (including `0x4ea693`
+        off-lot fallback there), selection-change balloon refresh, and
+        Interests panel balloons.)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
@@ -6483,6 +6572,9 @@ through their public interfaces only; the simulation never depends on it.
         Job tab via `help_stays_open`.)
       - the tall-script language tables (`0x52f418`) are data only; the
         port has no language setting for the panel (#562);
+    - Relationships card double-click (`0x528bbf` → `0x434ced(1)`)
+      camera centering on on-lot neighbors (#583; Batch 42, #583, closed
+      Relationships card balloons and Interests panel balloons);
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
