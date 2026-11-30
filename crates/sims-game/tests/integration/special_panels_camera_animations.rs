@@ -2,7 +2,7 @@
 //! single-player + co-op lockstep + inline books) and PR #371 (native `CameraPanel`,
 //! 300 ms Neighborhood hover roof cross-fade, and temporal UI animations) into `sims-game`.
 
-use crate::common::install_root as install;
+use crate::common::{TempDir, install_root as install};
 use sims_game::coop::{CoopStartOptions, CoopTransport};
 use sims_game::game::goth_house;
 use sims_game::hud::{DIALOG_FADE_DURATION_MS, DialogKey};
@@ -20,13 +20,9 @@ use std::path::PathBuf;
 
 const MAGIC_PORTAL_GUID: u32 = 0x2baa_0029;
 
-fn temp_redb(tag: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "sims-game-sp-cam-anim-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+/// A temporary folder (removed when dropped) and the saves file in it.
+fn temp_redb(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(&format!("sims-game-sp-cam-anim-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
 }

@@ -259,9 +259,13 @@ impl Game {
                     messages.push(format!("map_edit {}", if on { "on" } else { "off" }));
                 }
                 CheatCommand::WaterTool => {
-                    self.set_mode(Mode::Build);
-                    self.select_build_tool(BuildTool::Water);
-                    messages.push("Water tool selected".into());
+                    // Build mode's gate holds for the cheat as for its key
+                    // and button ([`Game::mode_enabled`]).
+                    if self.mode_enabled(Mode::Build) {
+                        self.set_mode(Mode::Build);
+                        self.select_build_tool(BuildTool::Water);
+                        messages.push("Water tool selected".into());
+                    }
                 }
                 CheatCommand::Autonomy(level) => {
                     self.cheat_autonomy = Some(level);

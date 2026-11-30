@@ -19,7 +19,7 @@
 //!
 //! Needs an install (`SIMS_INSTALL`); skipped otherwise.
 
-use crate::common::install_root;
+use crate::common::{TempDir, install_root};
 use sims_game::Frames;
 use sims_game::Game;
 use sims_game::neighborhood::NeighborhoodShell;
@@ -78,9 +78,7 @@ fn the_middle_ped_marker_places_an_arriving_family_once() {
         eprintln!("skipping: set SIMS_INSTALL to run the Magic Town arrival test");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("sims-magic-town-arrival-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDir::new("sims-magic-town-arrival");
     let mut shell = NeighborhoodShell::open(
         root,
         dir.join("saves.redb"),

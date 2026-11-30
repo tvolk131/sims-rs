@@ -3729,6 +3729,17 @@ impl Hud {
                 }
                 command
             }
+            // A mode button laid out before its mode was locked (a lot
+            // opened for editing, or a visit, since the last redraw) acts
+            // as the disabled button it now is: nothing, and no sound.
+            // The Buy and Build buttons' own presses come from their
+            // panels above only while that mode is current.
+            Command::SetMode(mode) if !mode_enabled(mode, world, residential) => return None,
+            Command::TogglePanel | Command::BuyToggleSort
+                if !mode_enabled(self.controls.mode, world, residential) =>
+            {
+                return None;
+            }
             other => other,
         };
         if command == (Command::Refused { error: true }) {
@@ -3852,6 +3863,13 @@ pub(crate) fn upper_level_holds_anything(world: &World) -> bool {
             })
         })
     })
+}
+
+/// Whether `mode` can be entered on `world`, a lot that is `residential`
+/// or not ([`sims_ui::hud::mode_enabled`], with global 32 = 1 as editing).
+pub(crate) fn mode_enabled(mode: Mode, world: &World, residential: bool) -> bool {
+    let edit_mode = world.globals.get(32).copied().unwrap_or(0) == 1;
+    hud::mode_enabled(mode, residential, edit_mode)
 }
 
 /// The upper level's object grid ([`sims_sim::load::GROUND_GRID`]'s

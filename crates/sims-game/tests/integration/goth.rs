@@ -711,6 +711,7 @@ fn a_snack_is_chosen_from_the_fridges_pie() {
             Kind::Portrait {
                 guid,
                 selected: true,
+                ..
             } => Some((i.rect, guid)),
             _ => None,
         })

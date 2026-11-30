@@ -80,6 +80,33 @@ fn env_dir(name: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
+/// A fresh folder under the system's temporary folder, removed with all it
+/// holds when this is dropped (on a failed assertion's unwinding too).
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        Self(dir)
+    }
+}
+
+impl std::ops::Deref for TempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// An 8-bit RGB, non-interlaced PNG (the only kind the tour holds).
 struct Rgb {
     width: usize,
@@ -755,8 +782,7 @@ fn neighborhood_lot_cards_match_the_oracle() {
         eprintln!("skipping: no neighborhood captures at {}", shots.display());
         return;
     }
-    let dir = std::env::temp_dir().join(format!("sims-lot-cards-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDir::new("sims-lot-cards");
     let mut shell = sims_game::neighborhood::NeighborhoodShell::open(
         install,
         dir.join("saves.redb"),

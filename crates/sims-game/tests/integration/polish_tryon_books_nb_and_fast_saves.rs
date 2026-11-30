@@ -14,7 +14,7 @@
 //!    (`OptionsDialog::Notice` -> `OptionsDialog::ConfirmSaveBeforeQuit`) and exact
 //!    caret `next_blink_us` wakeups on `CheatConsole` and `PhotoAlbumDialog`.
 
-use crate::common::install_root as install;
+use crate::common::{TempDir, install_root as install};
 use sims_game::autosave_worker::{
     AutosaveWorker, build_save_manager_snapshot, format_save_label, validate_save_payload,
     validate_save_payload_cached,
@@ -36,13 +36,9 @@ use sims_ui::shop::{CurrencyKind, ShopCommand, ShopItem, ShopKind, WardrobeCateg
 use std::path::PathBuf;
 use std::time::Instant;
 
-fn temp_dir_and_redb(tag: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "sims-game-polish-lane-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+/// A temporary folder (removed when dropped) and the saves file in it.
+fn temp_dir_and_redb(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(&format!("sims-game-polish-lane-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
 }

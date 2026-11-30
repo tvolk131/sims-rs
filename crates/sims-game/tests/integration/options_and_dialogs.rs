@@ -376,11 +376,7 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
     let reset_save_yes = game.dialog_confirm_key(DialogKey::Char('y'));
     assert!(reset_save_yes.save && !game.has_dialog());
     {
-        let save_dir = std::env::temp_dir().join(format!(
-            "sims-game-options-save-note-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&save_dir).unwrap();
+        let save_dir = crate::common::TempDir::new("sims-game-options-save-note");
         let store = sims_sim::Snapshots::open(&save_dir.join("saves.redb")).unwrap();
         assert!(game.save_to(&store, "reset-note"));
         assert!(
@@ -391,7 +387,6 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
         game.press(free_will_cb);
         game.press(free_will_cb);
         assert!(game.dirty());
-        let _ = std::fs::remove_dir_all(&save_dir);
     }
 
     // `0x517904..0x517954` + `0x5175ab..0x5175bb -> 0x50fb7f`: Escape in
@@ -513,11 +508,7 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
     let nbhd_out = game.release(yes_pt);
     assert!(nbhd_out.save && !nbhd_out.quit);
     {
-        let save_dir = std::env::temp_dir().join(format!(
-            "sims-game-options-nbhd-note-{}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&save_dir).unwrap();
+        let save_dir = crate::common::TempDir::new("sims-game-options-nbhd-note");
         let store = sims_sim::Snapshots::open(&save_dir.join("saves.redb")).unwrap();
         assert!(game.save_to(&store, "nbhd-note"));
         assert!(
@@ -544,7 +535,6 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
         // Restore Graphics tab so downstream assertions stay unchanged.
         game.press(gfx_tab);
         game.render();
-        let _ = std::fs::remove_dir_all(&save_dir);
     }
     game.render();
     assert!(game.dialog().is_none());
@@ -789,7 +779,7 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
     }
 
     // Options preferences persist across relaunch via `save_options` / `load_options`.
-    let opt_dir = std::env::temp_dir().join(format!("sims-game-options-{}", std::process::id()));
+    let opt_dir = crate::common::TempDir::new("sims-game-options");
     let opt_file = opt_dir.join("Options.iff");
     game.set_volume(VolumeChannel::Fx, 4);
     game.set_volume(VolumeChannel::Music, 2);
@@ -801,7 +791,6 @@ fn options_play_controls_focus_actions_and_mouse_up_dialogs_work() {
     assert!(!relaunched.options().graphics.shadows);
     assert!(!relaunched.options().play.free_will);
     assert_eq!(relaunched.lot().world().globals[30], 0);
-    let _ = std::fs::remove_dir_all(&opt_dir);
 
     // Return to Live mode and verify Sim In Background suppresses blur pause in Live mode too.
     let play_tab = find_command_point(&game, &Command::OpenOptionsTab(OptionsTab::Play));

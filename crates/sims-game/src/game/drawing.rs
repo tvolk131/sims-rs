@@ -121,6 +121,8 @@ impl Game {
     /// people and what they hold) without menus, panel or dialogs: what
     /// Camera Mode photographs.
     pub(super) fn draw_frame(&mut self, photo: bool) {
+        // The panel's update runs before the frame is drawn.
+        self.drop_to_ground_floor();
         let [w, h] = self.view.size.map(|n| n.max(1) as usize);
         if (self.canvas.width, self.canvas.height) != (w, h) {
             self.canvas = Canvas::new(w, h, [0, 0, 0]);

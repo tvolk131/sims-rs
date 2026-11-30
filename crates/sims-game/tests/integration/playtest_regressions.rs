@@ -4,7 +4,7 @@
 //! 3. Real graphical destination maps for Magic Hole (`MagicTownLotPicker`) and
 //!    Cab (`DowntownLotPicker`), both in standalone `Game` and `NeighborhoodShell`.
 
-use crate::common::install_root;
+use crate::common::{TempDir, install_root};
 use sims_game::destination_picker::DestinationMapPicker;
 use sims_game::game::{SpecialLotEntry, goth_house};
 use sims_game::neighborhood::NeighborhoodShell;
@@ -18,13 +18,9 @@ use std::path::PathBuf;
 
 const MAGIC_PORTAL_GUID: u32 = 0x2baa_0029;
 
-fn temp_redb(tag: &str) -> (PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!(
-        "sims-game-playtest-reg-{tag}-{}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+/// A temporary folder (removed when dropped) and the saves file in it.
+fn temp_redb(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(&format!("sims-game-playtest-reg-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
 }
