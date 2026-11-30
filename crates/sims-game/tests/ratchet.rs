@@ -1558,7 +1558,10 @@ const RECORDINGS: [Recording; 1] = [Recording {
     traveler: 18,
     saved: 33,
     host_clock: 4_946_598,
-    crt_at_departure: 562_232_940,
+    // After the map screen. The game's avatar registry keeps the adult
+    // skeleton across the trip, so lot 96's load does not read its catalog
+    // again (1,392 draws the value before counted in the load).
+    crt_at_departure: 314_505_820,
     legs: &[
         Leg {
             house: 96,

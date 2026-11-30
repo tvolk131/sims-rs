@@ -664,10 +664,12 @@ impl Interpreter<'_> {
     ///
     /// After the last object the cursor goes back to 0.
     ///
-    /// The original's table of objects can hold IDs past the highest
-    /// object it holds (an ID freed at the end and not reused); here the
-    /// pass stops at the highest ID held. The difference shows only for
-    /// an object made during a pass with such an ID: **unverified**.
+    /// The pass runs to the length of the registry's table of objects,
+    /// read once as it starts (0x46d553: `(+0x1c - +0x18) / 4 + 1`), which
+    /// can be past the highest object held: a deletion only clears its
+    /// slot ([`World::registry_len`]). An object made during the pass with
+    /// an ID up to that length gets its turn in the same pass, as the
+    /// people Scenario 2's lot 26 makes at update 48 of segment 3i do.
     pub fn scheduler_pass(
         &self,
         world: &mut World,
@@ -691,7 +693,7 @@ impl Interpreter<'_> {
     ) -> Result<bool, TickError> {
         let partial =
             global(world, PAUSED)? != 0 || (global(world, MODE)? != 0 && global(world, LOT)? != 0);
-        let end = world.objects.keys().next_back().copied().unwrap_or(0);
+        let end = world.registry_len();
         if world.scheduler_cursor == 0 {
             world.scheduler_cursor = 1;
         }
@@ -1355,6 +1357,7 @@ impl Interpreter<'_> {
                     tick: world.ticks,
                     request: req.clone(),
                 };
+                self.draw_panel_open(world, &req)?;
                 self.refresh_family_panel(world);
                 match player.special_panel(&shown) {
                     Some(resp) if req.accepts(&resp) => {
@@ -1716,6 +1719,95 @@ impl Interpreter<'_> {
         Ok(())
     }
 
+    /// The C runtime draws a special panel makes as it is built, answered
+    /// or not, from [`World::crt_rng`] on the game thread:
+    ///
+    /// - A neighborhood lot picker picks its title: `rand() % 3 + 1` into
+    ///   `UIText.iff` `STR# 212` (Downtown `0x54ab7d`, Old Town
+    ///   `0x55796b`, Studio Town `0x56504f`, Magic Town `0x551dfb`) or
+    ///   `STR# 213` (Vacation `0x569555`), through `rand` (`0x636c74`).
+    ///   The original draws only when it reads the table (`0x4fff1b`),
+    ///   which an install with the expansion that owns the picker has. A
+    ///   Downtown map shown on lot 21 draws it
+    ///   (`goth-downtown-date-outfit-20261127`, seg3g update 267).
+    /// - The wardrobe (kind 6, `0x508f22`) shows the person in a preview
+    ///   (`0x509803` -> `0x56d3d9`): a copy of the person, created in the
+    ///   lot's registry from the person's type (`0x440b2d`), whose avatar
+    ///   builds its own copy of the person's skeleton (the avatar's method
+    ///   `0x584a0d`, vtable `0x671d70`, through `0x5a06d4` to `0x598da3`;
+    ///   [`crate::objects::build_skeleton`]). The copy's constructor
+    ///   (`0x45962b`) then makes default interests when the type's
+    ///   neighborhood record holds none, as any new person does
+    ///   ([`crate::objects::draws_default_interests`]); a type without a
+    ///   record makes none. Both wardrobes the recording
+    ///   opens on lot 26 (seg3p update 269, seg3t update 431) move the
+    ///   stream by one adult's copy, 1,392 draws, with nothing else drawing
+    ///   in the update. The copy takes the lowest unused object ID, as any
+    ///   creation does, and closing the panel deletes it (`0x56d231`): its
+    ///   slot stays in the registry's table ([`World::free_slot`]), so the
+    ///   scheduler's next pass reaches it. A person who is gone (a stale
+    ///   panel slot) or whose skeleton the port cannot resolve (a type
+    ///   `people` holds no skeleton for, which only a test fixture has) gets
+    ///   no preview and draws nothing. Pet Adoption shows its pet through
+    ///   the same preview (`0x521fd8`); that is not modeled (see the
+    ///   Scenario 2 ADR's residuals).
+    fn draw_panel_open(
+        &self,
+        world: &mut World,
+        request: &SpecialPanelRequest,
+    ) -> Result<(), TickError> {
+        match *request {
+            SpecialPanelRequest::DowntownLotPicker
+            | SpecialPanelRequest::VacationLotPicker { .. }
+            | SpecialPanelRequest::OldTownLotPicker { .. }
+            | SpecialPanelRequest::StudioTownLotPicker { .. }
+            | SpecialPanelRequest::MagicTownLotPicker { .. } => {
+                world.crt_rng.next_u15();
+            }
+            SpecialPanelRequest::WardrobeShop { person, .. } => {
+                let fail = |trap| {
+                    TickError::Fault(Fault {
+                        object: person,
+                        at: None,
+                        trap,
+                    })
+                };
+                let Some(guid) = world.objects.get(&person).map(|object| object.guid) else {
+                    return Ok(());
+                };
+                let Ok(skeleton) =
+                    crate::people::resolve_skeleton(&self.program.people, world, guid, None)
+                else {
+                    return Ok(());
+                };
+                if let Some(copy) = (1..=i16::MAX as u16).find(|id| !world.objects.contains_key(id))
+                {
+                    world.free_slot(copy);
+                }
+                // A type without a neighborhood record makes no interests
+                // here (only a test fixture has one on a lot).
+                let defaults = crate::objects::draws_default_interests(guid, &world.neighbors)
+                    .unwrap_or(false);
+                let World {
+                    crt_rng,
+                    skeleton_files,
+                    ..
+                } = world;
+                let mut draws = crate::objects::Draws {
+                    stream: crt_rng,
+                    count: 0,
+                };
+                crate::objects::build_skeleton(skeleton, &mut draws, skeleton_files)
+                    .map_err(fail)?;
+                if defaults {
+                    draws.default_traits();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Special panel modal dispatch in `end_of_update` (`0x4413e1..0x442320`):
     ///
     /// 1. Kind 10 (`reg+0xe8`, Call Neighbor, `0x4413e1..0x4414cd`) — falls through;
@@ -1746,6 +1838,7 @@ impl Interpreter<'_> {
                 tick: world.ticks,
                 request: request.clone(),
             };
+            self.draw_panel_open(world, &request)?;
             self.refresh_family_panel(world);
             match player.special_panel(&shown) {
                 Some(resp) if request.accepts(&resp) => {

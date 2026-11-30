@@ -607,6 +607,16 @@ pub struct World {
     /// them across lot save/restore.
     #[serde(skip)]
     pub indicator_queues: IndicatorQueues,
+    /// The highest object ID freed since the lot was loaded. The
+    /// registry's table of objects (registry +0x18, slot `id - 1`) grows
+    /// to each ID it registers and a deletion only clears the slot
+    /// (0x4438b4), so the table's length is the larger of this and the
+    /// highest ID held ([`World::registry_len`]). The house file does
+    /// not hold it. Kept out of [`World::encode`] to preserve snapshot
+    /// format 32; `sims_vm::boot::save::Saved` keeps it across lot
+    /// save/restore.
+    #[serde(skip)]
+    pub highest_freed: u16,
 }
 
 /// A house change the game must make between ticks, as Generic Sims Call
@@ -1199,6 +1209,7 @@ impl World {
             magic_history: None,
             indicators: [0; 2],
             indicator_queues: IndicatorQueues::default(),
+            highest_freed: 0,
             changed_types: BTreeSet::new(),
             next_parts: BTreeMap::new(),
             skeleton_files: BTreeSet::new(),
@@ -1449,6 +1460,27 @@ impl World {
         })
     }
 
+    /// The length of the registry's table of objects: the highest ID it
+    /// has held since the lot was loaded, freed or not
+    /// ([`World::highest_freed`]).
+    pub fn registry_len(&self) -> u16 {
+        let held = self.objects.keys().next_back().copied().unwrap_or(0);
+        held.max(self.highest_freed)
+    }
+
+    /// Clears an object's slot in the registry's table (0x4438b4): the
+    /// table keeps its length ([`World::highest_freed`]).
+    pub fn free_slot(&mut self, id: u16) {
+        self.highest_freed = self.highest_freed.max(id);
+    }
+
+    /// Empties the registry's table of objects, as a load's clear does
+    /// (0x44280e erases the whole table, 0x448847): from here on the table
+    /// is as long as the highest ID held, until a slot is freed again.
+    pub fn empty_table(&mut self) {
+        self.highest_freed = 0;
+    }
+
     /// The canonical encoding: postcard, which writes fields in declaration
     /// order, integers as little-endian varints, floats as their raw bits,
     /// and maps in key order. It is the same on every platform, and it is
@@ -1623,6 +1655,17 @@ mod tests {
                 ..Default::default()
             }
         );
+    }
+
+    #[test]
+    fn the_registry_table_keeps_freed_slots_until_a_load_empties_it() {
+        let mut world = World::empty();
+        assert_eq!(world.registry_len(), 0);
+        world.free_slot(754);
+        world.free_slot(12);
+        assert_eq!(world.registry_len(), 754);
+        world.empty_table();
+        assert_eq!(world.registry_len(), 0);
     }
 
     #[test]
