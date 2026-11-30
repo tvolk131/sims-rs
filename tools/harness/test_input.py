@@ -971,6 +971,31 @@ class RunnerTest(RunnerBase):
         self.tick_until(r, lambda: r.finished)
         self.assertIsNone(r.failed)
 
+    def test_paged_parent_same_label_submenu_waits_for_window_switch(self):
+        g = self.g
+        # Paged parent shows only ['Talk...'] (first=1) in window 0.
+        g.open_pie(['Invite Downtown', 'Talk...'], target=self.bench, caller=self.person,
+                   submenus=('Talk...',), window=0, first=1)
+        r = self.runner('choose Talk...\nchoose Talk...\nwait 1')
+        self.tick(r, 2)
+        g.highlight(0)
+        self.tick_until(r, lambda: 'mousedown' in self.last_command())
+        self.tick(r, 3)
+        # Submenu has only ['Talk...'] (first=0) in window 1, but parent window 0 stays active briefly.
+        g.open_pie(['Talk...'], target=self.bench, caller=self.person, window=1, first=0)
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[0])
+        self.tick(r, 3)
+        self.assertEqual(self.rows('step')[-1]['index'], 0)
+        self.assertEqual(sum('mousedown' in c for c in self.agent.commands), 1)
+        # Switching active pie to window 1 completes step 0 and lets step 1 press window 1.
+        g.m.put_words(g.picker + inp.PICKER_ACTIVE_PIE, g.pies[1])
+        self.tick_until(r, lambda: len(self.rows('step')) > 2)
+        g.highlight(0)
+        self.tick_until(r, lambda: sum('mousedown' in c for c in self.agent.commands) == 2)
+        g.close_pie()
+        self.tick_until(r, lambda: r.finished)
+        self.assertIsNone(r.failed)
+
     def test_choose_presses_only_the_item_it_moved_to(self):
         g = self.g
         g.open_pie(['Talk...', 'Dance...'], target=self.person, caller=self.person, submenus=('Talk...', 'Dance...'))

@@ -1399,7 +1399,6 @@ class Runner:
         `choose` picks from it. Nothing is pushed by this press (if a same-label
         leaf unexpectedly pushes an action, return immediately so a modal dialog
         is not stalled)."""
-        before_labels = [e['label'] for e in entries]
         yield from self.press_entry(pie, i, label, entries, first, vector, want_action)
         misses = 0
         last_entries = entries
@@ -1413,7 +1412,7 @@ class Runner:
                 )
                 ready = bool(
                     cur and shown and shows_entries(shown, cur, cur_first)
-                    and (shown['pointer'] != pie['pointer'] or [e['label'] for e in cur] != before_labels)
+                    and (shown['pointer'] != pie['pointer'] or shown['items'] != pie['items'])
                     and (cur_vec != vector or cur != entries)
                 )
                 rows = menu_rows(self.m, cur) if ready else None
