@@ -126,10 +126,10 @@ use sims_game::game::goth_house;
 use sims_game::{Game, Options};
 use sims_render::{Camera, Canvas, Walls, Zoom};
 use sims_sim::neighborhood_store::NeighborhoodStore;
-use sims_ui::command::{Command, Panel as LivePanel};
+use sims_ui::command::{Command, Mode, Panel as LivePanel};
 use sims_ui::hud::Kind;
 use sims_vm::boot::Frames;
-use sims_vm::{PanelMode, SpecialPanelRequest, SpecialPanelResponse};
+use sims_vm::{SpecialPanelRequest, SpecialPanelResponse};
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -3547,11 +3547,12 @@ impl Replay {
             let next = game.lot().ticks() + 1;
             let mut options = false;
             for &(_, input) in inputs.iter().filter(|(at, _)| *at == next) {
-                let lot = game.lot_mut();
                 match input {
                     Input::Options => {
-                        lot.set_mode(PanelMode::Options)
-                            .map_err(|e| format!("update {next}: the options panel: {e:?}"))?;
+                        game.set_mode(Mode::Options);
+                        if game.mode() != Mode::Options {
+                            return Err(format!("update {next}: the options panel was refused"));
+                        }
                         options = true;
                     }
                     Input::Pause | Input::Unpause => {
@@ -3565,6 +3566,7 @@ impl Replay {
                     | Input::Routine { person, object, .. } => {
                         // This pick lists and closes a menu of its own.
                         *pie = Pie::default();
+                        let lot = game.lot_mut();
                         let menu = lot
                             .pie_menu(person, object)
                             .map_err(|e| format!("update {next}: the pie menu: {e:?}"))?;
@@ -3588,7 +3590,8 @@ impl Replay {
                             .ok_or(format!("update {next}: the pick was refused"))?;
                     }
                     Input::Cancel { person, uid } => {
-                        let cancel = lot
+                        let cancel = game
+                            .lot_mut()
                             .cancel(person, uid)
                             .map_err(|e| format!("update {next}: the cancel: {e:?}"))?;
                         if !cancel.counts {
@@ -3601,11 +3604,12 @@ impl Replay {
                             return Err(format!("update {next}: {input:?} selected nobody"));
                         }
                     }
-                    Input::Rotate(rotation) => lot.set_view_rotation(rotation),
+                    Input::Rotate(rotation) => game.lot_mut().set_view_rotation(rotation),
                     Input::List { person, object } => {
                         pie.menu = Some((
                             person,
-                            lot.pie_menu(person, object)
+                            game.lot_mut()
+                                .pie_menu(person, object)
                                 .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?,
                         ));
                         pie.highlighted = None;
@@ -3615,7 +3619,8 @@ impl Replay {
                             .action(person, routine)
                             .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
                         pie.highlighted = Some(
-                            lot.highlight(person, action)
+                            game.lot_mut()
+                                .highlight(person, action)
                                 .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
                                 .action,
                         );
@@ -3624,6 +3629,7 @@ impl Replay {
                         let action = pie
                             .action(person, routine)
                             .map_err(|e| format!("update {next}: {input:?}: {e}"))?;
+                        let lot = game.lot_mut();
                         let action = lot
                             .highlight(person, action)
                             .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?
@@ -3635,7 +3641,8 @@ impl Replay {
                             .ok_or(format!("update {next}: the pick was refused"))?;
                     }
                     Input::Refresh { person } => {
-                        lot.refresh_animator(person)
+                        game.lot_mut()
+                            .refresh_animator(person)
                             .map_err(|e| format!("update {next}: {input:?}: {e:?}"))?;
                     }
                     Input::Panel(panel) => {
@@ -3794,9 +3801,10 @@ impl Replay {
                 ));
             }
             if options {
-                game.lot_mut()
-                    .set_mode(PanelMode::Live)
-                    .map_err(|e| format!("update {next}: live mode: {e:?}"))?;
+                game.set_mode(Mode::Live);
+                if game.mode() != Mode::Live {
+                    return Err(format!("update {next}: returning to live mode was refused"));
+                }
             }
             check(game, leg)?;
             if draw_pass(game, *menu) {

@@ -470,6 +470,10 @@ impl Game {
             return (0, false);
         }
         let due = self.pace.due(step_elapsed_us, self.lot.world().speed());
+        if due > 0 && self.clock_us > 0 {
+            self.hud
+                .prepare_needs_trend_pass(self.lot.world(), self.lot.residential(), None);
+        }
         let (ran, capped) = self.run_while(due, true, &mut keep_going);
         if capped {
             self.pace.restart();

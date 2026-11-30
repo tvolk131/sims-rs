@@ -351,6 +351,10 @@ pub struct Hud {
     /// The latched meter integers (`[esi + 0x194]`) the last timed frame drew
     /// for the owner, which a still frame shows again while the bars show.
     needs_trend_meters_drawn: Option<[i32; 8]>,
+    /// Whether `update_needs_trend` already ran ahead of this pass's lot
+    /// updates (`0x604ae6` before `0x46d9d6`), so the pass's draw step should
+    /// tick the clock and draw without re-sampling the post-tick world.
+    needs_trend_pass_updated: bool,
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -842,6 +846,7 @@ impl Hud {
             needs_trend_drawn_owner: None,
             needs_trend_drawn: [None; 8],
             needs_trend_meters_drawn: None,
+            needs_trend_pass_updated: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -1364,6 +1369,7 @@ impl Hud {
         self.needs_trend_drawn_owner = None;
         self.needs_trend_drawn = [None; 8];
         self.needs_trend_meters_drawn = None;
+        self.needs_trend_pass_updated = false;
         self.controls.trends = [None; 8];
         self.controls.meters = None;
     }
@@ -1501,6 +1507,7 @@ impl Hud {
     /// or `+0x134` pet) draws at the new clock, and the latched meter integers
     /// (`[esi + 0x194]`) from the last `update_needs_trend` are shown.
     fn draw_needs_trend(&mut self, household: &Snapshot, clock_us: u64) {
+        self.needs_trend_pass_updated = false;
         let shown = household.selected_resident();
         let live = self.controls.mode == Mode::Live;
         let open = self.controls.panel == Some(UiPanel::Needs);
@@ -1573,21 +1580,27 @@ impl Hud {
             }
             return;
         }
-        self.update_needs_trend(world, household, menu_open);
+        if !self.needs_trend_pass_updated {
+            self.update_needs_trend(world, household, menu_open);
+        }
         self.draw_needs_trend(household, clock_us);
     }
 
-    /// Each household member's motives, in member order, for the live
-    /// panel's update.
-    fn panel_members(household: &Snapshot) -> Vec<[f32; 16]> {
-        household.residents.iter().map(|r| r.motives).collect()
+    /// Each household member's object ID and motives, in member order, for
+    /// the live panel's update.
+    fn panel_members(household: &Snapshot) -> Vec<(u16, [f32; 16])> {
+        household
+            .residents
+            .iter()
+            .map(|r| (r.object, r.motives))
+            .collect()
     }
 
     /// What the live panel's update reads at `now`.
     fn panel_frame<'a>(
         world: &World,
         household: &Snapshot,
-        members: &'a [[f32; 16]],
+        members: &'a [(u16, [f32; 16])],
         now: u32,
         live: bool,
         open: bool,
@@ -1603,6 +1616,28 @@ impl Hud {
             member: shown.and_then(|s| household.residents.iter().position(|r| std::ptr::eq(r, s))),
             motives: hud::NEEDS.map(|(_, motive)| motive),
         }
+    }
+
+    /// Runs the pre-tick needs-panel update (`0x604ae6` → `0x4ce390`) once
+    /// ahead of an interactive standalone or co-op tick batch so motives are
+    /// sampled before the batch advances the lot, and the subsequent draw step
+    /// only ticks the interface clock and draws (`0x5d5e51` + `0x5d5eb5`).
+    pub fn prepare_needs_trend_pass(
+        &mut self,
+        world: &World,
+        residential: bool,
+        selected_override: Option<Option<u16>>,
+    ) {
+        if self.needs_trend_pass_updated {
+            return;
+        }
+        let household = self.household(world, residential, selected_override);
+        if self.controls.follow(Selected::of(&household)) {
+            self.play(WHOOSH);
+        }
+        let menu_open = self.menu.is_some();
+        self.update_needs_trend(world, &household, menu_open);
+        self.needs_trend_pass_updated = true;
     }
 
     /// The Needs button's press in live mode (`0x51d694`): the live panel
@@ -1624,21 +1659,34 @@ impl Hud {
     /// run BEFORE the pass's clock tick (`0x5d5e51`) and lot updates
     /// (`0x46d9d6`): follows the selection and samples the needs on the
     /// interface clock as the last pass left it (`self.interface_clock.now()`).
-    pub fn interface_update(&mut self, world: &World, residential: bool, menu_open: bool) {
-        let household = self.household(world, residential, None);
+    pub fn interface_update(
+        &mut self,
+        world: &World,
+        residential: bool,
+        selected_override: Option<Option<u16>>,
+        menu_open: bool,
+    ) {
+        let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
         let menu_open = menu_open || self.menu.is_some();
         self.update_needs_trend(world, &household, menu_open);
+        self.needs_trend_pass_updated = true;
     }
 
     /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
     /// need-bar draw), run AFTER the pass's lot updates: ticks the interface
     /// clock to `clock_us`, draws the visible need-bar set (`+0x128` human or
     /// `+0x134` pet), and publishes the drawn arrows and latched meters.
-    pub fn interface_draw(&mut self, world: &World, residential: bool, clock_us: u64) {
-        let household = self.household(world, residential, None);
+    pub fn interface_draw(
+        &mut self,
+        world: &World,
+        residential: bool,
+        selected_override: Option<Option<u16>>,
+        clock_us: u64,
+    ) {
+        let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }
@@ -1646,11 +1694,8 @@ impl Hud {
     }
 
     /// One pass of the main loop's interface update and bar draw with no
-    /// picture drawn (`0x604ae6` → `0x4ce390`, then `0x5d5e51` + `0x5d5eb5`):
-    /// the panel follows the selection and the live panel samples the needs
-    /// and draws its bars at `clock_us`, as [`Hud::draw_for_lot_at`] does.
-    /// `menu_open`: a pie menu was open over the frame, as one of ours is
-    /// while `menu` is set (see `step_needs_trend`).
+    /// picture drawn (`0x604ae6` → `0x4ce390`, then `0x5d5e51` + `0x5d5eb5`),
+    /// using the world's own selection.
     pub fn interface_frame(
         &mut self,
         world: &World,
@@ -1658,7 +1703,20 @@ impl Hud {
         clock_us: u64,
         menu_open: bool,
     ) {
-        let household = self.household(world, residential, None);
+        self.interface_frame_for(world, residential, None, clock_us, menu_open);
+    }
+
+    /// Like [`Hud::interface_frame`], honoring co-op's local selection
+    /// override when provided.
+    pub fn interface_frame_for(
+        &mut self,
+        world: &World,
+        residential: bool,
+        selected_override: Option<Option<u16>>,
+        clock_us: u64,
+        menu_open: bool,
+    ) {
+        let household = self.household(world, residential, selected_override);
         if self.controls.follow(Selected::of(&household)) {
             self.play(WHOOSH);
         }

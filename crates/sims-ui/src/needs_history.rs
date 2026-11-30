@@ -542,12 +542,14 @@ pub struct NeedsTrend {
     /// Pet need bars (`[esi + 0x134]`, container `[esi + 0x104]`).
     pet_bars: [TrendBar; 8],
     /// The shown member's latched meter integers (`[esi + 0x194]`), updated
-    /// only when `0x513b41` samples a pointed Sim (and cleared when
-    /// re-pointing to a new Sim before its first sample).
+    /// only when `0x513b41` samples a pointed Sim (resolved by object ID,
+    /// matching `0x4ea6a6([edi + 0x198])`) and retained across `0x513aa8`
+    /// re-pointing until the next sample overwrites it. Starts `None` before
+    /// the first pointed sample so initial/unframed stills fall back cleanly.
     meters: Option<[i32; 8]>,
-    /// +0x198, while someone is shown: the shown Sim's place among the
-    /// members, if one.
-    shown: Option<Option<usize>>,
+    /// +0x198 and the pointed history slot (`[bar + 0xf0]`): the pointed
+    /// Sim's object ID and its history index when pointed.
+    shown: Option<(u16, Option<usize>)>,
     /// The selection the last frame saw, to raise flag 8.
     selected: Option<u16>,
     /// Whether the last frame was in live mode.
@@ -569,8 +571,8 @@ pub struct PanelFrame<'a> {
     pub live: bool,
     /// Whether the Needs panel is the open one.
     pub open: bool,
-    /// Each household member's motives, in member order.
-    pub members: &'a [[f32; 16]],
+    /// Each household member's object ID and motives, in member order.
+    pub members: &'a [(u16, [f32; 16])],
     /// The selected object, if anyone is selected (flag 8).
     pub selected: Option<u16>,
     /// The selected Sim's place among `members`, if a member.
@@ -593,7 +595,7 @@ impl NeedsTrend {
     }
 
     /// The shown Sim's latched meter integers (`[esi + 0x194]`), or `None`
-    /// before a sample has run for the currently pointed Sim.
+    /// before any sample has run for a pointed Sim.
     pub fn meters(&self) -> Option<[i32; 8]> {
         self.meters
     }
@@ -663,23 +665,23 @@ impl NeedsTrend {
 
     /// 0x513b41 for each bar in both `+0x128` and `+0x134`: grow the
     /// histories, sample each member, then let both bar sets take the shown
-    /// member's trend and latch the shown member's meter integers
-    /// (`0x513c39` → `0x5138a2`).
+    /// member's trend and latch the pointed Sim's meter integers by object ID
+    /// (`0x4ea6a6([edi + 0x198])` → `0x513c39` → `0x5138a2`).
     fn sample(&mut self, frame: &PanelFrame) {
         self.grow(frame.members.len());
-        for (history, motives) in self.histories.iter_mut().zip(frame.members) {
+        for (history, (_, motives)) in self.histories.iter_mut().zip(frame.members) {
             for (need, &motive) in frame.motives.iter().enumerate() {
                 let value = motives.get(motive).copied().unwrap_or(0.0);
                 history[need].push(sample(value));
             }
         }
-        if let Some(member) = self.shown {
-            self.meters = member.and_then(|m| frame.members.get(m)).map(|motives| {
-                std::array::from_fn(|need| {
+        if let Some((pointed_id, member)) = self.shown {
+            if let Some((_, motives)) = frame.members.iter().find(|&&(id, _)| id == pointed_id) {
+                self.meters = Some(std::array::from_fn(|need| {
                     let value = motives.get(frame.motives[need]).copied().unwrap_or(0.0);
                     meter_value(value)
-                })
-            });
+                }));
+            }
             for need in 0..8 {
                 let trend = member
                     .and_then(|m| self.histories.get(m))
@@ -692,7 +694,8 @@ impl NeedsTrend {
     }
 
     /// 0x513aa8 for each bar in both `+0x128` and `+0x134`: point it at the
-    /// selected member's history.
+    /// selected member's history and record `[edi + 0x198]` without clearing
+    /// the latched meter integers `[edi + 0x194]`.
     fn point(&mut self, frame: &PanelFrame) {
         self.grow(frame.members.len());
         let member = frame.member.filter(|&m| m < self.histories.len());
@@ -702,8 +705,7 @@ impl NeedsTrend {
         for bar in &mut self.pet_bars {
             bar.point(member.is_some(), frame.now);
         }
-        self.shown = frame.selected.map(|_| member);
-        self.meters = None;
+        self.shown = frame.selected.map(|id| (id, member));
     }
 
     /// 0x513b5b..0x513ba2: one more history (capacity 10, limit 5) for each
@@ -1002,15 +1004,19 @@ mod tests {
 
     const MOTIVES: [usize; 8] = [7, 5, 6, 15, 8, 14, 9, 13];
 
-    fn people(hunger: [f32; 2]) -> [[f32; 16]; 2] {
-        hunger.map(|h| {
+    fn people(hunger: [f32; 2]) -> [(u16, [f32; 16]); 2] {
+        std::array::from_fn(|i| {
             let mut m = [50.0; 16];
-            m[7] = h;
-            m
+            m[7] = hunger[i];
+            ((i + 1) as u16, m)
         })
     }
 
-    fn panel<'a>(now: u32, members: &'a [[f32; 16]], selected: Option<u16>) -> PanelFrame<'a> {
+    fn panel<'a>(
+        now: u32,
+        members: &'a [(u16, [f32; 16])],
+        selected: Option<u16>,
+    ) -> PanelFrame<'a> {
         PanelFrame {
             now,
             speed: sims_sim::speed::NORMAL,
@@ -1018,7 +1024,7 @@ mod tests {
             open: true,
             members,
             selected,
-            member: selected.map(|s| usize::from(s) - 1),
+            member: selected.and_then(|s| members.iter().position(|&(id, _)| id == s)),
             motives: MOTIVES,
         }
     }
@@ -1157,14 +1163,49 @@ mod tests {
         assert!(open.update(&panel(3500, &falling, Some(1))));
         assert_eq!(open.histories()[0][0].samples(), [50, 44, 44, 44, 44]);
         assert!(open.bars()[0].drawing(), "pointed before the samples");
-        // A new selection with the panel open samples, then points.
+        // A new selection with the panel open samples, then points: native
+        // 0x513aa8 retains [edi + 0x194] across re-pointing until the next
+        // sample overwrites it with the newly selected Sim's motives.
         assert!(open.update(&panel(3600, &falling, Some(2))));
         assert!(!open.bars()[0].drawing(), "pointed after the samples");
         assert!(
             !open.pet_bars()[0].drawing(),
             "pet bars pointed in lockstep"
         );
-        assert_eq!(open.meters(), None, "meters cleared on re-point");
+        assert_eq!(
+            open.meters().map(|m| m[0]),
+            Some(44),
+            "re-pointing retains previous Sim's latched meter until next sample"
+        );
+        assert!(open.update(&panel(4600, &falling, Some(2))));
+        assert_eq!(
+            open.meters().map(|m| m[0]),
+            Some(50),
+            "next sample replaces retained meter with the newly selected Sim's"
+        );
+    }
+
+    #[test]
+    fn removing_an_earlier_resident_still_latches_selected_sim_by_object_id() {
+        let mut trend = NeedsTrend::default();
+        let make = |id: u16, hunger: f32| {
+            let mut m = [50.0; 16];
+            m[7] = hunger;
+            (id, m)
+        };
+        let roster_abc = [make(10, 10.0), make(20, 42.0), make(30, 88.0)];
+        // Point at B (id=20, index=1) and sample.
+        assert!(trend.update(&panel(0, &roster_abc, Some(20))));
+        assert!(trend.update(&panel(1000, &roster_abc, Some(20))));
+        assert_eq!(trend.meters().map(|m| m[0]), Some(42));
+        // A leaves the roster; B stays selected at index 0 while C moves to index 1.
+        let roster_bc = [make(20, 43.0), make(30, 88.0)];
+        assert!(trend.update(&panel(2000, &roster_bc, Some(20))));
+        assert_eq!(
+            trend.meters().map(|m| m[0]),
+            Some(43),
+            "meter lookup resolves B by object ID rather than stale index 1 (C)"
+        );
     }
 
     #[test]

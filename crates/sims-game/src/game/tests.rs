@@ -1673,3 +1673,141 @@ fn split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_me
         "still frame preserves frozen latched meters"
     );
 }
+
+#[test]
+fn interactive_advance_while_and_render_latch_pre_tick_meters_across_rounding_boundary() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let selected = game.lot.world().selected().expect("selected Sim");
+    let read_motives = |game: &Game| -> [i32; 8] {
+        let m = game.lot.world().objects[&selected]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Prime the live panel with one timed render so bars are pointed and the
+    // interface clock stands at 1_000 ms (next update is due immediately).
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(game.hud.controls.meters, None, "first pass only pointed");
+
+    // Advance in normal interactive batches until a batch crosses an integer
+    // rounding boundary on at least one displayed need.
+    let mut crossed = false;
+    for _ in 0..200 {
+        // Advance clock by 1_000 ms and run enough ticks for a motive to cross
+        // a rounding boundary inside the same advance_while batch.
+        let before = read_motives(&game);
+        let (ran, _) = game.advance_while(1_000_000, 1_000_000, |_| true);
+        let after = read_motives(&game);
+        game.render();
+        if ran > 0 && before != after {
+            assert_eq!(
+                game.hud.controls.meters,
+                Some(before),
+                "render must publish meters latched BEFORE the advance_while tick batch (not post-tick {after:?})"
+            );
+            crossed = true;
+            break;
+        }
+    }
+    assert!(
+        crossed,
+        "expected an interactive batch to cross at least one integer meter boundary"
+    );
+}
+
+#[test]
+fn split_hud_interface_methods_honor_coop_local_selection_override() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+
+    let world_selected = game.lot.world().selected().expect("world selected Sim");
+    let local_other = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != world_selected)
+        .expect("second household Sim");
+    let expected_other: [i32; 8] = {
+        let m = game.lot.world().objects[&local_other]
+            .person
+            .as_ref()
+            .expect("person")
+            .motives;
+        sims_ui::hud::NEEDS.map(|(_, idx)| sims_ui::needs_history::meter_value(m[idx]))
+    };
+
+    // Split pass targeting co-op local selection `Some(Some(local_other))`
+    // while world selection remains `world_selected`.
+    let world = game.lot.world();
+    let residential = game.lot.residential();
+    game.hud
+        .interface_update(world, residential, Some(Some(local_other)), false);
+    game.hud
+        .interface_draw(world, residential, Some(Some(local_other)), 1_000_000);
+    game.hud
+        .interface_update(world, residential, Some(Some(local_other)), false);
+    game.hud
+        .interface_draw(world, residential, Some(Some(local_other)), 3_000_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_other),
+        "split interface methods latch and publish local co-op selection's meters"
+    );
+    // Still render for the same local selection preserves the cached meters.
+    game.hud
+        .interface_frame_for(world, residential, Some(Some(local_other)), 0, false);
+    assert_eq!(game.hud.controls.meters, Some(expected_other));
+    // A local selection of `None` (`Some(None)`) hides trends and meters.
+    game.hud
+        .interface_update(world, residential, Some(None), false);
+    game.hud
+        .interface_draw(world, residential, Some(None), 5_000_000);
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+}
+
+#[test]
+fn options_mode_pass_skips_sampling_and_following_live_pass_takes_forced_sample() {
+    use sims_ui::command::Mode;
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+
+    game.set_mode(Mode::Options);
+    assert_eq!(game.mode(), Mode::Options);
+    game.interface_update(false);
+    assert!(
+        game.hud.needs_trend().histories().is_empty(),
+        "Options pass must not sample needs"
+    );
+    game.interface_draw(42);
+
+    game.set_mode(Mode::Live);
+    assert_eq!(game.mode(), Mode::Live);
+    game.interface_update(false);
+    assert!(
+        !game.hud.needs_trend().histories().is_empty()
+            && game.hud.needs_trend().histories()[0][0].samples().len() == 1,
+        "following Live pass must take the forced sample"
+    );
+}

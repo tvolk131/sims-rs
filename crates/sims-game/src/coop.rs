@@ -1705,6 +1705,17 @@ impl CoopController {
         lot: &mut Lot,
         flush: bool,
     ) -> Result<Option<CoopBatchReport>, String> {
+        self.step_next_batch_with(lot, flush, |_| {})
+    }
+
+    /// Like [`CoopController::step_next_batch`], invoking `before_apply` on
+    /// the pre-tick `lot` once a lockstep batch is ready to apply.
+    pub fn step_next_batch_with(
+        &mut self,
+        lot: &mut Lot,
+        flush: bool,
+        before_apply: impl FnOnce(&Lot),
+    ) -> Result<Option<CoopBatchReport>, String> {
         let CoopPhase::Active(active) = &mut self.phase else {
             return Ok(None);
         };
@@ -1718,6 +1729,7 @@ impl CoopController {
         else {
             return Ok(None);
         };
+        before_apply(lot);
 
         let started = Instant::now();
         let report = lot
