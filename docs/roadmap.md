@@ -2639,6 +2639,14 @@ Progress:
 
       Their frame floors rise by 0.02 to 0.09 points. No other scene
       changed, and no floor was lowered.
+  - Batch 33:
+    - #556 replays the portrait press in the lot 26 outfit scene (`tip =`)
+      and draws the original's tip balloon. That drops the scene's 559×127
+      leave-out to a 53×14 one for the sign, and its floors rise: frame
+      99.28% → 99.38%, panel 99.31% → 99.59%. The other 20 scenes are
+      unchanged, and no floor was lowered.
+    - `ratchet.rs` no longer needs `held_lists`: #552 carries the portal
+      list.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -5434,6 +5442,78 @@ through their public interfaces only; the simulation never depends on it.
 
       No save format changes.
   - **Follow-ups:** see Next.
+- **Done (Batch 33 — `.antics` soundness, portrait tips and the camera
+  follow, #555–#556):**
+  - **`.antics` soundness and cleanup (Track 8, #555,
+    `docs/decisions/20261130-antics-soundness-and-cleanup.md`):**
+    - **Test temp folders:** `ScratchDir` guards remove the 53 folders
+      (packs, specs and FIFOs) that the test runner's unit tests left in
+      `$TMPDIR` on every run.
+    - **`&mut` stack-cell borrows:** `stack_obj.person[i]`,
+      `stack_obj.attr[i]` and a Sim tree's `self.n` now snapshot
+      `stack_obj` when the callee may move the cursor, and write the
+      cell as set, store, restore. "May move" covers:
+      - an explicit move;
+      - the self-save scan;
+      - a `&mut ObjectId` alias of `stack_obj`.
+
+      Stepping a snapshot cell in place inside such a helper is refused,
+      and so is an `inc_lt` / `dec_gt` bound that may move the cursor.
+    - **BCON-named handles:** in a Sim tree's self-save scan, only a whole
+      `Table.entry` is a constant read. Any other cell of a table-named
+      handle counts as a cursor move.
+    - **`f(temps)` checks every declaration** of the callee's id that the
+      object sees, own trees and `extern` blocks. It refuses if any of
+      them takes a `bool`, a closed enum or an unresolved type.
+    - **`untyped_engine_field` has its own 48-build lint budget**, so
+      other rules' byte-changing findings no longer starve it. This
+      closes #544's `person[8]` → `suit` residual, and full-corpus lint
+      findings drop from 22 to 17 behavioral and from 285 to 266 strict.
+      The relift verdicts are unchanged, with 0 DIFFERENT.
+    - Every fix builds the same bytes for all 2,382 v2.8 lifts and the
+      open pack.
+  - **Portrait tips, the camera follow and the help dialog's sounds
+    (#556, `docs/decisions/20261130-hud-portrait-tooltips-and-follow.md`):**
+    - **Portrait tip balloons:**
+      - a press arms the portrait's timer (`0x5e4478`), and it fires
+        after 250 ms with tips on, 333 ms with them off;
+      - the balloon's title is the person's sign in parentheses (person
+        data 70) and its body is the biography;
+      - it swaps when the pointer reaches another portrait and closes
+        when the pointer leaves the 180×95 block;
+      - modals drop an armed tip;
+      - `Kind::Name`, our own hover label, is gone.
+    - **The camera follow** (`[0x6f6bac]`, toggled by `0x51c4c3`):
+      - Enter and a portrait double-click toggle it; a person with
+        replacement data 86 is centred on instead;
+      - each frame centres on the followed person unless a pan is
+        running;
+      - the marker (art 4601) is drawn at the portrait's origin, with a
+        2-pixel frame on art without it;
+      - the follow ends on the arrow keys, pointer scrolling, a floor
+        change from the buttons, centring on someone else, a restore or
+        a co-op snapshot.
+    - **The help dialog:**
+      - OK and the rows click on the press (`0x5e4478`);
+      - the scrollbars are silent;
+      - a held arrow or track steps again every 200 ms or more while
+        the pointer is on it (`0x5f6dc8`);
+      - `ui_ratchet` still holds.
+    - **Ratchet:** the lot 26 outfit scene draws the tip balloon and
+      rises (see the drawing-people track), and `held_lists` is dropped
+      from `ratchet.rs`.
+    - Public API changes:
+      - `Help::Portrait`;
+      - `Resident::sign_word` and `Resident::balloon_sign`;
+      - `PortraitBadge::Followed`;
+      - `Controls::followed`;
+      - `OPTIONAL_RESOURCES` goes from 34 to 35;
+      - `Game::toggle_follow`, `Game::double_click` and others;
+      - `Game::centre_on_selected` is gone, since Enter now toggles the
+        follow.
+
+      No save format changes: `followed` is interface state.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5524,10 +5604,6 @@ through their public interfaces only; the simulation never depends on it.
     - One object word that the checks set clears in the original between
       seg4a u11500 and u12000, with no input that explains it. It is
       probably a presentation-timed listing (`0x48c834`).
-    - Instance lists (Batch 32, #552, carries them across a trip): the
-      ratchet still holds the portal list on the return (`held_lists`).
-      Dropping that needs the hold on its first lot, before the
-      departure, as `scenario2.rs` does.
     - The animator refresh after a marker is put in a person's head
       (`0x4477ae` and others) changes no recording. Porting it would move
       the strict `OLD_TOWN_69` and `IMPORTED_69` pins, so it waits for a
@@ -5536,11 +5612,12 @@ through their public interfaces only; the simulation never depends on it.
       - the floor-up button's Build-mode byte `+0x81` is not modelled, so
         floor-up stays enabled in Build mode and #553's drop to floor 1
         never happens there;
-      - portrait tooltips are not drawn;
-      - portrait badges (#553): the follow marker is not drawn, because
-        the port does not keep the followed person (`[0x6f6bac]`). When
-        the career row is out of range, the original keeps the previous
-        overlay and the port draws nothing;
+      - portrait badges (#553): when the career row is out of range, the
+        original keeps the previous overlay and the port draws nothing;
+      - portrait tips (#556): person data 70 (the sign) is read but never
+        written. The original writes it when the personality panel draws
+        (`0x51cd44`) or the relationship tip opens (`0x528c9c`). So the
+        lot 26 outfit scene keeps a 53×14 leave-out for the sign;
       - lot 26's flower display is drawn brighter by the original
         (unexplained);
       - after the return, the original's panel funds read $0
@@ -5556,9 +5633,17 @@ through their public interfaces only; the simulation never depends on it.
         - a lawn speckle;
         - the help window over the house panel, not a scene;
       - (Batch 32, #553, closed the portrait action icons, the floor-2
-        drop and #551's leaked test temp folders.)
-    - A test runner test in the `.antics` crate leaves a folder holding a
-      named pipe in `$TMPDIR` when it passes (#553).
+        drop and #551's leaked test temp folders. Batch 33, #556, closed
+        the portrait tooltips, the follow marker and `ratchet.rs`'s
+        `held_lists`; #555 closed the `.antics` runner's leaked FIFO
+        folders.)
+    - The camera follow (#556):
+      - three unfollow sites are not ported: `0x48debf` (the VM's
+        centring), `0x4d53f7` and `0x5254b1`;
+      - inferred, not traced: message `0x1b` as the double-click, and
+        the per-frame follow through virtual `0xa4`;
+      - Tab and the Page keys change the floor without unfollowing, so
+        the next frame's follow moves the view back.
   - **Co-op (#539):**
     - a host press and the host's timer in the same frame can send a
       second answer, which is ignored as already answered;
@@ -5586,16 +5671,18 @@ through their public interfaces only; the simulation never depends on it.
       draws nothing for it.
   - **Interface (#516, #548):**
     - the help window (#548, which closes `kHelpBtn`):
-      - held arrows do not repeat;
-      - rows and scrollbar parts make no sound;
+      - empty rows are not buttons, so a press there is silent; whether
+        the original's spare rows sound the error was not traced
+        (#556 closed the press click, the silent scrollbars and the
+        held-arrow and track repeat);
       - scrollbar cells 6 to 11 are not drawn;
       - the narrower article for language 0x13 is not modelled;
       - whether the 40 s auto-answer runs during its modal loop is
         unverified;
       - 16 pixels at the down arrow's corners differ, cause unknown;
     - the job panel's gadget balloons (career, salary, performance,
-      friends; `0x530af1`), whose string indices are not resolved, and the
-      family-portrait balloon;
+      friends; `0x530af1`), whose string indices are not resolved. #556
+      closed the family-portrait balloon;
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
@@ -5616,9 +5703,9 @@ through their public interfaces only; the simulation never depends on it.
       proof stops dropping its tree's whole `wave3` switch. The other way
       is for v2 to accept a by-name tree call over a zero-local cursor.
       Only then is #542's `for .. else` worth another look.
-    - Track 9 / Track 7 (#544): `person[8]` → `suit` (5 behavioral, 3
-      strict) is the only engine field the lift does not take. Find out
-      why the lint stage refuses it.
+    - Track 9 / Track 7 (#544, closed by #555 in Batch 33): `person[8]` →
+      `suit` was starved of lint budget. `me.person[8]` in an
+      object-context tree stays numeric, because `me` is the object there.
     - Track 9 (#544): 2,029 behavioral and 11,222 strict raw temps calls
       remain. Nearly all are inside raw blocks kept raw by other
       statements, or call callees wider than 8 words.
@@ -5632,13 +5719,15 @@ through their public interfaces only; the simulation never depends on it.
     - Track 9 / verifier (#542): `without_unused_operands` could ignore
       the pad opcodes' unread bytes, so trees proven only by their bytes
       could drop their pads too. This needs its own soundness review.
-    - Track 8 (#541's review, all pre-existing):
-      - borrowing any other stack-object cell (`&mut stack_obj.person[i]`)
-        into a helper that moves `stack_obj`;
-      - in a Sim tree, a handle named like a BCON table hides its cursor
-        move from the self-save scan;
-      - an `extern` alias of a global or semi-global takes any word, as
-        every `extern` declaration is trusted.
+    - Track 8 (#541's review items, closed by #555 in Batch 33). Still
+      open:
+      - a flag method on a stack cell (`stack_obj.x.set(f())`) evaluates
+        its argument before the store;
+      - `with lock(x)` on a stack cell resolves `x` once, so a body that
+        moves the cursor unlocks the cell on the new object;
+      - `f(temps)` still trusts a tree with a single declaration, a
+        library's declared types, declarations in another object of the
+        same file, and alias calls with explicit arguments.
     - Track 9 (#517, not re-counted since #534): `set_to_next(.., dest:
       local[N])` in trees written without their extra idioms, and
       translator spellings for pinned trees whose other statements stay
