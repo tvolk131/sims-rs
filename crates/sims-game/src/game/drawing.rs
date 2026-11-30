@@ -59,12 +59,13 @@ impl Game {
 
     /// First half of one main-loop pass (`0x604ae6` → `0x4ce390`), run before
     /// the pass's lot updates and clock tick ([`Hud::interface_update`]).
-    pub fn interface_update(&mut self, menu_open: bool) {
+    pub fn interface_update(&mut self, do_modal: bool) {
+        self.sync_do_modal();
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
         let residential = self.lot.residential();
         self.hud
-            .interface_update(world, residential, selected_override, menu_open);
+            .interface_update(world, residential, selected_override, do_modal);
     }
 
     /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
@@ -93,7 +94,8 @@ impl Game {
     /// its start without wrapping; a count of 0, which is a still frame's,
     /// is taken as 1 (the interface's clock wraps on its own, as the
     /// original's does).
-    pub fn interface_frame(&mut self, clock_ms: u64, menu_open: bool) {
+    pub fn interface_frame(&mut self, clock_ms: u64, do_modal: bool) {
+        self.sync_do_modal();
         let selected_override = self.panel_selected_override();
         let world = self.lot.world();
         let residential = self.lot.residential();
@@ -102,7 +104,7 @@ impl Game {
             residential,
             selected_override,
             clock_ms.max(1) * 1_000,
-            menu_open,
+            do_modal,
         );
     }
 
@@ -183,6 +185,7 @@ impl Game {
         if self.coop.is_active_or_starting() {
             return;
         }
+        self.sync_do_modal();
         if let Some((person, sign)) = self.hud.sign_to_save(self.lot.world()) {
             self.lot.save_sign(person, sign);
         }
@@ -554,6 +557,8 @@ impl Game {
         }
         // 0x53ab01..0x53ab2e: the Help Topics dialog holds the view.
         self.hud.controls.modal_pause = self.help_dialog().is_some();
+        let external_modal = self.external_modal_active();
+        self.hud.set_external_modal(external_modal);
         self.hud.draw_for_lot_at_with_selection(
             world,
             self.lot.residential(),

@@ -1248,25 +1248,39 @@ pub fn layout_with_options_lot(
             }
             _ => None,
         });
-        // A job gadget's balloon belongs to the job subpanel, as the skill
-        // labels' do, and is made from the column the panel shows.
+        // A job gadget's balloon belongs to the Job subpanel (`[balloon +
+        // 0x114] = cTSWinJobPanel`, child of `cTSWinLivePanel` `[+0x158]`).
+        // Neither selection changes (`0x51c5a6`, panel 3 at `0x51cb81..0x51ccfc`)
+        // nor hiding the friends gadget (`0x531050`) dismiss `cTSWinBalloon`
+        // (`0x50fb7f`): it keeps drawing over the Job subpanel rect with its
+        // press-time text (`JobHelpPress::pin`) until the panel changes
+        // (`0x51d375`), a press lands outside the live panel (`0x51d2ee`,
+        // `0x51d32c`), or another help button is pressed.
         let balloon = match help {
-            // The friends balloon only while its gadget shows (`0x531050`).
             Help::JobGadget(gadget) => items.iter().find_map(|i| match &i.kind {
                 Kind::Work {
-                    work,
-                    performance,
-                    family_friends,
-                } if gadget != JobGadget::Friends || job_friends_shown(work, *family_friends) => {
-                    Some((
-                        i.rect,
-                        Kind::JobHelp {
-                            gadget,
-                            owner: i.rect,
-                            work: work.clone(),
-                            performance: *performance,
-                        },
-                    ))
+                    work, performance, ..
+                } => Some((
+                    i.rect,
+                    Kind::JobHelp {
+                        gadget,
+                        owner: i.rect,
+                        work: work.clone(),
+                        performance: *performance,
+                    },
+                )),
+                Kind::ReportCard { .. } | Kind::PetSkills { .. } | Kind::Fame { .. } => {
+                    snapshot.selected_resident().map(|resident| {
+                        (
+                            i.rect,
+                            Kind::JobHelp {
+                                gadget,
+                                owner: i.rect,
+                                work: resident.work.clone(),
+                                performance: resident.performance,
+                            },
+                        )
+                    })
                 }
                 _ => None,
             }),
@@ -1287,9 +1301,9 @@ pub fn layout_with_options_lot(
     items
 }
 
-/// Whether `help` belongs to the subpanel currently active for `snapshot`
-/// and `panel`. Used to guard stale presses before redraw and to close an
-/// open balloon when selection switches away from its owning subpanel.
+/// Whether `help`'s control is currently visible and pressable for `snapshot`
+/// and `panel`. Used to guard stale presses before redraw so a hidden control
+/// cannot open a balloon.
 pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Panel>) -> bool {
     if !help.is_valid() {
         return false;
@@ -1337,6 +1351,25 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
     }
 }
 
+/// Whether an already-open `help` balloon stays visible for `snapshot` and
+/// `panel`.
+///
+/// For `Help::JobGadget(_)`, `cTSWinBalloon` (`[live_panel + 0x158]`) is a
+/// child of `cTSWinLivePanel`, not of `cTSWinJobPanel` (`+0x110`). Neither a
+/// selection change on panel 3 (`0x51c5a6`, `0x51cb81..0x51ccfc`) nor hiding
+/// the friends gadget (`0x531050`) dismisses it (`0x50fb7f`): it stays open
+/// with its press-time text ([`JobHelpPress`]) while `Panel::Job` remains open
+/// for any selected resident.
+pub fn help_stays_open(help: Help, snapshot: &Snapshot, panel: Option<Panel>) -> bool {
+    if !help.is_valid() {
+        return false;
+    }
+    match help {
+        Help::JobGadget(_) => panel == Some(Panel::Job) && snapshot.selected_resident().is_some(),
+        _ => help_matches_snapshot(help, snapshot, panel),
+    }
+}
+
 /// What a job gadget's balloon is made from: the person's job as it
 /// stood at the press. The original fills the balloon once, in the press
 /// handler (`0x53074c` calls `0x530af1`, which has no other caller), and
@@ -1368,8 +1401,9 @@ impl JobHelpPress {
     }
 
     /// Makes the laid-out balloon of the same gadget, if any, show the job
-    /// as it stood at the press. Whether the balloon shows at all is still
-    /// [`layout`]'s: the friends gadget's goes once the gadget hides.
+    /// as it stood at the press. In `Sims.exe` 1.91, `cTSWinBalloon` stays
+    /// open across both friends-gadget hides (`0x531050`) and selection
+    /// switches on the Job tab (`0x51cb81..0x51ccfc`).
     pub fn pin(&self, items: &mut [Item]) {
         for item in items {
             if let Kind::JobHelp {
@@ -6945,11 +6979,27 @@ mod tests {
             }
         )));
         assert_eq!(press(&items, [rects[3].x + 1, rects[3].y + 1]), None);
-        // An open friends balloon is not laid out once its gadget hides.
+        // Once the friends gadget hides (`0x531050`), new presses are rejected
+        // (`help_matches_snapshot`), while an already-open friends balloon
+        // stays visible (`help_stays_open`, `cTSWinBalloon` is not dismissed).
         controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
-        assert_eq!(balloon(&laid(&controls, &s)), None);
-        s.family_friends = 2;
         assert!(balloon(&laid(&controls, &s)).is_some());
+        assert!(help_stays_open(
+            Help::JobGadget(JobGadget::Friends),
+            &s,
+            Some(Panel::Job)
+        ));
+        assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Friends),
+            &s,
+            Some(Panel::Job)
+        ));
+        s.family_friends = 2;
+        assert!(help_matches_snapshot(
+            Help::JobGadget(JobGadget::Friends),
+            &s,
+            Some(Panel::Job)
+        ));
         s.family_friends = 3;
         controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
         assert!(!help_matches_snapshot(
@@ -6957,8 +7007,14 @@ mod tests {
             &s,
             Some(Panel::Job)
         ));
-        // Not on another panel, or for a child.
+        // Not on another panel; for a child, new presses are rejected while an
+        // already-open job gadget balloon stays open on the Job tab.
         assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Salary),
+            &s,
+            Some(Panel::Needs)
+        ));
+        assert!(!help_stays_open(
             Help::JobGadget(JobGadget::Salary),
             &s,
             Some(Panel::Needs)
@@ -6966,6 +7022,11 @@ mod tests {
         s.residents[0].child = true;
         s.residents[0].school_age = true;
         assert!(!help_matches_snapshot(
+            Help::JobGadget(JobGadget::Salary),
+            &s,
+            Some(Panel::Job)
+        ));
+        assert!(help_stays_open(
             Help::JobGadget(JobGadget::Salary),
             &s,
             Some(Panel::Job)
@@ -7080,11 +7141,24 @@ mod tests {
         assert_eq!(JobHelpPress::take(controls.help, &s), None);
         controls.apply(&Command::Help(Help::JobSkill(2)));
         assert_eq!(JobHelpPress::take(controls.help, &s), None);
-        // The friends balloon still goes once its gadget hides.
+        // An open friends balloon stays open with its press-time text even
+        // after its gadget hides (`0x531050` never calls `0x50fb7f`) and even
+        // after switching to a child (`0x51cb81..0x51ccfc` hides the adult
+        // subpanel without dismissing `cTSWinBalloon`).
         controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
         let press_friends = JobHelpPress::take(controls.help, &s).unwrap();
+        let expected_friends = balloon(&laid(&controls, &s, Some(&press_friends))).unwrap();
         s.family_friends = 3;
-        assert_eq!(balloon(&laid(&controls, &s, Some(&press_friends))), None);
+        assert_eq!(
+            balloon(&laid(&controls, &s, Some(&press_friends))),
+            Some(expected_friends.clone())
+        );
+        s.residents[0].child = true;
+        s.residents[0].school_age = true;
+        assert_eq!(
+            balloon(&laid(&controls, &s, Some(&press_friends))),
+            Some(expected_friends)
+        );
     }
 
     #[test]

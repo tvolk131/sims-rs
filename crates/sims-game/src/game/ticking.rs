@@ -306,7 +306,11 @@ impl Game {
             // When the last frame ticked the interface clock past the next
             // need-sample period, wake for the next pass to take the sample
             // without busy-spinning while a frame is already dirty.
-            if self.clock_us > 0 && !frame_dirty && self.hud.needs_sample_ready() {
+            if self.clock_us > 0
+                && !frame_dirty
+                && !self.external_modal_active()
+                && self.hud.needs_sample_ready()
+            {
                 consider(anim_interval_us.max(1_000));
             }
             // A portrait's tip opens on a drawn frame; until then a due
@@ -387,9 +391,7 @@ impl Game {
     ) -> (u32, bool) {
         self.clock_us = self.clock_us.saturating_add(clock_elapsed_us);
         self.hud.set_clock_us(self.clock_us);
-        if self.help_dialog().is_some() && !self.coop.is_active_or_starting() {
-            self.hud.delay_auto_answer(clock_elapsed_us);
-        }
+        self.sync_do_modal();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
         {
@@ -581,6 +583,12 @@ impl Game {
                 Ok(update) => {
                     ran += 1;
                     self.commit_tick_outfits();
+                    if self.hud.has_modal_vm_dialog() {
+                        // A blocking dialog answered directly through `Lot::answer`
+                        // finished when this tick stepped; refresh `Hud`'s cached
+                        // dialog so a stale modal does not linger until redraw.
+                        self.hud.read_dialog(self.lot.world(), &self.assets);
+                    }
                     if !update.non_modal_shown.is_empty() {
                         // Read now, as the original makes the widget at the
                         // end of the update (0x436da0): an informing
@@ -733,6 +741,7 @@ impl Game {
     /// again after.
     pub fn set_shell_modal(&mut self, open: bool) {
         self.shell_modal = open;
+        self.sync_do_modal();
     }
 
     /// The control the tutorial marker is over, while it is shown.

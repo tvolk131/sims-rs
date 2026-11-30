@@ -492,29 +492,22 @@ impl HelpDialog {
         self.select(index)
     }
 
-    /// Scrolls the list by the wheel, letting go of its thumb.
-    fn scroll_by_hand(&mut self, delta: i32) -> bool {
-        let moved = self.scroll(delta);
-        if moved {
-            self.drop_thumb();
-        }
-        moved
-    }
-
+    /// Mouse-wheel input over the Help Topics dialog.
+    ///
+    /// In `Sims.exe` 1.91, `WM_MOUSEWHEEL` (`0x20a`) translates in
+    /// `0x5d68a7..0x5d68df` to GZ message `0xe`, which `cGZWin::DoMessage`
+    /// (`0x5dcbcc`) dispatches to `vtable[+0x104]`. Neither the Help Topics
+    /// dialog (`0x66b928`), the topic list (`0x675734`), nor its scrollbar
+    /// (`0x675ac8`) overrides `+0x104` (all inherit `0x5dd9b8`, pass-through
+    /// no-op), so the mouse wheel never scrolls either pane.
     pub fn wheel(
         &mut self,
-        delta: i32,
-        point: Option<[i32; 2]>,
-        size: [i32; 2],
-        art: &Art,
+        _delta: i32,
+        _point: Option<[i32; 2]>,
+        _size: [i32; 2],
+        _art: &Art,
     ) -> bool {
-        let layout = self.layout(size);
-        self.sync(art);
-        // Only the list scrolls; the article has nothing to scroll.
-        if !point.is_some_and(|[x, y]| layout.topics.contains(x, y)) {
-            return false;
-        }
-        self.scroll_by_hand(delta)
+        false
     }
 
     /// A mouse-down at `point`. The OK button and the rows are the generic
@@ -941,26 +934,27 @@ mod tests {
                 .iter()
                 .all(|line| font.width(line) <= ARTICLE_WIDTH - ARTICLE_TEXT[0] * 2)
         );
-        // The wheel over the article does nothing; over the list it scrolls
-        // the list and leaves the selection.
+        // `Sims.exe` 1.91 leaves `vtable[+0x104]` at the base pass-through
+        // `0x5dd9b8` on the dialog, topic list, and scrollbar, so the mouse
+        // wheel does nothing over either pane.
         assert!(!dialog.wheel(3, Some(point(layout.article)), SIZE, &art));
         assert!(!dialog.wheel(3, None, SIZE, &art));
-        assert!(dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
-        assert_eq!(dialog.first_topic, 3);
+        assert!(!dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
+        assert_eq!(dialog.first_topic, 0);
         assert_eq!(dialog.selected(), Some(0));
         let bar = dialog.bar(&layout).unwrap();
         assert!(dialog.press(point(bar.down), SIZE, &art));
         assert_eq!(dialog.capture, Some(Capture::Arrow(1)));
         assert!(!dialog.release(Some(point(bar.down)), SIZE));
-        assert_eq!(dialog.first_topic, 4);
+        assert_eq!(dialog.first_topic, 1);
         assert!(dialog.press(point(bar.up), SIZE, &art));
-        assert_eq!(dialog.first_topic, 3);
+        assert_eq!(dialog.first_topic, 0);
         assert!(dialog.press(
             [bar.track.x, bar.track.y + bar.track.height - 1],
             SIZE,
             &art
         ));
-        assert_eq!(dialog.first_topic, 3 + ROWS);
+        assert_eq!(dialog.first_topic, ROWS);
         let thumb = dialog.bar(&layout).unwrap().thumb;
         assert!(dialog.press(point(thumb), SIZE, &art));
         assert!(dialog.drag([thumb.x, SIZE[1] + 80], SIZE, &art));
@@ -1111,19 +1105,17 @@ mod tests {
         assert!(dialog.drag([bar.thumb.x, point(bar.thumb)[1] - up], SIZE, &art));
         assert_eq!(dialog.first_topic, 0);
         dialog.release(None, SIZE);
-        // A wheel scroll while the thumb is held lets go of it, so a
-        // sideways move afterwards keeps the offset.
+        // Mouse wheel over the list is a no-op (`0x5dd9b8`), so it neither
+        // scrolls nor releases a held thumb; a topic key does release it.
         let thumb = dialog.bar(&layout).unwrap().thumb;
         assert!(dialog.press(point(thumb), SIZE, &art));
-        assert!(dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
-        let scrolled = dialog.first_topic;
-        assert_eq!(dialog.capture, None);
-        dialog.drag([thumb.x - 30, point(thumb)[1]], SIZE, &art);
-        assert_eq!(dialog.first_topic, scrolled);
-        // So does a change of topic.
-        assert!(dialog.press(point(thumb), SIZE, &art));
+        assert!(!dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
+        assert!(matches!(dialog.capture, Some(Capture::Thumb(..))));
         assert!(dialog.key(Key::Down));
         assert_eq!(dialog.capture, None);
+        let after_key = dialog.first_topic;
+        dialog.drag([thumb.x - 30, point(thumb)[1]], SIZE, &art);
+        assert_eq!(dialog.first_topic, after_key);
     }
 
     #[test]

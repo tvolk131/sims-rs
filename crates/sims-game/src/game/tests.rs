@@ -1958,3 +1958,278 @@ fn prepared_pass_reupdates_when_input_changes_mode_or_selection_before_render() 
         "selection change between prepare and render must publish meters for the new owner"
     );
 }
+
+#[test]
+fn do_modal_holds_live_needs_update_and_sign_hook_while_non_modal_dialogs_do_not() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+
+    // Prime two passes: pass 1 points the bars (`0x513aa8`), pass 2 latches
+    // the meter integers (`[esi + 0x194]`).
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    let samples_after_prime = game.hud.needs_trend().histories()[0][0].samples().len();
+    assert_eq!(samples_after_prime, 2);
+    let latched = game.hud.controls.meters.expect("latched meters");
+
+    // Open Help Topics (`0x4f6b95` -> `0x5dab4b` `DoModal`): `0x4ce390` is
+    // skipped, so no new sample is taken even across 20 s of wall clock and
+    // `needs_sample_due` / `needs_sample_ready` stay false.
+    assert!(game.open_help().redraw);
+    assert!(!game.hud.needs_sample_due(game.clock_us + 20_000_000));
+    game.advance_while(20_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_after_prime,
+        "Help Topics DoModal must hold live-panel needs sampling"
+    );
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(latched),
+        "latched meters must stay frozen under Help Topics DoModal"
+    );
+    assert!(!game.hud.needs_sample_ready());
+    assert_eq!(
+        game.hud.sign_to_save(game.lot.world()),
+        None,
+        "sign hook must not run while DoModal holds 0x4ce390"
+    );
+
+    // Closing Help Topics releases the DoModal hold; the next pass samples
+    // (catching up against the interface clock that kept ticking under DoModal).
+    assert!(game.close_help().redraw);
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    let samples_after_help = game.hud.needs_trend().histories()[0][0].samples().len();
+    assert!(
+        samples_after_help > samples_after_prime,
+        "closing Help Topics must resume live-panel needs sampling"
+    );
+
+    // A UI confirmation modal (`DoModal`) also holds sampling.
+    game.show_notice("Test", "Modal notice");
+    assert!(game.has_ui_dialog());
+    game.advance_while(20_000_000, 0, |_| true);
+    game.render();
+    assert_eq!(
+        game.hud.needs_trend().histories()[0][0].samples().len(),
+        samples_after_help,
+        "UI modal dialog must hold live-panel needs sampling"
+    );
+    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+    assert!(!game.has_ui_dialog());
+
+    // A non-modal simulation dialog (`0x4f6c0e`) does NOT enter `DoModal`,
+    // so needs sampling keeps running while it is shown.
+    let phone = *game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    let saved = game.lot.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    if let Some(obj) = world.objects.get_mut(&phone) {
+        obj.set_flags(1, false);
+    }
+    world.dialogs.records.push(sims_sim::Dialog {
+        caller: phone,
+        operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+        status: 1,
+    });
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.lot
+        .restore(Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+    game.advance_while(1_000_000, 0, |_| true);
+    game.render();
+    assert!(
+        game.hud.has_non_modal_dialog(),
+        "non-modal dialog must be shown"
+    );
+    assert!(!game.hud.do_modal_held());
+    let samples_non_modal_start = game.hud.needs_trend().histories()[0][0].samples().len();
+    game.advance_while(2_000_000, 0, |_| true);
+    game.render();
+    assert!(
+        game.hud.needs_trend().histories()[0][0].samples().len() > samples_non_modal_start,
+        "non-modal simulation dialog must not hold live-panel needs sampling"
+    );
+}
+
+#[test]
+fn enter_during_edge_scroll_completes_smooth_pan_and_holds_follow() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_smooth_camera_pan(true);
+    game.hud.controls.options.play.edge_scrolling = true;
+    game.render();
+
+    let person = game.lot.world().selected().expect("selected Sim");
+    // Enter the top edge band and scroll away from the selected Sim.
+    game.hover([400, 2]);
+    let start_origin = game.view.camera.origin;
+    for _ in 0..8 {
+        game.advance_while(32_000, 0, |_| true);
+        let _ = game.edge_scroll(32_000);
+    }
+    let scrolled_origin = game.view.camera.origin;
+    assert_ne!(
+        scrolled_origin, start_origin,
+        "edge scroll must move the camera away before Enter"
+    );
+    assert_eq!(game.followed(), None);
+
+    // Press Enter (`toggle_follow_selected`) while the pointer stays in the edge band.
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), Some(person));
+    assert!(
+        game.camera_panning(),
+        "Enter must start the 250 ms smooth glide"
+    );
+
+    // Halfway through the 250 ms glide (125 ms), edge_scroll must neither
+    // cancel camera_pan nor displace the interpolated glide position.
+    game.advance_while(125_000, 0, |_| true);
+    let mid_glide = game.view.camera.origin;
+    assert!(
+        game.camera_panning(),
+        "glide must still be active at 125 ms"
+    );
+    assert!(!game.edge_scroll(16_000));
+    assert!(
+        game.camera_panning(),
+        "edge_scroll must not cancel an active smooth glide (0x4d5160 -> 0x4a81cc)"
+    );
+    assert_eq!(
+        game.view.camera.origin, mid_glide,
+        "edge_scroll must not displace the active glide origin"
+    );
+    assert_eq!(game.followed(), Some(person));
+
+    // Finish the 250 ms glide: camera lands on the followed Sim and holds there
+    // across subsequent edge-scroll steps while the pointer stays in the band.
+    game.advance_while(200_000, 0, |_| true);
+    assert!(!game.camera_panning(), "glide completes by 325 ms");
+    let followed_origin = game.view.camera.origin;
+    assert_ne!(followed_origin, scrolled_origin);
+    assert!(!game.edge_scroll(32_000));
+    game.render();
+    assert_eq!(game.followed(), Some(person));
+    assert_eq!(
+        game.view.camera.origin, followed_origin,
+        "per-frame follow (0x4a8a18) must hold the camera on the person during edge scroll"
+    );
+
+    // Pressing Enter again toggles follow off; edge scroll immediately resumes
+    // without needing to leave the edge band.
+    assert!(game.toggle_follow_selected());
+    assert_eq!(game.followed(), None);
+    assert!(game.edge_scroll(32_000));
+    assert_ne!(game.view.camera.origin, followed_origin);
+}
+
+#[test]
+fn job_gadget_balloon_stays_open_across_selection_change_to_child() {
+    use sims_ui::balloon::{Help, JobGadget};
+    use sims_ui::command::{Command, Panel as UiPanel};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Job);
+
+    let first = game.lot.world().selected().expect("selected Sim");
+    let second = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != first)
+        .expect("second household Sim");
+    // Make `first` an adult and `second` a school-age child (`data[58] = 9`),
+    // so selecting `second` hides `cTSWinJobPanel` and shows Report Card.
+    let saved = game.lot.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("world first");
+    let mut world = saved.world().clone();
+    if let Some(p) = world
+        .objects
+        .get_mut(&first)
+        .and_then(|o| o.person.as_mut())
+    {
+        p.data[58] = 27;
+    }
+    if let Some(p) = world
+        .objects
+        .get_mut(&second)
+        .and_then(|o| o.person.as_mut())
+    {
+        p.data[58] = 9;
+    }
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    game.lot
+        .restore(Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+    game.render();
+
+    // Click the Career gadget on the adult Job panel.
+    let career_rect = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::Help(Help::JobGadget(JobGadget::Career))))
+        .expect("career gadget on adult job panel")
+        .rect;
+    assert!(game.press([career_rect.x + 2, career_rect.y + 2]).redraw);
+    assert_eq!(
+        game.hud.controls.help,
+        Some(Help::JobGadget(JobGadget::Career))
+    );
+
+    // Switch selection to the child (`0x51c5a6`, `0x51cb81..0x51ccfc`): the
+    // adult job subpanel hides, but `cTSWinBalloon` stays open on Panel::Job.
+    game.select(second);
+    game.render();
+    assert_eq!(
+        game.hud.controls.help,
+        Some(Help::JobGadget(JobGadget::Career)),
+        "selection change to child must not dismiss an open job gadget balloon"
+    );
+
+    // Switching away from Panel::Job (`0x51d375` -> `0x50fb7f`) closes it.
+    let needs_rect = game
+        .panel()
+        .iter()
+        .find(|i| i.command == Some(Command::OpenPanel(UiPanel::Needs)))
+        .expect("Needs tab button")
+        .rect;
+    assert!(game.press([needs_rect.x + 2, needs_rect.y + 2]).redraw);
+    assert_eq!(game.hud.controls.help, None);
+}

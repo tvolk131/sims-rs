@@ -117,9 +117,23 @@ fn help_loads_install_topics_and_remembers_selection_across_openings() {
             .all(|topic| !topic.title.is_empty() && !topic.body.is_empty())
     );
     assert_eq!(dialog.selected(), Some(0));
-    let list = dialog.layout(SIZE).topics;
+    let layout = dialog.layout(SIZE);
+    let list = layout.topics;
+    let article = layout.article;
+    // `Sims.exe` 1.91 leaves `vtable[+0x104]` at `0x5dd9b8` (pass-through
+    // no-op) on the dialog, topic list, and scrollbar, so the wheel scrolls
+    // neither pane.
     game.hover([list.x + 8, list.y + 8]);
-    assert!(game.help_wheel(-1.0));
+    assert!(!game.help_wheel(-1.0));
+    game.hover([article.x + 8, article.y + 8]);
+    assert!(!game.help_wheel(-1.0));
+    // Scroll down 3 rows via the scrollbar's down arrow, then select the top
+    // visible row (topic index 3).
+    let down = [list.x + list.width - 10, list.y + list.height - 10];
+    for _ in 0..3 {
+        assert!(game.press(down).redraw);
+        game.release(down);
+    }
     assert!(game.press([list.x + 8, list.y + 8]).redraw);
     game.release([list.x + 8, list.y + 8]);
     assert_eq!(game.help_dialog().unwrap().selected(), Some(3));
@@ -139,9 +153,9 @@ fn help_loads_install_topics_and_remembers_selection_across_openings() {
     assert!(game.press(question_mark).redraw);
     assert_eq!(game.help_dialog().unwrap().selected(), Some(4));
 
-    // Drag the thumb from the top of the track to below the window.
-    game.hover([list.x + 8, list.y + 8]);
-    while game.help_wheel(1.0) {}
+    // Return to the top of the list via Home, then drag the thumb from the top
+    // of the track to below the window.
+    assert!(game.help_key(Key::Home));
     let thumb = [list.x + list.width - 10, list.y + 25];
     assert!(game.press(thumb).redraw);
     assert!(game.hover([thumb[0], SIZE[1] + 80]));

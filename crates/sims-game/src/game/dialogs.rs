@@ -56,12 +56,41 @@ impl Game {
                 || (self.hud.has_non_modal_dialog() && self.lot.takes_non_modal_answer()))
     }
 
+    /// Whether a `Game`-level `cGZWinMgr::DoModal` window (`0x5dab4b`) is
+    /// currently open in front of the live panel (Help Topics, special panel,
+    /// shop/book/phonebook, destination picker, blocking simulation prompt,
+    /// co-op lobby, or shell modal).
+    pub(super) fn external_modal_active(&self) -> bool {
+        self.help_dialog().is_some()
+            || self.shop_dialog.is_open()
+            || self.book_dialog.is_open()
+            || self.phonebook_dialog.is_open()
+            || self.destination_picker.is_some()
+            || self.lot.asking().is_some()
+            || self.lot.asking_special_panel().is_some()
+            || self.active_special_panel.is_some()
+            || self.coop_lobby.is_open()
+            || self.shell_modal
+    }
+
+    /// Syncs `Game`-level `cGZWinMgr::DoModal` state into [`Hud`] so
+    /// `0x4ce390` (needs sampling, re-pointing, sign hook) is skipped while
+    /// any modal loop is active (`0x5dab4b`).
+    pub(super) fn sync_do_modal(&mut self) {
+        self.hud.set_external_modal(self.external_modal_active());
+    }
+
     /// Whether something in front of the simulation dialog holds its
     /// 40 s timer until it closes: a shell modal, a special panel, or the
     /// co-op lobby.
+    ///
+    /// Help Topics (`0x4f6b95` → `0x5dab4b`) does NOT hold the timer:
+    /// `cGZWinMgr::DoModal`'s idle branch (`0x5dac77` → `0x5d5e49` →
+    /// `0x5ef849`) still runs `cGZWinMgr` wall-clock timers (`0x5da820` →
+    /// `0x5248a8`) and posted window messages (`0x5da782`), so a non-modal
+    /// simulation dialog behind Help Topics still auto-answers at 40 s.
     pub(super) fn auto_answer_held(&self) -> bool {
         self.special_ui_modal_in_front()
-            || (self.help_dialog().is_some() && !self.coop.is_active_or_starting())
             || self.lot.asking_special_panel().is_some()
             || self.coop_lobby.is_open()
     }
@@ -670,6 +699,25 @@ impl Game {
         let dy = (acc_y / SCALE) as i32;
         self.edge_scroll_rem = Some([acc_x % SCALE, acc_y % SCALE]);
         if dx == 0 && dy == 0 {
+            return unfollowed;
+        }
+        // `0x4d5160` -> `0x4a81cc`: an edge-scroll step moves the view
+        // directly without clearing `[view + 0x1a4]` (the 250 ms smooth
+        // glide) and without ending follow. On each rendered frame,
+        // `0x4a8b3e..0x4a8b6c` steps an active glide at `now` until it
+        // finishes, after which `0x4a8a18..0x4a8a32` holds the camera on the
+        // followed person. Leaving the camera untouched while a smooth pan or
+        // live follow is active avoids displacing the glide or jittering by
+        // one frame when `Enter` is pressed during an ongoing edge scroll.
+        if self.camera_pan.is_some()
+            || self.followed.is_some_and(|person| {
+                self.lot
+                    .world()
+                    .objects
+                    .get(&person)
+                    .is_some_and(|o| o.person.is_some())
+            })
+        {
             return unfollowed;
         }
         let moved = self.move_camera(Move::Scroll([dx, dy]));

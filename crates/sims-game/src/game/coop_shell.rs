@@ -609,6 +609,7 @@ impl Game {
                 capped = true;
                 break;
             }
+            self.sync_do_modal();
             let hud = &mut self.hud;
             match self
                 .coop
