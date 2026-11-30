@@ -24,6 +24,7 @@ impl<'a> TreeLowerer<'a> {
             reassigns_stack_obj: false,
             raw_moves_cursor: false,
             edge_node_result: None,
+            next_ignores_last_result: false,
             borrowing_place: false,
             sets_stack_obj: false,
             used_saved_stack_obj: false,
@@ -905,7 +906,7 @@ const OBJECT_DATA_WORDS: &[(&str, EngineWord)] = &[
 /// written exactly like it. The indices are the engine's (sims-vm `outfits.rs`, `caf.rs`,
 /// `autonomy.rs`, `animate.rs`, `head.rs`, `people.rs`, `travel.rs`, `tick.rs`,
 /// `routing/slot.rs`, `routing/planner.rs`, `primitives/go_to_slot.rs`, `primitives/idle.rs`).
-const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
+pub(super) const SIM_PERSON_WORDS: &[(&str, EngineWord)] = &[
     ("posture", word(0, EngineWordTy::I16)),
     // Something for the interface to show over the Sim; the Sim's tick hands it over and
     // clears it (sims-vm `tick.rs` `REQUEST`).

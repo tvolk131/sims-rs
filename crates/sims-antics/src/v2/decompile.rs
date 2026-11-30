@@ -2695,7 +2695,11 @@ fn for_each_ast_stmt_list<'a>(
 /// diverging jump (`return true;`, `return false;`, `break;`, `continue;`, `break 'lbl;`,
 /// `continue 'lbl;`) with no intervening comments or attributes, rewritten to
 /// `if c1 || c2 || ... { X }`.
-fn guard_chain_spellings(text: &str) -> Vec<Rewrite> {
+///
+/// When `returns_only` is `true`, collects only `return true;` / `return false;` chains; when
+/// `false`, collects only `break` / `continue` chains so ineligible loop jumps never exhaust
+/// the joint-keep budget for return guard chains.
+fn guard_chain_spellings(text: &str, returns_only: bool) -> Vec<Rewrite> {
     use crate::v2::ast::{V2BinOp, V2Stmt};
     use crate::v2::lexer::tokenize;
     use crate::v2::parser::parse_v2_file;
@@ -2722,10 +2726,16 @@ fn guard_chain_spellings(text: &str) -> Vec<Rewrite> {
                 else {
                     return None;
                 };
-                if !else_body.is_empty() || then_body.len() != 1 {
+                if !else_body.is_empty()
+                    || then_body.len() != 1
+                    || expr_has_top_level_binop(cond, V2BinOp::And)
+                {
                     return None;
                 }
                 let jump = guard_jump_of(&then_body[0])?;
+                if matches!(jump, GuardJump::ReturnBool(_)) != returns_only {
+                    return None;
+                }
                 let (if_start, cond_start, body_open, body_close) =
                     plain_if_bounds(&tokens, &offsets, &pairs, *span)?;
                 let cond_slice = text.get(cond_start..body_open)?;
@@ -2737,14 +2747,9 @@ fn guard_chain_spellings(text: &str) -> Vec<Rewrite> {
                 if cond_text.is_empty() {
                     return None;
                 }
-                let formatted_cond = if expr_has_top_level_binop(cond, V2BinOp::And) {
-                    format!("({cond_text})")
-                } else {
-                    cond_text.to_owned()
-                };
                 Some((
                     jump,
-                    formatted_cond,
+                    cond_text.to_owned(),
                     body_slice.trim().to_owned(),
                     if_start,
                     body_close,
@@ -2836,12 +2841,12 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                 else_body,
             } = s
                 && else_body.is_empty()
+                && !expr_has_top_level_binop(cond, V2BinOp::Or)
                 && let Some((outer_start, mut cur_cond_start, mut cur_open, outer_close)) =
                     plain_if_bounds(tokens, offsets, pairs, *span)
                 && !refused.contains(&text[outer_start..outer_close + 1])
             {
                 let mut conds: Vec<String> = Vec::new();
-                let mut cur_cond = cond;
                 let mut cur_then = then_body.as_slice();
                 let mut cur_close = outer_close;
                 let mut ok = true;
@@ -2854,13 +2859,7 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                         ok = false;
                         break;
                     }
-                    let c_trimmed = c_slice.trim();
-                    let formatted = if expr_has_top_level_binop(cur_cond, V2BinOp::Or) {
-                        format!("({c_trimmed})")
-                    } else {
-                        c_trimmed.to_owned()
-                    };
-                    conds.push(formatted);
+                    conds.push(c_slice.trim().to_owned());
                     let [
                         V2Stmt::If {
                             span: inner_span,
@@ -2872,7 +2871,7 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                     else {
                         break;
                     };
-                    if !inner_else.is_empty() {
+                    if !inner_else.is_empty() || expr_has_top_level_binop(inner_cond, V2BinOp::Or) {
                         break;
                     }
                     let Some((inner_start, inner_cond_start, inner_open, inner_close)) =
@@ -2889,7 +2888,6 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                     if !(gap_before && gap_after) {
                         break;
                     }
-                    cur_cond = inner_cond;
                     cur_cond_start = inner_cond_start;
                     cur_open = inner_open;
                     cur_close = inner_close;
@@ -5847,12 +5845,16 @@ impl Model {
             text = joined;
         }
         // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
-        let guards = guard_chain_spellings(&text);
-        if !guards.is_empty() {
-            let base = text.clone();
-            let ok = |g: &[Rewrite]| same(&apply_rewrites(&base, g));
-            let kept = keep_joint(&guards, &ok, POLISH_RAW_BUILDS);
-            text = apply_rewrites(&text, &kept);
+        // Return guards run before loop jumps so an ineligible `break`/`continue` chain cannot
+        // exhaust `keep_joint`'s build budget and drop return guard collapses in the same file.
+        for returns_only in [true, false] {
+            let guards = guard_chain_spellings(&text, returns_only);
+            if !guards.is_empty() {
+                let base = text.clone();
+                let ok = |g: &[Rewrite]| same(&apply_rewrites(&base, g));
+                let kept = keep_joint(&guards, &ok, POLISH_RAW_BUILDS);
+                text = apply_rewrites(&text, &kept);
+            }
         }
         // Nested single-statement `if a { if b { X } }` (no `else`) -> `if a && b { X }`.
         let mut nested_refused = BTreeSet::new();
@@ -6099,10 +6101,7 @@ impl Model {
             return (text, recompiled, checks);
         };
         let (new_checks, _) = self.check_all(&rebuilt, cache);
-        let kind = std::mem::discriminant::<TreeCheck>;
-        let verdicts_preserved = checks
-            .iter()
-            .all(|(id, c)| new_checks.get(id).is_some_and(|n| kind(n) == kind(c)));
+        let verdicts_preserved = new_checks == checks;
         let codes_proven = kept.keys().all(|&id| {
             self.tree(id).is_some_and(|t| {
                 matches!(

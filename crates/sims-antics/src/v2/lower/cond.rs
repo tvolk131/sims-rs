@@ -1223,56 +1223,112 @@ impl<'a> TreeLowerer<'a> {
         flatten_logic_chain(cond, op, &mut leaves);
         let has_else = !matches!(else_body, ArmBody::Stmts(s) if s.is_empty());
         let looped = op == V2BinOp::Or || has_else;
-        let (mark, indent) = (self.em.mark(), self.em.depth());
         if looped && !self.single_pass_loop_ok(&[then_body, else_body]) {
             // `if a || b || .. { break/continue; }` (with no `else`, outside `defer` / inline /
             // cancel-flag wrappers) cannot wrap `break`/`continue` in a synthetic `while true`,
-            // so lower each leaf directly to `if leaf { <jump> }` with zero extra nodes or locals.
+            // so lower each leaf directly to `if leaf { <jump> }` with zero extra nodes or locals
+            // whenever `last_result` matches the `__cond != 0` fallback on every observable path.
+            // Runs transactionally on a clone so a failing leaf never pollutes declarations,
+            // fresh counters, dialog strings, or inherit call facts.
             if op == V2BinOp::Or
                 && !has_else
+                && result.is_none()
                 && self.active_inline_fn.is_none()
                 && !self.in_defer()
                 && self.enclosing_cancel_flag().is_none()
                 && self.cleanup_scopes.iter().all(|f| f.cleanups.is_empty())
-                && matches!(
-                    then_body,
-                    ArmBody::Stmts([V2Stmt::Break { .. } | V2Stmt::Continue { .. }])
-                )
+                && let ArmBody::Stmts(
+                    [jump_stmt @ (V2Stmt::Break { .. } | V2Stmt::Continue { .. })],
+                ) = then_body
             {
-                for leaf in &leaves {
-                    let Some(text) = self.try_lower_simple_air_cond(leaf)? else {
-                        self.em.truncate(mark);
-                        self.em.set_depth(indent);
-                        return Ok(false);
+                let prefix = self.em.take_text();
+                let mut trial = self.clone();
+                self.em.set_text(prefix);
+                let dialog_strings = self.env.dialog_strings.borrow().clone();
+                let inherit_calls = self.env.inherit_calls.borrow().clone();
+                let restore_env = |this: &Self| {
+                    *this.env.dialog_strings.borrow_mut() = dialog_strings;
+                    *this.env.inherit_calls.borrow_mut() = inherit_calls;
+                };
+                let mut prev_non_negated = false;
+                for (idx, leaf) in leaves.iter().enumerate() {
+                    let leaf_mark = trial.em.mark();
+                    let text = match trial.try_lower_simple_air_cond(leaf) {
+                        Ok(Some(text)) => text,
+                        Ok(None) => {
+                            restore_env(self);
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            restore_env(self);
+                            return Err(e);
+                        }
                     };
-                    self.line(format!("if {text} {{"));
-                    self.em.indent();
-                    self.lower_branch(then_body, result.as_deref_mut())?;
-                    self.em.dedent();
-                    self.line("}".to_owned());
+                    let negated = text.starts_with('!');
+                    // `__cond != 0` enters subsequent leaves with `last_result = true`, takes the
+                    // jump with `last_result = true`, and falls through with `last_result = false`.
+                    let leaf_ignores =
+                        air_leaf_ignores_last_result(trial.em.since(leaf_mark), &text);
+                    if (prev_non_negated && !leaf_ignores)
+                        || (negated && !trial.jump_target_ignores_last_result(jump_stmt))
+                        || (idx + 1 == leaves.len() && negated && !trial.next_ignores_last_result)
+                    {
+                        restore_env(self);
+                        return Ok(false);
+                    }
+                    prev_non_negated = !negated;
+                    trial.line(format!("if {text} {{"));
+                    trial.em.indent();
+                    if let Err(e) = trial.lower_branch(then_body, None) {
+                        restore_env(self);
+                        return Err(e);
+                    }
+                    trial.em.dedent();
+                    trial.line("}".to_owned());
                 }
+                self.em.append(trial.em.text());
+                trial.em.set_text(self.em.take_text());
+                *self = trial;
                 return Ok(true);
             }
             return Ok(false);
         }
+        let prefix = self.em.take_text();
+        let mut trial = self.clone();
+        self.em.set_text(prefix);
+        let dialog_strings = self.env.dialog_strings.borrow().clone();
+        let inherit_calls = self.env.inherit_calls.borrow().clone();
+        let restore_env = |this: &Self| {
+            *this.env.dialog_strings.borrow_mut() = dialog_strings;
+            *this.env.inherit_calls.borrow_mut() = inherit_calls;
+        };
         if looped {
-            self.line("while true {".to_owned());
-            self.em.indent();
+            trial.line("while true {".to_owned());
+            trial.em.indent();
         }
         for leaf in &leaves {
-            let Some(text) = self.try_lower_simple_air_cond(leaf)? else {
-                self.em.truncate(mark);
-                self.em.set_depth(indent);
-                return Ok(false);
+            let text = match trial.try_lower_simple_air_cond(leaf) {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    restore_env(self);
+                    return Ok(false);
+                }
+                Err(e) => {
+                    restore_env(self);
+                    return Err(e);
+                }
             };
             let text = if op == V2BinOp::Or {
                 negate_air_cond(&text)
             } else {
                 text
             };
-            self.line(format!("if {text} {{"));
-            self.em.indent();
+            trial.line(format!("if {text} {{"));
+            trial.em.indent();
         }
+        self.em.append(trial.em.text());
+        trial.em.set_text(self.em.take_text());
+        *self = trial;
         let (inner, outer) = if op == V2BinOp::Or {
             (else_body, then_body)
         } else {
@@ -1293,6 +1349,257 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         Ok(true)
+    }
+
+    /// Whether executing `stmts` (then falling through to a continuation whose own status is
+    /// `after`) is guaranteed to overwrite `last_result` before anything can observe it.
+    pub(super) fn stmts_ignore_last_result(&self, stmts: &[V2Stmt], after: bool) -> bool {
+        for stmt in stmts {
+            match stmt {
+                // `let x: T;` emits no BHAV instruction.
+                V2Stmt::LetUninit { .. } => continue,
+                _ => return self.stmt_ignores_last_result(stmt),
+            }
+        }
+        after
+    }
+
+    fn stmt_ignores_last_result(&self, stmt: &V2Stmt) -> bool {
+        match stmt {
+            V2Stmt::Assign {
+                target,
+                op,
+                value,
+                pad4: None,
+                ..
+            } => {
+                matches!(
+                    op,
+                    V2AssignOp::Set
+                        | V2AssignOp::Add
+                        | V2AssignOp::Sub
+                        | V2AssignOp::Mul
+                        | V2AssignOp::BitAnd
+                        | V2AssignOp::BitOr
+                        | V2AssignOp::BitXor
+                        | V2AssignOp::FlagSet
+                        | V2AssignOp::FlagClear
+                ) && self.is_non_global_assign_target(target)
+                    && is_call_free_expr(value)
+            }
+            V2Stmt::Let { name, ty, init, .. } => {
+                name != "_"
+                    && ty
+                        .as_ref()
+                        .is_none_or(|t| matches!(t, V2Type::I16 | V2Type::Bool))
+                    && is_call_free_expr(init)
+            }
+            V2Stmt::If { cond, .. } | V2Stmt::While { cond, .. } => {
+                self.expr_starts_with_safe_test(cond)
+            }
+            V2Stmt::Repeat { count, .. } => is_call_free_expr(count),
+            V2Stmt::ForEach { iter, .. } => match iter {
+                ForEachIter::ObjectsByGuid(_)
+                | ForEachIter::LotSims
+                | ForEachIter::LotObjects
+                | ForEachIter::ObjectsOf { .. }
+                | ForEachIter::SelfParts => true,
+                ForEachIter::Range { start, end, .. } => {
+                    is_call_free_expr(start) && is_call_free_expr(end)
+                }
+            },
+            V2Stmt::Expr { expr, .. } => self.expr_stmt_ignores_last_result(expr),
+            V2Stmt::Break { .. } | V2Stmt::Continue { .. } => {
+                self.jump_target_ignores_last_result(stmt)
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_stmt_ignores_last_result(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                matches!(
+                    method.as_str(),
+                    "play_sound"
+                        | "set"
+                        | "clear"
+                        | "is_type"
+                        | "debit_funds"
+                        | "credit_funds"
+                        | "set_motive_change"
+                ) && is_call_free_expr(receiver)
+                    && args.iter().all(|a| is_call_free_expr(&a.value))
+            }
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && !self.user_callable_named(callee, *span).unwrap_or(true) =>
+            {
+                let V2Expr::Ident(_, name) = callee.as_ref() else {
+                    return false;
+                };
+                matches!(
+                    name.as_str(),
+                    "play_sound"
+                        | "stop_all_sounds"
+                        | "notify_out_of_idle"
+                        | "refresh"
+                        | "set_balloon"
+                        | "set_headline"
+                        | "manage_inventory"
+                        | "set_motive_change"
+                        | "action_string"
+                        | "test_object_type"
+                        | "can_afford"
+                        | "debit_funds"
+                        | "credit_funds"
+                        | "show_string"
+                        | "change_suit"
+                        | "breakpoint"
+                ) && args.iter().all(|a| is_call_free_expr(&a.value))
+            }
+            _ => false,
+        }
+    }
+
+    fn jump_target_ignores_last_result(&self, stmt: &V2Stmt) -> bool {
+        let (is_continue, label) = match stmt {
+            V2Stmt::Break { label, .. } => (false, label.as_deref()),
+            V2Stmt::Continue { label, .. } => (true, label.as_deref()),
+            _ => return false,
+        };
+        let floor = self.fn_scope_floor();
+        let target = match label {
+            Some(lbl) => self.cleanup_scopes[floor..]
+                .iter()
+                .rposition(|f| f.jump.as_ref().is_some_and(|j| j.name == lbl))
+                .map(|rel| floor + rel),
+            None => self.cleanup_scopes[floor..]
+                .iter()
+                .rposition(|f| f.is_loop_body)
+                .map(|rel| floor + rel),
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        let frame = &self.cleanup_scopes[target];
+        if is_continue {
+            frame.continue_step.is_some() || frame.continue_ignores_last_result
+        } else {
+            frame.break_ignores_last_result
+        }
+    }
+
+    fn expr_starts_with_safe_test(&self, expr: &V2Expr) -> bool {
+        if self.try_eval_const_bool(expr).is_some() || self.try_fold_literal_cond(expr).is_some() {
+            return false;
+        }
+        match expr {
+            V2Expr::Binary {
+                lhs,
+                op: V2BinOp::And | V2BinOp::Or,
+                ..
+            } => self.expr_starts_with_safe_test(lhs),
+            _ => self.leaf_ignores_last_result(expr),
+        }
+    }
+
+    /// Whether evaluating `expr` as a simple `.air` condition leaf overwrites `last_result`
+    /// with its first node without reading the prior `last_result`, yielding, or running a tree.
+    pub(super) fn leaf_ignores_last_result(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::Unary {
+                op: V2UnaryOp::Not,
+                inner,
+                ..
+            } => self.leaf_ignores_last_result(inner),
+            V2Expr::Binary {
+                lhs,
+                op:
+                    V2BinOp::Eq
+                    | V2BinOp::Ne
+                    | V2BinOp::Lt
+                    | V2BinOp::Le
+                    | V2BinOp::Gt
+                    | V2BinOp::Ge
+                    | V2BinOp::FlagTest,
+                rhs,
+                ..
+            } => is_call_free_expr(lhs) && is_call_free_expr(rhs),
+            V2Expr::Ident(_, name) => matches!(
+                self.lookup_var(name),
+                Some(Binding::Local { .. } | Binding::BhavParam { .. } | Binding::AutonomousFlag)
+            ),
+            V2Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if is_bitflag_predicate(method)
+                || matches!(method.as_str(), "is_type" | "debit_funds" | "credit_funds") =>
+            {
+                is_call_free_expr(receiver) && args.iter().all(|a| is_call_free_expr(&a.value))
+            }
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && !self.user_callable_named(callee, *span).unwrap_or(true) =>
+            {
+                matches!(
+                    callee.as_ref(),
+                    V2Expr::Ident(_, f)
+                        if matches!(
+                            f.as_str(),
+                            "expr"
+                                | "test_object_type"
+                                | "can_afford"
+                                | "debit_funds"
+                                | "credit_funds"
+                        )
+                ) && args.iter().all(|a| is_call_free_expr(&a.value))
+            }
+            _ => false,
+        }
+    }
+
+    fn is_non_global_assign_target(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::Ident(_, name) => {
+                name == "stack_obj"
+                    || matches!(
+                        self.lookup_var(name),
+                        Some(Binding::Local { .. } | Binding::BhavParam { .. })
+                    )
+            }
+            V2Expr::Index { base, index, .. } => {
+                if !is_call_free_expr(index) {
+                    return false;
+                }
+                match base.as_ref() {
+                    V2Expr::Ident(_, name) => matches!(name.as_str(), "temp" | "param"),
+                    V2Expr::Field { base: owner, .. } => {
+                        matches!(owner.as_ref(), V2Expr::Ident(_, n) if n != "global")
+                    }
+                    _ => false,
+                }
+            }
+            V2Expr::Field { base, .. } => {
+                matches!(base.as_ref(), V2Expr::Ident(_, n) if n != "global")
+            }
+            _ => false,
+        }
     }
 
     /// Evaluates a helper return before emitting the matching cleanup and caller edge.
@@ -1696,5 +2003,64 @@ fn negated_cmp(op: V2BinOp) -> V2BinOp {
         V2BinOp::Gt => V2BinOp::Le,
         V2BinOp::Ge => V2BinOp::Lt,
         other => other,
+    }
+}
+
+/// Whether the lowered `.air` setup lines + condition `cond` for a short-circuit leaf overwrite
+/// `last_result` with their very first BHAV node without reading the prior `last_result`,
+/// yielding, or running another tree (matching `verify::live::overwrites_last_result_first`).
+fn air_leaf_ignores_last_result(setup: &str, cond: &str) -> bool {
+    for raw_line in setup.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        // Uninitialized `let x;` emits no instruction.
+        if line.starts_with("let ") && line.ends_with(';') && !line.contains('=') {
+            continue;
+        }
+        if line.contains('"') {
+            return false;
+        }
+        let is_store = (line.starts_with("let ") && line.contains(" = ")) || line.contains(" := ");
+        let writes_global_3 = line.starts_with("global[3]")
+            || line.starts_with("scope(6, 3)")
+            || line.starts_with("scope(6,3)");
+        return is_store && !writes_global_3 && mir::callees(line).all(|c| c == "scope");
+    }
+    let bare = cond.strip_prefix('!').unwrap_or(cond);
+    if bare.contains('"') {
+        return false;
+    }
+    mir::callees(bare).all(|c| {
+        matches!(
+            c,
+            "scope"
+                | "test_object_type"
+                | "alter_budget"
+                | "test_sim_interacting_with"
+                | "distance"
+                | "old_relationship"
+        )
+    })
+}
+
+/// Whether `expr` contains no function/method calls, blocks, control flow, or division/modulo.
+fn is_call_free_expr(expr: &V2Expr) -> bool {
+    match expr {
+        V2Expr::Int(_, _)
+        | V2Expr::Bool(_, _)
+        | V2Expr::Ident(_, _)
+        | V2Expr::Path(_, _)
+        | V2Expr::Str(_, _) => true,
+        V2Expr::Unary { inner, .. } | V2Expr::Deref { inner, .. } => is_call_free_expr(inner),
+        V2Expr::Field { base, .. } => is_call_free_expr(base),
+        V2Expr::Index { base, index, .. } => is_call_free_expr(base) && is_call_free_expr(index),
+        V2Expr::Binary { lhs, op, rhs, .. } => {
+            !matches!(op, V2BinOp::Div | V2BinOp::Mod)
+                && is_call_free_expr(lhs)
+                && is_call_free_expr(rhs)
+        }
+        _ => false,
     }
 }

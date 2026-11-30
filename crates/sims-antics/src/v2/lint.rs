@@ -423,6 +423,7 @@ fn lint_v2_sources_inner(
             sim_body: false,
             body_has_defer: false,
             in_block: 0,
+            in_cancel_loop: 0,
             consts: file_consts(ast),
             raw_bodies: directives.raw_bodies.clone(),
             raw_ends: directives.raw_ends.clone(),
@@ -1890,6 +1891,9 @@ struct FileLinter<'a> {
     /// How many `with lock`, `defer` or `animate` blocks the list being linted is in:
     /// a `return` there lowers through the block's own exit.
     in_block: usize,
+    /// How many `cancel_on_abort` loops the list being linted is in: `single_pass_loop_ok` is
+    /// false there, so `||` guards lower through `__cond`.
+    in_cancel_loop: usize,
     /// The file's `const` names (top level and object members).
     consts: BTreeSet<String>,
     /// Where each `raw { }` body starts in the source ([`Directives::raw_bodies`]).
@@ -4088,7 +4092,7 @@ impl FileLinter<'_> {
                 self.collapsible_chain(s);
             }
             let collapsed_nested_if = if skip_first_collapsible_if && i == 0 {
-                false
+                self.is_collapsible_if_pair(s)
             } else {
                 self.collapsible_if(s)
             };
@@ -4158,7 +4162,18 @@ impl FileLinter<'_> {
                         other,
                         V2Stmt::WithLock { .. } | V2Stmt::Defer { .. } | V2Stmt::Animate { .. }
                     );
+                    let cancel_loop = matches!(
+                        other,
+                        V2Stmt::Repeat {
+                            cancel_on_abort: true,
+                            ..
+                        } | V2Stmt::While {
+                            cancel_on_abort: true,
+                            ..
+                        }
+                    );
                     self.in_block += usize::from(block);
+                    self.in_cancel_loop += usize::from(cancel_loop);
                     // An animation's event binding names the event in its handler.
                     let before = self.scope();
                     if let V2Stmt::Animate {
@@ -4172,6 +4187,7 @@ impl FileLinter<'_> {
                     }
                     self.restore_scope(before);
                     self.in_block -= usize::from(block);
+                    self.in_cancel_loop -= usize::from(cancel_loop);
                 }
             }
             if let V2Stmt::Let { name, .. }
@@ -4454,28 +4470,28 @@ impl FileLinter<'_> {
     /// `collapsible_guard_chain`: consecutive sibling `if c1 { X } if c2 { X } ...` where `X`
     /// is the same unconditionally diverging jump (`return true;`, `return false;`, `break;`,
     /// `continue;`, `break 'lbl;`, `continue 'lbl;`), with no intervening comments or attributes,
-    /// and homogeneous `||`-flattenable conditions.
+    /// and homogeneous `||`-flattenable conditions that compile to the exact same bytes.
     fn collapsible_guard_chains(&mut self, list: &[V2Stmt], elif: bool) {
         let mut i = usize::from(elif);
         while i < list.len() {
-            let Some((first_span, first_jump, mut prev_close)) = self.guard_chain_item(&list[i])
+            let Some((first_span, first_jump, first_if, first_cond, first_open, first_close)) =
+                self.guard_chain_item(&list[i])
             else {
                 i += 1;
                 continue;
             };
+            let mut prev_close = first_close;
+            let mut conds = vec![self.source[first_cond..first_open].trim()];
             let mut count = 1usize;
             while i + count < list.len() {
-                let Some((_, next_jump, next_close)) = self.guard_chain_item(&list[i + count])
+                let Some((_, next_jump, next_if, next_cond, next_open, next_close)) =
+                    self.guard_chain_item(&list[i + count])
                 else {
                     break;
                 };
                 if next_jump != first_jump {
                     break;
                 }
-                let Some((next_if, _, _, _)) = self.plain_if_bounds(stmt_span(&list[i + count]))
-                else {
-                    break;
-                };
                 if !self
                     .source
                     .get(prev_close + 1..next_if)
@@ -4483,24 +4499,30 @@ impl FileLinter<'_> {
                 {
                     break;
                 }
+                conds.push(self.source[next_cond..next_open].trim());
                 prev_close = next_close;
                 count += 1;
             }
             if count >= 2 {
-                self.emit(
+                let combined = conds.join(" || ");
+                let first_body = &self.source[first_open..=first_close];
+                let replacement = format!("if {combined} {first_body}");
+                let jump_text = first_jump.display();
+                self.secondary = true;
+                self.propose(
                     COLLAPSIBLE_GUARD_CHAIN,
                     first_span,
-                    format!(
-                        "{count} consecutive `if` guards share the same `{}` body",
-                        first_jump.display()
-                    ),
-                    Some(format!(
-                        "combine their conditions with `||`: `if c1 || c2 {{ {} }}`",
-                        first_jump.display()
-                    )),
-                    None,
+                    format!("{count} consecutive `if` guards share the same `{jump_text}` body"),
+                    format!("combine their conditions with `||`: `if c1 || c2 {{ {jump_text} }}`"),
+                    format!("if {combined} {{ {jump_text} }}"),
+                    vec![Fix {
+                        start: first_if,
+                        end: prev_close + 1,
+                        text: replacement,
+                    }],
                     None,
                 );
+                self.secondary = false;
                 i += count;
             } else {
                 i += 1;
@@ -4508,7 +4530,10 @@ impl FileLinter<'_> {
         }
     }
 
-    fn guard_chain_item<'a>(&self, s: &'a V2Stmt) -> Option<(Span, GuardJump<'a>, usize)> {
+    fn guard_chain_item<'a>(
+        &self,
+        s: &'a V2Stmt,
+    ) -> Option<(Span, GuardJump<'a>, usize, usize, usize, usize)> {
         let V2Stmt::If {
             span,
             cond,
@@ -4518,7 +4543,7 @@ impl FileLinter<'_> {
         else {
             return None;
         };
-        if !else_body.is_empty() || then_body.len() != 1 {
+        if !else_body.is_empty() || then_body.len() != 1 || self.in_cancel_loop > 0 {
             return None;
         }
         let jump = guard_jump(&then_body[0])?;
@@ -4530,7 +4555,7 @@ impl FileLinter<'_> {
         if !is_flat_logic_cond(cond, V2BinOp::Or) {
             return None;
         }
-        let (_, cond_start, body_open, body_close) = self.plain_if_bounds(*span)?;
+        let (if_start, cond_start, body_open, body_close) = self.plain_if_bounds(*span)?;
         if self
             .source
             .get(cond_start..body_open)
@@ -4542,13 +4567,17 @@ impl FileLinter<'_> {
         {
             return None;
         }
-        Some((*span, jump, body_close))
+        Some((*span, jump, if_start, cond_start, body_open, body_close))
     }
 
-    /// `collapsible_if`: `if a { if b { X } }` with no `else` on either `if`, no intervening
-    /// comments or attributes, and homogeneous `&&`-flattenable conditions. Returns `true` when
-    /// it emitted a diagnostic so the immediate inner `if` does not emit a duplicate.
-    fn collapsible_if(&mut self, s: &V2Stmt) -> bool {
+    /// Whether `s` and its single inner statement form an eligible `if a { if b { .. } }` pair
+    /// (no `else`, no comments/attributes between headers or closing braces, homogeneous `&&`
+    /// conditions). Used both to walk contiguous eligible chains and to suppress duplicate
+    /// warnings on inner levels of a 3+-deep nest.
+    fn collapsible_if_step<'a>(
+        &self,
+        s: &'a V2Stmt,
+    ) -> Option<(Span, IfBounds, &'a V2Stmt, IfBounds)> {
         let V2Stmt::If {
             span: outer_span,
             cond: outer_cond,
@@ -4556,36 +4585,31 @@ impl FileLinter<'_> {
             else_body: outer_else,
         } = s
         else {
-            return false;
+            return None;
         };
         if !outer_else.is_empty() || then_body.len() != 1 {
-            return false;
+            return None;
         }
+        let inner = &then_body[0];
         let V2Stmt::If {
             span: inner_span,
             cond: inner_cond,
             else_body: inner_else,
             ..
-        } = &then_body[0]
+        } = inner
         else {
-            return false;
+            return None;
         };
         if !inner_else.is_empty()
             || !is_flat_logic_cond(outer_cond, V2BinOp::And)
             || !is_flat_logic_cond(inner_cond, V2BinOp::And)
         {
-            return false;
+            return None;
         }
-        let (
-            Some((_, outer_cond_start, outer_open, outer_close)),
-            Some((inner_if, inner_cond_start, inner_open, inner_close)),
-        ) = (
-            self.plain_if_bounds(*outer_span),
-            self.plain_if_bounds(*inner_span),
-        )
-        else {
-            return false;
-        };
+        let outer_bounds = self.plain_if_bounds(*outer_span)?;
+        let inner_bounds = self.plain_if_bounds(*inner_span)?;
+        let (_, outer_cond_start, outer_open, outer_close) = outer_bounds;
+        let (inner_if, inner_cond_start, inner_open, inner_close) = inner_bounds;
         let blank = |from: usize, to: usize| {
             from <= to
                 && self
@@ -4604,16 +4628,59 @@ impl FileLinter<'_> {
                 .get(inner_cond_start..inner_open)
                 .is_some_and(|s| !has_comment(s)))
         {
-            return false;
+            return None;
         }
-        self.emit(
+        Some((*outer_span, outer_bounds, inner, inner_bounds))
+    }
+
+    fn is_collapsible_if_pair(&self, s: &V2Stmt) -> bool {
+        self.collapsible_if_step(s).is_some()
+    }
+
+    /// `collapsible_if`: `if a { if b { X } }` (or a deeper contiguous nest) with no `else`,
+    /// no intervening comments or attributes, and homogeneous `&&`-flattenable conditions that
+    /// compile to the exact same bytes. Returns `true` when it proposed a diagnostic so inner
+    /// levels of the same chain do not emit duplicates.
+    fn collapsible_if(&mut self, s: &V2Stmt) -> bool {
+        let Some((outer_span, outer_bounds, mut cur, mut last_bounds)) =
+            self.collapsible_if_step(s)
+        else {
+            return false;
+        };
+        let (outer_if, outer_cond_start, outer_open, outer_close) = outer_bounds;
+        let mut conds = vec![
+            self.source[outer_cond_start..outer_open].trim(),
+            self.source[last_bounds.1..last_bounds.2].trim(),
+        ];
+        while let Some((_, _, next, next_bounds)) = self.collapsible_if_step(cur) {
+            conds.push(self.source[next_bounds.1..next_bounds.2].trim());
+            cur = next;
+            last_bounds = next_bounds;
+        }
+        let combined = conds.join(" && ");
+        let (_, _, last_open, last_close) = last_bounds;
+        self.secondary = true;
+        self.propose(
             COLLAPSIBLE_IF,
-            *outer_span,
+            outer_span,
             "this `if` block holds only another `if`".to_owned(),
-            Some("combine both conditions with `&&`: `if a && b { .. }`".to_owned()),
-            None,
+            "combine both conditions with `&&`: `if a && b { .. }`".to_owned(),
+            format!("if {combined} {{ .. }}"),
+            vec![
+                Fix {
+                    start: outer_if,
+                    end: last_open,
+                    text: format!("if {combined} "),
+                },
+                Fix {
+                    start: last_close + 1,
+                    end: outer_close + 1,
+                    text: String::new(),
+                },
+            ],
             None,
         );
+        self.secondary = false;
         true
     }
 
@@ -7658,6 +7725,9 @@ fn is_kw(t: Option<&crate::v2::lexer::Token>, kw: &str) -> bool {
     matches!(t.map(|t| &t.kind), Some(TokenKind::Ident(k)) if k == kw)
 }
 
+/// Byte offsets `(if_start, cond_start, body_open, body_close)` of a plain `if` statement.
+type IfBounds = (usize, usize, usize, usize);
+
 #[derive(Clone, PartialEq, Eq)]
 enum GuardJump<'a> {
     ReturnBool(bool),
@@ -7704,15 +7774,17 @@ fn is_flat_logic_cond(e: &V2Expr, op: V2BinOp) -> bool {
 fn is_simple_logic_leaf(e: &V2Expr) -> bool {
     match e {
         V2Expr::Binary {
-            lhs,
             op: V2BinOp::And | V2BinOp::Or,
-            rhs,
             ..
-        } => {
-            let _ = (lhs, rhs);
+        } => false,
+        V2Expr::If { .. } | V2Expr::Match { .. } | V2Expr::Block { .. } => false,
+        V2Expr::MethodCall { method, .. } if method == "run_functional" => false,
+        V2Expr::Call { callee, args, .. }
+            if matches!(callee.as_ref(), V2Expr::Ident(_, f) if f == "create_object")
+                && !args.iter().any(|a| a.name.as_deref() == Some("dest")) =>
+        {
             false
         }
-        V2Expr::If { .. } | V2Expr::Match { .. } | V2Expr::Block { .. } => false,
         V2Expr::Unary { inner, .. } => is_simple_logic_leaf(inner),
         V2Expr::Binary { lhs, rhs, .. } => is_simple_logic_leaf(lhs) && is_simple_logic_leaf(rhs),
         _ => true,

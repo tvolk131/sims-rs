@@ -314,7 +314,10 @@ object "V2.10 Lint Nested Positive" {
         if temp[0] == 1 {
             if temp[1] == 2 {
                 if temp[2] == 3 {
-                    temp[3] = 4;
+                    if temp[3] == 4 {
+                        // Inner body comment must stay intact and not suppress collapsible_if.
+                        temp[4] = 5;
+                    }
                 }
             }
         }
@@ -326,7 +329,7 @@ object "V2.10 Lint Nested Positive" {
         assert_eq!(
             rule_count(&diags, COLLAPSIBLE_IF),
             1,
-            "3-deep nested if should emit 1 collapsible_if diagnostic, not duplicates: {diags:#?}"
+            "4-deep nested if should emit exactly 1 collapsible_if diagnostic: {diags:#?}"
         );
 
         let negative = r#"
@@ -379,6 +382,449 @@ object "V2.10 Lint Nested Negative" {
             rule_count(&diags, COLLAPSIBLE_IF),
             0,
             "expected 0 collapsible_if findings on negative fixtures: {diags:#?}"
+        );
+    }
+
+    #[test]
+    fn failed_short_circuit_trial_rolls_back_declarations_cleanly() {
+        // Reproduces a subtle rollback bug: leaf 0 (`some_test()`) is an inline helper with a
+        // local declaration, while leaf 1 (`!(temp[1] == 2 && temp[2] == 3)`) is not a simple
+        // `.air` condition and returns `Ok(None)`. Fallback lowering must re-lower `some_test()`
+        // without triggering a spurious duplicate-declaration error in a tree that formats
+        // `$Local:0`.
+        let src = r#"
+object "V2.10 Transactional Short Circuit" {
+    guid: 0x7E00_0307;
+
+    fn some_test() -> bool {
+        let local_val: i16 = temp[0];
+        return local_val == 1;
+    }
+
+    #[bhav(id = 4300, label = "BreakFallback")]
+    fn break_fallback() {
+        let mut shown: i16 = 0;
+        while temp[3] == 0 {
+            if some_test() || !(temp[1] == 2 && temp[2] == 3) {
+                break;
+            }
+            temp[3] = 1;
+        }
+        dialog(title: "Info", message: "Value: $Local:0");
+        shown = 1;
+        temp[4] = shown;
+        return true;
+    }
+
+    #[bhav(id = 4301, label = "ReturnFallback")]
+    fn return_fallback() {
+        let mut shown: i16 = 0;
+        if some_test() || !(temp[1] == 2 && temp[2] == 3) {
+            return false;
+        }
+        dialog(title: "Info", message: "Value: $Local:0");
+        shown = 1;
+        temp[4] = shown;
+        return true;
+    }
+}
+"#;
+        let compiled = compile_v2_source("synthetic.antics", src, &PackResolverConfig::default())
+            .expect(
+                "failed short-circuit trial must roll back cleanly without duplicate-decl error",
+            );
+        assert!(compiled.behaviors.contains_key(&4300));
+        assert!(compiled.behaviors.contains_key(&4301));
+    }
+
+    #[test]
+    fn lint_skips_collapses_that_would_add_locals_or_change_bytes() {
+        // 1. Pinned `locals = 1` inside `repeat 4 cancel_on_abort`: merging the two `break`
+        //    guards would require `__cond` (2 locals) and fail compilation.
+        let cancel_src = r#"
+object "V2.10 Cancel Loop Pinned" {
+    guid: 0x7E00_0308;
+    #[bhav(id = 4300, label = "CancelGuards", locals = 1)]
+    fn cancel_guards(sim: Sim) {
+        repeat 4 cancel_on_abort {
+            if temp[0] == 1 {
+                break;
+            }
+            if temp[1] == 2 {
+                break;
+            }
+            temp[2] = 1;
+        }
+        return true;
+    }
+}
+"#;
+        let _ = compile_iff(cancel_src);
+        let cancel_diags = lint(cancel_src);
+        assert_eq!(
+            rule_count(&cancel_diags, COLLAPSIBLE_GUARD_CHAIN),
+            0,
+            "cancel_on_abort break guards must not trigger collapsible_guard_chain: {cancel_diags:#?}"
+        );
+
+        // 2. Nested `if` with `run_functional`: merging would allocate `__cond`.
+        let functional_nested = r#"
+object "V2.10 Functional Nested" {
+    guid: 0x7E00_0309;
+    #[id(4300)]
+    functional prep() {
+        return true;
+    }
+    #[bhav(id = 4301, label = "RunNested")]
+    fn run_nested(sim: Sim) {
+        if stack_obj.run_functional(prep) {
+            if temp[1] == 2 {
+                temp[2] = 1;
+            }
+        }
+        return true;
+    }
+}
+"#;
+        let _ = compile_iff(functional_nested);
+        let nested_diags = lint(functional_nested);
+        assert_eq!(
+            rule_count(&nested_diags, COLLAPSIBLE_IF),
+            0,
+            "run_functional nested if must not trigger collapsible_if: {nested_diags:#?}"
+        );
+
+        // 3. Separate `run_functional` return guards (and their strict lift) must not trigger
+        //    `collapsible_guard_chain` because `run_functional` forces `__cond`.
+        let functional_guards = r#"
+object "V2.10 Functional Guards" {
+    guid: 0x7E00_030A;
+    #[id(4300)]
+    functional prep() {
+        return true;
+    }
+    #[bhav(id = 4301, label = "RunGuards")]
+    fn run_guards(sim: Sim) {
+        if stack_obj.run_functional(prep) {
+            return true;
+        }
+        if temp[1] == 2 {
+            return true;
+        }
+        return false;
+    }
+}
+"#;
+        let iff = compile_iff(functional_guards);
+        let guard_diags = lint(functional_guards);
+        assert_eq!(
+            rule_count(&guard_diags, COLLAPSIBLE_GUARD_CHAIN),
+            0,
+            "run_functional return guards must not trigger collapsible_guard_chain: {guard_diags:#?}"
+        );
+        let lifted = lift_iff(&iff, false);
+        let lifted_diags = lint(&lifted.source);
+        assert_eq!(
+            rule_count(&lifted_diags, COLLAPSIBLE_GUARD_CHAIN),
+            0,
+            "strict lift of run_functional return guards must not trigger collapsible_guard_chain: {lifted_diags:#?}\n{}",
+            lifted.source
+        );
+    }
+
+    #[test]
+    fn or_break_preserves_last_result_for_gosub_found_action_in_vm() {
+        use sims_content::Catalog;
+        use sims_formats::behavior::{Behavior, InteractionTable};
+        use sims_formats::saved_objects::{Frame, Interaction, Person, Slot as SavedSlot};
+        use sims_sim::{Object, World};
+        use sims_vm::{DEFINITION_WORDS, Interpreter, Library, Program, Status, Stream};
+        use std::collections::BTreeMap;
+
+        let src = r#"
+object "V2.10 Last Result VM" {
+    guid: 0x7E00_030B;
+
+    interaction "RunFound" {
+        run(sim) {
+            temp[7] = 1;
+            sleep(1);
+            return true;
+        }
+    }
+
+    #[bhav(id = 4300, label = "BreakBeforeFoundAction")]
+    fn break_before_found_action(sim: Sim) {
+        while temp[5] == 0 {
+            if !(temp[0] == 1) || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        gosub_found_action();
+        return true;
+    }
+
+    #[bhav(id = 4301, label = "BreakOverwritten", locals = 0)]
+    fn break_overwritten(sim: Sim) {
+        while temp[5] == 0 {
+            if !(temp[0] == 1) || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        temp[2] = 9;
+        return true;
+    }
+
+    #[bhav(id = 4302, label = "BreakNonNegated", locals = 0)]
+    fn break_non_negated(sim: Sim) {
+        while temp[5] == 0 {
+            if temp[0] == 1 || temp[1] == 2 {
+                break;
+            }
+            temp[5] = 1;
+        }
+        gosub_found_action();
+        return true;
+    }
+}
+"#;
+        let compiled = compile_v2_source("synthetic.antics", src, &PackResolverConfig::default())
+            .expect("compile VM fixture");
+        // Non-negated `||` break and overwritten-`last_result` `||` break both compile with 0 locals.
+        assert_eq!(compiled.behaviors[&4301].locals, 0);
+        assert_eq!(compiled.behaviors[&4302].locals, 0);
+
+        // Execute tree 4300 in `sims-vm` on a Sim with an active action and `temp[0] == 0`:
+        // `!(temp[0] == 1)` is true, breaking to `gosub_found_action()`. Because `gosub_found_action`
+        // records `me.last_result` into bit 0x20 of the previous action's flags, bit 0x20 must be
+        // set (`last_result == true`), matching the `__cond != 0` fallback.
+        let iff = Iff::parse(compiled.iff_bytes).expect("parse IFF");
+        let mut catalog = Catalog {
+            global: 0,
+            objects: Vec::new(),
+            by_guid: BTreeMap::new(),
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let mut lib = Library::default();
+        let mut obj_guid = 0u32;
+        for chunk in &iff.chunks {
+            let data = iff.data(chunk);
+            match &chunk.tag {
+                b"BHAV" => {
+                    lib.behaviors
+                        .insert(chunk.id, Behavior::parse(data).expect("parse BHAV"));
+                    lib.names.insert(chunk.id, chunk.label.clone());
+                }
+                b"TTAB" => {
+                    lib.interactions
+                        .insert(chunk.id, InteractionTable::parse(data).ok());
+                }
+                b"OBJD" => {
+                    let mut words = [0i16; DEFINITION_WORDS];
+                    for (i, pair) in data
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .take(DEFINITION_WORDS)
+                        .enumerate()
+                    {
+                        words[i] = i16::from_le_bytes(*pair);
+                    }
+                    let guid = u32::from(words[14] as u16) | (u32::from(words[15] as u16) << 16);
+                    obj_guid = guid;
+                    lib.definitions.insert(chunk.id, words);
+                    lib.definition_order.push(chunk.id);
+                    let idx = catalog.objects.len();
+                    catalog.objects.push(sims_content::Object {
+                        guid,
+                        resource: 2,
+                        chunk: chunk.id,
+                        kind: words[9] as u16,
+                        master: words[10] as u16,
+                    });
+                    catalog.by_guid.insert(guid, idx);
+                }
+                _ => {}
+            }
+        }
+        let mut libraries = BTreeMap::from([(0, Library::default()), (2, lib)]);
+        let mut sim_lib = Library::default();
+        let sim_guid = 0x1111_2222u32;
+        let mut sim_words = [0i16; DEFINITION_WORDS];
+        sim_words[9] = 2;
+        sim_words[14] = sim_guid as u16 as i16;
+        sim_words[15] = (sim_guid >> 16) as i16;
+        sim_lib.definitions.insert(128, sim_words);
+        sim_lib.definition_order.push(128);
+        libraries.insert(1, sim_lib);
+        let sim_idx = catalog.objects.len();
+        catalog.objects.push(sims_content::Object {
+            guid: sim_guid,
+            resource: 1,
+            chunk: 128,
+            kind: 2,
+            master: 0,
+        });
+        catalog.by_guid.insert(sim_guid, sim_idx);
+
+        let program = Program {
+            global: 0,
+            libraries,
+            semi_globals: BTreeMap::from([(1, None), (2, None)]),
+            careers: None,
+            career_texts_end: true,
+            labels_hold_no_token: true,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+
+        let sim_id = 1u16;
+        let obj_id = 2u16;
+        let active = Interaction {
+            join: 0,
+            uid: 77,
+            caller: sim_id as i16,
+            target: obj_id as i16,
+            icon: obj_id as i16,
+            table_index: 0,
+            args: [0; 4],
+            priority: 2,
+            action: 4300,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let idle = Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: -1,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let mut sim_data = vec![0i16; 72];
+        sim_data[11] = sim_id as i16;
+        sim_data[14] = -1;
+        sim_data[20] = 0; // CHOSEN menu entry 0 ("RunFound")
+        let sim_obj = Object {
+            id: sim_id,
+            guid: sim_guid,
+            footprint: [0; 4],
+            position: [16, 16, 1],
+            unknown_short: 0,
+            attributes: vec![0; 8],
+            temps: vec![0; 8],
+            data: sim_data,
+            obsolete_word: 0,
+            stack_capacity_bytes: 512,
+            stack: vec![Frame {
+                stack_object: obj_id as i16,
+                tree: 4300,
+                node: 0,
+                parameters: vec![0; 4],
+                locals: vec![0; 8],
+                primitive_state: 0,
+                code_owner_type: 2,
+            }],
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: vec![
+                SavedSlot {
+                    unknown: 0,
+                    object: 0,
+                };
+                6
+            ],
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: Some(Person {
+                animation_events: 0,
+                engaged: 0,
+                appearance: Default::default(),
+                accessories: Vec::new(),
+                animations: Default::default(),
+                routing_state: 0,
+                floats: [0.0; 9],
+                previous_motives: [0.0; 16],
+                motives: [0.0; 16],
+                data: vec![0i16; 256],
+                routing_frames: 0,
+                active,
+                last: idle,
+                queue: Vec::new(),
+                object_uses: Vec::new(),
+                motive_deltas: Vec::new(),
+            }),
+            registry_word: Some(0xffff),
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        };
+        let mut target_data = vec![0i16; 72];
+        target_data[11] = obj_id as i16;
+        target_data[14] = -1;
+        let target_obj = Object {
+            id: obj_id,
+            guid: obj_guid,
+            footprint: [0; 4],
+            position: [16, 16, 1],
+            unknown_short: 0,
+            attributes: vec![0; 8],
+            temps: vec![0; 8],
+            data: target_data,
+            obsolete_word: 0,
+            stack_capacity_bytes: 512,
+            stack: Vec::new(),
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: Vec::new(),
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: None,
+            registry_word: Some(0xffff),
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        };
+        let mut world = World::empty();
+        world.globals = vec![0; 64];
+        world.types = BTreeMap::from([(1, sim_guid), (2, obj_guid)]);
+        world.objects.insert(sim_id, sim_obj);
+        world.objects.insert(obj_id, target_obj);
+
+        let vm = Interpreter::new(&program, &catalog, Stream::Lot);
+        let status = vm.turn(&mut world, sim_id, 1_000).expect("VM turn");
+        assert_eq!(status, Status::Yielded, "RunFound should yield on sleep(1)");
+        let sim = &world.objects[&sim_id];
+        assert_eq!(
+            sim.temps[7], 1,
+            "found action interaction must have started"
+        );
+        let person = sim.person.as_ref().unwrap();
+        assert_eq!(
+            person.last.uid, 77,
+            "previous active action must be recorded in person.last when gosub_found_action starts RunFound"
+        );
+        assert_ne!(
+            person.last.flags & 0x20,
+            0,
+            "gosub_found_action must observe last_result == true (bit 0x20 set) after `if !(temp[0] == 1) || temp[1] == 2 {{ break; }}`"
         );
     }
 }
@@ -507,6 +953,16 @@ object "V2.10 Settled Gap Flip" {
                 chunk.label = "main".to_owned();
             }
         }
+        let strict_opts = DecompileV2Options {
+            behavioral: false,
+            ..DecompileV2Options::default()
+        };
+        let strict = decompile_iff_to_v2_report(&iff, &strict_opts).expect("strict decompile");
+        let strict_main = strict
+            .trees
+            .iter()
+            .find(|t| t.id == 4097)
+            .expect("strict tree 4097 present");
         let opts = DecompileV2Options {
             behavioral: true,
             ..DecompileV2Options::default()
@@ -521,6 +977,10 @@ object "V2.10 Settled Gap Flip" {
             matches!(main_tree.check, TreeCheck::Inconclusive(_)),
             "fixture must exercise the settled-gap Inconclusive path: {:?}",
             main_tree.check
+        );
+        assert_eq!(
+            main_tree.check, strict_main.check,
+            "flipping a negation in a settled-gap tree must preserve the exact TreeCheck reason"
         );
         assert!(
             beh.source.contains("if temp[0] <= 3 {"),

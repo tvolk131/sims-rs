@@ -4,18 +4,18 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-antics/src/v2/lower/cond.rs` (zero-overhead short-circuit lowering of
-    `if a || b || .. { break/continue; }` without a synthetic `while true` or `__cond`
-    local);
+  - `crates/sims-antics/src/v2/lower/{mod,tree,stmt,cond,builtins}.rs` (transactional
+    short-circuit lowering and zero-overhead lowering of `if a || b || .. { break/continue; }`
+    without a synthetic `while true` or `__cond` local whenever `last_result` is preserved on
+    every observable path, plus 15 `sims-vm`-verified `SIM_PERSON_WORDS` entries);
   - `crates/sims-antics/src/v2/std/flags.antics` (`std::flags::RouteSide` bitflags for
     `person[37]`);
-  - `crates/sims-antics/src/v2/lower/tree.rs` (15 `sims-vm`-verified `SIM_PERSON_WORDS`
-    entries);
   - `crates/sims-antics/src/v2/decompile.rs` (`guard_chain_spellings`,
     `nested_if_spellings`, expanded `negated_comparisons`, per-tree bisected
-    formally-verified `flip_negations`, and saved-neighbor word names in `neighbor_cell`);
-  - `crates/sims-antics/src/v2/lint.rs` (`collapsible_guard_chain`, `collapsible_if`,
-    `SIM_WORDS` / `HANDLE_WORDS` updates, `field_flags` / `flag_word_type` /
+    formally-verified `flip_negations`, and the 5 saved-neighbor `i16` word names in
+    `neighbor_cell`);
+  - `crates/sims-antics/src/v2/lint.rs` (`same_bytes`-verified `collapsible_guard_chain` and
+    `collapsible_if`, `SIM_WORDS` / `HANDLE_WORDS` updates, `field_flags` / `flag_word_type` /
     `route_side_constant` for `RouteSide`);
   - new `crates/sims-antics/tests/integration/v2_10_readability_guards_and_engine_words.rs`.
 - **Track:** Track 8 (compiler/lint) and Track 9 (lifter), as one change.
@@ -40,29 +40,40 @@ short-circuit `||` and `&&` lower to the exact same BHAV nodes with zero extra l
   cannot wrap an unlabeled `break`/`continue` in a synthetic `while true`, causing fallback to
   a `__cond` local. When `op == V2BinOp::Or`, `else_body` is empty, there are no active
   inline/defer/cancel/cleanup wrappers, and `then_body` is a single `Break` or `Continue`
-  statement, lowering now emits `if leaf_k { <jump> }` sequentially for each flattened simple
-  leaf (rolling back cleanly if any leaf fails), compiling to the exact same BHAV bytes with
-  zero extra nodes or locals.
+  statement, lowering now runs transactionally on a cloned `TreeLowerer` (snapshotting
+  `dialog_strings` and `inherit_calls` as well so a failed leaf never poisons fallback
+  declarations or bookkeeping) and emits `if leaf_k { <jump> }` sequentially for each
+  flattened simple leaf whenever `last_result` matches the `__cond != 0` fallback on every
+  observable path (non-negated leaves, or negated leaves whose jump target / fall-through
+  immediately overwrites `last_result`, and subsequent leaves that ignore `last_result`).
+  The general `while true` / nested-`if` path in `try_lower_short_circuit_if` runs
+  transactionally the same way.
 - **Byte-verified polish passes (`decompile.rs`).** `Model::polish` runs two AST/token-guided
   passes right after `collapse_else_if` and before `match_spellings`, gated by `keep_joint`
   against exact `recompiled.iff_bytes`:
   - `guard_chain_spellings`: collapses maximal consecutive runs (`>= 2`) of sibling
-    `V2Stmt::If` (no `else` / empty `else {}`, no `if let`, no intervening comments, lint
-    `allow` directives, or attributes) sharing the exact same single diverging jump
-    (`return true;`, `return false;`, `break;`, `continue;`, `break 'lbl;`, `continue 'lbl;`)
-    into `if c1 || c2 || ... { X }`, parenthesizing any top-level `&&` operand cleanly.
+    `V2Stmt::If` (no `else` / empty `else {}`, no `if let`, no top-level `&&`, no intervening
+    comments, lint `allow` directives, or attributes) sharing the exact same single diverging
+    jump (`return true;`, `return false;`, `break;`, `continue;`, `break 'lbl;`,
+    `continue 'lbl;`) into `if c1 || c2 || ... { X }`, running `return` guards in their own
+    `keep_joint` pass ahead of loop jumps so ineligible loop jumps never consume budget for
+    return guards.
   - `nested_if_spellings`: collapses nested single-statement `if a { if b { X } }` chains
-    (no `else` on outer or inner `if`, no `if let`, no intervening comments or attributes)
-    into `if a && b { X }`, parenthesizing any top-level `||` operand cleanly and preserving
-    the innermost body verbatim, over up to `MATCH_SPELLING_PASSES` rounds with a `refused`
-    set so inner nests still collapse when an outer collapse is refused.
-- **Matching lint rules (`lint.rs`).** Adds two suppressible advisory warnings (`LINT_RULES`):
+    (no `else` on outer or inner `if`, no `if let`, no top-level `||`, no intervening comments
+    or attributes) into `if a && b { X }`, preserving the innermost body verbatim, over up to
+    `MATCH_SPELLING_PASSES` rounds with a `refused` set so inner nests still collapse when an
+    outer collapse is refused.
+- **Matching byte-verified lint rules (`lint.rs`).** Adds two suppressible advisory warnings
+  (`LINT_RULES`), both routed through `propose` (`same_bytes` proof compilation) so they never
+  recommend a collapse that adds a `__cond` local, overflows `locals = N`, or changes bytes:
   - `collapsible_guard_chain`: flags consecutive sibling diverging `if` guards with pure
-    whitespace gaps, homogeneous `||`-flattenable conditions, and no enclosing `defer`/block
-    wrapper around loop jumps.
+    whitespace gaps, homogeneous `||`-flattenable conditions, no enclosing `defer`/block or
+    `cancel_on_abort` wrapper, and an exact byte-preserving combined rewrite.
   - `collapsible_if`: flags nested single-statement `if`s with no `else`, pure whitespace
-    gaps, and homogeneous `&&`-flattenable conditions (emitting once on the outermost `if` of
-    a deeper nest rather than duplicating on each inner level).
+    gaps, homogeneous `&&`-flattenable conditions, and an exact byte-preserving combined
+    rewrite (using header/brace-only fixes so comments inside the innermost body stay intact,
+    and propagating suppression through the entire contiguous eligible chain so 3+ and 4+-deep
+    nests emit a single warning on the outermost `if`).
 
 ## 2. Formally-verified behavioral `!(a op b)` flips
 
@@ -93,8 +104,8 @@ classes of provably safe `!(a op b)` -> `a flipped_op b` flips:
   after flipping.
 - Run per-tree bisection across failing trees (up to `NEGATION_BUILDS = 12` compile rounds)
   so provable flips in a tree are kept while observable ones stay intact, followed by a final
-  whole-object `check_all` gate verifying every tree's reported verdict discriminant is
-  unchanged.
+  whole-object `check_all` gate verifying the full `BTreeMap<u16, TreeCheck>` (including exact
+  `Inconclusive` reasons) is unchanged (`new_checks == checks`).
 
 ## 3. Verified `person[N]` engine words and `std::flags::RouteSide`
 
@@ -106,7 +117,9 @@ are implemented directly in `crates/sims-vm/src/` were still written numerically
 `BackRight = 4`, `Back = 5`, `BackLeft = 6`, `Left = 7`, `FrontLeft = 8` — 1-based bit
 positions matching clockwise eighths of a turn relative to the target object's facing in
 `sims-vm/src/routing/slot.rs` and `primitives/go_to_slot.rs`), and add 15 `sims-vm`-verified
-words to `SIM_PERSON_WORDS`, `SIM_WORDS`, `HANDLE_WORDS`, and `neighbor_cell`:
+words to `SIM_PERSON_WORDS`, `SIM_WORDS`, and `HANDLE_WORDS` (plus the 5 saved-neighbor `i16`
+words `21, 22, 23, 60, 67` in `neighbor_cell`; other scope-32 words such as `37` remain
+`.neighbor.person[N]`):
 
 | Index | Name | Type | `sims-vm` source |
 |---:|---|---|---|
@@ -123,7 +136,7 @@ words to `SIM_PERSON_WORDS`, `SIM_WORDS`, `HANDLE_WORDS`, and `neighbor_cell`:
 | 62 | `route_result` | `i16` | `primitives/go_to_slot.rs` (`ROUTE_RESULT`) |
 | 67 | `home_house` | `i16` | `travel.rs` (`PERSON_HOME`) |
 | 68 | `no_room` | `i16` | `primitives/go_to_slot.rs` (`NO_ROOM`), `placement.rs` |
-| 73 | `footprint_extension` | `i16` | `primitives/go_to_slot.rs` (`EXTENSION`), `routing/slot.rs` |
+| 73 | `footprint_extension` | `i16` (4 packed 4-bit distances) | `placement.rs`, `primitives/go_to_slot.rs` (`EXTENSION`), `routing/slot.rs` |
 | 84 | `carried` | `i16` | `routing/planner.rs` (`CARRIED`), `placement/find.rs` |
 
 In `lint.rs`, `flag_word_type`, `field_flags`, and `route_side_constant` (for `==` / `!=`
