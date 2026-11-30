@@ -107,6 +107,21 @@ events, and what it asks for after them) come first.
    the test goes on past the return through home-lot update 408 (tick
    94811, both streams, C runtime state 968249527, 341 objects), and the
    traveler's motives match bit for bit over all 196 captured states.
+   Batch 31, #546 (`docs/decisions/20261129-scenario2-downtown-and-outfit-parity.md`):
+   Scenario 2, a date trip from the home lot to lot 21, on to lot 26
+   (an outfit bought, a second outfit editor cancelled) and home by cab,
+   matches the private recording on the tick, lot stream, C runtime
+   stream and object count at every update. The global stream differs
+   only where the original's interface draws from it (residuals 1 and
+   2). The home lot matches in full from its entry through 52 updates.
+   The test, `scenario2.rs`, is gated on `SIMS_SCENARIO2_CAPTURE` and
+   `SIMS_INSTALL`. Batch 31, #549
+   (`docs/decisions/20261129-scenario4-goth-night-parity.md`): Scenario
+   4 goes on from Scenario 2's home lot into the night, through ticks
+   101280 → 119145. The tick, lot stream and C runtime stream match at
+   all 18,795 updates, and the 875 full dumps match except for one
+   object word that a check sets (residual 3). The test, `scenario4.rs`,
+   is gated on `SIMS_SCENARIO4_CAPTURE`.
 5. **All 52/52 primitives (0..=51) ported (#340, #366).** Make New Character
    (19) covers all remaining executable-defined modes (#243, #308: negative
    age, zero-count cleanup, and pet modes); Manage Inventory (51) covers
@@ -2578,6 +2593,22 @@ Progress:
       panel.
     - #538 wires #528's APIs into the game. Still frames track no moving
       state, so the ratchet is unchanged.
+  - Batch 31:
+    - #547 adds Scenario 2's recording, taking the ratchet from 12 scenes
+      to 16, and no floor is lowered. The new scenes are two on lot 21,
+      one on lot 26 (paused) and the home lot after the return:
+
+      | new scene | frame | panel |
+      |---|---:|---:|
+      | lot 21, near | 99.29% | 99.96% |
+      | lot 21, near 2 | 98.53% | 98.95% |
+      | lot 26, after the outfit | 99.28% | 99.31% |
+      | home after the return | 99.76% | 99.25% |
+
+    - The floor-up button now greys where the upper level is empty, so
+      the three lot 96 scenes are re-pinned with higher floors (frame
+      99.82%, 99.54% and 99.37%; panel 99.92%, 99.65% and 99.43%). The 8
+      home-lot scenes and `home-1002-after-portal` are unchanged.
 - Done: a person's base layer is the simulation's (`World::base_layers`):
   the posture's loop or a script's clip, at the phase the simulation
   advanced it to. Over the Goths' first 3,400 ticks a person is seated
@@ -3189,8 +3220,9 @@ Drawing goes into a CPU frame, so `cargo test` needs no window.
   help balloons (a reopen during a fade-out turns it around silently,
   `0x50fad3`), the job panel's skill balloons (`0x53074c`), and the mist
   overlays' skipped un-premultiply (`[0x6c8c3c]` cleared at `0x54228f`).
-  `kHelpBtn`'s modal help window is still open: its geometry is not
-  traced.)
+  Batch 31, #548, closed `kHelpBtn`'s modal help window: it is drawn
+  with the original's geometry (`0x50e8d3`), and the pause button shows
+  steady red while the window is open.)
 - **Done: the gadget buttons' checks** (#283,
   `docs/decisions/20261120-gadget-buttons-need-selected-sim-house-residential-lot.md`).
   As the original's press handler checks (0x51bbe6 to 0x51be75), all
@@ -5187,6 +5219,100 @@ through their public interfaces only; the simulation never depends on it.
     - open-pack builds byte-identical. `lint --deny-warnings` and
       `fmt --check` are clean, and the spec runner passes 156 of 156.
   - **Follow-ups:** see Next.
+- **Done (Batch 31 — Scenarios 2 and 4, the ratchet at 16 scenes and the
+  help window, #546–#549):**
+  - **Scenario 2, the date trip and the outfit editor (#546,
+    `docs/decisions/20261129-scenario2-downtown-and-outfit-parity.md`):**
+    - `scenario2.rs` replays home → lot 21 → lot 26 → home. The tick, lot
+      stream, C runtime stream and object count match at every update:
+      3,972 on lot 21 and 3,710 on lot 26. The arrivals match in full
+      (lot 26 at tick 277368 with 739 objects; home at tick 101228 with
+      budget 2268), and so do 52 home updates. The funds ($50 cab, $149
+      outfit), the three dialogs and both neighborhood write-backs are
+      checked.
+    - **The avatar registry outlives a lot** (`AvatarCaches`): skeleton
+      catalogs, appearances and the walk's first snapshot go on across a
+      trip.
+      - A saved destination's read and the home reread give the world
+        back the files and registry state they leave.
+      - Scenario 1's `CRT_AT_DEPARTURE` drops by exactly one adult copy
+        (1,392 draws), and its comparisons are as strict as before.
+    - **The action serial is the game's** (`0x6e4904`), carried by
+      `GameThread`. A read raises it (`objects::raise_action_serial`).
+    - **The `GROWN` flag** (`0x44010d`) makes a placeholder type's
+      registry word run from its first update.
+    - Each of the five lot pickers draws one C runtime `rand()` for its
+      title (`Interpreter::draw_panel_open`).
+    - **The wardrobe's preview** builds a person copy's skeleton (1,392
+      draws) and frees the copy's slot.
+    - **A scheduler pass runs to the registry table's length**
+      (`0x46d553`, `World::registry_len` / `highest_freed`). A load
+      empties the table (`World::empty_table`).
+    - The trip waits for the shell: the lot runs on from the request until
+      the original leaves.
+    - Formats: `Saved` 12 → 13, travel envelope 7 → 8, co-op protocol
+      5 → 6, each reading the version before. Every strict pin, the
+      Scenario 1 pins, `coop_soak` (`skipped == 0`) and the 12 ratchet
+      scenes are unchanged.
+    - The two cab tests wait for an idle traveler and step up to 6,000
+      frames. The second-lot Go Home test excuses one known native
+      error on a drive-by taxi.
+  - **The ratchet, 12 → 16 scenes, and the floor-up button (#547,
+    `docs/decisions/20261129-ratchet-scenario2-downtown.md`):**
+    - The replay runs the whole multi-hop recording:
+      - each leg says how it is reached;
+      - each leg checks the update that asks for the trip
+        (`asks_trip_at`);
+      - special-panel answers go through `Game::answer_special_panel`,
+        matched by update and request;
+      - frames fill lot 21's 97 lost updates;
+      - the global stream is skipped from each leg's `global_from`.
+    - Four new scenes, each at the update in its screenshot window that
+      matches best (see the drawing-people track).
+    - The floor-up button greys when the upper level holds no object,
+      floor or wall segment (`0x53ac5c..0x53ad36`, `0x479efe..0x479f3e`).
+      This applies in Live and Buy modes (`Game::floor_up_enabled`,
+      `CameraState::floor_up`). A disabled button gives no command, Tab
+      plays the error sound instead, and `Move::LevelUp` does nothing.
+    - The three lot 96 scenes are re-pinned with higher floors. No floor
+      was lowered, and two runs give the same hashes.
+  - **The help window (#548,
+    `docs/decisions/20261129-help-system-dialog.md`):**
+    - `sims_ui::help::HelpDialog` draws the original's window
+      (`0x50e8d3`) from the install's art, with the geometry read from
+      `Init` (`0x50e9b8`):
+      - the nine-slice frame;
+      - a 12-row topic list with its scrollbar;
+      - a 340-wide article pane;
+      - a centred OK button.
+    - The last topic is restored on reopen, and Enter or Escape press OK.
+    - Against a 1.91 capture, 229,630 of 229,646 pixels match in RGB565
+      (99.993%). The 16 that differ are at the down arrow's corners.
+      `ui_ratchet` allows at most 16.
+    - `Controls::modal_pause`: the pause button is steady red while the
+      window is open over an unpaused Live game, and keeps blinking if
+      the game is paused.
+    - Fallbacks cover open-pack art, no topics and no art at all.
+  - **Scenario 4, the home lot into the night (#549,
+    `docs/decisions/20261129-scenario4-goth-night-parity.md`):**
+    - `scenario4.rs` goes on from Scenario 2's trip home through seg4a to
+      seg4k (ticks 101280 → 119145):
+      - the tick, lot stream and C runtime stream match at all 18,795
+        updates;
+      - the 875 full dumps match except for one object word in 839 of
+        them (residual 3);
+      - the six dialogs and the pay (2268 → 2958) land at their recorded
+        updates.
+    - The player's inputs are replayed at the updates where they take
+      effect: two portrait clicks, the camera turn and one pie listing.
+      Find Location For's mode 5 reads the view's rotation (`0x43491c`).
+    - `Lot::refresh_animator` replays a refresh the recording does not
+      explain.
+    - `Lot::hold_instance_lists` / `World::reread_instance_lists` keep a
+      type's instance list in registration order, as a read leaves it.
+    - No format changes. Every strict pin, the Scenario 1 and 2 pins,
+      `coop_soak` and the 12 ratchet scenes are unchanged.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5225,9 +5351,8 @@ through their public interfaces only; the simulation never depends on it.
       - the web page export, which sets family flag bit 3, is not ported
         (nothing in the simulation reads the bit) (#539);
       - the visit's reset still uses its first port, not the raw
-        `0x431be1` form;
-      - the grown-type registration flag (`0x44010d`), which needs a Downtown
-        recording.
+        `0x431be1` form.
+      (Batch 31, #546, closed the `GROWN` registration flag, `0x44010d`.)
   - **Outfit rows:** written at the edit in `sims-vm` (#519) and committed
     by `sims-game` after each tick (#529). A Save Manager recovery or an
     in-place restore still persists them at save time. Legacy rows in
@@ -5257,6 +5382,42 @@ through their public interfaces only; the simulation never depends on it.
       disabled, but the keyboard mode shortcuts are not gated yet. The
       Build rectangle keeps five corner pixels different on the last
       community frame.
+  - **Scenario 2 and 4 follow-ups (#546, #547, #549):**
+    - The global stream: the original's interface draws from it at
+      frames, and the port does not model that. On lot 21 this happens at
+      zoom 1, every 30 ticks. On lot 26 the wardrobe preview takes 31 and
+      then 29 draws. On the home lot at night there are 53 moves, 5,940 of
+      them in the help window's frame. Nothing on the lot reads the
+      stream there.
+    - Globals 12 (the hovered object) and 2 (the camera zoom) are not
+      modelled.
+    - The pet picker's preview presumably builds a skeleton the way the
+      wardrobe's does, but no recording opens it. A custom title table
+      missing from a picker's install would put the port one draw ahead.
+      A reread loads skeletons only, not lazy appearance catalogs.
+    - The father's animator refresh at seg4a u2693 (`0x58da12`) is
+      replayed through `Lot::refresh_animator`. Its cause, most likely a
+      presentation effect, is not ported.
+    - One object word that the checks set clears in the original between
+      seg4a u11500 and u12000, with no input that explains it. It is
+      probably a presentation-timed listing (`0x48c834`).
+    - Type instance lists are held for the portal on the home lot
+      (`Lot::hold_instance_lists`). Carrying them across a trip needs a
+      `TravelSession` and travel-envelope field.
+    - The animator refresh after a marker is put in a person's head
+      (`0x4477ae` and others) changes no recording. Porting it would move
+      the strict `OLD_TOWN_69` and `IMPORTED_69` pins, so it waits for a
+      recording that tells the two apart.
+    - Ratchet (#547):
+      - the floor-up button's Build-mode byte `+0x81` is not modelled, and
+        neither is a view left on floor 2 when the button turns disabled;
+      - portrait tooltips are not drawn;
+      - lot 26's flower display is drawn brighter by the original
+        (unexplained);
+      - after the return, the original's panel funds read $0
+        (unexplained);
+      - the portrait's action icons are drawn only by the original;
+      - the second lot 21 near scene's need-bar area differs.
   - **Co-op (#539):**
     - a host press and the host's timer in the same frame can send a
       second answer, which is ignored as already answered;
@@ -5282,10 +5443,15 @@ through their public interfaces only; the simulation never depends on it.
       left for later;
     - a peer that joins after an informing notice's caller has gone on
       draws nothing for it.
-  - **Interface (#516):**
-    - `kHelpBtn` (`0x53aaad` → `0x50e8d3`): the modal help window (topics
-      from `STR#` 166, background 3008, pauses the view); its geometry is
-      not traced;
+  - **Interface (#516, #548):**
+    - the help window (#548, which closes `kHelpBtn`):
+      - held arrows do not repeat;
+      - rows and scrollbar parts make no sound;
+      - scrollbar cells 6 to 11 are not drawn;
+      - the narrower article for language 0x13 is not modelled;
+      - whether the 40 s auto-answer runs during its modal loop is
+        unverified;
+      - 16 pixels at the down arrow's corners differ, cause unknown;
     - the job panel's gadget balloons (career, salary, performance,
       friends; `0x530af1`), whose string indices are not resolved, and the
       family-portrait balloon;
