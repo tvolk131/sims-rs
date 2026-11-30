@@ -1332,8 +1332,7 @@ fn money_shows_over_the_person_for_100_ticks() {
             ..Overhead::of(1).unwrap()
         };
         let position = game.lot.world().objects[&person].position;
-        let [x, y] = sims_render::object_screen(&game.view.camera, &game.lot_shape, position);
-        let point = [x + overhead::POINT_RIGHT, y];
+        let point = sims_render::object_screen(&game.view.camera, &game.lot_shape, position);
         shown.rect(font, point, game.view.camera.zoom.level())
     };
     let fill = |game: &Game, r: sims_ui::frame::Rect| {
@@ -1576,5 +1575,101 @@ fn the_interface_runs_two_samples_a_full_pass_and_none_under_a_pie_menu() {
     assert_eq!(
         game.hud.controls.trends, [None; 8],
         "nor the still frame after"
+    );
+}
+
+#[test]
+fn coop_snapshot_restore_clears_needs_trend_and_latched_meters() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+    let mut system = 1_000_000u64;
+    let mut passes = 0;
+    while game.hud.controls.trends.iter().all(Option::is_none) || game.hud.controls.meters.is_none()
+    {
+        passes += 1;
+        assert!(passes < 200, "needs trend never lit or latched");
+        game.interface_update(false);
+        game.run(30);
+        system += 30_000;
+        game.interface_draw(system);
+    }
+    assert!(!game.hud.needs_trend().histories().is_empty());
+    assert!(game.hud.controls.meters.is_some());
+    assert!(game.hud.controls.trends.iter().any(Option::is_some));
+
+    game.sync_after_coop_snapshot_restore();
+
+    assert!(
+        game.hud.needs_trend().histories().is_empty(),
+        "co-op snapshot restore must clear motive trend histories"
+    );
+    assert_eq!(
+        game.hud.needs_trend().meters(),
+        None,
+        "co-op snapshot restore must clear latched meters"
+    );
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+    // A subsequent still frame does not resurrect stale arrows or meters.
+    game.render();
+    assert_eq!(game.hud.controls.trends, [None; 8]);
+    assert_eq!(game.hud.controls.meters, None);
+}
+
+#[test]
+fn split_interface_update_and_draw_latch_pre_tick_meters_and_freeze_under_pie_menu() {
+    use sims_ui::command::{Panel as UiPanel, Speed};
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    assert_eq!(game.run(1), 1);
+    game.set_speed(Speed::Normal);
+    game.hud.controls.expanded = true;
+    game.hud.controls.panel = Some(UiPanel::Needs);
+
+    // Pass 1 points the bars at the selected Sim; pass 2 latches pre-tick meters.
+    game.interface_update(false);
+    game.run(30);
+    game.interface_draw(1_000_000);
+    let pre_pass2 = game
+        .lot
+        .world()
+        .objects
+        .get(&game.lot.world().selected().expect("selected Sim"))
+        .and_then(|o| o.person.as_ref())
+        .expect("person")
+        .motives;
+    let expected_pre_pass2: [i32; 8] =
+        sims_ui::hud::NEEDS.map(|(_, m)| sims_ui::needs_history::meter_value(pre_pass2[m]));
+    game.interface_update(false);
+    game.run(30);
+    game.interface_draw(1_030_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "interface_draw publishes meters latched before this pass's lot updates"
+    );
+
+    // Under an open pie menu, interface_update does not run, so latched meters
+    // stay frozen across subsequent lot ticks and draws.
+    game.interface_update(true);
+    game.run(90);
+    game.interface_draw(1_060_000);
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "meters stay frozen while pie menu holds interface_update"
+    );
+    game.render();
+    assert_eq!(
+        game.hud.controls.meters,
+        Some(expected_pre_pass2),
+        "still frame preserves frozen latched meters"
     );
 }

@@ -49,13 +49,30 @@ impl Game {
         &self.canvas
     }
 
+    /// First half of one main-loop pass (`0x604ae6` → `0x4ce390`), run before
+    /// the pass's lot updates and clock tick ([`Hud::interface_update`]).
+    pub fn interface_update(&mut self, menu_open: bool) {
+        let world = self.lot.world();
+        let residential = self.lot.residential();
+        self.hud.interface_update(world, residential, menu_open);
+    }
+
+    /// Second half of one main-loop pass (`0x5d5e51` clock tick + `0x5d5eb5`
+    /// need-bar draw), run after the pass's lot updates ([`Hud::interface_draw`]).
+    pub fn interface_draw(&mut self, clock_ms: u64) {
+        let world = self.lot.world();
+        let residential = self.lot.residential();
+        self.hud
+            .interface_draw(world, residential, clock_ms.max(1) * 1_000);
+    }
+
     /// Runs the interface's part of one frame with no picture drawn
     /// ([`Hud::interface_frame`]), the system's millisecond count standing
     /// at `clock_ms`: the live panel samples the needs and draws its
-    /// arrows on the interface's clock. A replay of a capture of the
-    /// original calls it at each frame the original drew, so that the
-    /// still frame of a scene ([`Game::render`] with no clock) shows the
-    /// arrows of the original's last frame. `menu_open`: the original had
+    /// arrows on the interface's clock. A replay of a capture calls
+    /// [`Game::interface_update`] before each pass's lot updates and
+    /// [`Game::interface_draw`] after them; callers without split passes
+    /// may call this method instead. `menu_open`: the original had
     /// a pie menu open over the frame (the replay opens none of its own),
     /// so the live panel's update does not run. `clock_ms` counts on from
     /// its start without wrapping; a count of 0, which is a still frame's,

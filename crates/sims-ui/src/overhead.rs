@@ -19,10 +19,11 @@
 //!   (`[0x6f2ae0]`); the surface is that size plus 4 each way, filled
 //!   with the background, with the text at (2, 2).
 //! - **The place** (`0x437ea8..0x437f04`). Centered on the person's screen
-//!   point across ([`POINT_RIGHT`]), and `0xaf >> (3 - zoom)` above it
-//!   (175 near, 87 medium, 43 far), 4 more at far, centered on that row.
-//!   The surface is copied there as it is (`0x49b994`), clipped to the
-//!   view.
+//!   point across (`sims_render::object_screen`, which includes `OBJECT_COLUMN`
+//!   so it matches `[0x6f00d0]` across all rotations and zooms), and
+//!   `0xaf >> (3 - zoom)` above it (175 near, 87 medium, 43 far), 4 more at
+//!   far, centered on that row. The surface is copied there as it is
+//!   (`0x49b994`), clipped to the view.
 
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
@@ -32,15 +33,6 @@ use crate::hud::rgb565;
 /// the person's draw shows it while the clock is less than 100 past its
 /// making, and drops it after.
 pub const LIFETIME: u32 = 100;
-
-/// How far right of where an object stands on the screen
-/// (`sims_render::object_screen`) the person's point is that the box is
-/// centered on (`[ebx + 0x10]` at `0x437ea8`). Measured: at far zoom
-/// (`lot96-vendor-1046`) and near (`pet-groceries`), both at rotation 0,
-/// the original's box is one pixel right of a box centered on the
-/// object's point, and pixel for pixel the same once moved. Where the
-/// pixel comes from is not found.
-pub const POINT_RIGHT: i32 = 1;
 
 /// The font the text is measured and drawn in (`[0x6f2ae0]`).
 pub const FONT: u8 = 7;
