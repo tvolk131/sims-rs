@@ -7772,7 +7772,15 @@ impl Plan {
     /// help it, and the callees' other callers may need their `inherit` (a caller in the
     /// other context calls it raw without one): it gives back the context of each callee no
     /// proven caller had taken it for, and `true` when it gave one back. After that, `false`.
+    ///
+    /// Strict mode only. A behavioral check compares neither node numbers nor frame storage,
+    /// so a callee's context seldom decides its caller's check there. Across the shipped
+    /// objects the step proved two objects' callers in behavioral mode and cost eleven
+    /// others (callers of the callee in the other context, written raw), on balance a loss.
     fn drop_callee_inherit(&mut self, model: &Model, id: u16, unproven: &[u16]) -> bool {
+        if model.behavioral {
+            return false;
+        }
         if let Some(dropped) = self.callee_drops.get(&id) {
             if !self.callee_inherit_restored.insert(id) {
                 return false;
@@ -13124,6 +13132,17 @@ object "Fable Lamp" {
         // A new order gives the callee its context back (`retry_extras`).
         plan.retry_extras(4301);
         assert!(inherits(&plan, 4301));
+
+        // Behavioral mode never takes the step.
+        let options = DecompileV2Options {
+            validate: true,
+            behavioral: true,
+            ..DecompileV2Options::default()
+        };
+        let model = Model::build(&iff, &options).expect("model");
+        let mut plan = Plan::initial(&model);
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(plan.inherits(model.tree(4301).expect("tree")));
     }
 
     #[test]

@@ -43,6 +43,14 @@ spellings.
 - It is `drop_inherit` applied to each callee, so `retry_extras` (a new order or context)
   gives the context back as it already does.
 - The callees keep their other extras, and each can still drop more on its own ladder.
+- **Two callers of one callee in the same round.** Both were checked with the callee
+  inherit. The second caller finds the context already taken, so it waits for the next build
+  too instead of stepping down to `drop_wave3`.
+- **Tentative, once per caller.** If the caller is still not proven a round later, the step
+  did not help it. Without `inherit`, the callee's callers in the other context can only call
+  it raw, so the caller gives the context back, once: to each callee that no proven caller
+  took it for. That round counts as a change, and the round after it the caller steps down
+  as before. A callee that a proven caller still needs stays in its own context.
 
 The step can only fire for a caller that is not proven and has an inherit callee. It does
 nothing in a lift where the ladder never reached `drop_wave3`.
@@ -68,7 +76,8 @@ and the lifter wrote it at round 0. For example, tree 4134 begins
 - The VM never reads byte 4 (`canonicalize_primitive_operands`), so the node does exactly
   what the plain one does.
 - The lowering builds the plain assignment and checks that it wrote exactly one `.air`
-  assignment line, then pads that line.
+  assignment line, then pads that line. A bracketed target counts:
+  `#[pad4(0xab)] stack_obj.attr[param[0]] = 7;` is one node, `scope(22, 0) := 7` padded.
 
 **Refused:**
 - **a byte of 0 or over 255, `#[pad4]` given twice or without an argument.**
@@ -98,13 +107,16 @@ know about it.
 - **Builtin names in another object.** A call's builtin checks asked whether *any* object of
   the file set declares a function of that name. Now they ask whether one is in scope:
   - the call checks (`user_fn`, which `call_free` uses) see the file's top-level functions,
-    its imports, the templates' members, and the members of the object being linted;
-  - the no-yield check uses `call_free` instead of the file-set-wide `user_defined`;
+    its imports, the members of the object being linted, and the members of the template
+    it extends (any template's, outside an object);
+  - the no-yield check uses `user_fn` instead of the file-set-wide `user_defined`, except
+    in a template body;
   - `dropped_bool_call` and the `Result`-callee check take a pure builtin's kind (`expr`,
     `can_afford`) where no user function of that name is in scope.
 
-  Template bodies are unchanged: there every name may still be a user's (`call_free` is
-  false), since an object in another file may extend the template.
+  Template bodies are unchanged. There every name may still be a user's (`call_free` is
+  false), since an object in another file may extend the template, and the no-yield check
+  still asks the file set (`user_defined`), so a loop of builtins is still flagged.
 
 ## Measurements
 
