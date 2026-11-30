@@ -10,7 +10,7 @@
 //! - Smooth camera pan interpolation on portrait re-click / double-click in `Game` without
 //!   altering static `clock_us == 0` headless/ratchet frames.
 
-use crate::common::install_root as install;
+use crate::common::{TempDir, install_root as install};
 use sims_game::game::{CAMERA_PAN_DURATION_US, goth_house};
 use sims_game::hud::DialogKey;
 use sims_game::neighborhood::{HOVER_CARD_DELAY_US, NeighborhoodShell, ScreenKind, WATER_STEP_US};
@@ -21,11 +21,9 @@ use sims_ui::command::{Camera as UiCamera, Command};
 use sims_ui::travel::{LotFilter, TravelCommand};
 use std::path::PathBuf;
 
-fn temp_redb(tag: &str) -> (PathBuf, PathBuf) {
-    let dir =
-        std::env::temp_dir().join(format!("sims-game-ui-polish-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+/// A temporary folder (removed when dropped) and the saves file in it.
+fn temp_redb(tag: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new(&format!("sims-game-ui-polish-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
 }

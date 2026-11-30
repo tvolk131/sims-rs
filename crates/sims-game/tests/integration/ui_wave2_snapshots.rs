@@ -8,6 +8,7 @@
 //! one PNG per panel for visual review. Needs `SIMS_INSTALL`; skips cleanly
 //! without it.
 
+use crate::common::TempDir;
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_content::{Catalog, Index, Install};
 use sims_formats::iff::Iff;
@@ -519,8 +520,7 @@ fn wave2_panels_open_and_draw_with_native_art() {
     assert_eq!(title, "Goth Family Spellbook");
 
     // Shell panels: Photo Album, Travel dialog, Import Family.
-    let tmp = std::env::temp_dir().join(format!("sims-ui-wave2-snapshots-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let tmp = TempDir::new("sims-ui-wave2-snapshots");
     let mut shell = NeighborhoodShell::open(
         root.clone(),
         tmp.join("saves.redb"),

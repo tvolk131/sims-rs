@@ -748,7 +748,13 @@ impl Game {
     ///   `ByFunction` ↔ `ByRoom` sort when already in Buy Mode (`0x4cf3af`).
     /// - `F3` (`Mode::Build`, `0x4d1750`): expands and enters Build Mode.
     /// - `F5` (`Mode::Options`, `0x4d16e2`): expands and enters Options Mode.
+    ///
+    /// A key whose mode is disabled does nothing and plays no sound
+    /// ([`Game::mode_enabled`]).
     pub fn hotkey_mode(&mut self, mode: Mode) {
+        if !self.mode_enabled(mode) {
+            return;
+        }
         match mode {
             Mode::Live => {
                 if self.hud.controls.mode == Mode::Live {
@@ -870,6 +876,26 @@ impl Game {
     /// enabled state ([`crate::hud::floor_up_enabled`]).
     pub fn floor_up_enabled(&self) -> bool {
         crate::hud::floor_up_enabled(self.hud.controls.mode, self.lot.world())
+    }
+
+    /// Puts a view on the upper floor back on the ground floor once the
+    /// floor-up button is disabled, as the original's panel update does
+    /// each time it runs (`0x53ad12..0x53ad31`: with the button disabled and
+    /// the floor at 2, `0x4cee08(1, 0)` sets floor 1 and the floor-down
+    /// button is selected). Nothing else of the view changes, and a pan in
+    /// progress goes on. True if the floor changed.
+    pub(super) fn drop_to_ground_floor(&mut self) -> bool {
+        if self.view.camera.level < 2 || self.floor_up_enabled() {
+            return false;
+        }
+        let (w, h) = self.house_viewport_size();
+        let changed = self
+            .view
+            .apply_in(Move::Floor(1), [w as i32, h as i32], pick::ORIGIN_COLUMN);
+        if changed {
+            self.sync_view();
+        }
+        changed
     }
 
     /// Toggles between ground floor (`1`) and upper floor (`2`) (`Tab` in

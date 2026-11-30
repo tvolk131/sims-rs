@@ -5,6 +5,7 @@ use sims_game::game::goth_house;
 use sims_game::{Frames, Game, Options};
 use sims_render::{Walls, png};
 use sims_ui::command::{Mode, Speed};
+use sims_ui::hud::{Kind, id};
 use std::path::PathBuf;
 
 fn install_root() -> Option<PathBuf> {
@@ -294,4 +295,160 @@ fn expanded_hud_renders_zero_gray_background_leak_next_to_camera_button() {
         );
         game.close_camera_strip();
     }
+}
+
+/// Changes the lot's world as `edit` does, through a save and a restore.
+fn patch_world(game: &mut Game, edit: impl FnOnce(&mut sims_sim::World)) {
+    use sims_vm::boot::save::Saved;
+    let lot = game.lot_mut();
+    let saved = lot.save().expect("save");
+    let body = saved.world().encode();
+    let encoded = saved.encode();
+    let tail = encoded[8..]
+        .strip_prefix(body.as_slice())
+        .expect("the world comes first");
+    let mut world = saved.world().clone();
+    edit(&mut world);
+    let mut rebuilt = encoded[..8].to_vec();
+    rebuilt.extend_from_slice(&world.encode());
+    rebuilt.extend_from_slice(tail);
+    lot.restore(Saved::decode(&rebuilt).expect("decode"))
+        .expect("restore");
+}
+
+/// A point inside the panel button showing art `id`.
+fn button_at(game: &Game, id: i32) -> [i32; 2] {
+    let rect = game
+        .panel()
+        .iter()
+        .find_map(|item| match item.kind {
+            Kind::Button { id: shown, .. } if shown == id => Some(item.rect),
+            _ => None,
+        })
+        .expect("the button");
+    [rect.x + rect.width / 2, rect.y + rect.height / 2]
+}
+
+/// Empties the upper level's tile grid, floors and walls (arrays 103, 101
+/// and 102).
+fn empty_upper_level(game: &mut Game) {
+    patch_world(game, |world| {
+        for id in [101, 102, 103] {
+            if let Some(array) = world.arrays.get_mut(&id) {
+                array.data.fill(0);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_view_on_the_upper_floor_drops_to_the_ground_floor_once_floor_up_is_disabled() {
+    let Some(root) = install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to test the floor-up drop on the test house");
+        return;
+    };
+    let mut game = open_goth(&root);
+    assert_eq!(game.level(), 1);
+    assert!(game.toggle_floor(), "the test house has an upper level");
+    assert_eq!(game.level(), 2);
+    game.render();
+    assert_eq!(game.level(), 2, "floor-up is enabled: the view stays up");
+
+    // Build mode keeps floor-up enabled with nothing upstairs.
+    game.hotkey_mode(Mode::Build);
+    empty_upper_level(&mut game);
+    game.render();
+    assert_eq!(game.level(), 2, "Build mode keeps floor-up enabled");
+
+    // Back in Live mode the panel's update disables it, and the view drops.
+    game.hotkey_mode(Mode::Live);
+    game.render();
+    assert_eq!(game.level(), 1, "the view drops to the ground floor");
+    assert!(!game.toggle_floor(), "floor-up stays refused");
+    assert_eq!(game.level(), 1);
+}
+
+/// Global 10, the lot's number in the neighborhood.
+const LOT: usize = 10;
+
+/// Global 32, budget mode: 1 on a lot opened for editing.
+const BUDGET_MODE: usize = 32;
+
+#[test]
+fn mode_keys_follow_the_panels_disabled_buttons() {
+    let Some(root) = install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to test the mode keys' gates on the test house");
+        return;
+    };
+    let mut game = open_goth(&root);
+    assert!(game.lot().residential());
+    assert!(game.mode_enabled(Mode::Buy) && game.mode_enabled(Mode::Build));
+
+    let home = game.lot().world().globals[LOT];
+    // A community visit: the test house's world on a lot zoned otherwise.
+    let community = (21..100)
+        .find(|&lot| {
+            patch_world(&mut game, |world| world.globals[LOT] = lot);
+            !game.lot().residential()
+        })
+        .expect("a community lot");
+    assert_eq!(game.lot().world().globals[LOT], community);
+    let _ = game.take_sounds();
+    for mode in [Mode::Buy, Mode::Build] {
+        assert!(!game.mode_enabled(mode));
+        game.hotkey_mode(mode);
+        assert_eq!(game.mode(), Mode::Live, "{mode:?}'s key does nothing");
+        game.set_mode(mode);
+        assert_eq!(game.mode(), Mode::Live, "{mode:?} is not entered");
+    }
+    assert!(game.take_sounds().is_empty(), "no refusal sound");
+    // The water tool cheat obeys the same gate.
+    if !game.cheat_console_open() {
+        assert!(game.toggle_cheat_console());
+    }
+    for ch in "water_tool".chars() {
+        assert!(game.cheat_console_char(ch));
+    }
+    let _ = game.cheat_console_submit().expect("water_tool parses");
+    assert_eq!(game.mode(), Mode::Live, "the cheat does not enter Build");
+    game.close_cheat_console();
+    // A button laid out before the visit began acts as the disabled button
+    // it now is.
+    patch_world(&mut game, |world| world.globals[LOT] = home);
+    game.render();
+    let buy = button_at(&game, id::BUY);
+    patch_world(&mut game, |world| world.globals[LOT] = community);
+    let _ = game.take_sounds();
+    game.press(buy);
+    game.release(buy);
+    assert_eq!(game.mode(), Mode::Live, "the stale Buy button does nothing");
+    assert!(game.take_sounds().is_empty());
+    // F1 in Live mode still toggles the panel.
+    let expanded = game.panel_expanded();
+    game.hotkey_mode(Mode::Live);
+    assert_eq!(game.panel_expanded(), !expanded);
+
+    // The same lot opened for editing keeps Buy and Build, and locks Live,
+    // also for a Live button laid out before.
+    game.render();
+    let live = button_at(&game, id::LIVE);
+    patch_world(&mut game, |world| world.globals[BUDGET_MODE] = 1);
+    let expanded = game.panel_expanded();
+    game.press(live);
+    game.release(live);
+    assert_eq!(
+        game.panel_expanded(),
+        expanded,
+        "the stale Live button does nothing"
+    );
+    assert!(game.mode_enabled(Mode::Buy) && game.mode_enabled(Mode::Build));
+    game.hotkey_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Build);
+    assert!(!game.mode_enabled(Mode::Live));
+    let expanded = game.panel_expanded();
+    game.hotkey_mode(Mode::Live);
+    assert_eq!(game.mode(), Mode::Build, "F1 does nothing");
+    assert_eq!(game.panel_expanded(), expanded);
+    game.set_mode(Mode::Live);
+    assert_eq!(game.mode(), Mode::Build);
 }

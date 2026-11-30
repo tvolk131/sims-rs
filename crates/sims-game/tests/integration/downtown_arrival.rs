@@ -24,7 +24,7 @@
 //!
 //! Needs an install (`SIMS_INSTALL`); skipped otherwise.
 
-use crate::common::install_root;
+use crate::common::{TempDir, install_root};
 use sims_game::Frames;
 use sims_game::neighborhood::NeighborhoodShell;
 use sims_ui::shop::{CurrencyKind, ShopCommand};
@@ -57,6 +57,9 @@ struct Arrived {
     /// The home family and its funds before departure.
     home_family: u16,
     home_funds: i32,
+    /// The saves' temporary folder, removed after the shell (declared
+    /// last, so dropped last).
+    _dir: TempDir,
 }
 
 /// The Goth house 30 ticks in, sent Downtown by `request(leader)`, where
@@ -74,9 +77,7 @@ fn arrive(
         eprintln!("skipping: set SIMS_INSTALL to run the Downtown arrival test");
         return None;
     };
-    let dir = std::env::temp_dir().join(format!("{dir_name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDir::new(dir_name);
     let mut shell = NeighborhoodShell::open(
         root,
         dir.join("saves.redb"),
@@ -163,6 +164,7 @@ fn arrive(
         traveler,
         home_family,
         home_funds,
+        _dir: dir,
     })
 }
 
@@ -417,9 +419,7 @@ fn an_aborted_date_takes_back_the_companion_token() {
         eprintln!("skipping: set SIMS_INSTALL to run the Downtown arrival test");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("sims-downtown-abort-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = TempDir::new("sims-downtown-abort");
     let open = || {
         let mut shell = NeighborhoodShell::open(
             root.clone(),

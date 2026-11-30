@@ -57,6 +57,7 @@ pub mod options;
 pub mod phonebook;
 pub mod pie;
 pub mod queue;
+pub mod resample;
 pub mod saves;
 pub mod shop;
 pub mod thumbnail;

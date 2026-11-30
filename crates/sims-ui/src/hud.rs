@@ -19,7 +19,9 @@ use crate::command::{
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
 use crate::house::{self, House};
-use crate::household::{Faces, InventoryEntry, JobPanel, PetKind, Relation, Snapshot, Work, money};
+use crate::household::{
+    Faces, InventoryEntry, JobPanel, PetKind, PortraitBadge, Relation, Snapshot, Work, money,
+};
 use crate::needs_history;
 use crate::options::{self, OptionsState, OptionsTexts};
 use crate::thumbnail::Thumbnails;
@@ -140,11 +142,15 @@ pub mod id {
     pub const INVENTORY_GIFT_SORT: i32 = 4112;
     pub const INVENTORY_MAGIC_SORT: i32 = 4113;
     pub const INVENTORY_OTHER_SORT: i32 = 4114;
+    /// The whole-portrait replacement picture drawn over a resident whose
+    /// person data 86 is positive (43×43, loaded at `0x51ec49`, set on the
+    /// portrait at `0x51ede9..0x51ee80`).
+    pub const REPLACEMENT_PORTRAIT: i32 = 4908;
 }
 
 /// Optional / expansion-gated panel and help-balloon artwork loaded with
 /// [`Art::load_optional`] so installs without later expansions still open cleanly.
-pub const OPTIONAL_RESOURCES: [i32; 33] = [
+pub const OPTIONAL_RESOURCES: [i32; 34] = [
     balloon::BACKGROUND,
     id::SOCIAL_POPUP,
     id::JOB_POPUP,
@@ -178,6 +184,7 @@ pub const OPTIONAL_RESOURCES: [i32; 33] = [
     id::INVENTORY_GIFT_SORT,
     id::INVENTORY_MAGIC_SORT,
     id::INVENTORY_OTHER_SORT,
+    id::REPLACEMENT_PORTRAIT,
 ];
 
 /// Every resource the panel needs, for [`Art::load`]. The help
@@ -635,8 +642,13 @@ pub enum Kind {
     /// while paused at `0x53b500..0x53b528`, or steady row 1 while
     /// unpaused outside Live mode at `0x53b55c..0x53b690 -> 0x53b736`).
     Pause { paused: bool, lit: bool },
-    /// A resident's portrait.
-    Portrait { guid: u32, selected: bool },
+    /// A resident's portrait, and the badge drawn over its corner
+    /// (0x51eafd).
+    Portrait {
+        guid: u32,
+        selected: bool,
+        badge: PortraitBadge,
+    },
     /// Part of a mood bar bitmap.
     Bars { id: i32, source: Rect },
     /// Text in font `size`, aligned in `rect`.
@@ -789,6 +801,35 @@ pub fn speed_for(world: &sims_sim::World) -> Option<Speed> {
     }
 }
 
+/// Whether Buy and Build modes can be entered: everywhere but on a
+/// community visit. The original keeps this in the controller's byte
+/// `+0x64` (read by `0x4cea1d`). The control panel's update disables the
+/// Buy and Build buttons while it is set (`0x53b1b8..0x53b221`), and the
+/// F2 and F3 keys do nothing (`0x4d1756`, `0x4d178d`, with no sound). A
+/// community lot opened for editing (budget mode, the funds hidden, so
+/// `show_money` false) keeps both.
+pub fn edit_modes_enabled(residential: bool, show_money: bool) -> bool {
+    residential || !show_money
+}
+
+/// Whether `mode` can be entered, by the panel's button or by its key, on
+/// a lot that is `residential` or not and opened for editing
+/// (`edit_mode`, global 32 = 1) or not:
+/// - Live: not while editing (the controller's byte `+0x65`, set at
+///   `0x4f2482..0x4f248b`). The panel disables the Live button
+///   (`0x53b233..0x53b254`) and F1 does nothing (`0x4d1826..0x4d1833`).
+/// - Buy and Build: [`edit_modes_enabled`].
+/// - Options: always.
+///
+/// Neither refusal plays a sound.
+pub fn mode_enabled(mode: Mode, residential: bool, edit_mode: bool) -> bool {
+    match mode {
+        Mode::Live => !edit_mode,
+        Mode::Buy | Mode::Build => edit_modes_enabled(residential, !edit_mode),
+        Mode::Options => true,
+    }
+}
+
 /// Lays the panel out in a window of `size`, in drawing order.
 pub fn layout(size: [i32; 2], snapshot: &Snapshot, controls: &Controls) -> Vec<Item> {
     layout_with_options(size, snapshot, controls, &OptionsTexts::default(), None)
@@ -907,9 +948,7 @@ pub fn layout_with_options_lot(
             Command::SetMode(m)
         }
     };
-    // Community visits lock editing. Lots opened for editing use the same
-    // budget mode that hides the funds and disables Live.
-    let can_edit = snapshot.residential || !snapshot.show_money;
+    let can_edit = edit_modes_enabled(snapshot.residential, snapshot.show_money);
     let edit_button = |id: i32, rect: Rect, m: Mode| Item {
         command: can_edit.then(|| mode(m)),
         ..button(id, 4, rect, can_edit && controls.mode == m, mode(m))
@@ -1297,6 +1336,7 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
             kind: Kind::Portrait {
                 guid: resident.guid,
                 selected: is_selected,
+                badge: resident.portrait_badge(),
             },
             command: Some(Command::Select {
                 sim: resident.object,
@@ -2217,6 +2257,54 @@ fn performance_name(performance: i16) -> &'static str {
         .position(|&bound| performance < bound)
         .unwrap_or(4);
     PERFORMANCE_NAMES[n]
+}
+
+/// The career badge's scale (`[0x66743c]` = 0.75f, passed to `0x4ba778`
+/// at `0x51ebfc..0x51ec07`: 28×22 cells shrink to 21×17).
+const BADGE_SCALE: f64 = 0.75;
+/// The state column of the career icons the badge shows (`0x51ebd6..
+/// 0x51ebe1`: the cell moved two widths across).
+const BADGE_STATE: u32 = 2;
+/// The gaps between a badge and the portrait's bottom-right corner: the
+/// career badge's (`0x51ed7a`, `0x51ed82`) and the replacement picture's
+/// (`0x51ee5d`, `0x51ee5e`).
+const CAREER_BADGE_INSET: i32 = 4;
+const REPLACEMENT_INSET: i32 = 1;
+
+/// The badge drawn over the bottom-right of a portrait in `rect` as the
+/// original sets it on the portrait each time the panel draws (0x51eafd →
+/// 0x5938a4): a career icon from the job panel's sheet (state column 2,
+/// [`PortraitBadge::Career`]'s row) shrunk to three quarters, or the whole
+/// replacement picture.
+fn draw_portrait_badge(frame: &mut Frame, art: &Art, badge: PortraitBadge, rect: Rect) {
+    let corner = |image: &Image, inset: i32| {
+        let size = |n: u32| i32::try_from(n).unwrap_or(i32::MAX);
+        [
+            rect.x + rect.width - size(image.width) - inset,
+            rect.y + rect.height - size(image.height) - inset,
+        ]
+    };
+    match badge {
+        PortraitBadge::None => {}
+        PortraitBadge::Career(row) => {
+            let Some(sheet) = art.image(id::CAREERS) else {
+                return;
+            };
+            let (w, h) = (sheet.width / WORK_ICON_STATES, sheet.height / CAREER_ROWS);
+            let Ok(row) = u32::try_from(row) else { return };
+            let icon = sheet
+                .crop(BADGE_STATE * w, row * h, w, h)
+                .and_then(|cell| crate::resample::scale(&cell, BADGE_SCALE));
+            if let Some(icon) = icon {
+                frame.draw_all(&icon, corner(&icon, CAREER_BADGE_INSET));
+            }
+        }
+        PortraitBadge::Transformed => {
+            if let Some(image) = art.image(id::REPLACEMENT_PORTRAIT) {
+                frame.draw_all(image, corner(image, REPLACEMENT_INSET));
+            }
+        }
+    }
 }
 
 /// Cell `cell` of the icons `id`, `rows` careers down: four states
@@ -3234,7 +3322,11 @@ pub fn draw_with_thumbnails(
                     frame.draw(image, Rect::new(col, row, 15, 15), [r.x, r.y]);
                 }
             }
-            Kind::Portrait { guid, selected } => {
+            Kind::Portrait {
+                guid,
+                selected,
+                badge,
+            } => {
                 let cell = if *selected {
                     Cell::Selected
                 } else {
@@ -3243,6 +3335,7 @@ pub fn draw_with_thumbnails(
                 if let Some(portrait) = faces.portrait(art, *guid, cell as u32) {
                     frame.draw_all(&portrait, [r.x, r.y]);
                 }
+                draw_portrait_badge(frame, art, *badge, r);
             }
             Kind::Bars { id, source } => {
                 if let Some(image) = art.image(*id) {
@@ -3619,6 +3712,7 @@ mod tests {
                     fame_friends_text: String::new(),
                     work: Work::default(),
                     interests: [0; 19],
+                    portrait_words: [0; 2],
                 })
                 .collect(),
             selected: Some(21),
@@ -3929,6 +4023,7 @@ mod tests {
                 fame_friends_text: String::new(),
                 work: Work::default(),
                 interests: [0; 19],
+                portrait_words: [0; 2],
             })
             .collect();
         let controls = Controls {
@@ -3945,6 +4040,76 @@ mod tests {
         assert_eq!(portraits.len(), 8);
         assert_eq!(portraits[4], Rect::new(229, 550, 45, 45));
         assert!(portraits.iter().all(|r| r.x + r.width <= 800 - 387));
+    }
+
+    #[test]
+    fn a_portrait_carries_its_badge_and_draws_it_in_the_corner() {
+        let mut s = snapshot();
+        s.residents[0].has_career = true;
+        s.residents[0].job = [9, 1];
+        s.residents[0].portrait_words = [0, 1];
+        let expanded = Controls {
+            expanded: true,
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &s, &expanded);
+        let badges: Vec<PortraitBadge> = items
+            .iter()
+            .filter_map(|i| match i.kind {
+                Kind::Portrait { badge, .. } => Some(badge),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(badges.len(), 3);
+        assert_eq!(badges[0], PortraitBadge::Career(9));
+        assert!(badges[1..].iter().all(|&b| b == PortraitBadge::None));
+
+        // The career sheet: 4 states of 28 across, 22 rows of 22 down,
+        // green but for state 2 of row 9.
+        let mut sheet = solid(112, 484, [0, 255, 0]);
+        for y in 9 * 22..10 * 22 {
+            for x in 56..84 {
+                let at = (y * 112 + x) * 4;
+                sheet.rgba[at..at + 3].copy_from_slice(&[255, 0, 0]);
+            }
+        }
+        let mut art = Art::default();
+        art.insert(id::CAREERS, sheet);
+        art.insert(id::REPLACEMENT_PORTRAIT, solid(43, 43, [0, 0, 255]));
+        let portrait = |badge| Item {
+            rect: Rect::new(100, 100, 45, 45),
+            kind: Kind::Portrait {
+                guid: 1,
+                selected: false,
+                badge,
+            },
+            command: None,
+        };
+        let mut frame = Frame::new(200, 200, [0; 3]);
+        let none = &Controls::default();
+        draw(
+            &mut frame,
+            &art,
+            &Faces::default(),
+            &[portrait(badges[0])],
+            none,
+        );
+        // 21 by 17, four pixels in from the bottom-right: x 120..141,
+        // y 124..141.
+        assert_eq!(frame.pixel(120, 124), Some([255, 0, 0]));
+        assert_eq!(frame.pixel(140, 140), Some([255, 0, 0]));
+        for outside in [[119, 124], [120, 123], [141, 140], [140, 141]] {
+            assert_eq!(frame.pixel(outside[0], outside[1]), Some([0; 3]));
+        }
+
+        let mut frame = Frame::new(200, 200, [0; 3]);
+        let replaced = portrait(PortraitBadge::Transformed);
+        draw(&mut frame, &art, &Faces::default(), &[replaced], none);
+        // 43 by 43, one pixel in: x and y 101..144.
+        assert_eq!(frame.pixel(101, 101), Some([0, 0, 255]));
+        assert_eq!(frame.pixel(143, 143), Some([0, 0, 255]));
+        assert_eq!(frame.pixel(100, 100), Some([0; 3]));
+        assert_eq!(frame.pixel(144, 144), Some([0; 3]));
     }
 
     #[test]
@@ -4067,6 +4232,7 @@ mod tests {
             ] {
                 s.residential = residential;
                 s.show_money = show_money;
+                assert_eq!(edit_modes_enabled(residential, show_money), enabled);
                 let items = layout([800, 600], &s, &controls);
                 assert!(covers(&items, point));
                 assert_eq!(hovered(&items, Some(point)).is_some(), enabled);
@@ -6535,7 +6701,9 @@ mod tests {
         let first_portrait_selected = dup_items
             .iter()
             .find_map(|i| match i.kind {
-                Kind::Portrait { guid: 21, selected } => Some(selected),
+                Kind::Portrait {
+                    guid: 21, selected, ..
+                } => Some(selected),
                 _ => None,
             })
             .expect("first portrait");

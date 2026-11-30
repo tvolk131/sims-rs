@@ -137,6 +137,9 @@ pub struct Resident {
     /// The 19 interest scores (`0..=1000`, 100 per bar segment) in native
     /// `cWinInterests` order (`0x50f595..0x50f6a6`, [`INTEREST_WORDS`]).
     pub interests: [i16; 19],
+    /// Person data 86 and 87, which choose the portrait's badge
+    /// ([`Resident::portrait_badge`]).
+    pub portrait_words: [i16; 2],
 }
 
 impl Resident {
@@ -146,6 +149,42 @@ impl Resident {
     /// career (`0x4ea701 == 0`).
     pub fn is_superstar(&self, superstar_pack: bool) -> bool {
         superstar_pack && self.fame_score > 0 && !self.has_career
+    }
+
+    /// The badge over the portrait (`0x51ec75..0x51eea6`, for each
+    /// portrait in turn):
+    /// - person data 87 above 0 (`0x4ea78c`): a career icon. A child's
+    ///   (`0x4ea908`) is row 11. Otherwise the row is the person's career
+    ///   (`0x4ea701`: person data 56, when the career is one `work.iff`
+    ///   has), if under [`BADGE_ROWS`]. Otherwise the original leaves the
+    ///   portrait's last badge (`0x51ed28`, `0x51ed85`); here it shows none;
+    /// - otherwise person data 86 above 0 (`0x4ea7ac`): the picture that
+    ///   replaces the face;
+    /// - otherwise none. The original puts its follow marker (art 4601) on
+    ///   the portrait of the Sim the camera follows (`0x51eecc..0x51ef0f`,
+    ///   global `0x6f6bac`); following is not ported.
+    ///
+    /// The career row needs [`Snapshot::with_careers`] to know the career.
+    pub fn portrait_badge(&self) -> PortraitBadge {
+        let [transformed, career_badge] = self.portrait_words;
+        if career_badge > 0 {
+            let row = if self.child {
+                CHILD_BADGE_ROW
+            } else if self.has_career {
+                self.job[0]
+            } else {
+                -1
+            };
+            if (0..BADGE_ROWS).contains(&row) {
+                PortraitBadge::Career(row)
+            } else {
+                PortraitBadge::None
+            }
+        } else if transformed > 0 {
+            PortraitBadge::Transformed
+        } else {
+            PortraitBadge::None
+        }
     }
 
     /// Which Job-tab subpanel (`Panel::Job`) shows for this resident in the
@@ -301,6 +340,30 @@ const PERFORMANCE: usize = 63;
 const FAME_SCORE: usize = 80;
 /// The age a person is a child under.
 const GROWN: i16 = 18;
+/// Person data words 86 (`+0x638`, read by `0x4ea7ac`) and 87 (`+0x63a`,
+/// read by `0x4ea78c`): above 0, the portrait shows a badge
+/// ([`Resident::portrait_badge`]).
+const PORTRAIT_WORDS: [usize; 2] = [86, 87];
+/// The rows of the career icons ([`crate::hud`]'s art 4902) the
+/// portraits' badges are cut from (`0x51eb32`: 22).
+pub const BADGE_ROWS: i16 = 22;
+/// The row a child's career badge shows (`0x51ecd5`: the 12th icon).
+const CHILD_BADGE_ROW: i16 = 11;
+
+/// What a resident's portrait shows over the face. The live panel works
+/// it out for each portrait each time it draws (`0x51b384` ->
+/// `0x51eafd`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PortraitBadge {
+    /// Nothing.
+    #[default]
+    None,
+    /// A career icon: the row of the career icons, in their third state,
+    /// shrunk to three quarters, in the portrait's bottom-right corner.
+    Career(i16),
+    /// The picture that replaces the face ([`crate::hud`]'s art 4908).
+    Transformed,
+}
 
 /// Fallback text when `0x4ea722` finds no school career object (`0x532dce`, `0x6ccde8`).
 pub const NO_JOB_OBJECT: &str = "No cJob Object!";
@@ -553,6 +616,7 @@ impl Snapshot {
                     fame_friends_text: String::new(),
                     work: Work::default(),
                     interests: INTEREST_WORDS.map(data),
+                    portrait_words: PORTRAIT_WORDS.map(data),
                 });
             }
         }
@@ -1938,6 +2002,7 @@ mod tests {
             fame_friends_text: String::new(),
             work: Work::default(),
             interests: [0; 19],
+            portrait_words: [0; 2],
         };
         let mut s = snapshot(0, 0, 0);
         s.residents = vec![resident([9, 0]), resident([9, 1]), resident([0, 0])];
@@ -2009,6 +2074,7 @@ mod tests {
             fame_friends_text: String::new(),
             work: Work::default(),
             interests: [0; 19],
+            portrait_words: [0; 2],
         };
         let mut s = snapshot(0, 0, 0);
         s.residents = vec![
@@ -2428,5 +2494,57 @@ mod tests {
         assert_eq!(careers.grade(4), "B");
         assert_eq!(careers.grade(-1), "");
         assert_eq!(careers.grade(5), "");
+    }
+
+    #[test]
+    fn the_portrait_badge_follows_person_data_86_and_87() {
+        let resident = |words: [i16; 2], career: i16, has_career: bool, child: bool| Resident {
+            object: 1,
+            guid: 1,
+            motives: [0.0; 16],
+            personality: [0; 5],
+            zodiac: None,
+            skills: [0; 6],
+            job: [career, 1],
+            has_career,
+            needs: [0; 6],
+            child,
+            school_age: child,
+            female: false,
+            pet: false,
+            pet_kind: None,
+            performance: 0,
+            school_grade: String::new(),
+            fame_score: 0,
+            fame_level: 0,
+            fame_title: String::new(),
+            fame_needs: [0; 6],
+            fame_friends_text: String::new(),
+            work: Work::default(),
+            interests: [0; 19],
+            portrait_words: words,
+        };
+        use PortraitBadge::{Career, None as Nothing, Transformed};
+        for (words, career, has_career, child, badge) in [
+            ([0, 0], 9, true, false, Nothing),
+            // Word 87 shows the career's row, in the icons' 22 rows.
+            ([0, 1], 9, true, false, Career(9)),
+            ([5, 3], 21, true, false, Career(21)),
+            ([0, 1], 22, true, false, Nothing),
+            // A career `work.iff` lacks, or none: no row.
+            ([0, 1], 9, false, false, Nothing),
+            // A child's is row 11, whatever the career.
+            ([0, 1], -1, false, true, Career(11)),
+            // Word 86 only when word 87 is not above 0.
+            ([1, 0], 9, true, false, Transformed),
+            ([1, -1], 9, true, false, Transformed),
+            ([-1, 0], 9, true, false, Nothing),
+        ] {
+            assert_eq!(
+                resident(words, career, has_career, child).portrait_badge(),
+                badge,
+                "{words:?} {career} {has_career} {child}"
+            );
+        }
     }
 }

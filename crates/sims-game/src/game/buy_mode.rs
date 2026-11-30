@@ -369,17 +369,24 @@ impl Game {
         }
     }
 
+    /// Whether `mode` can be entered, by the panel's button, by its key or
+    /// by the water tool cheat, on this lot now
+    /// ([`sims_ui::hud::mode_enabled`]). Neither refusal plays a sound.
+    pub fn mode_enabled(&self, mode: Mode) -> bool {
+        crate::hud::mode_enabled(mode, self.lot.world(), self.lot.residential())
+    }
+
     /// Switches between Live, Buy, Build, and Options modes (`0x4cea5d`,
     /// `0x4ce44f`). Cancels any unplaced Buy Mode item, closes open pie menus,
     /// updates `global[19]` (calling `go_live` `0x416534` when returning to
     /// Live mode), and refreshes the control panel and Buy catalog strip.
     pub fn set_mode(&mut self, mode: Mode) {
-        self.hud.close_camera_strip();
-        // `0x4f2482..0x4f248b` -> `0x53b233..0x53b254`: edit-mode lots lock
-        // out Live mode while `[lot + 0x50] == 1`.
-        if mode == Mode::Live && self.edit_mode {
+        // A mode the panel shows disabled is not entered, and nothing else
+        // changes (see [`Game::mode_enabled`]).
+        if !self.mode_enabled(mode) {
             return;
         }
+        self.hud.close_camera_strip();
         // Native `0x4cea5d`: pressing a mode shortcut for the already-active
         // mode (e.g. F2 in Buy Mode, F1 in Live Mode) is a no-op and preserves
         // the open catalog state and any active Hand Tool pickup; in Options

@@ -248,10 +248,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = magic-town-home-later-paused.ppm 47a4d0dfd2c91fa30224283f3218227ad4562b4145a50b57960375b70e1543db
-ours = d38a42470c9484185c7ed67879043e6a69ce759276c190468479e83d822a4266
+ours = fa046c9275cbbceb5b922d4adf07df96761fbc128e8b6806eb04c776a39b17dc
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.45 surface 99.48 objects 99.79 people 82.84 panel 99.34
+floors = frame 99.53 surface 99.48 objects 99.79 people 82.84 panel 99.74
 
 [downtown-bella-mortimer-near]
 about = On lot 21 (Downtown), 1288 updates after the arrival, zoomed near on Bella and Mortimer, the clock running. The original's screenshot was taken while updates 1288 to 1302 ran; its frame matches update 1288's best. The replay gives the recording's inputs (the kiss at update 621).
@@ -317,8 +317,8 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-home-after-return.ppm 8628a06fea70326dfc5aa2b5f04da02b3fb1a7591038a99970d210c25fbf3f59
-ours = c89673a4ba5a1e0743d03d336250429d107aba0bf6c35123d543424d3c27b7a0
-floors = frame 99.76 surface 99.91 objects 99.88 panel 99.25
+ours = d61f28807589b84bd5968844cfb78fa20df932ef0c7f6cb1ac919a5755f3cd63
+floors = frame 99.85 surface 99.91 objects 99.88 panel 99.63
 
 [night-interior-1]
 about = 9:06 PM, paused, back home into the night (Scenario 4's seg4b, update 216): the view turned to 0 and zoomed in, person 18 selected, the lamps lit (objects 123, 131 and 194); the needs panel. Scroll (344, -508).
@@ -372,8 +372,8 @@ strip = yes
 panel = job
 pointer = 200 290 502 548
 original = panel-job.ppm aecbdb0c008eb201e43ef664e735e87e636710ecf91b1926250a4f7c48086b08
-ours = 30bee99c2e7d93b0060656f278cf6cffe7ab24a9aaecccd03dd374ae150125c0
-floors = frame 97.78 surface 97.80 objects 95.62 people 0.00 panel 99.30
+ours = 7d62d0da14cd82902435e8563f01faff1470bf4ad915c3de830018662bc375ad
+floors = frame 97.81 surface 97.80 objects 95.62 people 0.00 panel 99.41
 
 [panel-house]
 about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot was taken while ticks 117238 to 117240 ran.
@@ -390,8 +390,8 @@ strip = yes
 panel = house
 pointer = 200 290 502 578
 original = panel-house.ppm b4f42002c80433bbde95d992959a64a9c31f1b412795d255f3792146510e480f
-ours = 7c2c3a9506d0c76863a2576fb2fdcc53df1dc284813e3045a68444e55177f768
-floors = frame 98.49 surface 98.92 objects 95.31 people 0.00 panel 99.79
+ours = a299c1ba443043be7e6b7fef74d533d476d40131c1c2c4af63907cdf0fc3c3cd
+floors = frame 98.51 surface 98.92 objects 95.31 people 0.00 panel 99.91
 
 [panel-needs-exact]
 about = 11:20 PM, paused (seg4k, update 824): person 16 selected, the needs panel.
@@ -408,7 +408,7 @@ strip = yes
 panel = needs
 pointer = 200 290 398 466 437 548
 original = panel-needs-exact.ppm 7def76e3bd2094d8ec4a9db39199f5cde273b0b89ac7a1406725d72126e8cceb
-ours = 9e0e293c685c745e7549cdec6a86a702b05015f1d12d026bf1cb7a06eba4ea5a
+ours = 638b6a72f1c24b617067e639bd42e22719c43392febdf46d69fc4eea4837dee4
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.10 surface 99.05 objects 98.43 people 70.00 panel 99.68
+floors = frame 99.12 surface 99.05 objects 98.43 people 70.00 panel 99.79

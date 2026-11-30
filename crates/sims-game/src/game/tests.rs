@@ -824,6 +824,7 @@ fn the_tutorial_marker_finds_buttons_portraits_and_the_first_relationship_contro
             kind: sims_ui::hud::Kind::Portrait {
                 guid: 0x1111_2222,
                 selected: false,
+                badge: sims_ui::household::PortraitBadge::None,
             },
             command: None,
         },
