@@ -855,3 +855,21 @@ fn a_deleted_person_leaves_every_indicator_queue_entry() {
     assert!(world.indicator_queues.dates.is_empty());
     assert!(world.indicator_queues.stars.is_empty());
 }
+
+/// A deleted caller's unread text-entry text goes with it, so an object
+/// that reuses its id never reads it.
+#[test]
+fn deletion_drops_the_callers_unread_text() {
+    let (mut fx, _) = lot(3, false);
+    let answered = sims_sim::Dialog {
+        caller: 2,
+        operands: [0, 0, 0, 0, 0, 3, 0, 0],
+        status: 2,
+    };
+    fx.world.dialogs.records = vec![answered];
+    fx.world.dialogs.texts.insert(2, vec!["typed".to_owned()]);
+    let mut world = fx.world.clone();
+    fx.interpreter().delete(&mut world, 2).unwrap();
+    assert!(world.dialogs.texts.is_empty());
+    assert_ne!(world.dialogs.take_text(2).as_deref(), Some("typed"));
+}

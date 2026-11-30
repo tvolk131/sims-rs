@@ -23,8 +23,8 @@
 //! between the same two ticks ([`Lot::answer_non_modal_in_coop`]).
 
 use crate::boot::{Lot, OrderError};
-use crate::primitives::dialog::{self, DONE, SHOWN};
-use sims_sim::Dialog;
+use crate::primitives::dialog::{self, DONE, FIRST, SHOWN};
+use sims_sim::{Dialog, Dialogs};
 
 /// A dialog that does not stop the game, shown and waiting for the
 /// player ([`Lot::non_modal_dialogs`]).
@@ -132,8 +132,11 @@ impl Lot {
     /// which its caller reads on its next turn.
     ///
     /// For a text-entry dialog (kind 3), `text` is its field's text
-    /// (empty when None), which the caller's next `Dialog` copies to the
-    /// global it reads (`0x451a6b..0x451a85`); other kinds ignore it.
+    /// (empty when None). The record keeps it
+    /// ([`sims_sim::Dialogs::texts`]), and the caller's next `Dialog`
+    /// copies it to the global it reads (`0x451a6b..0x451a85`), so each
+    /// dialog's caller gets its own. Other kinds ignore it, as does a
+    /// dialog that only informs, whose caller has gone on.
     ///
     /// Refused while co-op is attached ([`NonModalAnswerError::Coop`]).
     pub fn answer_non_modal(
@@ -146,9 +149,7 @@ impl Lot {
         if self.coop.is_some() {
             return Err(NonModalAnswerError::Coop);
         }
-        if answer_record(&mut self.world.dialogs.records, caller, None, answer)? {
-            self.last_dialog_text = text.unwrap_or_default();
-        }
+        answer_record(&mut self.world.dialogs, caller, None, answer, text)?;
         Ok(())
     }
 
@@ -164,14 +165,13 @@ impl Lot {
         answer: u8,
         text: Option<String>,
     ) -> Result<(), NonModalAnswerError> {
-        if answer_record(
-            &mut self.world.dialogs.records,
+        answer_record(
+            &mut self.world.dialogs,
             caller,
             Some(operands),
             answer,
-        )? {
-            self.last_dialog_text = text.unwrap_or_default();
-        }
+            text,
+        )?;
         Ok(())
     }
 }
@@ -192,16 +192,18 @@ fn shown(records: &[Dialog]) -> Vec<NonModalDialog> {
         .collect()
 }
 
-/// Answers `caller`'s shown record in `records` with `answer`
+/// Answers `caller`'s shown record in `dialogs` with `answer`
 /// ([`Lot::answer_non_modal`]), if it has `operands` when they are given.
-/// Returns whether it asks for text (kind 3).
+/// A text-entry dialog (kind 3) answered with its button keeps `text`
+/// (empty when None) for its caller to read ([`sims_sim::Dialogs::texts`]).
 fn answer_record(
-    records: &mut [Dialog],
+    dialogs: &mut Dialogs,
     caller: u16,
     operands: Option<[u8; 8]>,
     answer: u8,
-) -> Result<bool, NonModalAnswerError> {
-    let found = shown(records)
+    text: Option<String>,
+) -> Result<(), NonModalAnswerError> {
+    let found = shown(&dialogs.records)
         .into_iter()
         .find(|d| d.caller == caller)
         .ok_or(NonModalAnswerError::NotShown { caller })?;
@@ -214,19 +216,25 @@ fn answer_record(
             offered: found.answers,
         });
     }
-    let record = records
-        .iter_mut()
-        .find(|record| {
+    let index = dialogs
+        .records
+        .iter()
+        .position(|record| {
             record.caller == caller && record.status == SHOWN && !dialog::modal(&record.operands)
         })
         .ok_or(NonModalAnswerError::NotShown { caller })?;
-    record.status = if found.informs { DONE } else { answer };
-    Ok(found.operands[5] & 0x7f == 3)
+    let status = if found.informs { DONE } else { answer };
+    dialogs.records[index].status = status;
+    if found.operands[5] & 0x7f == 3 && status == FIRST {
+        dialogs.keep_text(index, text.unwrap_or_default());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn record(caller: u16, kind: u8, flags: u8, status: u8) -> Dialog {
         Dialog {
@@ -256,51 +264,84 @@ mod tests {
         assert!(listed[1].informs);
     }
 
+    fn dialogs(records: Vec<Dialog>) -> Dialogs {
+        Dialogs {
+            records,
+            ..Dialogs::default()
+        }
+    }
+
     #[test]
     fn an_answer_sets_the_button_or_closes_an_informing_dialog() {
-        let mut records = [
+        let mut d = dialogs(vec![
             record(10, 2, 0x80, SHOWN),
             record(11, 0, 0x81, SHOWN),
             record(12, 3, 0x80, SHOWN),
             record(13, 1, 0x00, SHOWN),
-        ];
-        assert_eq!(answer_record(&mut records, 10, None, 4), Ok(false));
-        assert_eq!(records[0].status, 4);
+        ]);
+        assert_eq!(answer_record(&mut d, 10, None, 4, None), Ok(()));
+        assert_eq!(d.records[0].status, 4);
         // Answered, it is no longer shown.
         assert_eq!(
-            answer_record(&mut records, 10, None, 2),
+            answer_record(&mut d, 10, None, 2, None),
             Err(NonModalAnswerError::NotShown { caller: 10 })
         );
-        assert_eq!(answer_record(&mut records, 11, None, 2), Ok(false));
-        assert_eq!(records[1].status, DONE);
+        assert_eq!(answer_record(&mut d, 11, None, 2, None), Ok(()));
+        assert_eq!(d.records[1].status, DONE);
         assert_eq!(
-            answer_record(&mut records, 12, None, 3),
+            answer_record(&mut d, 12, None, 3, None),
             Err(NonModalAnswerError::NotOffered {
                 answer: 3,
                 offered: &[2]
             })
         );
-        assert_eq!(records[2].status, SHOWN);
-        assert_eq!(answer_record(&mut records, 12, None, 2), Ok(true));
+        assert_eq!(d.records[2].status, SHOWN);
+        assert_eq!(answer_record(&mut d, 12, None, 2, None), Ok(()));
         // A modal record is the modal path's (`Lot::answer`).
         assert_eq!(
-            answer_record(&mut records, 13, None, 2),
+            answer_record(&mut d, 13, None, 2, None),
             Err(NonModalAnswerError::NotShown { caller: 13 })
         );
-        assert_eq!(records[3].status, SHOWN);
+        assert_eq!(d.records[3].status, SHOWN);
+        // Only the text-entry dialog keeps a text, empty when none came.
+        assert_eq!(d.texts, BTreeMap::from([(12, vec![String::new()])]));
+    }
+
+    #[test]
+    fn each_text_entry_answer_keeps_its_own_text() {
+        // Two text-entry dialogs, and one that only informs (its caller
+        // has gone on, so nothing reads its text).
+        let mut d = dialogs(vec![
+            record(10, 3, 0x80, SHOWN),
+            record(11, 3, 0x80, SHOWN),
+            record(12, 3, 0x81, SHOWN),
+        ]);
+        let text = |s: &str| Some(s.to_owned());
+        assert_eq!(answer_record(&mut d, 11, None, 2, text("second")), Ok(()));
+        assert_eq!(answer_record(&mut d, 10, None, 2, text("first")), Ok(()));
+        assert_eq!(answer_record(&mut d, 12, None, 2, text("gone")), Ok(()));
+        assert_eq!(
+            d.texts,
+            BTreeMap::from([
+                (10, vec!["first".to_owned()]),
+                (11, vec!["second".to_owned()])
+            ])
+        );
+        d.prune_texts();
+        assert_eq!(d.texts.len(), 2, "both still wait for their callers");
     }
 
     #[test]
     fn a_co_op_answer_takes_only_the_record_it_was_for() {
-        let mut records = [record(10, 1, 0x80, SHOWN)];
+        let mut d = dialogs(vec![record(10, 1, 0x80, SHOWN)]);
         let other = [0, 0, 0, 0, 9, 1, 0, 0x80];
         assert_eq!(
-            answer_record(&mut records, 10, Some(other), 2),
+            answer_record(&mut d, 10, Some(other), 2, None),
             Err(NonModalAnswerError::Replaced { caller: 10 })
         );
-        assert_eq!(records[0].status, SHOWN);
-        let same = records[0].operands;
-        assert_eq!(answer_record(&mut records, 10, Some(same), 3), Ok(false));
-        assert_eq!(records[0].status, 3);
+        assert_eq!(d.records[0].status, SHOWN);
+        let same = d.records[0].operands;
+        assert_eq!(answer_record(&mut d, 10, Some(same), 3, None), Ok(()));
+        assert_eq!(d.records[0].status, 3);
     }
 }

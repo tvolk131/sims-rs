@@ -55,6 +55,8 @@ pub(crate) struct Cells {
     taken_off: Option<RefCell<BTreeMap<u16, Pending>>>,
     coop: Option<RefCell<crate::coop::CoopVmContext>>,
     special_panels: Option<RefCell<crate::primitives::dialog::SpecialPanels>>,
+    /// The global a text-entry dialog's text is read into (`[0x6e4ac0]`).
+    dialog_text: Option<RefCell<String>>,
 }
 
 /// A copy of what one cell holds.
@@ -127,6 +129,7 @@ impl Cells {
             taken_off: copy(interpreter.taken_off),
             coop: copy(interpreter.coop),
             special_panels: copy(interpreter.special_panels),
+            dialog_text: copy(interpreter.dialog_text),
         }
     }
 
@@ -151,6 +154,7 @@ impl Cells {
             taken_off: self.taken_off.as_ref(),
             coop: self.coop.as_ref(),
             special_panels: self.special_panels.as_ref(),
+            dialog_text: self.dialog_text.as_ref(),
             inline_special_panel: None,
             in_both_ways: true,
             ..*interpreter
@@ -173,6 +177,7 @@ impl Cells {
             taken_off: copy(self.taken_off.as_ref()),
             coop: copy(self.coop.as_ref()),
             special_panels: copy(self.special_panels.as_ref()),
+            dialog_text: copy(self.dialog_text.as_ref()),
         }
     }
 
@@ -197,6 +202,7 @@ impl Cells {
             && alike(&self.taken_off, &other.taken_off, PartialEq::eq)
             && alike(&self.coop, &other.coop, PartialEq::eq)
             && alike(&self.special_panels, &other.special_panels, PartialEq::eq)
+            && alike(&self.dialog_text, &other.dialog_text, PartialEq::eq)
     }
 
     /// Whether these cells hold the same refresh as `other`'s.
@@ -220,6 +226,7 @@ impl Cells {
         let taken_off = take(interpreter.taken_off);
         let coop = take(interpreter.coop);
         let special_panels = take(interpreter.special_panels);
+        let dialog_text = take(interpreter.dialog_text);
         *world = lot;
         put(asked, self.asked);
         put(deleted, self.deleted);
@@ -235,6 +242,7 @@ impl Cells {
         put(taken_off, self.taken_off);
         put(coop, self.coop);
         put(special_panels, self.special_panels);
+        put(dialog_text, self.dialog_text);
     }
 }
 
@@ -584,6 +592,7 @@ mod tests {
             taken_off: None,
             coop: None,
             special_panels: None,
+            dialog_text: None,
         };
         let (nan, other_nan) = (0x7fc0_0001, 0x7fc0_0002);
         assert!(!cells(0, 0).same(&cells(0x8000_0000, 0)), "0.0 and -0.0");

@@ -35,8 +35,10 @@ use std::fmt;
 /// [`Command::AnswerNonModalDialog`]; 5 for `Saved` format 12 (a pending
 /// trip request and its asking frame), [`Command::AnswerNonModalPrompt`]
 /// and the non-modal prompt table in the fingerprint; 6 for `Saved`
-/// format 13 (the registry table's freed slots) and its fingerprint.
-pub const PROTOCOL_VERSION: u32 = 6;
+/// format 13 (the registry table's freed slots) and its fingerprint; 7 for
+/// `Saved` format 14 (each text-entry dialog's own text) and its
+/// fingerprint.
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.

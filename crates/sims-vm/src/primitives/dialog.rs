@@ -654,15 +654,30 @@ impl Machine<'_, '_> {
             self.world.dialogs.records.push(record);
             return Ok(Flow::Yield);
         };
+        let status = self.world.dialogs.records[index].status;
+        // The record's own text, before the acknowledgment closes it.
+        let text = if status == FIRST {
+            self.world.dialogs.take_text(me)
+        } else {
+            None
+        };
         let records = &mut self.world.dialogs.records;
-        let status = records[index].status;
         if (FIRST..=THIRD).contains(&status) {
             records[index].status = DONE;
         }
         let temp = usize::from((operands[7] >> 4) & 7);
         Ok(match status {
             NEW | SHOWN => Flow::Yield,
-            FIRST => Flow::Branch(true),
+            FIRST => {
+                // 0x451a6b..0x451a85: a text-entry dialog's text goes from
+                // its record to the global the game reads it from.
+                if kind == 3
+                    && let Some(slot) = self.dialog_text
+                {
+                    *slot.borrow_mut() = text.unwrap_or_default();
+                }
+                Flow::Branch(true)
+            }
             SECOND => {
                 if kind == 2 {
                     self.set_temp(temp, 0)?;

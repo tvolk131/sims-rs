@@ -594,6 +594,10 @@ impl Interpreter<'_> {
         world.free_slot(id);
         world.indicator_queues.forget(id);
         world.forget_trip_tail_below(id, 0);
+        // An unread text-entry text goes with its caller, so an object
+        // that reuses the id never reads it (its records, if any are left,
+        // read an empty one).
+        world.dialogs.texts.remove(&id);
         // 0x447d8b -> 0x448097 (`legacy/crates/sims-vm/src/indicator_unregister.rs`):
         // unregister a deleted indicator from `world.indicators` so later
         // selection/deselection never dereferences a missing indicator ID.
