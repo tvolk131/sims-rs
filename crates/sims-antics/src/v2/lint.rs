@@ -1045,9 +1045,9 @@ struct Symbols {
     bcon_names: BTreeSet<String>,
     /// The templates the file set declares.
     template_names: BTreeSet<String>,
-    /// The functions and trees templates declare: an object that extends one, in any file,
-    /// calls them by their bare names.
-    template_fns: BTreeSet<String>,
+    /// Template name -> the functions and trees it declares: an object that extends it, in
+    /// any file, calls them by their bare names.
+    template_fns: BTreeMap<String, BTreeSet<String>>,
     /// Literal `attr[N]` indices.
     attr_indices: BTreeSet<i64>,
     /// Identifier-like words in `raw { }` code (not its comments or strings), less the
@@ -1170,13 +1170,14 @@ impl Symbols {
                 V2Item::Object(o) => add_members(&o.members, self),
                 V2Item::Template(t) => {
                     self.template_names.insert(t.name.clone());
+                    let fns = self.template_fns.entry(t.name.clone()).or_default();
                     for m in &t.members {
                         match m {
                             ObjectMember::Fn(f) => {
-                                self.template_fns.insert(f.name.clone());
+                                fns.insert(f.name.clone());
                             }
                             ObjectMember::Tree(t) => {
-                                self.template_fns.insert(t.ident.clone());
+                                fns.insert(t.ident.clone());
                             }
                             _ => {}
                         }
@@ -1991,7 +1992,17 @@ fn file_callables(
     if unknown_template {
         return None;
     }
-    let mut out = symbols.template_fns.clone();
+    // An object calls the members of the template it extends; elsewhere (a top-level function)
+    // any template's may be meant.
+    let mut out: BTreeSet<String> = match only {
+        Some(o) => o
+            .from_template
+            .as_ref()
+            .and_then(|(t, _)| symbols.template_fns.get(t))
+            .cloned()
+            .unwrap_or_default(),
+        None => symbols.template_fns.values().flatten().cloned().collect(),
+    };
     for u in &file.uses {
         for item in &u.items {
             if item.name == "*" {
@@ -2025,7 +2036,7 @@ fn file_callables(
             V2Item::Object(o) if only.is_none_or(|only| std::ptr::eq(o, only)) => {
                 add_members(&o.members, &mut out);
             }
-            V2Item::Template(t) => add_members(&t.members, &mut out),
+            V2Item::Template(t) if only.is_none() => add_members(&t.members, &mut out),
             _ => {}
         }
     }
@@ -4469,7 +4480,15 @@ impl FileLinter<'_> {
             V2Expr::Try { .. } => true,
             V2Expr::Call { callee, .. } => match callee.as_ref() {
                 V2Expr::Ident(_, n) => {
-                    !self.call_free(n) || !NON_YIELDING_CALLS.contains(&n.as_str())
+                    // In a template any name may be a user's (an object in another file
+                    // may declare it), so only one no file of the set declares counts as
+                    // the builtin there.
+                    let user = if self.in_template {
+                        self.symbols.user_defined(n)
+                    } else {
+                        self.user_fn(n)
+                    };
+                    user || !NON_YIELDING_CALLS.contains(&n.as_str())
                 }
                 _ => true,
             },

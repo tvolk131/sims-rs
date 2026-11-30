@@ -338,6 +338,7 @@ pub fn decompile_iff_to_v2_report(
                 // A block given its header may be all its callers were missing (a caller is
                 // proven only with its callees), so such a round lowers nothing else.
                 let mut changed = false;
+                plan.callee_inherit_dropped.clear();
                 for &id in &unproven {
                     changed |= plan.add_frame(&model, id);
                 }
@@ -351,7 +352,7 @@ pub fn decompile_iff_to_v2_report(
                             || plan.keep_temps_raw(id, &generated)
                             || plan.fix_locals(id)
                             || plan.unmerge(id, &generated)
-                            || plan.drop_callee_inherit(&model, id)
+                            || plan.drop_callee_inherit(&model, id, &unproven)
                             || plan.drop_wave3(id, &generated)
                             || plan.drop_wave2(id, &generated)
                             || plan.name_builtin_locals_only(id, &generated)
@@ -7284,6 +7285,17 @@ struct Plan {
     /// Inherit trees [`Self::drop_inherit`] took out: a new order or context tries them
     /// again, as it does the extras.
     inherit_dropped: BTreeSet<u16>,
+    /// Callees [`Self::drop_callee_inherit`] took the context of in the current check round.
+    /// A second caller of one of them failed with the same build, while the callee was still
+    /// inherit, so it waits for the next round too instead of giving up its own spellings.
+    /// Cleared at the start of each check round.
+    callee_inherit_dropped: BTreeSet<u16>,
+    /// Caller -> the callees [`Self::drop_callee_inherit`] took the context of for it. The
+    /// step is tried once per caller: a caller still not proven a round later gives them
+    /// their context back (once, [`Self::callee_inherit_restored`]) before stepping down.
+    callee_drops: BTreeMap<u16, BTreeSet<u16>>,
+    /// Callers whose callees [`Self::drop_callee_inherit`] gave their context back.
+    callee_inherit_restored: BTreeSet<u16>,
     /// Tree ID -> the level at which its branch order was last swapped (see
     /// [`Plan::other_order`]).
     swapped: BTreeMap<u16, Level>,
@@ -7452,6 +7464,9 @@ impl Plan {
             raw_bcons_numbered: BTreeSet::new(),
             inherit,
             inherit_dropped: BTreeSet::new(),
+            callee_inherit_dropped: BTreeSet::new(),
+            callee_drops: BTreeMap::new(),
+            callee_inherit_restored: BTreeSet::new(),
             swapped: BTreeMap::new(),
             locals: BTreeMap::new(),
             unmerged: BTreeSet::new(),
@@ -7748,7 +7763,32 @@ impl Plan {
     /// changes how it is lowered, which a caller is proven with (a caller is checked with its
     /// callees), so a caller that is not proven may be missing only that. The callees keep
     /// their other extras; each may still drop more on its own.
-    fn drop_callee_inherit(&mut self, model: &Model, id: u16) -> bool {
+    ///
+    /// Also `true` when another caller already took a callee's context in this check round
+    /// ([`Self::callee_inherit_dropped`]): `id` was checked with the callee inherit too, so
+    /// it waits for the build without it before stepping further down.
+    ///
+    /// Tried once per caller. When `id` is still not proven a round later, the step did not
+    /// help it, and the callees' other callers may need their `inherit` (a caller in the
+    /// other context calls it raw without one): it gives back the context of each callee no
+    /// proven caller had taken it for, and `true` when it gave one back. After that, `false`.
+    fn drop_callee_inherit(&mut self, model: &Model, id: u16, unproven: &[u16]) -> bool {
+        if let Some(dropped) = self.callee_drops.get(&id) {
+            if !self.callee_inherit_restored.insert(id) {
+                return false;
+            }
+            let mut restored = false;
+            for &callee in dropped {
+                let needed = self.callee_drops.iter().any(|(&caller, callees)| {
+                    caller != id && callees.contains(&callee) && !unproven.contains(&caller)
+                });
+                if !needed && self.inherit_dropped.remove(&callee) {
+                    self.inherit.insert(callee);
+                    restored = true;
+                }
+            }
+            return restored;
+        }
         let Some(body) = model.tree(id).and_then(|t| t.body.as_ref()) else {
             return false;
         };
@@ -7760,11 +7800,20 @@ impl Plan {
                 callees.insert(callee);
             }
         });
-        let mut changed = false;
+        let mut dropped = BTreeSet::new();
         for callee in callees {
-            changed |= self.drop_inherit(model, callee);
+            if self.drop_inherit(model, callee) {
+                self.callee_inherit_dropped.insert(callee);
+                dropped.insert(callee);
+            } else if self.callee_inherit_dropped.contains(&callee) {
+                dropped.insert(callee);
+            }
         }
-        changed
+        if dropped.is_empty() {
+            return false;
+        }
+        self.callee_drops.insert(id, dropped);
+        true
     }
 
     /// Gives tree `id` its extras, inherit included, another try.
@@ -13028,23 +13077,50 @@ object "Fable Lamp" {
             play_sound(5);
         }
     }
+    #[bhav(id = 4303)] fn knell(sim: Sim) {
+        raw {
+            my.motive[2] := 3;
+            if call 4301(temps) {
+                temp[2] := 1;
+            }
+        }
+    }
 }",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
-        let mut plan = Plan::initial(&model);
         let inherits = |plan: &Plan, id: u16| plan.inherits(model.tree(id).expect("tree"));
-        assert!(inherits(&plan, 4301) && inherits(&plan, 4302));
-        // Only the trees 4300 calls itself, and only their context.
-        assert!(plan.drop_callee_inherit(&model, 4300));
+        let both = [4300, 4303];
+        // Round 1: 4300 and 4303 both fail.
+        let first_round = || {
+            let mut plan = Plan::initial(&model);
+            assert!(inherits(&plan, 4301) && inherits(&plan, 4302));
+            // Only the trees 4300 calls itself, and only their context.
+            assert!(plan.drop_callee_inherit(&model, 4300, &both));
+            assert!(!inherits(&plan, 4301));
+            assert!(inherits(&plan, 4302));
+            assert!(!plan.plain.contains(&4301));
+            // 4303 was checked with 4301 still inherit: it waits for the next build instead
+            // of stepping down to its own spellings.
+            assert!(plan.drop_callee_inherit(&model, 4303, &both));
+            // A tree calling no inherit tree has nothing to drop.
+            assert!(!plan.drop_callee_inherit(&model, 4302, &both));
+            plan.callee_inherit_dropped.clear();
+            plan
+        };
+
+        // Round 2, both still fail: the step did not help, so 4301 gets its context back,
+        // once, and then each caller steps down.
+        let mut plan = first_round();
+        assert!(plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(inherits(&plan, 4301));
+        assert!(!plan.drop_callee_inherit(&model, 4303, &both));
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(inherits(&plan, 4301));
+
+        // Round 2, 4303 is proven: 4301 stays in its own context for it.
+        let mut plan = first_round();
+        assert!(!plan.drop_callee_inherit(&model, 4300, &[4300]));
         assert!(!inherits(&plan, 4301));
-        assert!(inherits(&plan, 4302));
-        assert!(!plan.plain.contains(&4301));
-        assert!(
-            !plan.drop_callee_inherit(&model, 4300),
-            "nothing left to drop"
-        );
-        // A tree calling no inherit tree has nothing to drop.
-        assert!(!plan.drop_callee_inherit(&model, 4302));
         // A new order gives the callee its context back (`retry_extras`).
         plan.retry_extras(4301);
         assert!(inherits(&plan, 4301));

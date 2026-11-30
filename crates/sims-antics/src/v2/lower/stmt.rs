@@ -1285,18 +1285,18 @@ impl<'a> TreeLowerer<'a> {
                 ));
             }
         };
-        match mir::classify(line) {
-            mir::InstKind::Assign { lhs, .. } if mir::is_ident(lhs) => Err(Error::at(
+        let body = line.strip_suffix(';').unwrap_or(line);
+        match air_assign_target(body) {
+            Some(lhs) if mir::is_ident(lhs) => Err(Error::at(
                 target.span(),
                 "'#[pad4]' takes a cell target (an attribute, data word, temp or parameter), \
                  not a local variable or 'stack_obj'",
             )),
-            mir::InstKind::Assign { .. } => {
-                let body = line.strip_suffix(';').unwrap_or(line);
+            Some(_) => {
                 self.line(format!("expr({body}) pad {byte:#04x};"));
                 Ok(())
             }
-            _ => Err(Error::at(
+            None => Err(Error::at(
                 span,
                 "'#[pad4]' pads one Expression node: this assignment does not lower to one",
             )),
@@ -2785,3 +2785,32 @@ const STMT_BUILTINS_BEFORE_HELPERS: &[&str] = &[
 
 /// Why an `if let Some(..) = ..` scrutinee is refused.
 const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, create_object, and run_functional bind with 'let Some(v) = .. else { .. }'";
+
+/// The target of a one-line `.air` assignment `target op value`, where `op` is one of
+/// [`mir::ASSIGN_OPS`] outside any bracket: `scope(22, 0) := 7` → `scope(22, 0)`. Unlike
+/// [`mir::classify`], which leaves a bracketed target to the optimizer as an unknown line, this
+/// accepts every target the assembler does. `None` when the line is not an assignment (a call,
+/// a comparison, a string).
+fn air_assign_target(body: &str) -> Option<&str> {
+    if body.contains('"') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, c) in body.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ' ' if depth == 0 => {
+                let rest = &body[i + 1..];
+                let op = rest.split(' ').next().unwrap_or("");
+                if mir::ASSIGN_OPS.contains(&op) && rest.len() > op.len() {
+                    let lhs = &body[..i];
+                    return (!lhs.is_empty()).then_some(lhs);
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
