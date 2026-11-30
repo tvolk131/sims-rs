@@ -761,6 +761,9 @@ struct ScopeFrame {
     /// An object `for` loop whose exits put the entry stack object back: a labelled jump that
     /// leaves it from inside does too.
     exit_restores_stack: bool,
+    /// The cursor an object `for` loop recorded before it started, when the tree may have
+    /// moved it off the entry object: its exits put this back instead of the entry object.
+    loop_saved_cursor: Option<String>,
 }
 
 /// A loop's or block's label: the source name, and the `.air` label its `while` / block
@@ -799,6 +802,7 @@ impl ScopeFrame {
             is_label_block: false,
             is_handler: false,
             exit_restores_stack: false,
+            loop_saved_cursor: None,
         }
     }
 }

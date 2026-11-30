@@ -902,14 +902,15 @@ fn unparsed_raw_exhaustion_blocks_keep_the_loop_shape() {
 // Review round 4
 // ---------------------------------------------------------------------------
 
-/// The `stack_obj := __self_obj;` line right before the exhaustion block's first line `first`
-/// in tree `a` of `members`.
+/// The restore line right before the exhaustion block's first line `first` in tree `a` of
+/// `members`: back to the entry object, or (in a tree that assigns `stack_obj`) to the cursor
+/// the loop recorded before it started.
 fn restore_before(members: &str, first: &str) -> bool {
     let air = expand("cursor.antics", &obj(members));
     let body = tree(&air, "a");
     let ls = lines(body);
     let at = index_of(&ls, |l| l == first, body);
-    ls[at - 1] == "stack_obj := __self_obj;"
+    ls[at - 1] == "stack_obj := __self_obj;" || ls[at - 1] == "stack_obj := __pre_stack_obj_0;"
 }
 
 /// An `#[slot]` word stays in the frame even when nothing in the tree names it again (`.air`'s

@@ -260,6 +260,23 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 self.emit_lvalue_assign(&lval, V2AssignOp::Set, "1")?;
+                // A lock on a cell of the stack object is released on the object it was taken
+                // on: when the body may leave the cursor elsewhere, the lock holds that object
+                // (a snapshot of the cursor), and every exit unlocks through it.
+                let lval = match Self::stack_cell_store(&lval) {
+                    Some(cell) if self.stmts_may_move_cursor(body) => {
+                        let snap = self.fresh("lock_obj");
+                        self.emit_let(&snap, "stack_obj");
+                        self.stack_cell_refs.push(snap.clone());
+                        LValue::ForeignCell {
+                            obj_air: snap,
+                            cell: cell.to_owned(),
+                            setup: None,
+                            ty: lval.value_type().clone(),
+                        }
+                    }
+                    _ => lval,
+                };
                 self.held_locks.push(lval.clone());
                 self.push_scope(ScopeFrame {
                     cleanups: vec![CleanupAction::Unlock(lval)],
@@ -375,8 +392,8 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                 }
-                self.emit_inline_fn_return_propagation(false)?;
-                self.emit_cancel_propagation(false)?;
+                self.emit_inline_fn_return_propagation(None)?;
+                self.emit_cancel_propagation(None)?;
                 Ok(())
             }
             V2Stmt::While {
@@ -515,8 +532,8 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                 }
-                self.emit_inline_fn_return_propagation(false)?;
-                self.emit_cancel_propagation(false)?;
+                self.emit_inline_fn_return_propagation(None)?;
+                self.emit_cancel_propagation(None)?;
                 Ok(())
             }
             V2Stmt::ForEach {
@@ -529,6 +546,9 @@ impl<'a> TreeLowerer<'a> {
             } => {
                 let jump = self.loop_label(*span, label.as_deref(), body)?;
                 let lp = air_label_prefix(jump.as_ref());
+                // Whether the cursor may rest off the entry object when the loop starts (a raw
+                // move in its own body only matters from the second iteration on).
+                let moved_before = self.cursor_may_be_moved();
                 // The exhaustion block runs once, after the loop.
                 self.note_loop_raw_cursor(None, body);
                 if let ForEachIter::Range {
@@ -581,6 +601,16 @@ impl<'a> TreeLowerer<'a> {
                             0,
                         ));
                 let restore_on_break = restore_on_exhaustion && !else_diverges;
+                // After `stack_obj = o;` (or a raw move) the loop's exits put back the cursor it
+                // started on, not the entry object.
+                let loop_saved = if (else_body.is_none() || restore_on_exhaustion)
+                    && !self.explicit_stack_obj
+                    && moved_before
+                {
+                    self.save_stack_obj_for_move()
+                } else {
+                    None
+                };
                 let iter_var = if stack_cursor {
                     "stack_obj".to_owned()
                 } else {
@@ -685,6 +715,7 @@ impl<'a> TreeLowerer<'a> {
                     // exactly when the loop may move the stack object (`restore_on_exhaustion`
                     // before the body is seen).
                     exit_restores_stack: else_body.is_none() || restore_on_exhaustion,
+                    loop_saved_cursor: loop_saved.clone(),
                     ..ScopeFrame::block()
                 });
                 if else_body.is_some() {
@@ -711,19 +742,22 @@ impl<'a> TreeLowerer<'a> {
                 // The exhaustion block sees the iterator's false result, which a restore store
                 // would replace: restore only if an iteration may leave the stack object moved
                 // (a field read through `item` moves it back itself).
-                let restore_line = mir::StackObjOp::Set(if self.has_self_obj_local {
-                    mir::SELF_OBJ
-                } else {
-                    mir::SAVED_STACK_OBJ
+                let restore_line = mir::StackObjOp::Set(match &loop_saved {
+                    Some(saved) => saved,
+                    None if self.has_self_obj_local => mir::SELF_OBJ,
+                    None => mir::SAVED_STACK_OBJ,
                 })
                 .text();
-                let restore_on_exhaustion = restore_on_exhaustion
-                    && (stack_cursor
-                        || super::mir::body_may_leave_stack_obj_moved(
-                            self.em.since(body_start),
-                            &restore_line,
-                            own_air_label.as_deref(),
-                        ));
+                let (pass_moved, break_moved) = super::mir::body_may_leave_stack_obj_moved(
+                    self.em.since(body_start),
+                    &restore_line,
+                    own_air_label.as_deref(),
+                );
+                // With a diverging `else`, a `break` does not restore on its own edge
+                // (`restore_on_break`): the restore after the loop covers it.
+                let restore_after_break =
+                    restore_on_exhaustion && else_diverges && (stack_cursor || break_moved);
+                let restore_on_exhaustion = restore_on_exhaustion && (stack_cursor || pass_moved);
                 if let Some(else_body) = else_body {
                     self.line("continue;".to_owned());
                     if parts_root_opt.is_some() {
@@ -733,7 +767,7 @@ impl<'a> TreeLowerer<'a> {
                     self.em.dedent();
                     self.line("}".to_owned());
                     if restore_on_exhaustion {
-                        self.emit_entry_stack_restore();
+                        self.emit_loop_stack_restore(loop_saved.as_deref());
                     }
                     // Inline returns and cancellation still use the emitted AIR loop to
                     // propagate outwards. Source loop exits here were rejected above.
@@ -748,11 +782,15 @@ impl<'a> TreeLowerer<'a> {
                 }
                 self.em.dedent();
                 self.line("}".to_owned());
-                if else_body.is_none() || (restore_on_exhaustion && else_diverges) {
-                    self.emit_restore_stack_obj(None);
+                if else_body.is_none()
+                    || (restore_on_exhaustion && else_diverges)
+                    || restore_after_break
+                {
+                    self.emit_restore_stack_obj(loop_saved.as_deref());
                 }
-                self.emit_inline_fn_return_propagation(restore_on_break)?;
-                self.emit_cancel_propagation(restore_on_break)?;
+                let restore = restore_on_break.then_some(loop_saved.as_deref());
+                self.emit_inline_fn_return_propagation(restore)?;
+                self.emit_cancel_propagation(restore)?;
                 Ok(())
             }
             V2Stmt::If {
@@ -1391,8 +1429,8 @@ impl<'a> TreeLowerer<'a> {
         if temp.is_some() {
             self.check_temp_counter_untouched(start.span(), &iter_var, body_mark, raw_before)?;
         }
-        self.emit_inline_fn_return_propagation(false)?;
-        self.emit_cancel_propagation(false)?;
+        self.emit_inline_fn_return_propagation(None)?;
+        self.emit_cancel_propagation(None)?;
         Ok(())
     }
 
@@ -1662,7 +1700,11 @@ impl<'a> TreeLowerer<'a> {
         Ok(())
     }
 
-    pub(super) fn emit_inline_fn_return_propagation(&mut self, restore_stack: bool) -> Result<()> {
+    /// `restore_stack` as for [`Self::emit_cancel_propagation`].
+    pub(super) fn emit_inline_fn_return_propagation(
+        &mut self,
+        restore_stack: Option<Option<&str>>,
+    ) -> Result<()> {
         if let Some(ret_flag) = self
             .active_inline_fn
             .as_ref()
@@ -1673,8 +1715,8 @@ impl<'a> TreeLowerer<'a> {
             // propagate upward until we exit the wrapper loop.
             self.line(format!("if {ret_flag} != 0 {{"));
             self.em.indent();
-            if restore_stack {
-                self.emit_entry_stack_restore();
+            if let Some(saved) = restore_stack {
+                self.emit_loop_stack_restore(saved);
             }
             self.line("break;".to_owned());
             self.em.dedent();
@@ -2507,6 +2549,16 @@ impl<'a> TreeLowerer<'a> {
                 return self.emit_lvalue_assign(&lval, V2AssignOp::BitOr, &mask.to_string());
             }
             return self.emit_lvalue_assign(&lval, V2AssignOp::BitAnd, &(!mask).to_string());
+        }
+        // The receiver comes first: a cell of the stack object names the object the cursor holds
+        // before the argument runs.
+        if Self::stack_cell_store(&lval).is_some() && self.expr_may_move_cursor(&args[0].value) {
+            return Err(Error::at(
+                args[0].span,
+                format!(
+                    "'.{method}(..)': the argument may move 'stack_obj', which the receiver is a cell of (compute it into a local first)"
+                ),
+            ));
         }
         let (rhs_air, rhs_ty) = self.lower_value_expr(&args[0].value)?;
         if !types_compatible_for_assign(&ValueType::Bitflags(key.clone()), &rhs_ty)
