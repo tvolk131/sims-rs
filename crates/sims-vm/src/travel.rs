@@ -6206,6 +6206,98 @@ impl<'a> GameThread<'a> {
     }
 }
 
+/// What a running game holds that outlives its lots, taken from a lot
+/// it leaves by the neighborhood view rather than by a trip, for the next
+/// lot's load ([`crate::boot::Handoff::game`]): the skeleton and
+/// appearance files read and the avatar registry's state, the action
+/// serial, the types with instance lists ([`GameThread`],
+/// [`instance_types`]), and the type attributes, which the original
+/// keeps game-wide, beside its object catalog (scope 36), so that a
+/// lot's objects find the values the lots before left: the help system's
+/// greeting counter (word 15) among them.
+#[derive(Debug, Clone)]
+pub struct HeldGame {
+    skeleton_files: BTreeSet<String>,
+    avatar: AvatarCaches,
+    action_serial: i32,
+    instance_types: BTreeSet<u32>,
+    type_attributes: Vec<sims_sim::TypeAttributes>,
+    /// Global 25, which a load keeps from before it (0x46cfb3).
+    global25: i16,
+    /// Global 30: free will, the game's option, which a load sets again.
+    free_will: u8,
+}
+
+impl HeldGame {
+    /// What `lot`'s game holds as it leaves the lot.
+    pub fn of(lot: &Lot) -> Self {
+        let world = &lot.world;
+        Self {
+            skeleton_files: world.skeleton_files.clone(),
+            avatar: AvatarCaches::of(world),
+            action_serial: world.action_serial,
+            instance_types: instance_types(world),
+            type_attributes: world.type_attributes.clone(),
+            global25: world.globals[25],
+            free_will: world.globals[30] as u8,
+        }
+    }
+
+    /// What the game gives the load (0x46cfb3): global 25 and free will
+    /// as the game holds them, not as a fresh game has them.
+    pub(crate) fn context(&self) -> Context {
+        Context {
+            global25: self.global25,
+            free_will: self.free_will,
+            ..Context::COMPLETE_COLLECTION
+        }
+    }
+
+    /// Gives `world`, a lot being loaded and not read yet, what the game
+    /// holds but its type attributes ([`HeldGame::give_type_attributes`]).
+    pub(crate) fn carry_into(&self, world: &mut World) {
+        GameThread {
+            crt: world.crt_rng,
+            skeleton_files: &self.skeleton_files,
+            avatar: Some(Cow::Borrowed(&self.avatar)),
+            action_serial: Some(self.action_serial),
+        }
+        .carry_into(world, &[]);
+        carry_instance_lists(world, &self.instance_types, &[]);
+    }
+
+    /// Gives `records`, the type attributes a load built from its
+    /// catalog, the values the game holds, type by type. The game keeps
+    /// one table, not a saved file's rows, so nothing stops the copy
+    /// early. Of two records with one GUID only the first is read (the
+    /// type attribute scope), so only the first is carried; a type held
+    /// at another size is an error.
+    pub(crate) fn give_type_attributes(
+        &self,
+        records: &mut [sims_sim::TypeAttributes],
+    ) -> Result<(), String> {
+        let mut carried = BTreeSet::new();
+        for held in &self.type_attributes {
+            if !carried.insert(held.guid) {
+                continue;
+            }
+            let Some(record) = records.iter_mut().find(|r| r.guid == held.guid) else {
+                continue;
+            };
+            if record.values.len() != held.values.len() {
+                return Err(format!(
+                    "type {:#x}: the game holds {} attribute words, the load {}",
+                    held.guid,
+                    held.values.len(),
+                    record.values.len()
+                ));
+            }
+            record.values.clone_from(&held.values);
+        }
+        Ok(())
+    }
+}
+
 /// The avatar registry's state a running game builds as lots load people:
 /// the `.ndx`-indexed skeleton and appearance catalogs loaded so far
 /// (`0x5a0384`, `0x5a044d`), the appearances they added, and the

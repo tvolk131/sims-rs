@@ -1993,6 +1993,7 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
     sprite: Sprite::procedural("floor_lamp", primary: #101010, accent: #202020, trim: #303030);
 
     state seen: i16 = 0;
+    state fault: i16 = 0;
 
     main {
         loop {
@@ -2001,6 +2002,10 @@ expect = { attrs = { count = 13 }, sim = { person = { 27 = 0 } } }
     }
 
     interaction "Watch Room" {
+        guard(sim) {
+            if self.fault == 1 { raw { call 300(); } }
+            return true;
+        }
         run(sim) {
             sleep(2);
             if sim.motive.room == 73 { self.seen = 1; } else { self.seen = 2; }
@@ -2167,22 +2172,23 @@ expect = { result = true, attrs = { seen = 3 } }
 
     #[test]
     fn a_name_the_file_lacks_is_a_setup_error_when_the_menu_faults() {
-        // A pet's pie menu is not ported, so listing it faults; a name the file does not
-        // have is still the spec's mistake, not an error of the code under test.
+        // With `fault` set, Watch Room's check calls a tree the file lacks, so listing the
+        // menu faults; a name the file does not have is still the spec's mistake, not an
+        // error of the code under test.
         let r = run_gaps(
             "listing",
             r#"
 [[test]]
 name = "misspelled"
 interaction = "No Such Interaction"
-given = { sim = { person = { 65 = 2 } } }
+given = { attrs = { fault = 1 } }
 expect = { result = "error" }
 
 [[test]]
 name = "spelled"
 interaction = "Watch Room"
-given = { sim = { person = { 65 = 2 } } }
-expect = { error = "a pet's pie menu" }
+given = { attrs = { fault = 1 } }
+expect = { error = "tree 0x012c is missing" }
 "#,
         );
         let f = failures(&r, "misspelled");
@@ -2194,6 +2200,23 @@ expect = { error = "a pet's pie menu" }
             "{f:?}"
         );
         assert!(failures(&r, "spelled").is_empty(), "{r:#?}");
+    }
+
+    #[test]
+    fn a_pets_menu_offers_nothing_but_the_marker() {
+        // A pet is offered only the marker type's entries (0x4585b1): Watch Room is not
+        // on its menu, and listing it does not fault.
+        let r = run_gaps(
+            "pet",
+            r#"
+[[test]]
+name = "pet"
+interaction = "Watch Room"
+given = { sim = { person = { 65 = 2 } } }
+expect = { result = "unavailable" }
+"#,
+        );
+        assert!(failures(&r, "pet").is_empty(), "{r:#?}");
     }
 
     #[test]
@@ -2529,7 +2552,8 @@ expect = { attrs = { count = 4, 0 = 9 } }
 
     /// Two definitions in one file, each with its own interaction table: `a` names menu
     /// number 0 "Alpha", `b` names it "Beta". Built from two compiled objects, `b`'s
-    /// definition, table and names renumbered to 129.
+    /// definition, table and names renumbered to 129. While attribute 0 is 7 the check
+    /// calls a tree the file lacks, so listing the menu faults.
     fn two_definitions(dir: &Path) -> (PathBuf, u32) {
         two_definitions_with(
             dir,
@@ -2547,6 +2571,10 @@ expect = { attrs = { count = 4, 0 = 9 } }
     state n: i16 = 0;
     {main}
     interaction "Alpha" {{
+        guard(sim) {{
+            if self.n == 7 {{ raw {{ call 300(); }} }}
+            return true;
+        }}
         run(sim) {{
             self.n += 1;
         }}
@@ -2640,14 +2668,14 @@ expect = {{ result = "unavailable" }}
 [[test]]
 name = "nor when listing faults"
 interaction = "Beta"
-given = {{ sim = {{ person = {{ 65 = 2 }} }} }}
-expect = {{ error = "a pet's pie menu" }}
+given = {{ attrs = {{ 0 = 7 }} }}
+expect = {{ error = "tree 0x012c is missing" }}
 
 [[test]]
 name = "the subject's own name when listing faults"
 interaction = "Alpha"
-given = {{ sim = {{ person = {{ 65 = 2 }} }} }}
-expect = {{ error = "a pet's pie menu" }}
+given = {{ attrs = {{ 0 = 7 }} }}
+expect = {{ error = "tree 0x012c is missing" }}
 "#
         );
         let path = dir.join("two.test.toml");

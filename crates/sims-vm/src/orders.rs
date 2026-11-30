@@ -38,9 +38,10 @@
 //!
 //! The listing ([`Machine::pie_menu`]):
 //!
-//! 1. A pet is offered only an object of the marker type 0x7c4, unless
-//!    interface state 0x6e4f68 is set (0x4585b1). That state is not
-//!    modeled, so a pet's menu fails loudly.
+//! 1. A pet is offered entries only when the listing's target (the
+//!    object's interaction target, 0x4582cf) has the definition GUID
+//!    0x7c4, unless 0x6e4f68 is set (0x4585b1). Only a cheat-console
+//!    command sets it, so it is taken as clear.
 //! 2. Each entry of the lead tile's table, first to last, makes an action
 //!    (0x41f00e) for its menu number; the action's tree, attenuation and
 //!    flag bit 0 come from the first entry with that number, so a menu
@@ -143,6 +144,8 @@ const TILE_SKIPPED: i16 = 8;
 /// an object on its tile offers nothing (0x48d453).
 const MENU_WORD: usize = 91;
 const ON_TILE: i16 = 1;
+/// The definition GUID a pet's listing offers (the constant at 0x4585e2).
+const PET_MARKER: u32 = 0x7c4;
 
 /// The priority of an action the pie menu makes (0x458633).
 pub const MENU_PRIORITY: i32 = 50;
@@ -398,12 +401,17 @@ impl Machine<'_, '_> {
             .ok_or_else(|| Trap::Invalid(format!("object {me} is not a person")))?
             .data;
         let word = |index: usize| data.get(index).copied().unwrap_or(0);
-        if word(person::KIND) & 6 != 0 {
-            return Err(Trap::Unsupported(
-                "a pet's pie menu, which reads interface state (0x6e4f68, 0x4585b1)".into(),
-            ));
-        }
+        let pet = word(person::KIND) & 6 != 0;
+        // The listing's target (0x4582cf, made before the listing runs).
         let target = self.interaction_target(object)?;
+        // A pet is offered nothing on a target whose definition's GUID is
+        // not the marker's (0x4585b1..0x4585e7). The original skips this
+        // gate while 0x6e4f68 is set, which only a cheat-console command
+        // writes (case 85 of 0x4f8815, at 0x4fa5b6), so it is taken as
+        // clear.
+        if pet && self.world.objects[&target].guid != PET_MARKER {
+            return Ok(Vec::new());
+        }
         // A target without a table offers nothing, not even the offer to
         // join (0x4585ff).
         let Some(menus) = self.table(target)?.map(|table| {

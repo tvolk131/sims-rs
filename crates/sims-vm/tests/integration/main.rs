@@ -29,5 +29,6 @@ mod resize;
 mod save;
 mod scenario1;
 mod scenario2;
+mod scenario3;
 mod scenario4;
 mod travel;

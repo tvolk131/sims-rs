@@ -97,7 +97,7 @@ const SHOTS: [(&str, u32, Summary); 8] = [
     ("seg4k-lot5", 824, (118_724, 1_840_900_225, 3_338_744_855)),
 ];
 
-fn capture() -> Option<PathBuf> {
+pub(crate) fn capture() -> Option<PathBuf> {
     std::env::var_os("SIMS_SCENARIO4_CAPTURE").map(PathBuf::from)
 }
 
@@ -173,7 +173,7 @@ fn home_frames(capture: &Path) -> Option<Frames> {
 
 /// How the replay went.
 #[derive(Default)]
-struct Replay {
+pub(crate) struct Replay {
     compared: u32,
     first_difference: Option<(&'static str, u32, Summary, Summary)>,
     /// The global stream's states ours left.
@@ -410,11 +410,10 @@ fn dump_differences(
     (differences, unknown)
 }
 
-#[test]
-fn goth_night_matches_the_recording() {
-    let Some(capture) = capture() else {
-        return;
-    };
+/// Scenario 4 played through: the trip home, its lot as the recording
+/// leaves it at seg4k's handoff, and what the replay saw. Scenario 3's
+/// recording continues this game.
+pub(crate) fn played(capture: &Path) -> (scenario2::TripHome, Replay) {
     // Asked for, the replay runs or fails: it needs Scenario 2's
     // recording and the install as well.
     for name in ["SIMS_SCENARIO2_CAPTURE", "SIMS_INSTALL"] {
@@ -423,7 +422,7 @@ fn goth_night_matches_the_recording() {
             "SIMS_SCENARIO4_CAPTURE is set, so {name} must be too"
         );
     }
-    let frames = home_frames(&capture).unwrap();
+    let frames = home_frames(capture).unwrap();
     // The game, not the lot, keeps the portal's instance list, and the
     // trip carries it home (docs/decisions/20261130-travel-carry-instance-
     // lists.md): the return's read appends the portals in registration
@@ -443,8 +442,23 @@ fn goth_night_matches_the_recording() {
     assert_eq!(lot.world().ticks, 101_280);
     lot.replay_dialogs(&CLOSED.map(Answer::from)).unwrap();
     lot.wait_for_answers();
+    let replay = replay(capture, lot);
+    (trip, replay)
+}
 
-    let replay = replay(&capture, lot);
+#[test]
+fn goth_night_matches_the_recording() {
+    let Some(capture) = capture() else {
+        return;
+    };
+    let (trip, replay) = played(&capture);
+    matches_the_recording(&trip, &replay);
+}
+
+/// What [`played`] must show: the night matches the recording. Scenario 3
+/// checks it too before it goes on from this game.
+pub(crate) fn matches_the_recording(trip: &scenario2::TripHome, replay: &Replay) {
+    let lot = &trip.home;
     assert_eq!(
         replay.first_difference, None,
         "first difference after {} updates",

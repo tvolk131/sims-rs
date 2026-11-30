@@ -262,6 +262,9 @@ pub struct Handoff {
     pub skeletons_read: Vec<String>,
     /// Whether the two indicators' graphics roots already exist.
     pub indicators_made: bool,
+    /// The running game the load goes on in, when lots came before it
+    /// ([`crate::travel::HeldGame`]); `None` for a game's first load.
+    pub game: Option<crate::travel::HeldGame>,
 }
 
 /// Preloaded catalog person types: `(resolved, unresolved_by_guid)`.
@@ -975,6 +978,34 @@ impl Lot {
         )
     }
 
+    /// [`Lot::load_with_frame_tree_bits`] with the neighborhood already
+    /// open and what the game holds before the load (`handoff`): a lot
+    /// loaded in a game that played other lots first
+    /// ([`Handoff::game`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_in_game(
+        root: &Path,
+        neighborhood: Neighborhood,
+        house: &Path,
+        answers: &[u8],
+        frames: Frames,
+        crt: CrtRng,
+        frame_tree_bits: &BTreeSet<(u16, usize)>,
+        handoff: &Handoff,
+    ) -> Result<Self, BootError> {
+        Self::boot(
+            root,
+            neighborhood,
+            house,
+            answers,
+            frames,
+            crt,
+            frame_tree_bits,
+            Some(handoff),
+            None,
+        )
+    }
+
     /// [`Lot::load`] with the neighborhood already open, as opening it
     /// left it ([`crate::neighborhood_open::open_neighborhood`]). Its
     /// records and families come from `neighborhood` and its people's
@@ -1341,7 +1372,11 @@ impl Lot {
             None => House::load(house, &catalog)?,
         };
         let view_rotation = opening_rotation(&file);
-        let context = Context::COMPLETE_COLLECTION;
+        // A load in a running game keeps what that game holds.
+        let context = handoff.and_then(|handoff| handoff.game.as_ref()).map_or(
+            Context::COMPLETE_COLLECTION,
+            crate::travel::HeldGame::context,
+        );
         let mut program = program?;
         program.zoning = neighborhood.zoning(context.expansions)?;
         program.expansions = context.expansions;
@@ -1386,6 +1421,9 @@ impl Lot {
             world
                 .skeleton_files
                 .extend(crate::objects::read_before_the_first_load(&program.people));
+            if let Some(game) = handoff.and_then(|handoff| handoff.game.as_ref()) {
+                game.carry_into(&mut world);
+            }
             for name in handoff.iter().flat_map(|handoff| &handoff.skeletons_read) {
                 let files: BTreeSet<&String> = program
                     .people
@@ -1445,7 +1483,11 @@ impl Lot {
             )?;
             let removed_families = world.delete_empty_families();
             world.type_attributes = program.type_attributes(&catalog)?;
-            if let Some(saved) = &neighborhood.type_attributes {
+            // A game that ran lots before holds its own type attributes,
+            // not the neighborhood file's.
+            if let Some(game) = handoff.and_then(|handoff| handoff.game.as_ref()) {
+                game.give_type_attributes(&mut world.type_attributes)?;
+            } else if let Some(saved) = &neighborhood.type_attributes {
                 world.read_type_attributes(saved);
             }
             let before_indicators = world.crt_rng;

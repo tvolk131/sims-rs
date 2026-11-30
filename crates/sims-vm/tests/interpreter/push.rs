@@ -890,26 +890,91 @@ fn a_picked_action_is_queued_as_listed() {
 }
 
 #[test]
-fn what_the_pie_menu_does_not_port_fails_loudly() {
-    let unsupported = |fx: &mut Fixture, object: u16, address: &str| {
-        let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
-        let fault = interpreter
-            .pie_menu(&mut fx.world, SIM, object)
-            .unwrap_err();
-        assert!(
-            matches!(&fault.trap, Trap::Unsupported(m) if m.contains(address)),
-            "{fault}"
-        );
-    };
-    // A pet.
-    let mut fx = menu_lot(vec![entry(3, 0)]);
-    fx.sim_mut().person.as_mut().unwrap().data[65] = 2;
-    unsupported(&mut fx, LAMP, "0x4585b1");
+fn a_menu_listed_for_one_not_a_person_fails() {
     // Not a person.
     let mut fx = menu_lot(vec![entry(3, 0)]);
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     let fault = interpreter.pie_menu(&mut fx.world, LAMP, LAMP).unwrap_err();
     assert!(matches!(fault.trap, Trap::Invalid(_)), "{fault}");
+}
+
+#[test]
+fn a_pets_menu_lists_only_a_marker() {
+    // A pet (person word 65 bit 1 or 2) is offered nothing on the lamp
+    // (0x4585b1), even on an entry for cats and dogs.
+    let mut fx = menu_lot(vec![entry(3, 0x600)]);
+    fx.sim_mut().person.as_mut().unwrap().data[65] = 4;
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    assert!(
+        interpreter
+            .pie_menu(&mut fx.world, SIM, LAMP)
+            .unwrap()
+            .is_empty()
+    );
+    // A lamp of the marker type (0x7c4) offers the pet its entries for
+    // dogs (flag 0x400).
+    let mut fx = menu_lot(vec![entry(3, 0x400), entry(4, 0)]);
+    fx.sim_mut().person.as_mut().unwrap().data[65] = 2;
+    let definition = fx.catalog.by_guid[&LAMP_GUID];
+    fx.catalog.by_guid.insert(0x7c4, definition);
+    fx.world.objects.get_mut(&LAMP).unwrap().guid = 0x7c4;
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let listed = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|e| (e.action.target, e.action.table_index))
+        .collect();
+    assert_eq!(shown, [(LAMP as i16, 3)]);
+}
+
+#[test]
+fn a_pets_menu_checks_the_tile_its_entries_target() {
+    use sims_formats::saved_objects::Multipart;
+    // The lamp is the lead tile of a group whose other tile, 90, is of
+    // the marker type and is the group's interaction target (definition
+    // word 8: 1 on the lamp, -1 on the marker; word 10 makes a group).
+    // Listed on the lamp, the pet is offered the marker's entries
+    // (0x4582cf before 0x4585b1).
+    let mut fx = menu_lot(vec![entry(3, 0x400), entry(4, 0)]);
+    fx.sim_mut().person.as_mut().unwrap().data[65] = 2;
+    let lamp = fx.catalog.by_guid[&LAMP_GUID];
+    let mut marker = fx.catalog.objects[lamp].clone();
+    (marker.guid, marker.chunk) = (0x7c4, 129);
+    fx.catalog.objects.push(marker);
+    fx.catalog
+        .by_guid
+        .insert(0x7c4, fx.catalog.objects.len() - 1);
+    let mut words = *fx.words(LAMP_FILE);
+    (words[8], words[10]) = (-1, 1);
+    fx.program
+        .libraries
+        .get_mut(&LAMP_FILE)
+        .unwrap()
+        .definitions
+        .insert(129, words);
+    (fx.words(LAMP_FILE)[8], fx.words(LAMP_FILE)[10]) = (1, 1);
+    let mut tile = fx.lamp().clone();
+    (tile.id, tile.guid) = (90, 0x7c4);
+    tile.multipart = Some(Multipart {
+        parent: LAMP as i16,
+        group: [1, 0, 0],
+        offset: [1, 0, 0],
+    });
+    fx.lamp_mut().multipart = Some(Multipart {
+        parent: 0,
+        group: [0; 3],
+        offset: [0; 3],
+    });
+    fx.world.objects.insert(90, tile);
+    fx.world.order.push(90);
+    fx.world.next_parts.insert(LAMP, 90);
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    let listed = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap();
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|e| (e.action.target, e.action.table_index))
+        .collect();
+    assert_eq!(shown, [(90, 3)]);
 }
 
 #[test]
@@ -1627,7 +1692,9 @@ fn the_tiles_listing_finds_nothing_outside_the_lots_size() {
 #[test]
 fn each_listing_on_the_tile_checks_again_for_a_pet() {
     // Menu 6's check makes me a dog (person data word 65) as it refuses;
-    // the next listing, on object 3, is a pet's, which is not ported.
+    // the next listing, on object 3, is a pet's, and object 3 is not a
+    // marker, so it offers nothing. Listed by a person, object 3 offers
+    // menu 5 (`a_menu_that_offers_nothing_lists_the_other_objects_on_the_tile`).
     let mut fx = tile_lot();
     fx.add(
         LAMP_FILE,
@@ -1639,11 +1706,9 @@ fn each_listing_on_the_tile_checks_again_for_a_pet() {
         ]),
     );
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
-    let fault = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap_err();
-    assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x4585b1")),
-        "{fault}"
-    );
+    let listed = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap();
+    assert!(listed.is_empty(), "{listed:?}");
+    assert_eq!(fx.sim().person.as_ref().unwrap().data[65], 2);
 }
 
 /// The lamp's action tree records, in the lamp's object data words 20 to 23, my person
