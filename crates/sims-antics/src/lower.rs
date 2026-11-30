@@ -2211,8 +2211,8 @@ fn check_sibling_frames(calls: &[SiblingCall], behaviors: &BTreeMap<u16, BhavChu
                 format!(
                     "tree '{}': node {} calls tree {} with inline arguments, and its frame holds \
                      {args} arguments: it reads those past the fourth from the nodes after the \
-                     call, which 'share_tails', 'node_order' and 'dead_nodes' move and \
-                     'dead_false' rewrites",
+                     call, which 'share_tails', 'node_order' and 'dead_nodes' move, \
+                     'dead_false' rewrites and 'no_trailing_return' leaves out",
                     call.tree, call.node, call.callee
                 ),
             ));
@@ -2259,9 +2259,9 @@ fn check_inline_calls(
                 format!(
                     "tree '{}': node {i} calls tree {} with inline arguments; a callee whose \
                      frame holds more than four arguments reads the rest from the nodes after the \
-                     call, which 'share_tails', 'node_order' and 'dead_nodes' move and \
-                     'dead_false' rewrites. List {} in 'narrow_callees' when its frame holds at \
-                     most four",
+                     call, which 'share_tails', 'node_order' and 'dead_nodes' move, \
+                     'dead_false' rewrites and 'no_trailing_return' leaves out. List {} in \
+                     'narrow_callees' when its frame holds at most four",
                     tree.label, node.opcode, node.opcode
                 ),
             ));
@@ -2354,6 +2354,75 @@ fn rewrite_nodes(tree: &TreeDecl, builder: &TreeBuilder<'_>) -> Result<Vec<Instr
     Ok(insert_dead_nodes(&nodes, dead))
 }
 
+/// Refuses a branch of `tree` (whose header has `no_trailing_return`) naming node `count`,
+/// the final `return true;` the header leaves out, however it is spelled: a label, a node
+/// number or a raw byte. Without the header it runs that node, an Expression.
+fn check_no_trailing_target(
+    tree: &TreeDecl,
+    builder: &TreeBuilder<'_>,
+    count: usize,
+) -> Result<()> {
+    for (i, node) in builder.nodes.iter().enumerate() {
+        for target in [&node.on_true, &node.on_false] {
+            let index = match target {
+                PendingTarget::Resolved(b) => usize::from(*b),
+                PendingTarget::Label { name, .. } => match builder.labels.get(name) {
+                    Some(&idx) => idx,
+                    None => continue,
+                },
+                PendingTarget::Node { index, .. } => *index,
+                PendingTarget::Sentinel(_) => continue,
+            };
+            if index == count {
+                let span = match target {
+                    PendingTarget::Label { span, .. } | PendingTarget::Node { span, .. } => *span,
+                    _ => node.span,
+                };
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "tree '{}' has 'no_trailing_return', but node {i} branches to node \
+                         {count}, the final 'return true;' it leaves out: drop \
+                         'no_trailing_return' to keep that node",
+                        tree.label
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The body of `tree`, whose header has `no_trailing_return`, without its final
+/// `return true;`: only an indexed tree (kind 4) takes the field, and its body must end so.
+fn trailing_return_head(tree: &TreeDecl) -> Result<&[Stmt]> {
+    if tree.header.kind != 4 {
+        return Err(Error::at(
+            tree.span,
+            format!(
+                "tree '{}' has 'no_trailing_return', which only an indexed tree (kind 4) takes",
+                tree.label
+            ),
+        ));
+    }
+    match tree.body.split_last() {
+        Some((
+            Stmt::Return {
+                target: Target::ReturnTrue,
+                ..
+            },
+            head,
+        )) => Ok(head),
+        _ => Err(Error::at(
+            tree.span,
+            format!(
+                "tree '{}' has 'no_trailing_return', but its body does not end in 'return true;'",
+                tree.label
+            ),
+        )),
+    }
+}
+
 fn lower_tree(
     tree: &TreeDecl,
     symbols: &ModuleSymbols,
@@ -2444,7 +2513,8 @@ fn lower_tree(
     let rewrites = tree.header.share_tails
         || tree.header.node_order.is_some()
         || !tree.header.dead_nodes.is_empty();
-    let checks_calls = rewrites || tree.header.dead_false_error;
+    // A tree that leaves out its final node may not let a call read inline arguments from it.
+    let checks_calls = rewrites || tree.header.dead_false_error || tree.header.no_trailing_return;
     let mut builder = TreeBuilder::new(
         symbols,
         named_locals,
@@ -2456,7 +2526,30 @@ fn lower_tree(
     );
     builder.wide = tree.header.share_tails;
     builder.dead_false_error = tree.header.dead_false_error;
-    let entry = builder.lower_block(&tree.body, PendingTarget::Resolved(TARGET_TRUE))?;
+    // `no_trailing_return`: the body's final `return true;` builds no node, and nothing may
+    // reach where it stood. The rest of the body falls off its end into a sentinel, which no
+    // node may name.
+    let (body, fall_off) = if tree.header.no_trailing_return {
+        let head = trailing_return_head(tree)?;
+        (head, PendingTarget::Sentinel(builder.alloc_sentinel()))
+    } else {
+        (&tree.body[..], PendingTarget::Resolved(TARGET_TRUE))
+    };
+    let entry = builder.lower_block(body, fall_off.clone())?;
+    if let PendingTarget::Sentinel(sid) = fall_off
+        && slice_uses_sentinel(&builder.nodes, &entry, sid)
+    {
+        let why = if builder.nodes.is_empty() {
+            "its body builds no node but the final 'return true;', which it leaves out"
+        } else {
+            "its body can run on into the final 'return true;', whose node it leaves out: end \
+             every path with its own return or branch"
+        };
+        return Err(Error::at(
+            tree.span,
+            format!("tree '{}' has 'no_trailing_return', but {why}", tree.label),
+        ));
+    }
 
     // If a high-level tree consisted solely of `return true/false/error`, emit a
     // clean 1-node no-op comparison (`0 == 0`) that immediately returns that value.
@@ -2470,6 +2563,9 @@ fn lower_tree(
     }
 
     let count = builder.nodes.len();
+    if tree.header.no_trailing_return {
+        check_no_trailing_target(tree, &builder, count)?;
+    }
     if checks_calls {
         check_inline_calls(tree, &builder, module_trees, sibling_calls)?;
     }

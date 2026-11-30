@@ -482,6 +482,19 @@ impl Parser {
                         };
                         self.bump();
                     }
+                    "no_trailing_return" => {
+                        header.no_trailing_return = match &self.peek().kind {
+                            TokenKind::Ident(v) if v == "true" => true,
+                            TokenKind::Ident(v) if v == "false" => false,
+                            _ => {
+                                return Err(Error::at(
+                                    self.peek().span,
+                                    "expected 'true' or 'false' after 'no_trailing_return:'",
+                                ));
+                            }
+                        };
+                        self.bump();
+                    }
                     "dead_false" => {
                         if header.dead_false_error {
                             return Err(Error::at(kspan, "duplicate header field 'dead_false'"));

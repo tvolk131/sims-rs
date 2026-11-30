@@ -8311,6 +8311,11 @@ impl Model {
                     // A 0-node tree (entering it faults) is `empty` with a `{}` body.
                     if b.instructions.is_empty() {
                         kind.push_str(", empty");
+                    } else if b.kind == 4 && trailing_return_droppable(b) {
+                        // An indexed tree enters at the node its first argument names, clamped
+                        // to its last: the `return true;` v2 adds after a `raw` body would be
+                        // one more node to clamp to.
+                        kind.push_str(", no_trailing_return");
                     }
                     let context = if plan.inherits(t) {
                         extras.insert(t.id);
@@ -8646,6 +8651,17 @@ impl Model {
             pads_omitted,
         }
     }
+}
+
+/// Whether indexed tree `b`, lifted as a `raw` body of its nodes with every edge written out,
+/// builds with `no_trailing_return`: no branch byte names the node after its last (the
+/// trailing `return true;`, which the build would refuse to leave out), and no node calls a
+/// tree, whose inline arguments could run on into that node.
+fn trailing_return_droppable(b: &BhavChunk) -> bool {
+    let n = b.instructions.len();
+    b.instructions
+        .iter()
+        .all(|i| i.opcode < 0x100 && usize::from(i.on_true) != n && usize::from(i.on_false) != n)
 }
 
 /// The `#[bhav(..)]` header of lifecycle block `t` that keeps the tree's own header.

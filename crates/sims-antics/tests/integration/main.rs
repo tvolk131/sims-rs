@@ -56,6 +56,8 @@ mod v2_8_lift_step1;
 mod v2_8_lint;
 mod v2_8_step2_finale;
 mod v2_9_cursor_soundness;
+mod v2_9_indexed_tail;
+mod v2_9_label_break_lint;
 mod v2_9_soundness;
 mod v2_compiler;
 mod v2_fmt_and_decompile;

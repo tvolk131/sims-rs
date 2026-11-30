@@ -186,8 +186,8 @@ pub struct TreeMemberDecl {
     pub ret: ReturnAbi,
     pub body: Vec<V2Stmt>,
     /// Header pins from `#[bhav(..)]` / `#[frame(..)]`, all optional: `args`, `locals`, `format`,
-    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`
-    /// (see [`TreeFrame`]).
+    /// `revision`, `kind`, `empty`, `node_order`, `share_tails`, `dead_false`, `keep_layout`,
+    /// `no_trailing_return` (see [`TreeFrame`]).
     pub frame: Option<TreeFrame>,
 }
 
@@ -218,6 +218,12 @@ pub struct TreeFrame {
     /// lowered, as it does for a tree whose body ends in a `raw` block that keeps its layout
     /// (`.air` `keep_layout: true`).
     pub keep_layout: bool,
+    /// `#[bhav(kind = 4, no_trailing_return)]`: the `return true;` v2 adds after a body it
+    /// cannot prove always returns builds no node (`.air` `no_trailing_return: true`). An
+    /// indexed tree (kind 4) enters at the node its first argument names, clamped to its last
+    /// node, so that node would change where an entry past the body runs. Only an indexed `fn`
+    /// tree takes it, and `.air` refuses it when anything could reach that node.
+    pub no_trailing_return: bool,
     /// A trailing `dead_nodes { N: op .. -> true: T, false: F; .. }` block ending the tree's
     /// body: nodes no branch reaches, put back as bytes at their node numbers once the tree is
     /// built (`.air` `dead_nodes: [..]`, [`crate::node_order::DeadNode`]).

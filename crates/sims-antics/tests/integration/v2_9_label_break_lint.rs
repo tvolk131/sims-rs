@@ -1,0 +1,116 @@
+//! The lint follows `break 'b;` out of a labelled block (`'b: { .. }`): what a jump skips,
+//! what it leaves live after the block, and what it makes unreachable inside it. #533 made the
+//! walks see labelled blocks; these pin the flow through a `break 'b` for each rule that
+//! follows it. All sources are synthetic. See
+//! `docs/decisions/20261130-antics-indexed-tail-and-label-lint.md`.
+
+use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
+
+/// A synthetic object whose tree `probe` runs `body` (the states are used elsewhere, so
+/// `unused_decl` speaks only of locals).
+fn tree(body: &str) -> String {
+    format!(
+        "object \"Synth Break\" {{\n    guid: 0x7E00_0890;\n    state n: i16;\n    state m: i16;\n    #[bhav] fn uses() {{ self.n = self.m; }}\n    #[bhav] fn probe() {{\n{body}\n    }}\n}}\n"
+    )
+}
+
+/// The findings of `rule` in `source`, which must build.
+fn of(source: &str, rule: &str) -> Vec<LintDiagnostic> {
+    sims_antics::compile_v2_source(
+        "probe.antics",
+        source,
+        &sims_antics::v2::PackResolverConfig::default(),
+    )
+    .unwrap_or_else(|e| panic!("must compile: {e}\n{source}"));
+    lint_v2_source(source, "probe.antics")
+        .unwrap_or_else(|e| panic!("lint failed: {e}\n{source}"))
+        .into_iter()
+        .filter(|d| d.rule == rule)
+        .collect()
+}
+
+/// The 1-based lines of the findings of `rule` in `source`.
+fn lines(source: &str, rule: &str) -> Vec<usize> {
+    of(source, rule).iter().map(|d| d.line).collect()
+}
+
+/// The 1-based line of the first line of `source` holding `needle`.
+fn line_of(source: &str, needle: &str) -> usize {
+    source
+        .lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("{needle:?} not in source"))
+        + 1
+}
+
+const UNINIT: &str = "uninitialized_local_read";
+const UNREACHABLE: &str = "unreachable_code";
+
+/// A local assigned before every `break 'b` and at the block's end is assigned after it.
+#[test]
+fn an_assignment_before_the_break_reaches_past_the_block() {
+    let s = tree(
+        "        let x: i16;\n        'b: { if self.m > 0 { x = 1; break 'b; } x = 2; }\n        self.n = x;",
+    );
+    assert_eq!(lines(&s, UNINIT), Vec::<usize>::new());
+}
+
+/// A block that assigns nothing on any path, `break 'b` or not, leaves the local unassigned.
+#[test]
+fn a_block_that_never_assigns_leaves_the_read_unassigned() {
+    let s = tree(
+        "        let x: i16;\n        'b: { if self.m > 0 { break 'b; } self.m = 2; }\n        self.n = x;",
+    );
+    assert_eq!(lines(&s, UNINIT), vec![line_of(&s, "self.n = x;")]);
+}
+
+/// A `break 'a` out of an inner block skips the rest of the outer one, read and all.
+#[test]
+fn a_break_to_an_outer_label_skips_the_outer_blocks_rest() {
+    let s = tree(
+        "        let x: i16;\n        'a: { 'b: { if self.m > 0 { break 'a; } x = 1; } self.n = x; }\n        self.m = 0;",
+    );
+    assert_eq!(lines(&s, UNINIT), Vec::<usize>::new());
+    assert_eq!(lines(&s, "unused_label"), vec![line_of(&s, "'b: {")]);
+    // The jump is the only way out of the inner block: a walk that missed it would see
+    // `x = 1;` run, and no unassigned read.
+    let skipped =
+        tree("        let x: i16;\n        'a: { 'b: { break 'a; } x = 1; }\n        self.n = x;");
+    assert_eq!(
+        lines(&skipped, UNINIT),
+        vec![line_of(&skipped, "self.n = x;")]
+    );
+}
+
+/// Code after `break 'b` inside the block is unreachable; code after the block is not.
+#[test]
+fn code_after_the_break_is_unreachable_but_not_after_the_block() {
+    let s = tree("        'b: { self.m = 3; break 'b; self.n = 1; }\n        self.n = 2;");
+    assert_eq!(lines(&s, UNREACHABLE), vec![line_of(&s, "self.n = 1;")]);
+}
+
+/// A block that otherwise returns still goes on after itself when a `break 'b` leaves it.
+#[test]
+fn a_break_keeps_the_code_after_a_returning_block_live() {
+    let live =
+        tree("        'b: { if self.m > 0 { break 'b; } return false; }\n        self.n = 2;");
+    assert_eq!(lines(&live, UNREACHABLE), Vec::<usize>::new());
+    let dead =
+        tree("        'b: { if self.m > 0 { return true; } return false; }\n        self.n = 2;");
+    assert_eq!(
+        lines(&dead, UNREACHABLE),
+        vec![line_of(&dead, "self.n = 2;")]
+    );
+}
+
+/// A store before `break 'b` that nothing reads after the block is a store never read.
+#[test]
+fn a_store_before_the_break_that_nothing_reads_is_reported() {
+    let s = tree("        let mut y = 1;\n        'b: { y = 2; break 'b; }\n        self.n = 3;");
+    let found = of(&s, "unused_decl");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].message.contains("`y`"), "{found:#?}");
+    let read =
+        tree("        let mut y = 1;\n        'b: { y = 2; break 'b; }\n        self.n = y;");
+    assert!(of(&read, "unused_decl").is_empty());
+}
