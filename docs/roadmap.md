@@ -3264,7 +3264,9 @@ Drawing goes into a CPU frame, so `cargo test` needs no window.
   overlays' skipped un-premultiply (`[0x6c8c3c]` cleared at `0x54228f`).
   Batch 31, #548, closed `kHelpBtn`'s modal help window: it is drawn
   with the original's geometry (`0x50e8d3`), and the pause button shows
-  steady red while the window is open.)
+  steady red while the window is open. Batch 34, #558, drew its
+  vertical scrollbar cells: it now matches the 1.91 capture at 100.000%,
+  0 of 229,646 pixels differing.)
 - **Done: the gadget buttons' checks** (#283,
   `docs/decisions/20261120-gadget-buttons-need-selected-sim-house-residential-lot.md`).
   As the original's press handler checks (0x51bbe6 to 0x51be75), all
@@ -5330,7 +5332,8 @@ through their public interfaces only; the simulation never depends on it.
     - The last topic is restored on reopen, and Enter or Escape press OK.
     - Against a 1.91 capture, 229,630 of 229,646 pixels match in RGB565
       (99.993%). The 16 that differ are at the down arrow's corners.
-      `ui_ratchet` allows at most 16.
+      `ui_ratchet` allows at most 16. (Batch 34, #558: they were cell 4's
+      corners, which cell 10 blends; 0 differ now.)
     - `Controls::modal_pause`: the pause button is steady red while the
       window is open over an unpaused Live game, and keeps blinking if
       the game is paused.
@@ -5514,6 +5517,70 @@ through their public interfaces only; the simulation never depends on it.
 
       No save format changes: `followed` is interface state.
   - **Follow-ups:** see Next.
+- **Done (Batch 34 — job panel balloons, Build-mode floor-up, the help
+  window at 100% and per-record dialog text, #558–#559):**
+  - **Job panel balloons, Build-mode floor-up and the help scrollbars
+    (Interface, #558,
+    `docs/decisions/20261130-hud-job-balloons-and-floor-up.md`):**
+    - **Job gadget balloons (`0x530af1`):** the job panel's four gadgets
+      (career, salary, performance, friends) open a balloon through
+      handler `0x53074c` code 1:
+      - a press opens one, another gadget replaces it in place, and the
+        same gadget closes it;
+      - `Help::JobGadget` (balloon ids 39–42) is 95 wide, placed by
+        `job_gadget_rect`;
+      - the friends gadget is hidden when the family has enough friends
+        (`0x531050`);
+      - `Texts::job` builds the text from the job panel's string table
+        (start and end times, the performance bands at −60/−30/30/60),
+        and the career picture comes from the job popup strip's row;
+      - without the install's table (open pack) no balloon opens.
+    - **Help-press guard:** every help balloon's press is refused unless
+      the strip is expanded in Live mode.
+    - **Build-mode floor-up (`+0x81`):** floor-up in Build mode follows
+      `+0x81`, set when some tile of array 108 inside the lot border has
+      bit 1 (`0x47aedf` / `0x47af54`). `upper_level_supported` reads it
+      and `floor_up_enabled` gates Build mode, so #553's drop to floor 1
+      and the Tab and button gates now apply in Build mode too.
+    - **Help window scrollbars:** the vertical cells 6–11 are drawn (up,
+      track, down, thumb); the bar's parts are 17 wide and 20 from the
+      right edge, and the topic list's bar is hidden at 12 topics or
+      fewer. The 16 differing pixels were cell 4's corners, which cell 10
+      blends, so `the_help_topics_dialog_matches_the_191_capture` is now
+      100.000% (0 of 229,646 pixels differ) and `ui_ratchet` requires 0.
+      The narrower article for language 0x13 is not ported: the final
+      layout resets the width to 340, so it has no effect.
+    - New API: `Help::JobGadget`, `JobGadget`, `Texts::job`,
+      `Kind::JobGadget`, `Kind::JobHelp`, `job_gadget_rect`,
+      `Work::promotes`, `WorkLevel::hours`, `WorkLevel::description` and
+      `Careers::insert_descriptions`; `WorkLevel` derives `Default`. No
+      format changes.
+  - **Per-record kind-3 dialog text and two tests (Dialogs, #559,
+    `docs/decisions/20261130-dialog-kind3-record-text.md`):**
+    - **Per-record text:** the original copies a record's text (`+0x44`)
+      to the global `[0x6e4ac0]` (`0x451a6b..0x451a85`) when its caller
+      reads a first-button kind-3 answer, taking the caller's first
+      record (`0x44435c`). The port keeps a per-caller list,
+      `sims_sim::Dialogs::texts` (`keep_text`, `take_text`, `prune_texts`,
+      `aligned_texts`); deletion, the orphan purge and the travel strip
+      drop texts.
+    - **Formats:**
+      - `World::encode` (snapshot 32) and the hashes are unchanged;
+      - `Saved` 13 → 14 adds `dialog_texts`, and a 13 save gives each
+        text-holding record the global's text;
+      - a `WorldSnapshot` load forgets the texts
+        (`Saved::forget_dialog_texts`);
+      - the co-op fingerprint tail gains the texts, protocol 6 → 7, and
+        the both-ways speculative tick compares the global's cell.
+    - **Real-install non-modal test:** `install_non_modal_dialog.rs`
+      (`SIMS_INSTALL`-gated) runs tree 4123's kind-4 inform. No timer
+      answers it in 80 s, it survives a save and restore through a
+      `TempDir`, and a press closes it (status 5). A second test sets
+      kind 0, which the 40 s timer answers.
+    - **Vacated-lot drop test (#539):**
+      `lifecycle::tests::a_vacated_lot_drops_its_pending_trip_request_through_a_reload`
+      covers evict and bulldoze.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
@@ -5544,8 +5611,8 @@ through their public interfaces only; the simulation never depends on it.
         capture shows it (#539);
       - family 0's funds are not in `Saved`, so a lot restored from its
         bytes alone loses a cleared value never written to the
-        neighborhood; the vacated lot's drop of a pending request is
-        untested (#539);
+        neighborhood (#539; Batch 34, #559, tested the vacated lot's
+        drop of a pending request);
       - a person's animator refresh on leaving the lot (`0x58da12`) is
         unported; a visitor leaving lot 22 after a trip on reaches it
         (#539);
@@ -5609,9 +5676,9 @@ through their public interfaces only; the simulation never depends on it.
       the strict `OLD_TOWN_69` and `IMPORTED_69` pins, so it waits for a
       recording that tells the two apart.
     - Ratchet (#547, #551, #553):
-      - the floor-up button's Build-mode byte `+0x81` is not modelled, so
-        floor-up stays enabled in Build mode and #553's drop to floor 1
-        never happens there;
+      - the floor-up button's drawn state follows the per-frame update,
+        so a press in the same frame as a wall commit sees the old state
+        (#558);
       - portrait badges (#553): when the career row is out of range, the
         original keeps the previous overlay and the port draws nothing;
       - portrait tips (#556): person data 70 (the sign) is read but never
@@ -5636,7 +5703,8 @@ through their public interfaces only; the simulation never depends on it.
         drop and #551's leaked test temp folders. Batch 33, #556, closed
         the portrait tooltips, the follow marker and `ratchet.rs`'s
         `held_lists`; #555 closed the `.antics` runner's leaked FIFO
-        folders.)
+        folders. Batch 34, #558, closed the Build-mode floor-up byte
+        `+0x81`.)
     - The camera follow (#556):
       - three unfollow sites are not ported: `0x48debf` (the VM's
         centring), `0x4d53f7` and `0x5254b1`;
@@ -5660,10 +5728,14 @@ through their public interfaces only; the simulation never depends on it.
       ones, `0x590430` and `0x59db2f`.)
   - **Dialogs (#511; the co-op timer and prompt identity are done in
     #539):**
-    - a test with a real non-modal dialog from an install (#511's
-      Game-level tests use patched open-pack records);
-    - kind-3 answers share one text global (`last_dialog_text`); keeping
-      the text per record needs a field on the world's dialog record;
+    - (Batch 34, #559, closed the real-install non-modal test and the
+      shared kind-3 text: each caller keeps its records' texts.)
+    - a deleted object's dialog records remain and read an empty text
+      (#559);
+    - texts are matched to records by order, not identity, so a removal
+      from the middle would shift them; none is known (#559);
+    - the 40 s timer is tested on a real record only after changing its
+      kind (#559);
     - a choice whose text cannot be read (broken content) draws nothing
       and sets no timer; a fallback widget from the record's buttons is
       left for later;
@@ -5675,14 +5747,21 @@ through their public interfaces only; the simulation never depends on it.
         the original's spare rows sound the error was not traced
         (#556 closed the press click, the silent scrollbars and the
         held-arrow and track repeat);
-      - scrollbar cells 6 to 11 are not drawn;
-      - the narrower article for language 0x13 is not modelled;
       - whether the 40 s auto-answer runs during its modal loop is
         unverified;
-      - 16 pixels at the down arrow's corners differ, cause unknown;
-    - the job panel's gadget balloons (career, salary, performance,
-      friends; `0x530af1`), whose string indices are not resolved. #556
-      closed the family-portrait balloon;
+      - whether the article's scrollbar exists in the original is
+        untraced (#558);
+      - (Batch 34, #558, closed scrollbar cells 6 to 11, the 16 down-arrow
+        corner pixels and language 0x13's narrower article, which has no
+        effect.)
+    - the job panel's gadget balloons (#558 closed them, and #556 the
+      family-portrait balloon):
+      - the balloon text is rebuilt every frame; the original builds it
+        at the press;
+      - the community-lot job panel offsets (`0x52f418`) are not ported;
+      - the skill labels overlap the career and salary gadgets at x 93–97,
+        and which one a press there hits is untraced;
+      - the viewer's HUD lacks the expanded-Live help-press guard;
     - the neighborhood lot button's marker offset (`0x54f192`, +50 px); no
       lot button takes a UI Effect yet;
     - the port checks a marked control's visibility when it draws, the
