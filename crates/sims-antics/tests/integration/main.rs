@@ -59,6 +59,7 @@ mod v2_9_cursor_soundness;
 mod v2_9_indexed_tail;
 mod v2_9_label_break_lint;
 mod v2_9_mac_strings_expr_pad;
+mod v2_9_pad4_assign;
 mod v2_9_soundness;
 mod v2_compiler;
 mod v2_fmt_and_decompile;

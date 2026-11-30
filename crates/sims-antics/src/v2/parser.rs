@@ -3275,6 +3275,7 @@ impl Parser {
                 target: lhs,
                 op,
                 value,
+                pad4: None,
             });
         }
         if self.peek().kind == TokenKind::RBrace || self.at_dead_nodes_footer() {
@@ -3449,10 +3450,39 @@ impl Parser {
     }
 
     /// `#[slot(N)] let x ..;`: a `let` whose variable lives in frame word `local[N]`;
-    /// `#[temp(N)] for i in a..b { .. }`: a range loop counting in `temp[N]`.
+    /// `#[temp(N)] for i in a..b { .. }`: a range loop counting in `temp[N]`;
+    /// `#[pad4(0xNN)] a = b;`: an assignment whose Expression node keeps operand byte 4.
     fn parse_attr_stmt(&mut self, span: Span) -> Result<V2Stmt> {
         let attrs = self.parse_item_attrs()?;
-        attrs.only(&["slot", "temp"], "a statement")?;
+        attrs.only(&["slot", "temp", "pad4"], "a statement")?;
+        if let Some((pad_span, byte)) = attrs.pad4 {
+            if attrs.slot.is_some() || attrs.temp.is_some() {
+                return Err(Error::at(
+                    pad_span,
+                    "'#[pad4]' goes alone on an assignment: it cannot be combined with '#[slot]' or '#[temp]'",
+                ));
+            }
+            let stmt_span = self.span();
+            return match self.parse_stmt()? {
+                V2Stmt::Assign {
+                    span: _,
+                    target,
+                    op,
+                    value,
+                    pad4: None,
+                } => Ok(V2Stmt::Assign {
+                    span,
+                    target,
+                    op,
+                    value,
+                    pad4: Some(byte),
+                }),
+                _ => Err(Error::at(
+                    stmt_span,
+                    "'#[pad4(0xNN)]' must be followed by an assignment ('a = b;', 'a += b;', ..)",
+                )),
+            };
+        }
         if let Some((temp_span, t)) = attrs.temp {
             if attrs.slot.is_some() {
                 return Err(Error::at(
@@ -3962,6 +3992,7 @@ impl Parser {
                 target: lhs,
                 op,
                 value,
+                pad4: None,
             }
         } else {
             self.arm_tails.push(span);

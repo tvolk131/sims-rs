@@ -360,7 +360,7 @@ pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
             file: &input.name,
             lines: input.source.lines().collect(),
             symbols: &symbols,
-            callables: file_callables(ast, &symbols),
+            callables: file_callables(ast, &symbols, None),
             sure_callables: file_sure_callables(ast),
             enums: file_enums(input, ast),
             states: file_states(ast),
@@ -1045,9 +1045,9 @@ struct Symbols {
     bcon_names: BTreeSet<String>,
     /// The templates the file set declares.
     template_names: BTreeSet<String>,
-    /// The functions and trees templates declare: an object that extends one, in any file,
-    /// calls them by their bare names.
-    template_fns: BTreeSet<String>,
+    /// Template name -> the functions and trees it declares: an object that extends it, in
+    /// any file, calls them by their bare names.
+    template_fns: BTreeMap<String, BTreeSet<String>>,
     /// Literal `attr[N]` indices.
     attr_indices: BTreeSet<i64>,
     /// Identifier-like words in `raw { }` code (not its comments or strings), less the
@@ -1170,13 +1170,14 @@ impl Symbols {
                 V2Item::Object(o) => add_members(&o.members, self),
                 V2Item::Template(t) => {
                     self.template_names.insert(t.name.clone());
+                    let fns = self.template_fns.entry(t.name.clone()).or_default();
                     for m in &t.members {
                         match m {
                             ObjectMember::Fn(f) => {
-                                self.template_fns.insert(f.name.clone());
+                                fns.insert(f.name.clone());
                             }
                             ObjectMember::Tree(t) => {
-                                self.template_fns.insert(t.ident.clone());
+                                fns.insert(t.ident.clone());
                             }
                             _ => {}
                         }
@@ -1974,15 +1975,34 @@ fn foreign_template(file: &V2File, o: &ObjectDecl) -> bool {
 /// extend a template of another file). `None` when a glob import other than `std::*` may bring
 /// in any name, or an object extends a template the linted files do not declare (its members
 /// are unknown). Another file's private methods are not visible here.
-fn file_callables(file: &V2File, symbols: &Symbols) -> Option<BTreeSet<String>> {
+///
+/// With `only`, the names a call in that object's body may resolve to: as above, but of the
+/// file's objects only `only`'s members (another object's helper is not in scope there, so a
+/// builtin of its name is still the builtin).
+fn file_callables(
+    file: &V2File,
+    symbols: &Symbols,
+    only: Option<&ObjectDecl>,
+) -> Option<BTreeSet<String>> {
     let unknown_template = file.items.iter().any(|item| {
         matches!(item, V2Item::Object(o)
-            if o.from_template.as_ref().is_some_and(|(t, _)| !symbols.template_names.contains(t)))
+            if only.is_none_or(|only| std::ptr::eq(o, only))
+                && o.from_template.as_ref().is_some_and(|(t, _)| !symbols.template_names.contains(t)))
     });
     if unknown_template {
         return None;
     }
-    let mut out = symbols.template_fns.clone();
+    // An object calls the members of the template it extends; elsewhere (a top-level function)
+    // any template's may be meant.
+    let mut out: BTreeSet<String> = match only {
+        Some(o) => o
+            .from_template
+            .as_ref()
+            .and_then(|(t, _)| symbols.template_fns.get(t))
+            .cloned()
+            .unwrap_or_default(),
+        None => symbols.template_fns.values().flatten().cloned().collect(),
+    };
     for u in &file.uses {
         for item in &u.items {
             if item.name == "*" {
@@ -2013,8 +2033,10 @@ fn file_callables(file: &V2File, symbols: &Symbols) -> Option<BTreeSet<String>> 
             V2Item::Fn(f) => {
                 out.insert(f.name.clone());
             }
-            V2Item::Object(o) => add_members(&o.members, &mut out),
-            V2Item::Template(t) => add_members(&t.members, &mut out),
+            V2Item::Object(o) if only.is_none_or(|only| std::ptr::eq(o, only)) => {
+                add_members(&o.members, &mut out);
+            }
+            V2Item::Template(t) if only.is_none() => add_members(&t.members, &mut out),
             _ => {}
         }
     }
@@ -2753,6 +2775,10 @@ impl FileLinter<'_> {
                     self.object_template = o.from_template.as_ref().map(|(t, _)| t.clone());
                     self.foreign_template = foreign_template(file, o);
                     self.body_scope = body_scope(file, o);
+                    let file_wide = std::mem::replace(
+                        &mut self.callables,
+                        file_callables(file, self.symbols, Some(o)),
+                    );
                     // A template from another module may declare a BCON table `me`.
                     self.me_bcon |= o
                         .from_template
@@ -2792,6 +2818,7 @@ impl FileLinter<'_> {
                     self.air_consts = air_consts(file, &o.members);
                     self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
+                    self.callables = file_wide;
                     self.object = None;
                     self.object_template = None;
                     self.foreign_template = false;
@@ -4383,7 +4410,7 @@ impl FileLinter<'_> {
             {
                 return;
             }
-            V2Expr::Call { callee, .. } => match self.symbols.call_kind(callee) {
+            V2Expr::Call { callee, .. } => match self.call_kind(callee) {
                 Some(k) => k,
                 None => return,
             },
@@ -4453,7 +4480,14 @@ impl FileLinter<'_> {
             V2Expr::Try { .. } => true,
             V2Expr::Call { callee, .. } => match callee.as_ref() {
                 V2Expr::Ident(_, n) => {
-                    self.symbols.user_defined(n) || !NON_YIELDING_CALLS.contains(&n.as_str())
+                    // A user's only when some file of the set declares the name and, outside
+                    // a template, this body can call it: a helper of the name in another
+                    // object hides no builtin. An unknown scope (a glob, an imported
+                    // template) stays as wide as the file set. In a template any name may
+                    // be a user's, since an object in another file may extend it.
+                    let user =
+                        self.symbols.user_defined(n) && (self.in_template || self.user_fn(n));
+                    user || !NON_YIELDING_CALLS.contains(&n.as_str())
                 }
                 _ => true,
             },
@@ -4988,6 +5022,20 @@ impl FileLinter<'_> {
     /// member (an object in another file that extends the template may declare one).
     fn call_free(&self, name: &str) -> bool {
         !self.in_template && !self.user_fn(name)
+    }
+
+    /// [`Symbols::call_kind`] where the body is linted: a pure builtin's when no user
+    /// function this body can call takes its name ([`Self::call_free`]), as a helper of that
+    /// name in another object does not.
+    fn call_kind(&self, callee: &V2Expr) -> Option<(String, RetKind)> {
+        match callee {
+            V2Expr::Ident(_, n)
+                if matches!(n.as_str(), "can_afford" | "expr") && self.call_free(n) =>
+            {
+                Some((n.clone(), RetKind::Bool))
+            }
+            _ => self.symbols.call_kind(callee),
+        }
     }
 
     /// [`Self::user_fn`] for a local's reads: a `create_object` counts as a user's unless the
@@ -8020,7 +8068,7 @@ impl FileLinter<'_> {
     /// The name of `callee` when it surely returns `Result`: a tree or `extern` function of
     /// the file set, or a `std::globals` tree the file imports.
     fn result_callee(&self, callee: &V2Expr) -> Option<String> {
-        if let Some((name, kind)) = self.symbols.call_kind(callee) {
+        if let Some((name, kind)) = self.call_kind(callee) {
             return (kind == RetKind::Result).then_some(name);
         }
         let V2Expr::Path(_, segs) = callee else {
@@ -9813,17 +9861,23 @@ fn parse_air_int(text: &str) -> Option<i64> {
     }
 }
 
-/// The `$Local:N` / `$TimeLocal:N` tokens of a string: `(token, N)`.
+/// The `$Local:N` / `$TimeLocal:N` tokens of a string: `(token as written, N)`. The game's
+/// loader may read `¡` as `o` and `Õ` as `'` (as the MIR's `strings_read` does), so a
+/// `$L¡cal:N` is one too.
 fn local_tokens(text: &str) -> Vec<(String, usize)> {
+    let loaded = text.replace('\u{a1}', "o").replace('\u{d5}', "'");
     let mut out = Vec::new();
     for prefix in ["$Local:", "$TimeLocal:"] {
-        for (pos, _) in text.match_indices(prefix) {
-            let digits: String = text[pos + prefix.len()..]
+        for (pos, _) in loaded.match_indices(prefix) {
+            let digits: String = loaded[pos + prefix.len()..]
                 .chars()
                 .take_while(char::is_ascii_digit)
                 .collect();
             if let Ok(n) = digits.parse() {
-                out.push((format!("{prefix}{digits}"), n));
+                // The mapping is char for char: the written token is at the same chars.
+                let at = loaded[..pos].chars().count();
+                let len = prefix.len() + digits.len();
+                out.push((text.chars().skip(at).take(len).collect(), n));
             }
         }
     }
