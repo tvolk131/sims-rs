@@ -118,11 +118,13 @@ Of the 229,646 pixels in those bounds:
 - **The 16 pixels that differ** are on rows 413 to 416, at the top
   corners of the list's down arrow. There the original shows track
   pixels where cell 4's corners are opaque. Drawing the track under the
-  whole bar, or the arrow first, would not explain it. The cause is
-  unknown.
+  whole bar, or the arrow first, would not explain it. (Resolved in
+  `20261130-hud-job-balloons-and-floor-up.md`: a vertical bar draws
+  cells 6 to 11, and the check now allows no difference.)
 - The frame is opaque, so drawing over black gives the same counts.
 - `ui_ratchet::the_help_topics_dialog_matches_the_191_capture` checks
-  the bounds and allows at most 16 pixels to differ. It needs
+  the bounds and allowed at most 16 pixels to differ (none since
+  `20261130-hud-job-balloons-and-floor-up.md`). It needs
   `SIMS_INSTALL` and the private capture (`SIMS_HELP_TOPICS_ORACLE`).
 
 ## Fallbacks
@@ -164,11 +166,9 @@ sheet, the scrollbar parts are drawn as flat fills, and without a
 - **Auto-repeat on held arrows.** A held arrow does not repeat. A press
   scrolls one line and shows the pressed cell until release.
 - **Other sounds.** Rows and scrollbar parts make no sound.
-- **`WinScrol` cells 6 to 11.** These are probably hover or disabled
-  states and are not drawn.
-- **The narrower article.** If the language byte (`[0x6e48bc] + 0x64`)
-  is 0x13, the original narrows the article to 330
-  (`0x50eb05..0x50eb2a`). The port only requests English.
+- **`WinScrol` cells 6 to 11** and **the narrower article**: resolved in
+  `20261130-hud-job-balloons-and-floor-up.md` (the vertical bar's cells;
+  the narrowing is overwritten before use).
 - **Timer policy.** Whether the original's 40 s auto-answer runs during
   the modal loop is **unverified**.
 

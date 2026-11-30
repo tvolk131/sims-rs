@@ -16,9 +16,12 @@ use crate::{Error, Result};
 use sims_content::Install;
 use sims_formats::{iff::Iff, strings::StringTable};
 
-/// `WinScrol.bmp` (CtrlMgr's scrollbar slot): twelve 17×20 cells, of which
-/// the dialog's scrollbars use up (0), up pressed (1), thumb (2), track (3),
-/// down (4) and down pressed (5).
+/// `WinScrol.bmp` (CtrlMgr's scrollbar slot): twelve 17×20 cells, six for
+/// a horizontal bar and six for a vertical one, each set holding up, up
+/// pressed, thumb, track, down and down pressed. The cell is the sheet's
+/// width over 12, and a vertical bar draws from the second set (0x5f729f
+/// moves the cell rect on by 6 cells, `0x5f7331..0x5f733c`), whose arrows'
+/// top corners blend into the track.
 pub const SCROLLBAR: i32 = 21;
 /// The art the dialog draws with beyond [`dialog::RESOURCES`]; optional, as
 /// a missing scrollbar sheet only leaves the scrollbars undrawn.
@@ -41,10 +44,16 @@ const MARGIN: i32 = 20;
 const ARTICLE_WIDTH: i32 = 340;
 /// The list is its widest title plus 25 (0x4ec07f).
 const LIST_SLACK: i32 = 25;
-/// The list's scrollbar control is as wide as a `WinScrol` cell is tall
-/// (0x5f683e is placed at `list.width - bitmap height`); the cells drawn in
-/// it are 17 wide.
+/// Where the list's scrollbar starts from the pane's right edge: a
+/// `WinScrol` cell's height (0x5f683e is placed at `list.width - bitmap
+/// height`, `0x5f5160..0x5f5176`).
 const BAR_WIDTH: i32 = 20;
+/// The scrollbar's own width, which is a `WinScrol` cell's (`0x5f732c`
+/// sets a vertical bar's width to it): what it draws and what takes a
+/// press.
+const BAR_CELL_WIDTH: i32 = 17;
+/// The first of the vertical bar's cells in `WinScrol` ([`SCROLLBAR`]).
+const VERTICAL_CELLS: i32 = 6;
 /// The height of an arrow and of the thumb.
 const BAR_CELL: i32 = 20;
 /// Where a row's title is drawn inside the row (measured).
@@ -231,7 +240,12 @@ impl Scrollbar {
             return None;
         }
         let x = pane.x + pane.width - BAR_WIDTH;
-        let track = Rect::new(x, pane.y + BAR_CELL, BAR_WIDTH, pane.height - BAR_CELL * 2);
+        let track = Rect::new(
+            x,
+            pane.y + BAR_CELL,
+            BAR_CELL_WIDTH,
+            pane.height - BAR_CELL * 2,
+        );
         let travel = track.height - BAR_CELL;
         let thumb_y = if max > 0 {
             let moved = i64::from(travel) * i64::from(offset.clamp(0, max)) / i64::from(max);
@@ -240,18 +254,21 @@ impl Scrollbar {
             track.y
         };
         Some(Self {
-            up: Rect::new(x, pane.y, BAR_WIDTH, BAR_CELL),
-            down: Rect::new(x, track.y + track.height, BAR_WIDTH, BAR_CELL),
+            up: Rect::new(x, pane.y, BAR_CELL_WIDTH, BAR_CELL),
+            down: Rect::new(x, track.y + track.height, BAR_CELL_WIDTH, BAR_CELL),
             track,
-            thumb: Rect::new(x, thumb_y, BAR_WIDTH, BAR_CELL),
+            thumb: Rect::new(x, thumb_y, BAR_CELL_WIDTH, BAR_CELL),
         })
     }
 
+    /// Draws the bar as `0x5f68d2` does a vertical one: the up arrow, the
+    /// track's cell repeated down to the down arrow, the down arrow, then
+    /// the thumb, each from the vertical set of cells.
     fn draw(self, frame: &mut Frame, art: &Art, held: Option<i32>) {
-        let cell = |n: u32| Rect::new(17 * n as i32, 0, 17, BAR_CELL);
+        let width = BAR_CELL_WIDTH as u32;
         let Some(sheet) = art
             .image(SCROLLBAR)
-            .filter(|sheet| sheet.width >= 17 * 6 && sheet.height >= BAR_CELL as u32)
+            .filter(|sheet| sheet.width / 12 == width && sheet.height >= BAR_CELL as u32)
         else {
             // Without the sheet the parts are still drawn, flat, so what
             // takes a press can be seen.
@@ -273,6 +290,16 @@ impl Scrollbar {
             }
             return;
         };
+        let cell = |n: i32| {
+            Rect::new(
+                BAR_CELL_WIDTH * (VERTICAL_CELLS + n),
+                0,
+                BAR_CELL_WIDTH,
+                BAR_CELL,
+            )
+        };
+        let up = if held == Some(-1) { 1 } else { 0 };
+        frame.draw(sheet, cell(up), [self.up.x, self.up.y]);
         // The track's cell repeats from the top of the track.
         let mut y = self.track.y;
         while y < self.track.y + self.track.height {
@@ -282,11 +309,9 @@ impl Scrollbar {
             frame.draw(sheet, source, [self.track.x, y]);
             y += BAR_CELL;
         }
-        frame.draw(sheet, cell(2), [self.thumb.x, self.thumb.y]);
-        let up = if held == Some(-1) { 1 } else { 0 };
         let down = if held == Some(1) { 5 } else { 4 };
-        frame.draw(sheet, cell(up), [self.up.x, self.up.y]);
         frame.draw(sheet, cell(down), [self.down.x, self.down.y]);
+        frame.draw(sheet, cell(2), [self.thumb.x, self.thumb.y]);
     }
 }
 
@@ -417,14 +442,18 @@ impl HelpDialog {
         next != std::mem::replace(offset, next)
     }
 
-    /// The list always has its scrollbar; the article shows one only when
-    /// its text runs past the pane.
+    /// A pane shows its scrollbar only when it holds more than it shows:
+    /// the list hides its bar with 12 topics or fewer (`0x5f5188..0x5f520a`,
+    /// and again on each insert and removal), and the article shows one
+    /// only when its text runs past the pane.
     fn bar(&self, pane: Pane, layout: &Layout) -> Option<Scrollbar> {
         let max = self.max_scroll(pane, layout);
+        if max <= 0 {
+            return None;
+        }
         match pane {
             Pane::Topics => Scrollbar::new(layout.topics, self.first_topic, max),
-            Pane::Article if max > 0 => Scrollbar::new(layout.article, self.first_line, max),
-            Pane::Article => None,
+            Pane::Article => Scrollbar::new(layout.article, self.first_line, max),
         }
     }
 
@@ -1265,5 +1294,86 @@ mod tests {
             Some(FALLBACK_TRACK)
         );
         assert_eq!(dialog.ok, OK);
+    }
+
+    /// A `WinScrol`-shaped sheet whose cell `n` is the colour `[n, 0, 0]`.
+    fn numbered_sheet() -> sims_formats::bitmap::Image {
+        let (width, height) = (17 * 12, 20);
+        let mut rgba = Vec::with_capacity(width * height * 4);
+        for _ in 0..height {
+            for x in 0..width {
+                rgba.extend([(x / 17) as u8, 0, 0, 255]);
+            }
+        }
+        sims_formats::bitmap::Image {
+            width: width as u32,
+            height: height as u32,
+            rgba,
+        }
+    }
+
+    #[test]
+    fn a_vertical_bar_draws_the_second_set_of_cells() {
+        let mut art = Art::clean_room_procedural();
+        art.insert(SCROLLBAR, numbered_sheet());
+        let mut dialog = dialog(50, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let cell_at = |dialog: &mut HelpDialog, rect: Rect, art: &Art| {
+            let mut frame = Frame::new(800, 600, [0, 0, 255]);
+            dialog.draw(&mut frame, art);
+            frame.pixel(rect.x + 8, rect.y + rect.height - 1).unwrap()
+        };
+        // Up 6, thumb 8, track 9 and down 10; the thumb is drawn last.
+        assert_eq!(cell_at(&mut dialog, bar.up, &art), [6, 0, 0]);
+        assert_eq!(cell_at(&mut dialog, bar.thumb, &art), [8, 0, 0]);
+        let below_thumb = Rect::new(bar.track.x, bar.track.y + BAR_CELL, 17, BAR_CELL);
+        assert_eq!(cell_at(&mut dialog, below_thumb, &art), [9, 0, 0]);
+        assert_eq!(cell_at(&mut dialog, bar.down, &art), [10, 0, 0]);
+        // A held arrow draws its pressed cell.
+        assert!(dialog.press(point(bar.down), SIZE, &art));
+        assert_eq!(cell_at(&mut dialog, bar.down, &art), [11, 0, 0]);
+        assert!(!dialog.release(Some(point(bar.down)), SIZE));
+        assert!(dialog.press(point(bar.up), SIZE, &art));
+        assert_eq!(cell_at(&mut dialog, bar.up, &art), [7, 0, 0]);
+        assert!(!dialog.release(Some(point(bar.up)), SIZE));
+        // Only 17 of the 20 pixels the bar is placed in are drawn.
+        let mut frame = Frame::new(800, 600, [0, 0, 255]);
+        dialog.draw(&mut frame, &art);
+        let beyond = frame.pixel(bar.up.x + 17, bar.up.y + 5).unwrap();
+        assert_ne!(beyond[0..2], [6, 0]);
+        // A sheet that is not twelve 17-wide cells is drawn flat.
+        let mut narrow = numbered_sheet();
+        narrow.width = 17 * 6;
+        narrow.rgba.truncate(17 * 6 * 20 * 4);
+        art.insert(SCROLLBAR, narrow);
+        assert_eq!(cell_at(&mut dialog, bar.down, &art), FALLBACK_EDGE);
+    }
+
+    #[test]
+    fn the_list_hides_its_bar_with_twelve_topics_or_fewer() {
+        let art = Art::clean_room_procedural();
+        let mut dialog = dialog(12, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        assert!(dialog.bar(Pane::Topics, &layout).is_none());
+        // Where the bar would be, a press neither scrolls nor selects.
+        let x = layout.topics.x + layout.topics.width - 10;
+        let y = layout.topics.y + layout.topics.height - 5;
+        assert!(!dialog.press([x, y], SIZE, &art));
+        assert_eq!((dialog.first_topic, dialog.selected()), (0, Some(0)));
+
+        let mut dialog = super::tests::dialog(13, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        assert_eq!(bar.down.width, 17);
+        // The 3 pixels right of the bar take no press.
+        let gap = [bar.down.x + 18, bar.down.y + 5];
+        assert!(!dialog.press(gap, SIZE, &art));
+        assert_eq!(dialog.first_topic, 0);
+        assert!(dialog.press(point(bar.down), SIZE, &art));
+        assert_eq!(dialog.first_topic, 1);
     }
 }

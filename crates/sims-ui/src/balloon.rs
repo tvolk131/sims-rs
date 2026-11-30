@@ -11,6 +11,7 @@
 
 use crate::art::Art;
 use crate::frame::{Frame, Rect};
+use crate::household::Work;
 use crate::hud::{LABEL, id};
 use crate::thumbnail::Thumbnails;
 use crate::{Error, Result};
@@ -248,6 +249,32 @@ pub enum Help {
     /// gives the body, and `sign` person data 70 as the balloon reads it:
     /// 0 for none, else 1 to 12.
     Portrait { object: u16, guid: u32, sign: u8 },
+    /// One of the job panel's four left-column gadgets (`0x53074c` code 1:
+    /// the gadget's place in the panel's list `[esi + 0xe8]` is the
+    /// argument of `0x530af1`, which fills the balloon). Its text is made
+    /// for the person ([`Texts::job`]).
+    JobGadget(JobGadget),
+}
+
+/// The job panel's left-column gadgets, in the panel's order: the career
+/// (its icon and title), the salary, the performance, and the family
+/// friends the next level needs (shown only while the family has fewer,
+/// `0x531050`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JobGadget {
+    Career,
+    Salary,
+    Performance,
+    Friends,
+}
+
+impl JobGadget {
+    pub const ALL: [Self; 4] = [Self::Career, Self::Salary, Self::Performance, Self::Friends];
+
+    /// The gadget's place in the panel's list.
+    pub fn index(self) -> u8 {
+        self as u8
+    }
 }
 
 impl Help {
@@ -263,6 +290,7 @@ impl Help {
     ///   starpower button).
     /// - Job panel skills (`0x530825..0x5309aa`): compares the clicked label.
     /// - Portraits (`0x51ba11`, `0x51f447`): the portrait it was opened for.
+    /// - Job panel gadgets (`0x530a0c..0x530a45`): the clicked gadget.
     pub fn balloon(self) -> u8 {
         match self {
             Self::Sign(_) => 0,
@@ -276,6 +304,7 @@ impl Help {
             Self::FameFriends => 31,
             Self::JobSkill(index) => 32 + index.min(5),
             Self::Portrait { .. } => 38,
+            Self::JobGadget(gadget) => 39 + gadget.index(),
         }
     }
 
@@ -285,7 +314,7 @@ impl Help {
             Self::Sign(sign) => (1..=12).contains(&sign),
             Self::Need { index, .. } => index < 8,
             Self::PetSkill { index, .. } => index < 3,
-            Self::ReportCard | Self::FameFriends => true,
+            Self::ReportCard | Self::FameFriends | Self::JobGadget(_) => true,
             Self::FameSkill(index) | Self::JobSkill(index) => index < 6,
             Self::FameLevel(level) => level <= 10,
             Self::Portrait { sign, .. } => sign <= 12,
@@ -325,7 +354,34 @@ pub struct Texts {
     /// The signs' names in table order (`UIText.iff STR# 164`), for the
     /// portraits' balloons.
     sign_names: Vec<String>,
+    /// The job panel's strings (`Live.iff STR# 137`, all of it, read in
+    /// order at `0x52f77e..0x52fb3a`), for its gadgets' balloons
+    /// ([`Texts::job`]).
+    job: Vec<String>,
 }
+
+/// The job gadgets' strings in `Live.iff STR# 137` (`0x530af1`): each
+/// gadget's title and body, the body without a job, the career body's
+/// template, and the performance's five bodies by band, with a next level
+/// and at the top of the career.
+const JOB_UNEMPLOYED: [usize; 2] = [12, 13];
+const JOB_SALARY: [usize; 2] = [14, 15];
+const JOB_SALARY_UNEMPLOYED: usize = 24;
+const JOB_PERFORMANCE: usize = 16;
+const JOB_PERFORMANCE_UNEMPLOYED: usize = 22;
+const JOB_PERFORMANCE_BANDS: [usize; 5] = [17, 20, 21, 25, 26];
+const JOB_PERFORMANCE_TOP_BANDS: [usize; 5] = [27, 28, 29, 30, 31];
+const JOB_FRIENDS: [usize; 2] = [18, 19];
+const JOB_HOURS: usize = 23;
+
+/// The career body's tokens (`0x530d2a..0x530e92`), each replaced once.
+const START_TOKEN: &str = "$Start";
+const END_TOKEN: &str = "$End";
+const CAR_TOKEN: &str = "$CarTime";
+
+/// The performance bands' upper bounds (`0x530b8e..0x530c53`), as the
+/// panel names them.
+const PERFORMANCE_BOUNDS: [i16; 4] = [-60, -30, 30, 60];
 
 /// The portrait balloon's title around the sign's name (`0x6ccb0c`,
 /// `0x6c3ce4`).
@@ -599,6 +655,93 @@ impl Texts {
         }
     }
 
+    /// The balloon of `gadget` on an adult's job panel, for a person whose
+    /// work is `work` and performance (person data 63) `performance`, as
+    /// `0x530af1` fills it when the gadget is pressed:
+    ///
+    /// - **Career:** the level's title, and the hours template with
+    ///   `$Start`, `$End` and `$CarTime` (the start hour plus 23, mod 24)
+    ///   each replaced once by the hour as the clock writes it, then a
+    ///   line break and the level's description. Without a job, its own
+    ///   pair. The left picture is the career's row of the job popup
+    ///   strip (row 0 without a job; none for a row the strip lacks).
+    /// - **Salary:** its pair, with its own body without a job.
+    /// - **Performance:** its title, and the body of the person's band:
+    ///   one set with a level after theirs, another at the top of the
+    ///   career, and its own body without a job.
+    /// - **Friends:** its pair.
+    ///
+    /// A string the install lacks is left empty; without the table at all
+    /// (an install with no `Live.iff`, or the open pack) there is no
+    /// balloon, as for the other subpanels' help.
+    pub fn job(&self, gadget: JobGadget, work: &Work, performance: i16) -> Option<Text> {
+        if self.job.is_empty() {
+            return None;
+        }
+        let get = |n: usize| self.job.get(n).cloned().unwrap_or_default();
+        let level = work.level.as_ref();
+        let (title, body, pictures) = match gadget {
+            JobGadget::Career => {
+                // Without a job the career is row 0, whatever icon the
+                // words still name (a level past the career's).
+                let icon = if level.is_some() { work.icon } else { 0 };
+                let picture = crate::dialog::job_row(i32::from(icon)).map(|row| Picture::Row {
+                    id: id::JOB_POPUP,
+                    rows: 22,
+                    row,
+                });
+                match level {
+                    Some(level) => {
+                        let [start, end] = level.hours;
+                        let hour =
+                            |hour: i32| crate::dialog::format_hour(hour.rem_euclid(24) as i16);
+                        let body = get(JOB_HOURS)
+                            .replacen(START_TOKEN, &hour(start), 1)
+                            .replacen(END_TOKEN, &hour(end), 1)
+                            .replacen(CAR_TOKEN, &hour(start.rem_euclid(24) + 23), 1);
+                        (
+                            level.title.clone(),
+                            format!("{body}\n{}", level.description),
+                            [picture, None],
+                        )
+                    }
+                    None => (
+                        get(JOB_UNEMPLOYED[0]),
+                        get(JOB_UNEMPLOYED[1]),
+                        [picture, None],
+                    ),
+                }
+            }
+            JobGadget::Salary => (
+                get(JOB_SALARY[0]),
+                get(if level.is_some() {
+                    JOB_SALARY[1]
+                } else {
+                    JOB_SALARY_UNEMPLOYED
+                }),
+                [None, None],
+            ),
+            JobGadget::Performance => {
+                let band = PERFORMANCE_BOUNDS
+                    .iter()
+                    .position(|&bound| performance < bound)
+                    .unwrap_or(4);
+                let body = match (level, work.promotes) {
+                    (None, _) => JOB_PERFORMANCE_UNEMPLOYED,
+                    (Some(_), true) => JOB_PERFORMANCE_BANDS[band],
+                    (Some(_), false) => JOB_PERFORMANCE_TOP_BANDS[band],
+                };
+                (get(JOB_PERFORMANCE), get(body), [None, None])
+            }
+            JobGadget::Friends => (get(JOB_FRIENDS[0]), get(JOB_FRIENDS[1]), [None, None]),
+        };
+        Some(Text {
+            title,
+            body,
+            pictures,
+        })
+    }
+
     /// Populates the `Live.iff` balloon tables (Needs `STR# 130`, Pet Needs
     /// `STR# 180`, Pet Skills `STR# 172`, Report Card `STR# 139`, and
     /// Skill popups `STR# 137`).
@@ -662,6 +805,7 @@ impl Texts {
             });
         }
         if !skill_popups.is_empty() {
+            self.job = skill_popups.to_vec();
             // STR# 137 first 6 pairs for Superstar skill buttons (0x52c1de..0x52c2b5).
             self.fame_skills = (0..6)
                 .map(|i| Text {
@@ -709,8 +853,8 @@ impl Texts {
             }
             Help::FameLevel(level) => self.fame_levels.get(usize::from(level)),
             Help::FameFriends => self.fame_friends.as_ref(),
-            // Made for the person: [`Texts::portrait`].
-            Help::Portrait { .. } => None,
+            // Made for the person: [`Texts::portrait`] and [`Texts::job`].
+            Help::Portrait { .. } | Help::JobGadget(_) => None,
         }
     }
 }
@@ -1395,5 +1539,156 @@ mod tests {
         draw_with_alpha(&mut full, &art, None, &balloon, 255);
         draw_with_thumbnails(&mut direct, &art, None, &balloon);
         assert_eq!(full.rgb(), direct.rgb());
+    }
+
+    /// Texts whose job table entry `n` is `J{n}`, but for the hours
+    /// template, with a line break and a second `$Start`.
+    fn job_texts() -> Texts {
+        let mut table: Vec<String> = (0..32).map(|n| format!("J{n}")).collect();
+        table[23] = "H $Start-$End/$CarTime\r\n$Start".into();
+        let mut texts = Texts::default();
+        texts.set_live(&[], &[], &[], &[], &table);
+        texts
+    }
+
+    fn employed(promotes: bool) -> Work {
+        Work {
+            icon: 9,
+            level: Some(crate::household::WorkLevel {
+                title: "T".into(),
+                salary: 155,
+                hours: [9, 17],
+                description: "D".into(),
+            }),
+            friends: 3,
+            promotes,
+        }
+    }
+
+    #[test]
+    fn job_gadget_balloons_are_made_for_the_person() {
+        let texts = job_texts();
+        let text = |gadget, work: &Work, performance| texts.job(gadget, work, performance).unwrap();
+        let row = |row| {
+            Some(Picture::Row {
+                id: id::JOB_POPUP,
+                rows: 22,
+                row,
+            })
+        };
+        let work = employed(true);
+        // The level's title; each token once, the car one hour before the
+        // shift; then a line break and the description.
+        assert_eq!(
+            text(JobGadget::Career, &work, 0),
+            Text {
+                title: "T".into(),
+                body: "H  9:00 am- 5:00 pm/ 8:00 am\r\n$Start\nD".into(),
+                pictures: [row(9), None],
+            }
+        );
+        let midnight = Work {
+            level: work.level.clone().map(|level| crate::household::WorkLevel {
+                hours: [0, 24],
+                ..level
+            }),
+            ..work.clone()
+        };
+        assert!(
+            text(JobGadget::Career, &midnight, 0)
+                .body
+                .starts_with("H 12:00 am-12:00 am/11:00 pm")
+        );
+        let salary = text(JobGadget::Salary, &work, 0);
+        assert_eq!(
+            (salary.title.as_str(), salary.body.as_str()),
+            ("J14", "J15")
+        );
+        assert_eq!(salary.pictures, [None, None]);
+        let friends = text(JobGadget::Friends, &work, 0);
+        assert_eq!(
+            (friends.title.as_str(), friends.body.as_str()),
+            ("J18", "J19")
+        );
+
+        // The performance's band, at each edge, with a next level and at
+        // the top of the career.
+        let band = |work: &Work, performance| text(JobGadget::Performance, work, performance).body;
+        let top = employed(false);
+        for (performance, next, last) in [
+            (-100, "J17", "J27"),
+            (-61, "J17", "J27"),
+            (-60, "J20", "J28"),
+            (-31, "J20", "J28"),
+            (-30, "J21", "J29"),
+            (29, "J21", "J29"),
+            (30, "J25", "J30"),
+            (59, "J25", "J30"),
+            (60, "J26", "J31"),
+            (100, "J26", "J31"),
+        ] {
+            assert_eq!(band(&work, performance), next, "{performance}");
+            assert_eq!(band(&top, performance), last, "{performance}");
+        }
+        assert_eq!(text(JobGadget::Performance, &work, 0).title, "J16");
+
+        // Without a job: the unemployed pairs, and the first row's picture.
+        let none = Work::default();
+        assert_eq!(
+            text(JobGadget::Career, &none, 0),
+            Text {
+                title: "J12".into(),
+                body: "J13".into(),
+                pictures: [row(0), None],
+            }
+        );
+        assert_eq!(text(JobGadget::Salary, &none, 0).body, "J24");
+        assert_eq!(text(JobGadget::Performance, &none, 99).body, "J22");
+        // Past the career's levels the icon is still there: row 0 anyway.
+        let past = Work {
+            icon: 9,
+            ..none.clone()
+        };
+        assert_eq!(text(JobGadget::Career, &past, 0).pictures, [row(0), None]);
+        // A career the strip has no row for gets no picture.
+        let odd = Work {
+            icon: 22,
+            level: work.level.clone(),
+            ..none
+        };
+        assert_eq!(text(JobGadget::Career, &odd, 0).pictures, [None, None]);
+        // An hour far out of range is still an hour of the day: i32::MAX
+        // is 7 mod 24, i32::MIN 16, and the car leaves at 6.
+        let huge = Work {
+            level: work.level.clone().map(|level| crate::household::WorkLevel {
+                hours: [i32::MAX, i32::MIN],
+                ..level
+            }),
+            ..work.clone()
+        };
+        assert!(
+            text(JobGadget::Career, &huge, 0)
+                .body
+                .starts_with("H  7:00 am- 4:00 pm/ 6:00 am")
+        );
+
+        // A distinct balloon for each gadget, apart from every other help.
+        let ids: Vec<u8> = JobGadget::ALL
+            .map(|gadget| Help::JobGadget(gadget).balloon())
+            .to_vec();
+        assert_eq!(ids, [39, 40, 41, 42]);
+        assert!(
+            JobGadget::ALL
+                .iter()
+                .all(|&g| Help::JobGadget(g).is_valid())
+        );
+        assert_eq!(texts.get(Help::JobGadget(JobGadget::Career)), None);
+        // Without the install's table there is no balloon; a table too
+        // short leaves the missing strings empty.
+        assert_eq!(Texts::default().job(JobGadget::Career, &work, 0), None);
+        let mut short = Texts::default();
+        short.set_live(&[], &[], &[], &[], &["S0".to_owned()]);
+        let bare = short.job(JobGadget::Salary, &work, 0).unwrap();
+        assert_eq!((bare.title.as_str(), bare.body.as_str()), ("", ""));
     }
 }

@@ -851,8 +851,8 @@ const DEFAULT_HELP_TOPICS_ORACLE: &str =
 
 /// The Help Topics dialog (`0x50e8d3`) as first opened, drawn over the 1.91
 /// capture of it on the Goths' house at 800 by 600: its bounds are the
-/// original's, and all but the 16 pixels at the top corners of the list's
-/// down arrow match as RGB565 codes. The bounds start as a colour the
+/// original's, and every pixel matches as an RGB565 code (the list's bar
+/// draws `WinScrol`'s vertical cells, 6 to 11). The bounds start as a colour the
 /// capture does not have there, so every pixel counted is one the dialog
 /// drew; the house around them is the capture's.
 #[test]
@@ -896,7 +896,7 @@ fn the_help_topics_dialog_matches_the_191_capture() {
         }
     }
     assert!(
-        differ <= 16,
+        differ == 0,
         "{differ} of {} pixels differ as RGB565",
         rect.width * rect.height
     );

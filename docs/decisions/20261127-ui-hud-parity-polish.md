@@ -215,7 +215,7 @@ Tests:
   - it pauses the view (`0x4d3d98`).
 
   Its geometry was not traced, so the button still only notes that it is not ported.
-- **The job panel's gadget balloons** (career, salary, performance, friends; `0x530af1`). Their string indices were not resolved.
+- **The job panel's gadget balloons** (career, salary, performance, friends; `0x530af1`): ported in `20261130-hud-job-balloons-and-floor-up.md`.
 - **The family-portrait balloon.**
 - **The neighborhood lot button's override of slot `+0x160`** (`0x54f192`) moves the marker a further 50 pixels. No lot button takes a UI Effect in the port.
 - **Marker visibility.** The port asks whether the control is visible when it draws, not when the highlight arrives. A highlight on a control that is laid out later still shows the marker; the original hides it.

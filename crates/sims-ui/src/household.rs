@@ -227,15 +227,26 @@ pub struct Work {
     /// it where the family has fewer ([`Snapshot::family_friends`],
     /// 0x4ea8d3).
     pub friends: i32,
+    /// Whether the person's career has a level after theirs (0x4ea7cc):
+    /// the performance balloon's bands differ at the top of a career
+    /// (`0x530b8e..0x530c53`).
+    pub promotes: bool,
 }
 
 /// A career level as the job panel shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WorkLevel {
     /// The level's title: a woman's where the career has one (0x4033a4).
     pub title: String,
     /// The daily pay: the level's value 17 (0x4b4513).
     pub salary: i32,
+    /// The hours the level's shift starts and ends: its values 18 and 19
+    /// (the level's `+0x48` and `+0x4c`, read by the career balloon at
+    /// `0x530d2a..0x530e92`).
+    pub hours: [i32; 2],
+    /// The level's description ([`Careers::description`], the level's
+    /// `+0x3b4`), empty where the career has none.
+    pub description: String,
 }
 
 /// The person data words of the personality, in the panel's order: Neat,
@@ -395,6 +406,8 @@ const SCHOOL: i16 = -1;
 /// daily pay (0x403429, 0x4b4513).
 const FRIENDS_NEEDED: usize = 0;
 const SALARY: usize = 17;
+/// The level values of its shift's start and end hours.
+const SHIFT_HOURS: [usize; 2] = [18, 19];
 
 /// Which of a career level's values is the need of each of [`SKILLS`]
 /// (0x4ea823).
@@ -735,8 +748,14 @@ impl Snapshot {
                         .unwrap_or_default()
                         .to_owned(),
                     salary: l.values[SALARY],
+                    hours: SHIFT_HOURS.map(|n| l.values[n]),
+                    description: careers
+                        .description(shown, at)
+                        .unwrap_or_default()
+                        .to_owned(),
                 }),
                 friends: next.map_or(0, |l| l.values[FRIENDS_NEEDED]),
+                promotes: next.is_some(),
             };
             resident.needs = std::array::from_fn(|n| {
                 let need = next
@@ -1037,6 +1056,11 @@ impl Careers {
     /// each level, as tests do.
     pub fn insert_titles(&mut self, id: i16, titles: Vec<[String; 2]>) {
         self.titles.insert(id, titles);
+    }
+
+    /// Adds or replaces a career's levels' descriptions, as tests do.
+    pub fn insert_descriptions(&mut self, id: i16, descriptions: Vec<String>) {
+        self.descriptions.insert(id, descriptions);
     }
 
     /// Sets the school grade strings (`work.iff STR# 4097`), as tests do.
@@ -2075,10 +2099,13 @@ mod tests {
             };
             level.values[FRIENDS_NEEDED] = friends;
             level.values[SALARY] = salary;
+            level.values[SHIFT_HOURS[0]] = 9;
+            level.values[SHIFT_HOURS[1]] = salary / 10;
             level
         };
         let mut careers = Careers::default();
         careers.insert(9, vec![level(0, 155), level(2, 230)]);
+        careers.insert_descriptions(9, vec!["First".into(), String::new()]);
         careers.insert(SCHOOL, vec![level(0, 0), level(0, 0)]);
         careers.insert(3, vec![level(0, 240)]);
         careers.insert_titles(
@@ -2142,34 +2169,38 @@ mod tests {
             .into_iter()
             .map(|r| r.work)
             .collect();
-        let at = |title: &str, salary: i32| {
+        let at = |title: &str, salary: i32, description: &str| {
             Some(WorkLevel {
                 title: title.into(),
                 salary,
+                hours: [9, salary / 10],
+                description: description.into(),
             })
         };
-        let shown = |icon: i16, level: Option<WorkLevel>, friends: i32| Work {
+        let shown = |icon: i16, level: Option<WorkLevel>, friends: i32, promotes: bool| Work {
             icon,
             level,
             friends,
+            promotes,
         };
         assert_eq!(
             work,
             [
                 // The next level needs two friends.
-                shown(9, at("Test Subject", 155), 2),
-                shown(9, at("Lab Lady", 230), 0),
+                shown(9, at("Test Subject", 155, "First"), 2, true),
+                shown(9, at("Lab Lady", 230, ""), 0, false),
                 // Past the career's levels: no level.
-                shown(9, None, 0),
+                shown(9, None, 0, false),
                 // A career without titles shows an empty one.
-                shown(3, at("", 240), 0),
+                shown(3, at("", 240, ""), 0, false),
                 // A career work.iff lacks: the first icon, no level.
-                shown(0, None, 0),
-                shown(0, None, 0),
+                shown(0, None, 0, false),
+                shown(0, None, 0, false),
                 // A child is at school, level 0, whatever the words say;
-                // the icon and the friends follow the words.
-                shown(SCHOOL, at("", 0), 0),
-                shown(9, at("", 0), 2),
+                // the icon, the friends and the next level follow the
+                // words.
+                shown(SCHOOL, at("", 0, ""), 0, false),
+                shown(9, at("", 0, ""), 2, true),
             ]
         );
     }

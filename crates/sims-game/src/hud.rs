@@ -3894,7 +3894,13 @@ impl Hud {
             // Guard stale subpanel hit rects before redraw so a hidden control
             // (e.g. zodiac on a pet, Report Card on an adult, or Fame on a
             // regular career) does not open a balloon or play `UI_whoosh`.
+            // Every help balloon's control is on the live strip, which shows
+            // only expanded in Live mode: a press laid out before the strip
+            // collapsed (`F10`) or the mode changed does nothing.
             Command::Help(help) => {
+                if !(self.controls.expanded && self.controls.mode == Mode::Live) {
+                    return None;
+                }
                 let snapshot = self.household(world, residential, self.drawn_selection);
                 if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
                     return None;
@@ -4061,16 +4067,47 @@ pub(crate) fn mode_enabled(mode: Mode, world: &World, residential: bool) -> bool
 /// counterpart): for each tile, the ID of the first object on it, or 0.
 const UPPER_GRID: u16 = 103;
 
-/// Whether the floor-up button is enabled (`0x53acaf..0x53ad0c`): in
-/// Live and Buy modes (the controller's `+8` non-zero, `0x416920`) when
-/// the upper level holds anything ([`upper_level_holds_anything`]). In
-/// Build mode the original also enables it when anything on the upper
-/// level is supported (the lot's byte `+0x81`, `0x4cfabd`, which the
-/// rooms' rebuild sets from the upper level's tile flags,
-/// `0x47aedf`/`0x47af54`); that is not modeled, so Build mode keeps it
-/// enabled.
+/// The upper level's tile flags, rebuilt by [`World::rebuild_rooms`]
+/// (`0x479d9a`). Bit 1 marks a flat tile that could hold a floor: one
+/// over an enclosed or covered ground tile, or one beside an upper floor
+/// with enclosed (or, next to it, covered) ground near it.
+const UPPER_FLAGS: u16 = 108;
+
+/// The lot's byte `+0x81` (read only by `0x4cfabd`): the last room
+/// rebuild marked some upper-level tile as supported (`0x47aedf`,
+/// `0x47af54`). The rebuild clears the byte first and sets it with the
+/// tile's bit 1, so it is exactly "some tile of the upper level's flags
+/// has bit 1".
+///
+/// Only the tiles the rebuild's last pass visits count (`x` and `y` in
+/// `1..size - 1`, as [`World::rebuild_rooms`] does): a bit elsewhere, or
+/// in an array of the wrong shape, is nothing the rebuild set.
+pub(crate) fn upper_level_supported(world: &World) -> bool {
+    const FULL: usize = 64;
+    // The rebuild's shape (`sims_sim::rooms`' array check): anything else
+    // it refuses, so it set nothing there.
+    let Some(array) = world.arrays.get(&UPPER_FLAGS).filter(|array| {
+        array.width == FULL
+            && array.height == FULL
+            && array.stride == 1
+            && array.data.len() == FULL * FULL
+    }) else {
+        return false;
+    };
+    let size = usize::try_from(world.size).unwrap_or(0).min(FULL);
+    let inner = 1..size.saturating_sub(1);
+    inner
+        .clone()
+        .any(|x| inner.clone().any(|y| array.data[x * FULL + y] & 1 != 0))
+}
+
+/// Whether the floor-up button is enabled (`0x53acaf..0x53ad0c`): when
+/// the upper level holds anything ([`upper_level_holds_anything`], the
+/// lot's byte `+0x80`), or, in Build mode only (the controller's `+8`
+/// zero, `0x416920`), when anything on it is supported
+/// ([`upper_level_supported`], byte `+0x81`).
 pub(crate) fn floor_up_enabled(mode: Mode, world: &World) -> bool {
-    mode == Mode::Build || upper_level_holds_anything(world)
+    upper_level_holds_anything(world) || (mode == Mode::Build && upper_level_supported(world))
 }
 
 fn load_buy_catalog(
@@ -4493,9 +4530,9 @@ mod tests {
             );
         }
         assert!(!upper_level_holds_anything(&world));
-        assert!(!floor_up_enabled(Mode::Live, &world));
-        assert!(!floor_up_enabled(Mode::Buy, &world));
-        assert!(floor_up_enabled(Mode::Build, &world));
+        for mode in [Mode::Live, Mode::Buy, Mode::Build] {
+            assert!(!floor_up_enabled(mode, &world), "{mode:?}");
+        }
         let cell = |x: usize, y: usize| x * 64 + y;
         // A tile outside the lot's size does not count.
         for (id, at) in [(101, cell(10, 3) * 2), (103, cell(3, 10) * 2)] {
@@ -4515,6 +4552,162 @@ mod tests {
             assert!(upper_level_holds_anything(&one), "array {id}");
             assert!(floor_up_enabled(Mode::Live, &one));
         }
+    }
+
+    /// A flat, empty lot of `size` tiles with both levels' arrays, as
+    /// `World::rebuild_rooms` needs them.
+    fn flat_lot(size: i16) -> World {
+        let array = |stride: usize, fill: u8| sims_formats::lot::Array {
+            width: 64,
+            height: 64,
+            stride,
+            encoding: 0,
+            data: vec![fill; 64 * 64 * stride],
+        };
+        let mut world = World::empty();
+        world.size = size;
+        world.arrays.insert(0, array(4, 20));
+        world.arrays.insert(9, array(1, 255));
+        for (floors, walls, flags) in [(1, 2, 8), (101, 102, 108)] {
+            world.arrays.insert(floors, array(2, 0));
+            world.arrays.insert(walls, array(14, 0));
+            world.arrays.insert(flags, array(1, 0));
+        }
+        world
+    }
+
+    fn lot_cell(world: &mut World, array: u16, x: usize, y: usize) -> &mut [u8] {
+        let array = world.arrays.get_mut(&array).unwrap();
+        let stride = array.stride;
+        &mut array.data[(x * 64 + y) * stride..][..stride]
+    }
+
+    /// Ground-floor walls round the tiles 2 and 3 in both directions, each
+    /// mirrored in its neighbour, with a wall style that closes a room.
+    fn wall_in(world: &mut World) {
+        let style = |world: &mut World, x, y, word: usize| {
+            lot_cell(world, 2, x, y)[2 + word * 2..][..2].copy_from_slice(&1u16.to_le_bytes());
+        };
+        for n in 2..4 {
+            for x in [2, 4] {
+                lot_cell(world, 2, x, n)[0] |= 1;
+                lot_cell(world, 2, x - 1, n)[0] |= 4;
+                style(world, x, n, 0);
+            }
+            for y in [2, 4] {
+                lot_cell(world, 2, n, y)[0] |= 2;
+                lot_cell(world, 2, n, y - 1)[0] |= 8;
+                style(world, n, y, 1);
+            }
+        }
+    }
+
+    /// Floor-up in each of Live, Buy and Build modes.
+    fn floor_up_by_mode(world: &World) -> [bool; 3] {
+        [Mode::Live, Mode::Buy, Mode::Build].map(|mode| floor_up_enabled(mode, world))
+    }
+
+    #[test]
+    fn build_mode_also_allows_floor_up_over_anything_that_could_hold_a_floor() {
+        const OUTSIDE: [bool; 3] = [false, false, false];
+        const BUILD_ONLY: [bool; 3] = [false, false, true];
+        const EVERY_MODE: [bool; 3] = [true, true, true];
+
+        // Nothing walled in, nothing upstairs: no mode.
+        let mut world = flat_lot(10);
+        world.rebuild_rooms().unwrap();
+        assert!(!upper_level_supported(&world));
+        assert_eq!(floor_up_by_mode(&world), OUTSIDE);
+        // No upper flags at all (an empty world) is the same.
+        assert_eq!(floor_up_by_mode(&World::empty()), OUTSIDE);
+
+        // Walls round ground tiles: their upper tiles could hold a floor,
+        // which only Build mode cares about (the same on a community lot:
+        // the gate does not look at zoning).
+        let mut walled = flat_lot(10);
+        wall_in(&mut walled);
+        walled.rebuild_rooms().unwrap();
+        assert!(upper_level_supported(&walled));
+        assert!(!upper_level_holds_anything(&walled));
+        assert_eq!(floor_up_by_mode(&walled), BUILD_ONLY);
+
+        // A floor upstairs counts in every mode.
+        let mut floored = walled.clone();
+        lot_cell(&mut floored, 101, 2, 2)[0] = 1;
+        floored.rebuild_rooms().unwrap();
+        assert_eq!(floor_up_by_mode(&floored), EVERY_MODE);
+
+        // So does an object on the upper grid, supported or not.
+        let mut object = flat_lot(10);
+        object.arrays.insert(
+            UPPER_GRID,
+            sims_formats::lot::Array {
+                width: 64,
+                height: 64,
+                stride: 2,
+                encoding: 0,
+                data: vec![0; 64 * 64 * 2],
+            },
+        );
+        object.rebuild_rooms().unwrap();
+        lot_cell(&mut object, UPPER_GRID, 5, 5)[0] = 7;
+        assert!(!upper_level_supported(&object));
+        assert_eq!(floor_up_by_mode(&object), EVERY_MODE);
+
+        // Walled-in tiles on sloped ground cannot be built over.
+        let mut sloped = flat_lot(10);
+        wall_in(&mut sloped);
+        for x in 1..6 {
+            for y in 1..6 {
+                lot_cell(&mut sloped, 0, x, y)[3] = 21;
+            }
+        }
+        sloped.rebuild_rooms().unwrap();
+        assert!(!upper_level_supported(&sloped));
+        assert_eq!(floor_up_by_mode(&sloped), OUTSIDE);
+
+        // The rebuild clears the flags first: tearing the walls down
+        // takes Build mode's floor-up away again.
+        let mut torn = walled.clone();
+        torn.arrays.insert(2, flat_lot(10).arrays[&2].clone());
+        torn.rebuild_rooms().unwrap();
+        assert_eq!(floor_up_by_mode(&torn), OUTSIDE);
+
+        // Only bit 1 of a well-formed flags array counts, on a tile the
+        // rebuild visits: not the lot's border, nor past its size.
+        let mut odd = flat_lot(10);
+        lot_cell(&mut odd, UPPER_FLAGS, 3, 3)[0] = 0xfe;
+        assert!(!upper_level_supported(&odd));
+        for (x, y) in [(0, 3), (3, 9), (20, 20), (63, 63)] {
+            let mut outside = odd.clone();
+            lot_cell(&mut outside, UPPER_FLAGS, x, y)[0] = 1;
+            assert!(!upper_level_supported(&outside), "({x}, {y})");
+        }
+        for (x, y) in [(1, 1), (8, 8), (3, 3)] {
+            let mut inside = odd.clone();
+            lot_cell(&mut inside, UPPER_FLAGS, x, y)[0] = 1;
+            assert!(upper_level_supported(&inside), "({x}, {y})");
+        }
+        lot_cell(&mut odd, UPPER_FLAGS, 3, 3)[0] = 1;
+        odd.arrays.get_mut(&UPPER_FLAGS).unwrap().stride = 2;
+        assert!(!upper_level_supported(&odd));
+        odd.arrays.get_mut(&UPPER_FLAGS).unwrap().stride = 1;
+        assert!(upper_level_supported(&odd));
+        let mut short = odd.clone();
+        short
+            .arrays
+            .get_mut(&UPPER_FLAGS)
+            .unwrap()
+            .data
+            .truncate(64 * 63);
+        assert!(!upper_level_supported(&short), "a short array");
+        let mut long = odd.clone();
+        long.arrays.get_mut(&UPPER_FLAGS).unwrap().data.push(0);
+        assert!(!upper_level_supported(&long), "a long array");
+        let mut reshaped = odd.clone();
+        let array = reshaped.arrays.get_mut(&UPPER_FLAGS).unwrap();
+        (array.width, array.height) = (32, 128);
+        assert!(!upper_level_supported(&reshaped), "32 by 128");
     }
 
     #[test]
