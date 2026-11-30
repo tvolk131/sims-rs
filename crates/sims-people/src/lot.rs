@@ -1447,7 +1447,7 @@ impl BasePoseKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PoseCacheKey {
-    position: [F32; 3],
+    placed: [F32; 3],
     ground_bits: u32,
     head_turn: F32,
     base: BasePoseKey,
@@ -1458,12 +1458,13 @@ struct PoseCacheKey {
 impl PoseCacheKey {
     fn from_state(
         animator: &Animator,
+        placed: [F32; 3],
         ground_bits: u32,
         base_layer: Option<&Layer>,
         base: &str,
     ) -> Self {
         Self {
-            position: animator.position,
+            placed,
             ground_bits,
             head_turn: animator.head.turn,
             base: BasePoseKey::from_state(animator, base_layer, base),
@@ -1475,6 +1476,7 @@ impl PoseCacheKey {
     fn matches(
         &self,
         animator: &Animator,
+        placed: [F32; 3],
         ground_bits: u32,
         base_layer: Option<&Layer>,
         base: &str,
@@ -1484,7 +1486,7 @@ impl PoseCacheKey {
             (Some(k), Some(l)) => k.matches(l),
             _ => false,
         };
-        self.position == animator.position
+        self.placed == placed
             && self.ground_bits == ground_bits
             && self.head_turn == animator.head.turn
             && opt_matches(&self.foreground, &animator.foreground)
@@ -1808,13 +1810,17 @@ impl People {
             if !(0..size).contains(&x) || !(0..size).contains(&y) || !wanted {
                 continue;
             }
+            let Some(placed) = animator.placed_position() else {
+                continue;
+            };
             let Some(mut root) = placement(animator) else {
                 continue;
             };
             // The terrain lifts a person on every level, as it lifts the
             // floors the renderer draws there (0x592132 adds the altitude
-            // whatever the level).
-            let at = [animator.position[0], animator.position[1]];
+            // whatever the level, sampled at the offset-adjusted position
+            // 0x5921f0..0x592261).
+            let at = [placed[0], placed[1]];
             let ground = sims_sim::head::ground_height(world, at)
                 .map(F32::to_f32)
                 .unwrap_or(0.0);
@@ -1839,16 +1845,21 @@ impl People {
                 _ => String::new(),
             };
 
-            let pose_hit = loaded
-                .cached_pose
-                .as_ref()
-                .is_some_and(|c| c.key.matches(animator, ground_bits, base_layer, &base));
+            let pose_hit = loaded.cached_pose.as_ref().is_some_and(|c| {
+                c.key
+                    .matches(animator, placed, ground_bits, base_layer, &base)
+            });
 
             if !pose_hit {
                 match player.pose(&body.skeleton, animator, base_layer, &base) {
                     Ok(pose) => {
-                        let key =
-                            PoseCacheKey::from_state(animator, ground_bits, base_layer, &base);
+                        let key = PoseCacheKey::from_state(
+                            animator,
+                            placed,
+                            ground_bits,
+                            base_layer,
+                            &base,
+                        );
                         let bones = pose.world(&body.skeleton, root);
                         if let Some(cached) = &mut loaded.cached_pose {
                             cached.key = key;
@@ -2156,9 +2167,16 @@ impl People {
             // original draws from (0x4aad39), and its sprite draw, which
             // draws what it holds, ends at once (0x459dc2): nothing of
             // it shows but a standard bob, an object of its own.
+            // Native person visibility (`0x590b9f`, `0x590bb6`, `0x590dc0`)
+            // also skips the body draw when either offset-adjusted horizontal
+            // coordinate (`position + offset`) falls below `0.0` (or is NaN),
+            // even if the owning object's tile passed tile visibility.
             let person_hidden = hidden(world, person_id);
-            if person_hidden {
+            let body_hidden = person_hidden || !placed_in_lot_bounds(cached.key.placed);
+            if body_hidden {
                 drawn_count -= 1;
+            }
+            if person_hidden {
                 drawn_attach.insert(person_id, Attach::default());
             }
             // Bound by the type's body strings (`0x5924a4`). A point they
@@ -2177,8 +2195,14 @@ impl People {
                 held(person_id, &points, target);
                 drawn_attach.insert(person_id, points);
             }
-            if !person_hidden
-                && let Some(censored) = censored(
+            let project = |p| project_lot_vertex(&view, p, person_level, &depth);
+            let words = world
+                .objects
+                .get(&person_id)
+                .and_then(|o| o.person.as_ref())
+                .map_or(&[][..], |p| &p.data[..]);
+            if !body_hidden {
+                if let Some(censored) = censored(
                     world,
                     assets,
                     boxes,
@@ -2188,62 +2212,57 @@ impl People {
                     body,
                     cached,
                     &mut scratch.bob_skinned,
-                )
-            {
-                drawn_censor.push(censored);
-            }
-            let project = |p| project_lot_vertex(&view, p, person_level, &depth);
-            // Each pixel the person draws names them, for a click.
-            target.set_id(Some(person_id));
-            // The level they stand in, or full light under the pointer
-            // (0x590ddb..0x590df1), then as far as the fade has come.
-            let stands_in = if pointed == Some(person_id) {
-                1.0
-            } else {
-                level(world, person_id)
-            };
-            let fade = levels
-                .entry(person_id)
-                .or_insert(LevelFade::at_once(stands_in));
-            if clock == 0 {
-                *fade = LevelFade::at_once(stands_in);
-            } else {
-                fade.follow(stands_in, clock);
-            }
-            *drew_fading |= !person_hidden && fade.fading(clock);
-            let lighting = Lighting::standard(light, fade.level(clock));
-            scratch.lit_lamps.lamps_for_into(
-                world,
-                person_level,
-                cached.root.translation + view.level_lift(person_level),
-                eye,
-                &mut scratch.lamps,
-            );
-            // The material their words tint them with (0x590c20..0x590c61).
-            let words = world
-                .objects
-                .get(&person_id)
-                .and_then(|o| o.person.as_ref())
-                .map_or(&[][..], |p| &p.data[..]);
-            let tint = Tint::of_person(words);
-            for (part, skinned) in body
-                .parts
-                .iter()
-                .filter(|p| p.censor == 0)
-                .zip(&cached.skinned_parts)
-                .filter(|_| !person_hidden)
-            {
-                draw_person_part(
-                    target,
-                    part,
-                    skinned,
-                    lighting,
-                    &scratch.lamps,
-                    tint,
-                    project,
-                    &mut scratch.shades,
-                    &mut scratch.screen,
+                ) {
+                    drawn_censor.push(censored);
+                }
+                // Each pixel the person draws names them, for a click.
+                target.set_id(Some(person_id));
+                // The level they stand in, or full light under the pointer
+                // (0x590ddb..0x590df1), then as far as the fade has come.
+                // Native `0x590dc7 -> 0x5912e1` skips lighting/fade updates
+                // whenever body visibility is clear.
+                let stands_in = if pointed == Some(person_id) {
+                    1.0
+                } else {
+                    level(world, person_id)
+                };
+                let fade = levels
+                    .entry(person_id)
+                    .or_insert(LevelFade::at_once(stands_in));
+                if clock == 0 {
+                    *fade = LevelFade::at_once(stands_in);
+                } else {
+                    fade.follow(stands_in, clock);
+                }
+                *drew_fading |= fade.fading(clock);
+                let lighting = Lighting::standard(light, fade.level(clock));
+                scratch.lit_lamps.lamps_for_into(
+                    world,
+                    person_level,
+                    cached.root.translation + view.level_lift(person_level),
+                    eye,
+                    &mut scratch.lamps,
                 );
+                // The material their words tint them with (0x590c20..0x590c61).
+                let tint = Tint::of_person(words);
+                for (part, skinned) in body
+                    .parts
+                    .iter()
+                    .filter(|p| p.censor == 0)
+                    .zip(&cached.skinned_parts)
+                {
+                    draw_person_part(
+                        target,
+                        part,
+                        skinned,
+                        lighting,
+                        &scratch.lamps,
+                        tint,
+                        project,
+                        &mut scratch.shades,
+                        &mut scratch.screen,
+                    );
+                }
             }
             // The plumb bob over their head, if they hold it: any object
             // in the head slot whose type has its own 3D graphic, in the
@@ -2347,6 +2366,13 @@ impl People {
             problems,
         }
     }
+}
+
+/// Native `cTSPerson` horizontal visibility bound (`0x590b9f`, `0x590bb6`,
+/// `0x590dc0`): both offset-adjusted horizontal coordinates (`position + offset`)
+/// must be `>= 0.0` (and not NaN) for the person's body to draw.
+fn placed_in_lot_bounds(placed: [F32; 3]) -> bool {
+    placed[0].to_f32() >= 0.0 && placed[1].to_f32() >= 0.0
 }
 
 #[cfg(test)]
@@ -3425,5 +3451,73 @@ mod tests {
                 binding: String::new(),
             });
         assert!(!fb_key.matches(100, &written, &person, None));
+    }
+
+    #[test]
+    fn pose_cache_key_and_terrain_height_follow_animator_offset() {
+        let mut world = World::empty();
+        world.size = 64;
+        // Raise tile (12, 13) to altitude 32 while keeping tile (10, 15) flat at 0.
+        let mut altitude = vec![0u8; 64 * 64 * 4];
+        let at_shifted = (12 * 64 + 13) * 4;
+        altitude[at_shifted..at_shifted + 4].fill(32);
+        world.arrays.insert(
+            0,
+            sims_formats::lot::Array {
+                width: 64,
+                height: 64,
+                stride: 4,
+                encoding: 0,
+                data: altitude,
+            },
+        );
+
+        let mut animator = Animator::new(0);
+        // Base position at fine (160, 240) -> tile (10, 15), flat terrain.
+        animator.position = [160.0, 240.0, 0.0].map(F32::from_f32);
+        let placed_zero = animator.placed_position().unwrap();
+        let ground_zero = sims_sim::head::ground_height(&world, [placed_zero[0], placed_zero[1]])
+            .unwrap()
+            .to_f32();
+        assert_eq!(ground_zero, 0.0);
+
+        let key = PoseCacheKey::from_state(&animator, placed_zero, ground_zero.to_bits(), None, "");
+        assert!(key.matches(&animator, placed_zero, ground_zero.to_bits(), None, ""));
+
+        // Applying curved-track offset (40, -32, 0) moves placed fine position
+        // to (200, 208) -> tile (12, 13), which invalidates the pose cache even
+        // though `animator.position` did not change, and samples the raised
+        // terrain height at tile (12, 13).
+        animator.offset = [40.0, -32.0, 0.0].map(F32::from_f32);
+        let placed_shifted = animator.placed_position().unwrap();
+        assert_eq!(placed_shifted.map(F32::to_f32), [200.0, 208.0, 0.0]);
+        let ground_shifted =
+            sims_sim::head::ground_height(&world, [placed_shifted[0], placed_shifted[1]])
+                .unwrap()
+                .to_f32();
+        assert!(
+            ground_shifted > 0.0,
+            "expected raised ground at shifted tile"
+        );
+        assert!(!key.matches(&animator, placed_shifted, ground_zero.to_bits(), None, ""));
+        assert!(!key.matches(
+            &animator,
+            placed_shifted,
+            ground_shifted.to_bits(),
+            None,
+            ""
+        ));
+
+        // Native negative-edge body visibility (`0x590b9f`, `0x590bb6`):
+        // fine (24, 24) on tile (1, 1) with offset (-32, 0) or (0, -32) crosses
+        // below 0 and hides the body draw.
+        assert!(placed_in_lot_bounds([0.0, 0.0, 0.0].map(F32::from_f32)));
+        assert!(placed_in_lot_bounds([-0.0, 24.0, 0.0].map(F32::from_f32)));
+        assert!(placed_in_lot_bounds([24.0, 24.0, 0.0].map(F32::from_f32)));
+        assert!(!placed_in_lot_bounds([-8.0, 24.0, 0.0].map(F32::from_f32)));
+        assert!(!placed_in_lot_bounds([24.0, -8.0, 0.0].map(F32::from_f32)));
+        assert!(!placed_in_lot_bounds(
+            [f32::NAN, 24.0, 0.0].map(F32::from_f32)
+        ));
     }
 }

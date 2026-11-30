@@ -78,11 +78,11 @@
 //!      function 0x20, 0x589361);
 //!    - object data word 52 (+0xb2) becomes 0;
 //!    - if I am a person, Snap sets the animator's offset from me (+0x8c
-//!      to +0x94, virtual function 0x2c, 0x58933b) to the container slot's
-//!      rotated truncated horizontal offset (0x454ceb to 0x454d5e) when
-//!      snapping into a container slot (applied in `head::model` while
-//!      contained, 0x5921f0), or zeroes it otherwise, and the animator
-//!      places itself on my tile again (virtual function 0x60,
+//!      to +0x94, [`Animator::offset`], virtual function 0x2c, 0x58933b) to
+//!      the container slot's rotated truncated horizontal offset (0x454ceb to
+//!      0x454d5e) when snapping into a container slot (applied in
+//!      `cTSPerson::Place`, 0x5921f0), or zeroes it otherwise, and the
+//!      animator places itself on my tile again (virtual function 0x60,
 //!      `animator::place`). A person with no animator entry has the one the
 //!      load leaves, which the write makes its entry.
 //!
@@ -333,17 +333,30 @@ impl Machine<'_, '_> {
             self.not_fit(NotFit::Code(0), operands[4] & 2 != 0)?;
             return Ok(false);
         }
-        let old_facing = self.facing(me)?;
-        if self
-            .interpreter()
-            .facing_change_shifts_held_person_offset(self.world, me, old_facing, direction)
-        {
-            return Err(Trap::Unsupported(
-                "Snap rotating a container holding a person in a slot with horizontal offset \
-                 (0x454ceb / 0x5921f0), whose stored animator offset is not kept"
-                    .into(),
-            ));
-        }
+        // 0x454ca7..0x454d5e: compute the rotated, truncated horizontal
+        // container-slot animator offset before `put` (`0x4550a0`) using the
+        // target container's current facing; non-container snaps zero +0x8c..+0x94.
+        let snap_offset = if person {
+            match container {
+                Some((target, slot)) => {
+                    let target_facing = self.facing(target)?;
+                    usize::try_from(slot)
+                        .ok()
+                        .and_then(|slot_index| {
+                            self.interpreter().slot_animator_offset(
+                                self.world,
+                                target,
+                                slot_index,
+                                target_facing,
+                            )
+                        })
+                        .unwrap_or([F32::ZERO; 3])
+                }
+                None => [F32::ZERO; 3],
+            }
+        } else {
+            [F32::ZERO; 3]
+        };
         let place_at = Place {
             on_lot: on_lot(to),
             position: to,
@@ -352,7 +365,7 @@ impl Machine<'_, '_> {
             level,
         };
         self.interpreter()
-            .put_from_snap(self.world, me, place_at, true)
+            .put(self.world, me, place_at, true)
             .map_err(|f| f.nested(me))?;
         self.set_datum(FACING, direction as i16)?;
         if person {
@@ -361,7 +374,9 @@ impl Machine<'_, '_> {
         self.set_datum(WORD_52, 0)?;
         if person {
             let own = self.me()?.position;
-            place(self.animator(), own, direction as i16);
+            let animator = self.animator();
+            animator.offset = snap_offset;
+            place(animator, own, direction as i16);
         }
         Ok(true)
     }

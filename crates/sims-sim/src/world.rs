@@ -1760,14 +1760,24 @@ impl World {
     /// A world snapshot's save payload
     /// ([`crate::autosave::SavePayloadKind::WorldSnapshot`]): the canonical
     /// encoding ([`World::encode`]), then the pending indicator refreshes
-    /// ([`World::indicator_queues`]), which the encoding leaves out. The
-    /// encoding comes first and unchanged, so [`World::decode`], which reads
-    /// it and stops, still reads the payload, as an older build does.
+    /// ([`World::indicator_queues`]), then non-zero stored animator placement
+    /// offsets (`+0x8c..+0x94`, [`crate::animator::Animator::offset`]), both
+    /// omitted from the canonical encoding. The canonical encoding comes first
+    /// and unchanged, so [`World::decode`], which reads it and stops, still
+    /// reads the payload, as an older build does.
     pub fn encode_snapshot(&self) -> Vec<u8> {
         let mut bytes = self.encode();
         let queues =
             postcard::to_allocvec(&self.indicator_queues).expect("encoding to memory cannot fail");
         bytes.extend_from_slice(&queues);
+        let offsets: BTreeMap<u16, [sims_core::F32; 3]> = self
+            .animators
+            .iter()
+            .filter(|(_, a)| a.offset != [sims_core::F32::ZERO; 3])
+            .map(|(&id, a)| (id, a.offset))
+            .collect();
+        let offsets = postcard::to_allocvec(&offsets).expect("encoding to memory cannot fail");
+        bytes.extend_from_slice(&offsets);
         bytes
     }
 
@@ -1777,32 +1787,60 @@ impl World {
     /// takes its pools from where its stars stand, through
     /// [`World::decode_snapshot_parts`].
     pub fn decode_snapshot(bytes: &[u8]) -> Result<Self> {
-        let (mut world, queues) = Self::decode_snapshot_parts(bytes)?;
+        let (mut world, queues, _) = Self::decode_snapshot_parts(bytes)?;
         world.indicator_queues = queues.unwrap_or_default();
         Ok(world)
     }
 
-    /// [`World::decode_snapshot`]'s parts: the world, with no pending
-    /// indicator refreshes, and the payload's own refreshes and star pools,
-    /// or None for a payload saved before they were kept.
-    pub fn decode_snapshot_parts(bytes: &[u8]) -> Result<(Self, Option<IndicatorQueues>)> {
+    /// [`World::decode_snapshot`]'s parts: the world (with any decoded
+    /// animator placement offsets already applied to matching animators, and
+    /// no pending indicator refreshes), the payload's own refreshes and star
+    /// pools (`None` for a payload saved before they were kept), and the
+    /// payload's stored animator offsets (`None` for an older payload saved
+    /// before offsets were persisted, `Some(map)` for a current snapshot where
+    /// an empty map means explicitly all-zero offsets).
+    #[allow(clippy::type_complexity)]
+    pub fn decode_snapshot_parts(
+        bytes: &[u8],
+    ) -> Result<(
+        Self,
+        Option<IndicatorQueues>,
+        Option<BTreeMap<u16, [sims_core::F32; 3]>>,
+    )> {
         let (mut world, rest): (Self, _) =
             postcard::take_from_bytes(bytes).map_err(|e| Error::Snapshot(e.to_string()))?;
-        let queues = if rest.is_empty() {
-            None
+        let (queues, animator_offsets) = if rest.is_empty() {
+            (None, None)
         } else {
             let (queues, rest) = postcard::take_from_bytes::<IndicatorQueues>(rest)
                 .map_err(|e| Error::Snapshot(format!("indicator refreshes: {e}")))?;
-            if !rest.is_empty() {
-                return Err(Error::Snapshot(format!(
-                    "{} bytes after the indicator refreshes",
-                    rest.len()
-                )));
+            if rest.is_empty() {
+                (Some(queues), None)
+            } else {
+                let (mut offsets, rest) =
+                    postcard::take_from_bytes::<BTreeMap<u16, [sims_core::F32; 3]>>(rest)
+                        .map_err(|e| Error::Snapshot(format!("animator offsets: {e}")))?;
+                if !rest.is_empty() {
+                    return Err(Error::Snapshot(format!(
+                        "{} bytes after the animator offsets",
+                        rest.len()
+                    )));
+                }
+                offsets.retain(|id, &mut offset| {
+                    if offset != [sims_core::F32::ZERO; 3]
+                        && let Some(animator) = world.animators.get_mut(id)
+                    {
+                        animator.offset = offset;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                (Some(queues), Some(offsets))
             }
-            Some(queues)
         };
         world.mark_all_frame_storage_dirty();
-        Ok((world, queues))
+        Ok((world, queues, animator_offsets))
     }
 
     /// Marks every existing [`Self::frame_storage`] entry dirty so each object
@@ -1935,20 +1973,51 @@ mod tests {
         world.indicator_queues.queue_star(5);
         world.indicator_queues.available_stars.push(9);
         world.indicator_queues.stars_in_use.push(8);
+        let mut animator = crate::animator::LOADED;
+        animator.position = [160.0, 240.0, 0.0].map(sims_core::F32::from_f32);
+        let offset = [40.0, -32.0, 0.0].map(sims_core::F32::from_f32);
+        animator.offset = offset;
+        world.animators.insert(7, animator);
+
         let payload = world.encode_snapshot();
         // The world's canonical encoding comes first and unchanged.
         assert!(payload.starts_with(&world.encode()));
         let back = World::decode_snapshot(&payload).unwrap();
         assert_eq!(back.indicator_queues, world.indicator_queues);
+        assert_eq!(back.animators[&7].offset, offset);
         assert_eq!(back.hash(), world.hash());
+        assert_eq!(back.encode_snapshot(), payload);
+
+        // Explicit all-zero offsets are distinguished from legacy missing offsets.
+        let mut zero_world = world.clone();
+        zero_world.animators.get_mut(&7).unwrap().offset = [sims_core::F32::ZERO; 3];
+        let (decoded_zero, decoded_q, decoded_offs) =
+            World::decode_snapshot_parts(&zero_world.encode_snapshot()).unwrap();
+        assert_eq!(decoded_q, Some(zero_world.indicator_queues.clone()));
+        assert_eq!(decoded_offs, Some(BTreeMap::new()));
+        assert_eq!(decoded_zero.animators[&7].offset, [sims_core::F32::ZERO; 3]);
+
         // An older build's decode reads the world and stops.
         let old = World::decode(&payload).unwrap();
         assert_eq!(old.indicator_queues, IndicatorQueues::default());
+        assert_eq!(old.animators[&7].offset, [sims_core::F32::ZERO; 3]);
         assert_eq!(old.hash(), world.hash());
-        // A payload from before the refreshes were kept has none pending.
-        let before = World::decode_snapshot(&world.encode()).unwrap();
-        assert_eq!(before.indicator_queues, IndicatorQueues::default());
-        // Bytes after the refreshes are refused.
+
+        // Legacy Gen 1 payload (world only) reports both queues and offsets as None.
+        let (before_gen1, q1, o1) = World::decode_snapshot_parts(&world.encode()).unwrap();
+        assert_eq!(q1, None);
+        assert_eq!(o1, None);
+        assert_eq!(before_gen1.animators[&7].offset, [sims_core::F32::ZERO; 3]);
+
+        // Legacy Gen 2 payload (world + queues, no offsets) reports queues Some and offsets None.
+        let mut gen2 = world.encode();
+        gen2.extend_from_slice(&postcard::to_allocvec(&world.indicator_queues).unwrap());
+        let (before_gen2, q2, o2) = World::decode_snapshot_parts(&gen2).unwrap();
+        assert_eq!(q2, Some(world.indicator_queues.clone()));
+        assert_eq!(o2, None);
+        assert_eq!(before_gen2.animators[&7].offset, [sims_core::F32::ZERO; 3]);
+
+        // Bytes after the animator offsets are refused.
         let mut longer = payload.clone();
         longer.push(0);
         assert!(World::decode_snapshot(&longer).is_err());

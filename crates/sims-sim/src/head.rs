@@ -304,10 +304,12 @@ pub fn anchor_point(bone: Bone, anchor: Anchor, model: &Matrix) -> [F32; 3] {
 /// direction in eighths of a turn) and `height` the terrain's height
 /// there ([`terrain_height`]).
 ///
-/// The original adds to the position three more words (+0x8c to +0x94),
-/// which the start of a route sets to 0 and which hold 0 for every person
-/// in the capture; they are taken as 0. On another level it adds an
-/// offset from the view's table ([`placement_on_level`]).
+/// The original adds three placement-offset floats (+0x8c to +0x94,
+/// [`crate::animator::Animator::offset`]) to the animator's position
+/// before computing the matrix (`0x5921f0..0x59221a`); callers pass the
+/// offset-adjusted position ([`crate::animator::Animator::placed_position`]).
+/// On another level it adds an offset from the view's table
+/// ([`placement_on_level`]).
 /// In the lot the first coordinate is 3/16 of the position's second and
 /// the third 3/16 of its first.
 pub fn placement(position: [F32; 3], height: F32) -> Matrix {

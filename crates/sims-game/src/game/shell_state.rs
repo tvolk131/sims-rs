@@ -396,22 +396,9 @@ impl Game {
     ) -> Result<(), String> {
         self.cancel_active_buy_build_tools();
         let saved = self.save()?;
-        let orig_world_body = saved.world().encode();
-        let encoded = saved.encode();
-        let saved_body = encoded
-            .get(8..)
-            .ok_or_else(|| "invalid Saved snapshot header".to_owned())?;
-        let tail = saved_body
-            .strip_prefix(orig_world_body.as_slice())
-            .ok_or_else(|| "Saved snapshot world prefix mismatch".to_owned())?;
         let mut world = saved.world().clone();
         mutator(&mut world);
-        let new_world_body = world.encode();
-        let mut rebuilt = Vec::with_capacity(8 + new_world_body.len() + tail.len());
-        rebuilt.extend_from_slice(&encoded[..8]);
-        rebuilt.extend_from_slice(&new_world_body);
-        rebuilt.extend_from_slice(tail);
-        let patched = Saved::decode(&rebuilt).map_err(|e| e.to_string())?;
+        let patched = saved.with_world(world);
         self.lot.restore(patched).map_err(|e| e.to_string())?;
         self.world_mutated_via_restore = true;
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);

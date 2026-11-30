@@ -2789,6 +2789,7 @@ fn boot_from_saved_lot(
     // family is looked up (0x425d95).
     stored.remove_empty_families();
 
+    let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
     let mut world = saved.world;
     // Entering the lot reads its file, and the read's clear erases the
     // registry's table (`Interpreter::clear`): what the save's table held
@@ -2843,6 +2844,9 @@ fn boot_from_saved_lot(
             view_centre: effective_view_centre,
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
+        if needs_legacy_offsets {
+            interpreter.backfill_legacy_animator_offsets(&mut world);
+        }
         // When a household moves into a previously saved (evicted or bulldozed)
         // lot, run the native `cHouse::Load` controller-reconciliation and
         // load-visit steps (`0x440328` -> `0x42830d` -> `0x43fc94` -> `0x42848d`)

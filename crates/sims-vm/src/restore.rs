@@ -43,9 +43,12 @@
 //! matrix ([`sims_sim::animator::HeldPose`]). It leaves the head's fields.
 //!
 //! The target point (+0x21c) is kept: a measurement whose target object
-//! is gone reads it (0x5906bc). Not kept: a layer's +0x5c, +0x78 and +0x7c, which the
-//! restore sets and nothing ported reads. A compensation other than 0
-//! fails, since the placement adds it and that is not ported.
+//! is gone reads it (0x5906bc). Placement compensation (+0x8c..+0x94,
+//! `person.floats[6..9]`) is restored onto [`Animator::offset`] before
+//! `cTSPerson::Place` (`0x591e20`) and zeroed by load step 13's reset
+//! (`0x589220`) when the person is reset (while [`HeldPose::position`] keeps
+//! the pre-reset offset-adjusted position). Not kept: a layer's +0x5c, +0x78
+//! and +0x7c, which the restore sets and nothing ported reads.
 //!
 //! **A person the load does not reset** keeps what the read and the
 //! constructor left ([`Interpreter::restore_live`]):
@@ -193,15 +196,9 @@ impl Interpreter<'_> {
             return Ok(Restored::default());
         };
         let floats = person.floats;
-        if floats[6..].iter().any(|&v| v != 0.0) {
-            return Err(Trap::Unsupported(format!(
-                "person {id}'s saved animator has a placement compensation of {:?} (+0x8c, \
-                 0x5918ba): the placement adds it (0x592132), which is not ported",
-                &floats[6..]
-            )));
-        }
+        let saved_offset = [6, 7, 8].map(|i| F32::from_f32(floats[i]));
         if !reset {
-            return self.restore_live(id, object, person, ticks);
+            return self.restore_live(id, object, person, ticks, saved_offset);
         }
         // The layers, each read (0x591eec) and inserted into the skin
         // before the first layer of a higher priority (0x599128): by
@@ -246,11 +243,12 @@ impl Interpreter<'_> {
         }
         let held = (!layers.is_empty()).then(|| {
             let mut placed = LOADED;
+            placed.offset = saved_offset;
             let direction = object.data.get(1).copied().unwrap_or(0);
             crate::animator::place(&mut placed, object.position, direction);
             HeldPose {
                 layers,
-                position: placed.position,
+                position: placed.placed_position_unchecked(),
             }
         });
 
@@ -277,6 +275,7 @@ impl Interpreter<'_> {
         object: &Object,
         person: &sims_formats::saved_objects::Person,
         ticks: u32,
+        saved_offset: [F32; 3],
     ) -> Result<Restored, Trap> {
         let clock = LOADED.clock_at(ticks as i32);
         // The foreground (+0xc), carry (+0x13c) and base (+0x14) slots,
@@ -366,6 +365,7 @@ impl Interpreter<'_> {
         )?;
         a.skin_clock = clock;
         a.skin_dirty = false;
+        a.offset = saved_offset;
         let direction = object.data.get(1).copied().unwrap_or(0);
         crate::animator::place(&mut a, object.position, direction);
         restore_head(&mut a, &person.floats, ticks);
@@ -485,5 +485,135 @@ mod tests {
         assert!(descriptor(b"a;1;1000;0;1000;0").is_none());
         assert!(descriptor(b"").is_none());
         assert!(descriptor(b"no separator").is_none());
+    }
+
+    #[test]
+    fn restore_animator_applies_saved_placement_offset_live_and_reset() {
+        let mut animations = sims_content::Animations::default();
+        animations.insert(
+            "synthetic-idle.bcf",
+            sims_content::Clip {
+                name: "synthetic-idle".into(),
+                skill: "synthetic-idle".into(),
+                duration: 1000.0f32.to_bits(),
+                distance: 0.0f32.to_bits(),
+                moving: false,
+                frames: 30,
+                motions: 0,
+                tracks: Vec::new(),
+                channels: Vec::new(),
+                samples: [0, 0],
+            },
+        );
+        animations.insert_samples("synthetic-idle");
+        let program = crate::Program {
+            global: 0,
+            semi_globals: std::collections::BTreeMap::new(),
+            libraries: std::collections::BTreeMap::new(),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: std::collections::BTreeMap::new(),
+            animations,
+            people: Default::default(),
+            icon_frames: Default::default(),
+            wardrobe: None,
+            ordered_wardrobe: None,
+            characters: Default::default(),
+            character_files: Default::default(),
+            expansions: 0,
+        };
+        let catalog = sims_content::Catalog {
+            global: 0,
+            objects: Vec::new(),
+            by_guid: std::collections::BTreeMap::new(),
+            semi_globals: std::collections::BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let empty_interaction = sims_formats::saved_objects::Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let person = sims_formats::saved_objects::Person {
+            animation_events: 0,
+            engaged: 0,
+            appearance: Default::default(),
+            accessories: Vec::new(),
+            animations: [
+                "synthetic-idle;-10;1000;0;1000;1;1;1".into(),
+                String::new(),
+                String::new(),
+            ],
+            routing_state: 3,
+            floats: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 40.0, -32.0, 2.0],
+            previous_motives: [0.0; 16],
+            motives: [0.0; 16],
+            data: vec![0; 88],
+            routing_frames: 0,
+            active: empty_interaction.clone(),
+            last: empty_interaction,
+            queue: Vec::new(),
+            object_uses: Vec::new(),
+            motive_deltas: Vec::new(),
+        };
+        let object = Object {
+            id: 7,
+            guid: 0x1234,
+            footprint: [0; 4],
+            position: [160, 240, 1],
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: vec![0; 8],
+            data: {
+                let mut d = vec![0; 72];
+                d[1] = 2; // facing 2
+                d
+            },
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: Vec::new(),
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: Some(person),
+            registry_word: None,
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        };
+
+        let interp = Interpreter::new(&program, &catalog, crate::Stream::Lot);
+        let expected_offset = [40.0, -32.0, 2.0].map(F32::from_f32);
+        let expected_placed = [200.0, 208.0, 4.0].map(F32::from_f32);
+
+        // Live restore (`!reset`): keeps saved offset on `Animator::offset`
+        // (`0x591dc0..0x591de8`) and adds it in `placed_position()`.
+        let live = interp.restore_animator(7, &object, 10, false).unwrap();
+        let live_anim = live.animator.expect("live restore produces an animator");
+        assert_eq!(live_anim.offset, expected_offset);
+        assert_eq!(live_anim.placed_position(), Some(expected_placed));
+        assert!(live.held.is_none());
+
+        // Reset restore (`reset == true`): pre-reset `HeldPose::position`
+        // preserves the offset-adjusted placement (`0x591e20`) while the
+        // post-reset animator's offset is zeroed (`0x589220`).
+        let reset = interp.restore_animator(7, &object, 10, true).unwrap();
+        let held = reset.held.expect("reset restore holds pre-reset pose");
+        assert_eq!(held.position, expected_placed);
+        if let Some(anim) = reset.animator {
+            assert_eq!(anim.offset, [F32::ZERO; 3]);
+        }
     }
 }

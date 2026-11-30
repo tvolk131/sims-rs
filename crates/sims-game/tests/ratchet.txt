@@ -196,7 +196,7 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
-ours = 265c2743bcbb76e31d2be317cefcbc4707c5fc71605653ba65eee0f8458d3770
+ours = 66fb8d957a13d58bfef6999fdb21dd85ce1f1c6296045c4f0a7acd2d2979981d
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
@@ -215,10 +215,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = 353928a5dec1769323e786b4f1b50f4a3192457feee4b88e03e7b40ec2afe773
+ours = 8de04d1fa4942ad975a280f3e8c35e43a7553a282bbce4239a2ea7e10c8b49ef
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.57 surface 99.80 objects 99.83 people 32.00 panel 99.95
+floors = frame 99.65 surface 99.88 objects 99.93 people 34.56 panel 99.95
 
 [lot96-vendor-1046]
 about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
@@ -233,10 +233,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = 45caacc2773c689ed6132d9e406a687817eab85f8d64b60cac6bcd5c8f928a3f
+ours = dbba290ca032bd8adb95111c187e2da44ca2322791c08332f8f1455dfc189700
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.41 surface 99.89 objects 99.61 people 23.67 panel 99.53
+floors = frame 99.53 surface 99.95 objects 99.85 people 29.35 panel 99.53
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.

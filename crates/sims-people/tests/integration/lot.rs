@@ -2028,3 +2028,130 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
         "fallback path accessory {acc_name:?} must change rendered pixels"
     );
 }
+
+#[test]
+fn negative_lot_edge_animator_offset_hides_body_draw() {
+    use sims_core::F32;
+
+    let Some(root) = install() else { return };
+    let house = root.join("UserData/Houses/House05.iff");
+    let mut lot = Lot::load(&root, &house, &[3], Frames::default()).unwrap();
+    while lot.ticks() < 120 {
+        lot.step().unwrap();
+    }
+    let sim_id = lot
+        .world()
+        .objects
+        .iter()
+        .find_map(|(&id, obj)| {
+            let p = obj.person.as_ref()?;
+            let age = p.data.get(58).copied().unwrap_or(0);
+            let kind = p.data.get(65).copied().unwrap_or(0);
+            (age >= 18
+                && (kind & 6) == 0
+                && obj.position[0] >= 0
+                && lot.world().animators.contains_key(&id))
+            .then_some(id)
+        })
+        .expect("placed adult resident");
+
+    let mut people = People::open(&root, &house).expect("open People");
+    let mut world = lot.world().clone();
+    world.animators.retain(|&id, _| id == sim_id);
+    // Flatten terrain so tile (1, 1) sits at zero elevation in view.
+    if let Some(alt) = world.arrays.get_mut(&0) {
+        alt.data.fill(0);
+    }
+    // Place the owning object on in-bounds tile (1, 1) at fine (24, 24),
+    // with the camera framed over the lot edge.
+    let obj = world.objects.get_mut(&sim_id).unwrap();
+    obj.position = [24, 24, 1];
+    if let Some(hidden_word) = obj.data.get_mut(34) {
+        *hidden_word = 0;
+    }
+    let anim = world.animators.get_mut(&sim_id).unwrap();
+    anim.position = [24.0, 24.0, 0.0].map(F32::from_f32);
+    anim.offset = [F32::ZERO; 3];
+    assert!(people.update(&world).is_empty());
+
+    let mut camera = LotCamera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Down,
+        focus: Default::default(),
+    };
+    camera.center_on([24, 24], [128, 200]);
+    let blank = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+
+    // In bounds: body draws pixels.
+    let mut visible_canvas = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+    let drawn_visible = people.draw_on_lot(&world, &camera, &mut visible_canvas);
+    assert_eq!(drawn_visible.people, 1);
+    let visible_px = changed(&blank, &visible_canvas, None);
+    assert!(
+        visible_px > 0,
+        "sim {sim_id} expected visible pixels at (24, 24), got 0 (drawn={drawn_visible:?})"
+    );
+
+    // Offset moves adjusted X or Y below 0 while the owning object stays on
+    // tile (1, 1): native `0x590b9f` / `0x590bb6` / `0x590dc0` skips the body.
+    for offset in [[-32.0, 0.0, 0.0], [0.0, -32.0, 0.0]] {
+        world.animators.get_mut(&sim_id).unwrap().offset = offset.map(F32::from_f32);
+        let mut hidden_canvas = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+        let drawn_hidden = people.draw_on_lot(&world, &camera, &mut hidden_canvas);
+        assert_eq!(drawn_hidden.people, 0, "offset {offset:?}");
+        assert_eq!(
+            changed(&blank, &hidden_canvas, None),
+            0,
+            "offset {offset:?} must skip body pixels"
+        );
+    }
+
+    // Native `0x590dc7 -> 0x5912e1` skips lighting fade updates while the body
+    // is culled. Settle the person at dark room light (0.5 at night) while
+    // visible, then change lighting target to 1.0 (pointed) while culled across
+    // more than LEVEL_FADE (250 ms), and verify the fade begins fresh upon
+    // re-entry instead of completing while culled.
+    if let Some(hour) = world.globals.get_mut(4) {
+        *hour = 22; // night -> brightest = 0.8 (or dark room -> 0.5)
+    }
+    world.animators.get_mut(&sim_id).unwrap().offset = [F32::ZERO; 3];
+    people.set_pointed(None);
+    people.set_clock(0);
+    let mut c = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+    let _ = people.draw_on_lot(&world, &camera, &mut c);
+    assert!(!people.level_fading());
+
+    // Cull the body across the negative edge, then switch lighting target to
+    // full light (1.0) and advance well past the 250 ms fade duration.
+    world.animators.get_mut(&sim_id).unwrap().offset = [-32.0, 0.0, 0.0].map(F32::from_f32);
+    people.set_pointed(Some(sim_id));
+    for clock in [1000, 1100, 2000] {
+        people.set_clock(clock);
+        let mut c = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+        let drawn = people.draw_on_lot(&world, &camera, &mut c);
+        assert_eq!(drawn.people, 0);
+        assert!(
+            !people.level_fading(),
+            "culled body must not fade at {clock}"
+        );
+    }
+
+    // Re-enter at clock 2000: fade must start fresh now (still fading at 2000
+    // and 2100, settled by 2250).
+    world.animators.get_mut(&sim_id).unwrap().offset = [F32::ZERO; 3];
+    people.set_clock(2000);
+    let mut reentry = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+    let drawn = people.draw_on_lot(&world, &camera, &mut reentry);
+    assert_eq!(drawn.people, 1);
+    assert!(
+        people.level_fading(),
+        "fade must begin on re-entry rather than completing while culled"
+    );
+    people.set_clock(2250);
+    let mut settled = sims_render::Canvas::new(256, 256, [0, 0, 0]);
+    let _ = people.draw_on_lot(&world, &camera, &mut settled);
+    assert!(!people.level_fading());
+}

@@ -564,8 +564,9 @@ impl NeighborhoodShell {
                 (loaded.payload.clone(), None)
             }
             SavePayloadKind::WorldSnapshot => {
-                let (mut world, queues) = sims_sim::World::decode_snapshot_parts(&loaded.payload)
-                    .map_err(|e| e.to_string())?;
+                let (mut world, queues, animator_offsets) =
+                    sims_sim::World::decode_snapshot_parts(&loaded.payload)
+                        .map_err(|e| e.to_string())?;
                 if loaded.metadata.format_version < sims_sim::AUTOSAVE_MADE_ORDER_FORMAT {
                     world.characters.made.sort_by_guid();
                 }
@@ -596,11 +597,17 @@ impl NeighborhoodShell {
                         base_game.save()?
                     }
                 };
-                let spliced = splice_world_into_saved_bytes(&base_saved, &world)?;
-                // The splice keeps the base lot's pending indicator refreshes,
+                let mut spliced = base_saved.with_world(world);
+                // Older WorldSnapshot payloads written before animator offsets
+                // were appended reconstruct seated container-slot offsets on
+                // lot boot, whereas current snapshots carry authoritative
+                // offsets (including explicit all-zero maps).
+                if animator_offsets.is_none() {
+                    spliced.mark_legacy_animator_offsets();
+                }
+                // The replacement keeps the base lot's pending indicator refreshes,
                 // which may name people the restored world lacks: take the
                 // snapshot's own (`World::encode_snapshot`).
-                let mut spliced = Saved::decode(&spliced).map_err(|e| e.to_string())?;
                 spliced.set_indicator_queues(queues);
                 // Nor the base lot's unread text-entry texts, which belong
                 // to its records: the snapshot kept none, so each of its
