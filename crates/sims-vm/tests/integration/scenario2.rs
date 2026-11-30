@@ -40,7 +40,7 @@ use sims_sim::neighborhood_store::NeighborhoodStore;
 use sims_vm::boot::{Frames, Lot};
 use sims_vm::travel::TripDeparture;
 use sims_vm::{Answer, PanelMode, SpecialPanelResponse};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The host clock reading lot 21's load seeds its streams from.
@@ -522,7 +522,7 @@ fn families(store: &NeighborhoodStore) -> (Vec<i16>, Vec<String>) {
 
 #[test]
 fn downtown_trip_and_outfit_match_the_recording() {
-    let _ = trip_home(Frames::default(), false);
+    let _ = trip_home(Frames::default());
 }
 
 /// The home lot after the trip, as seg3u's last update left it, with what
@@ -536,11 +536,10 @@ pub(crate) struct TripHome {
 
 /// Replays the trip and seg3u, checking every step against the recording,
 /// and hands back the home lot. `home_frames` are the home lot's frames,
-/// counted in its updates since the return's load. `hold_portal`: the home
-/// lot, as soon as it is loaded, is given the portal's instance list as
-/// the game keeps it (Scenario 4's decision record), which the trip does
-/// not carry yet.
-pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHome> {
+/// counted in its updates since the return's load. The game's portal
+/// instance list, held as the save loads, goes with the trip, so the home
+/// lot's is in the order the return's read made it.
+pub(crate) fn trip_home(home_frames: Frames) -> Option<TripHome> {
     let (capture, root) = inputs()?;
     let departed_data = Unpacked::new(
         &capture.join("seg2l-lot21/userdata/after-departure.tar"),
@@ -556,6 +555,12 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
     home.set_crt_rng(sims_core::CrtRng::from_state(CRT_AT_DEPARTURE));
     home.set_host_clock(Some(HOST_CLOCK_21));
     home.set_action_serial(ACTION_SERIAL);
+    // The game the save was taken in had made the portal type's instance
+    // list (Set To Next mode 4), which the game, not the lot, keeps: given
+    // here as the save loads, the trip carries it to every lot after
+    // (docs/decisions/20261130-travel-carry-instance-lists.md).
+    let portal = home.world().objects[&6].guid;
+    home.hold_instance_lists(&[portal]);
     home.set_trip_request_from_tree(sims_sim::TripRequest {
         house: 21,
         leader_guid: TRAVELER,
@@ -577,6 +582,7 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
     let session = departed.session;
     let mut lot = departed.destination_lot;
     assert_eq!(lot.world().budget.funds, 2467);
+    assert!(lot.world().instances.contains_key(&portal));
     lot.replay_dialogs(&[Answer {
         bitmap_id: Some(PRESSED),
         ..Answer::from(2)
@@ -618,6 +624,7 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
     assert_eq!(replay_21.funds, [("seg3f-lot21", 465, 2417)]);
 
     // Lot 26 as the trip on reaches it.
+    let listed_21 = listed(&lot);
     lot.set_host_clock(Some(HOST_CLOCK_26));
     let on = sims_vm::travel::travel_on_from_request(
         &root,
@@ -637,6 +644,7 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
         (277_368, 8_846_399, 4_027_211_357, 3_086_362_168, 739)
     );
     assert_eq!(lot.world().action_serial, 189);
+    assert!(listed(&lot).is_superset(&listed_21));
     // The neighborhood the trip on wrote, against the recording's at the
     // arrival on lot 26.
     let at_26 = Unpacked::new(&capture.join("seg3h-lot26/userdata/at-lot26.tar"), "at-26");
@@ -677,16 +685,16 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
     assert_eq!(replay_26.funds, [("seg3q-lot26", 238, 2268)]);
     assert_eq!(lot.world().action_serial, 268);
 
-    // Home.
+    // Home: every list the game made while away comes too.
+    // Lot 26's scripts made lists of five more types than lot 21's.
+    let listed_26 = listed(&lot);
+    assert_eq!(listed_26.difference(&listed_21).count(), 5);
     let returned =
         sims_vm::travel::return_from_request(&root, &store, &session, &mut lot, &[], home_frames)
             .unwrap();
     assert_eq!(returned.report.funds_delta, -149);
     let mut home = returned.home_lot;
-    if hold_portal {
-        let portal = home.world().objects[&6].guid;
-        home.hold_instance_lists(&[portal]);
-    }
+    assert!(listed(&home).is_superset(&listed_26));
     let (tick, lot_rng, global_rng, crt, _) = summary(&home);
     assert_eq!(
         (tick, lot_rng, global_rng, crt),
@@ -719,4 +727,9 @@ pub(crate) fn trip_home(home_frames: Frames, hold_portal: bool) -> Option<TripHo
         _store: store,
         _data: departed_data,
     })
+}
+
+/// The types whose instance lists `lot`'s game has made.
+fn listed(lot: &Lot) -> BTreeSet<u32> {
+    lot.world().instances.keys().copied().collect()
 }

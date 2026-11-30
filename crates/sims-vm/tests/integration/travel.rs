@@ -805,7 +805,8 @@ fn goth_old_town_community_house58_and_atomicity_guards() {
 /// the revision the leg committed. After another commit (here an unchanged
 /// neighborhood saved again, standing for an edit to the destination) it
 /// starts the game thread afresh, and records that: a second resume makes
-/// the same arrival as the first.
+/// the same arrival as the first. The game's instance lists are not the
+/// game thread's inputs, and every resume keeps them.
 #[test]
 fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
     let Some(root) = install() else {
@@ -820,6 +821,9 @@ fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
     let mortimer_guid = nh.family_in(5).unwrap().1.members[0];
 
     let mut goth = enter_lot(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+    // A list the game made on the home lot (object 6's type).
+    let listed = goth.world().objects[&6].guid;
+    goth.hold_instance_lists(&[listed]);
     step_strict(&mut goth, 5, "goth home before the trip");
     let req = TravelRequest::vacation(
         40,
@@ -830,6 +834,7 @@ fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
     );
     let departed = depart_to_destination(&root, &store, "UserData", &mut goth, &req).unwrap();
     let left = departed.destination_lot;
+    assert!(left.world().instances.contains_key(&listed));
 
     let stored = store.load_neighborhood("UserData").unwrap().unwrap();
     store.save_neighborhood("UserData", &stored).unwrap();
@@ -838,6 +843,14 @@ fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
         first.destination_lot.world().crt_rng,
         left.world().crt_rng,
         "the leg's C runtime stream is not used after a later commit"
+    );
+    assert!(
+        first
+            .destination_lot
+            .world()
+            .instances
+            .contains_key(&listed),
+        "the game's instance lists are kept after a later commit"
     );
 
     let second = resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
@@ -849,6 +862,13 @@ fn a_resume_after_a_later_commit_starts_the_game_thread_afresh() {
         second.destination_lot.world().hash(),
         first.destination_lot.world().hash(),
         "a later resume makes the first resume's arrival"
+    );
+    assert!(
+        second
+            .destination_lot
+            .world()
+            .instances
+            .contains_key(&listed)
     );
 }
 
