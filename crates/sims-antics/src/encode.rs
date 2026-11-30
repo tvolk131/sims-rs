@@ -186,6 +186,13 @@ pub fn encode_string_table(chunk: &StringTableChunk) -> Result<Vec<u8>> {
                     "MacResource count {count} collides with versioned STR# header word"
                 )));
             }
+            // The original's loader reads the big-endian count signed: 0 or below is
+            // an empty table (`sims_formats::strings::StringTable::parse_chunk`).
+            if count > 0x7fff {
+                return Err(Error::new(format!(
+                    "MacResource count {count} reads as an empty table: at most 32767 strings"
+                )));
+            }
             out.extend_from_slice(&count.to_be_bytes());
         }
     }

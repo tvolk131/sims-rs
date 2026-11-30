@@ -552,6 +552,10 @@ pub struct StringsDecl {
     pub span: Span,
     pub id: u16,
     pub label: Option<String>,
+    /// `#[mac_resource]`: the table is written as a classic Mac resource (a big-endian
+    /// count, then each text with a length byte) in a chunk without flag 0x10, as some
+    /// original objects hold one. `sims-vm` does not read such a table.
+    pub mac_resource: Option<Span>,
     pub entries: Vec<(Span, String, String)>,
 }
 
@@ -720,6 +724,9 @@ pub enum V2Stmt {
         target: V2Expr,
         op: V2AssignOp,
         value: V2Expr,
+        /// `#[pad4(0xNN)]`: the assignment's Expression node keeps operand byte 4 (`0xNN`),
+        /// which no primitive reads. Lowered as `.air` `expr(a := b) pad 0xNN;`.
+        pad4: Option<u8>,
     },
     WithLock {
         span: Span,

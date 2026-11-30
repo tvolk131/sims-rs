@@ -43,6 +43,10 @@ pub struct StrDecl {
     pub span: Span,
     pub id: u16,
     pub label: String,
+    /// `mac_resource`: the table is a classic Mac resource (a big-endian count, then each
+    /// string with a length byte) in a chunk without flag 0x10, whose header the loader
+    /// byte-swaps. Written byte for byte as the original holds it; `sims-vm` does not read it.
+    pub mac_resource: bool,
     pub entries: Vec<StrEntryDecl>,
 }
 

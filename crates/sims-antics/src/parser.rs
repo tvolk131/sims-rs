@@ -364,6 +364,11 @@ impl Parser {
         } else {
             format!("STR_{id}")
         };
+        let mac_resource =
+            matches!(&self.peek().kind, TokenKind::Ident(word) if word == "mac_resource");
+        if mac_resource {
+            self.bump();
+        }
         let mut entries = Vec::new();
         if self.eat(&TokenKind::LBrace) {
             while !self.eat(&TokenKind::RBrace) {
@@ -414,6 +419,7 @@ impl Parser {
             span,
             id,
             label,
+            mac_resource,
             entries,
         })
     }

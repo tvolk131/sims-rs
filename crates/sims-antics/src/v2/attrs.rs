@@ -62,6 +62,10 @@ pub(crate) struct ItemAttrs {
     pub temp: Option<(Span, u8)>,
     /// `#[addr(N)]` or `#[bcon(T, E)]`: an encoded constant operand address.
     pub address: Option<(Span, u16)>,
+    /// `#[mac_resource]` on a `strings` table: written as a classic Mac resource.
+    pub mac_resource: Option<Span>,
+    /// `#[pad4(0xNN)]` on an assignment: its Expression node's operand byte 4.
+    pub pad4: Option<(Span, u8)>,
 }
 
 /// Number of shared per-thread SimAntics temporaries (`temp[0..=7]`).
@@ -151,6 +155,12 @@ impl ItemAttrs {
                 }
                 set_once(&mut self.inline, span, span, "#[inline]")?;
             }
+            "mac_resource" => {
+                if args.is_some() {
+                    return Err(Error::at(span, "'#[mac_resource]' takes no arguments"));
+                }
+                set_once(&mut self.mac_resource, span, span, "#[mac_resource]")?;
+            }
             "id" | "guard_id" => {
                 let args = needs_args(args)?;
                 let arg = single_positional(span, &name, args)?;
@@ -201,6 +211,22 @@ impl ItemAttrs {
                 let t = arg_temp(&arg, "parameter")?;
                 set_once(&mut self.temp, span, (arg.span, t), "#[temp]")?;
             }
+            "pad4" => {
+                let arg = single_positional(span, &name, needs_args(args)?)?;
+                let byte = match arg.value {
+                    AttrValue::Int(v) => u8::try_from(v).map_err(|_| {
+                        Error::at(arg.span, format!("pad4 {v} out of range 0..=255"))
+                    })?,
+                    _ => return Err(Error::at(arg.span, "'#[pad4(N)]' takes an integer")),
+                };
+                if byte == 0 {
+                    return Err(Error::at(
+                        arg.span,
+                        "'#[pad4(0)]' changes nothing: an Expression's byte 4 already holds 0x00",
+                    ));
+                }
+                set_once(&mut self.pad4, span, (arg.span, byte), "#[pad4]")?;
+            }
             "addr" => {
                 let arg = single_positional(span, &name, needs_args(args)?)?;
                 let AttrValue::Int(v) = arg.value else {
@@ -241,7 +267,7 @@ impl ItemAttrs {
                 return Err(Error::at(
                     span,
                     format!(
-                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, or bcon)"
+                        "unknown attribute '#[{other}]' (expected bhav, inline, id, guard_id, frame, context, ret, slot, temp, addr, bcon, or mac_resource)"
                     ),
                 ));
             }

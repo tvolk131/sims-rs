@@ -347,6 +347,22 @@ fn lower_object_with(
                     }
                 }
                 ObjectMember::Strings(st) => {
+                    if let Some(span) = st.mac_resource {
+                        if st.id == 301 {
+                            return Err(Error::at(
+                                span,
+                                "'#[mac_resource]' is not allowed on table 301: dialogs add their \
+                                 texts to it, so it is always written in the plain layout",
+                            ));
+                        }
+                        if st.entries.is_empty() {
+                            return Err(Error::at(
+                                span,
+                                "'#[mac_resource]' needs at least one entry: an empty classic \
+                                 table's count reads as a format word",
+                            ));
+                        }
+                    }
                     if strings.contains_key(&st.id) {
                         return Err(Error::at(
                             st.span,
@@ -1759,25 +1775,29 @@ fn lower_object_with(
     let mut emitted_301 = false;
     for (&str_id, st) in &env.strings {
         if str_id == 301 {
+            // A declared table is written even when it holds no text and no dialog adds one.
             emitted_301 = true;
-            if !dlg_table.entries.is_empty() {
-                let lbl = dlg_table
-                    .label
-                    .clone()
-                    .unwrap_or_else(|| format!("{}Strings_301", camel_label(&env.name)));
-                let _ = writeln!(air, "str 301 \"{}\" {{", escape_str(&lbl));
-                for (_, ename, text) in &dlg_table.entries {
-                    let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
-                }
-                air.push_str("}\n\n");
+            let lbl = dlg_table
+                .label
+                .clone()
+                .unwrap_or_else(|| format!("{}Strings_301", camel_label(&env.name)));
+            let _ = writeln!(air, "str 301 \"{}\" {{", escape_str(&lbl));
+            for (_, ename, text) in &dlg_table.entries {
+                let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
             }
+            air.push_str("}\n\n");
             continue;
         }
         let lbl = st
             .label
             .clone()
             .unwrap_or_else(|| format!("{}Strings_{}", camel_label(&env.name), st.id));
-        let _ = writeln!(air, "str {} \"{}\" {{", st.id, escape_str(&lbl));
+        let form = if st.mac_resource.is_some() {
+            " mac_resource"
+        } else {
+            ""
+        };
+        let _ = writeln!(air, "str {} \"{}\"{form} {{", st.id, escape_str(&lbl));
         for (_, ename, text) in &st.entries {
             let _ = writeln!(air, "    {ename} = \"{}\",", escape_str(text));
         }

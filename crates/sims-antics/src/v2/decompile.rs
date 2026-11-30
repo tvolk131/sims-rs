@@ -338,6 +338,8 @@ pub fn decompile_iff_to_v2_report(
                 // A block given its header may be all its callers were missing (a caller is
                 // proven only with its callees), so such a round lowers nothing else.
                 let mut changed = false;
+                plan.callee_inherit_dropped.clear();
+                plan.inherit_dropped_this_round.clear();
                 for &id in &unproven {
                     changed |= plan.add_frame(&model, id);
                 }
@@ -351,6 +353,7 @@ pub fn decompile_iff_to_v2_report(
                             || plan.keep_temps_raw(id, &generated)
                             || plan.fix_locals(id)
                             || plan.unmerge(id, &generated)
+                            || plan.drop_callee_inherit(&model, id, &unproven)
                             || plan.drop_wave3(id, &generated)
                             || plan.drop_wave2(id, &generated)
                             || plan.name_builtin_locals_only(id, &generated)
@@ -3554,6 +3557,9 @@ struct BconModel {
 struct StringsModel {
     id: u16,
     label: String,
+    /// The table is a classic Mac resource the build writes back byte for byte
+    /// (`#[mac_resource]`, [`mac_string_table`]).
+    mac_resource: bool,
     /// Entry name -> text (the table's US English entries, in order).
     entries: Vec<(String, String)>,
 }
@@ -5701,17 +5707,22 @@ fn strings_models(iff: &Iff, trees: &[TreeModel]) -> (Vec<StringsModel>, Vec<(u1
         if !iff.chunks.iter().any(|c| &c.tag == b"STR#" && c.id == id) {
             continue;
         }
-        let texts = match plain_string_table(iff, b"STR#", id) {
-            Ok((_, texts)) => texts,
-            Err(why) => {
-                skipped.push((id, why.to_owned()));
-                continue;
-            }
+        let (texts, mac_resource) = match plain_string_table(iff, b"STR#", id) {
+            Ok((_, texts)) => (
+                texts
+                    .iter()
+                    .map(|t| sims_formats::strings::decode_verbatim(t, 1))
+                    .collect::<Vec<String>>(),
+                false,
+            ),
+            Err(why) => match mac_string_table(iff, id) {
+                Some(texts) => (texts, true),
+                None => {
+                    skipped.push((id, why.to_owned()));
+                    continue;
+                }
+            },
         };
-        let texts: Vec<String> = texts
-            .iter()
-            .map(|t| sims_formats::strings::decode_verbatim(t, 1))
-            .collect();
         // A v2 literal spells no other control character, and the table encoder takes no NUL.
         let spellable = |t: &String| {
             !t.chars()
@@ -5737,6 +5748,7 @@ fn strings_models(iff: &Iff, trees: &[TreeModel]) -> (Vec<StringsModel>, Vec<(u1
         out.push(StringsModel {
             id,
             label: chunk.label.trim().to_owned(),
+            mac_resource,
             entries,
         });
     }
@@ -5798,6 +5810,54 @@ fn plain_string_table<'a>(
         .map(|n| table.entries[n].raw_text.clone())
         .collect();
     Ok((chunk, texts))
+}
+
+/// The texts of `STR#` `id` when it is a classic Mac resource that a `#[mac_resource]`
+/// table writes back byte for byte, else None. The original's loader byte-swaps the header
+/// of a resource without flag 0x10 and reads the rest its own way (`sims-vm`
+/// `unported_strings`); a rebuilt table of the same bytes and flags reads the same, however
+/// that is. So the chunk must be the one the map names, not deleted, with flags 0 in its
+/// header and in the map, and the table built from its texts must be its exact bytes
+/// (each text spelled back to the same bytes, no byte after the last). Never table 301:
+/// dialogs add their texts to it, so v2 writes it in the plain layout only.
+fn mac_string_table(iff: &Iff, id: u16) -> Option<Vec<String>> {
+    if id == 301 {
+        return None;
+    }
+    let mut chunks = iff
+        .chunks
+        .iter()
+        .filter(|c| &c.tag == b"STR#" && c.id == id);
+    let (Some(chunk), None) = (chunks.next(), chunks.next()) else {
+        return None;
+    };
+    if chunk.flags != 0
+        || iff.resource_flags(chunk) != 0
+        || iff.map_error().is_some()
+        || !iff
+            .get(b"STR#", id)
+            .is_some_and(|c| c.offset == chunk.offset)
+    {
+        return None;
+    }
+    let data = iff.data(chunk);
+    let table = StringTable::parse(data).ok()?;
+    if table.format != sims_formats::strings::Format::MacResource {
+        return None;
+    }
+    let texts: Vec<String> = table
+        .entries
+        .iter()
+        .map(|e| sims_formats::strings::decode_verbatim(&e.raw_text, 1))
+        .collect();
+    let rebuilt = crate::ir::StringTableChunk::new(
+        *b"STR#",
+        id,
+        chunk.label.trim(),
+        crate::ir::StringFormat::MacResource,
+        texts.iter().map(crate::ir::StringEntry::english).collect(),
+    );
+    (crate::encode::encode_string_table(&rebuilt).ok()? == data).then_some(texts)
 }
 
 /// A `strings` entry name from its text: its first words in snake case, else `s<N>`
@@ -6904,6 +6964,61 @@ fn std_global_table() -> &'static BTreeMap<u16, StdGlobal> {
     })
 }
 
+/// Whether `text` is one comparison of two operands (`a op b`, nothing else at the top level),
+/// the form `expr(.., pad4:)` takes.
+fn is_plain_compare(text: &str) -> bool {
+    let mut parts = Vec::new();
+    let (mut depth, mut start) = (0i32, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ' ' if depth == 0 => {
+                parts.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    matches!(
+        parts.as_slice(),
+        [a, op, b] if !a.is_empty()
+            && !b.is_empty()
+            && !a.starts_with('!')
+            && matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "flag_test")
+    )
+}
+
+/// The operand byte 4 an Expression's pad clause writes: the only byte of an Expression the VM
+/// never reads (`canonicalize_primitive_operands`), so `pad 0xNN` fills it alone.
+fn expression_pad_byte(pad: &crate::ast::OperandPad) -> Option<u8> {
+    match pad {
+        crate::ast::OperandPad::Fill(v) => Some(*v),
+        crate::ast::OperandPad::Bytes(bytes) => match bytes.as_slice() {
+            [(4, v)] => Some(*v),
+            _ => None,
+        },
+    }
+    .filter(|&v| v != 0)
+}
+
+/// Whether `text` is one assignment `#[pad4]` takes (`target op value;` with a cell target):
+/// not a method call, and not a bare name, which is a local or `stack_obj` (`#[pad4]` refuses
+/// both).
+fn pads_as_cell_assignment(text: &str) -> bool {
+    let mut parts = text.splitn(3, ' ');
+    let (Some(target), Some(op), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    matches!(
+        op,
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear"
+    ) && !target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Whether `text` has a space outside brackets: a binary expression, which `!` must
 /// parenthesize.
 fn has_top_level_space(text: &str) -> bool {
@@ -7171,6 +7286,21 @@ struct Plan {
     /// Inherit trees [`Self::drop_inherit`] took out: a new order or context tries them
     /// again, as it does the extras.
     inherit_dropped: BTreeSet<u16>,
+    /// Callees [`Self::drop_callee_inherit`] took the context of in the current check round.
+    /// A second caller of one of them failed with the same build, while the callee was still
+    /// inherit, so it waits for the next round too instead of giving up its own spellings.
+    /// Cleared at the start of each check round.
+    callee_inherit_dropped: BTreeSet<u16>,
+    /// Trees [`Self::drop_inherit`] took the context of in the current check round, by any
+    /// step (a callee's own ladder too): a caller checked with one of them still inherit
+    /// waits for the next build. Cleared with [`Self::callee_inherit_dropped`].
+    inherit_dropped_this_round: BTreeSet<u16>,
+    /// Caller -> the callees [`Self::drop_callee_inherit`] took the context of for it. The
+    /// step is tried once per caller: a caller still not proven a round later gives them
+    /// their context back (once, [`Self::callee_inherit_restored`]) before stepping down.
+    callee_drops: BTreeMap<u16, BTreeSet<u16>>,
+    /// Callers whose callees [`Self::drop_callee_inherit`] gave their context back.
+    callee_inherit_restored: BTreeSet<u16>,
     /// Tree ID -> the level at which its branch order was last swapped (see
     /// [`Plan::other_order`]).
     swapped: BTreeMap<u16, Level>,
@@ -7339,6 +7469,10 @@ impl Plan {
             raw_bcons_numbered: BTreeSet::new(),
             inherit,
             inherit_dropped: BTreeSet::new(),
+            callee_inherit_dropped: BTreeSet::new(),
+            inherit_dropped_this_round: BTreeSet::new(),
+            callee_drops: BTreeMap::new(),
+            callee_inherit_restored: BTreeSet::new(),
             swapped: BTreeMap::new(),
             locals: BTreeMap::new(),
             unmerged: BTreeSet::new(),
@@ -7625,9 +7759,84 @@ impl Plan {
     /// inherit. Tried before its other extras: a callee the closure made inherit may depend
     /// on the context, and its other idioms may still hold in its own.
     fn drop_inherit(&mut self, model: &Model, id: u16) -> bool {
-        model.tree(id).is_some_and(|t| self.inherits(t))
+        let dropped = model.tree(id).is_some_and(|t| self.inherits(t))
             && self.inherit.remove(&id)
-            && self.inherit_dropped.insert(id)
+            && self.inherit_dropped.insert(id);
+        if dropped {
+            self.inherit_dropped_this_round.insert(id);
+        }
+        dropped
+    }
+
+    /// Writes the trees `id` calls in their own context from now on, when the last round
+    /// wrote one inherit. Tried before `id` gives up its own spellings: a callee's context
+    /// changes how it is lowered, which a caller is proven with (a caller is checked with its
+    /// callees), so a caller that is not proven may be missing only that. The callees keep
+    /// their other extras; each may still drop more on its own.
+    ///
+    /// Also `true` when a callee's context was already taken in this check round, by another
+    /// caller's step ([`Self::callee_inherit_dropped`]) or by the callee's own ladder
+    /// ([`Self::inherit_dropped_this_round`]): `id` was checked with the callee inherit, so
+    /// it waits for the build without it before stepping further down. Only the first case
+    /// makes the callee one `id` may give the context back to.
+    ///
+    /// Tried once per caller. When `id` is still not proven a round later, the step did not
+    /// help it, and the callees' other callers may need their `inherit` (a caller in the
+    /// other context calls it raw without one): it gives back the context of each callee no
+    /// proven caller had taken it for, and `true` when it gave one back. After that, `false`.
+    ///
+    /// Strict mode only. A behavioral check compares neither node numbers nor frame storage,
+    /// so a callee's context seldom decides its caller's check there. Across the shipped
+    /// objects the step spared no behavioral lift a raw statement, and cost eleven of them
+    /// three each (the callee's callers in the other context, written raw).
+    fn drop_callee_inherit(&mut self, model: &Model, id: u16, unproven: &[u16]) -> bool {
+        if model.behavioral {
+            return false;
+        }
+        if let Some(dropped) = self.callee_drops.get(&id) {
+            if !self.callee_inherit_restored.insert(id) {
+                return false;
+            }
+            let mut restored = false;
+            for &callee in dropped {
+                let needed = self.callee_drops.iter().any(|(&caller, callees)| {
+                    caller != id && callees.contains(&callee) && !unproven.contains(&caller)
+                });
+                if !needed && self.inherit_dropped.remove(&callee) {
+                    self.inherit.insert(callee);
+                    restored = true;
+                }
+            }
+            return restored;
+        }
+        let Some(body) = model.tree(id).and_then(|t| t.body.as_ref()) else {
+            return false;
+        };
+        let mut callees = BTreeSet::new();
+        walk_stmts(body, &mut |s| {
+            if let Some((callee, _)) = stmt_call(s)
+                && callee != id
+            {
+                callees.insert(callee);
+            }
+        });
+        let mut dropped = BTreeSet::new();
+        let mut waits = false;
+        for callee in callees {
+            if self.drop_inherit(model, callee) {
+                self.callee_inherit_dropped.insert(callee);
+                dropped.insert(callee);
+            } else if self.callee_inherit_dropped.contains(&callee) {
+                dropped.insert(callee);
+            } else if self.inherit_dropped_this_round.contains(&callee) {
+                waits = true;
+            }
+        }
+        if !dropped.is_empty() {
+            self.callee_drops.insert(id, dropped);
+            return true;
+        }
+        waits
     }
 
     /// Gives tree `id` its extras, inherit included, another try.
@@ -8227,6 +8436,9 @@ impl Model {
                 out.line("");
             }
             for st in &self.strings {
+                if st.mac_resource {
+                    out.line("#[mac_resource]");
+                }
                 out.line(format!(
                     "strings {} \"{}\" {{",
                     st.id,
@@ -10520,7 +10732,10 @@ impl Translator<'_> {
                 }
                 Some(format!("{lhs} {op} {rhs};"))
             }
-            // An `expr(..)` written for its operand padding is the plain assignment.
+            // An `expr(..)` written for its operand padding is the plain assignment, or
+            // `#[pad4(0xNN)] a = b;` where the tree keeps its pads (strict mode, or a behavioral
+            // tree the pads make identical) and the target is a cell (`#[pad4]` refuses a local
+            // or `stack_obj`, which are bare names).
             Stmt::Primitive {
                 span,
                 prim,
@@ -10529,12 +10744,21 @@ impl Translator<'_> {
                 && let Some(op) = assign_op_of(code)
                 && self.extra() =>
             {
-                self.simple(&Stmt::Assign {
+                let plain = self.simple(&Stmt::Assign {
                     span: *span,
                     lhs: lhs.clone(),
                     op,
                     rhs: rhs.clone(),
-                })
+                })?;
+                if let PrimitiveCall::Padded { pad, .. } = prim
+                    && let Some(byte) = expression_pad_byte(pad)
+                    && self.wave3()
+                    && self.pads()
+                    && pads_as_cell_assignment(&plain)
+                {
+                    return Some(format!("#[pad4({byte:#04x})] {plain}"));
+                }
+                Some(plain)
             }
             Stmt::Return {
                 target: Target::ReturnTrue,
@@ -10731,7 +10955,9 @@ impl Translator<'_> {
                 pass_temps,
                 ..
             } => self.call(*id, args, *pass_temps),
-            // An `expr(..)` written for its operand padding is the plain comparison.
+            // An `expr(..)` written for its operand padding is the plain comparison, or
+            // `expr(a op b, pad4: 0xNN)` where the tree keeps its pads (strict mode, or a
+            // behavioral tree the pads make identical).
             Condition::Primitive { span, prim }
                 if let Some((lhs, code, rhs)) = expr_parts(prim)
                     && let Some(op) = compare_op_of(code) =>
@@ -10739,12 +10965,21 @@ impl Translator<'_> {
                 if !self.extra() {
                     return None;
                 }
-                self.cond(&Condition::Compare {
+                let plain = self.cond(&Condition::Compare {
                     span: *span,
                     lhs: lhs.clone(),
                     op,
                     rhs: rhs.clone(),
-                })
+                })?;
+                if let PrimitiveCall::Padded { pad, .. } = prim
+                    && is_plain_compare(&plain)
+                    && let Some(byte) = expression_pad_byte(pad)
+                    && self.wave3()
+                    && self.pads()
+                {
+                    return Some(format!("expr({plain}, pad4: {byte:#04x})"));
+                }
+                Some(plain)
             }
             Condition::Primitive { prim, .. } => self.prim_cond(prim),
             Condition::Not(inner) => {
@@ -12618,7 +12853,8 @@ object "Fable Lamp" {
             &[
                 "temp[0] = 3;",
                 "temp[1] += temp[0];",
-                "if !(temp[1] > 2) {",
+                // Strict mode keeps a padded comparison's byte 4.
+                "if !expr(temp[1] > 2, pad4: 0xff) {",
                 "notify_out_of_idle();",
             ],
         );
@@ -12835,6 +13071,105 @@ object "Fable Lamp" {
         assert!(!lifted.contains("raw {"), "{lifted}");
         has(&lifted, &["me.play_sound(5);"]);
         assert_eq!(lifted.matches("context = inherit").count(), 2, "{lifted}");
+    }
+
+    #[test]
+    fn a_caller_drops_its_callees_inherit_before_its_own_spellings() {
+        // 4300 runs in a Sim's context; 4301, called from it, and 4302, called from 4301,
+        // are inherit by the closure.
+        let iff = compile_source(
+            "object \"V2.10 Callee Context\" {
+    guid: 0x7E00_0290;
+    #[bhav(id = 4300)] fn ring(sim: Sim) {
+        raw {
+            my.motive[1] := 2;
+            if call 4301(temps) {
+                temp[0] := 1;
+            }
+        }
+    }
+    #[bhav(id = 4301)] fn chime() {
+        raw {
+            if call 4302(temps) {
+                temp[1] := 1;
+            }
+        }
+    }
+    #[bhav(id = 4302)] fn tone() {
+        raw {
+            play_sound(5);
+        }
+    }
+    #[bhav(id = 4303)] fn knell(sim: Sim) {
+        raw {
+            my.motive[2] := 3;
+            if call 4301(temps) {
+                temp[2] := 1;
+            }
+        }
+    }
+}",
+        );
+        let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
+        let inherits = |plan: &Plan, id: u16| plan.inherits(model.tree(id).expect("tree"));
+        let both = [4300, 4303];
+        // Round 1: 4300 and 4303 both fail.
+        let first_round = || {
+            let mut plan = Plan::initial(&model);
+            assert!(inherits(&plan, 4301) && inherits(&plan, 4302));
+            // Only the trees 4300 calls itself, and only their context.
+            assert!(plan.drop_callee_inherit(&model, 4300, &both));
+            assert!(!inherits(&plan, 4301));
+            assert!(inherits(&plan, 4302));
+            assert!(!plan.plain.contains(&4301));
+            // 4303 was checked with 4301 still inherit: it waits for the next build instead
+            // of stepping down to its own spellings.
+            assert!(plan.drop_callee_inherit(&model, 4303, &both));
+            // A tree calling no inherit tree has nothing to drop.
+            assert!(!plan.drop_callee_inherit(&model, 4302, &both));
+            plan.callee_inherit_dropped.clear();
+            plan.inherit_dropped_this_round.clear();
+            plan
+        };
+
+        // Round 2, both still fail: the step did not help, so 4301 gets its context back,
+        // once, and then each caller steps down.
+        let mut plan = first_round();
+        assert!(plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(inherits(&plan, 4301));
+        assert!(!plan.drop_callee_inherit(&model, 4303, &both));
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(inherits(&plan, 4301));
+
+        // Round 2, 4303 is proven: 4301 stays in its own context for it.
+        let mut plan = first_round();
+        assert!(!plan.drop_callee_inherit(&model, 4300, &[4300]));
+        assert!(!inherits(&plan, 4301));
+        // A new order gives the callee its context back (`retry_extras`).
+        plan.retry_extras(4301);
+        assert!(inherits(&plan, 4301));
+
+        // The callee's own ladder took its context first in the round: 4300 was checked with
+        // it inherit, so it waits a round, but has nothing of its own to give back later.
+        let mut plan = Plan::initial(&model);
+        assert!(plan.drop_inherit(&model, 4301));
+        assert!(plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(!plan.callee_drops.contains_key(&4300));
+        plan.callee_inherit_dropped.clear();
+        plan.inherit_dropped_this_round.clear();
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(!inherits(&plan, 4301));
+
+        // Behavioral mode never takes the step.
+        let options = DecompileV2Options {
+            validate: true,
+            behavioral: true,
+            ..DecompileV2Options::default()
+        };
+        let model = Model::build(&iff, &options).expect("model");
+        let mut plan = Plan::initial(&model);
+        assert!(!plan.drop_callee_inherit(&model, 4300, &both));
+        assert!(plan.inherits(model.tree(4301).expect("tree")));
     }
 
     #[test]

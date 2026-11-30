@@ -117,7 +117,8 @@ fn identical_arms_keep_their_nodes_with_keep_layout() {
 
 /// A tree whose nodes are out of the compiler's order (so its lift is pinned with
 /// `node_order`) that stores to and reads two locals, ending with a padded read of
-/// `local[1]` that stays raw and keeps the locals by number.
+/// `local[1]` that stays raw and keeps the locals by number (a padded `stack_obj` store:
+/// `#[pad4]` takes only a cell target).
 fn shuffled_locals_tree(id: u16, name: &str, padded_read: bool) -> String {
     shuffled_locals_tree_with(id, name, padded_read, true)
 }
@@ -134,7 +135,7 @@ fn shuffled_locals_tree_with(id: u16, name: &str, padded_read: bool, tail: bool)
     let (n2, n9) = if tail {
         (
             "@n9",
-            "\n            @n9: expr(my.attr[1] := local[1]) pad 0xfe -> true: true, false: error;",
+            "\n            @n9: expr(stack_obj := local[1]) pad 0xfe -> true: true, false: error;",
         )
     } else {
         ("true", "")

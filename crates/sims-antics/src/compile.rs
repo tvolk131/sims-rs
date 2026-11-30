@@ -637,7 +637,12 @@ pub(crate) fn compile_object_from_manifest(
         chunks.push(ChunkData {
             tag: *b"STR#",
             id: str_chunk.id,
-            flags: IFF_CONVERTED_FLAG,
+            // A classic Mac table keeps its resource's big-endian header: no flag 0x10.
+            flags: if str_chunk.format == StringFormat::MacResource {
+                0
+            } else {
+                IFF_CONVERTED_FLAG
+            },
             label: str_chunk.label.clone(),
             data: encode_string_table(str_chunk)?,
         });

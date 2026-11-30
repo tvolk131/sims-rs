@@ -116,6 +116,14 @@ impl<'a> TreeLowerer<'a> {
                 target,
                 op,
                 value,
+                pad4: Some(byte),
+            } => self.lower_padded_assign(*span, target, *op, value, *byte),
+            V2Stmt::Assign {
+                span,
+                target,
+                op,
+                value,
+                pad4: None,
             } => {
                 self.reject_read_only_sim_slot(target)?;
                 let lval = self.resolve_lvalue(target)?;
@@ -1242,6 +1250,59 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// `#[pad4(0xNN)] a = b;`: the assignment as one Expression node whose operand byte 4
+    /// holds `0xNN` (`.air` `expr(a := b) pad 0xNN;`). No primitive reads that byte, so it
+    /// changes nothing the assignment does; a tree lifted from a shipped object keeps it to
+    /// encode byte for byte. The assignment must lower to that one node: a value that needs
+    /// nodes of its own (a call, a sum into another cell) or a target that does (a foreign
+    /// object's cell) is refused, as is a local variable or `stack_obj`, whose writes the
+    /// lowering tracks by the plain spelling.
+    fn lower_padded_assign(
+        &mut self,
+        span: Span,
+        target: &V2Expr,
+        op: V2AssignOp,
+        value: &V2Expr,
+        byte: u8,
+    ) -> Result<()> {
+        let mark = self.em.mark();
+        self.lower_stmt(&V2Stmt::Assign {
+            span,
+            target: target.clone(),
+            op,
+            value: value.clone(),
+            pad4: None,
+        })?;
+        let written = self.em.split_off(mark);
+        let mut lines = written.lines().map(str::trim);
+        let line = match (lines.next(), lines.next()) {
+            (Some(line), None) => line,
+            _ => {
+                return Err(Error::at(
+                    span,
+                    "'#[pad4]' pads one Expression node: this assignment needs more than one \
+                     (put a computed value or a foreign object's cell in a 'let' first)",
+                ));
+            }
+        };
+        let body = line.strip_suffix(';').unwrap_or(line);
+        match air_assign_target(body) {
+            Some(lhs) if mir::is_ident(lhs) => Err(Error::at(
+                target.span(),
+                "'#[pad4]' takes a cell target (an attribute, data word, temp or parameter), \
+                 not a local variable or 'stack_obj'",
+            )),
+            Some(_) => {
+                self.line(format!("expr({body}) pad {byte:#04x};"));
+                Ok(())
+            }
+            None => Err(Error::at(
+                span,
+                "'#[pad4]' pads one Expression node: this assignment does not lower to one",
+            )),
+        }
+    }
+
     /// Counted `for` loops. The VM's `inc_lt` / `dec_gt` step the cursor with i16 wrap-around and
     /// then compare, so a range whose adjusted bounds stay inside i16 lowers to one node per
     /// iteration:
@@ -2348,6 +2409,14 @@ impl<'a> TreeLowerer<'a> {
                             if fname == "set_dynamic_sprite" {
                                 return self.lower_set_dynamic_sprite(args, *span);
                             }
+                            // `expr(a > b, pad4: 0xNN);`: the padded comparison's node, both
+                            // exits on to the next statement (as `if expr(..) {}`).
+                            if fname == "expr" {
+                                let cmp = self.format_padded_compare(args, *span)?;
+                                self.line(format!("if {cmp} {{"));
+                                self.line("}".to_owned());
+                                return Ok(());
+                            }
                             if let Some(prim) = self.format_prim_builtin(fname, args, *span)? {
                                 if matches!(fname.as_str(), "inc_lt" | "dec_gt") {
                                     self.line(format!("if {prim} {{"));
@@ -2716,3 +2785,32 @@ const STMT_BUILTINS_BEFORE_HELPERS: &[&str] = &[
 
 /// Why an `if let Some(..) = ..` scrutinee is refused.
 const IF_LET_NEEDS_OPTION_TREE: &str = "'if let Some(v) = ..' needs a call to a tree returning 'Option<T>' with '#[ret(temp = N)]'; find_best_object, create_object, and run_functional bind with 'let Some(v) = .. else { .. }'";
+
+/// The target of a one-line `.air` assignment `target op value`, where `op` is one of
+/// [`mir::ASSIGN_OPS`] outside any bracket: `scope(22, 0) := 7` → `scope(22, 0)`. Unlike
+/// [`mir::classify`], which leaves a bracketed target to the optimizer as an unknown line, this
+/// accepts every target the assembler does. `None` when the line is not an assignment (a call,
+/// a comparison, a string).
+fn air_assign_target(body: &str) -> Option<&str> {
+    if body.contains('"') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (i, c) in body.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ' ' if depth == 0 => {
+                let rest = &body[i + 1..];
+                let op = rest.split(' ').next().unwrap_or("");
+                if mir::ASSIGN_OPS.contains(&op) && rest.len() > op.len() {
+                    let lhs = &body[..i];
+                    return (!lhs.is_empty()).then_some(lhs);
+                }
+                return None;
+            }
+            _ => {}
+        }
+    }
+    None
+}
