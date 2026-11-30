@@ -509,7 +509,7 @@ impl Clothes {
         let mut parts = vec![self.body.clone()];
         if !self.extra.is_empty() {
             parts.push((self.extra.clone(), String::new()));
-        } else if !unchosen(person) {
+        } else {
             parts.push((person.appearance[2].clone(), person.appearance[3].clone()));
         }
         parts.extend(self.hands.iter().cloned());
@@ -790,6 +790,24 @@ mod tests {
                 pair("swim_hl", "HAND=shl"),
                 pair("swim_hr", "HAND=shr"),
                 pair("saved_head", "HEAD-HEAD=sh"),
+                pair("saved_acc", ""),
+            ]
+        );
+
+        // Even when primary `appearance[0]` is blank, saved `appearance[2..4]`
+        // (`body_alt`) is preserved when no generated extra replaces it.
+        person.appearance[0].clear();
+        person.appearance[1].clear();
+        let mut rows_with_head = body_rows;
+        rows_with_head[2] = "default_head,HEAD-HEAD=dh".into();
+        assert_eq!(
+            without_extra.wear(&person, &rows_with_head).parts,
+            [
+                pair("swim_body", "BODY=sw"),
+                pair("saved_alt", "ALT=sa"),
+                pair("swim_hl", "HAND=shl"),
+                pair("swim_hr", "HAND=shr"),
+                pair("default_head", "HEAD-HEAD=dh"),
                 pair("saved_acc", ""),
             ]
         );

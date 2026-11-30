@@ -799,6 +799,7 @@ pub struct BoundSlotMeta {
 /// Persisted attachment metadata for one [`PersonOutfit`] (`Saved` format 15).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PersonOutfitMeta {
+    pub initialized: bool,
     pub next_attachment_order: u64,
     pub head: Option<BoundSlotMeta>,
     pub body: Option<BoundSlotMeta>,
@@ -841,6 +842,12 @@ pub struct PersonOutfit {
     pub last_dressed: [i32; 4],
     /// `[esi + 0xb2c..0xbc8]` cached workwear descriptors (`0x45ee5f`).
     pub workwear_cache: Option<WorkwearCache>,
+    /// Whether the simulation has initialized live attachment state for this
+    /// person (including deliberately empty state after `cTSPerson::Read`,
+    /// `GROWN` load skipping serialized attachments, `cTSPerson::Reset`, or
+    /// `cTSPerson::Dress`), independent of `last_dressed` and slot occupancy.
+    #[serde(skip)]
+    pub initialized: bool,
     /// Next monotonic attachment order assigned when binding a live slot.
     #[serde(skip)]
     pub next_attachment_order: u64,
@@ -859,6 +866,7 @@ impl PersonOutfit {
             accessories: Vec::new(),
             last_dressed: [-1; 4],
             workwear_cache: None,
+            initialized: false,
             next_attachment_order: 1,
         }
     }
@@ -881,6 +889,7 @@ impl PersonOutfit {
             })
         };
         PersonOutfitMeta {
+            initialized: self.initialized,
             next_attachment_order: self.next_attachment_order,
             head: slot_meta(&self.head),
             body: slot_meta(&self.body),
@@ -900,6 +909,7 @@ impl PersonOutfit {
 
     /// Restores attachment order and catalog metadata from `Saved` format 15.
     pub fn apply_meta(&mut self, meta: &PersonOutfitMeta) {
+        self.initialized = meta.initialized;
         self.next_attachment_order = meta.next_attachment_order.max(1);
         let apply_one = |slot: &mut Option<BoundSlot>, m: &Option<BoundSlotMeta>| {
             if let (Some(slot), Some(m)) = (slot.as_mut(), m.as_ref()) {

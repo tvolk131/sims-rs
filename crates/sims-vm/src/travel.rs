@@ -145,7 +145,12 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   Unlike the inputs, a resume after the neighborhood changed keeps
 ///   them. A version 8 trip's resume gives the arrival lot the lists its
 ///   own load makes, as before.
-const TRAVEL_ENVELOPE_VERSION: u32 = 9;
+/// - Version 10: the instance list types are followed by each traveler
+///   snapshot's live outfit attachment metadata (`PersonOutfitMeta`:
+///   `initialized`, attachment `order`, and canonical winning `catalog`) and
+///   `AvatarCaches::suit_catalogs`. A version 9 trip's resume keeps order 0
+///   and empty catalog maps, as before.
+const TRAVEL_ENVELOPE_VERSION: u32 = 10;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -172,6 +177,10 @@ const AVATAR_CACHES_ENVELOPE_VERSION: u32 = 8;
 /// The first envelope version that records the game's instance list types
 /// ([`PersistedTravelRecord::instance_types`]).
 const INSTANCE_LISTS_ENVELOPE_VERSION: u32 = 9;
+/// The first envelope version that records traveler live outfit metadata
+/// (`PersonOutfitMeta`) and runtime-loaded `.ndx` suit catalog locations
+/// (`AvatarCaches::suit_catalogs`).
+const OUTFIT_META_ENVELOPE_VERSION: u32 = 10;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1808,6 +1817,20 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= OUTFIT_META_ENVELOPE_VERSION {
+        let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
+            .departure_snapshots
+            .iter()
+            .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
+            .collect();
+        let suit_catalogs = record
+            .departure_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.avatar.as_ref().map(|avatar| &avatar.suit_catalogs));
+        let tail = postcard::to_allocvec(&(outfit_metas, suit_catalogs))
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -1883,6 +1906,51 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
         }
         record.instance_types = types.map(BTreeSet::from_iter);
         rest = after;
+    }
+    if version >= OUTFIT_META_ENVELOPE_VERSION {
+        let ((outfit_metas, suit_catalogs), after) = postcard::take_from_bytes::<(
+            Vec<Option<sims_sim::PersonOutfitMeta>>,
+            Option<BTreeMap<String, String>>,
+        )>(rest)
+        .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        if outfit_metas.len() != record.departure_snapshots.len() {
+            return Err(TravelError::SessionMismatch(
+                "corrupt travel envelope: outfit metadata count mismatch".into(),
+            ));
+        }
+        for (snap, meta) in record.departure_snapshots.iter_mut().zip(outfit_metas) {
+            match (&mut snap.outfit, meta) {
+                (Some(outfit), Some(meta)) => outfit.apply_meta(&meta),
+                (None, None) => {}
+                _ => {
+                    return Err(TravelError::SessionMismatch(
+                        "corrupt travel envelope: outfit metadata presence mismatch".into(),
+                    ));
+                }
+            }
+        }
+        match (
+            record
+                .departure_inputs
+                .as_mut()
+                .and_then(|inputs| inputs.avatar.as_mut()),
+            suit_catalogs,
+        ) {
+            (Some(avatar), Some(catalogs)) => avatar.suit_catalogs = catalogs,
+            (None, None) => {}
+            _ => {
+                return Err(TravelError::SessionMismatch(
+                    "corrupt travel envelope: avatar suit catalog metadata mismatch".into(),
+                ));
+            }
+        }
+        rest = after;
+    } else {
+        for snap in &mut record.departure_snapshots {
+            if let Some(outfit) = &mut snap.outfit {
+                outfit.next_attachment_order = outfit.next_attachment_order.max(1);
+            }
+        }
     }
     if !rest.is_empty() {
         return Err(TravelError::SessionMismatch(format!(
@@ -9065,6 +9133,24 @@ mod tests {
             leader_guid: 0x1001,
             travelers: vec![],
         };
+        let mut traveler_outfit = PersonOutfit::new();
+        traveler_outfit.initialized = true;
+        let acc_order = traveler_outfit.next_order();
+        let head_order = traveler_outfit.next_order();
+        traveler_outfit.accessories.push(sims_sim::BoundSlot {
+            suit: "hat_acc".into(),
+            texture: String::new(),
+            has_head: Some(true),
+            order: acc_order,
+            catalog: Some("gamedata/skins/hat.cmx".into()),
+        });
+        traveler_outfit.head = Some(sims_sim::BoundSlot {
+            suit: "head_swap".into(),
+            texture: "HEAD-HEAD=h".into(),
+            has_head: Some(true),
+            order: head_order,
+            catalog: Some("expansionpack/expansionpack.far/skins/head.cmx.bcf".into()),
+        });
         let record = PersistedTravelRecord {
             trip_id: 42,
             is_date: false,
@@ -9084,7 +9170,19 @@ mod tests {
                 home_family_members: vec![],
                 home_family_budget: 0,
             },
-            departure_snapshots: vec![],
+            departure_snapshots: vec![LiveTravelerSnapshot {
+                guid: 0x1001,
+                neighbor_id: 1,
+                is_household_member: true,
+                home_object_id: Some(10),
+                motives: [0.0; 16],
+                previous_motives: [0.0; 16],
+                person_data: Vec::new(),
+                accessories: Vec::new(),
+                outfit: Some(traveler_outfit.clone()),
+                made_outfits: None,
+                had_hotel_key_before_trip: false,
+            }],
             frozen_home_bytes: vec![],
             version: TRAVEL_ENVELOPE_VERSION,
             arrival: Some(ArrivalFamily::Solo),
@@ -9098,7 +9196,10 @@ mod tests {
                     skeletons: BTreeMap::from([("adult".to_owned(), Some("cat".to_owned()))]),
                     suits: BTreeMap::from([("suit".to_owned(), None)]),
                     suit_bones: BTreeMap::new(),
-                    suit_catalogs: BTreeMap::new(),
+                    suit_catalogs: BTreeMap::from([(
+                        "head_swap".to_owned(),
+                        "expansionpack/expansionpack.far/skins/head.cmx.bcf".to_owned(),
+                    )]),
                     added_suits: vec!["added".to_owned()],
                     suit_scan: Some(vec![]),
                 }),
@@ -9117,24 +9218,80 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 9u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 10u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 9);
+        assert_eq!(now.version, 10);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
         assert_eq!(now.departure_tail, Some(0x1001));
         assert_eq!(now.departure_inputs, record.departure_inputs);
         assert_eq!(now.instance_types, record.instance_types);
+        assert_eq!(
+            now.departure_snapshots[0].outfit.as_ref(),
+            Some(&traveler_outfit),
+            "version 10 envelope must preserve traveler attachment order, catalog, and initialized"
+        );
         // A trip resumed after a commit keeps no inputs, and so no avatar
-        // state, but keeps the game's instance list types.
+        // state, but keeps the game's instance list types and traveler outfit meta.
         let without = PersistedTravelRecord {
             departure_inputs: None,
             ..record.clone()
         };
         let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-        assert_eq!((none.version, none.departure_inputs), (9, None));
+        assert_eq!((none.version, none.departure_inputs), (10, None));
         assert_eq!(none.instance_types, record.instance_types);
+        assert_eq!(
+            none.departure_snapshots[0].outfit.as_ref(),
+            Some(&traveler_outfit)
+        );
+
+        // Version 9 has no outfit/catalog metadata tail after instance list types.
+        let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
+            .departure_snapshots
+            .iter()
+            .map(|snap| snap.outfit.as_ref().map(PersonOutfit::meta))
+            .collect();
+        let suit_catalogs = record
+            .departure_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.avatar.as_ref().map(|a| &a.suit_catalogs));
+        let meta_len = postcard::to_allocvec(&(outfit_metas, suit_catalogs))
+            .unwrap()
+            .len();
+        bytes.truncate(bytes.len() - meta_len);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 10 envelope without its outfit metadata tail is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&9u32.to_le_bytes());
+        let v9 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v9.version, 9);
+        assert_eq!(
+            v9.departure_snapshots[0]
+                .outfit
+                .as_ref()
+                .unwrap()
+                .head
+                .as_ref()
+                .unwrap()
+                .order,
+            0
+        );
+        assert!(
+            v9.departure_inputs
+                .as_ref()
+                .unwrap()
+                .avatar
+                .as_ref()
+                .unwrap()
+                .suit_catalogs
+                .is_empty()
+        );
+        // A version 9 trip written again (a resume) stays version 9.
+        assert_eq!(encode_travel_envelope(&v9).unwrap(), bytes);
+        let record = v9;
+
         // The types are written in key order, each once; anything else is
         // corrupt.
         let types_len = postcard::to_allocvec(&record.instance_types).unwrap().len();

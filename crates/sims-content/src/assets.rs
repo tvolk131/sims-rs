@@ -30,6 +30,21 @@ use std::sync::OnceLock;
 /// it adds its members too.
 pub const SOURCES: &[&str] = &[
     "GameData/Skins",
+    "GameData/cmx",
+    "GameData/cmx2",
+    "GameData/cmx3",
+    "GameData/cmx4",
+    "GameData/cmx5",
+    "GameData/cmx6",
+    "GameData/cmx7",
+    "GameData/cmx8",
+    "GameData/cmx9",
+    "GameData/cmx10",
+    "GameData/cmxpreview",
+    "GameData/People1",
+    "GameData/People2",
+    "GameData/Accessories1",
+    "GameData/Accessories2",
     "GameData/Animation",
     "GameData/Textures2",
     "GameData/Textures",
@@ -42,6 +57,7 @@ pub const SOURCES: &[&str] = &[
     "ExpansionPack6",
     "ExpansionPack7",
     "ExpansionShared",
+    "TemplateNPCs",
     "Downloads",
 ];
 
@@ -176,17 +192,70 @@ impl Assets {
     }
 
     /// Canonical install-relative location of `resource`
-    /// (`Resource::location(&self.root)`), matching `sims_content::People`
-    /// catalog locations.
+    /// (`Resource::canonical_location(&self.root)`), matching
+    /// `sims_content::People` catalog identities.
     pub fn location(&self, resource: &Resource) -> String {
-        resource.location(&self.root)
+        resource.canonical_location(&self.root)
     }
 
-    /// The exact scanned resource whose [`Assets::location`] equals `location`.
+    /// The exact scanned resource whose canonical location equals `location`.
     pub fn find_location(&self, location: &str) -> Option<&Resource> {
+        let want = crate::canonical_catalog_location(location);
         self.sources(location)
             .iter()
-            .find(|resource| resource.location(&self.root) == location)
+            .find(|resource| resource.canonical_location(&self.root) == want)
+    }
+
+    /// Reads the exact catalog resource identified by `location` (canonical or
+    /// mixed case, loose file or `<archive.far>/<member>`), checking scanned
+    /// [`Assets::SOURCES`] first and then resolving directly under the install
+    /// root for VM-mounted provider directories outside `SOURCES`.
+    pub fn read_location(&self, location: &str) -> Result<Vec<u8>, String> {
+        if let Some(resource) = self.find_location(location) {
+            return resource.read().map_err(|e| format!("{location}: {e}"));
+        }
+        let want = crate::canonical_catalog_location(location);
+        if self.root.as_os_str().is_empty() || want.is_empty() {
+            return Err(format!("catalog location {location:?} not found"));
+        }
+        let parts: Vec<&str> = want
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect();
+        if parts.is_empty() || parts.contains(&"..") {
+            return Err(format!("invalid catalog location {location:?}"));
+        }
+        // Check for an archive boundary (`<dir>/<name>.far/<member...>`).
+        if let Some(far_idx) = parts.iter().position(|p| p.ends_with(".far"))
+            && far_idx + 1 < parts.len()
+        {
+            let far_rel = parts[..=far_idx].join("/");
+            let member_want = parts[far_idx + 1..].join("/");
+            let far_path = resolve(&self.root, &far_rel)
+                .ok_or_else(|| format!("catalog archive {far_rel:?} not found for {location:?}"))?;
+            let members = far_members(&far_path)?;
+            let member = members
+                .into_iter()
+                .find(|m| crate::canonical_catalog_location(&m.name) == member_want)
+                .ok_or_else(|| format!("catalog member {location:?} not found in archive"))?;
+            let resource = Resource {
+                mount: 0,
+                path: far_path,
+                member: Some(member),
+                inline: None,
+            };
+            return resource.read().map_err(|e| format!("{location}: {e}"));
+        }
+        let rel = parts.join("/");
+        let path = resolve(&self.root, &rel)
+            .ok_or_else(|| format!("catalog location {location:?} not found"))?;
+        let resource = Resource {
+            mount: 0,
+            path,
+            member: None,
+            inline: None,
+        };
+        resource.read().map_err(|e| format!("{location}: {e}"))
     }
 
     /// The folder `resource` is in as the original sees it: its directory

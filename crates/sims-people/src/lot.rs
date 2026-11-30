@@ -3342,6 +3342,7 @@ mod tests {
             accessories: Vec::new(),
             last_dressed: [0, 0, 0, 0],
             workwear_cache: None,
+            initialized: true,
             next_attachment_order: 1,
         };
         let key = Key::of(100, written.clone(), &person, Some(&po));

@@ -325,6 +325,7 @@ impl Interpreter<'_> {
                 continue;
             };
             let mut outfit = sims_sim::PersonOutfit::new();
+            outfit.initialized = true;
             // 0x591acc / 0x591ad7 deserialize the saved head strings into the
             // live head slot BEFORE `0x591ae2` checks the `GROWN` flag, and
             // `0x591b01..0x591b53` compares those deserialized strings against

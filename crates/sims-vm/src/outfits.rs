@@ -1593,6 +1593,7 @@ pub(crate) fn dress_person(
         // `raw_suit` onto the primary body slot (`0x583559`) without touching
         // the head slot or calling `0x4eb0cc`.
         let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
+        outfit.initialized = true;
         if outfit.last_dressed[0] == i32::from(raw_suit) {
             world.person_outfits.insert(person_id, outfit);
             return Ok(());
@@ -1635,6 +1636,7 @@ pub(crate) fn dress_person(
     ];
 
     let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
+    outfit.initialized = true;
 
     // 0x58a2ed..0x58a333: when `force == false` and `[ebx + 0x1b0..0x1bc]`
     // match `(data[8], data[21], data[22], data[23])`, exit immediately.

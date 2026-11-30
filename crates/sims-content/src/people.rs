@@ -305,7 +305,8 @@ impl AvatarRegistry {
              suit_table: &mut SuitTable,
              head_bindings: &mut BTreeMap<String, Vec<String>>| {
                 if suits.insert(name.clone()) {
-                    eager_suit_catalogs.insert(name.clone(), location.to_owned());
+                    eager_suit_catalogs
+                        .insert(name.clone(), crate::canonical_catalog_location(location));
                     let key = encode_name(&name).unwrap_or_else(|| name.as_bytes().to_vec());
                     if !suit_table.contains(&key) {
                         suit_table.insert_name(key);

@@ -38,7 +38,7 @@ pub use catalog::{Catalog, Object};
 pub use error::Error;
 pub use file_table::SuitTable;
 pub use import_wardrobe::ImportWardrobe;
-pub use index::{Index, Member, Resource, far_members};
+pub use index::{Index, Member, Resource, canonical_catalog_location, far_members};
 pub use install::{Expansions, Install, Layout, Mount};
 pub use neighborhood::{House, Neighborhood, PENDING_IMPORT};
 pub use people::{

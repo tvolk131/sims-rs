@@ -1889,10 +1889,15 @@ fn costume_suits_and_empty_appearance_accessories_render_through_world_person_ou
             .iter()
             .find(|p| p.appearance == body_suit)
             .expect("body part still attached despite missing override texture");
-        let expected_fallback = assets.contains("Flesh.bmp").then(|| "Flesh".to_owned());
+        let expected_flesh = sims_people::appearance::builtin_material_rgba("Flesh").unwrap();
         assert_eq!(
-            body_part.texture_name, expected_fallback,
-            "missing matched override must follow 0x5d1486 Flesh/untextured fallback, not mesh default"
+            body_part.texture_name.as_deref(),
+            Some("Flesh"),
+            "missing matched override must fall back to built-in 0x5d1486/0x5d41db Flesh material"
+        );
+        assert_eq!(
+            body_part.texture.rgba, expected_flesh,
+            "missing matched override must use built-in Flesh diffuse color, not mesh default"
         );
     }
 

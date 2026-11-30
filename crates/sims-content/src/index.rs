@@ -19,6 +19,13 @@ pub struct Member {
     pub size: u64,
 }
 
+/// Normalizes an install-relative catalog location to ASCII lowercase with `/`
+/// separators so peers with differently cased filenames (e.g. `Custom.cmx` vs
+/// `custom.cmx`) agree identically on catalog identity.
+pub fn canonical_catalog_location(location: &str) -> String {
+    location.replace('\\', "/").to_ascii_lowercase()
+}
+
 /// One file, or one FAR archive member, under a mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resource {
@@ -65,6 +72,13 @@ impl Resource {
             Some(member) => format!("{path}/{}", member.name),
             None => path,
         }
+    }
+
+    /// Case- and separator-canonical install-relative location (ASCII
+    /// lowercase, `/` separators), suitable for deterministic co-op hashing,
+    /// persistence, and cross-case install lookup.
+    pub fn canonical_location(&self, root: &Path) -> String {
+        canonical_catalog_location(&self.location(root))
     }
 
     /// Whether this resource's bytes are held in memory rather than read from a

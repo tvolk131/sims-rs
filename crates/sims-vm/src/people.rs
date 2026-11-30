@@ -342,8 +342,10 @@ fn load_indexed_bcf_catalog_into(people: &People, loc: &str, reg: &mut RegistryM
         for (app_name, has_head) in catalog_heads {
             if !people.eager_suits.contains(app_name) && !reg.loaded_suits.contains_key(app_name) {
                 reg.loaded_suits.insert(app_name.clone(), Some(*has_head));
-                reg.loaded_suit_catalogs
-                    .insert(app_name.clone(), loc.to_owned());
+                reg.loaded_suit_catalogs.insert(
+                    app_name.clone(),
+                    sims_content::canonical_catalog_location(loc),
+                );
                 if let Some(bones) = catalog_bones.and_then(|m| m.get(app_name)) {
                     reg.loaded_suit_bones
                         .insert(app_name.clone(), bones.clone());
@@ -748,6 +750,7 @@ pub(crate) fn read_appearance_if_stale(
     //    `last_dressed` untouched for the immediately following `0x58a178(0)`).
     {
         let outfit = world.person_outfits.entry(id).or_default();
+        outfit.initialized = true;
         outfit.head = None;
         outfit.body = None;
         outfit.body_alt = None;

@@ -55,15 +55,17 @@ pub fn names_a_part(name: &str) -> bool {
 }
 
 /// Whether `outfit` holds authoritative live simulation attachment state rather
-/// than an undressed `PersonOutfit::new()` placeholder.
+/// than an uninitialized `PersonOutfit::new()` placeholder.
 ///
-/// A freshly constructed placeholder has all attachment slots empty (`head`,
-/// `body`, `body_alt`, `extra_left`, `extra_right`, `accessories`) AND
-/// `last_dressed == [-1; 4]`. Once `cTSPerson::Read` binds any slot (including
-/// accessory-only outfits) or `cTSPerson::Dress` runs (`last_dressed != [-1; 4]`),
-/// `World::person_outfits` is authoritative.
+/// Once the simulation initializes live attachments (`outfit.initialized`, set
+/// by `cTSPerson::Read`, `GROWN` load skipping serialized attachments,
+/// `cTSPerson::Reset`, `cTSPerson::Dress`, or live `ChangeSuit` updates), or
+/// when `last_dressed != [-1; 4]` or any non-empty slot is present (migrated or
+/// hand-built live outfits), `World::person_outfits` is authoritative — even if
+/// all slots are currently empty.
 pub fn person_outfit_is_authoritative(outfit: &PersonOutfit) -> bool {
-    outfit.last_dressed != [-1; 4]
+    outfit.initialized
+        || outfit.last_dressed != [-1; 4]
         || [
             outfit.body.as_ref(),
             outfit.body_alt.as_ref(),
@@ -178,6 +180,21 @@ impl Outfit {
         );
         self
     }
+
+    /// Preserves a saved person record's secondary body (`appearance[2..4]`,
+    /// inserted right after the primary body slot) and renderable
+    /// `accessories` when the fallback path built default clothes from body
+    /// strings because `appearance[0]` was empty.
+    pub fn with_saved_extras(mut self, person: &Person) -> Self {
+        if names_a_part(&person.appearance[2]) {
+            let at = usize::from(!self.parts.is_empty());
+            self.parts.insert(
+                at,
+                (person.appearance[2].clone(), person.appearance[3].clone()),
+            );
+        }
+        self.with_accessories(&person.accessories)
+    }
 }
 
 /// A body string's everyday appearance and its texture string: the part
@@ -216,10 +233,41 @@ pub struct Body {
     pub parts: Vec<Part>,
 }
 
-/// Native fallback texture name (`0x5d1486`: `s_Flesh_006d63bc`) tried when the
-/// single texture selected by `0x599955` (override if matched & non-empty, else
-/// mesh default) fails to load.
-const FALLBACK_TEXTURE: &str = "Flesh";
+/// Native fallback material name (`0x5d1486`: `s_Flesh_006d63bc`) selected
+/// when the texture chosen by `0x599955` fails to load.
+const FALLBACK_MATERIAL: &str = "Flesh";
+/// Native default material name (`0x5d1486`: `s_default_006c0a4c`) selected
+/// when a mesh has no texture name.
+const DEFAULT_MATERIAL: &str = "default";
+
+/// Case-sensitive built-in untextured materials resolved by `0x5d41db` before
+/// any bitmap resource lookup (`0x5cfeda`), returned as 8-bit RGBA diffuse
+/// albedo.
+pub fn builtin_material_rgba(name: &str) -> Option<[u8; 4]> {
+    let f = f32::from_bits;
+    let rgb = match name {
+        "red" => [1.0, 0.0, 0.0],
+        "blue" => [0.0, 0.0, 1.0],
+        "black" => [0.0, 0.0, 0.0],
+        "grey" | "gray" => [0.5, 0.5, 0.5],
+        "yellow" => [1.0, 1.0, 0.0],
+        "green" => [0.0, 1.0, 0.0],
+        "default" | "white" => [1.0, 1.0, 1.0],
+        "BeigeMatte" => [0.6, 0.6, 0.1],
+        "Jeans" => [f(0x3ea6_a6a7), f(0x3ef8_f8f9), f(0x3f33_b3b4)],
+        "Shoes" => [f(0x3de8_e8e9); 3],
+        "T-shirt" => [f(0x3f72_f2f3), f(0x3f65_e5e6), f(0x3f65_e5e6)],
+        "Flesh" => [f(0x3f75_f5f6), f(0x3f38_b8b9), f(0x3f2a_aaab)],
+        "Roof" => [0.4, f(0x3eb4_b4b5), f(0x3ea4_a4a5)],
+        _ => return None,
+    };
+    Some([
+        (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+        255,
+    ])
+}
 
 impl Body {
     /// Loads the skeleton named `skeleton` ([`load_skeleton`], such as
@@ -382,24 +430,38 @@ impl Body {
                         continue;
                     }
                 };
-                // 0x599955 picks one texture name: a matched non-empty override
-                // from 0x599e87, or else the mesh's own texture. Once chosen,
-                // 0x5d1486 looks up that name and falls back only to "Flesh"
-                // (never back to mesh.texture) before leaving the mesh untextured.
+                // 0x599955 picks one material/texture name: a matched non-empty
+                // override from 0x599e87, or else the mesh's own texture (when
+                // empty, 0x5d1486 selects built-in "default"). 0x5cfeda checks
+                // case-sensitive built-in materials (`0x5d41db`) BEFORE image
+                // lookup, and on a missing image 0x5d1486 falls back to
+                // built-in "Flesh" (never back to mesh.texture).
                 let selected_tex = texture_for(&binding.mesh, textures)
                     .or_else(|| (!mesh.texture.is_empty()).then(|| mesh.texture.clone()));
                 let (texture_name, texture) = match selected_tex {
-                    Some(t) => match load_texture(assets, &t) {
-                        Ok(tex) => (Some(t), tex),
-                        Err(e) => {
-                            warnings.push(e);
-                            match load_texture(assets, FALLBACK_TEXTURE) {
-                                Ok(tex) => (Some(FALLBACK_TEXTURE.to_owned()), tex),
-                                Err(_) => (None, Texture::solid([200, 200, 200, 255])),
+                    Some(t) => {
+                        if let Some(rgba) = builtin_material_rgba(&t) {
+                            (Some(t), Texture::solid(rgba))
+                        } else {
+                            match load_texture(assets, &t) {
+                                Ok(tex) => (Some(t), tex),
+                                Err(e) => {
+                                    warnings.push(e);
+                                    let flesh = builtin_material_rgba(FALLBACK_MATERIAL)
+                                        .expect("Flesh is a built-in material");
+                                    (Some(FALLBACK_MATERIAL.to_owned()), Texture::solid(flesh))
+                                }
                             }
                         }
-                    },
-                    None => (None, Texture::solid([200, 200, 200, 255])),
+                    }
+                    None => {
+                        let default_rgba = builtin_material_rgba(DEFAULT_MATERIAL)
+                            .expect("default is a built-in material");
+                        (
+                            Some(DEFAULT_MATERIAL.to_owned()),
+                            Texture::solid(default_rgba),
+                        )
+                    }
                 };
                 parts.push(Part {
                     appearance: name.to_owned(),
@@ -601,10 +663,8 @@ pub fn load_appearance_live(
     name: &str,
     catalog: Option<&str>,
 ) -> Result<Appearance, String> {
-    if let Some(loc) = catalog
-        && let Some(resource) = assets.find_location(loc)
-    {
-        let bytes = resource.read().map_err(|e| format!("{loc}: {e}"))?;
+    if let Some(loc) = catalog {
+        let bytes = assets.read_location(loc)?;
         return parse_vm_appearances(loc, &bytes)?
             .into_iter()
             .find(|a| a.name == name)
@@ -966,6 +1026,13 @@ mod tests {
             [("prop_item".to_owned(), String::new())]
         );
 
+        // Initialized empty live outfit (e.g. GROWN load or Read outfit whose
+        // only accessory was removed) stays authoritative.
+        let mut init_empty = sims_sim::PersonOutfit::new();
+        init_empty.initialized = true;
+        assert!(person_outfit_is_authoritative(&init_empty));
+        assert!(Outfit::from_person_outfit(&init_empty).parts.is_empty());
+
         // Dressed outfit with all slots unbound IS authoritative.
         let mut dressed_empty = sims_sim::PersonOutfit::new();
         dressed_empty.last_dressed = [0, 0, 0, 0];
@@ -995,6 +1062,7 @@ mod tests {
             ],
             last_dressed: [41, 0, 1, 2],
             workwear_cache: None,
+            initialized: true,
             next_attachment_order: 1,
         };
         let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
@@ -1232,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn lenient_missing_override_texture_tries_flesh_not_mesh_default() {
+    fn lenient_missing_override_texture_uses_builtin_flesh_and_default_materials() {
         let dir = ScratchInstall::new("tex_fallback");
         dir.write(
             "GameData/Skins/test-skeleton.cmx.bcf",
@@ -1240,88 +1308,101 @@ mod tests {
         );
         dir.write(
             "GameData/Skins/body.cmx",
-            &synthetic_cmx(&[("body_app", &[("ROOT", "xskin-b-ROOT-BODY")])]),
+            &synthetic_cmx(&[
+                ("body_app", &[("ROOT", "xskin-b-ROOT-BODY")]),
+                ("default_app", &[("ROOT", "xskin-d-ROOT-BODY")]),
+            ]),
         );
         dir.write(
             "GameData/Skins/xskin-b-ROOT-BODY.skn",
             &synthetic_skn("xskin-b-ROOT-BODY", "mesh_default", "ROOT", 0.0),
         );
         dir.write(
+            "GameData/Skins/xskin-d-ROOT-BODY.skn",
+            &synthetic_skn("xskin-d-ROOT-BODY", "default", "ROOT", 0.0),
+        );
+        dir.write(
             "GameData/Skins/mesh_default.bmp",
             &synthetic_bmp_rgb([10, 200, 10]),
         );
 
-        // 1. Without Flesh.bmp: matched missing override falls back to untextured
-        //    grey (NOT mesh_default); unmatched override uses mesh_default.
-        let assets_no_flesh = Assets::scan(&dir.0).unwrap();
+        // 1. With NO Flesh BMP on disk: matched missing override resolves the
+        //    case-sensitive built-in "Flesh" material (0x5d1486 -> 0x5d41db),
+        //    NOT mesh_default; unmatched override uses mesh_default.
+        let assets = Assets::scan(&dir.0).unwrap();
         let matched_missing = Outfit {
             parts: vec![("body_app".into(), "BODY=missing_override".into())],
         };
-        let (body, warnings) =
-            Body::load_lenient(&assets_no_flesh, "test", &matched_missing).unwrap();
+        let (body, warnings) = Body::load_lenient(&assets, "test", &matched_missing).unwrap();
         assert!(warnings.iter().any(|w| w.contains("missing_override")));
         assert_eq!(body.parts.len(), 1);
+        assert_eq!(body.parts[0].texture_name.as_deref(), Some("Flesh"));
         assert_eq!(
-            body.parts[0].texture_name, None,
-            "matched missing override must NOT fall back to mesh_default"
+            body.parts[0].texture.rgba,
+            builtin_material_rgba("Flesh").unwrap(),
+            "matched missing override must use built-in Flesh diffuse color, not mesh_default"
         );
 
         let unmatched = Outfit {
             parts: vec![("body_app".into(), "OTHER=missing_override".into())],
         };
         let (body_unmatched, warnings_unmatched) =
-            Body::load_lenient(&assets_no_flesh, "test", &unmatched).unwrap();
+            Body::load_lenient(&assets, "test", &unmatched).unwrap();
         assert!(warnings_unmatched.is_empty());
         assert_eq!(
             body_unmatched.parts[0].texture_name.as_deref(),
             Some("mesh_default")
         );
 
-        // 2. With Flesh.bmp present: 0x5d1486 falls back to "Flesh".
-        dir.write(
-            "GameData/Skins/Flesh.bmp",
-            &synthetic_bmp_rgb([210, 160, 130]),
-        );
-        let assets_with_flesh = Assets::scan(&dir.0).unwrap();
-        let (body_flesh, warnings_flesh) =
-            Body::load_lenient(&assets_with_flesh, "test", &matched_missing).unwrap();
-        assert!(
-            warnings_flesh
-                .iter()
-                .any(|w| w.contains("missing_override"))
-        );
+        // 2. Built-in "default" material resolves directly without BMP lookup.
+        let default_mat = Outfit {
+            parts: vec![("default_app".into(), String::new())],
+        };
+        let (body_def, warnings_def) = Body::load_lenient(&assets, "test", &default_mat).unwrap();
+        assert!(warnings_def.is_empty(), "{warnings_def:?}");
+        assert_eq!(body_def.parts[0].texture_name.as_deref(), Some("default"));
         assert_eq!(
-            body_flesh.parts[0].texture_name.as_deref(),
-            Some("Flesh"),
-            "0x5d1486 must fall back to Flesh when a matched override is missing"
+            body_def.parts[0].texture.rgba,
+            builtin_material_rgba("default").unwrap()
         );
+
+        // 3. Built-in "Flesh" material is case-sensitive ("flesh" is not built-in).
+        assert!(builtin_material_rgba("Flesh").is_some());
+        assert!(builtin_material_rgba("flesh").is_none());
     }
 
     #[test]
-    fn live_slot_honors_vm_catalog_identity_and_exact_case() {
+    fn live_slot_honors_vm_catalog_identity_exact_case_and_provider_folders() {
         let dir = ScratchInstall::new("catalog_id");
         dir.write(
             "GameData/Skins/test-skeleton.cmx.bcf",
             &synthetic_skeleton_bcf("test"),
         );
-        // Earlier folder defines `shared_suit` with mesh A; later folder defines
-        // `shared_suit` with mesh B.
+        // Earlier folder defines `shared_suit` with mesh A; `GameData/People1`
+        // defines mesh B; a custom provider directory outside `SOURCES` defines
+        // mesh C.
         dir.write(
             "GameData/Skins/cat_a.cmx",
             &synthetic_cmx(&[("shared_suit", &[("ROOT", "xskin-a-ROOT-BODY")])]),
         );
         dir.write(
-            "ExpansionPack/Skins/cat_b.cmx",
+            "GameData/People1/Cat_B.cmx",
             &synthetic_cmx(&[("shared_suit", &[("ROOT", "xskin-b-ROOT-BODY")])]),
         );
         dir.write(
-            "GameData/Skins/xskin-a-ROOT-BODY.skn",
-            &synthetic_skn("xskin-a-ROOT-BODY", "tex_a", "ROOT", 0.0),
+            "CustomProvider/Cat_C.cmx",
+            &synthetic_cmx(&[("shared_suit", &[("ROOT", "xskin-c-ROOT-BODY")])]),
         );
-        dir.write(
-            "GameData/Skins/xskin-b-ROOT-BODY.skn",
-            &synthetic_skn("xskin-b-ROOT-BODY", "tex_a", "ROOT", 0.0),
-        );
+        for mesh in [
+            "xskin-a-ROOT-BODY",
+            "xskin-b-ROOT-BODY",
+            "xskin-c-ROOT-BODY",
+        ] {
+            dir.write(
+                &format!("GameData/Skins/{mesh}.skn"),
+                &synthetic_skn(mesh, "tex_a", "ROOT", 0.0),
+            );
+        }
         dir.write(
             "GameData/Skins/tex_a.bmp",
             &synthetic_bmp_rgb([100, 150, 200]),
@@ -1334,19 +1415,35 @@ mod tests {
             "xskin-a-ROOT-BODY"
         );
 
-        // Live slot carrying VM's catalog identity picks `cat_b.cmx`.
+        // Live slot carrying canonical catalog identity in `GameData/People1`
+        // picks `Cat_B.cmx`.
         let mut po = sims_sim::PersonOutfit::new();
+        po.initialized = true;
         let order = po.next_order();
         po.body = Some(sims_sim::BoundSlot {
             suit: "shared_suit".into(),
             texture: String::new(),
             has_head: Some(false),
             order,
-            catalog: Some("ExpansionPack/Skins/cat_b.cmx".into()),
+            catalog: Some("gamedata/people1/cat_b.cmx".into()),
         });
-        let (body, warnings) = Body::load_lenient_live(&assets, "test", &po).unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(body.parts[0].mesh.name, "xskin-b-ROOT-BODY");
+        let (body_b, warnings_b) = Body::load_lenient_live(&assets, "test", &po).unwrap();
+        assert!(warnings_b.is_empty());
+        assert_eq!(body_b.parts[0].mesh.name, "xskin-b-ROOT-BODY");
+
+        // Live slot pointing to a VM-mounted provider folder outside `SOURCES`
+        // resolves directly via `Assets::read_location`.
+        po.body.as_mut().unwrap().catalog = Some("customprovider/cat_c.cmx".into());
+        let (body_c, warnings_c) = Body::load_lenient_live(&assets, "test", &po).unwrap();
+        assert!(warnings_c.is_empty());
+        assert_eq!(body_c.parts[0].mesh.name, "xskin-c-ROOT-BODY");
+
+        // A missing known catalog location fails explicitly rather than
+        // silently falling back to `cat_a.cmx`.
+        assert!(
+            load_appearance_live(&assets, "shared_suit", Some("missing/cat_missing.cmx")).is_err(),
+            "missing known catalog must report an error instead of falling back"
+        );
 
         // Exact-case live lookup without catalog refuses uppercase mismatch.
         assert!(load_appearance_live(&assets, "SHARED_SUIT", None).is_err());
@@ -1434,6 +1531,25 @@ mod tests {
             outfit.parts,
             [
                 pair("body_a", "BODY=btex"),
+                pair("hand_l", "HAND=hltex"),
+                pair("hand_r", "HAND=hrtex"),
+                pair("head_a", "HEAD-HEAD=htex"),
+                pair("attached_prop", "PROP=ptex"),
+            ]
+        );
+
+        // `with_saved_extras` preserves saved `body_alt` (`appearance[2..4]`)
+        // alongside accessories even when `appearance[0]` is empty.
+        let mut person = crate::person::tests::blank_person();
+        person.appearance[2] = "saved_alt".into();
+        person.appearance[3] = "ALT=sa".into();
+        person.accessories = accessories;
+        let outfit_with_alt = Outfit::from_body_strings(&strings).with_saved_extras(&person);
+        assert_eq!(
+            outfit_with_alt.parts,
+            [
+                pair("body_a", "BODY=btex"),
+                pair("saved_alt", "ALT=sa"),
                 pair("hand_l", "HAND=hltex"),
                 pair("hand_r", "HAND=hrtex"),
                 pair("head_a", "HEAD-HEAD=htex"),

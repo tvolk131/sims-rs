@@ -194,6 +194,7 @@ pub(crate) fn put_on(
         .accessories;
     dress(accessories, name.clone(), found);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
+        outfit.initialized = true;
         outfit.accessories.retain(|slot| slot.suit != name);
         if let Some((has_head, catalog)) = resolved {
             let order = outfit.next_order();
@@ -220,6 +221,7 @@ pub(crate) fn undress_person(world: &mut sims_sim::World, id: u16, name: &str) -
         .accessories;
     undress(accessories, name);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
+        outfit.initialized = true;
         outfit.accessories.retain(|slot| slot.suit != name);
     }
     Ok(())
