@@ -2839,6 +2839,16 @@ fn a_route_starting_forgets_a_stop_asked_before() {
     assert!(fx.world.stops_asked.is_empty());
 }
 
+#[test]
+fn a_route_starting_zeroes_animator_offset() {
+    // Starting a route (`0x589c85`) clears the animator's placement offset
+    // (`+0x8c..+0x94`, `0x589cde`, `0x589ced`, `0x589cf7`).
+    let mut fx = looking_at_the_lamp();
+    fx.world.animators.entry(SIM).or_insert(LOADED).offset = [40.0, -32.0, 2.0].map(F32::from_f32);
+    assert_eq!(turn(&mut fx).unwrap(), Status::Yielded);
+    assert_eq!(fx.world.animators[&SIM].offset, [F32::ZERO; 3]);
+}
+
 /// Look Towards started, then its route ended (+0x188 2) with the
 /// animator at the lamp's place facing 2, and the thread run again. The
 /// path's first leg is made to reach the lamp: the route's result moves

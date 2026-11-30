@@ -2661,6 +2661,8 @@ impl Interpreter<'_> {
         let mut a = world.animators.get(&id).cloned().unwrap_or(LOADED);
         a.position = own;
         a.destination = own;
+        // 0x589cde, 0x589ced, 0x589cf7: starting a route zeroes +0x8c..+0x94.
+        a.offset = [F32::ZERO; 3];
         let scale = (ONE.ext() * SCALE_UNIT.ext()).single().to_i32_truncate();
         set_datum(world, id, SCALE_WORD, scale as i16)?;
         a.arrival = 1;

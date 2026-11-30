@@ -33,16 +33,16 @@ use sims_sim::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Earliest [`Saved::encode`] layout version supported by the explicit forward
-/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 15`).
+/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 16`).
 pub const MIN_FORMAT: u32 = 6;
 
 /// The version of [`Saved::encode`]'s layout: the fields of [`Saved`],
 /// their order and their types (postcard is not self-describing). Bump it
 /// in the commit that changes any of them. The world inside is versioned
 /// by [`sims_sim::SNAPSHOT_FORMAT`], which is written too. Formats in
-/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=15`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
+/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=16`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
 /// are upgraded deterministically through [`SAVED_MIGRATIONS`]; older (`< 6`),
-/// future (`> 15`), or mismatched world-format saves are refused cleanly. Layout 2
+/// future (`> 16`), or mismatched world-format saves are refused cleanly. Layout 2
 /// keeps each pending dialog answer's bitmap ID ([`crate::Answer`]); layout 3
 /// kept the pre-resolved house view centre; layout 4 keeps the house file's saved
 /// floor rotation baseline (`HOUS 0` `camera_direction & 3`); layout 5
@@ -71,14 +71,16 @@ pub const MIN_FORMAT: u32 = 6;
 /// dialog answered and not yet read by its caller
 /// (`sims_sim::Dialogs::texts`); layout 15 keeps live outfit attachment order
 /// and winning catalog metadata (`PersonOutfitMeta`) plus runtime-loaded `.ndx`
-/// suit catalog locations (`World::loaded_indexed_suit_catalogs`).
+/// suit catalog locations (`World::loaded_indexed_suit_catalogs`); layout 16
+/// keeps non-zero stored animator placement offsets (`+0x8c..+0x94`,
+/// `Animator::offset`).
 ///
 /// **A new format also bumps `sims_net::PROTOCOL_VERSION`.** A co-op host
 /// sends the lot as a [`Saved`], so a joiner on an older format would
 /// reject it after the handshake; the protocol bump turns it away at the
 /// handshake with a message instead. The same holds for a change to what
 /// the co-op world fingerprint covers (`crate::coop`).
-pub const FORMAT: u32 = 15;
+pub const FORMAT: u32 = 16;
 
 /// Historical `Answers` layout in [`Saved`] format 6 (before `choices_after`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -833,9 +835,56 @@ fn migrate_v13_to_v14(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
     })
 }
 
+/// Historical [`Saved`] layout 15 (before format-16 `animator_offsets`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedV15 {
+    world: World,
+    ticks: u32,
+    start: u32,
+    answers: Answers,
+    fresh: BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: [u8; 32],
+    view_centre: Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: String,
+    character_names: BTreeMap<u32, String>,
+    lot_name: String,
+    lot_description: String,
+    deletion_epoch: u64,
+    generated_portrait_2002: BTreeSet<PortraitFile>,
+    made_portrait_head: BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: BTreeSet<u32>,
+    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: BTreeSet<u16>,
+    scratch_ptr_set_to_next: BTreeSet<u16>,
+    scratch_ptr_expression: BTreeSet<u16>,
+    scratch_ptr_arg_slot: BTreeSet<u16>,
+    runtime_added_suits: Vec<String>,
+    suit_scan_cache: Option<Vec<String>>,
+    special_panels: SpecialPanels,
+    special_panel_responses: VecDeque<SpecialPanelResponse>,
+    family_flags: Option<BTreeMap<i32, u32>>,
+    indicator_queues: sims_sim::IndicatorQueues,
+    trip_request: Option<sims_sim::TripRequest>,
+    trip_request_tail: Option<sims_sim::TripTail>,
+    highest_freed: u16,
+    dialog_texts: BTreeMap<u16, Vec<String>>,
+    loaded_indexed_suit_catalogs: BTreeMap<String, String>,
+    person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
+}
+
 fn migrate_v14_to_v15(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
     let v14: SavedV14 = decode_postcard_exact(record, 14, body)?;
-    let v15 = Saved {
+    let v15 = SavedV15 {
         world: v14.world,
         ticks: v14.ticks,
         start: v14.start,
@@ -883,6 +932,61 @@ fn migrate_v14_to_v15(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         record: record.to_owned(),
         from: 14,
         to: 15,
+        detail: error.to_string(),
+    })
+}
+
+fn migrate_v15_to_v16(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
+    let v15: SavedV15 = decode_postcard_exact(record, 15, body)?;
+    let v16 = Saved {
+        world: v15.world,
+        ticks: v15.ticks,
+        start: v15.start,
+        answers: v15.answers,
+        fresh: v15.fresh,
+        view_rotation: v15.view_rotation,
+        answered: v15.answered,
+        house: v15.house,
+        family: v15.family,
+        loaded: v15.loaded,
+        view_centre: v15.view_centre,
+        floor_rotation: v15.floor_rotation,
+        replay_view: v15.replay_view,
+        last_dialog_text: v15.last_dialog_text,
+        character_names: v15.character_names,
+        lot_name: v15.lot_name,
+        lot_description: v15.lot_description,
+        deletion_epoch: v15.deletion_epoch,
+        generated_portrait_2002: v15.generated_portrait_2002,
+        made_portrait_head: v15.made_portrait_head,
+        ambiguous_portraits: v15.ambiguous_portraits,
+        loaded_indexed_skeletons: v15.loaded_indexed_skeletons,
+        loaded_indexed_suits: v15.loaded_indexed_suits,
+        loaded_indexed_suit_bones: v15.loaded_indexed_suit_bones,
+        made_outfits: v15.made_outfits,
+        person_outfits: v15.person_outfits,
+        scratch_ptr_set: v15.scratch_ptr_set,
+        scratch_ptr_set_to_next: v15.scratch_ptr_set_to_next,
+        scratch_ptr_expression: v15.scratch_ptr_expression,
+        scratch_ptr_arg_slot: v15.scratch_ptr_arg_slot,
+        runtime_added_suits: v15.runtime_added_suits,
+        suit_scan_cache: v15.suit_scan_cache,
+        special_panels: v15.special_panels,
+        special_panel_responses: v15.special_panel_responses,
+        family_flags: v15.family_flags,
+        indicator_queues: v15.indicator_queues,
+        trip_request: v15.trip_request,
+        trip_request_tail: v15.trip_request_tail,
+        highest_freed: v15.highest_freed,
+        dialog_texts: v15.dialog_texts,
+        loaded_indexed_suit_catalogs: v15.loaded_indexed_suit_catalogs,
+        person_outfit_meta: v15.person_outfit_meta,
+        animator_offsets: None,
+    };
+    postcard::to_allocvec(&v16).map_err(|error| MigrationError::StepFailed {
+        record: record.to_owned(),
+        from: 15,
+        to: 16,
         detail: error.to_string(),
     })
 }
@@ -947,10 +1051,16 @@ static SAVED_STEPS: &[MigrationStep] = &[
         description: "add format-15 live outfit attachment order/catalog metadata and loaded_indexed_suit_catalogs",
         apply: migrate_v14_to_v15,
     },
+    MigrationStep {
+        from: 15,
+        to: 16,
+        description: "add format-16 stored animator placement offsets (+0x8c..+0x94)",
+        apply: migrate_v15_to_v16,
+    },
 ];
 
 /// Registered forward schema migration chain for [`Saved`] (`v6 -> v7 -> v8 -> v9 ->
-/// v10 -> v11 -> v12 -> v13 -> v14 -> v15`).
+/// v10 -> v11 -> v12 -> v13 -> v14 -> v15 -> v16`).
 ///
 /// Expects bytes framed with `[layout: u32 LE][postcard body]` (i.e. after
 /// verifying the 4-byte `world_format == sims_sim::SNAPSHOT_FORMAT` header).
@@ -1047,6 +1157,70 @@ pub struct Saved {
     /// attachment order / catalog metadata (`PersonOutfitMeta`).
     loaded_indexed_suit_catalogs: BTreeMap<String, String>,
     person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
+    /// Format 16 on: non-zero stored animator placement offsets (`+0x8c..+0x94`,
+    /// `Animator::offset`), omitted from [`World::encode`]. `None` marks a save
+    /// upgraded from pre-v16 formats whose seated container-slot offsets must
+    /// be reconstructed from the catalog and slot definitions on restore.
+    animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
+}
+
+/// Zero-copy serialization view of [`Saved`] whose `animator_offsets` field is
+/// derived live from `world.animators` (preserving a legacy `None` marker until
+/// a lot restores or edits an animator offset).
+#[derive(Serialize)]
+struct SavedWire<'a> {
+    world: &'a World,
+    ticks: u32,
+    start: u32,
+    answers: &'a Answers,
+    fresh: &'a BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: &'a [u8; 32],
+    view_centre: &'a Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: &'a Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: &'a str,
+    character_names: &'a BTreeMap<u32, String>,
+    lot_name: &'a str,
+    lot_description: &'a str,
+    deletion_epoch: u64,
+    generated_portrait_2002: &'a BTreeSet<PortraitFile>,
+    made_portrait_head: &'a BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: &'a BTreeSet<u32>,
+    loaded_indexed_skeletons: &'a BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: &'a BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: &'a BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: &'a BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: &'a BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: &'a BTreeSet<u16>,
+    scratch_ptr_set_to_next: &'a BTreeSet<u16>,
+    scratch_ptr_expression: &'a BTreeSet<u16>,
+    scratch_ptr_arg_slot: &'a BTreeSet<u16>,
+    runtime_added_suits: &'a Vec<String>,
+    suit_scan_cache: &'a Option<Vec<String>>,
+    special_panels: &'a SpecialPanels,
+    special_panel_responses: &'a VecDeque<SpecialPanelResponse>,
+    family_flags: &'a Option<BTreeMap<i32, u32>>,
+    indicator_queues: &'a sims_sim::IndicatorQueues,
+    trip_request: &'a Option<sims_sim::TripRequest>,
+    trip_request_tail: &'a Option<sims_sim::TripTail>,
+    highest_freed: u16,
+    dialog_texts: &'a BTreeMap<u16, Vec<String>>,
+    loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
+    person_outfit_meta: &'a BTreeMap<u16, PersonOutfitMeta>,
+    animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
+}
+
+fn collect_animator_offsets(world: &World) -> BTreeMap<u16, [sims_core::F32; 3]> {
+    world
+        .animators
+        .iter()
+        .filter(|(_, a)| a.offset != [sims_core::F32::ZERO; 3])
+        .map(|(&id, a)| (id, a.offset))
+        .collect()
 }
 
 /// Why a lot could not be saved or restored.
@@ -1099,6 +1273,35 @@ impl Saved {
         &self.world
     }
 
+    /// Whether this save was migrated from a pre-format-16 payload whose
+    /// seated container-slot animator offsets (`+0x8c..+0x94`) must be
+    /// reconstructed from the catalog and slot definitions once loaded.
+    pub(crate) fn needs_legacy_animator_offsets(&self) -> bool {
+        self.animator_offsets.is_none()
+    }
+
+    /// Returns a copy of this save whose [`World`] is replaced with `world`,
+    /// preserving non-world save metadata and deriving `animator_offsets`
+    /// directly from `world` (never inheriting offsets from `self`).
+    pub fn with_world(&self, world: World) -> Self {
+        let mut out = self.clone();
+        out.animator_offsets = Some(collect_animator_offsets(&world));
+        out.world = world;
+        out.hydrate_world_aux();
+        out
+    }
+
+    /// Marks this save as lacking persisted animator placement offsets (e.g.,
+    /// a legacy [`sims_sim::World::decode_snapshot_parts`] payload written
+    /// before offsets were appended) so restoring it into a lot reconstructs
+    /// seated container-slot offsets from the catalog and slot definitions.
+    pub fn mark_legacy_animator_offsets(&mut self) {
+        self.animator_offsets = None;
+        for animator in self.world.animators.values_mut() {
+            animator.offset = [sims_core::F32::ZERO; 3];
+        }
+    }
+
     /// Replaces the pending indicator refreshes and the star pools
     /// (`World::indicator_queues`), for a save whose world came from
     /// elsewhere: the queues of the lot a [`World`] snapshot is spliced
@@ -1142,11 +1345,66 @@ impl Saved {
     /// The bytes a save store keeps: [`FORMAT`] and the world's snapshot
     /// format (each a little-endian u32), then the canonical encoding
     /// (postcard, as [`World::encode`]).
+    ///
+    /// Derives `animator_offsets` live from `self.world.animators` so edits or
+    /// removals cannot leave stale entries, while preserving the legacy `None`
+    /// marker on untouched pre-v16 migrations until restored into a lot.
     pub fn encode(&self) -> Vec<u8> {
+        let derived_offsets = collect_animator_offsets(&self.world);
+        let animator_offsets = if self.animator_offsets.is_none() && derived_offsets.is_empty() {
+            None
+        } else {
+            Some(derived_offsets)
+        };
+        let wire = SavedWire {
+            world: &self.world,
+            ticks: self.ticks,
+            start: self.start,
+            answers: &self.answers,
+            fresh: &self.fresh,
+            view_rotation: self.view_rotation,
+            answered: self.answered,
+            house: self.house,
+            family: self.family,
+            loaded: &self.loaded,
+            view_centre: &self.view_centre,
+            floor_rotation: self.floor_rotation,
+            replay_view: &self.replay_view,
+            last_dialog_text: &self.last_dialog_text,
+            character_names: &self.character_names,
+            lot_name: &self.lot_name,
+            lot_description: &self.lot_description,
+            deletion_epoch: self.deletion_epoch,
+            generated_portrait_2002: &self.generated_portrait_2002,
+            made_portrait_head: &self.made_portrait_head,
+            ambiguous_portraits: &self.ambiguous_portraits,
+            loaded_indexed_skeletons: &self.loaded_indexed_skeletons,
+            loaded_indexed_suits: &self.loaded_indexed_suits,
+            loaded_indexed_suit_bones: &self.loaded_indexed_suit_bones,
+            made_outfits: &self.made_outfits,
+            person_outfits: &self.person_outfits,
+            scratch_ptr_set: &self.scratch_ptr_set,
+            scratch_ptr_set_to_next: &self.scratch_ptr_set_to_next,
+            scratch_ptr_expression: &self.scratch_ptr_expression,
+            scratch_ptr_arg_slot: &self.scratch_ptr_arg_slot,
+            runtime_added_suits: &self.runtime_added_suits,
+            suit_scan_cache: &self.suit_scan_cache,
+            special_panels: &self.special_panels,
+            special_panel_responses: &self.special_panel_responses,
+            family_flags: &self.family_flags,
+            indicator_queues: &self.indicator_queues,
+            trip_request: &self.trip_request,
+            trip_request_tail: &self.trip_request_tail,
+            highest_freed: self.highest_freed,
+            dialog_texts: &self.dialog_texts,
+            loaded_indexed_suit_catalogs: &self.loaded_indexed_suit_catalogs,
+            person_outfit_meta: &self.person_outfit_meta,
+            animator_offsets,
+        };
         let mut out = Vec::with_capacity(8 + 64 * 1024);
         out.extend_from_slice(&FORMAT.to_le_bytes());
         out.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
-        postcard::serialize_with_flavor(self, postcard::ser_flavors::ExtendFlavor::new(out))
+        postcard::serialize_with_flavor(&wire, postcard::ser_flavors::ExtendFlavor::new(out))
             .expect("encoding to memory cannot fail")
     }
 
@@ -1213,11 +1471,26 @@ impl Saved {
         // One text per record that holds one, whatever the bytes held.
         self.world.dialogs.prune_texts();
         self.dialog_texts = self.world.dialogs.texts.clone();
+        for animator in self.world.animators.values_mut() {
+            animator.offset = [sims_core::F32::ZERO; 3];
+        }
+        if let Some(offsets) = &mut self.animator_offsets {
+            offsets.retain(|id, &mut offset| {
+                if offset != [sims_core::F32::ZERO; 3]
+                    && let Some(animator) = self.world.animators.get_mut(id)
+                {
+                    animator.offset = offset;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         self.world.mark_all_frame_storage_dirty();
     }
 
     /// Reads [`Saved::encode`]'s bytes, deterministically migrating supported
-    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 -> 15`) forward
+    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 -> 15 -> 16`) forward
     /// through [`SAVED_MIGRATIONS`]. Truncated payloads, trailing bytes,
     /// unsupported layout versions, and mismatched world formats are refused.
     pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -1459,6 +1732,7 @@ impl Lot {
             .iter()
             .map(|(&id, outfit)| (id, outfit.meta()))
             .collect();
+        let animator_offsets = Some(collect_animator_offsets(&world));
         let scratch_ptr_set = world.scratch_ptrs.to_btreeset(sims_sim::SCRATCH_PTR_SET);
         let scratch_ptr_set_to_next = world
             .scratch_ptrs
@@ -1522,6 +1796,7 @@ impl Lot {
             dialog_texts,
             loaded_indexed_suit_catalogs,
             person_outfit_meta,
+            animator_offsets,
         })
     }
 
@@ -1547,10 +1822,16 @@ impl Lot {
             return Err(SaveError::OtherLoad);
         }
         validate_world_object_ids(&saved.world)?;
+        let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
         let prev_family_flags = std::mem::take(&mut self.world.family_flags);
         self.world = saved.world;
         if saved.family_flags.is_none() {
             self.world.family_flags = prev_family_flags;
+        }
+        if needs_legacy_offsets {
+            let interpreter =
+                crate::Interpreter::new(&self.program, &self.catalog, crate::Stream::Lot);
+            interpreter.backfill_legacy_animator_offsets(&mut self.world);
         }
         self.ticks = saved.ticks;
         self.start = saved.start;
@@ -1644,6 +1925,7 @@ mod tests {
                 .iter()
                 .map(|(&id, outfit)| (id, outfit.meta()))
                 .collect(),
+            animator_offsets: Some(BTreeMap::new()),
             scratch_ptr_set: world.scratch_ptrs.to_btreeset(sims_sim::SCRATCH_PTR_SET),
             scratch_ptr_set_to_next: world
                 .scratch_ptrs
@@ -1818,7 +2100,7 @@ mod tests {
         let (migrated_v6, report_v6) = Saved::decode_with_report(&bytes_v6_replay).unwrap();
         assert_eq!(report_v6.original_version, 6);
         assert_eq!(report_v6.final_version, FORMAT);
-        assert_eq!(report_v6.steps_applied, 9);
+        assert_eq!(report_v6.steps_applied, 10);
         assert!(report_v6.was_migrated());
         assert_eq!(migrated_v6.ticks, 123);
         assert_eq!(migrated_v6.start, 10);
@@ -1891,7 +2173,7 @@ mod tests {
         let (migrated_v7, report_v7) = Saved::decode_with_report(&bytes_v7).unwrap();
         assert_eq!(report_v7.original_version, 7);
         assert_eq!(report_v7.final_version, FORMAT);
-        assert_eq!(report_v7.steps_applied, 8);
+        assert_eq!(report_v7.steps_applied, 9);
         assert_eq!(migrated_v7.answers, v7_answers);
         assert_eq!(migrated_v7.deletion_epoch, 19);
         assert_eq!(migrated_v7.lot_name(), "7 Sim Lane");
@@ -1925,7 +2207,7 @@ mod tests {
         let direct_v6 = SAVED_MIGRATIONS.migrate_bytes("test", &raw_v6).unwrap();
         assert_eq!(direct_v6.original_version, 6);
         assert_eq!(direct_v6.final_version, FORMAT);
-        assert_eq!(direct_v6.steps_applied, 9);
+        assert_eq!(direct_v6.steps_applied, 10);
 
         let mut raw_v8 = FORMAT.to_le_bytes().to_vec();
         raw_v8.extend_from_slice(&canonical_v8[8..]);
@@ -2002,8 +2284,8 @@ mod tests {
 
         let (dec_v6, rep_v6) = Saved::decode_with_report(&v6_bytes).unwrap();
         let (dec_v7, rep_v7) = Saved::decode_with_report(&v7_bytes).unwrap();
-        assert_eq!(rep_v6.steps_applied, 9);
-        assert_eq!(rep_v7.steps_applied, 8);
+        assert_eq!(rep_v6.steps_applied, 10);
+        assert_eq!(rep_v7.steps_applied, 9);
 
         let mut from_v6 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
         let mut from_v7 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
@@ -2099,7 +2381,7 @@ mod tests {
         let (dec6, rep6) = Saved::decode_with_report(&raw_2ddea688).unwrap();
         assert_eq!(rep6.original_version, 6);
         assert_eq!(rep6.final_version, FORMAT);
-        assert_eq!(rep6.steps_applied, 9);
+        assert_eq!(rep6.steps_applied, 10);
         assert_eq!(dec6.ticks, 777);
         assert_eq!(dec6.start, 33);
         assert_eq!(
@@ -2164,7 +2446,7 @@ mod tests {
         let (dec7, rep7) = Saved::decode_with_report(&raw_50106efb).unwrap();
         assert_eq!(rep7.original_version, 7);
         assert_eq!(rep7.final_version, FORMAT);
-        assert_eq!(rep7.steps_applied, 8);
+        assert_eq!(rep7.steps_applied, 9);
         let mut expected_ans7 = Answers::replay(&[Answer::from(2)]);
         expected_ans7.extend_choices_after(&[3, 4]);
         assert_eq!(dec7.ticks, 888);
@@ -2220,7 +2502,7 @@ mod tests {
         let (mut dec8, rep8) = Saved::decode_with_report(&raw_v8).unwrap();
         assert_eq!(rep8.original_version, 8);
         assert_eq!(rep8.final_version, FORMAT);
-        assert_eq!(rep8.steps_applied, 7);
+        assert_eq!(rep8.steps_applied, 8);
         assert_eq!(dec8.ticks, 999);
         assert_eq!(dec8.deletion_epoch, 77);
         assert_eq!(dec8.special_panels, SpecialPanels::default());
@@ -2318,7 +2600,7 @@ mod tests {
         let (from10, rep) = Saved::decode_with_report(&raw_v10).unwrap();
         assert_eq!(rep.original_version, 10);
         assert_eq!(rep.final_version, FORMAT);
-        assert_eq!(rep.steps_applied, 5);
+        assert_eq!(rep.steps_applied, 6);
         assert_eq!(from10.world.hash(), with_stars.hash());
         assert_eq!(from10.world.family_flags, dec10.world.family_flags);
         assert_eq!(from10.special_panels, dec10.special_panels);
@@ -2437,7 +2719,7 @@ mod tests {
         let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (11, FORMAT, 4)
+            (11, FORMAT, 5)
         );
         assert_eq!(
             (from11.trip_request, from11.trip_request_tail),
@@ -2546,7 +2828,7 @@ mod tests {
         let (from13, rep) = Saved::decode_with_report(&raw_v13).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (13, FORMAT, 2)
+            (13, FORMAT, 3)
         );
         let last = BTreeMap::from([
             (10, vec!["read before".to_owned()]),
@@ -2690,13 +2972,189 @@ mod tests {
         let (from14, rep) = Saved::decode_with_report(&raw_v14).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (14, FORMAT, 1)
+            (14, FORMAT, 2)
         );
         let migrated = &from14.world().person_outfits[&7];
         assert_eq!(migrated.head.as_ref().unwrap().order, 0);
         assert_eq!(migrated.head.as_ref().unwrap().catalog, None);
         assert_eq!(migrated.next_attachment_order, 1);
         assert!(from14.world().loaded_indexed_suit_catalogs.is_empty());
+    }
+
+    #[test]
+    fn format_16_round_trips_animator_offsets_and_migrates_v15() {
+        let mut world = World::empty();
+        let mut animator = sims_sim::animator::LOADED;
+        animator.position = [32.0, 48.0, 2.0].map(sims_core::F32::from_f32);
+        animator.offset = [40.0, -32.0, 0.0].map(sims_core::F32::from_f32);
+        world.animators.insert(7, animator.clone());
+
+        let saved = bare_saved(world.clone());
+        let hash = saved.world.hash();
+
+        let decoded = Saved::decode_strict(&saved.encode()).unwrap();
+        assert_eq!(decoded.world().animators[&7].offset, animator.offset);
+        assert!(!decoded.needs_legacy_animator_offsets());
+        assert_eq!(decoded.world().hash(), hash);
+
+        // Editing or removing an animator before `encode` derives offsets live
+        // from `world.animators` and never writes stale entries.
+        let mut edited = decoded.clone();
+        let updated_offset = [8.0, 0.0, 0.0].map(sims_core::F32::from_f32);
+        edited.world.animators.get_mut(&7).unwrap().offset = updated_offset;
+        let redecoded = Saved::decode_strict(&edited.encode()).unwrap();
+        assert_eq!(redecoded.world().animators[&7].offset, updated_offset);
+        assert_eq!(
+            redecoded.animator_offsets.as_ref().unwrap().get(&7),
+            Some(&updated_offset)
+        );
+        let mut removed = redecoded.clone();
+        removed.world.animators.remove(&7);
+        let after_remove = Saved::decode_strict(&removed.encode()).unwrap();
+        assert!(after_remove.animator_offsets.as_ref().unwrap().is_empty());
+
+        // Typed world replacement (`with_world`) derives offsets from the
+        // replacement world, never copying the base save's offsets into a
+        // matching animator ID.
+        let mut other_world = World::empty();
+        let mut other_anim = sims_sim::animator::LOADED;
+        other_anim.position = [64.0, 80.0, 0.0].map(sims_core::F32::from_f32);
+        other_anim.offset = [-16.0, 24.0, 0.0].map(sims_core::F32::from_f32);
+        other_world.animators.insert(7, other_anim.clone());
+        let replaced = decoded.with_world(other_world.clone());
+        assert_eq!(replaced.world().animators[&7].offset, other_anim.offset);
+        let replaced_rt = Saved::decode_strict(&replaced.encode()).unwrap();
+        assert_eq!(replaced_rt.world().animators[&7].offset, other_anim.offset);
+
+        // WorldSnapshot-style replacement (all zero offsets) clears base offsets.
+        let mut snap_world = other_world;
+        snap_world.animators.get_mut(&7).unwrap().offset = [sims_core::F32::ZERO; 3];
+        let snap_replaced = decoded.with_world(snap_world);
+        let snap_rt = Saved::decode_strict(&snap_replaced.encode()).unwrap();
+        assert_eq!(
+            snap_rt.world().animators[&7].offset,
+            [sims_core::F32::ZERO; 3]
+        );
+        assert!(snap_rt.animator_offsets.as_ref().unwrap().is_empty());
+
+        let v15 = SavedV15 {
+            world: saved.world.clone(),
+            ticks: saved.ticks,
+            start: saved.start,
+            answers: saved.answers.clone(),
+            fresh: saved.fresh.clone(),
+            view_rotation: saved.view_rotation,
+            answered: saved.answered,
+            house: saved.house,
+            family: saved.family,
+            loaded: saved.loaded,
+            view_centre: saved.view_centre,
+            floor_rotation: saved.floor_rotation,
+            replay_view: saved.replay_view,
+            last_dialog_text: saved.last_dialog_text.clone(),
+            character_names: saved.character_names.clone(),
+            lot_name: saved.lot_name.clone(),
+            lot_description: saved.lot_description.clone(),
+            deletion_epoch: saved.deletion_epoch,
+            generated_portrait_2002: saved.generated_portrait_2002.clone(),
+            made_portrait_head: saved.made_portrait_head.clone(),
+            ambiguous_portraits: saved.ambiguous_portraits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
+            made_outfits: saved.made_outfits.clone(),
+            person_outfits: saved.person_outfits.clone(),
+            scratch_ptr_set: saved.scratch_ptr_set.clone(),
+            scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
+            scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
+            scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
+            runtime_added_suits: saved.runtime_added_suits.clone(),
+            suit_scan_cache: saved.suit_scan_cache.clone(),
+            special_panels: saved.special_panels.clone(),
+            special_panel_responses: saved.special_panel_responses.clone(),
+            family_flags: saved.family_flags.clone(),
+            indicator_queues: saved.indicator_queues.clone(),
+            trip_request: saved.trip_request.clone(),
+            trip_request_tail: saved.trip_request_tail,
+            highest_freed: saved.highest_freed,
+            dialog_texts: saved.dialog_texts.clone(),
+            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone(),
+            person_outfit_meta: saved.person_outfit_meta.clone(),
+        };
+        let mut raw_v15 = Vec::new();
+        raw_v15.extend_from_slice(&15u32.to_le_bytes());
+        raw_v15.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+        raw_v15.extend_from_slice(&postcard::to_allocvec(&v15).unwrap());
+        let (from15, rep) = Saved::decode_with_report(&raw_v15).unwrap();
+        assert_eq!(
+            (rep.original_version, rep.final_version, rep.steps_applied),
+            (15, FORMAT, 1)
+        );
+        assert!(from15.needs_legacy_animator_offsets());
+        assert_eq!(
+            from15.world().animators[&7].offset,
+            [sims_core::F32::ZERO; 3]
+        );
+        // Re-encoding a migrated pre-v16 save before lot restore preserves the
+        // legacy marker so catalog-backed restore can still reconstruct offsets.
+        let reencoded_from15 = Saved::decode_strict(&from15.encode()).unwrap();
+        assert!(reencoded_from15.needs_legacy_animator_offsets());
+        assert!(Saved::decode(&raw_v15[..raw_v15.len() - 1]).is_err());
+    }
+
+    #[cfg(test)]
+    impl Saved {
+        pub(crate) fn encode_as_v15_for_test(&self) -> Vec<u8> {
+            let v15 = SavedV15 {
+                world: self.world.clone(),
+                ticks: self.ticks,
+                start: self.start,
+                answers: self.answers.clone(),
+                fresh: self.fresh.clone(),
+                view_rotation: self.view_rotation,
+                answered: self.answered,
+                house: self.house,
+                family: self.family,
+                loaded: self.loaded,
+                view_centre: self.view_centre,
+                floor_rotation: self.floor_rotation,
+                replay_view: self.replay_view,
+                last_dialog_text: self.last_dialog_text.clone(),
+                character_names: self.character_names.clone(),
+                lot_name: self.lot_name.clone(),
+                lot_description: self.lot_description.clone(),
+                deletion_epoch: self.deletion_epoch,
+                generated_portrait_2002: self.generated_portrait_2002.clone(),
+                made_portrait_head: self.made_portrait_head.clone(),
+                ambiguous_portraits: self.ambiguous_portraits.clone(),
+                loaded_indexed_skeletons: self.loaded_indexed_skeletons.clone(),
+                loaded_indexed_suits: self.loaded_indexed_suits.clone(),
+                loaded_indexed_suit_bones: self.loaded_indexed_suit_bones.clone(),
+                made_outfits: self.made_outfits.clone(),
+                person_outfits: self.person_outfits.clone(),
+                scratch_ptr_set: self.scratch_ptr_set.clone(),
+                scratch_ptr_set_to_next: self.scratch_ptr_set_to_next.clone(),
+                scratch_ptr_expression: self.scratch_ptr_expression.clone(),
+                scratch_ptr_arg_slot: self.scratch_ptr_arg_slot.clone(),
+                runtime_added_suits: self.runtime_added_suits.clone(),
+                suit_scan_cache: self.suit_scan_cache.clone(),
+                special_panels: self.special_panels.clone(),
+                special_panel_responses: self.special_panel_responses.clone(),
+                family_flags: self.family_flags.clone(),
+                indicator_queues: self.indicator_queues.clone(),
+                trip_request: self.trip_request.clone(),
+                trip_request_tail: self.trip_request_tail,
+                highest_freed: self.highest_freed,
+                dialog_texts: self.dialog_texts.clone(),
+                loaded_indexed_suit_catalogs: self.loaded_indexed_suit_catalogs.clone(),
+                person_outfit_meta: self.person_outfit_meta.clone(),
+            };
+            let mut raw = Vec::new();
+            raw.extend_from_slice(&15u32.to_le_bytes());
+            raw.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+            raw.extend_from_slice(&postcard::to_allocvec(&v15).unwrap());
+            raw
+        }
     }
 
     fn bare_saved(world: World) -> Saved {
@@ -2743,6 +3201,7 @@ mod tests {
             dialog_texts: BTreeMap::new(),
             loaded_indexed_suit_catalogs: BTreeMap::new(),
             person_outfit_meta: BTreeMap::new(),
+            animator_offsets: Some(BTreeMap::new()),
         }
     }
 }

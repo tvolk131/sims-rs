@@ -955,6 +955,9 @@ struct CoopWorldFingerprintTail<'a> {
     /// runtime-loaded `.ndx` suit catalog locations (`Saved` format 15).
     loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
     person_outfit_meta: BTreeMap<u16, sims_sim::PersonOutfitMeta>,
+    /// Non-zero stored animator placement offsets (`+0x8c..+0x94`, `Saved`
+    /// format 16).
+    animator_offsets: BTreeMap<u16, [sims_core::F32; 3]>,
 }
 
 /// Writes fixed session globals (`Free Will` 30, `Machine Level` 33,
@@ -3183,6 +3186,12 @@ impl Lot {
                 .person_outfits
                 .iter()
                 .map(|(&id, outfit)| (id, outfit.meta()))
+                .collect(),
+            animator_offsets: w
+                .animators
+                .iter()
+                .filter(|(_, a)| a.offset != [sims_core::F32::ZERO; 3])
+                .map(|(&id, a)| (id, a.offset))
                 .collect(),
         };
         let mut hasher = Sha256::new();
@@ -6279,5 +6288,247 @@ mod tests {
             lot_b.coop_world_hash(),
             "case-varied catalog filenames must produce identical co-op fingerprints"
         );
+    }
+
+    #[test]
+    fn coop_fingerprint_covers_animator_offsets_and_persists_across_saved_round_trip() {
+        let (program, catalog, world) = run_expr_world();
+        let lot_a = synthetic_coop_lot(
+            program.clone(),
+            catalog.clone(),
+            world.clone(),
+            Frames::default(),
+        );
+        let mut lot_b = synthetic_coop_lot(program, catalog, world, Frames::default());
+        let mut animator = sims_sim::animator::LOADED;
+        animator.position = [160.0, 240.0, 0.0].map(sims_core::F32::from_f32);
+        lot_b.world.animators.insert(1, animator.clone());
+        let mut lot_c = synthetic_coop_lot(
+            lot_a.program.clone(),
+            lot_a.catalog.clone(),
+            lot_b.world.clone(),
+            Frames::default(),
+        );
+        assert_eq!(lot_b.coop_world_hash(), lot_c.coop_world_hash());
+
+        // Setting a non-zero container-slot placement offset leaves `World::hash()`
+        // (SNAPSHOT_FORMAT 32) unchanged while changing `coop_world_hash()`.
+        let offset = [40.0, -32.0, 0.0].map(sims_core::F32::from_f32);
+        lot_c.world.animators.get_mut(&1).unwrap().offset = offset;
+        assert_eq!(lot_b.world().hash(), lot_c.world().hash());
+        assert_ne!(lot_b.coop_world_hash(), lot_c.coop_world_hash());
+        assert!(!crate::both_ways::same_lot(lot_b.world(), lot_c.world()));
+
+        // Saved v16 round-trip preserves the offset and reproduces the exact fingerprint.
+        let bytes = lot_c.save().unwrap().encode();
+        let decoded = Saved::decode(&bytes).unwrap();
+        assert_eq!(decoded.world.animators[&1].offset, offset);
+        let restored = synthetic_coop_lot(
+            lot_a.program.clone(),
+            lot_a.catalog.clone(),
+            decoded.world,
+            Frames::default(),
+        );
+        assert_eq!(restored.coop_world_hash(), lot_c.coop_world_hash());
+    }
+
+    #[test]
+    fn v15_save_reconstructs_seated_container_slot_offsets_on_lot_restore() {
+        for (facing, expected) in [(0i16, [40.0f32, -32.0, 0.0]), (2, [32.0, 40.0, 0.0])] {
+            let mut lib = crate::Library::default();
+            let mut def = [0i16; crate::DEFINITION_WORDS];
+            def[20] = 1; // SLOT chunk ID
+            lib.definitions.insert(1, def);
+            lib.slots.insert(
+                1,
+                vec![sims_formats::execution::Slot {
+                    kind: 0,
+                    offset: [40.0, -32.0, 0.0],
+                    standing: 1,
+                    sitting: 0,
+                    ground: 0,
+                    flags: 0,
+                    snap_target: -1,
+                    proximity: [0; 3],
+                    max_size: 0,
+                    unknown: 0,
+                    gradient: 0.0,
+                    height: 0,
+                    facing: 0,
+                    resolution: 0,
+                }],
+            );
+            let program = Program {
+                global: 0,
+                semi_globals: BTreeMap::new(),
+                libraries: BTreeMap::from([(1, lib)]),
+                careers: None,
+                career_texts_end: false,
+                labels_hold_no_token: false,
+                zoning: BTreeMap::new(),
+                animations: Default::default(),
+                people: Default::default(),
+                icon_frames: Default::default(),
+                wardrobe: None,
+                ordered_wardrobe: None,
+                characters: Default::default(),
+                character_files: Default::default(),
+                expansions: 0,
+            };
+            let catalog = Catalog {
+                global: 0,
+                objects: vec![sims_content::Object {
+                    guid: 0x5555,
+                    resource: 1,
+                    chunk: 1,
+                    kind: 4,
+                    master: 0,
+                }],
+                by_guid: BTreeMap::from([(0x5555, 0)]),
+                semi_globals: BTreeMap::new(),
+                diagnostics: Vec::new(),
+            };
+            let empty_interaction = sims_formats::saved_objects::Interaction {
+                join: 0,
+                uid: 0,
+                caller: 0,
+                target: 0,
+                icon: 0,
+                table_index: 0,
+                args: [0; 4],
+                priority: 0,
+                action: 0,
+                attenuation: 0.0,
+                flags: 0,
+            };
+            let mut world = World::empty();
+            world.size = 64;
+            let mut container = sims_sim::Object {
+                id: 1,
+                guid: 0x5555,
+                footprint: [0; 4],
+                position: [160, 240, 1],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![
+                    sims_formats::saved_objects::Slot {
+                        object: 0,
+                        unknown: 0,
+                    },
+                    sims_formats::saved_objects::Slot {
+                        object: 2,
+                        unknown: 0,
+                    },
+                ],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            };
+            container.data[1] = facing;
+            let mut person_obj = container.clone();
+            person_obj.id = 2;
+            person_obj.guid = 0x6666;
+            person_obj.slots.clear();
+            person_obj.data[1] = 0;
+            person_obj.data[2] = 1; // container 1
+            person_obj.data[3] = 0; // slot 0
+            person_obj.person = Some(sims_formats::saved_objects::Person {
+                animation_events: 0,
+                engaged: 0,
+                appearance: Default::default(),
+                accessories: Vec::new(),
+                animations: Default::default(),
+                routing_state: 3,
+                floats: [0.0; 9],
+                previous_motives: [0.0; 16],
+                motives: [0.0; 16],
+                data: vec![0; 88],
+                routing_frames: 0,
+                active: empty_interaction.clone(),
+                last: empty_interaction,
+                queue: Vec::new(),
+                object_uses: Vec::new(),
+                motive_deltas: Vec::new(),
+            });
+            world.objects.insert(1, container);
+            world.objects.insert(2, person_obj);
+            let mut animator = sims_sim::animator::LOADED;
+            animator.position = [160.0, 240.0, 0.0].map(sims_core::F32::from_f32);
+            world.animators.insert(2, animator);
+
+            let mut lot = synthetic_coop_lot(program, catalog, world, Frames::default());
+            let v15_bytes = lot.save().unwrap().encode_as_v15_for_test();
+            // Decode + re-encode once before restoring to ensure the legacy
+            // marker survives intermediate re-encoding.
+            let migrated = Saved::decode(&v15_bytes).unwrap();
+            let reencoded = Saved::decode_strict(&migrated.encode()).unwrap();
+            lot.restore(reencoded).unwrap();
+            assert_eq!(
+                lot.world().animators[&2].offset,
+                expected.map(sims_core::F32::from_f32),
+                "facing {facing}"
+            );
+
+            // Reset-loaded seated person with a legacy `HeldPose` and either an
+            // absent animator or an unplaced (`[UNSET; 3]`) animator: legacy
+            // backfill seeds/updates `animators[&2].offset` and folds the
+            // offset into `held_poses[&2].position` strictly once.
+            for absent_animator in [true, false] {
+                let mut held_world = lot.world().clone();
+                held_world.animators.clear();
+                if !absent_animator {
+                    held_world.animators.insert(2, sims_sim::animator::LOADED);
+                }
+                let base_held_pos = [160.0f32, 240.0, 0.0].map(sims_core::F32::from_f32);
+                held_world.held_poses.insert(
+                    2,
+                    sims_sim::animator::HeldPose {
+                        layers: Vec::new(),
+                        position: base_held_pos,
+                    },
+                );
+                let saved_held = lot.save().unwrap().with_world(held_world);
+                let v15_held_bytes = saved_held.encode_as_v15_for_test();
+                let reencoded_held =
+                    Saved::decode_strict(&Saved::decode(&v15_held_bytes).unwrap().encode())
+                        .unwrap();
+                lot.restore(reencoded_held).unwrap();
+                let expected_off = expected.map(sims_core::F32::from_f32);
+                let expected_held_pos =
+                    [160.0 + expected[0], 240.0 + expected[1], 0.0 + expected[2]]
+                        .map(sims_core::F32::from_f32);
+                assert_eq!(
+                    lot.world().animators[&2].offset,
+                    expected_off,
+                    "facing {facing}, absent_animator {absent_animator}"
+                );
+                assert_eq!(
+                    lot.world().held_poses[&2].position,
+                    expected_held_pos,
+                    "facing {facing}, absent_animator {absent_animator}"
+                );
+                // Re-saving as v16 and restoring again must NOT fold a second time.
+                let v16_again = Saved::decode_strict(&lot.save().unwrap().encode()).unwrap();
+                lot.restore(v16_again).unwrap();
+                assert_eq!(
+                    lot.world().held_poses[&2].position,
+                    expected_held_pos,
+                    "v16 round-trip must not double-fold held pose"
+                );
+                assert_eq!(lot.world().animators[&2].offset, expected_off);
+            }
+        }
     }
 }

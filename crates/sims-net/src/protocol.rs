@@ -38,8 +38,9 @@ use std::fmt;
 /// format 13 (the registry table's freed slots) and its fingerprint; 7 for
 /// `Saved` format 14 (each text-entry dialog's own text) and its
 /// fingerprint; 8 for `Saved` format 15 (live outfit attachment order and
-/// winning catalog identity) and its fingerprint.
-pub const PROTOCOL_VERSION: u32 = 8;
+/// winning catalog identity) and its fingerprint; 9 for `Saved` format 16
+/// (stored animator placement offsets `+0x8c..+0x94`) and its fingerprint.
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.

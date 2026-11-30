@@ -6497,7 +6497,12 @@ fn load_destination_world(
                 saved.house
             )));
         }
+        let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
         let mut world = saved.world;
+        if needs_legacy_offsets {
+            Interpreter::new(program, catalog, Stream::Lot)
+                .backfill_legacy_animator_offsets(&mut world);
+        }
         // The arrival reads the lot's file, whose clear erases the
         // registry's table (`Interpreter::clear`).
         world.empty_table();
@@ -7587,6 +7592,7 @@ fn reconcile_frozen_home_lot(
         0
     };
 
+    let needs_legacy_offsets = saved.needs_legacy_animator_offsets();
     let mut world = saved.world;
     // A trip that left reads the home's file back, whose clear erases the
     // registry's table (`Interpreter::clear`); one that never left goes on
@@ -7666,6 +7672,9 @@ fn reconcile_frozen_home_lot(
             active_family: Some(&family_members),
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
+        if needs_legacy_offsets {
+            interpreter.backfill_legacy_animator_offsets(&mut world);
+        }
         // A member of the household who left the family on the trip
         // (routine 6), whether it came home with the trip or stayed on an
         // earlier lot, is no member the home lot makes any more: its frozen
@@ -14534,5 +14543,126 @@ mod tests {
         assert_eq!(request.house, 5);
         assert_eq!(request.leader_guid, leader_guid);
         assert_eq!(request.caller, traveler);
+    }
+
+    #[test]
+    fn v15_frozen_home_restore_reconstructs_seated_container_slot_offsets() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _dir) = live_store(&root, "travel-v15-animator-offset");
+        let stored = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = stored.family_in(5).unwrap().1.members.clone();
+        assert!(members.len() >= 3);
+        let stayed_guid = members[2];
+
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+
+        // Dynamically locate any catalog object with a container slot that has
+        // a non-zero truncated horizontal offset (no hardcoded GUIDs/names).
+        let (container_guid, slot_index, expected_offset) = home
+            .catalog
+            .objects
+            .iter()
+            .find_map(|obj| {
+                home.program
+                    .slots(obj.resource, obj.chunk)
+                    .iter()
+                    .filter(|slot| slot.kind == 0)
+                    .enumerate()
+                    .find_map(|(idx, slot)| {
+                        let off = crate::head::container_slot_animator_offset(slot.offset, 0);
+                        (off != [sims_core::F32::ZERO; 3]).then_some((obj.guid, idx, off))
+                    })
+            })
+            .expect("install catalog contains a container slot with horizontal offset");
+
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, members[0]),
+        )
+        .unwrap();
+        let mut dest_lot = departed.destination_lot;
+        let session = departed.session;
+
+        // Seat the staying-home resident in a synthetic instance of that
+        // container inside the frozen home save, then encode `frozen_home_bytes`
+        // as legacy v15 (no stored `animator_offsets`).
+        rewrite_envelope(&store, 5, |envelope| {
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            let stayed_id = person_with_guid(&frozen.world, stayed_guid).unwrap();
+            let container_id = frozen
+                .world
+                .objects
+                .keys()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .unwrap();
+            let pos = frozen.world.objects[&stayed_id].position;
+            let mut container = sims_sim::Object {
+                id: container_id,
+                guid: container_guid,
+                footprint: [0; 4],
+                position: pos,
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![
+                    sims_formats::saved_objects::Slot {
+                        object: 0,
+                        unknown: 0,
+                    };
+                    slot_index + 2
+                ],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            };
+            container.data[1] = 0; // facing 0
+            container.slots[slot_index + 1].object = stayed_id as i16;
+            frozen.world.objects.insert(container_id, container);
+            let person = frozen.world.objects.get_mut(&stayed_id).unwrap();
+            person.data[2] = container_id as i16;
+            person.data[3] = slot_index as i16;
+            let anim = frozen
+                .world
+                .animators
+                .entry(stayed_id)
+                .or_insert(sims_sim::animator::LOADED);
+            anim.position = [pos[0] as f32, pos[1] as f32, 0.0].map(sims_core::F32::from_f32);
+            anim.offset = [sims_core::F32::ZERO; 3];
+            envelope.frozen_home_bytes = frozen.encode_as_v15_for_test();
+        });
+
+        let returned = return_from_destination(
+            &root,
+            &store,
+            &session,
+            &mut dest_lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap()
+        .home_lot;
+        let stayed_id = person_with_guid(&returned.world, stayed_guid).unwrap();
+        assert_eq!(returned.world.animators[&stayed_id].offset, expected_offset);
     }
 }

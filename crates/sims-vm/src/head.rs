@@ -285,11 +285,13 @@ impl Interpreter<'_> {
             }
         };
         // Until the animator is placed again, the skin's model matrix is
-        // the one the load placed it with.
+        // the one the load placed it with (which already includes any saved
+        // pre-reset placement offset).
         if let Some(held) = held
             && a.position.iter().all(|&v| unset(v))
         {
             a.position = held.position;
+            a.offset = [F32::ZERO; 3];
         }
         let bones = self.posed(world, id, &a, &[top.0], None)?;
         let model = self.model(world, id, &a)?;
@@ -587,17 +589,12 @@ impl Interpreter<'_> {
             .objects
             .get(&id)
             .ok_or_else(|| Trap::native(10, "missing object"))?;
-        // 0x5921f0..0x59221a: add animator offset (+0x8c..+0x94), which Snap
-        // into a container slot (`0x454ceb..0x454d5e` -> `0x58933b`) sets to
-        // the slot's rotated horizontal offset while the person is contained.
-        let position = match self.container_animator_offset(world, object) {
-            Some(offset) => [
-                (a.position[0].ext() + offset[0].ext()).to_f32(),
-                (a.position[1].ext() + offset[1].ext()).to_f32(),
-                (a.position[2].ext() + offset[2].ext()).to_f32(),
-            ],
-            None => a.position,
-        };
+        // 0x5921f0..0x59221a: add stored animator offset (+0x8c..+0x94,
+        // `Animator::offset`), set by `0x58933b` (Snap into a container slot,
+        // `0x454ceb..0x454d5e`, or zeroed on non-container Snap), restored from
+        // `Person::floats[6..9]` (`0x591dc0`), and zeroed by `Animator::reset`
+        // (`0x589220`) and route start (`0x589c85`).
+        let position = a.placed_position_unchecked();
         let level = World::tile(object.position)[2];
         let half = Ext::from_f64_bits(0x3fe0_0000_0000_0000);
         let round = |v: F32| (v.ext() + half).single().to_i32_truncate();
@@ -659,54 +656,46 @@ impl Interpreter<'_> {
         (offset != [F32::ZERO; 3]).then_some(offset)
     }
 
-    /// Whether changing `container_id`'s facing from `old_facing` to
-    /// `new_facing` would change the derived container-slot animator offset
-    /// (`0x454ceb -> 0x5921f0`) for any person currently held in one of its
-    /// container slots. Changing facing in that state would make the derived
-    /// offset diverge from the value `0x58933b` stored at `Snap` time.
-    pub(crate) fn facing_change_shifts_held_person_offset(
-        &self,
-        world: &World,
-        container_id: u16,
-        old_facing: i32,
-        new_facing: i32,
-    ) -> bool {
-        let Some(container) = world.objects.get(&container_id) else {
-            return false;
-        };
-        container
-            .slots
+    /// Reconstructs stored animator placement offsets (`+0x8c..+0x94`) for a
+    /// pre-format-16 [`crate::boot::save::Saved`] payload whose VM derived the
+    /// offset from the person's current container, slot, and facing
+    /// (`0x454ceb -> 0x5921f0`).
+    ///
+    /// Iterates all seated person objects (including reset-loaded people with a
+    /// [`sims_sim::animator::HeldPose`] whose animator is absent or unplaced),
+    /// seeds a default [`LOADED`] animator where needed, and folds the derived
+    /// offset into any legacy [`sims_sim::animator::HeldPose::position`] once.
+    pub(crate) fn backfill_legacy_animator_offsets(&self, world: &mut World) {
+        let derived: Vec<(u16, [F32; 3])> = world
+            .objects
             .iter()
-            .skip(1)
-            .enumerate()
-            .any(|(slot_index, slot)| {
-                let Some(occupant_id) = u16::try_from(slot.object).ok().filter(|&id| id > 0) else {
-                    return false;
-                };
-                world
-                    .objects
-                    .get(&occupant_id)
-                    .is_some_and(|o| o.person.is_some())
-                    && self.slot_animator_offset(world, container_id, slot_index, old_facing)
-                        != self.slot_animator_offset(world, container_id, slot_index, new_facing)
+            .filter_map(|(&id, object)| {
+                object.person.as_ref()?;
+                let container_id = u16::try_from(object.data.get(2).copied().unwrap_or(0))
+                    .ok()
+                    .filter(|&c| c > 0)?;
+                let slot_index = usize::try_from(object.data.get(3).copied().unwrap_or(-1)).ok()?;
+                let facing = i32::from(
+                    world
+                        .objects
+                        .get(&container_id)?
+                        .data
+                        .get(1)
+                        .copied()
+                        .unwrap_or(0),
+                );
+                let offset = self.slot_animator_offset(world, container_id, slot_index, facing)?;
+                Some((id, offset))
             })
-    }
-
-    /// Container-slot animator offset (`0x454ceb..0x454d5e`) for a person
-    /// currently held in a container slot, or `None` when not contained or the
-    /// truncated offset is zero.
-    pub(crate) fn container_animator_offset(
-        &self,
-        world: &World,
-        object: &sims_sim::Object,
-    ) -> Option<[F32; 3]> {
-        let container_id = u16::try_from(object.data.get(2).copied().unwrap_or(0))
-            .ok()
-            .filter(|&c| c > 0)?;
-        let slot_index = usize::try_from(object.data.get(3).copied().unwrap_or(-1)).ok()?;
-        let container = world.objects.get(&container_id)?;
-        let facing = i32::from(container.data.get(1).copied().unwrap_or(0));
-        self.slot_animator_offset(world, container_id, slot_index, facing)
+            .collect();
+        for (id, offset) in derived {
+            world.animators.entry(id).or_insert(LOADED).offset = offset;
+            if let Some(held) = world.held_poses.get_mut(&id) {
+                for (pos, off) in held.position.iter_mut().zip(offset) {
+                    *pos = (pos.ext() + off.ext()).single().to_f32();
+                }
+            }
+        }
     }
 }
 
@@ -716,7 +705,7 @@ impl Interpreter<'_> {
 /// truncating each component with `__ftol` (`0x636128`) and returning the
 /// single-precision `(dx, dy, 0.0)` offset added to `a.position` in
 /// `cTSPerson::Place` (`0x5921f0..0x59221a`).
-fn container_slot_animator_offset(offset: [f32; 3], target_facing: i32) -> [F32; 3] {
+pub(crate) fn container_slot_animator_offset(offset: [f32; 3], target_facing: i32) -> [F32; 3] {
     let x = F32::from_f32(offset[0]).ext();
     let y = F32::from_f32(offset[1]).ext();
     let (dx, dy) = match target_facing & 7 {
@@ -900,9 +889,9 @@ mod tests {
         animator.position = [F32::from_f32(32.0), F32::from_f32(32.0), F32::from_f32(0.0)];
         let interp = Interpreter::new(&program, &catalog, crate::Stream::Lot);
         let base_model = interp.model(&world, 2, &animator).unwrap();
-        // Contain person 2 in container 1 slot 0 (offset [8.0, 0.0, 0.0]).
-        world.objects.get_mut(&2).unwrap().data[2] = 1;
-        world.objects.get_mut(&2).unwrap().data[3] = 0;
+        // Store the container-slot animator offset computed at Snap time
+        // (`0x454ceb -> 0x58933b`: container 1 slot 0 at facing 0 -> `[8.0, 0.0, 0.0]`).
+        animator.offset = interp.slot_animator_offset(&world, 1, 0, 0).unwrap();
         let offset_model = interp.model(&world, 2, &animator).unwrap();
         let expected = head::placement_on_level(
             [F32::from_f32(40.0), F32::from_f32(32.0), F32::from_f32(0.0)],
@@ -913,5 +902,8 @@ mod tests {
         .unwrap();
         assert_eq!(offset_model, expected);
         assert_ne!(offset_model, base_model);
+        // Rotating the container afterward does not mutate the stored offset.
+        world.objects.get_mut(&1).unwrap().data[1] = 2;
+        assert_eq!(interp.model(&world, 2, &animator).unwrap(), expected);
     }
 }

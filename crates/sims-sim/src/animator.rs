@@ -80,6 +80,12 @@ const ENDED_DURATION: F32 = F32::from_bits(0x4cbe_bc20);
 /// frame drawn before the first lot update, and person 18's +0xd8 to
 /// +0xdb already held 0 then. The walking flag is the reset's 0
 /// (0x589262).
+/// Default for [`Animator::offset`] when deserializing older [`World`] snapshots
+/// (`SNAPSHOT_FORMAT` 32 omits `+0x8c..+0x94`).
+const fn zero_offset() -> [F32; 3] {
+    [F32::ZERO; 3]
+}
+
 pub const LOADED: Animator = Animator {
     clock: 0,
     rate: F32::from_bits(0x3f80_0000),
@@ -87,6 +93,7 @@ pub const LOADED: Animator = Animator {
     state: 3,
     arrival: 0,
     position: [UNSET; 3],
+    offset: [F32::ZERO; 3],
     destination: [F32::ZERO; 3],
     head_clock: 0,
     posture: -1,
@@ -133,6 +140,20 @@ pub struct Animator {
     /// +0x80, +0x84, +0x88: where the animator is, and its direction in
     /// eighths of a turn. [`UNSET`] until it places itself.
     pub position: [F32; 3],
+    /// +0x8c, +0x90, +0x94: placement offset (fine x, fine y, direction in
+    /// eighths) added to [`Animator::position`] in `cTSPerson::Place`
+    /// (`0x5921f0..0x59221a`). Set by `0x58933b` (Snap into a container slot,
+    /// `0x454ceb..0x454d5e`, or zeroed on non-container Snap) and restored
+    /// from `Person::floats[6..9]` (`0x591dc0`); zeroed by `Animator::new`
+    /// (`0x58464f`), `Animator::reset` (`0x589220`), and route start
+    /// (`0x589c85`).
+    ///
+    /// Omitted from [`crate::World::encode`] (`SNAPSHOT_FORMAT` 32) so
+    /// existing world snapshots stay compatible; persisted in
+    /// `sims_vm::boot::save::Saved` (format 16) and covered by
+    /// `coop_world_hash`.
+    #[serde(skip, default = "zero_offset")]
+    pub offset: [F32; 3],
     /// +0x1c4, +0x1c8, +0x1cc: where it is going.
     pub destination: [F32; 3],
     /// +0x164: the clock at the head's last turn (0x590768).
@@ -291,12 +312,12 @@ impl Base {
 /// (+0x288, +0x28c). A new animator and the reset (0x589262) clear both
 /// flags; the route start clears the first.
 ///
-/// The route start also writes +0x8c to +0x94, +0x18c and +0x284, and
-/// the turn +0x19c, +0x24, +0x28 and +0x290, all to 0; +0x284 is kept
-/// apart ([`crate::World::stops_asked`]). The walk sets +0x290 to 1, and
-/// only a walk asked to stop for a person whose word 64 is set reads it
-/// (0x58ef8e), which is not ported. Nothing ported reads the others, and
-/// they are left out.
+/// The route start also zeroes +0x8c to +0x94 ([`Animator::offset`]),
+/// +0x18c and +0x284, and the turn zeroes +0x19c, +0x24, +0x28 and +0x290;
+/// +0x284 is kept apart ([`crate::World::stops_asked`]). The walk sets
+/// +0x290 to 1, and only a walk asked to stop for a person whose word 64 is
+/// set reads it (0x58ef8e), which is not ported. Nothing ported reads the
+/// others, and they are left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Motion {
     /// +0x180: the index of the path point the animator is heading for.
@@ -900,8 +921,9 @@ impl Animator {
     /// The animator's reset (virtual function 0xc, 0x589220), as far as it
     /// writes what is kept here:
     ///
-    /// - The position is unset again (virtual function 0x20, 0x589361);
-    ///   the destination stays.
+    /// - The position is unset again (virtual function 0x20, 0x589361) and
+    ///   the placement offset (+0x8c to +0x94, [`Animator::offset`]) is
+    ///   zeroed (0x58923a, 0x589258, 0x589268); the destination stays.
     /// - The route's segment is -1 ([`Motion`]).
     /// - The posture is -1, the carry selection -1, the carry mode 0, the
     ///   state 3 (standing), the walk flag clear (+0x19c), the next
@@ -929,6 +951,7 @@ impl Animator {
     /// events seen and the slow and follow flags stay as they are.
     pub fn reset(&mut self) -> Result<(), String> {
         self.position = [UNSET; 3];
+        self.offset = [F32::ZERO; 3];
         self.motion.segment = -1;
         self.motion.near_end = 0;
         self.motion.finishing = 0;
@@ -975,6 +998,33 @@ impl Animator {
         (Ext::from_i32(ticks) * Ext::from_i32(self.per_tick()))
             .single()
             .to_i32_truncate()
+    }
+
+    /// Effective placed position (`0x5921f0..0x59221a`):
+    /// `position + offset` in single precision, or `None` while any
+    /// component of [`Animator::position`] is [`UNSET`].
+    pub fn placed_position(&self) -> Option<[F32; 3]> {
+        if self.position.contains(&UNSET) {
+            return None;
+        }
+        Some(self.placed_position_unchecked())
+    }
+
+    /// Adds [`Animator::offset`] (`+0x8c..+0x94`) to [`Animator::position`]
+    /// (`+0x80..+0x88`) per component in single precision
+    /// (`0x5921f0..0x59221a`).
+    pub fn placed_position_unchecked(&self) -> [F32; 3] {
+        [
+            (self.offset[0].ext() + self.position[0].ext())
+                .single()
+                .to_f32(),
+            (self.offset[1].ext() + self.position[1].ext())
+                .single()
+                .to_f32(),
+            (self.offset[2].ext() + self.position[2].ext())
+                .single()
+                .to_f32(),
+        ]
     }
 }
 
@@ -1071,5 +1121,24 @@ mod tests {
                 "mismatch for dur={clip_dur} frames={frames} speed={speed} dt={dt}"
             );
         }
+    }
+
+    #[test]
+    fn reset_zeroes_animator_offset_and_placed_position_adds_it() {
+        let mut a = Animator::new(0);
+        assert_eq!(a.offset, [F32::ZERO; 3]);
+        assert_eq!(a.placed_position(), None);
+
+        a.position = [160.0, 240.0, 2.0].map(F32::from_f32);
+        a.offset = [40.0, -32.0, 1.0].map(F32::from_f32);
+        assert_eq!(
+            a.placed_position().unwrap().map(F32::to_f32),
+            [200.0, 208.0, 3.0]
+        );
+
+        a.reset().unwrap();
+        assert_eq!(a.position, [UNSET; 3]);
+        assert_eq!(a.offset, [F32::ZERO; 3]);
+        assert_eq!(a.placed_position(), None);
     }
 }

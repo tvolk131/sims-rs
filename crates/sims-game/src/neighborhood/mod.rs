@@ -1101,18 +1101,19 @@ fn save_cheat_mutated_lot_to_store(
     let raw_saved = game.save()?;
     let mut flushed_world = raw_saved.world().clone();
     flush_live_people_to_neighbors(&mut flushed_world)?;
-    let flushed_saved_bytes = splice_world_into_saved_bytes(&raw_saved, &flushed_world)?;
+    let flushed_saved = raw_saved.with_world(flushed_world);
+    let flushed_saved_bytes = flushed_saved.encode();
 
     let mut staging_nh = snapshot.neighborhood.clone();
     let fam_id = staging_nh.family_in(house).map_or(0, |(id, _)| id);
-    let b = &flushed_world.budget;
+    let b = &flushed_saved.world().budget;
     let total_val = lot_total_value(
         b.lot_value,
         b.objects_value,
         b.architecture_value,
         arch_multiplier,
     );
-    staging_nh.write_back_world(&flushed_world, house, fam_id, total_val, None, 50);
+    staging_nh.write_back_world(flushed_saved.world(), house, fam_id, total_val, None, 50);
 
     let staging_dir = TempStagingDir::new("cheat-save")?;
     let staging_store = NeighborhoodStore::open(&staging_dir.path().join("stage.redb"))
@@ -1208,27 +1209,6 @@ impl Drop for TempStagingDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn splice_world_into_saved_bytes(
-    base_saved: &Saved,
-    world: &sims_sim::World,
-) -> Result<Vec<u8>, String> {
-    let orig_world_body = base_saved.world().encode();
-    let encoded = base_saved.encode();
-    let saved_body = encoded
-        .get(8..)
-        .ok_or_else(|| "invalid base Saved header".to_owned())?;
-    let tail = saved_body
-        .strip_prefix(orig_world_body.as_slice())
-        .ok_or_else(|| "base Saved world prefix mismatch".to_owned())?;
-    let new_world_body = world.encode();
-    let mut rebuilt = Vec::with_capacity(8 + new_world_body.len() + tail.len());
-    rebuilt.extend_from_slice(&encoded[..8]);
-    rebuilt.extend_from_slice(&new_world_body);
-    rebuilt.extend_from_slice(tail);
-    let _ = Saved::decode(&rebuilt).map_err(|e| e.to_string())?;
-    Ok(rebuilt)
 }
 
 /// The `<saves stem>.caf-names.tsv` older builds kept household surnames

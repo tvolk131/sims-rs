@@ -36,9 +36,10 @@ use crate::animation::{Clip, Library};
 use crate::assets::Assets;
 use crate::math::{Quat, Transform, Vec3};
 use crate::rig::Pose;
+use sims_core::F32;
 use sims_formats::avatar::Skeleton;
 use sims_formats::saved_objects::Person;
-use sims_sim::animator::{Animator, Base, Layer, UNSET};
+use sims_sim::animator::{Animator, Base, Layer};
 use std::collections::BTreeMap;
 
 /// Model units per tile. A walk step moves the person by the clip's
@@ -75,12 +76,11 @@ pub fn heading(eighths: f32) -> [f32; 2] {
 }
 
 /// Where the simulation has the person, as the transform of the
-/// skeleton's root: `None` while the animator is not placed.
+/// skeleton's root: `None` while the animator is not placed. Adds
+/// [`Animator::offset`] (`+0x8c..+0x94`) to [`Animator::position`]
+/// (`+0x80..+0x88`) as `cTSPerson::Place` (`0x5921f0..0x59221a`) does.
 pub fn placement(animator: &Animator) -> Option<Transform> {
-    if animator.position.contains(&UNSET) {
-        return None;
-    }
-    let [x, y, direction] = animator.position.map(|v| v.to_f32());
+    let [x, y, direction] = animator.placed_position()?.map(F32::to_f32);
     // θ + π/2: two eighths more than the direction.
     let [s, c] = heading(direction + 2.0);
     Some(Transform {
@@ -369,6 +369,41 @@ pub(crate) mod tests {
             .vector(Vec3::new(0.0, 0.0, 1.0));
         assert!(
             (ahead - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-6,
+            "{ahead:?}"
+        );
+    }
+
+    #[test]
+    fn placement_adds_stored_container_slot_animator_offset() {
+        let mut animator = Animator::new(0);
+        animator.position = [160.0, 240.0, 0.0].map(F32::from_f32);
+        // Rotated curved-track horizontal offset `(40, -32, 0)` across all
+        // four even facings (`0x454ceb -> 0x58933b -> 0x5921f0`).
+        for (offset, expected_fine) in [
+            ([40.0, -32.0, 0.0], [200.0, 208.0]),
+            ([32.0, 40.0, 0.0], [192.0, 280.0]),
+            ([-40.0, 32.0, 0.0], [120.0, 272.0]),
+            ([-32.0, -40.0, 0.0], [128.0, 200.0]),
+        ] {
+            animator.offset = offset.map(F32::from_f32);
+            let root = placement(&animator).unwrap();
+            assert_eq!(
+                root.translation,
+                Vec3::new(
+                    -expected_fine[1] / 16.0 * UNITS_PER_TILE,
+                    0.0,
+                    -expected_fine[0] / 16.0 * UNITS_PER_TILE,
+                ),
+                "offset {offset:?}"
+            );
+        }
+        // Direction offset in +0x94 rotates the root heading too (0x59220e).
+        animator.offset = [0.0, 0.0, 2.0].map(F32::from_f32);
+        let ahead = placement(&animator)
+            .unwrap()
+            .vector(Vec3::new(0.0, 0.0, 1.0));
+        assert!(
+            (ahead - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-6,
             "{ahead:?}"
         );
     }

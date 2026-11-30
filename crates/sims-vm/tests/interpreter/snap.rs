@@ -101,7 +101,7 @@ fn snap(
 }
 
 /// What Snap changes: my position and data words, the object grid and
-/// my animator's position and destination.
+/// my animator's position, offset and destination.
 fn unmoved(fx: &Fixture, me: u16) -> impl PartialEq + std::fmt::Debug + use<> {
     let person = &fx.world.objects[&me];
     let animator = &fx.world.animators[&me];
@@ -110,6 +110,7 @@ fn unmoved(fx: &Fixture, me: u16) -> impl PartialEq + std::fmt::Debug + use<> {
         person.data.clone(),
         fx.world.arrays[&3].data.clone(),
         animator.position,
+        animator.offset,
         animator.destination,
     )
 }
@@ -849,15 +850,18 @@ fn snap_into_a_container_slot_puts_me_in_the_object() {
 
 #[test]
 fn snap_into_a_container_slot_needs_the_slot_and_a_place_in_it() {
+    let seeded_offset = floats([40, -32, 2]);
     // One past the lamp's last container slot is native error 0x20.
     let (mut fx, me) = container_snapper();
+    fx.world.animators.get_mut(&me).unwrap().offset = seeded_offset;
     into_lamp(&mut fx, 2);
     let start = unmoved(&fx, me);
     assert_eq!(code(snap(&mut fx, me, LAMP as i16, 0, 3, 0)), Some(0x20));
     assert_eq!(unmoved(&fx, me), start);
     // The place test refuses: the slot holds another object, the lamp
     // takes less than I weigh, or my data word 4 lacks the bit for the
-    // slot's height. I do not fit, and nothing moves.
+    // slot's height. I do not fit, and nothing moves (including the stored
+    // animator offset).
     let refusals: [fn(&mut Fixture, u16); 3] = [
         |fx, _| fx.lamp_mut().slots[2].object = LAMP as i16,
         |fx, _| fx.lamp_mut().data[28] = 2,
@@ -865,6 +869,7 @@ fn snap_into_a_container_slot_needs_the_slot_and_a_place_in_it() {
     ];
     for (case, refuse) in refusals.into_iter().enumerate() {
         let (mut fx, me) = container_snapper();
+        fx.world.animators.get_mut(&me).unwrap().offset = seeded_offset;
         refuse(&mut fx, me);
         unfit(&mut fx, me);
         let start = unmoved(&fx, me);
@@ -939,13 +944,20 @@ fn offset_container(offset: [f32; 3]) -> (Fixture, u16) {
 }
 
 #[test]
-fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutations() {
-    // 0x454ceb..0x454d5e applies the horizontal container-slot offset only to
-    // the person's animator offset (`+0x8c/+0x90`, read by `cTSPerson::Place`
-    // at `0x5921f0`); the object's lot position and `animator.position` stay at
+fn a_container_slot_offset_across_snaps_into_slot_and_stores_animator_offset() {
+    // 0x454ceb..0x454d5e applies the rotated, truncated horizontal
+    // container-slot offset only to the person's stored animator offset
+    // (`+0x8c/+0x90`, `Animator::offset`, read by `cTSPerson::Place` at
+    // `0x5921f0`); the object's lot position and `animator.position` stay at
     // the container's position.
-    for offset in [[8.0, 0.0, 0.0], [0.0, -0.5, 0.0], [-0.0, -0.0, 0.0]] {
+    for (offset, expected) in [
+        ([8.0, 0.0, 0.0], [8.0, 0.0, 0.0]),
+        ([40.0, -32.0, 0.0], [40.0, -32.0, 0.0]),
+        ([0.0, -0.5, 0.0], [0.0, 0.0, 0.0]),
+        ([-0.0, -0.0, 0.0], [0.0, 0.0, 0.0]),
+    ] {
         let (mut fx, me) = offset_container(offset);
+        fx.lamp_mut().data[1] = 0;
         let lamp_pos = fx.lamp().position;
         assert_eq!(
             snap(&mut fx, me, LAMP as i16, 0, 3, 0),
@@ -955,28 +967,54 @@ fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutati
         assert_eq!(fx.world.objects[&me].position, lamp_pos, "{offset:?}");
         assert_eq!(fx.world.objects[&me].data[2], LAMP as i16, "{offset:?}");
         assert_eq!(fx.world.objects[&me].data[3], 1, "{offset:?}");
+        let stored = fx.world.animators[&me].offset.map(sims_core::F32::to_f32);
+        assert_eq!(stored, expected, "{offset:?}");
     }
 
-    // Rotating the container while it holds a person in a horizontal-offset
-    // slot would make the derived offset diverge from the value 0x58933b stored
-    // at Snap time, so writing container.data[1] (facing) fails loudly instead
-    // of silently altering the model position.
+    // Rotating the container at Snap time rotates the horizontal slot offset
+    // for all even facings (`0, 2, 4, 6`) and yields `(0, 0, 0)` for odd
+    // facings (`1, 3, 5, 7`).
+    for (facing, expected) in [
+        (0, [40.0, -32.0, 0.0]),
+        (2, [32.0, 40.0, 0.0]),
+        (4, [-40.0, 32.0, 0.0]),
+        (6, [-32.0, -40.0, 0.0]),
+        (1, [0.0, 0.0, 0.0]),
+        (3, [0.0, 0.0, 0.0]),
+        (5, [0.0, 0.0, 0.0]),
+        (7, [0.0, 0.0, 0.0]),
+    ] {
+        let (mut fx, me) = offset_container([40.0, -32.0, 0.0]);
+        fx.lamp_mut().data[1] = facing;
+        assert_eq!(
+            snap(&mut fx, me, LAMP as i16, 0, 3, 0),
+            Ok(true),
+            "facing {facing}"
+        );
+        let stored = fx.world.animators[&me].offset.map(sims_core::F32::to_f32);
+        assert_eq!(stored, expected, "facing {facing}");
+    }
+
+    // Rotating the container AFTER Snap succeeds and leaves the person's
+    // stored animator offset unchanged (matching 0x58933b), and snapping out
+    // to a non-container routing slot zeroes `animator.offset`.
     let (mut fx, me) = offset_container([8.0, 0.0, 0.0]);
     fx.lamp_mut().data[1] = 0;
     assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(true));
-    let rotate_err = trap(fx.expression(scope::MY_DATA, 1, op::ASSIGN, scope::LITERAL, 2));
-    assert!(
-        matches!(rotate_err, Trap::Unsupported(ref m) if m.contains("0x454ceb")),
-        "expected Unsupported when rotating container holding offset person, got {rotate_err}"
-    );
-    // Writing the same facing (0) is a no-op and succeeds.
     assert_eq!(
-        fx.expression(scope::MY_DATA, 1, op::ASSIGN, scope::LITERAL, 0),
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [8.0, 0.0, 0.0]
+    );
+    assert_eq!(
+        fx.expression(scope::MY_DATA, 1, op::ASSIGN, scope::LITERAL, 2),
         Ok(true)
     );
+    assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [8.0, 0.0, 0.0]
+    );
     // Snapping the person back out to a non-container routing slot clears
-    // containment and zeroes the animator offset, after which the container
-    // can rotate freely.
+    // containment and zeroes the animator offset.
     fx.program
         .libraries
         .get_mut(&LAMP_FILE)
@@ -988,12 +1026,17 @@ fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutati
     assert_eq!(snap(&mut fx, me, LAMP as i16, 1, 3, 0), Ok(true));
     assert_eq!(fx.world.objects[&me].data[2], 0);
     assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [0.0, 0.0, 0.0]
+    );
+    assert_eq!(
         fx.expression(scope::MY_DATA, 1, op::ASSIGN, scope::LITERAL, 2),
         Ok(true)
     );
 
     // Find Location For mode 2 (`turn_one` at 0x433fa1) turning a container
-    // holding a person in a horizontal-offset slot fails before mutating facing.
+    // holding a person in a horizontal-offset slot succeeds and leaves the
+    // person's stored animator offset unchanged (matching 0x58933b).
     let (mut fx, me) = offset_container([8.0, 0.0, 0.0]);
     fx.lamp_mut().data[1] = 0;
     fx.lamp_mut().data[23] = 2; // TURN_STEP
@@ -1009,16 +1052,19 @@ fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutati
             [2, 0, 0, 0, 0, 0, 0, 0],
         )]),
     );
-    let turn_err = trap(fx.run_with(SIM, 4201, LAMP as i16, &[], 1000));
-    assert!(
-        matches!(turn_err, Trap::Unsupported(ref m) if m.contains("0x433fa1")),
-        "expected Unsupported when Find Location For mode 2 turns container holding offset person, \
-         got {turn_err}"
+    // Mode 2 turns the container by 3 steps (0 -> 6), then refuses the
+    // occupied tile (false branch) while keeping the turn and leaving the
+    // held person's stored animator offset unchanged.
+    assert_eq!(fx.run_with(SIM, 4201, LAMP as i16, &[], 1000), Ok(false));
+    assert_eq!(fx.lamp().data[1], 6);
+    assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [8.0, 0.0, 0.0]
     );
-    assert_eq!(fx.lamp().data[1], 0);
 
     // Find Location For mode 1 (`take_self_off`, 0x4332ed) during the Sim's own
-    // tick fails before unlinking the person from a horizontal-offset slot.
+    // tick succeeds and retains the person's stored animator offset through the
+    // take-off refresh.
     let (mut fx, me) = offset_container([8.0, 0.0, 0.0]);
     fx.lamp_mut().data[1] = 0;
     assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(true));
@@ -1034,10 +1080,11 @@ fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutati
                 11, // object ID
                 1,
             ),
-            ins(16, RETURN_TRUE, RETURN_FALSE, [1, 0, 0, 0, 0, 0, 0, 0]),
+            ins(16, 2, 2, [1, 0, 0, 0, 0, 0, 0, 0]),
+            ins(0, 2, 2, [0; 8]), // Sleep param 0 (1 tick) so the thread yields
         ]),
     );
-    fx.thread(me, 4202, &[]);
+    fx.thread(me, 4202, &[1]);
     let rates = || sims_sim::motives::Rates::from_lookup(0, |_| None);
     let curve = |motive| sims_sim::motives::Curve::parse(motive, "(-100;1)(100;1)", 8);
     let tuning = sims_sim::motives::Tuning {
@@ -1045,14 +1092,28 @@ fn a_container_slot_offset_across_snaps_into_slot_and_guards_stale_offset_mutati
         adult_mood: vec![curve(7)],
         child_mood: vec![curve(7)],
     };
-    let self_off_err = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream)
+    sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream)
         .tick_person(&mut fx.world, me, 0, &tuning)
-        .unwrap_err();
-    assert!(
-        matches!(self_off_err.trap, Trap::Unsupported(ref m) if m.contains("0x4332ed")),
-        "expected Unsupported when contained offset person takes itself off, got {self_off_err}"
+        .unwrap();
+    assert_eq!(fx.world.objects[&me].data[2], 0);
+    assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [8.0, 0.0, 0.0]
     );
-    assert_eq!(fx.world.objects[&me].data[2], LAMP as i16);
+
+    // Starting a route (`0x589c85`) zeroes `animator.offset` cleanly.
+    let (mut fx, me) = offset_container([40.0, -32.0, 0.0]);
+    fx.lamp_mut().data[1] = 0;
+    assert_eq!(snap(&mut fx, me, LAMP as i16, 0, 3, 0), Ok(true));
+    assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [40.0, -32.0, 0.0]
+    );
+    fx.world.animators.get_mut(&me).unwrap().reset().unwrap();
+    assert_eq!(
+        fx.world.animators[&me].offset.map(sims_core::F32::to_f32),
+        [0.0, 0.0, 0.0]
+    );
 
     // A sub-unit offset like [0.5, 0.0, 0.0] truncates to (0, 0) via __ftol at
     // every facing (0x454d4c), so rotating the container does not shift the

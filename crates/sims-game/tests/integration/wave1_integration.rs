@@ -995,3 +995,103 @@ fn a_world_snapshot_slot_restores_its_own_indicator_queues() {
         "the slot's queues, not the open lot's"
     );
 }
+
+/// Loading a `WorldSnapshot` slot through the Save Manager preserves the
+/// snapshot's own animator placement offsets (both non-zero and explicit zero)
+/// rather than dropping them or inheriting different offsets from the open lot.
+#[test]
+fn a_world_snapshot_slot_restores_its_own_animator_offsets() {
+    let Some(install) = install_dir() else {
+        eprintln!("SIMS_INSTALL is not set; skipping the snapshot animator offsets restore test");
+        return;
+    };
+    let tmp = TempTestDir::new("snapshot-animator-offsets");
+    let saves = tmp.path().join("saves.redb");
+    let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
+        .expect("NeighborhoodShell opens");
+    shell.enter_lot(5).expect("enter lot 5");
+    // Step once so residents have live animators.
+    shell
+        .game_mut()
+        .expect("lot game")
+        .lot_mut()
+        .step()
+        .unwrap();
+    let person = *shell
+        .game()
+        .expect("lot game")
+        .lot()
+        .world()
+        .animators
+        .keys()
+        .next()
+        .expect("lot 5 has an animator");
+
+    let set_open_offset = |shell: &mut NeighborhoodShell, offset: [sims_core::F32; 3]| {
+        let game = shell.game_mut().expect("lot game");
+        let saved = game.save().expect("save open lot");
+        let mut world = saved.world().clone();
+        world
+            .animators
+            .get_mut(&person)
+            .expect("person animator")
+            .offset = offset;
+        game.lot_mut()
+            .restore(saved.with_world(world))
+            .expect("restore open lot with offset");
+    };
+
+    // 1. Save a WorldSnapshot with a non-zero offset, then give the open lot a
+    //    different offset for the same animator ID and load the slot back.
+    let saved_offset = [40.0, -32.0, 0.0].map(sims_core::F32::from_f32);
+    let open_offset = [-16.0, 24.0, 0.0].map(sims_core::F32::from_f32);
+    set_open_offset(&mut shell, saved_offset);
+    assert_eq!(
+        shell.game().unwrap().lot().world().animators[&person].offset,
+        saved_offset
+    );
+    shell
+        .enqueue_background_world_save(SaveTarget::Manual)
+        .expect("enqueue WorldSnapshot manual save");
+    shell.flush_background_saves();
+    assert_eq!(shell.pending_background_saves(), 0);
+
+    set_open_offset(&mut shell, open_offset);
+    assert_eq!(
+        shell.game().unwrap().lot().world().animators[&person].offset,
+        open_offset
+    );
+
+    assert!(shell.open_save_manager(None));
+    let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
+        slot_id: "manual".into(),
+    });
+    assert!(
+        !shell.save_manager_open(),
+        "loading the WorldSnapshot slot must succeed"
+    );
+    assert_eq!(
+        shell.game().unwrap().lot().world().animators[&person].offset,
+        saved_offset,
+        "restored snapshot must keep its own offset, not the open lot's"
+    );
+
+    // 2. Save a WorldSnapshot with explicit zero offset while the open lot
+    //    subsequently holds a non-zero offset: loading restores explicit zero.
+    set_open_offset(&mut shell, [sims_core::F32::ZERO; 3]);
+    shell
+        .enqueue_background_world_save(SaveTarget::Manual)
+        .expect("enqueue explicit-zero WorldSnapshot manual save");
+    shell.flush_background_saves();
+    set_open_offset(&mut shell, open_offset);
+    assert!(shell.open_save_manager(None));
+    let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
+        slot_id: "manual".into(),
+    });
+    assert!(!shell.save_manager_open());
+    assert_eq!(
+        shell.game().unwrap().lot().world().animators[&person].offset,
+        [sims_core::F32::ZERO; 3],
+        "explicit-zero snapshot must not inherit the open lot's offset"
+    );
+}
