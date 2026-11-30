@@ -325,6 +325,9 @@ pub struct Hud {
     /// The portrait the last press landed on, for a double-click
     /// ([`Hud::pressed_portrait`]).
     pressed_portrait: Option<u16>,
+    /// The job as it stood when the open job gadget's balloon was
+    /// pressed, which the balloon keeps showing (`0x530af1`).
+    job_help: Option<hud::JobHelpPress>,
     /// The live panel's need histories and trend arrows (`0x51ce79`,
     /// `0x513b41`, `0x50c2fa`), run on the presentation clock.
     needs_trend: NeedsTrend,
@@ -806,6 +809,7 @@ impl Hud {
             last_clock_us: 0,
             portrait_tip: None,
             pressed_portrait: None,
+            job_help: None,
             needs_trend: NeedsTrend::default(),
             needs_trend_shown: false,
             clock_blink: ClockBlink::default(),
@@ -1462,6 +1466,14 @@ impl Hud {
         }
     }
 
+    /// Makes the laid-out job balloon show the job as it stood at its
+    /// press ([`hud::JobHelpPress`]).
+    fn pin_job_help(&mut self) {
+        if let Some(press) = &self.job_help {
+            press.pin(&mut self.items);
+        }
+    }
+
     /// Re-lays out the control panel items and Buy/Build strip for `size`
     /// after a mode or panel toggle, so consecutive clicks work even before
     /// the next [`Hud::draw`].
@@ -1485,6 +1497,7 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
+        self.pin_job_help();
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(size);
         self.layout_buy_for_lot(size, world, lot_zoning, assets, sell);
@@ -2762,6 +2775,7 @@ impl Hud {
             visibility,
             Some(&self.art),
         );
+        self.pin_job_help();
         hud::fit(&mut self.items, &self.art, &self.texts, &self.faces);
         self.sync_options_extra_button_rects(view.size);
         // A job panel that blinks starts its timer the frame it is first laid
@@ -3885,6 +3899,7 @@ impl Hud {
                 }
             }
         };
+        let mut help_snapshot = None;
         let command = match command {
             Command::OpenPanel(_) => {
                 let snapshot = Snapshot::read(world, self.members(world));
@@ -3905,6 +3920,7 @@ impl Hud {
                 if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
                     return None;
                 }
+                help_snapshot = Some(snapshot);
                 command
             }
             // A mode button laid out before its mode was locked (a lot
@@ -3941,6 +3957,11 @@ impl Hud {
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
         self.controls.apply(&command);
         self.balloon_whoosh(open);
+        // A job gadget's balloon is filled once, at the press (`0x530af1`),
+        // from the household the press was checked against.
+        if let Some(snapshot) = &help_snapshot {
+            self.job_help = hud::JobHelpPress::take(self.controls.help, snapshot);
+        }
         // 0x5e4478 -> 0x5e4510: a press on a portrait (tooltip flag 2,
         // 0x51f0cf) arms its tip timer; hovering alone never does.
         if let Command::Select { sim } = command

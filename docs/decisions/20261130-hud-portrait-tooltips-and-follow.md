@@ -153,7 +153,8 @@ lowered.
   already hold it. With the word set, the ratchet's balloon matches pixel
   for pixel.
 - **Unported unfollow sites:** `0x48debf` (the VM's centring),
-  `0x4d53f7` and `0x5254b1` (not traced).
+  `0x4d53f7` and `0x5254b1` (not traced). Since traced:
+  `20261130-hud-residuals-polish.md` (edge scrolling ported).
 - **Inferred:** message `0x1b` as the double-click, and the per-frame
   follow through virtual `0xa4`. Three behaviours rest on that
   inference, and the port keeps them as traced:

@@ -205,18 +205,7 @@ impl Game {
     /// (without mutating accumulator state), used to schedule display-refresh
     /// wakeups.
     pub fn is_edge_scrolling(&self, dragging: bool) -> bool {
-        if dragging
-            || !self.hud.controls.options.play.edge_scrolling
-            || self.hud.has_ui_dialog()
-            || self.help_dialog().is_some()
-            || self.lot.asking().is_some()
-            || self.lot.asking_special_panel().is_some()
-            || self.shop_dialog.is_open()
-            || self.book_dialog.is_open()
-            || self.phonebook_dialog.is_open()
-            || self.hud.menu.is_some()
-            || self.cheat_console_open()
-        {
+        if dragging || self.edge_scroll_blocked() {
             return false;
         }
         let Some([px, py]) = self.pointer else {

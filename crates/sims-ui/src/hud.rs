@@ -1290,6 +1290,56 @@ pub fn help_matches_snapshot(help: Help, snapshot: &Snapshot, panel: Option<Pane
     }
 }
 
+/// What a job gadget's balloon is made from: the person's job as it
+/// stood at the press. The original fills the balloon once, in the press
+/// handler (`0x53074c` calls `0x530af1`, which has no other caller), and
+/// never again while it is open, so a promotion or a new performance band
+/// leaves an open balloon as it was. Hosts take it with
+/// [`JobHelpPress::take`] when they apply a [`Command::Help`], and
+/// [`JobHelpPress::pin`] it to each layout before [`fit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobHelpPress {
+    gadget: JobGadget,
+    work: Work,
+    performance: i16,
+}
+
+impl JobHelpPress {
+    /// The job behind `help`'s balloon, from `snapshot`'s selected person,
+    /// if `help` is a job gadget's. Hosts call it with the help open after
+    /// the press, so a press that closed the balloon takes nothing.
+    pub fn take(help: Option<Help>, snapshot: &Snapshot) -> Option<Self> {
+        let Some(Help::JobGadget(gadget)) = help else {
+            return None;
+        };
+        let resident = snapshot.selected_resident()?;
+        Some(Self {
+            gadget,
+            work: resident.work.clone(),
+            performance: resident.performance,
+        })
+    }
+
+    /// Makes the laid-out balloon of the same gadget, if any, show the job
+    /// as it stood at the press. Whether the balloon shows at all is still
+    /// [`layout`]'s: the friends gadget's goes once the gadget hides.
+    pub fn pin(&self, items: &mut [Item]) {
+        for item in items {
+            if let Kind::JobHelp {
+                gadget,
+                work,
+                performance,
+                ..
+            } = &mut item.kind
+                && *gadget == self.gadget
+            {
+                work.clone_from(&self.work);
+                *performance = self.performance;
+            }
+        }
+    }
+}
+
 /// Finishes what [`layout`] cannot without the fonts and the install's
 /// texts: sizes the sign of the zodiac's press area to its name, as the
 /// personality panel sizes its control (0x51cd7f..0x51cdfe), sizes the
@@ -1705,9 +1755,25 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
                     },
                     command: None,
                 });
+                // The six skill labels open their help balloons (`0x53074c`
+                // code 1), as the Superstar panel's do.
+                let [lx, ly, lw, lh] = JOB_SKILL_BUTTON;
+                for n in 0..6i32 {
+                    items.push(Item {
+                        rect: Rect::new(panel.x + lx, panel.y + ly + SKILL_PITCH * n, lw, lh),
+                        kind: Kind::Area,
+                        command: Some(Command::Help(Help::JobSkill(n as u8))),
+                    });
+                }
                 // The left column's gadgets open their help balloons
                 // through the same handler (`0x53074c` code 1); the
-                // friends gadget only while it shows (`0x531050`).
+                // friends gadget only while it shows (`0x531050`). They
+                // are pushed after the skill labels, so they are on top
+                // where the two overlap (x 93 to 97): the panel adds the
+                // labels first (`0x52f68b`) and the gadgets after
+                // (`0x52ff02`), each child goes to the front of the list
+                // (`0x5dc33c`), and a press goes to the first visible
+                // child from the front that holds it (`0x5dccee..0x5dcd2d`).
                 for gadget in JobGadget::ALL {
                     if gadget == JobGadget::Friends
                         && !job_friends_shown(&resident.work, snapshot.family_friends)
@@ -1718,16 +1784,6 @@ fn live_strip(items: &mut Vec<Item>, strip: Rect, snapshot: &Snapshot, controls:
                         rect: Rect::default(),
                         kind: Kind::JobGadget { gadget, panel },
                         command: Some(Command::Help(Help::JobGadget(gadget))),
-                    });
-                }
-                // The six skill labels open their help balloons (`0x53074c`
-                // code 1), as the Superstar panel's do.
-                let [lx, ly, lw, lh] = JOB_SKILL_BUTTON;
-                for n in 0..6i32 {
-                    items.push(Item {
-                        rect: Rect::new(panel.x + lx, panel.y + ly + SKILL_PITCH * n, lw, lh),
-                        kind: Kind::Area,
-                        command: Some(Command::Help(Help::JobSkill(n as u8))),
                     });
                 }
             }
@@ -1952,11 +2008,104 @@ const SKILL_FONT: u8 = 7;
 const SKILL_LABEL: [i32; 4] = [93, 5, 62, 16];
 /// The skill labels as buttons, where `0x6f4420` puts them: 62 by 16 from
 /// (93, 6), 15 apart.
-const JOB_SKILL_BUTTON: [i32; 4] = [93, 6, 62, 16];
+const JOB_SKILL_BUTTON: [i32; 4] = [
+    JobLayout::WESTERN.skill_labels[0][0],
+    JobLayout::WESTERN.skill_labels[0][1],
+    62,
+    16,
+];
 /// The first skill bar, from the subpanel; the others are 15 below each
 /// other (0x6f4300).
-const SKILL_BAR: [i32; 2] = [157, 7];
+const SKILL_BAR: [i32; 2] = JobLayout::WESTERN.skill_bars[0];
+/// The rows' pitch, which the pet and fame panels' tables share.
 const SKILL_PITCH: i32 = 15;
+
+/// Where the job panel puts its skill labels, skill bars and left-column
+/// gadgets, in the subpanel. The panel's constructor picks the tables by
+/// the game's language (`0x52f40b..0x52f515`): a western language keeps
+/// the tables as they start, 15 apart ([`JobLayout::WESTERN`]), and the
+/// languages of [`JobLayout::is_tall`] copy in taller ones, 20 apart, from
+/// the tables the static initializers fill (`0x52ea21..0x52eec8`).
+///
+/// The port runs in a western language (US English), the only one its
+/// fonts and texts are read for, so the panel is laid out with
+/// [`JobLayout::WESTERN`]. The left column's gadgets after the first are
+/// moved under the one before as their fonts need (`0x52fe37`,
+/// [`job_gadget_rect`]), whatever the language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLayout {
+    /// The six skill labels' origins (`0x6f4420`).
+    pub skill_labels: [[i32; 2]; 6],
+    /// The six skill bars' origins (`0x6f4300`).
+    pub skill_bars: [[i32; 2]; 6],
+    /// The left column's four gadgets: their origins (`0x6f4270`) and
+    /// sizes (`0x6f4210`), as `[x, y, width, height]`.
+    pub gadgets: [[i32; 4]; 4],
+}
+
+impl JobLayout {
+    /// The tables as they start (`0x52ea21`, `0x52ec73`, `0x52edc3`,
+    /// `0x52ee92`).
+    pub const WESTERN: Self = Self {
+        skill_labels: Self::column(93, 6, 15),
+        skill_bars: Self::column(157, 7, 15),
+        gadgets: [
+            [3, 4, 95, 45],
+            [3, 45, 95, 15],
+            [3, 65, 95, 15],
+            [3, 85, 95, 15],
+        ],
+    };
+
+    /// Six points from `(x, y)`, `pitch` apart down the panel.
+    const fn column(x: i32, y: i32, pitch: i32) -> [[i32; 2]; 6] {
+        let mut points = [[0; 2]; 6];
+        let mut n = 0;
+        while n < 6 {
+            points[n] = [x, y + pitch * n as i32];
+            n += 1;
+        }
+        points
+    }
+
+    /// Whether the job panel takes the taller tables in `language`, the
+    /// game's language byte (`0x4cfde1`: `0xF`, `0x11`, `0x12`, `0x13`
+    /// and `0x14`).
+    pub fn is_tall(language: u8) -> bool {
+        matches!(language, 0x0F | 0x11..=0x14)
+    }
+
+    /// The tables the panel uses in `language` (`0x52f418..0x52f515`).
+    /// The skill labels have one table for each of four languages and
+    /// another for the rest (`0x6f4330`, `0x6f4360`, `0x6f43c0`,
+    /// `0x6f4390`, else `0x6f43f0`). The skill bars have one
+    /// (`0x6f42d0`). The gadgets' origins have one for language `0x13`
+    /// (`0x6f4230`) and another for the rest (`0x6f4250`), and their sizes
+    /// one (`0x6f41f0`).
+    pub fn for_language(language: u8) -> Self {
+        if !Self::is_tall(language) {
+            return Self::WESTERN;
+        }
+        let skill_labels = match language {
+            0x14 => Self::column(93, 21, 20),
+            0x13 => Self::column(91, 15, 20),
+            0x12 => Self::column(93, 17, 20),
+            0x0F => Self::column(93, 20, 20),
+            _ => Self::column(93, 15, 20),
+        };
+        let first = if language == 0x13 { 15 } else { 25 };
+        Self {
+            skill_labels,
+            skill_bars: Self::column(157, 19, 20),
+            gadgets: [
+                [10, first, 95, 100],
+                [10, 65, 95, 20],
+                [10, 95, 95, 20],
+                [10, 115, 95, 20],
+            ],
+        }
+    }
+}
 
 /// The job panel's skills as the original draws them (0x5301ca). Each
 /// skill's label and empty bar, then the full bar over it cut to 4
@@ -2373,8 +2522,11 @@ fn draw_house(frame: &mut Frame, art: &Art, panel: Rect, house: &House) {
 /// salary's, the performance's and the friends'); and the strings the
 /// panel shows in a western language (Live.iff STR# 136, strings 7 to
 /// 10; work.iff STR# 4096, strings 1 to 5, 0x4034fd).
-const WORK_LEFT: [i32; 2] = [3, 4];
-const WORK_WIDTH: i32 = 95;
+const WORK_LEFT: [i32; 2] = [
+    JobLayout::WESTERN.gadgets[0][0],
+    JobLayout::WESTERN.gadgets[0][1],
+];
+const WORK_WIDTH: i32 = JobLayout::WESTERN.gadgets[0][2];
 const WORK_FONTS: [u8; 4] = [7, 8, 7, 7];
 const UNEMPLOYED: &str = "Unemployed";
 const NOT_AVAILABLE: &str = "n/a";
@@ -2385,7 +2537,7 @@ const WORK_ICON_STATES: u32 = 4;
 const CAREER_ROWS: u32 = 22;
 /// The bottom of the career title's box, from the gadget's top: the
 /// gadget's first height (0x6f4210).
-const TITLE_BOTTOM: i32 = 45;
+const TITLE_BOTTOM: i32 = JobLayout::WESTERN.gadgets[0][3];
 
 /// The performance's name (0x4034fd): below -60, -30, 30 and 60, then
 /// the best.
@@ -6717,6 +6869,208 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i.kind, Kind::JobGadget { .. }))
         );
+    }
+
+    #[test]
+    fn the_job_gadgets_take_the_overlap_and_their_balloons_keep_the_job_at_the_press() {
+        let art = Art::clean_room_procedural();
+        let mut s = snapshot();
+        s.residents[0].school_age = false;
+        s.residents[0].child = false;
+        s.residents[0].performance = 45;
+        s.residents[0].work = Work {
+            icon: 9,
+            level: Some(crate::household::WorkLevel {
+                title: "T".into(),
+                salary: 155,
+                hours: [9, 17],
+                description: "D".into(),
+            }),
+            friends: 3,
+            promotes: true,
+        };
+        s.family_friends = 1;
+        let mut controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Job),
+            ..Controls::default()
+        };
+        let mut texts = Texts::default();
+        let table: Vec<String> = (0..32).map(|n| format!("J{n}")).collect();
+        texts.set_live(&[], &[], &[], &[], &table);
+        let faces = Faces::default();
+        let laid = |controls: &Controls, s: &Snapshot, press: Option<&JobHelpPress>| {
+            let mut items = layout([800, 600], s, controls);
+            if let Some(press) = press {
+                press.pin(&mut items);
+            }
+            fit(&mut items, &art, &texts, &faces);
+            items
+        };
+        let balloon = |items: &[Item]| {
+            items.iter().find_map(|i| match &i.kind {
+                Kind::Balloon(b) => Some(b.clone()),
+                _ => None,
+            })
+        };
+
+        // The first skill label (x 93 to 154) and the career gadget (x 3
+        // to 97) overlap at x 93 to 97: the gadget, added later, is in
+        // front (`0x5dc33c`, `0x5dccee`).
+        let items = laid(&controls, &s, None);
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Work { .. }))
+            .expect("the adult job panel")
+            .rect;
+        let career = job_gadget_rect(&art, panel, JobGadget::Career).unwrap();
+        let [lx, ly, lw, _] = JOB_SKILL_BUTTON;
+        let y = panel.y + ly + 2;
+        assert!(career.contains(panel.x + lx, y) && career.contains(panel.x + 97, y));
+        for x in lx..=97 {
+            assert_eq!(
+                press(&items, [panel.x + x, y]),
+                Some(Command::Help(Help::JobGadget(JobGadget::Career))),
+                "x {x}"
+            );
+        }
+        for x in [98, lx + lw - 1] {
+            assert_eq!(
+                press(&items, [panel.x + x, y]),
+                Some(Command::Help(Help::JobSkill(0))),
+                "x {x}"
+            );
+        }
+
+        // A performance balloon taken at the press keeps its band after
+        // the person's performance falls; laid out live it would not.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Performance)));
+        let press_now = JobHelpPress::take(controls.help, &s).expect("a job balloon");
+        let before = balloon(&laid(&controls, &s, Some(&press_now))).unwrap();
+        assert_eq!(before.lines.concat(), "J25");
+        s.residents[0].performance = -45;
+        s.residents[0].work.level.as_mut().unwrap().title = "U".into();
+        assert_eq!(
+            balloon(&laid(&controls, &s, Some(&press_now))).unwrap(),
+            before
+        );
+        assert_ne!(balloon(&laid(&controls, &s, None)).unwrap(), before);
+
+        // It pins only the gadget it was taken for: the career balloon
+        // pressed now reads the job as it stands now.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Career)));
+        let pinned_career = balloon(&laid(&controls, &s, Some(&press_now))).unwrap();
+        assert_eq!(pinned_career.title, "U");
+        let press_career = JobHelpPress::take(controls.help, &s).unwrap();
+        s.residents[0].work.level.as_mut().unwrap().title = "V".into();
+        assert_eq!(
+            balloon(&laid(&controls, &s, Some(&press_career))).unwrap(),
+            pinned_career
+        );
+
+        // A press that closes the balloon, or opens another kind, takes
+        // nothing.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Career)));
+        assert_eq!(JobHelpPress::take(controls.help, &s), None);
+        controls.apply(&Command::Help(Help::JobSkill(2)));
+        assert_eq!(JobHelpPress::take(controls.help, &s), None);
+        // The friends balloon still goes once its gadget hides.
+        controls.apply(&Command::Help(Help::JobGadget(JobGadget::Friends)));
+        let press_friends = JobHelpPress::take(controls.help, &s).unwrap();
+        s.family_friends = 3;
+        assert_eq!(balloon(&laid(&controls, &s, Some(&press_friends))), None);
+    }
+
+    #[test]
+    fn the_job_panel_takes_its_tables_by_language() {
+        let column = |x: i32, y: i32, pitch: i32| -> [[i32; 2]; 6] {
+            std::array::from_fn(|n| [x, y + pitch * n as i32])
+        };
+        // A western language keeps the tables as they start, which the
+        // panel is laid out with.
+        let western = JobLayout::WESTERN;
+        assert_eq!(western.skill_labels, column(93, 6, 15));
+        assert_eq!(western.skill_bars, column(157, 7, 15));
+        assert_eq!(
+            western.gadgets,
+            [
+                [3, 4, 95, 45],
+                [3, 45, 95, 15],
+                [3, 65, 95, 15],
+                [3, 85, 95, 15]
+            ]
+        );
+        assert_eq!(
+            [JOB_SKILL_BUTTON[0], JOB_SKILL_BUTTON[1]],
+            western.skill_labels[0]
+        );
+        assert_eq!(SKILL_BAR, western.skill_bars[0]);
+        assert_eq!(
+            SKILL_PITCH,
+            western.skill_labels[1][1] - western.skill_labels[0][1]
+        );
+        assert_eq!(
+            SKILL_PITCH,
+            western.skill_bars[1][1] - western.skill_bars[0][1]
+        );
+        assert_eq!(WORK_LEFT, [western.gadgets[0][0], western.gadgets[0][1]]);
+        assert_eq!((WORK_WIDTH, TITLE_BOTTOM), (95, 45));
+        let mut s = snapshot();
+        s.residents[0].school_age = false;
+        s.residents[0].child = false;
+        let controls = Controls {
+            expanded: true,
+            panel: Some(Panel::Job),
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &s, &controls);
+        let panel = items
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Work { .. }))
+            .expect("the adult job panel")
+            .rect;
+        let labels: Vec<[i32; 2]> = items
+            .iter()
+            .filter(|i| matches!(i.command, Some(Command::Help(Help::JobSkill(_)))))
+            .map(|i| [i.rect.x - panel.x, i.rect.y - panel.y])
+            .collect();
+        assert_eq!(labels, western.skill_labels);
+
+        // `0x4cfde1`: five languages take the taller tables.
+        let tall: Vec<u8> = (0..=u8::MAX).filter(|&l| JobLayout::is_tall(l)).collect();
+        assert_eq!(tall, [0x0F, 0x11, 0x12, 0x13, 0x14]);
+        for language in (0..=u8::MAX).filter(|&l| !JobLayout::is_tall(l)) {
+            assert_eq!(JobLayout::for_language(language), western, "{language:#x}");
+        }
+        // The skill labels' tables (`0x6f4330`, `0x6f4360`, `0x6f43c0`,
+        // `0x6f4390`, and `0x6f43f0` for the rest); one table of bars
+        // (`0x6f42d0`) and of sizes (`0x6f41f0`); the gadgets' origins
+        // from `0x6f4230` for `0x13`, else `0x6f4250`.
+        for (language, label, first) in [
+            (0x0F, [93, 20], 25),
+            (0x11, [93, 15], 25),
+            (0x12, [93, 17], 25),
+            (0x13, [91, 15], 15),
+            (0x14, [93, 21], 25),
+        ] {
+            let tables = JobLayout::for_language(language);
+            assert_eq!(
+                tables.skill_labels,
+                column(label[0], label[1], 20),
+                "{language:#x}"
+            );
+            assert_eq!(tables.skill_bars, column(157, 19, 20), "{language:#x}");
+            assert_eq!(
+                tables.gadgets,
+                [
+                    [10, first, 95, 100],
+                    [10, 65, 95, 20],
+                    [10, 95, 95, 20],
+                    [10, 115, 95, 20],
+                ],
+                "{language:#x}"
+            );
+        }
     }
 
     #[test]

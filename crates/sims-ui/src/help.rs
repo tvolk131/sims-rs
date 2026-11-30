@@ -116,30 +116,28 @@ impl Topic {
     }
 }
 
+/// The keys the topic list takes (`0x5f5bf7`): each moves the selection,
+/// and so shows another article.
 #[derive(Debug, Clone, Copy)]
 pub enum Key {
     Up,
     Down,
     PageUp,
     PageDown,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pane {
-    Topics,
-    Article,
+    Home,
+    End,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
     Close,
-    /// A held scrollbar arrow: its pane and direction.
-    Arrow(Pane, i32),
-    /// A held scrollbar track: its pane, and -1 above the thumb or 1 below.
-    Page(Pane, i32),
-    /// A held thumb: its pane, and the pointer's y, the pane's offset and
-    /// the thumb's place on its track when it was pressed.
-    Thumb(Pane, i32, i32, i32),
+    /// A held arrow of the list's scrollbar: its direction.
+    Arrow(i32),
+    /// The list's held track: -1 above the thumb or 1 below.
+    Page(i32),
+    /// The list's held thumb: the pointer's y, the list's offset and the
+    /// thumb's place on its track when it was pressed.
+    Thumb(i32, i32, i32),
 }
 
 /// The dialog's rectangles at a screen size.
@@ -149,7 +147,7 @@ pub struct Layout {
     pub panel: Rect,
     /// The topic list, its scrollbar at its right edge.
     pub topics: Rect,
-    /// The article pane.
+    /// The article pane: plain text, without a scrollbar.
     pub article: Rect,
     /// The OK button.
     pub close: Rect,
@@ -322,7 +320,6 @@ pub struct HelpDialog {
     metrics: Metrics,
     selected: usize,
     first_topic: i32,
-    first_line: i32,
     lines: Vec<String>,
     wrapped: Option<(usize, bool)>,
     capture: Option<Capture>,
@@ -369,12 +366,11 @@ impl HelpDialog {
     /// Opens the dialog on the topic selected when it last closed. The
     /// original builds a new list each time (0x53aaf4: `[panel + 0x1f0]`
     /// back into 0x5f579e), so the list starts at its top and scrolls only
-    /// as far as showing that topic takes, and the article starts at its top.
+    /// as far as showing that topic takes.
     pub fn open(&mut self) {
         self.open = true;
         let selected = i32::try_from(self.selected).unwrap_or(i32::MAX);
         self.first_topic = (selected - ROWS + 1).max(0);
-        self.first_line = 0;
         self.capture = None;
     }
 
@@ -389,7 +385,7 @@ impl HelpDialog {
     }
 
     /// Rewraps the selected article when it or the art changed.
-    fn sync(&mut self, layout: &Layout, art: &Art) {
+    fn sync(&mut self, art: &Art) {
         let fonts = art.font(ARTICLE_FONT).is_some();
         if self.wrapped != Some((self.selected, fonts)) {
             self.lines = art.font(ARTICLE_FONT).map_or_else(Vec::new, |font| {
@@ -397,80 +393,68 @@ impl HelpDialog {
                     .topics
                     .get(self.selected)
                     .map_or(EMPTY, |topic| &topic.body);
-                let page = Self::page(Pane::Article, layout, self.metrics) as usize;
-                let lines = wrap(font, text, text_width(false));
-                if lines.len() > page {
-                    wrap(font, text, text_width(true))
-                } else {
-                    lines
-                }
+                wrap(font, text, ARTICLE_WIDTH - ARTICLE_TEXT[0] * 2)
             });
             self.wrapped = Some((self.selected, fonts));
         }
-        self.scroll(Pane::Topics, 0, layout);
-        self.scroll(Pane::Article, 0, layout);
+        self.scroll(0);
     }
 
-    fn page(pane: Pane, layout: &Layout, metrics: Metrics) -> i32 {
-        match pane {
-            Pane::Topics => ROWS,
-            Pane::Article => (layout.article.height - ARTICLE_TEXT[1]) / metrics.line_height,
-        }
-        .max(1)
+    /// The article's lines that fit in its pane. The pane is the generic
+    /// text window (`0x5e9b3f`, made by the factory's `0x5e7e33` at
+    /// `0x50ead3`): it makes no scrollbar and draws its text from the top
+    /// with no offset (`0x5e9d23`), and the dialog makes none for it
+    /// either (`0x50e9b8`), so the rest of a longer article is never
+    /// shown.
+    fn article_lines(layout: &Layout, metrics: Metrics) -> usize {
+        usize::try_from((layout.article.height - ARTICLE_TEXT[1]) / metrics.line_height)
+            .unwrap_or(0)
     }
 
-    fn max_scroll(&self, pane: Pane, layout: &Layout) -> i32 {
-        let len = match pane {
-            Pane::Topics => self.topics.len(),
-            Pane::Article => self.lines.len(),
-        };
-        let len = i32::try_from(len).unwrap_or(i32::MAX);
-        (len - Self::page(pane, layout, self.metrics)).max(0)
+    fn max_scroll(&self) -> i32 {
+        let len = i32::try_from(self.topics.len()).unwrap_or(i32::MAX);
+        (len - ROWS).max(0)
     }
 
-    fn offset(&mut self, pane: Pane) -> &mut i32 {
-        match pane {
-            Pane::Topics => &mut self.first_topic,
-            Pane::Article => &mut self.first_line,
-        }
+    /// Scrolls the list by `delta` rows.
+    fn scroll(&mut self, delta: i32) -> bool {
+        let max = self.max_scroll();
+        let next = self.first_topic.saturating_add(delta).clamp(0, max);
+        next != std::mem::replace(&mut self.first_topic, next)
     }
 
-    fn scroll(&mut self, pane: Pane, delta: i32, layout: &Layout) -> bool {
-        let max = self.max_scroll(pane, layout);
-        let offset = self.offset(pane);
-        let next = offset.saturating_add(delta).clamp(0, max);
-        next != std::mem::replace(offset, next)
-    }
-
-    /// A pane shows its scrollbar only when it holds more than it shows:
-    /// the list hides its bar with 12 topics or fewer (`0x5f5188..0x5f520a`,
-    /// and again on each insert and removal), and the article shows one
-    /// only when its text runs past the pane.
-    fn bar(&self, pane: Pane, layout: &Layout) -> Option<Scrollbar> {
-        let max = self.max_scroll(pane, layout);
+    /// The list shows its scrollbar only when it holds more than it shows:
+    /// it hides its bar with 12 topics or fewer (`0x5f5188..0x5f520a`, and
+    /// again on each insert and removal).
+    fn bar(&self, layout: &Layout) -> Option<Scrollbar> {
+        let max = self.max_scroll();
         if max <= 0 {
             return None;
         }
-        match pane {
-            Pane::Topics => Scrollbar::new(layout.topics, self.first_topic, max),
-            Pane::Article => Scrollbar::new(layout.article, self.first_line, max),
-        }
+        Scrollbar::new(layout.topics, self.first_topic, max)
     }
 
-    /// Selecting a row shows its article from the top (0x50ef57, message
-    /// 0x15), scrolling the list just far enough to show it (0x5f57f9).
+    /// Selecting a row shows its article (0x50ef57, message 0x15),
+    /// scrolling the list just far enough to show it (0x5f57f9). It scrolls
+    /// even when the row is already selected: `0x5f579e` has no early
+    /// return.
     fn select(&mut self, index: usize) -> bool {
-        if index >= self.topics.len() || index == self.selected {
+        if index >= self.topics.len() {
             return false;
         }
-        self.selected = index;
-        self.first_line = 0;
-        self.wrapped = None;
-        self.drop_thumb(Pane::Topics);
-        self.drop_thumb(Pane::Article);
+        let changed = index != self.selected;
+        if changed {
+            self.selected = index;
+            self.wrapped = None;
+            self.drop_thumb();
+        }
         let index = i32::try_from(index).unwrap_or(i32::MAX);
-        self.first_topic = self.first_topic.clamp((index - ROWS + 1).max(0), index);
-        true
+        let first = self.first_topic.clamp((index - ROWS + 1).max(0), index);
+        let scrolled = first != std::mem::replace(&mut self.first_topic, first);
+        if scrolled {
+            self.drop_thumb();
+        }
+        changed || scrolled
     }
 
     fn row_at(&self, [x, y]: [i32; 2], layout: &Layout) -> Option<usize> {
@@ -483,23 +467,36 @@ impl HelpDialog {
         (row < ROWS && index < self.topics.len()).then_some(index)
     }
 
-    pub fn key(&mut self, key: Key, size: [i32; 2], art: &Art) -> bool {
-        let layout = self.layout(size);
-        self.sync(&layout, art);
-        let page = Self::page(Pane::Article, &layout, self.metrics);
-        match key {
-            Key::Up => self.select(self.selected.saturating_sub(1)),
-            Key::Down => self.select(self.selected.saturating_add(1)),
-            Key::PageUp => self.scroll_by_hand(Pane::Article, -page, &layout),
-            Key::PageDown => self.scroll_by_hand(Pane::Article, page, &layout),
-        }
+    /// A key the list takes (`0x5f5bf7`, reached through the dialog's
+    /// `0x50f013` for every key but Enter and Escape): Up and Down move the
+    /// selection a row, PageUp and PageDown move it the list's 12 rows
+    /// (`+0xe8`), stopping at the first and last topic, and Home and End
+    /// select the first and the last. Each but Up and Down at the list's
+    /// ends selects, which scrolls the row back into view even when it was
+    /// selected already. Returns whether the dialog changed.
+    pub fn key(&mut self, key: Key) -> bool {
+        let Some(last) = self.topics.len().checked_sub(1) else {
+            return false;
+        };
+        let rows = ROWS as usize;
+        let index = match key {
+            Key::Up if self.selected == 0 => return false,
+            Key::Up => self.selected - 1,
+            Key::Down if self.selected >= last => return false,
+            Key::Down => self.selected + 1,
+            Key::PageUp => self.selected.saturating_sub(rows),
+            Key::PageDown => self.selected.saturating_add(rows).min(last),
+            Key::Home => 0,
+            Key::End => last,
+        };
+        self.select(index)
     }
 
-    /// Scrolls `pane` by a key or the wheel, letting go of its thumb.
-    fn scroll_by_hand(&mut self, pane: Pane, delta: i32, layout: &Layout) -> bool {
-        let moved = self.scroll(pane, delta, layout);
+    /// Scrolls the list by the wheel, letting go of its thumb.
+    fn scroll_by_hand(&mut self, delta: i32) -> bool {
+        let moved = self.scroll(delta);
         if moved {
-            self.drop_thumb(pane);
+            self.drop_thumb();
         }
         moved
     }
@@ -512,13 +509,12 @@ impl HelpDialog {
         art: &Art,
     ) -> bool {
         let layout = self.layout(size);
-        self.sync(&layout, art);
-        let pane = if point.is_some_and(|[x, y]| layout.topics.contains(x, y)) {
-            Pane::Topics
-        } else {
-            Pane::Article
-        };
-        self.scroll_by_hand(pane, delta, &layout)
+        self.sync(art);
+        // Only the list scrolls; the article has nothing to scroll.
+        if !point.is_some_and(|[x, y]| layout.topics.contains(x, y)) {
+            return false;
+        }
+        self.scroll_by_hand(delta)
     }
 
     /// A mouse-down at `point`. The OK button and the rows are the generic
@@ -530,7 +526,7 @@ impl HelpDialog {
     pub fn press(&mut self, point: [i32; 2], size: [i32; 2], art: &Art) -> bool {
         let [x, y] = point;
         let layout = self.layout(size);
-        self.sync(&layout, art);
+        self.sync(art);
         self.pointer = Some(point);
         self.capture = None;
         if layout.close.contains(x, y) {
@@ -538,34 +534,31 @@ impl HelpDialog {
             self.clicked = true;
             return true;
         }
-        for pane in [Pane::Topics, Pane::Article] {
-            let Some(bar) = self.bar(pane, &layout) else {
-                continue;
-            };
+        if let Some(bar) = self.bar(&layout) {
             if bar.thumb.contains(x, y) {
-                let offset = *self.offset(pane);
                 let pixel = bar.thumb.y - bar.track.y;
-                self.capture = Some(Capture::Thumb(pane, y, offset, pixel));
+                self.capture = Some(Capture::Thumb(y, self.first_topic, pixel));
                 return true;
             }
-            let page = Self::page(pane, &layout, self.metrics);
-            let (capture, delta) = if bar.up.contains(x, y) {
-                (Capture::Arrow(pane, -1), -1)
+            let part = if bar.up.contains(x, y) {
+                Some((Capture::Arrow(-1), -1))
             } else if bar.down.contains(x, y) {
-                (Capture::Arrow(pane, 1), 1)
+                Some((Capture::Arrow(1), 1))
             } else if bar.track.contains(x, y) {
-                if y < bar.thumb.y {
-                    (Capture::Page(pane, -1), -page)
+                Some(if y < bar.thumb.y {
+                    (Capture::Page(-1), -ROWS)
                 } else {
-                    (Capture::Page(pane, 1), page)
-                }
+                    (Capture::Page(1), ROWS)
+                })
             } else {
-                continue;
+                None
             };
-            self.capture = Some(capture);
-            self.stepped_us = None;
-            self.scroll(pane, delta, &layout);
-            return true;
+            if let Some((capture, delta)) = part {
+                self.capture = Some(capture);
+                self.stepped_us = None;
+                self.scroll(delta);
+                return true;
+            }
         }
         let row = self.row_at(point, &layout);
         self.clicked |= row.is_some();
@@ -592,12 +585,12 @@ impl HelpDialog {
             return false;
         }
         let layout = self.layout(size);
-        self.sync(&layout, art);
-        let Some((pane, delta)) = self.held_step(&layout) else {
+        self.sync(art);
+        let Some(delta) = self.held_step(&layout) else {
             return false;
         };
         self.stepped_us = Some(now_us);
-        self.scroll(pane, delta, &layout)
+        self.scroll(delta)
     }
 
     /// Microseconds from `now_us` until a held arrow or track steps again
@@ -613,42 +606,39 @@ impl HelpDialog {
     }
 
     /// The step of the held arrow or track while the pointer is on it.
-    fn held_step(&self, layout: &Layout) -> Option<(Pane, i32)> {
+    fn held_step(&self, layout: &Layout) -> Option<i32> {
         let [x, y] = self.pointer?;
-        let (pane, delta, on) = match self.capture? {
-            Capture::Arrow(pane, direction) => {
-                let bar = self.bar(pane, layout)?;
+        let bar = self.bar(layout)?;
+        let (delta, on) = match self.capture? {
+            Capture::Arrow(direction) => {
                 let arrow = if direction < 0 { bar.up } else { bar.down };
-                (pane, direction, arrow.contains(x, y))
+                (direction, arrow.contains(x, y))
             }
-            Capture::Page(pane, direction) => {
-                let bar = self.bar(pane, layout)?;
+            Capture::Page(direction) => {
                 let side = if direction < 0 {
                     y < bar.thumb.y
                 } else {
                     y >= bar.thumb.y + bar.thumb.height
                 };
-                let page = Self::page(pane, layout, self.metrics);
-                (pane, direction * page, bar.track.contains(x, y) && side)
+                (direction * ROWS, bar.track.contains(x, y) && side)
             }
             Capture::Close | Capture::Thumb(..) => return None,
         };
-        on.then_some((pane, delta))
+        on.then_some(delta)
     }
 
     /// Moves the pointer: drags a held thumb, and updates the hover colours.
     /// Returns whether the dialog changed.
     pub fn drag(&mut self, point: [i32; 2], size: [i32; 2], art: &Art) -> bool {
         let layout = self.layout(size);
-        self.sync(&layout, art);
+        self.sync(art);
         let before = self.lit(&layout);
         self.pointer = Some(point);
         let hover = before != self.lit(&layout);
-        let Some(Capture::Thumb(pane, pressed_y, pressed_offset, pressed_pixel)) = self.capture
-        else {
+        let Some(Capture::Thumb(pressed_y, pressed_offset, pressed_pixel)) = self.capture else {
             return hover;
         };
-        let Some(bar) = self.bar(pane, &layout) else {
+        let Some(bar) = self.bar(&layout) else {
             return hover;
         };
         let travel = i64::from(bar.track.height - bar.thumb.height);
@@ -659,7 +649,7 @@ impl HelpDialog {
         // press, and its place on the track picks the offset, so the
         // track's ends are the pane's ends. Back at the press's height, the
         // offset is the one it had then, so a sideways move scrolls nothing.
-        let max = i64::from(self.max_scroll(pane, &layout));
+        let max = i64::from(self.max_scroll());
         let moved = i64::from(point[1]) - i64::from(pressed_y);
         let next = if moved == 0 {
             i64::from(pressed_offset)
@@ -668,33 +658,30 @@ impl HelpDialog {
             (pixel * max + travel / 2) / travel
         };
         let next = i32::try_from(next.clamp(0, max)).unwrap_or(0);
-        (next != std::mem::replace(self.offset(pane), next)) || hover
+        (next != std::mem::replace(&mut self.first_topic, next)) || hover
     }
 
     /// Everything the pointer changes the look of: what it lights, and
     /// which held arrow shows pressed.
-    fn lit(&self, layout: &Layout) -> (Option<Option<usize>>, [Option<i32>; 2]) {
-        (
-            self.hovered(layout),
-            [Pane::Topics, Pane::Article].map(|pane| self.held_arrow(pane, layout)),
-        )
+    fn lit(&self, layout: &Layout) -> (Option<Option<usize>>, Option<i32>) {
+        (self.hovered(layout), self.held_arrow(layout))
     }
 
-    /// The held arrow of `pane`'s scrollbar, while the pointer is on it.
-    fn held_arrow(&self, pane: Pane, layout: &Layout) -> Option<i32> {
-        let Some(Capture::Arrow(held, direction)) = self.capture else {
+    /// The held arrow of the list's scrollbar, while the pointer is on it.
+    fn held_arrow(&self, layout: &Layout) -> Option<i32> {
+        let Some(Capture::Arrow(direction)) = self.capture else {
             return None;
         };
-        let bar = self.bar(pane, layout).filter(|_| held == pane)?;
+        let bar = self.bar(layout)?;
         let arrow = if direction < 0 { bar.up } else { bar.down };
         let [x, y] = self.pointer?;
         arrow.contains(x, y).then_some(direction)
     }
 
-    /// Lets go of a held thumb of `pane` when something else moved its
-    /// pane, so the drag does not carry the old offset back.
-    fn drop_thumb(&mut self, pane: Pane) {
-        if matches!(self.capture, Some(Capture::Thumb(held, ..)) if held == pane) {
+    /// Lets go of a held thumb when something else moved the list, so the
+    /// drag does not carry the old offset back.
+    fn drop_thumb(&mut self) {
+        if matches!(self.capture, Some(Capture::Thumb(..))) {
             self.capture = None;
         }
     }
@@ -727,7 +714,7 @@ impl HelpDialog {
     /// dialog is left as it is.
     pub fn draw(&mut self, frame: &mut Frame, art: &Art) {
         let layout = self.layout([frame.width() as i32, frame.height() as i32]);
-        self.sync(&layout, art);
+        self.sync(art);
         match art.image(dialog::BACKGROUND) {
             Some(sheet) => dialog::draw_nine_slice(frame, sheet, layout.panel),
             None => {
@@ -751,17 +738,14 @@ impl HelpDialog {
         if let Some(font) = art.font(ARTICLE_FONT) {
             let x = layout.article.x + ARTICLE_TEXT[0];
             let top = layout.article.y + ARTICLE_TEXT[1];
-            let page = Self::page(Pane::Article, &layout, self.metrics);
-            let skip = usize::try_from(self.first_line).unwrap_or(0);
-            for (row, line) in self.lines.iter().skip(skip).take(page as usize).enumerate() {
+            let fit = Self::article_lines(&layout, self.metrics);
+            for (row, line) in self.lines.iter().take(fit).enumerate() {
                 let y = top + row as i32 * self.metrics.line_height;
                 font.draw(frame, line, [x, y], LABEL);
             }
         }
-        for pane in [Pane::Topics, Pane::Article] {
-            if let Some(bar) = self.bar(pane, &layout) {
-                bar.draw(frame, art, self.held_arrow(pane, &layout));
-            }
+        if let Some(bar) = self.bar(&layout) {
+            bar.draw(frame, art, self.held_arrow(&layout));
         }
         let inside = self
             .pointer
@@ -819,12 +803,6 @@ impl HelpDialog {
             );
         }
     }
-}
-
-/// The article's wrap width: the pane less its inset on both sides, and
-/// less its scrollbar when it has one.
-fn text_width(scrolls: bool) -> i32 {
-    ARTICLE_WIDTH - ARTICLE_TEXT[0] * 2 - if scrolls { BAR_WIDTH } else { 0 }
 }
 
 fn wrap(font: &Font, text: &str, width: i32) -> Vec<String> {
@@ -949,31 +927,30 @@ mod tests {
     }
 
     #[test]
-    fn wraps_articles_and_scrolls_each_pane_independently() {
+    fn wraps_articles_and_scrolls_only_the_list() {
         let art = Art::clean_room_procedural();
         let mut dialog = dialog(50, &art);
         dialog.open();
         assert_eq!(dialog.selected(), Some(0));
         let layout = dialog.layout(SIZE);
-        assert!(dialog.key(Key::PageDown, SIZE, &art));
-        let page = HelpDialog::page(Pane::Article, &layout, dialog.metrics);
-        assert_eq!(dialog.first_line, page);
+        dialog.sync(&art);
         let font = art.font(ARTICLE_FONT).unwrap();
         assert!(
             dialog
                 .lines
                 .iter()
-                .all(|line| font.width(line) <= text_width(true))
+                .all(|line| font.width(line) <= ARTICLE_WIDTH - ARTICLE_TEXT[0] * 2)
         );
-        assert!(dialog.key(Key::PageUp, SIZE, &art));
-        assert_eq!(dialog.first_line, 0);
+        // The wheel over the article does nothing; over the list it scrolls
+        // the list and leaves the selection.
+        assert!(!dialog.wheel(3, Some(point(layout.article)), SIZE, &art));
+        assert!(!dialog.wheel(3, None, SIZE, &art));
         assert!(dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
         assert_eq!(dialog.first_topic, 3);
-        assert_eq!(dialog.first_line, 0);
         assert_eq!(dialog.selected(), Some(0));
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         assert!(dialog.press(point(bar.down), SIZE, &art));
-        assert_eq!(dialog.capture, Some(Capture::Arrow(Pane::Topics, 1)));
+        assert_eq!(dialog.capture, Some(Capture::Arrow(1)));
         assert!(!dialog.release(Some(point(bar.down)), SIZE));
         assert_eq!(dialog.first_topic, 4);
         assert!(dialog.press(point(bar.up), SIZE, &art));
@@ -984,25 +961,20 @@ mod tests {
             &art
         ));
         assert_eq!(dialog.first_topic, 3 + ROWS);
-        let thumb = dialog.bar(Pane::Topics, &layout).unwrap().thumb;
+        let thumb = dialog.bar(&layout).unwrap().thumb;
         assert!(dialog.press(point(thumb), SIZE, &art));
         assert!(dialog.drag([thumb.x, SIZE[1] + 80], SIZE, &art));
-        assert_eq!(dialog.first_topic, dialog.max_scroll(Pane::Topics, &layout));
+        assert_eq!(dialog.first_topic, dialog.max_scroll());
         assert!(!dialog.release(None, SIZE));
         assert!(!dialog.drag([thumb.x, -80], SIZE, &art));
         assert!(dialog.press([layout.topics.x + 6, layout.topics.y + 6], SIZE, &art));
         assert_eq!(dialog.selected(), Some(dialog.first_topic as usize));
-        assert!(dialog.wheel(3, Some(point(layout.article)), SIZE, &art));
-        assert_eq!(dialog.first_line, 3);
-        assert!(dialog.key(Key::Down, SIZE, &art));
-        assert_eq!(dialog.first_line, 0);
         let selected = dialog.selected();
-        assert!(dialog.key(Key::Up, SIZE, &art));
+        assert!(dialog.key(Key::Up));
         assert_eq!(dialog.selected(), selected.map(|i| i - 1));
         dialog.close();
         dialog.open();
         assert_eq!(dialog.selected(), selected.map(|i| i - 1));
-        assert_eq!(dialog.first_line, 0);
         // Reopened, the list scrolls from its top only as far as the
         // selected row.
         assert_eq!(
@@ -1014,7 +986,6 @@ mod tests {
         dialog.open();
         assert_eq!(dialog.first_topic, 0);
         // A press on the scrollbar column below the rows is not a row.
-        dialog.first_topic = 0;
         let bar_x = layout.topics.x + layout.topics.width - 1;
         assert!(
             dialog
@@ -1024,51 +995,134 @@ mod tests {
     }
 
     #[test]
-    fn the_thumb_follows_vertical_movement_only_and_long_articles_do_not_overflow() {
+    fn the_list_keys_move_the_selection_and_stop_at_its_ends() {
+        let art = Art::clean_room_procedural();
+        let mut dialog = dialog(30, &art);
+        dialog.open();
+        // PageDown moves 12 rows, scrolling the list to show the row.
+        assert!(dialog.key(Key::PageDown));
+        assert_eq!(dialog.selected(), Some(12));
+        assert_eq!(dialog.first_topic, 1);
+        assert!(dialog.key(Key::PageDown));
+        assert_eq!(dialog.selected(), Some(24));
+        // ...and stops at the last topic.
+        assert!(dialog.key(Key::PageDown));
+        assert_eq!(dialog.selected(), Some(29));
+        assert!(!dialog.key(Key::PageDown));
+        assert!(!dialog.key(Key::Down));
+        assert!(!dialog.key(Key::End));
+        assert_eq!(dialog.first_topic, dialog.max_scroll());
+        assert!(dialog.key(Key::PageUp));
+        assert_eq!(dialog.selected(), Some(17));
+        assert!(dialog.key(Key::PageUp));
+        assert!(dialog.key(Key::PageUp));
+        assert_eq!(dialog.selected(), Some(0));
+        assert_eq!(dialog.first_topic, 0);
+        assert!(!dialog.key(Key::PageUp));
+        assert!(!dialog.key(Key::Up));
+        assert!(!dialog.key(Key::Home));
+        assert!(dialog.key(Key::End));
+        assert_eq!(dialog.selected(), Some(29));
+        assert!(dialog.key(Key::Home));
+        assert_eq!(dialog.selected(), Some(0));
+        // Home and the page keys show the row again even when it is the
+        // one selected; Up and Down at the ends do nothing.
+        dialog.first_topic = 10;
+        assert!(!dialog.key(Key::Up));
+        assert_eq!(dialog.first_topic, 10);
+        assert!(dialog.key(Key::Home));
+        assert_eq!(dialog.first_topic, 0);
+        dialog.first_topic = 10;
+        assert!(dialog.key(Key::PageUp));
+        assert_eq!((dialog.selected(), dialog.first_topic), (Some(0), 0));
+        assert!(dialog.key(Key::End));
+        dialog.first_topic = 0;
+        assert!(!dialog.key(Key::Down));
+        assert_eq!(dialog.first_topic, 0);
+        assert!(dialog.key(Key::End));
+        assert_eq!(dialog.first_topic, dialog.max_scroll());
+        assert!(dialog.key(Key::Home));
+        // Each one shows the new row's article from its first line.
+        assert!(dialog.key(Key::Down));
+        assert_eq!(dialog.selected(), Some(1));
+        assert_eq!(dialog.wrapped, None);
+    }
+
+    #[test]
+    fn a_long_article_shows_only_the_lines_that_fit_without_a_scrollbar() {
         let art = Art::clean_room_procedural();
         let mut dialog = dialog(3, &art);
-        dialog.topics[0].body = "word ".repeat(200_000);
+        dialog.topics[0].body = "word ".repeat(20_000);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        dialog.sync(&layout, &art);
-        let max = dialog.max_scroll(Pane::Article, &layout);
+        let fit = HelpDialog::article_lines(&layout, dialog.metrics);
+        assert!(fit > 0);
+        assert!(ARTICLE_TEXT[1] + fit as i32 * dialog.metrics.line_height <= layout.article.height);
+        let draw = |dialog: &mut HelpDialog| {
+            let mut frame = Frame::new(800, 600, [0; 3]);
+            dialog.draw(&mut frame, &art);
+            frame
+        };
+        let whole = draw(&mut dialog);
+        assert!(dialog.lines.len() > fit * 10);
+        // Cut to the lines that fit, the article draws the same: nothing
+        // past them shows, and no bar comes and goes with the length.
+        dialog.lines.truncate(fit);
+        assert!(draw(&mut dialog) == whole);
+        dialog.lines.truncate(fit - 1);
+        assert!(draw(&mut dialog) != whole);
+    }
+
+    #[test]
+    fn the_thumb_follows_vertical_movement_only() {
+        let art = Art::clean_room_procedural();
+        let topics = (0..20_000)
+            .map(|i| Topic {
+                title: format!("Entry {i}"),
+                body: String::from("Short."),
+            })
+            .collect();
+        let mut dialog = HelpDialog::new(topics, None, &art);
+        dialog.open();
+        let layout = dialog.layout(SIZE);
+        let max = dialog.max_scroll();
         assert!(max > 10_000);
         // Offsets whose thumb lands on the same pixel stay put on a
         // sideways drag.
         for offset in [3, max / 2 + 1, max - 1] {
-            dialog.first_line = offset;
-            let thumb = dialog.bar(Pane::Article, &layout).unwrap().thumb;
-            assert!(thumb.y >= layout.article.y + BAR_CELL);
+            dialog.first_topic = offset;
+            let thumb = dialog.bar(&layout).unwrap().thumb;
+            assert!(thumb.y >= layout.topics.y + BAR_CELL);
             assert!(dialog.press(point(thumb), SIZE, &art));
-            assert!(!dialog.drag([thumb.x - 30, point(thumb)[1]], SIZE, &art));
-            assert_eq!(dialog.first_line, offset);
+            // (The move may light a row, but it does not scroll.)
+            dialog.drag([thumb.x - 30, point(thumb)[1]], SIZE, &art);
+            assert_eq!(dialog.first_topic, offset);
             dialog.drag([thumb.x, i32::MAX], SIZE, &art);
-            assert_eq!(dialog.first_line, max);
+            assert_eq!(dialog.first_topic, max);
             dialog.drag([thumb.x, i32::MIN], SIZE, &art);
-            assert_eq!(dialog.first_line, 0);
+            assert_eq!(dialog.first_topic, 0);
             dialog.release(None, SIZE);
         }
         // Dragging the thumb exactly to the track's top reaches the top.
-        dialog.first_line = max * 2 / 5;
-        let bar = dialog.bar(Pane::Article, &layout).unwrap();
+        dialog.first_topic = max * 2 / 5;
+        let bar = dialog.bar(&layout).unwrap();
         assert!(dialog.press(point(bar.thumb), SIZE, &art));
         let up = bar.thumb.y - bar.track.y;
         assert!(dialog.drag([bar.thumb.x, point(bar.thumb)[1] - up], SIZE, &art));
-        assert_eq!(dialog.first_line, 0);
+        assert_eq!(dialog.first_topic, 0);
         dialog.release(None, SIZE);
-        // A page scroll while the thumb is held lets go of it, so a
-        // sideways move afterwards keeps the page.
-        let thumb = dialog.bar(Pane::Article, &layout).unwrap().thumb;
+        // A wheel scroll while the thumb is held lets go of it, so a
+        // sideways move afterwards keeps the offset.
+        let thumb = dialog.bar(&layout).unwrap().thumb;
         assert!(dialog.press(point(thumb), SIZE, &art));
-        assert!(dialog.key(Key::PageDown, SIZE, &art));
-        let paged = dialog.first_line;
-        assert!(paged > 0);
+        assert!(dialog.wheel(3, Some(point(layout.topics)), SIZE, &art));
+        let scrolled = dialog.first_topic;
         assert_eq!(dialog.capture, None);
         dialog.drag([thumb.x - 30, point(thumb)[1]], SIZE, &art);
-        assert_eq!(dialog.first_line, paged);
+        assert_eq!(dialog.first_topic, scrolled);
         // So does a change of topic.
         assert!(dialog.press(point(thumb), SIZE, &art));
-        assert!(dialog.key(Key::Down, SIZE, &art));
+        assert!(dialog.key(Key::Down));
         assert_eq!(dialog.capture, None);
     }
 
@@ -1088,15 +1142,15 @@ mod tests {
         // A held arrow shows pressed only while the pointer is on it.
         let mut dialog = self::dialog(30, &art);
         dialog.open();
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         assert!(dialog.press(point(bar.down), SIZE, &art));
-        assert_eq!(dialog.held_arrow(Pane::Topics, &layout), Some(1));
+        assert_eq!(dialog.held_arrow(&layout), Some(1));
         assert!(dialog.leave());
-        assert_eq!(dialog.held_arrow(Pane::Topics, &layout), None);
+        assert_eq!(dialog.held_arrow(&layout), None);
         assert!(dialog.drag(point(bar.down), SIZE, &art));
-        assert_eq!(dialog.held_arrow(Pane::Topics, &layout), Some(1));
+        assert_eq!(dialog.held_arrow(&layout), Some(1));
         assert!(dialog.drag(point(bar.up), SIZE, &art));
-        assert_eq!(dialog.held_arrow(Pane::Topics, &layout), None);
+        assert_eq!(dialog.held_arrow(&layout), None);
     }
 
     #[test]
@@ -1105,7 +1159,7 @@ mod tests {
         let mut dialog = dialog(30, &art);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         for part in [bar.up, bar.down, bar.thumb] {
             dialog.press(point(part), SIZE, &art);
             dialog.release(None, SIZE);
@@ -1138,7 +1192,7 @@ mod tests {
         let mut dialog = dialog(60, &art);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         assert!(dialog.press(point(bar.down), SIZE, &art));
         assert_eq!(dialog.first_topic, 1);
         // The first frame after the press starts the stopwatch, however
@@ -1181,7 +1235,7 @@ mod tests {
         let mut now = 2_000_000;
         assert!(dialog.press(bottom, SIZE, &art));
         assert!(!dialog.tick(now, SIZE, &art));
-        assert_eq!(dialog.capture, Some(Capture::Page(Pane::Topics, 1)));
+        assert_eq!(dialog.capture, Some(Capture::Page(1)));
         assert_eq!(dialog.first_topic, ROWS);
         let mut pages = 1;
         while dialog.next_step_us(now, SIZE).is_some() {
@@ -1190,11 +1244,8 @@ mod tests {
             pages += 1;
             assert!(pages < 20);
         }
-        let thumb = dialog.bar(Pane::Topics, &layout).unwrap().thumb;
-        assert!(
-            dialog.first_topic == dialog.max_scroll(Pane::Topics, &layout)
-                || thumb.y + thumb.height > bottom[1]
-        );
+        let thumb = dialog.bar(&layout).unwrap().thumb;
+        assert!(dialog.first_topic == dialog.max_scroll() || thumb.y + thumb.height > bottom[1]);
         assert!(!dialog.tick(now + 10 * REPEAT_US, SIZE, &art));
     }
 
@@ -1220,7 +1271,7 @@ mod tests {
         let mut dialog = dialog(30, &bare);
         dialog.open();
         dialog.draw(&mut frame, &bare);
-        let bar = dialog.bar(Pane::Topics, &dialog.layout(SIZE)).unwrap();
+        let bar = dialog.bar(&dialog.layout(SIZE)).unwrap();
         assert_eq!(frame.pixel(bar.up.x + 2, bar.up.y + 2), Some(FALLBACK_EDGE));
         assert_eq!(
             frame.pixel(bar.track.x + 2, bar.track.y + bar.track.height - 2),
@@ -1259,7 +1310,7 @@ mod tests {
         assert_eq!(frame.pixel(0, 0), Some([0; 3]));
         assert_eq!(dialog.ok, "Fine");
         assert!(!dialog.lines.is_empty());
-        assert!(!dialog.key(Key::Down, SIZE, &art));
+        assert!(!dialog.key(Key::Down));
         assert!(!dialog.wheel(3, None, SIZE, &art));
         assert!(!dialog.release(Some(point(layout.close)), SIZE));
         assert!(dialog.press(point(layout.close), SIZE, &art));
@@ -1319,7 +1370,7 @@ mod tests {
         let mut dialog = dialog(50, &art);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         let cell_at = |dialog: &mut HelpDialog, rect: Rect, art: &Art| {
             let mut frame = Frame::new(800, 600, [0, 0, 255]);
             dialog.draw(&mut frame, art);
@@ -1357,7 +1408,7 @@ mod tests {
         let mut dialog = dialog(12, &art);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        assert!(dialog.bar(Pane::Topics, &layout).is_none());
+        assert!(dialog.bar(&layout).is_none());
         // Where the bar would be, a press neither scrolls nor selects.
         let x = layout.topics.x + layout.topics.width - 10;
         let y = layout.topics.y + layout.topics.height - 5;
@@ -1367,7 +1418,7 @@ mod tests {
         let mut dialog = super::tests::dialog(13, &art);
         dialog.open();
         let layout = dialog.layout(SIZE);
-        let bar = dialog.bar(Pane::Topics, &layout).unwrap();
+        let bar = dialog.bar(&layout).unwrap();
         assert_eq!(bar.down.width, 17);
         // The 3 pixels right of the bar take no press.
         let gap = [bar.down.x + 18, bar.down.y + 5];
