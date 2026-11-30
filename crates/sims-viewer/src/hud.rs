@@ -15,7 +15,7 @@ use crate::view::{Command as ViewCommand, View};
 use sims_content::ui_graphics::{US_ENGLISH, UiGraphics};
 use sims_content::{Install, Neighborhood};
 use sims_render::{Assets, Canvas, Walls, Zoom};
-use sims_ui::balloon::Texts;
+use sims_ui::balloon::{Help, Texts};
 use sims_ui::command::{Camera, Command, Mode, Panel, Walls as UiWalls};
 use sims_ui::dialog::{self, Labels, Message};
 use sims_ui::frame::Frame;
@@ -389,7 +389,7 @@ impl Hud {
         let selected = Selected::of(&snapshot);
         let command = match command {
             Command::Help(help) => {
-                if !hud::help_matches_snapshot(help, &snapshot, self.controls.panel) {
+                if !takes_help(&self.controls, help, &snapshot) {
                     return (None, false);
                 }
                 command
@@ -503,6 +503,14 @@ fn friendship(assets: &Assets) -> Result<i32, String> {
     Ok(program.autonomy_constants().friendship_threshold)
 }
 
+/// Whether a help press is taken: on the strip expanded in Live mode
+/// ([`Controls::takes_help_press`], as the game's HUD checks it), for a
+/// balloon that still fits what the panel shows. A press laid out before
+/// the strip collapsed or the mode changed is refused.
+fn takes_help(controls: &Controls, help: Help, snapshot: &Snapshot) -> bool {
+    controls.takes_help_press() && hud::help_matches_snapshot(help, snapshot, controls.panel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,5 +601,59 @@ mod tests {
         world.globals[10] = 25;
         let dt_edit = lot_visibility(&world, &zoning);
         assert!(dt_edit.can_save && !dt_edit.show_free_will && !dt_edit.show_reset_tutorial);
+    }
+
+    #[test]
+    fn viewer_takes_help_presses_only_on_the_expanded_live_strip() {
+        let mut snapshot = Snapshot::read(&sims_sim::World::empty(), &[]);
+        snapshot.residents.push(sims_ui::household::Resident {
+            object: 21,
+            guid: 21,
+            motives: [50.; 16],
+            personality: [0; 5],
+            zodiac: None,
+            skills: [0; 6],
+            job: [0; 2],
+            has_career: false,
+            needs: [0; 6],
+            child: false,
+            school_age: false,
+            female: false,
+            pet: false,
+            pet_kind: None,
+            performance: 0,
+            school_grade: String::new(),
+            fame_score: 0,
+            fame_level: 0,
+            fame_title: String::new(),
+            fame_needs: [0; 6],
+            fame_friends_text: String::new(),
+            work: sims_ui::household::Work::default(),
+            interests: [0; 19],
+            portrait_words: [0; 2],
+            sign_word: 0,
+        });
+        // A portrait's balloon fits while its person is in the family.
+        let help = Help::Portrait {
+            object: 21,
+            guid: 21,
+            sign: 0,
+        };
+        let mut controls = Controls {
+            expanded: true,
+            mode: Mode::Live,
+            ..Controls::default()
+        };
+        assert!(takes_help(&controls, help, &snapshot));
+        controls.expanded = false;
+        assert!(!takes_help(&controls, help, &snapshot));
+        controls.expanded = true;
+        for mode in [Mode::Buy, Mode::Build, Mode::Options] {
+            controls.mode = mode;
+            assert!(!takes_help(&controls, help, &snapshot), "{mode:?}");
+        }
+        controls.mode = Mode::Live;
+        snapshot.residents.clear();
+        assert!(!takes_help(&controls, help, &snapshot));
     }
 }

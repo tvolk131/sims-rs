@@ -56,4 +56,5 @@ no pools. Data word 16's meaning is not known.
 **Not ported.** Pools on walls (0x4c78c5: the file's wall tables, by
 the lamp's distance from the wall and its offset along it, blitted by
 0x4b7630 and 0x4b780d), on grass, and the full light a draw group's
-sprite gets when a word of its record is 7 (0x437adb).
+sprite gets when a word of its record is 7 (0x437adb; since ported as
+the definition's `lit_at_brightest`).

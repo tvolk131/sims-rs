@@ -10,7 +10,10 @@
 #   lot stream, global stream and C runtime stream. The replay runs in
 #   strict mode and must reach them exactly before the frame is drawn;
 # - tick: our tick, the lot's ticks since the load (on a recording, that
-#   lot's load on the trip, paused ticks included);
+#   lot's load on the trip, paused ticks included). With the clock
+#   running, a screenshot shows the lot's last frame drawn before the
+#   shot began, not the ticks it was taken over: where the capture
+#   watched its frames, the tick (and the streams) are that frame's;
 # - paused_ticks (optional, only with `paused = yes`, default 0): partial
 #   scheduler passes (`0x46d553`) run while paused on an isolated branch at
 #   `tick` before drawing the frame, with the lot's clock standing still;
@@ -254,10 +257,10 @@ leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.53 surface 99.48 objects 99.79 people 82.84 panel 99.74
 
 [downtown-bella-mortimer-near]
-about = On lot 21 (Downtown), 1288 updates after the arrival, zoomed near on Bella and Mortimer, the clock running. The original's screenshot was taken while updates 1288 to 1302 ran; its frame matches update 1288's best. The replay gives the recording's inputs (the kiss at update 621).
+about = On lot 21, zoomed near on the two people, the clock running. The original's screenshot, taken while updates 1288 to 1302 ran, shows the lot's last frame before it, drawn after update 1287 (the capture's frame watch). The replay gives the recording's inputs (the kiss at update 621).
 recording = downtown-date-outfit 21
-streams = 249068 1040341058 4086003230 441226183
-tick = 1288
+streams = 249067 2097626764 4086003230 441226183
+tick = 1287
 zoom = near
 rotation = 2
 level = 1
@@ -266,14 +269,14 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-bella-mortimer-near.ppm feb76cb0e9993a802f243b3cbf502f064d22e662f8abbbb5b095a065ce6bb34e
-ours = 572257b87592c1b375d114e804538e6b1a69a81193e489075f71f671e54bb06b
-floors = frame 99.29 surface 99.89 objects 99.74 people 65.76 panel 99.96
+ours = a3c6e622e3390c1c486b6b99aea7fc739ca8ace5d644f935c53cfbf3490151ec
+floors = frame 99.87 surface 99.96 objects 99.78 people 99.09 panel 99.96
 
 [downtown-bella-mortimer-near-2]
-about = On lot 21, the same view 121 updates later, the clock running. The original's screenshot was taken while updates 1402 to 1411 ran; its frame matches update 1409's best.
+about = On lot 21, the same view later, the clock running. The original's screenshot, taken while updates 1402 to 1411 ran, shows the lot's last frame before it, drawn after update 1380 (the capture's frame watch).
 recording = downtown-date-outfit 21
-streams = 249189 1814164433 4086003230 441226183
-tick = 1409
+streams = 249160 1769927533 4086003230 441226183
+tick = 1380
 zoom = near
 rotation = 2
 level = 1
@@ -282,8 +285,8 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-bella-mortimer-near-2.ppm 37457b437b5148cc93e14f6729140fec50f74ed7258e33111acdc76e75ae21cb
-ours = 23fae92e174428c86578533abb2c3ee24d47f7da46efc233d6df6cad2e3c3372
-floors = frame 98.53 surface 99.34 objects 99.61 people 34.90 panel 98.95
+ours = a4dc7a7fd493f945de15c7509fbeb1ceae72eb06380238707e1844138e346f5e
+floors = frame 99.79 surface 99.93 objects 99.81 people 99.61 panel 99.51
 
 [downtown-post-outfit-sim]
 about = Paused on lot 26 (the clothing shop) 1482 updates after the trip on from lot 21, the traveller back from the outfit editor in new formal wear. The pointer rests on the traveller's portrait after the click at (251, 527), which opened its tip balloon.
@@ -303,13 +306,14 @@ ours = 13cfd2500fd921e06207ed4d0567a3cd072fa4936ffd7b33aed94309fc95a0ae
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 261 389 314 403 the sign in the portrait balloon's title: the original wrote the person's sign into their data 70 when a panel showed it earlier in the session (0x51cd44, 0x528c9c), which the replay does not; with that word set the balloon matches pixel for pixel
-floors = frame 99.38 surface 99.99 objects 98.39 people 94.20 panel 99.59
+leave_out = 182 244 233 313 the flower display, which the original drew through the pointer's palette as the object its pointer last picked on the lot; the recording does not hold where the pointer was before its move to the portrait, and ours drawn through that palette matches 1,697 of the display's 1,969 differing pixels exactly (86%)
+floors = frame 99.80 surface 99.99 objects 99.90 people 94.20 panel 99.59
 
 [downtown-home-after-return]
-about = Back at the Goth house 47 updates after the cab brought Bella home from lot 26, the clock running. The original's screenshot was taken while updates 47 to 50 ran; its clock (1:37 PM) is update 47's.
+about = Back on lot 5 after the cab brought the traveller home from lot 26, the clock running. The original's screenshot, taken while updates 47 to 50 ran, shows the lot's last frame before it, drawn after update 19 (the capture's frame watch); its clock (1:37 PM) is update 47's.
 recording = downtown-date-outfit 5
-streams = 101275 2834948348 11154055 1353842904
-tick = 47
+streams = 101247 2990799566 11154055 1353842904
+tick = 19
 zoom = far
 rotation = 1
 level = 1
@@ -318,8 +322,8 @@ walls = cutaway
 paused = no
 strip = yes
 original = downtown-home-after-return.ppm 8628a06fea70326dfc5aa2b5f04da02b3fb1a7591038a99970d210c25fbf3f59
-ours = d61f28807589b84bd5968844cfb78fa20df932ef0c7f6cb1ac919a5755f3cd63
-floors = frame 99.85 surface 99.91 objects 99.88 panel 99.63
+ours = 2fc4c2995aa207c24b16b386a808407e298ec6b4d963fc1e604a7bd6dc463f35
+floors = frame 99.86 surface 99.91 objects 99.98 panel 99.67
 
 [night-interior-1]
 about = 9:06 PM, paused, back home into the night (Scenario 4's seg4b, update 216): the view turned to 0 and zoomed in, person 18 selected, the lamps lit (objects 123, 131 and 194); the needs panel. Scroll (344, -508).
@@ -341,10 +345,10 @@ leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.67 surface 99.85 objects 98.63 people 59.22 panel 99.81
 
 [pie-open-a]
-about = 9:49 PM, the clock running (seg4h, update 350): person 16 selected, its pie menu open on the fish tank with its head in the middle. The original's screenshot was taken while ticks 116018 to 116045 ran.
+about = 9:49 PM, the clock running (seg4h, update 350): person 16 selected, its pie menu open on the fish tank with its head in the middle. The original's screenshot, taken while ticks 116018 to 116045 ran, shows the lot's last frame before it, drawn after tick 116015 (the capture's frame watch); the pie and its head are drawn over it.
 recording = downtown-date-outfit 5
-streams = 116018 3982346271 1850247632 2749212584
-tick = 15540
+streams = 116015 697503678 1850247632 2749212584
+tick = 15537
 zoom = medium
 rotation = 0
 level = 1
@@ -355,14 +359,14 @@ strip = yes
 panel = needs
 pie = 248 312
 original = pie-open-a.ppm 0358769938527921768a406bf812f101c4b25309c3b9e3fb7375ef06c8df7685
-ours = 8c9d8acf9e6b4b9298c96d928fe7e4be4b4f800d6824ad91910a42132d1731c1
-floors = frame 99.08 surface 99.35 objects 97.74 people 76.91 panel 99.25
+ours = 35d24be026d613d776415acc89686a821d03360a7b9cd212133c372ed56ae461
+floors = frame 99.13 surface 99.35 objects 97.88 people 94.05 panel 99.25
 
 [panel-job]
-about = 10:20 PM, the clock running (seg4j, update 383): person 16 selected, the job panel shows a child's school grade. The original's screenshot was taken while ticks 116955 to 116963 ran.
+about = 10:20 PM, the clock running (seg4j, update 383): person 16 selected, the job panel shows a child's school grade. The original's screenshot, taken while ticks 116955 to 116963 ran, shows the lot's last frame before it, drawn after tick 116932 (the capture's frame watch), while the living room's lamp was still lit (it goes dark at tick 116945).
 recording = downtown-date-outfit 5
-streams = 116955 1534251571 1850247632 2749212584
-tick = 16477
+streams = 116932 159058308 1850247632 2749212584
+tick = 16454
 zoom = medium
 rotation = 0
 level = 1
@@ -373,14 +377,14 @@ strip = yes
 panel = job
 pointer = 200 290 502 548
 original = panel-job.ppm aecbdb0c008eb201e43ef664e735e87e636710ecf91b1926250a4f7c48086b08
-ours = 7d62d0da14cd82902435e8563f01faff1470bf4ad915c3de830018662bc375ad
-floors = frame 97.81 surface 97.80 objects 95.62 people 0.00 panel 99.41
+ours = 9a82859aee32653794900609a9b3a5cf0b139bf8b81d94ecf258953cf1f212c0
+floors = frame 99.01 surface 99.48 objects 96.33 people 21.76 panel 99.74
 
 [panel-house]
-about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot was taken while ticks 117238 to 117240 ran.
+about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot, taken while ticks 117238 to 117240 ran, shows the lot's last frame before it, drawn after tick 117209 (the capture's frame watch).
 recording = downtown-date-outfit 5
-streams = 117238 1542344815 1850247632 2749212584
-tick = 16760
+streams = 117209 2161664585 1850247632 2749212584
+tick = 16731
 zoom = medium
 rotation = 0
 level = 1
@@ -391,8 +395,8 @@ strip = yes
 panel = house
 pointer = 200 290 502 578
 original = panel-house.ppm b4f42002c80433bbde95d992959a64a9c31f1b412795d255f3792146510e480f
-ours = a299c1ba443043be7e6b7fef74d533d476d40131c1c2c4af63907cdf0fc3c3cd
-floors = frame 98.51 surface 98.92 objects 95.31 people 0.00 panel 99.91
+ours = 43a80ba31d249b7fdb1f2e1514b889a2824a26b948fef5e138ed6d14f651745a
+floors = frame 98.88 surface 99.07 objects 96.32 people 99.79 panel 99.99
 
 [panel-needs-exact]
 about = 11:20 PM, paused (seg4k, update 824): person 16 selected, the needs panel.

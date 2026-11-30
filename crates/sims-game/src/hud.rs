@@ -3898,7 +3898,7 @@ impl Hud {
             // only expanded in Live mode: a press laid out before the strip
             // collapsed (`F10`) or the mode changed does nothing.
             Command::Help(help) => {
-                if !(self.controls.expanded && self.controls.mode == Mode::Live) {
+                if !self.controls.takes_help_press() {
                     return None;
                 }
                 let snapshot = self.household(world, residential, self.drawn_selection);
