@@ -141,7 +141,7 @@ fn links(world: &World) -> (Vec<(u16, i16)>, BTreeMap<u16, u16>) {
         .filter_map(|id| world.objects.get(&id))
         .map(|o| (o.id, o.multipart.as_ref().unwrap().parent))
         .collect();
-    (leads, world.next_parts.clone())
+    (leads, BTreeMap::clone(&world.next_parts))
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn a_puddle_beside_others_of_its_own_type_joins_each_of_their_groups() {
     assert_eq!(fx.world.objects[&third].position, [40, 56, 1]);
     assert_eq!(
         fx.world.next_parts,
-        BTreeMap::from([(second, first), (first, third)])
+        BTreeMap::from([(second, first), (first, third)]).into()
     );
     let part = |id: u16| fx.world.objects[&id].multipart.clone().unwrap();
     assert_eq!(part(second).parent, 0);

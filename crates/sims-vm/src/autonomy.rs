@@ -631,7 +631,7 @@ impl Machine<'_, '_> {
         curves: &[Curve],
         baseline: F32,
         threshold: F32,
-        saved: &mut Option<Vec<i16>>,
+        saved: &mut Option<sims_formats::inline_words::InlineWords>,
         candidates: &mut Vec<Candidate>,
     ) -> Result<(), Trap> {
         let mut keys_ver = self.world.objects.keys_version();
@@ -998,7 +998,7 @@ impl Machine<'_, '_> {
         &mut self,
         chooser: &Chooser,
         entry: Entry,
-        saved: &mut Option<Vec<i16>>,
+        saved: &mut Option<sims_formats::inline_words::InlineWords>,
     ) -> Result<Option<[Advertisement; ADVERTISEMENTS]>, Trap> {
         let Some(table) = self.table(entry.target)? else {
             return Ok(None);
@@ -1254,7 +1254,7 @@ pub(crate) const JOINS: i32 = 1;
 /// The temps a check saved before its first check tree (the context's
 /// +0x1c and +0xa, 0x4584c5): whose they were, and what. They go back to
 /// that person when the check's context ends (0x4582dd).
-pub(crate) type SavedTemps = Option<(u16, Vec<i16>)>;
+pub(crate) type SavedTemps = Option<(u16, sims_formats::inline_words::InlineWords)>;
 
 impl Machine<'_, '_> {
     /// Object `id`, the person a check reads.

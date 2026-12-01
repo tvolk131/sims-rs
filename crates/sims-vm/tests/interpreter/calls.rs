@@ -293,7 +293,7 @@ fn an_argument_read_past_the_end_of_the_tree_is_unsupported() {
 #[test]
 fn all_0xff_operands_pass_the_temps() {
     let mut fx = Fixture::new();
-    fx.lamp_mut().temps = vec![11, 12, 13, 14, 15, 16, 17, 18];
+    fx.lamp_mut().temps = vec![11, 12, 13, 14, 15, 16, 17, 18].into();
     fx.add(
         LAMP_FILE,
         4096,
@@ -615,8 +615,8 @@ fn saved(node: u16) -> Frame {
         stack_object: SIM as i16,
         tree: 4096,
         node,
-        parameters: vec![0; 4],
-        locals: vec![0; 4],
+        parameters: [0; 4].into(),
+        locals: [0; 4].into(),
         primitive_state: 0,
         code_owner_type: LAMP_TYPE,
     }

@@ -437,7 +437,8 @@ fn typed() -> Fixture {
             guid: LAMP_GUID,
             values: vec![8, 8, 8, 8],
         },
-    ];
+    ]
+    .into();
     fx
 }
 

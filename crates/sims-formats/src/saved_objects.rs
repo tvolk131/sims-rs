@@ -1,5 +1,6 @@
 //! Original ObjM state. Parsing a saved thread does not promise that its native
 //! primitive continuation can yet be resumed by the Rust VM.
+use crate::inline_words::InlineWords;
 use crate::{
     Error, Result,
     field::Fields,
@@ -16,8 +17,8 @@ pub struct Frame {
     /// (0x474b99). The native ObjM writer masks it off (0x4746c0).
     pub tree: u16,
     pub node: u16,
-    pub parameters: Vec<i16>,
-    pub locals: Vec<i16>,
+    pub parameters: InlineWords,
+    pub locals: InlineWords,
     pub primitive_state: i32,
     pub code_owner_type: i16,
 }
@@ -417,8 +418,8 @@ impl Objects {
                         stack_object,
                         tree,
                         node,
-                        parameters,
-                        locals,
+                        parameters: parameters.into(),
+                        locals: locals.into(),
                         primitive_state: f.i32()?,
                         code_owner_type: f.i16()?,
                     });

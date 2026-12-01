@@ -563,8 +563,8 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
             stack_object: non_person_obj.id as i16,
             tree: 4096,
             node: 0,
-            parameters: Vec::new(),
-            locals: vec![42, 500, other_neighbor.id, 9, 1, 2],
+            parameters: Default::default(),
+            locals: vec![42, 500, other_neighbor.id, 9, 1, 2].into(),
             primitive_state: 0,
             code_owner_type: type_slot as i16,
         });
@@ -646,7 +646,7 @@ fn ordinary_dialogs_format_tokens_resolve_icon_modes_and_caller_title_fallback()
     {
         frame.stack_object = other_neighbor.id;
         // locals: [0]=other_fam_id, [1]=500, [2]=other_neighbor.id, [3]=13 (1pm), [4]=2 (Entertainment), [5]=3
-        frame.locals = vec![other_fam_id as i16, 500, other_neighbor.id, 13, 2, 3];
+        frame.locals = vec![other_fam_id as i16, 500, other_neighbor.id, 13, 2, 3].into();
     }
     let caller_job = careers.title(1, 1, false).expect("career 1 level 1");
     let local_job = careers.title(2, 3, false).expect("career 2 level 3");

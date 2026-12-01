@@ -668,7 +668,8 @@ fn write_back_world_persists_bit_3_clear_on_non_active_source_family() {
             friends: 0,
             stale: false,
         },
-    ];
+    ]
+    .into();
     // Routine 4/6 cleared bit 3 on family 7 while leaving family 8 untouched.
     world.family_flags.insert(5, FAMILY_FLAG_HAS_CATEGORY_1);
     world.family_flags.insert(7, FAMILY_FLAG_HAS_CATEGORY_9);
@@ -719,7 +720,8 @@ fn write_back_world_flushes_fami_nbrs_ngbh_tatt_and_characters() {
         members: vec![0x1111, 0x2222],
         friends: 0,
         stale: true,
-    }];
+    }]
+    .into();
     let mut d1 = vec![0; PERSON_WORDS];
     d1[10] = 500; // Cooking skill
     d1[61] = 5;
@@ -915,7 +917,7 @@ fn write_back_world_upgrades_v7_family_and_merges_magic_controller_attributes() 
         position: [-16, -16, 1],
         unknown_short: 0,
         attributes: vec![100, 200, 300, 10, 500, 600],
-        temps: Vec::new(),
+        temps: Default::default(),
         data: Vec::new(),
         obsolete_word: 0,
         stack_capacity_bytes: 0,

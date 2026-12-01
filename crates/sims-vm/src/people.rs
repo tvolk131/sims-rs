@@ -11,6 +11,7 @@
 //! each with the original's code run alone. `docs/decisions/` says what
 //! a trace of the original loading the Goth house confirms.
 
+use sims_sim::CowBox;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
@@ -297,10 +298,13 @@ fn lookup_loaded_skeleton_by_name<'p>(
 /// Mutable avatar-registry and CRT-RNG state threaded through skeleton and
 /// appearance resolution (`0x5a0384`, `0x5a044d`, `0x59e60e` → `0x59f087`).
 pub(crate) struct RegistryMut<'a, 'b> {
-    pub loaded_skeletons: &'a mut std::collections::BTreeMap<String, Option<String>>,
-    pub loaded_suits: &'a mut std::collections::BTreeMap<String, Option<bool>>,
-    pub loaded_suit_bones: &'a mut std::collections::BTreeMap<String, Vec<Vec<String>>>,
-    pub loaded_suit_catalogs: &'a mut std::collections::BTreeMap<String, String>,
+    // The world's shared maps themselves, not `&mut` to their contents: a
+    // lookup that finds its entry must not copy a map another snapshot
+    // shares; only an insert does (`CowBox`'s `DerefMut`).
+    pub loaded_skeletons: &'a mut CowBox<std::collections::BTreeMap<String, Option<String>>>,
+    pub loaded_suits: &'a mut CowBox<std::collections::BTreeMap<String, Option<bool>>>,
+    pub loaded_suit_bones: &'a mut CowBox<std::collections::BTreeMap<String, Vec<Vec<String>>>>,
+    pub loaded_suit_catalogs: &'a mut CowBox<std::collections::BTreeMap<String, String>>,
     pub runtime_added_suits: &'a mut Vec<String>,
     pub draws: &'a mut crate::objects::Draws<'b>,
     pub files: &'a mut BTreeSet<String>,
@@ -772,8 +776,8 @@ pub(crate) fn read_appearance_if_stale(
             *w = 0;
         }
     }
-    world.routing.unknown_words.remove(&(id, 22));
-    world.routing.unknown_words.remove(&(id, 23));
+    world.forget_unknown_word(id, 22);
+    world.forget_unknown_word(id, 23);
 
     // 3. 0x588930 -> 0x58a178(0): dress BEFORE reloading profile words.
     crate::outfits::dress_person(catalog, program, world, id, false)?;

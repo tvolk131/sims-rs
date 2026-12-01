@@ -448,11 +448,11 @@ fn mode_2_rotates_and_places_a_multitile_group_and_handles_zero_step() {
         let obj = fx.world.objects.get_mut(&id).unwrap();
         obj.data[1] = 0;
         obj.data[23] = 2;
-        obj.multipart = Some(Multipart {
+        obj.multipart = Some(Box::new(Multipart {
             offset,
             group,
             parent,
-        });
+        }));
     }
     fx.world.next_parts.insert(lead, tail);
     // Step != 0: ref_facing = 0 -> steps = 2 -> group turns to facing 4
@@ -627,11 +627,11 @@ fn mode_2_multitile_group_mixed_refusal_returns_false_and_keeps_rotation() {
         obj.data[1] = 0;
         obj.data[4] = levels;
         obj.data[23] = 2;
-        obj.multipart = Some(Multipart {
+        obj.multipart = Some(Box::new(Multipart {
             offset,
             group,
             parent,
-        });
+        }));
     }
     fx.world.next_parts.insert(lead, tail);
     fx.lamp_mut().position = [40, 40, 1];

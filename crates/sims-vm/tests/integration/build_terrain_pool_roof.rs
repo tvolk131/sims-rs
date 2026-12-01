@@ -65,7 +65,7 @@ fn place_dummy_object(world: &mut World, id: u16, tile: [i32; 2], level: i32) {
             position: [tile[0] * 16 + 8, tile[1] * 16 + 8, level],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: Vec::new(),
+            temps: Default::default(),
             data: vec![0; 64],
             obsolete_word: 0,
             stack_capacity_bytes: 0,

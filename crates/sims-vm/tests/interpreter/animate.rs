@@ -75,7 +75,7 @@ fn sim_animates(operands: [u8; 8]) -> Fixture {
         .profiles
         .insert(SIM_GUID, Profile::default());
     fx.thread(SIM, 4096, &[-7]);
-    fx.sim_mut().stack[0].locals = vec![0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
     fx
 }
 
@@ -162,7 +162,7 @@ fn queued_events_are_taken_in_order_and_unexpected_ones_dropped() {
     assert_eq!((a.seen, &a.events[..]), (1, &[150][..]));
     // An event of 100 or more is stored without counting.
     fx.thread(SIM, 4096, &[-7]);
-    fx.sim_mut().stack[0].locals = vec![0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
     assert_eq!(turn(&mut fx).unwrap(), Status::Returned(false));
     assert_eq!(fx.world.animators[&SIM].seen, 1);
 }
@@ -1020,7 +1020,7 @@ fn off_the_lot_the_animator_only_places_itself() {
 fn the_clip_advances_with_the_clock_and_stops_at_its_end() {
     let mut fx = standing();
     fx.thread(SIM, 4096, &[-7]);
-    fx.sim_mut().stack[0].locals = vec![0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
     // The thread starts the clip; the animator updates it at the same
     // clock, so it has not moved.
     tick(&mut fx).unwrap();
@@ -1075,7 +1075,7 @@ fn a_clip_that_follows_the_speed_takes_it() {
         ),
     );
     fx.thread(SIM, 4096, &[-7]);
-    fx.sim_mut().stack[0].locals = vec![0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
     tick(&mut fx).unwrap();
     // State 0 hands the layer the animator's speed: 1.2, so the clip's
     // duration is 100 / 1.2.
@@ -1119,7 +1119,7 @@ fn with_events(tracks: Vec<Track>) -> Fixture {
         },
     );
     fx.thread(SIM, 4096, &[-7]);
-    fx.sim_mut().stack[0].locals = vec![0, 0];
+    fx.sim_mut().stack[0].locals = vec![0, 0].into();
     fx
 }
 
@@ -2583,11 +2583,11 @@ fn a_tile_of_a_group_in_the_head_slot_taking_itself_off_fails_loudly() {
     for slot in &mut fx.lamp_mut().slots {
         slot.object = 0;
     }
-    fx.lamp_mut().multipart = Some(sims_formats::saved_objects::Multipart {
+    fx.lamp_mut().multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
         offset: [0; 3],
         group: [0; 3],
         parent: 0,
-    });
+    }));
     fx.sim_mut().slots[2].object = LAMP as i16;
     let fault = tick(&mut fx).unwrap_err().to_string();
     assert!(

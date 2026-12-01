@@ -542,7 +542,7 @@ fn centre_position_averages_linked_multipart_tiles() {
         position,
         unknown_short: 0,
         attributes: Vec::new(),
-        temps: Vec::new(),
+        temps: Default::default(),
         data: Vec::new(),
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -551,10 +551,12 @@ fn centre_position_averages_linked_multipart_tiles() {
         relationships: Vec::new(),
         slots: Vec::new(),
         dynamic_sprites: Vec::new(),
-        multipart: parent.map(|p| sims_formats::saved_objects::Multipart {
-            offset: [0; 3],
-            group: [0; 3],
-            parent: p,
+        multipart: parent.map(|p| {
+            Box::new(sims_formats::saved_objects::Multipart {
+                offset: [0; 3],
+                group: [0; 3],
+                parent: p,
+            })
         }),
         portal: None,
         person: None,
@@ -14782,6 +14784,62 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
 
     peer_q.leave_coop();
     host_q.leave_coop();
+}
+
+/// The cost of a live picture-in-picture per frame on the lot-5 house (or
+/// the open pack without `SIMS_INSTALL`): the median render time without
+/// a window, with a live window, and of the window's picture alone.
+#[test]
+#[allow(clippy::disallowed_methods)] // A benchmark times itself.
+#[ignore = "benchmark; run with --ignored --nocapture"]
+fn bench_live_pip_frame_time() {
+    let mut game = match std::env::var_os("SIMS_INSTALL").map(PathBuf::from) {
+        Some(root) => Game::open(&Options {
+            house: root.join("UserData/Houses/House05.iff"),
+            install: root,
+            answers: vec![3],
+            play: false,
+            frames: Frames::default(),
+        })
+        .expect("open"),
+        None => special_effect_lot().0,
+    };
+    game.resize([800, 600]);
+    game.hud.controls.options.play.live_pip = true;
+    let person = game.lot.world().people[0];
+    const FRAMES: usize = 60;
+    let median = |samples: &mut Vec<f64>| {
+        samples.sort_by(f64::total_cmp);
+        samples[samples.len() / 2]
+    };
+    let time = |game: &mut Game, pip: bool| {
+        let mut samples = Vec::with_capacity(FRAMES);
+        for i in 0..FRAMES + 5 {
+            // Turn the view each frame so nothing is skipped as unchanged.
+            game.view.camera.rotation = (i % 4) as u8;
+            let start = std::time::Instant::now();
+            if pip {
+                game.draw_pip_picture(true);
+            } else {
+                game.render();
+            }
+            if i >= 5 {
+                samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+        median(&mut samples)
+    };
+    let without = time(&mut game, false);
+    game.special_effect(&special_effect(person));
+    game.render();
+    assert!(game.pip_window().is_some());
+    let with = time(&mut game, false);
+    let picture = time(&mut game, true);
+    eprintln!(
+        "BENCH_PIP render median: without={without:.2} ms, with live PiP={with:.2} ms, \
+         PiP picture alone={picture:.2} ms (window {:?})",
+        game.pip_window().map(|(r, _)| (r.width, r.height))
+    );
 }
 
 #[test]

@@ -936,7 +936,7 @@ fn synthetic_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
         position: pos,
         unknown_short: 0,
         attributes: vec![0; 8],
-        temps: vec![0; 8],
+        temps: [0; 8].into(),
         data,
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -947,7 +947,7 @@ fn synthetic_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
         dynamic_sprites: Vec::new(),
         multipart: None,
         portal: None,
-        person: Some(Person {
+        person: Some(Box::new(Person {
             animation_events: 0,
             engaged: 0,
             appearance: Default::default(),
@@ -964,7 +964,7 @@ fn synthetic_person(id: u16, guid: u32, pos: [i32; 3]) -> Object {
             queue: Vec::new(),
             object_uses: Vec::new(),
             motive_deltas: Vec::new(),
-        }),
+        })),
         registry_word: None,
         last_result: false,
         removal_skips_resets: false,

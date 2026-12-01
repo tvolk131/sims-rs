@@ -1109,7 +1109,7 @@ pub(crate) mod tests {
             position: [0; 3],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: Vec::new(),
+            temps: Default::default(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -1487,8 +1487,8 @@ pub(crate) mod tests {
             group: [0; 3],
             parent,
         };
-        world.objects.get_mut(&9).unwrap().multipart = Some(part(0));
-        world.objects.get_mut(&10).unwrap().multipart = Some(part(9));
+        world.objects.get_mut(&9).unwrap().multipart = Some(Box::new(part(0)));
+        world.objects.get_mut(&10).unwrap().multipart = Some(Box::new(part(9)));
         world.next_parts.insert(9, 10);
         let values = Values::read(&world, &kinds, &Prices::default());
         assert_eq!(

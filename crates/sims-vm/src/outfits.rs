@@ -309,7 +309,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
     if let Some(cached) = &world.suit_scan_cache
         && !cached.is_empty()
     {
-        return cached.clone();
+        return Vec::clone(cached);
     }
     let people = &program.people;
     if people.suit_table.is_empty()
@@ -322,7 +322,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
             .map(|b| sims_formats::strings::decode(b, 1))
             .collect();
         if !scan.is_empty() {
-            world.suit_scan_cache = Some(scan.clone());
+            world.suit_scan_cache = Some(scan.clone().into());
         }
         return scan;
     }
@@ -362,7 +362,7 @@ pub(crate) fn suit_scan_order(program: &Program, world: &mut World) -> Vec<Strin
     }
     let scan = table.scan_names();
     if !scan.is_empty() {
-        world.suit_scan_cache = Some(scan.clone());
+        world.suit_scan_cache = Some(scan.clone().into());
     }
     scan
 }
@@ -1595,7 +1595,7 @@ pub(crate) fn dress_person(
         let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
         outfit.initialized = true;
         if outfit.last_dressed[0] == i32::from(raw_suit) {
-            world.person_outfits.insert(person_id, outfit);
+            world.person_outfits.set(person_id, outfit);
             return Ok(());
         }
         outfit.last_dressed[0] = i32::from(raw_suit);
@@ -1608,7 +1608,7 @@ pub(crate) fn dress_person(
             &suit,
             &tex,
         );
-        world.person_outfits.insert(person_id, outfit);
+        world.person_outfits.set(person_id, outfit);
         return Ok(());
     }
 
@@ -1622,7 +1622,7 @@ pub(crate) fn dress_person(
         {
             *slot = 0;
         }
-        world.routing.unknown_words.remove(&(person_id, BODY_SUIT));
+        world.forget_unknown_word(person_id, BODY_SUIT);
         0
     } else {
         raw_suit
@@ -1635,13 +1635,24 @@ pub(crate) fn dress_person(
         i32::from(hand_right_word),
     ];
 
+    // A dressed person whose words have not changed exits below untouched;
+    // finding that out without taking the outfit leaves an outfit a
+    // rollback snapshot shares where it is rather than copying it.
+    if !force
+        && world
+            .person_outfits
+            .get(&person_id)
+            .is_some_and(|o| o.initialized && o.last_dressed == dress_key)
+    {
+        return Ok(());
+    }
     let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
     outfit.initialized = true;
 
     // 0x58a2ed..0x58a333: when `force == false` and `[ebx + 0x1b0..0x1bc]`
     // match `(data[8], data[21], data[22], data[23])`, exit immediately.
     if !force && outfit.last_dressed == dress_key {
-        world.person_outfits.insert(person_id, outfit);
+        world.person_outfits.set(person_id, outfit);
         return Ok(());
     }
     outfit.last_dressed = dress_key;
@@ -1871,8 +1882,8 @@ pub(crate) fn dress_person(
                         *w = 0;
                     }
                 }
-                world.routing.unknown_words.remove(&(person_id, HAND_LEFT));
-                world.routing.unknown_words.remove(&(person_id, HAND_RIGHT));
+                world.forget_unknown_word(person_id, HAND_LEFT);
+                world.forget_unknown_word(person_id, HAND_RIGHT);
                 // 0x58c5d9, 0x58c5f0: variant 3 binds `nohandl` and `nohandr`
                 // BEFORE `0x409315` / `0x40e5ce` / `0x40e9b2` at `0x58c76f`.
                 if variant == 3 {
@@ -2044,6 +2055,6 @@ pub(crate) fn dress_person(
         }
     }
 
-    world.person_outfits.insert(person_id, outfit);
+    world.person_outfits.set(person_id, outfit);
     Ok(())
 }

@@ -188,7 +188,7 @@ impl Interpreter<'_> {
                 .get_mut(word)
                 .ok_or_else(|| Trap::invalid(format!("person data has no word {word}")))? =
                 number as i16;
-            world.routing.unknown_words.remove(&(id, word));
+            world.forget_unknown_word(id, word);
         }
         Ok(())
     }

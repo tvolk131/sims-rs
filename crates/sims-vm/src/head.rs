@@ -860,7 +860,7 @@ mod tests {
             position: [32, 32, 1],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data: {
                 let mut d = vec![0; 72];
                 d[1] = 0; // facing 0

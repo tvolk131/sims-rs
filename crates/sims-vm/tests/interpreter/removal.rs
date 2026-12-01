@@ -409,11 +409,11 @@ fn a_tile_of_a_group_fails_loudly() {
     let (mut fx, file) = two();
     fx.add(file, 4200, remover(1, 0));
     fx.world.objects.get_mut(&4).unwrap().multipart =
-        Some(sims_formats::saved_objects::Multipart {
+        Some(Box::new(sims_formats::saved_objects::Multipart {
             offset: [0; 3],
             group: [0; 3],
             parent: 0,
-        });
+        }));
     let fault = fx.run_with(3, 4200, 4, &[], BUDGET).unwrap_err();
     assert!(
         matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
@@ -496,11 +496,11 @@ fn off_lot_person_resets_only_when_queued_in_same_removal_drain() {
                 fx.lamp_mut().data[26] = SIM as i16;
                 fx.lamp_mut().data[14] = 2;
                 fx.lamp_mut().data[29] = -5;
-                fx.lamp_mut().multipart = Some(sims_formats::saved_objects::Multipart {
+                fx.lamp_mut().multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
                     offset: [0; 3],
                     group: [0; 3],
                     parent: 0,
-                });
+                }));
                 fx.sim_mut().slots[2].object = LAMP as i16;
             }
             fx.sim_mut().selected = true;

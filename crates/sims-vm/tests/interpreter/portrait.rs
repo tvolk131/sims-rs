@@ -222,7 +222,7 @@ fn a_runtime_made_person_type_is_listed_in_the_portrait_table() {
         },
     );
     let mut person = object(40, MADE_GUID);
-    person.person = Some(person_data());
+    person.person = Some(Box::new(person_data()));
     fx_on.world.objects.insert(40, person);
     fx_on.world.people.push(40);
     let before_on = as_with_no_portrait(&fx_on, 40);
@@ -2001,7 +2001,7 @@ fn a_clean_portrait_with_bmp_2002_loads_without_creating_a_person() {
         //    dirties SIM_GUID ([esi+0x11c]), NOT WIDGET.
         let (mut fx, _, _) = visitors();
         let mut other = object(40, WIDGET);
-        other.person = Some(person_data());
+        other.person = Some(Box::new(person_data()));
         fx.world.objects.insert(40, other);
         fx.world.people.push(40);
         fx.world.portraits.insert(SIM_GUID);

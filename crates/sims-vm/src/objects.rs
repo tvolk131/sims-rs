@@ -38,7 +38,7 @@ use sims_content::{People, Skeleton};
 use sims_core::CrtRng;
 use sims_formats::saved_objects::{Frame, Instance, Objects, Slot};
 use sims_sim::neighbors::Neighbors;
-use sims_sim::{Object, World};
+use sims_sim::{CowBox, Object, World};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What [`Interpreter::read_objects`] did.
@@ -517,7 +517,7 @@ impl Interpreter<'_> {
         world.objects = objects.into();
         world.order = order.clone();
         world.people = world.registered_people();
-        world.next_parts = next_parts;
+        world.next_parts = next_parts.into();
         world.animators.extend(animators);
         world.held_poses.extend(held_poses);
         world.base_layers.extend(base_layers);
@@ -611,7 +611,7 @@ impl Interpreter<'_> {
             position: saved.position,
             unknown_short: saved.unknown_short,
             attributes: saved.attributes.clone(),
-            temps: saved.temps.clone(),
+            temps: saved.temps.clone().into(),
             data: saved.data.clone(),
             obsolete_word: saved.obsolete_word,
             stack_capacity_bytes: saved.stack_capacity_bytes,
@@ -620,9 +620,9 @@ impl Interpreter<'_> {
             relationships: saved.relationships.clone(),
             slots: saved.slots.clone(),
             dynamic_sprites: saved.dynamic_sprites.clone(),
-            multipart: saved.multipart.clone(),
+            multipart: saved.multipart.clone().map(Box::new),
             portal: saved.portal.clone(),
-            person: saved.person.clone(),
+            person: saved.person.clone().map(Box::new),
             registry_word: Some(registry_word(saved, expansions, version)),
             last_result: false,
             removal_skips_resets: false,
@@ -655,10 +655,10 @@ impl Interpreter<'_> {
 struct SavedPersonRegistry<'a> {
     draws: Draws<'a>,
     files: BTreeSet<String>,
-    loaded_skeletons: BTreeMap<String, Option<String>>,
-    loaded_suits: BTreeMap<String, Option<bool>>,
-    loaded_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
-    loaded_suit_catalogs: BTreeMap<String, String>,
+    loaded_skeletons: CowBox<BTreeMap<String, Option<String>>>,
+    loaded_suits: CowBox<BTreeMap<String, Option<bool>>>,
+    loaded_suit_bones: CowBox<BTreeMap<String, Vec<Vec<String>>>>,
+    loaded_suit_catalogs: CowBox<BTreeMap<String, String>>,
     runtime_added_suits: Vec<String>,
 }
 

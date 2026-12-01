@@ -15,6 +15,7 @@ use sims_content::Catalog;
 use sims_formats::behavior::{
     Behavior, FrameDimensionsError, Instruction, TreeScope, instruction_refused,
 };
+use sims_formats::inline_words::InlineWords;
 use sims_formats::saved_objects::Frame;
 use sims_sim::characters;
 use sims_sim::{Object, World};
@@ -1052,7 +1053,7 @@ impl<'a> Machine<'a, '_> {
             )));
         }
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
-        let mut parameters = args.to_vec();
+        let mut parameters = InlineWords::from(args);
         parameters.resize(argc, 0);
         if self.me()?.stack.len() >= MAX_STACK {
             return Err(Trap::stack_overflow());
@@ -1063,7 +1064,7 @@ impl<'a> Machine<'a, '_> {
                 tree,
                 node,
                 parameters,
-                locals: vec![0; locals],
+                locals: InlineWords::from_elem(0, locals),
                 primitive_state: 0,
                 code_owner_type,
             },
@@ -1122,10 +1123,9 @@ impl<'a> Machine<'a, '_> {
         let owner = self.definition(guid)?.resource;
         let behavior = self.behavior(owner, tree)?;
         let (argc, locals) = dimensions(behavior)?;
-        let parameters = args
-            .get(..argc)
-            .ok_or_else(|| Trap::unsupported("a named tree with more than eight arguments".into()))?
-            .to_vec();
+        let parameters = InlineWords::from(args.get(..argc).ok_or_else(|| {
+            Trap::unsupported("a named tree with more than eight arguments".into())
+        })?);
         let node = entry_node(behavior, args.first().copied().unwrap_or(0))?;
         if self.me()?.stack.len() >= MAX_STACK {
             return Err(Trap::stack_overflow());
@@ -1136,7 +1136,7 @@ impl<'a> Machine<'a, '_> {
                 tree,
                 node,
                 parameters,
-                locals: vec![0; locals],
+                locals: InlineWords::from_elem(0, locals),
                 primitive_state: 0,
                 code_owner_type: owner_type as i16,
             },
@@ -1666,22 +1666,18 @@ impl<'a> Machine<'a, '_> {
         let callee = self.behavior_from_owner(owner, instruction.opcode)?;
         let (argc, locals) = dimensions(callee)?;
         let from_temps = instruction.operands == [255; 8];
-        let args: Vec<i16> = if from_temps {
+        let args: InlineWords = if from_temps {
             // All-0xFF operands pass the caller's temps as arguments.
-            self.me()?
-                .temps
-                .get(..argc)
-                .ok_or_else(|| {
-                    Trap::unsupported("native argument read beyond eight temporaries".into())
-                })?
-                .to_vec()
+            InlineWords::from(self.me()?.temps.get(..argc).ok_or_else(|| {
+                Trap::unsupported("native argument read beyond eight temporaries".into())
+            })?)
         } else {
             // Native copies a contiguous argc-word span beginning at the
             // instruction's operands, running on into the instructions that
             // follow it in memory (12 bytes each: opcode, branches, operands).
             let need = argc * 2;
             if need <= 8 {
-                let mut args = Vec::with_capacity(argc);
+                let mut args = InlineWords::new();
                 for &pair in instruction.operands[..need].as_chunks::<2>().0 {
                     args.push(i16::from_le_bytes(pair));
                 }
@@ -1709,7 +1705,7 @@ impl<'a> Machine<'a, '_> {
                         "native call argument read past the end of the BHAV resource".into(),
                     ));
                 }
-                let mut args = Vec::with_capacity(argc);
+                let mut args = InlineWords::new();
                 for &pair in buf[..need].as_chunks::<2>().0 {
                     args.push(i16::from_le_bytes(pair));
                 }
@@ -1756,7 +1752,7 @@ impl<'a> Machine<'a, '_> {
             tree: instruction.opcode,
             node,
             parameters: args,
-            locals: vec![0; locals],
+            locals: InlineWords::from_elem(0, locals),
             primitive_state: 0,
             code_owner_type: parent_code_owner_type,
         };
@@ -1985,8 +1981,8 @@ mod tests {
             stack_object,
             tree,
             node,
-            parameters: params,
-            locals,
+            parameters: params.into(),
+            locals: locals.into(),
             primitive_state: 0,
             code_owner_type: 1,
         }
@@ -2028,7 +2024,7 @@ mod tests {
                 position: [0; 3],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: vec![0; 64],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -2111,7 +2107,7 @@ mod tests {
                 position: [0; 3],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: vec![0; 64],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -2218,7 +2214,7 @@ mod tests {
                 position: [0; 3],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: vec![0; 64],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,

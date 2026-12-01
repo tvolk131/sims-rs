@@ -610,7 +610,7 @@ pub fn residents_of(cast: &Cast, world: &World) -> Result<Vec<Resident>, String>
         world
             .objects
             .iter()
-            .filter_map(|(&id, o)| o.person.as_ref().map(|p| (id, o.guid, p))),
+            .filter_map(|(&id, o)| o.person.as_deref().map(|p| (id, o.guid, p))),
     )
 }
 

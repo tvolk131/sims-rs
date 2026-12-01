@@ -140,7 +140,7 @@ fn run_tree_in_vm(
         position: [0; 3],
         unknown_short: 0,
         attributes: vec![0; 16],
-        temps: init_temps.to_vec(),
+        temps: init_temps.to_vec().into(),
         data: vec![0; 72],
         obsolete_word: 0,
         stack_capacity_bytes: 0,
@@ -166,7 +166,7 @@ fn run_tree_in_vm(
         global_rng: GameRng::from_state(0x8765_4321),
         order: vec![1],
         people: Vec::new(),
-        types: BTreeMap::from([(1, guid)]),
+        types: BTreeMap::from([(1, guid)]).into(),
         objects: BTreeMap::from([(1, obj)]).into(),
         ..World::empty()
     };

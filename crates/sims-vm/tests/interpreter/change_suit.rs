@@ -235,8 +235,8 @@ fn scope_2_reads_the_running_code_s_file_not_the_person_s() {
         stack_object: 0,
         tree: 4096,
         node: 0,
-        parameters: vec![0; 4],
-        locals: vec![0; 4],
+        parameters: [0; 4].into(),
+        locals: [0; 4].into(),
         primitive_state: 0,
         code_owner_type: LAMP_TYPE,
     }];

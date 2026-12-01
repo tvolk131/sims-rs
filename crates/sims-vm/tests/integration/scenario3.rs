@@ -481,9 +481,9 @@ pub(crate) fn dump_differences(state: &serde_json::Value, lot: &Lot) -> Vec<Stri
             continue;
         };
         for (key, ours) in [
-            ("data", &ours.data),
-            ("temps", &ours.temps),
-            ("attributes", &ours.attributes),
+            ("data", ours.data.as_slice()),
+            ("temps", ours.temps.as_slice()),
+            ("attributes", ours.attributes.as_slice()),
         ] {
             let native = words(object, key);
             if let Some(at) = listed(diff(&native, ours), native.len(), ours.len()) {

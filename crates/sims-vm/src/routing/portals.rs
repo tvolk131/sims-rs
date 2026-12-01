@@ -552,7 +552,7 @@ mod tests {
             position: [x, y, 1],
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -574,7 +574,7 @@ mod tests {
     fn world() -> World {
         let mut world = World::empty();
         let mut person = object(PERSON, GUIDS[0].0, 1, 0, 0);
-        person.person = Some(Person {
+        person.person = Some(Box::new(Person {
             animation_events: 0,
             engaged: 0,
             appearance: Default::default(),
@@ -591,7 +591,7 @@ mod tests {
             queue: Vec::new(),
             object_uses: Vec::new(),
             motive_deltas: Vec::new(),
-        });
+        }));
         world.objects.insert(PERSON, person);
         world
             .objects
@@ -612,11 +612,11 @@ mod tests {
         }
         for (lead, other) in DOORS {
             for (id, parent) in [(lead, 0), (other, lead as i16)] {
-                world.objects.get_mut(&id).unwrap().multipart = Some(Multipart {
+                world.objects.get_mut(&id).unwrap().multipart = Some(Box::new(Multipart {
                     offset: [0; 3],
                     group: [0; 3],
                     parent,
-                });
+                }));
             }
             world.next_parts.insert(lead, other);
         }

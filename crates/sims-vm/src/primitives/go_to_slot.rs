@@ -628,7 +628,7 @@ impl Machine<'_, '_> {
                             return Err(trap);
                         }
                         self.set_person_word(WORD_37, side)?;
-                        self.world.routing.unknown_words.remove(&(me, WORD_37));
+                        self.world.forget_unknown_word(me, WORD_37);
                         self.set_person_word(WORD_72, 0)?;
                         return Ok(Flow::Pushed);
                     }
@@ -1334,7 +1334,7 @@ impl Machine<'_, '_> {
             .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
         *slot = value;
         let me = self.me;
-        self.world.routing.unknown_words.remove(&(me, index));
+        self.world.forget_unknown_word(me, index);
         Ok(())
     }
 

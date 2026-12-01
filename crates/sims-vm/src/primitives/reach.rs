@@ -124,7 +124,7 @@ impl Machine<'_, '_> {
                     grab |= event == 0;
                 }
                 grab |= done(&a);
-                self.world.animators.insert(self.me, a);
+                self.world.animators.set(self.me, a);
                 if !grab {
                     return self.reach_yield();
                 }

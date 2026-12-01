@@ -389,7 +389,7 @@ impl<'a> Machine<'a, '_> {
             position: OFF_LOT,
             unknown_short: 1,
             attributes: vec![0; attributes],
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 512,
@@ -406,13 +406,15 @@ impl<'a> Machine<'a, '_> {
                 slots
             ],
             dynamic_sprites: vec![0; sprites],
-            multipart: tile.map(|lead| Multipart {
-                offset: [0; 3],
-                group: tile_place(words),
-                parent: lead.map_or(0, |lead| lead as i16),
+            multipart: tile.map(|lead| {
+                Box::new(Multipart {
+                    offset: [0; 3],
+                    group: tile_place(words),
+                    parent: lead.map_or(0, |lead| lead as i16),
+                })
             }),
             portal: None,
-            person: person.then(new_person),
+            person: person.then(|| Box::new(new_person())),
             // Countdown -1 and no flags.
             registry_word: Some(0xffff),
             last_result: false,

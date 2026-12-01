@@ -957,16 +957,16 @@ fn a_pets_menu_checks_the_tile_its_entries_target() {
     (fx.words(LAMP_FILE)[8], fx.words(LAMP_FILE)[10]) = (1, 1);
     let mut tile = fx.lamp().clone();
     (tile.id, tile.guid) = (90, 0x7c4);
-    tile.multipart = Some(Multipart {
+    tile.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
-    fx.lamp_mut().multipart = Some(Multipart {
+    }));
+    fx.lamp_mut().multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0; 3],
         offset: [0; 3],
-    });
+    }));
     fx.world.objects.insert(90, tile);
     fx.world.order.push(90);
     fx.world.next_parts.insert(LAMP, 90);

@@ -929,17 +929,17 @@ struct CoopWorldFingerprintTail<'a> {
     generated_portrait_2002: &'a BTreeSet<sims_sim::PortraitFile>,
     made_portrait_head: &'a BTreeMap<u32, Option<bool>>,
     ambiguous_portraits: &'a BTreeSet<u32>,
-    loaded_indexed_skeletons: &'a BTreeMap<String, Option<String>>,
-    loaded_indexed_suits: &'a BTreeMap<String, Option<bool>>,
-    loaded_indexed_suit_bones: &'a BTreeMap<String, Vec<Vec<String>>>,
-    made_outfits: &'a BTreeMap<u32, BTreeMap<usize, String>>,
-    person_outfits: &'a BTreeMap<u16, sims_sim::PersonOutfit>,
+    loaded_indexed_skeletons: &'a sims_sim::CowBox<BTreeMap<String, Option<String>>>,
+    loaded_indexed_suits: &'a sims_sim::CowBox<BTreeMap<String, Option<bool>>>,
+    loaded_indexed_suit_bones: &'a sims_sim::CowBox<BTreeMap<String, Vec<Vec<String>>>>,
+    made_outfits: &'a sims_sim::CowBox<BTreeMap<u32, BTreeMap<usize, String>>>,
+    person_outfits: &'a sims_sim::CowMap<u16, sims_sim::PersonOutfit>,
     scratch_ptr_set: sims_sim::ScratchPtrBitSerialize<'a>,
     scratch_ptr_set_to_next: sims_sim::ScratchPtrBitSerialize<'a>,
     scratch_ptr_expression: sims_sim::ScratchPtrBitSerialize<'a>,
     scratch_ptr_arg_slot: sims_sim::ScratchPtrBitSerialize<'a>,
     runtime_added_suits: &'a Vec<String>,
-    suit_scan_cache: &'a Option<Vec<String>>,
+    suit_scan_cache: &'a Option<sims_sim::CowBox<Vec<String>>>,
     family_flags: &'a BTreeMap<i32, u32>,
     activity_owners: Option<&'a BTreeMap<u16, PlayerId>>,
     next_dialog_id: Option<u64>,
@@ -962,7 +962,7 @@ struct CoopWorldFingerprintTail<'a> {
     non_modal_prompts: Option<&'a NonModalPrompts>,
     /// Live outfit attachment order & winning catalog metadata and
     /// runtime-loaded `.ndx` suit catalog locations (`Saved` format 15).
-    loaded_indexed_suit_catalogs: &'a BTreeMap<String, String>,
+    loaded_indexed_suit_catalogs: &'a sims_sim::CowBox<BTreeMap<String, String>>,
     person_outfit_meta: BTreeMap<u16, sims_sim::PersonOutfitMeta>,
     /// Non-zero stored animator placement offsets (`+0x8c..+0x94`, `Saved`
     /// format 16).
@@ -4000,7 +4000,7 @@ mod tests {
             position: pos,
             unknown_short: 0,
             attributes: vec![0; 8],
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -4011,7 +4011,7 @@ mod tests {
             dynamic_sprites: Vec::new(),
             multipart: None,
             portal: None,
-            person: Some(person),
+            person: Some(Box::new(person)),
             registry_word: None,
             last_result: false,
             removal_skips_resets: false,
@@ -4029,7 +4029,7 @@ mod tests {
             position: pos,
             unknown_short: 0,
             attributes: vec![0; 8],
-            temps: vec![0; 8],
+            temps: [0; 8].into(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -5333,8 +5333,8 @@ mod tests {
                 tree: 4100,
                 node: 0,
                 stack_object: 20,
-                parameters: vec![5],
-                locals: Vec::new(),
+                parameters: [5].into(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: 4,
             });
@@ -5921,8 +5921,8 @@ mod tests {
                 tree: 4100,
                 node: 0,
                 stack_object: 0,
-                parameters: vec![1],
-                locals: Vec::new(),
+                parameters: [1].into(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: 4,
             });
@@ -6204,8 +6204,8 @@ mod tests {
                 tree: 4101,
                 node: 0,
                 stack_object: 0,
-                parameters: vec![1],
-                locals: Vec::new(),
+                parameters: [1].into(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: 4,
             });
@@ -6219,8 +6219,8 @@ mod tests {
                 tree: 4102,
                 node: 0,
                 stack_object: 0,
-                parameters: vec![1],
-                locals: Vec::new(),
+                parameters: [1].into(),
+                locals: Default::default(),
                 primitive_state: 0,
                 code_owner_type: 4,
             });
@@ -6510,8 +6510,8 @@ mod tests {
                 tree: 4100,
                 node: 0,
                 stack_object: 0,
-                parameters: vec![10],
-                locals: vec![0; 4],
+                parameters: [10].into(),
+                locals: [0; 4].into(),
                 primitive_state: 0,
                 code_owner_type: 4,
             }];
@@ -6819,7 +6819,7 @@ mod tests {
                 position: [160, 240, 1],
                 unknown_short: 0,
                 attributes: Vec::new(),
-                temps: vec![0; 8],
+                temps: [0; 8].into(),
                 data: vec![0; 72],
                 obsolete_word: 0,
                 stack_capacity_bytes: 0,
@@ -6853,7 +6853,7 @@ mod tests {
             person_obj.data[1] = 0;
             person_obj.data[2] = 1; // container 1
             person_obj.data[3] = 0; // slot 0
-            person_obj.person = Some(sims_formats::saved_objects::Person {
+            person_obj.person = Some(Box::new(sims_formats::saved_objects::Person {
                 animation_events: 0,
                 engaged: 0,
                 appearance: Default::default(),
@@ -6870,7 +6870,7 @@ mod tests {
                 queue: Vec::new(),
                 object_uses: Vec::new(),
                 motive_deltas: Vec::new(),
-            });
+            }));
             world.objects.insert(1, container);
             world.objects.insert(2, person_obj);
             let mut animator = sims_sim::animator::LOADED;
@@ -7508,8 +7508,8 @@ mod tests {
                     tree: 4100,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -7869,8 +7869,8 @@ mod tests {
                     tree: 4101,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -8082,8 +8082,8 @@ mod tests {
                     tree: 4102,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -8288,8 +8288,8 @@ mod tests {
                     tree: 4104,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -8471,8 +8471,8 @@ mod tests {
                     tree: 4103,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -8572,8 +8572,8 @@ mod tests {
                     tree: 4105,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });
@@ -9033,8 +9033,8 @@ mod tests {
                     tree: 4106,
                     node: 0,
                     stack_object: 40,
-                    parameters: vec![5],
-                    locals: Vec::new(),
+                    parameters: [5].into(),
+                    locals: Default::default(),
                     primitive_state: 0,
                     code_owner_type: 4,
                 });

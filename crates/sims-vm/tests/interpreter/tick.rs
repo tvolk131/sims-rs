@@ -796,10 +796,10 @@ fn the_objects_value_is_worked_out_again_after_the_days_loss() {
                 parent,
             })
         };
-        fx.lamp_mut().multipart = tile(0);
+        fx.lamp_mut().multipart = tile(0).map(Box::new);
         let other = fx.add_object(50);
         other.position = at(6);
-        other.multipart = tile(LAMP as i16);
+        other.multipart = tile(LAMP as i16).map(Box::new);
         (other.data[15], other.data[41], other.data[43]) = (1, 1000, 0);
         fx.world.next_parts.insert(LAMP, 50);
     };
@@ -926,7 +926,7 @@ fn a_queued_tile_of_a_dynamic_group_leaves_its_group_and_goes_alone() {
     let tick = update(&mut fx, &mut answers(&[])).unwrap();
     assert_eq!(tick.removed, vec![4]);
     assert!(!fx.world.objects.contains_key(&4));
-    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 5)]));
+    assert_eq!(fx.world.next_parts, BTreeMap::from([(3, 5)]).into());
     assert_eq!((lead(&fx, 3), lead(&fx, 5)), (0, 3));
     // The lead's type has no function 8: the deletion goes from the lead
     // and takes the whole group (0x440f37).
@@ -2591,11 +2591,11 @@ fn play_mode_force_removes_faulting_multipart_group_and_preserves_indicators() {
     partner.position = [-16, -16, 1];
     partner.data[2] = 0;
     partner.slots.truncate(1);
-    partner.multipart = Some(Multipart {
+    partner.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
+    }));
     let mut child = fx.lamp().clone();
     child.id = 91;
     child.position = [-16, -16, 1];
@@ -2619,11 +2619,11 @@ fn play_mode_force_removes_faulting_multipart_group_and_preserves_indicators() {
     lamp.set_countdown(5);
     lamp.position = [-16, -16, 1];
     lamp.data[2] = 0;
-    lamp.multipart = Some(Multipart {
+    lamp.multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0, 0, 0],
         offset: [0, 0, 0],
-    });
+    }));
     lamp.slots = vec![
         Slot {
             unknown: 0,
@@ -2959,11 +2959,11 @@ fn play_mode_catches_dynamic_group_leave_group_fault_and_removes_tile() {
         partner.position = [32, 32, 1];
         partner.data[2] = 0;
         partner.slots.truncate(1);
-        partner.multipart = Some(Multipart {
+        partner.multipart = Some(Box::new(Multipart {
             parent: LAMP as i16,
             group: [1, 0, 0],
             offset: [1, 0, 0],
-        });
+        }));
         fx.world.objects.insert(90, partner);
         fx.world.order.push(90);
         fx.world.next_parts.insert(LAMP, 90);
@@ -2973,11 +2973,11 @@ fn play_mode_catches_dynamic_group_leave_group_fault_and_removes_tile() {
         lamp.position = [-16, -16, 1];
         lamp.data[2] = 0;
         lamp.slots.truncate(1);
-        lamp.multipart = Some(Multipart {
+        lamp.multipart = Some(Box::new(Multipart {
             parent: 0,
             group: [0, 0, 0],
             offset: [0, 0, 0],
-        });
+        }));
         fx.world.removals = vec![LAMP];
         fx
     };
@@ -3148,11 +3148,11 @@ fn play_mode_failed_dynamic_unlink_repairs_surviving_tiles_when_intermediate_mis
     c.data[2] = 0;
     c.slots.truncate(1);
     c.set_countdown(5);
-    c.multipart = Some(Multipart {
+    c.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [2, 0, 0],
         offset: [2, 0, 0],
-    });
+    }));
     fx.world.objects.insert(92, c);
     fx.world.order.push(92);
     fx.world.next_parts.insert(LAMP, 91);
@@ -3163,11 +3163,11 @@ fn play_mode_failed_dynamic_unlink_repairs_surviving_tiles_when_intermediate_mis
     lamp.position = [-16, -16, 1];
     lamp.data[2] = 0;
     lamp.slots.truncate(1);
-    lamp.multipart = Some(Multipart {
+    lamp.multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0, 0, 0],
         offset: [0, 0, 0],
-    });
+    }));
     fx.world.removals = vec![LAMP];
 
     let mut play = Play::default();
@@ -3240,11 +3240,11 @@ fn play_mode_cyclic_adjacent_tile_does_not_hang_dynamic_group_removal() {
         object: 0,
     }];
     partner.set_countdown(5);
-    partner.multipart = Some(Multipart {
+    partner.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
+    }));
     let mut x = fx.lamp().clone();
     x.id = 95;
     x.position = [4 * 16 + 8, 3 * 16 + 8, 1];
@@ -3280,11 +3280,11 @@ fn play_mode_cyclic_adjacent_tile_does_not_hang_dynamic_group_removal() {
     lamp.position = [-16, -16, 1];
     lamp.data[2] = 0;
     lamp.slots.truncate(1);
-    lamp.multipart = Some(Multipart {
+    lamp.multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0, 0, 0],
         offset: [0, 0, 0],
-    });
+    }));
     fx.world.removals = vec![LAMP];
 
     // Must terminate immediately (no infinite loop!) and catch the cycle fault.
@@ -3894,18 +3894,18 @@ fn play_mode_failed_dynamic_unlink_of_non_lead_repairs_missing_intermediate_and_
     c.data[2] = 0;
     c.slots.truncate(1);
     c.set_countdown(5);
-    c.multipart = Some(Multipart {
+    c.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [2, 0, 0],
         offset: [2, 0, 0],
-    });
+    }));
     let mut unrelated = c.clone();
     unrelated.id = 95;
-    unrelated.multipart = Some(Multipart {
+    unrelated.multipart = Some(Box::new(Multipart {
         parent: 999, // unrelated missing lead
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
+    }));
     fx.world.objects.insert(92, c);
     fx.world.objects.insert(95, unrelated);
     fx.world.order.extend([92, 95]);
@@ -3917,11 +3917,11 @@ fn play_mode_failed_dynamic_unlink_of_non_lead_repairs_missing_intermediate_and_
     lamp.position = [-16, -16, 1];
     lamp.data[2] = 0;
     lamp.slots.truncate(1);
-    lamp.multipart = Some(Multipart {
+    lamp.multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0, 0, 0],
         offset: [0, 0, 0],
-    });
+    }));
     // Queue non-lead C (92) first!
     fx.world.removals = vec![92];
 
@@ -3951,11 +3951,11 @@ fn play_mode_failed_dynamic_unlink_of_non_lead_repairs_missing_intermediate_and_
     // sweep unrelated tile 95 into its surviving partner's group.
     let mut partner = fx.lamp().clone();
     partner.id = 93;
-    partner.multipart = Some(Multipart {
+    partner.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
+    }));
     fx.world.objects.insert(93, partner);
     fx.world.order.push(93);
     fx.world.next_parts.insert(LAMP, 94); // 94 is missing
@@ -4122,11 +4122,11 @@ fn play_mode_multipart_fallback_preserves_new_object_reusing_deleted_part_id() {
     partner.data[2] = 0;
     partner.slots.truncate(1);
     partner.set_countdown(5);
-    partner.multipart = Some(Multipart {
+    partner.multipart = Some(Box::new(Multipart {
         parent: LAMP as i16,
         group: [1, 0, 0],
         offset: [1, 0, 0],
-    });
+    }));
     fx.world.objects.insert(90, partner);
     fx.world.order.push(90);
     fx.world.next_parts.insert(LAMP, 90);
@@ -4136,11 +4136,11 @@ fn play_mode_multipart_fallback_preserves_new_object_reusing_deleted_part_id() {
     lamp.position = [-16, -16, 1];
     lamp.data[2] = 0;
     lamp.slots.truncate(1);
-    lamp.multipart = Some(Multipart {
+    lamp.multipart = Some(Box::new(Multipart {
         parent: 0,
         group: [0, 0, 0],
         offset: [0, 0, 0],
-    });
+    }));
     fx.world.removals = vec![LAMP];
 
     let mut play = Play::default();

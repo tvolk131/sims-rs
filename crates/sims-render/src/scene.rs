@@ -6392,7 +6392,7 @@ mod tests {
             flags: 0,
         };
         let mut o = object(id, 77, position, &[]);
-        o.person = Some(Person {
+        o.person = Some(Box::new(Person {
             animation_events: 0,
             engaged: 0,
             appearance: Default::default(),
@@ -6409,7 +6409,7 @@ mod tests {
             queue: Vec::new(),
             object_uses: Vec::new(),
             motive_deltas: Vec::new(),
-        });
+        }));
         o
     }
 
@@ -6614,7 +6614,7 @@ mod tests {
             position,
             unknown_short: 0,
             attributes: Vec::new(),
-            temps: Vec::new(),
+            temps: Default::default(),
             data,
             obsolete_word: 0,
             stack_capacity_bytes: 0,
@@ -7631,11 +7631,11 @@ mod tests {
         use sims_formats::saved_objects::Multipart;
         let part = |id: u16, parent: i16| {
             let mut o = object(id, 1, [0, 0, 1], &[]);
-            o.multipart = Some(Multipart {
+            o.multipart = Some(Box::new(Multipart {
                 offset: [0; 3],
                 group: [0; 3],
                 parent,
-            });
+            }));
             o
         };
         // A two-tile sofa: lead 5 (parent 0), part 6 (parent 5); a chair

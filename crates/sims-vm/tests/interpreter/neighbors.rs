@@ -155,7 +155,7 @@ fn friends() -> Fixture {
             values: Vec::new(),
         });
     like(&mut fx, 1, 9, 90);
-    fx.world.families = vec![family(7, 0, &[0x107]), family(5, 12, &[ANNE, BOB])];
+    fx.world.families = vec![family(7, 0, &[0x107]), family(5, 12, &[ANNE, BOB])].into();
     fx
 }
 
@@ -404,7 +404,7 @@ fn scope_24_field_0_is_the_first_person_on_the_lot_of_the_records_type() {
 fn scope_24_field_1_is_whether_the_selected_family_has_the_records_type() {
     let mut fx = Fixture::new();
     fx.world.neighbors.slots = vec![None, Some(record(40, SIM_GUID))];
-    fx.world.families = vec![family(5, 1, &[LAMP_GUID, SIM_GUID]), family(6, 2, &[])];
+    fx.world.families = vec![family(5, 1, &[LAMP_GUID, SIM_GUID]), family(6, 2, &[])].into();
     // The selected family is the one whose ID global 9 holds.
     fx.world.globals[9] = 5;
     assert_eq!(field(&mut fx, 1), 1);
@@ -452,7 +452,7 @@ fn scope_24_field_1_is_whether_the_selected_family_has_the_records_type() {
 fn neighbors() -> Fixture {
     let mut fx = Fixture::new();
     fx.sim_mut().person.as_mut().unwrap().data[31] = 1;
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     fx.world.neighbors.slots = vec![Some(record(1, SIM_GUID)), None, Some(record(7, LAMP_GUID))];
     fx.world.neighbors.get_mut(1).unwrap().data[FAMILY] = 1001;
     fx.world.neighbors.get_mut(3).unwrap().data[FAMILY] = 1006;
@@ -606,13 +606,13 @@ fn manage_inventory_finds_the_first_token_of_a_kind_in_the_owners_inventory() {
     assert_eq!(sim_runs(&mut fx, 51, FIND, 0), Ok(true));
     assert_eq!(fx.sim().temps[1..3], [5, 1]);
     // GUID 0 is the stack object's (the lamp's).
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     let mut stack_objects = FIND;
     stack_objects[4..].fill(0);
     assert_eq!(sim_runs(&mut fx, 51, stack_objects, LAMP as i16), Ok(true));
     assert_eq!(fx.sim().temps[1..3], [5, 1]);
     // A kind it does not hold, or a count of 0: false, nothing written.
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     let mut other = FIND;
     other[1] = 3;
     assert_eq!(sim_runs(&mut fx, 51, other, 0), Ok(false));
@@ -628,7 +628,7 @@ const WALK: [u8; 8] = [4, 2, 0x20, 0x13, 0x11, 0x11, 0, 0];
 /// Runs operation 4 with temp 3 holding `after`: the branch, and temps 1
 /// and 2.
 fn walk(fx: &mut Fixture, operands: [u8; 8], after: i16) -> (bool, [i16; 2]) {
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     fx.sim_mut().temps[3] = after;
     let found = sim_runs(fx, 51, operands, 0).unwrap_or_else(|f| panic!("{f}"));
     (found, [fx.sim().temps[1], fx.sim().temps[2]])
@@ -678,13 +678,13 @@ fn manage_inventory_walks_the_tokens_of_a_kind_after_a_place() {
     wide.world.neighbors.inventories[1].items = far(65535);
     assert_eq!(walk(&mut wide, WALK, -1), (false, [7, -1]));
     // Operation 3 cuts it the same way.
-    wide.sim_mut().temps = vec![0; 8];
+    wide.sim_mut().temps = vec![0; 8].into();
     assert_eq!(sim_runs(&mut wide, 51, FIND, 0), Ok(true));
     assert_eq!(wide.sim().temps[1..3], [7, -1]);
     // The place is written after the count when both name one temp.
     let mut same = WALK;
     same[3] = 0x0b;
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     fx.sim_mut().temps[3] = -1;
     assert_eq!(sim_runs(&mut fx, 51, same, 0), Ok(true));
     assert_eq!(fx.sim().temps[1], 1);
@@ -1341,7 +1341,8 @@ fn leaving() -> Fixture {
     fx.world.families = vec![
         family(7, 0, &[SIM_GUID]),
         family(5, 12, &[SIM_GUID, ANNE, SIM_GUID]),
-    ];
+    ]
+    .into();
     for family in &mut fx.world.families {
         family.stale = false;
     }
@@ -1773,7 +1774,7 @@ fn generic_call_19_makes_the_companion_when_none_is_on_the_lot() {
     // factory makes one (0x4e9719), off the lot, and temp 0 takes its ID.
     let (mut fx, _, _) = crate::create_person::visitors();
     fx.sim_mut().person.as_mut().unwrap().data[31] = 5;
-    fx.sim_mut().temps = vec![0; 8];
+    fx.sim_mut().temps = vec![0; 8].into();
     fx.world.neighbors.inventories = vec![Inventory {
         neighbor: 5,
         items: vec![token(1, crate::factory::WIDGET, 1)],
@@ -1830,7 +1831,7 @@ fn generic_call_32_creates_restores_and_places_missing_family_member() {
     let widget = crate::factory::WIDGET;
     // Active family 5 lists the already-present Sim and the missing WIDGET.
     fx.world.globals[9] = 5;
-    fx.world.families = vec![family(5, 1, &[SIM_GUID, widget])];
+    fx.world.families = vec![family(5, 1, &[SIM_GUID, widget])].into();
     // Give WIDGET's existing neighbor record family 5 and two kind-2 saved-state
     // tokens: GUID 0 (energy motive 9 = 42) and GUID 9 (person word 8 = 77).
     let nid = {
@@ -1891,7 +1892,7 @@ fn generic_call_4_and_32_resolve_known_family_0_and_clear_source_family_bit_3() 
         (idx + 1) as i16
     };
     fx.world.globals[9] = 0;
-    fx.world.families = vec![family(0, 0, &[SIM_GUID]), family(7, 2, &[widget])];
+    fx.world.families = vec![family(0, 0, &[SIM_GUID]), family(7, 2, &[widget])].into();
     fx.world.family_flags.insert(0, 0x0b);
     fx.world.family_flags.insert(7, 0x0d);
     assert_eq!(
@@ -1941,7 +1942,8 @@ fn generic_call_4_and_32_resolve_known_family_0_and_clear_source_family_bit_3() 
     fx_held.world.families = vec![
         family(0, 0, &[SIM_GUID]),
         family(7, 2, &[widget, second_guid]),
-    ];
+    ]
+    .into();
     let live_widget = Interpreter::new(&fx_held.program, &fx_held.catalog, fx_held.stream)
         .create_person(&mut fx_held.world, widget)
         .unwrap();

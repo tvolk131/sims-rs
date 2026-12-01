@@ -909,7 +909,7 @@ impl Machine<'_, '_> {
             // 0x45810c → 0x4eb0eb → 0x4e895e); 77 and 81 notify indicators
             // (presentation only).
             Cell::Person(id, i) => {
-                world.routing.unknown_words.remove(&(id, i));
+                world.forget_unknown_word(id, i);
                 object_mut(world, id)?
                     .person
                     .as_mut()
@@ -996,7 +996,7 @@ fn top_mut(world: &mut World, me: u16) -> Result<&mut Frame, Trap> {
 fn person_data(object: &Object) -> Result<&sims_formats::saved_objects::Person, Trap> {
     object
         .person
-        .as_ref()
+        .as_deref()
         .ok_or_else(|| Trap::native(0x1c, "object is not a person"))
 }
 

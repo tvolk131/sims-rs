@@ -214,7 +214,7 @@ impl Interpreter<'_> {
 
         // 0x590768, 0x5904d2 and 0x590b27: the head.
         self.look(world, id, &mut a)?;
-        world.animators.insert(id, a);
+        world.animators.set(id, a);
         Ok(())
     }
 }
@@ -2576,7 +2576,7 @@ impl Interpreter<'_> {
             .get_mut(SPECIAL)
             .ok_or_else(|| Trap::invalid(format!("person data has no word {SPECIAL}")))?;
         *word = i16::from(pool);
-        world.routing.unknown_words.remove(&(id, SPECIAL));
+        world.forget_unknown_word(id, SPECIAL);
         Ok(())
     }
 
