@@ -743,8 +743,13 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "unlock"
             | "set_graphic"
             | "relationship"
+            | "old_relationship"
+            | "alter_budget"
             | "random"
             | "random_into"
+            | "inc_lt"
+            | "dec_gt"
+            | "Some"
             | "test_sim_interacting_with"
             | "verify_object_id"
             | "is_type"
@@ -1512,10 +1517,30 @@ pub(super) fn existing_param_call_arg_rewrites(
 // Pass 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding
 // ============================================================================
 
+/// Whether `e` stages into `temp[k]` with a single store even when `copy_staging` is active.
+fn is_atomic_stage_expr(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => matches!(inner.as_ref(), V2Expr::Int(..)),
+        V2Expr::Field { base, .. } => {
+            matches!(base.as_ref(), V2Expr::Ident(..) | V2Expr::Field { .. })
+        }
+        V2Expr::Index { base, index, .. } => {
+            matches!(base.as_ref(), V2Expr::Ident(..) | V2Expr::Field { .. })
+                && matches!(index.as_ref(), V2Expr::Int(..) | V2Expr::Ident(..))
+        }
+        _ => false,
+    }
+}
+
 /// Infers `#[temp(k)]` parameters for 0-param `extern` functions (`semi_globals::*`,
 /// `more_globals::*`, local `globals::*`) and folds every matching call site (rewriting
 /// non-matching call sites to `(temps)`). One rewrite group per `extern fn`.
-pub(super) fn extern_temp_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
+pub(super) fn extern_temp_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<TextRewrite>> {
     let Ok(file) = parse_v2_file(text) else {
         return Vec::new();
     };
@@ -1560,7 +1585,7 @@ pub(super) fn extern_temp_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
     // etc.) so we rewrite EVERY call site consistently!
     struct SiteInfo {
         call_span: Span,
-        prefix_items: Vec<(usize, u8, String)>,
+        prefix_items: Vec<(usize, u8, String, bool)>,
         call_stmt_start: Option<usize>,
         eligible_args: bool,
     }
@@ -1589,9 +1614,9 @@ pub(super) fn extern_temp_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
             let prefix = if eligible_args && call_idx > 0 {
                 trailing_temp_prefix(&idx, stmts, call_idx)
                     .into_iter()
-                    .filter_map(|(si, k, rhs, _)| {
+                    .filter_map(|(si, k, rhs, rhs_expr)| {
                         let start = idx.stmt_range(&stmts[si])?.start;
-                        Some((start, k, rhs))
+                        Some((start, k, rhs, is_atomic_stage_expr(rhs_expr)))
                     })
                     .collect()
             } else {
@@ -1713,7 +1738,7 @@ pub(super) fn extern_temp_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
             for start in 0..site.prefix_items.len() {
                 let ks: Vec<u8> = site.prefix_items[start..]
                     .iter()
-                    .map(|(_, k, _)| *k)
+                    .map(|(_, k, _, _)| *k)
                     .collect();
                 *tuple_scores.entry(ks.clone()).or_default() += ks.len();
             }
@@ -1741,55 +1766,61 @@ pub(super) fn extern_temp_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
             .map(|k| format!("#[temp({k})] arg_{k}: i16"))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut group = vec![TextRewrite {
-            range: lparen_end..rparen_start,
-            text: param_decl,
-        }];
-        let mut ok = true;
-        for site in call_sites {
-            let Some((clp, crp)) = idx.call_parens(site.call_span) else {
-                ok = false;
-                break;
-            };
-            let Some(clp_end) = idx.tok_end(clp) else {
-                ok = false;
-                break;
-            };
-            let Some(crp_start) = idx.tok_start(crp) else {
-                ok = false;
-                break;
-            };
-            if site.prefix_items.len() >= best_ks.len()
-                && let Some(call_stmt_start) = site.call_stmt_start
-            {
-                let suffix = &site.prefix_items[site.prefix_items.len() - best_ks.len()..];
-                if suffix.iter().zip(&best_ks).all(|((_, k, _), exp)| k == exp)
-                    && !has_comment(&text[suffix[0].0..call_stmt_start])
+        let build_group = |atomic_only: bool| -> Option<(Vec<TextRewrite>, usize, bool)> {
+            let mut group = vec![TextRewrite {
+                range: lparen_end..rparen_start,
+                text: param_decl.clone(),
+            }];
+            let mut folded_count = 0usize;
+            let mut had_non_atomic = false;
+            for site in call_sites {
+                let (clp, crp) = idx.call_parens(site.call_span)?;
+                let clp_end = idx.tok_end(clp)?;
+                let crp_start = idx.tok_start(crp)?;
+                if site.prefix_items.len() >= best_ks.len()
+                    && let Some(call_stmt_start) = site.call_stmt_start
                 {
-                    let arg_list = suffix
+                    let suffix = &site.prefix_items[site.prefix_items.len() - best_ks.len()..];
+                    let all_atomic = suffix.iter().all(|(_, _, _, atom)| *atom);
+                    if suffix
                         .iter()
-                        .map(|(_, _, rhs)| rhs.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let mut combined = text[call_stmt_start..clp_end].to_owned();
-                    combined.push_str(&arg_list);
-                    group.push(TextRewrite {
-                        range: suffix[0].0..crp_start,
-                        text: combined,
-                    });
-                    continue;
+                        .zip(&best_ks)
+                        .all(|((_, k, _, _), exp)| k == exp)
+                        && !has_comment(&text[suffix[0].0..call_stmt_start])
+                    {
+                        if !all_atomic {
+                            had_non_atomic = true;
+                        }
+                        if !atomic_only || all_atomic {
+                            let arg_list = suffix
+                                .iter()
+                                .map(|(_, _, rhs, _)| rhs.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            let mut combined = text[call_stmt_start..clp_end].to_owned();
+                            combined.push_str(&arg_list);
+                            group.push(TextRewrite {
+                                range: suffix[0].0..crp_start,
+                                text: combined,
+                            });
+                            folded_count += 1;
+                            continue;
+                        }
+                    }
                 }
+                group.push(TextRewrite {
+                    range: clp_end..crp_start,
+                    text: "temps".to_owned(),
+                });
             }
-            group.push(TextRewrite {
-                range: clp_end..crp_start,
-                text: "temps".to_owned(),
-            });
-        }
-        if ok {
-            let dedup = non_overlapping(group);
-            if dedup.len() > 1 {
-                groups.push(dedup);
-            }
+            Some((non_overlapping(group), folded_count, had_non_atomic))
+        };
+        if let Some((dedup, folded, had_non_atomic)) = build_group(atomic_only)
+            && folded > 0
+            && dedup.len() > 1
+            && (!atomic_only || had_non_atomic)
+        {
+            groups.push(dedup);
         }
     }
     groups
@@ -1830,6 +1861,7 @@ struct BodySlotUsage {
     param_written: u8,
     param_in_raw: bool,
     has_sleep_or_animate: bool,
+    has_temp_passthrough: bool,
 }
 
 impl BodySlotUsage {
@@ -1844,6 +1876,7 @@ impl BodySlotUsage {
             param_written: 0,
             param_in_raw: false,
             has_sleep_or_animate: false,
+            has_temp_passthrough: false,
         };
         u.walk_stmts(body, true);
         u
@@ -2030,6 +2063,11 @@ impl BodySlotUsage {
             }
             V2Expr::Call { callee, args, .. } => {
                 if let V2Expr::Ident(_, fname) = callee.as_ref() {
+                    if matches!(fname.as_str(), "run_tree_by_name" | "generic_call")
+                        && !args.iter().any(|a| a.name.as_deref() == Some("args"))
+                    {
+                        self.has_temp_passthrough = true;
+                    }
                     if matches!(
                         fname.as_str(),
                         "sleep"
@@ -2086,6 +2124,9 @@ impl BodySlotUsage {
                 }
                 self.walk_expr(callee, false);
                 for a in args {
+                    if a.name.is_none() && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
+                        self.has_temp_passthrough = true;
+                    }
                     self.walk_expr(&a.value, false);
                 }
                 self.leading_stopped = 0xFF;
@@ -2105,6 +2146,9 @@ impl BodySlotUsage {
                     self.walk_expr(receiver, top_level);
                 }
                 for a in args {
+                    if a.name.is_none() && matches!(&a.value, V2Expr::Ident(_, w) if w == "temps") {
+                        self.has_temp_passthrough = true;
+                    }
                     self.walk_expr(&a.value, top_level);
                 }
                 if !matches!(
@@ -2139,7 +2183,10 @@ impl BodySlotUsage {
 
 /// Infers read-only `#[temp(k)]` parameters (and `args = 1..=8` positional parameters) on private
 /// standalone `#[bhav]` trees and folds matching call sites. One rewrite group per private tree.
-pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
+/// When `atomic_only` is true, only folds call sites whose staged expressions are atomic
+/// (`is_atomic_stage_expr`), leaving compound expressions as `(temps)` for Stage 2 behavioral
+/// folding when callers use `copy_staging`.
+pub(super) fn private_param_groups(text: &str, atomic_only: bool) -> Vec<Vec<TextRewrite>> {
     let Ok(file) = parse_v2_file(text) else {
         return Vec::new();
     };
@@ -2391,6 +2438,8 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                     text: format!("{sep}{}", param_decls.join(", ")),
                 });
                 let mut ok = true;
+                let mut folded_count = 0usize;
+                let mut had_non_atomic = false;
                 for site in call_sites {
                     let Some(has_sim) = is_zero_arg_call(site.args) else {
                         ok = false;
@@ -2421,23 +2470,31 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                             && stages_temps
                             && !has_comment(&text[suffix[0].0..call_stmt_start])
                         {
-                            let arg_text = suffix
-                                .iter()
-                                .map(|(_, _, rhs, _)| rhs.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ");
-                            let new_args = if has_sim {
-                                format!("sim, {arg_text}")
-                            } else {
-                                arg_text
-                            };
-                            let mut combined = text[call_stmt_start..clp_end].to_owned();
-                            combined.push_str(&new_args);
-                            group.push(TextRewrite {
-                                range: suffix[0].0..crp_start,
-                                text: combined,
-                            });
-                            continue;
+                            let all_atomic =
+                                suffix.iter().all(|(_, _, _, e)| is_atomic_stage_expr(e));
+                            if !all_atomic {
+                                had_non_atomic = true;
+                            }
+                            if !atomic_only || all_atomic {
+                                let arg_text = suffix
+                                    .iter()
+                                    .map(|(_, _, rhs, _)| rhs.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let new_args = if has_sim {
+                                    format!("sim, {arg_text}")
+                                } else {
+                                    arg_text
+                                };
+                                let mut combined = text[call_stmt_start..clp_end].to_owned();
+                                combined.push_str(&new_args);
+                                group.push(TextRewrite {
+                                    range: suffix[0].0..crp_start,
+                                    text: combined,
+                                });
+                                folded_count += 1;
+                                continue;
+                            }
                         }
                     }
                     let new_args = if has_sim { "sim, temps" } else { "temps" };
@@ -2446,7 +2503,7 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                         text: new_args.to_owned(),
                     });
                 }
-                if ok {
+                if ok && folded_count > 0 && (!atomic_only || had_non_atomic) {
                     groups.push(non_overlapping(group));
                     continue;
                 }
@@ -2498,6 +2555,9 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
         // Only consider slots `k` that `t`'s body actually reads as inputs (`temp[k]` or
         // `param[k]` for `k < frame_args`), so unrelated caller `temp[k] = ...;` statements before
         // a call to a temp-free helper are never misattributed as parameters.
+        // Exception: when `t` is a temp-forwarding wrapper (`run_tree_by_name` / `generic_call`
+        // without `args:` or a `temps`-forwarding call) and EVERY direct call site stages the
+        // same non-empty trailing temp suffix `ks`, infer those pass-through `#[temp(k)]` slots.
         let mut eligible_mask = 0u8;
         let max_param = frame_args.min(8);
         for k in 0..8usize {
@@ -2511,36 +2571,64 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                 eligible_mask |= bit;
             }
         }
-        if eligible_mask == 0 {
-            continue;
-        }
-        // Score every candidate trailing suffix `ks` of caller-staged temps where every `k` is in
-        // `eligible_mask`.
-        let mut tuple_scores: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-        for site in call_sites {
-            if site.prefix_items.is_empty() {
-                continue;
-            }
-            for start in 0..site.prefix_items.len() {
-                let suffix = &site.prefix_items[start..];
-                if suffix
-                    .iter()
-                    .all(|(_, k, _, _)| (eligible_mask & (1u8 << *k)) != 0)
-                {
-                    let ks: Vec<u8> = suffix.iter().map(|(_, k, _, _)| *k).collect();
-                    *tuple_scores.entry(ks.clone()).or_default() += ks.len();
+        let ro_slots: Vec<u8> = if eligible_mask != 0 {
+            // Score every candidate trailing suffix `ks` of caller-staged temps where every `k` is
+            // in `eligible_mask`.
+            let mut tuple_scores: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+            for site in call_sites {
+                if site.prefix_items.is_empty() {
+                    continue;
+                }
+                for start in 0..site.prefix_items.len() {
+                    let suffix = &site.prefix_items[start..];
+                    if suffix
+                        .iter()
+                        .all(|(_, k, _, _)| (eligible_mask & (1u8 << *k)) != 0)
+                    {
+                        let ks: Vec<u8> = suffix.iter().map(|(_, k, _, _)| *k).collect();
+                        *tuple_scores.entry(ks.clone()).or_default() += ks.len();
+                    }
                 }
             }
-        }
-        let Some((ro_slots, best_score)) = tuple_scores
-            .into_iter()
-            .max_by_key(|(ks, score)| (*score, ks.len()))
-        else {
+            let Some((best_ks, best_score)) = tuple_scores
+                .into_iter()
+                .max_by_key(|(ks, score)| (*score, ks.len()))
+            else {
+                continue;
+            };
+            if best_score == 0 || best_ks.is_empty() {
+                continue;
+            }
+            best_ks
+        } else if usage.has_temp_passthrough
+            && call_sites.iter().all(|s| !s.prefix_items.is_empty())
+        {
+            // Longest trailing temp-slot suffix shared by ALL call sites.
+            let min_len = call_sites
+                .iter()
+                .map(|s| s.prefix_items.len())
+                .min()
+                .unwrap_or(0);
+            let mut common_rev = Vec::new();
+            for back in 1..=min_len {
+                let first_k = call_sites[0].prefix_items[call_sites[0].prefix_items.len() - back].1;
+                if call_sites
+                    .iter()
+                    .all(|s| s.prefix_items[s.prefix_items.len() - back].1 == first_k)
+                {
+                    common_rev.push(first_k);
+                } else {
+                    break;
+                }
+            }
+            common_rev.reverse();
+            if common_rev.is_empty() {
+                continue;
+            }
+            common_rev
+        } else {
             continue;
         };
-        if best_score == 0 || ro_slots.is_empty() {
-            continue;
-        }
         let mut avoid: BTreeSet<String> = consts.iter().chain(&bcons).cloned().collect();
         avoid.extend(body_words);
         let mut group = Vec::new();
@@ -2598,6 +2686,8 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
         }
 
         let mut ok = true;
+        let mut folded_count = 0usize;
+        let mut had_non_atomic = false;
         for site in call_sites {
             let has_sim_opt = if replace_pos_only {
                 is_temps_call_args(site.args)
@@ -2626,23 +2716,30 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                     .all(|((_, k, _, _), exp)| k == exp)
                     && !has_comment(&text[suffix[0].0..call_stmt_start])
                 {
-                    let arg_text = suffix
-                        .iter()
-                        .map(|(_, _, rhs, _)| rhs.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let new_args = if has_sim {
-                        format!("sim, {arg_text}")
-                    } else {
-                        arg_text
-                    };
-                    let mut combined = text[call_stmt_start..clp_end].to_owned();
-                    combined.push_str(&new_args);
-                    group.push(TextRewrite {
-                        range: suffix[0].0..crp_start,
-                        text: combined,
-                    });
-                    continue;
+                    let all_atomic = suffix.iter().all(|(_, _, _, e)| is_atomic_stage_expr(e));
+                    if !all_atomic {
+                        had_non_atomic = true;
+                    }
+                    if !atomic_only || all_atomic {
+                        let arg_text = suffix
+                            .iter()
+                            .map(|(_, _, rhs, _)| rhs.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let new_args = if has_sim {
+                            format!("sim, {arg_text}")
+                        } else {
+                            arg_text
+                        };
+                        let mut combined = text[call_stmt_start..clp_end].to_owned();
+                        combined.push_str(&new_args);
+                        group.push(TextRewrite {
+                            range: suffix[0].0..crp_start,
+                            text: combined,
+                        });
+                        folded_count += 1;
+                        continue;
+                    }
                 }
             }
             if !replace_pos_only {
@@ -2653,7 +2750,7 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                 });
             }
         }
-        if !ok {
+        if !ok || folded_count == 0 || (atomic_only && !had_non_atomic) {
             continue;
         }
         groups.push(non_overlapping(group));
@@ -2666,233 +2763,236 @@ pub(super) fn private_param_groups(text: &str) -> Vec<Vec<TextRewrite>> {
 //          on private helpers & `extern` fns + call-site folding
 // ============================================================================
 
-/// Checks whether a private tree's body returns a value in `temp[0]` on EVERY `return true;`
+/// Checks whether a statement slice writes `temp[ret_k]` anywhere (assign, compound assign,
+/// `random_into`, or `relationship` read).
+fn body_writes_temp_k(stmts: &[V2Stmt], ret_k: u8) -> bool {
+    stmts.iter().any(|s| match s {
+        V2Stmt::Assign { target, .. } => bare_temp_index(target) == Some(ret_k),
+        V2Stmt::Expr { expr, .. } => {
+            let call = match expr {
+                V2Expr::Try { inner, .. } => inner.as_ref(),
+                other => other,
+            };
+            if let V2Expr::Call { callee, args, .. } = call {
+                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
+                    && args.len() == 2
+                    && bare_temp_index(&args[0].value) == Some(ret_k)
+                {
+                    return true;
+                }
+                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship")
+                    && args
+                        .iter()
+                        .find(|a| a.name.as_deref() == Some("value"))
+                        .and_then(|a| bare_temp_index(&a.value))
+                        == Some(ret_k)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            then_body,
+            else_body,
+            ..
+        } => body_writes_temp_k(then_body, ret_k) || body_writes_temp_k(else_body, ret_k),
+        V2Stmt::While { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::WithLock { body, .. }
+        | V2Stmt::Defer { body, .. }
+        | V2Stmt::Animate { body, .. } => body_writes_temp_k(body, ret_k),
+        V2Stmt::LetSome { else_body, .. } => body_writes_temp_k(else_body, ret_k),
+        V2Stmt::ForEach {
+            body, else_body, ..
+        } => {
+            body_writes_temp_k(body, ret_k)
+                || else_body
+                    .as_ref()
+                    .is_some_and(|eb| body_writes_temp_k(eb, ret_k))
+        }
+        V2Stmt::Match { arms, .. } => arms.iter().any(|a| body_writes_temp_k(&a.body, ret_k)),
+        _ => false,
+    })
+}
+
+/// Checks whether a private tree's body returns a value in `temp[ret_k]` on EVERY `return true;`
 /// (and fallthrough if reachable). Returns `Some((has_return_false, body_rewrites))`.
-fn analyze_private_ret_temp0(
+fn analyze_private_ret_temp_k(
     idx: &SourceIndex<'_>,
     body: &[V2Stmt],
+    ret_k: u8,
     as_option: bool,
 ) -> Option<(bool, Vec<TextRewrite>)> {
-    let mut has_false = false;
-    let mut has_value_ret = false;
-    let mut rewrites = Vec::new();
-
-    fn walk(
-        idx: &SourceIndex<'_>,
-        stmts: &[V2Stmt],
-        is_tail: bool,
+    if !body_writes_temp_k(body, ret_k) {
+        return None;
+    }
+    struct RetWalk<'a> {
+        idx: &'a SourceIndex<'a>,
+        ret_k: u8,
         as_option: bool,
-        has_false: &mut bool,
-        has_value_ret: &mut bool,
-        rewrites: &mut Vec<TextRewrite>,
-    ) -> bool {
-        for (i, s) in stmts.iter().enumerate() {
-            let last = i + 1 == stmts.len();
-            match s {
-                V2Stmt::Return {
-                    value: Some(V2Expr::Bool(_, true)),
-                    ..
-                } => {
-                    let Some(ret_range) = idx.stmt_range(s) else {
-                        return false;
-                    };
-                    if i > 0
-                        && let Some((0, rhs, set_range)) = idx.temp_set(&stmts[i - 1])
-                        && !has_comment(&idx.text[set_range.start..ret_range.end])
-                    {
-                        *has_value_ret = true;
-                        let rep = if as_option {
-                            format!("return Some({rhs});")
-                        } else {
-                            format!("return {rhs};")
+        has_false: bool,
+        has_value_ret: bool,
+        rewrites: Vec<TextRewrite>,
+    }
+
+    impl RetWalk<'_> {
+        fn walk(&mut self, stmts: &[V2Stmt], is_tail: bool) -> bool {
+            for (i, s) in stmts.iter().enumerate() {
+                let last = i + 1 == stmts.len();
+                match s {
+                    V2Stmt::Return {
+                        value: Some(V2Expr::Bool(_, true)),
+                        ..
+                    } => {
+                        let Some(ret_range) = self.idx.stmt_range(s) else {
+                            return false;
                         };
-                        rewrites.push(TextRewrite {
-                            range: set_range.start..ret_range.end,
+                        self.has_value_ret = true;
+                        if i > 0
+                            && let Some((k, rhs, set_range)) = self.idx.temp_set(&stmts[i - 1])
+                            && k == self.ret_k
+                            && !has_comment(&self.idx.text[set_range.start..ret_range.end])
+                        {
+                            let rep = if self.as_option {
+                                format!("return Some({rhs});")
+                            } else {
+                                format!("return {rhs};")
+                            };
+                            self.rewrites.push(TextRewrite {
+                                range: set_range.start..ret_range.end,
+                                text: rep,
+                            });
+                            return true;
+                        }
+                        let rep = if self.as_option {
+                            format!("return Some(temp[{}]);", self.ret_k)
+                        } else {
+                            format!("return temp[{}];", self.ret_k)
+                        };
+                        self.rewrites.push(TextRewrite {
+                            range: ret_range,
                             text: rep,
                         });
                         return true;
                     }
-                    // Otherwise `temp[0]` was already computed earlier; `return temp[0];` emits
-                    // zero extra instructions (`val_air == dest` skips self-store!).
-                    let rep = if as_option {
-                        "return Some(temp[0]);".to_owned()
-                    } else {
-                        "return temp[0];".to_owned()
-                    };
-                    rewrites.push(TextRewrite {
-                        range: ret_range,
-                        text: rep,
-                    });
-                    return true;
-                }
-                V2Stmt::Return {
-                    value: Some(V2Expr::Bool(_, false)),
-                    ..
-                } => {
-                    if !as_option {
-                        return false;
+                    V2Stmt::Return {
+                        value: Some(V2Expr::Bool(_, false)),
+                        ..
+                    } => {
+                        if !self.as_option {
+                            return false;
+                        }
+                        let Some(ret_range) = self.idx.stmt_range(s) else {
+                            return false;
+                        };
+                        self.has_false = true;
+                        self.rewrites.push(TextRewrite {
+                            range: ret_range,
+                            text: "return None;".to_owned(),
+                        });
+                        return true;
                     }
-                    let Some(ret_range) = idx.stmt_range(s) else {
-                        return false;
-                    };
-                    *has_false = true;
-                    rewrites.push(TextRewrite {
-                        range: ret_range,
-                        text: "return None;".to_owned(),
-                    });
-                    return true;
-                }
-                V2Stmt::Return { .. } => return false,
-                V2Stmt::ReturnError { .. } => return true,
-                V2Stmt::RawAir { .. } => return false,
-                V2Stmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                }
-                | V2Stmt::IfLetSome {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    let tail_branch = is_tail && last;
-                    if !walk(
-                        idx,
+                    V2Stmt::Return { .. } => return false,
+                    V2Stmt::ReturnError { .. } => return true,
+                    V2Stmt::RawAir { .. } => return false,
+                    V2Stmt::If {
                         then_body,
-                        tail_branch && !else_body.is_empty(),
-                        as_option,
-                        has_false,
-                        has_value_ret,
-                        rewrites,
-                    ) {
-                        return false;
-                    }
-                    if !else_body.is_empty()
-                        && !walk(
-                            idx,
-                            else_body,
-                            tail_branch,
-                            as_option,
-                            has_false,
-                            has_value_ret,
-                            rewrites,
-                        )
-                    {
-                        return false;
-                    }
-                }
-                V2Stmt::LetSome { else_body, .. } => {
-                    if !walk(
-                        idx,
                         else_body,
-                        false,
-                        as_option,
-                        has_false,
-                        has_value_ret,
-                        rewrites,
-                    ) {
-                        return false;
+                        ..
                     }
-                }
-                V2Stmt::While { body, .. }
-                | V2Stmt::Block { body, .. }
-                | V2Stmt::WithLock { body, .. }
-                | V2Stmt::Defer { body, .. }
-                | V2Stmt::Animate { body, .. } => {
-                    if !walk(
-                        idx,
-                        body,
-                        false,
-                        as_option,
-                        has_false,
-                        has_value_ret,
-                        rewrites,
-                    ) {
-                        return false;
-                    }
-                }
-                V2Stmt::ForEach {
-                    body, else_body, ..
-                } => {
-                    if !walk(
-                        idx,
-                        body,
-                        false,
-                        as_option,
-                        has_false,
-                        has_value_ret,
-                        rewrites,
-                    ) {
-                        return false;
-                    }
-                    if let Some(eb) = else_body
-                        && !walk(
-                            idx,
-                            eb,
-                            false,
-                            as_option,
-                            has_false,
-                            has_value_ret,
-                            rewrites,
-                        )
-                    {
-                        return false;
-                    }
-                }
-                V2Stmt::Match { arms, .. } => {
-                    for a in arms {
-                        if !walk(
-                            idx,
-                            &a.body,
-                            is_tail && last,
-                            as_option,
-                            has_false,
-                            has_value_ret,
-                            rewrites,
-                        ) {
+                    | V2Stmt::IfLetSome {
+                        then_body,
+                        else_body,
+                        ..
+                    } => {
+                        let tail_branch = is_tail && last;
+                        if !self.walk(then_body, tail_branch && !else_body.is_empty()) {
+                            return false;
+                        }
+                        if !else_body.is_empty() && !self.walk(else_body, tail_branch) {
                             return false;
                         }
                     }
+                    V2Stmt::LetSome { else_body, .. } => {
+                        if !self.walk(else_body, false) {
+                            return false;
+                        }
+                    }
+                    V2Stmt::While { body, .. }
+                    | V2Stmt::Block { body, .. }
+                    | V2Stmt::WithLock { body, .. }
+                    | V2Stmt::Defer { body, .. }
+                    | V2Stmt::Animate { body, .. } => {
+                        if !self.walk(body, false) {
+                            return false;
+                        }
+                    }
+                    V2Stmt::ForEach {
+                        body, else_body, ..
+                    } => {
+                        if !self.walk(body, false) {
+                            return false;
+                        }
+                        if let Some(eb) = else_body
+                            && !self.walk(eb, false)
+                        {
+                            return false;
+                        }
+                    }
+                    V2Stmt::Match { arms, .. } => {
+                        for a in arms {
+                            if !self.walk(&a.body, is_tail && last) {
+                                return false;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        if is_tail {
-            // Fallthrough exit: must end with `temp[0] = <rhs>;` (or all branches already returned).
-            let Some(last_stmt) = stmts.last() else {
-                return false;
-            };
-            if stmt_always_exits(last_stmt) {
-                return true;
+            if is_tail {
+                let Some(last_stmt) = stmts.last() else {
+                    return false;
+                };
+                if stmt_always_exits(last_stmt) {
+                    return true;
+                }
+                let Some((k, rhs, set_range)) = self.idx.temp_set(last_stmt) else {
+                    return false;
+                };
+                if k != self.ret_k {
+                    return false;
+                }
+                self.has_value_ret = true;
+                let rep = if self.as_option {
+                    format!("return Some({rhs});")
+                } else {
+                    format!("return {rhs};")
+                };
+                self.rewrites.push(TextRewrite {
+                    range: set_range,
+                    text: rep,
+                });
             }
-            let Some((0, rhs, set_range)) = idx.temp_set(last_stmt) else {
-                return false;
-            };
-            *has_value_ret = true;
-            let rep = if as_option {
-                format!("return Some({rhs});")
-            } else {
-                format!("return {rhs};")
-            };
-            rewrites.push(TextRewrite {
-                range: set_range,
-                text: rep,
-            });
+            true
         }
-        true
     }
 
-    if walk(
+    let mut w = RetWalk {
         idx,
-        body,
-        true,
+        ret_k,
         as_option,
-        &mut has_false,
-        &mut has_value_ret,
-        &mut rewrites,
-    ) && has_value_ret
-    {
-        Some((has_false, rewrites))
+        has_false: false,
+        has_value_ret: false,
+        rewrites: Vec::new(),
+    };
+    if w.walk(body, true) && w.has_value_ret {
+        Some((w.has_false, w.rewrites))
     } else {
         None
     }
@@ -2925,31 +3025,40 @@ fn stmt_always_exits(s: &V2Stmt) -> bool {
     }
 }
 
-/// Checks if a statement list uses a call's `temp[0]` result immediately after a call site `call_idx`,
+/// Checks if a statement list uses a call's `temp[ret_k]` result immediately after a call site `call_idx`,
 /// producing call-site rewrites:
-/// - `f()?; dst = temp[0];` -> `dst = f()?;`
-/// - `f()?; if temp[0] <op> rhs {` -> `if f()? <op> rhs {`
-/// - `let _ = f(); dst = temp[0];` (when `!is_option`) -> `dst = f();`
-/// - `if f() { ... temp[0] ... }` (when `is_option`) -> `if let Some(v) = f() { ... v ... }`
-/// - `if !f() { <diverge> } ... temp[0] ...` (when `is_option`) -> `let Some(v) = f() else { <diverge> }; ... v ...`
+/// - `f()?; dst = temp[ret_k];` -> `dst = f()?;`
+/// - `f()?; if temp[ret_k] <op> rhs {` -> `if f()? <op> rhs {`
+/// - `let _ = f(); dst = temp[ret_k];` (when `!is_option`) -> `dst = f();`
+/// - `if f() { ... temp[ret_k] ... }` (when `is_option`) -> `if let Some(v) = f() { ... v ... }`
+/// - `if !f() { <diverge> } ... temp[ret_k] ...` (when `is_option`) -> `let Some(v) = f() else { <diverge> }; ... v ...`
 fn fold_value_call_site(
     idx: &SourceIndex<'_>,
     stmts: &[V2Stmt],
     call_idx: usize,
+    ret_k: u8,
     is_option: bool,
     val_name: &str,
 ) -> Option<Vec<TextRewrite>> {
     let text = idx.text;
     let stmt = &stmts[call_idx];
     let stmt_range = idx.stmt_range(stmt)?;
+    let ret_bit = 1u8 << ret_k;
 
-    // Pattern 1: `call()?;` (or `let _ = call();` when `!is_option`) followed by `dst = temp[0];`
-    // or `if temp[0] <op> rhs {`
+    // Pattern 1: `call()?;` (or `let _ = call();` / bare `call();` when `!is_option`) followed by
+    // `dst = temp[ret_k];` or `if temp[ret_k] <op> rhs {`
     let call_text_for_expr = match stmt {
         V2Stmt::Expr {
             expr: V2Expr::Try { .. },
             ..
         } if is_option => {
+            let s = text[stmt_range.clone()].trim().strip_suffix(';')?.trim();
+            Some(s.to_owned())
+        }
+        V2Stmt::Expr {
+            expr: V2Expr::Call { .. } | V2Expr::MethodCall { .. },
+            ..
+        } if !is_option => {
             let s = text[stmt_range.clone()].trim().strip_suffix(';')?.trim();
             Some(s.to_owned())
         }
@@ -2970,16 +3079,16 @@ fn fold_value_call_site(
         let next = &stmts[call_idx + 1];
         let next_range = idx.stmt_range(next)?;
         if !has_comment(&text[stmt_range.start..next_range.end]) {
-            // 1a: `dst = temp[0];` (or `dst += temp[0];`, etc.)
+            // 1a: `dst = temp[ret_k];` (or `dst += temp[ret_k];`, etc.)
             if let V2Stmt::Assign {
                 target,
                 value,
                 pad4: None,
                 ..
             } = next
-                && bare_temp_index(value) == Some(0)
-                && bare_temp_index(target) != Some(0)
-                && expr_temp_read_mask(target) & 1 == 0
+                && bare_temp_index(value) == Some(ret_k)
+                && bare_temp_index(target) != Some(ret_k)
+                && expr_temp_read_mask(target) & ret_bit == 0
                 && let Some(vr) = idx.index_expr_range(value)
             {
                 let mut combined = text[next_range.start..vr.start].to_owned();
@@ -2990,9 +3099,9 @@ fn fold_value_call_site(
                     text: combined,
                 }]);
             }
-            // 1b: `if temp[0] <op> rhs {` (or `!(...)` / `&&` / `||`)
+            // 1b: `if temp[ret_k] <op> rhs {` (or `!(...)` / `&&` / `||`)
             if let V2Stmt::If { cond, .. } = next
-                && let Some(temp_node) = find_cond_temp_use(cond, 0)
+                && let Some(temp_node) = find_cond_temp_use(cond, ret_k)
                 && let Some(tr) = idx.index_expr_range(temp_node)
                 && let Some(lbrace) = idx.find_depth0_lbrace(idx.tok_at(stmt_span(next))?)
                 && let Some(lb_end) = idx.tok_end(lbrace)
@@ -3009,7 +3118,7 @@ fn fold_value_call_site(
         }
     }
 
-    // Pattern 2 (Option only): `if call(...) { ... temp[0] ... }` -> `if let Some(val) = call(...) { ... val ... }`
+    // Pattern 2 (Option only): `if call(...) { ... temp[ret_k] ... }` -> `if let Some(val) = call(...) { ... val ... }`
     if is_option
         && let V2Stmt::If {
             span,
@@ -3025,7 +3134,7 @@ fn fold_value_call_site(
         let if_start = idx.tok_start(if_tok)?;
         match cond {
             V2Expr::Call { .. } | V2Expr::MethodCall { .. } => {
-                let reads = leading_temp0_reads_in_tokens(idx, open_brace + 1, close_brace);
+                let reads = leading_temp_k_reads_in_tokens(idx, open_brace + 1, close_brace, ret_k);
                 if !reads.is_empty() && !has_comment(&text[if_start..open_start]) {
                     let call_src = text[if_start + 2..open_start].trim();
                     let mut rws = vec![TextRewrite {
@@ -3060,7 +3169,7 @@ fn fold_value_call_site(
                 }) =>
             {
                 let close_end = idx.tok_end(close_brace)?;
-                // Find the enclosing block's closing `}` to scan trailing reads of `temp[0]`.
+                // Find the enclosing block's closing `}` to scan trailing reads of `temp[ret_k]`.
                 let mut block_end_tok = close_brace + 1;
                 let mut depth = 0usize;
                 while block_end_tok < idx.tokens.len() {
@@ -3073,7 +3182,8 @@ fn fold_value_call_site(
                     }
                     block_end_tok += 1;
                 }
-                let reads = leading_temp0_reads_in_tokens(idx, close_brace + 1, block_end_tok);
+                let reads =
+                    leading_temp_k_reads_in_tokens(idx, close_brace + 1, block_end_tok, ret_k);
                 if !reads.is_empty() && !has_comment(&text[if_start..open_start]) {
                     let cond_src = text[if_start + 2..open_start].trim();
                     let call_src = cond_src.strip_prefix('!')?.trim();
@@ -3102,12 +3212,13 @@ fn fold_value_call_site(
     None
 }
 
-/// Scans tokens `start..end` (within one block) for read-only `temp[0]` occurrences up to the
-/// first call, raw block, or write to any temp (matching `if_let_spellings`).
-fn leading_temp0_reads_in_tokens(
+/// Scans tokens `start..end` (within one block) for read-only `temp[ret_k]` occurrences up to
+/// the first call, raw block, or write to any temp (matching `if_let_spellings`).
+fn leading_temp_k_reads_in_tokens(
     idx: &SourceIndex<'_>,
     mut k: usize,
     end: usize,
+    ret_k: u8,
 ) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut depth = 0usize;
@@ -3153,7 +3264,7 @@ fn leading_temp0_reads_in_tokens(
         if written {
             break;
         }
-        if matches!(idx.tokens[k + 2].kind, K::Int(0))
+        if matches!(idx.tokens[k + 2].kind, K::Int(v) if v == i64::from(ret_k))
             && let (Some(a), Some(b)) = (idx.tok_start(k), idx.tok_end(k + 3))
         {
             out.push(a..b);
@@ -3163,8 +3274,8 @@ fn leading_temp0_reads_in_tokens(
     out
 }
 
-/// Lifts value-returning `#[ret(temp = 0)] -> Option<i16>` / `-> i16` on private standalone
-/// `#[bhav]` helpers and `extern` functions, folding call sites in the same group.
+/// Lifts value-returning `#[ret(temp = k)] -> Option<i16>` / `-> i16` (`k in 0..8`) on private
+/// standalone `#[bhav]` helpers and `extern` functions, folding call sites in the same group.
 pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
     let Ok(file) = parse_v2_file(text) else {
         return Vec::new();
@@ -3224,7 +3335,7 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
 
     let mut groups = Vec::new();
 
-    // Part 1: Private standalone `#[bhav]` helpers.
+    // Part 1: Private standalone `#[bhav]` helpers (check `ret_k = 0..8`, preferring `0`).
     for t in &trees {
         if !matches!(t.ret, ReturnAbi::Void | ReturnAbi::Bool) {
             continue;
@@ -3241,12 +3352,6 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
         if used_in_return.contains(&key) {
             continue;
         }
-        // Try `-> i16` first if never used as bool/`?`, else `-> Option<i16>`.
-        let try_option = used_as_bool_or_try.contains(&key)
-            || analyze_private_ret_temp0(&idx, &t.body, false).is_none();
-        let Some((_, body_rws)) = analyze_private_ret_temp0(&idx, &t.body, try_option) else {
-            continue;
-        };
         let Some((fn_tok, _, rparen)) = idx.fn_header_tokens(t.span, &t.ident) else {
             continue;
         };
@@ -3262,44 +3367,54 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
         let Some(body_open_start) = idx.tok_start(body_open) else {
             continue;
         };
-        // Only lift a private helper to `#[ret(temp = 0)]` when at least one call site in the
-        // file reads its `temp[0]` return value (avoids misclassifying uncalled or bool-only
-        // trees whose last statement happens to touch scratch `temp[0]`).
-        let mut site_rws = Vec::new();
-        for_each_stmt_list(&file, |stmts| {
-            for call_idx in 0..stmts.len() {
-                let Some(ce) = head_call_expr(&stmts[call_idx]) else {
-                    continue;
-                };
-                if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
-                    && ck == key
-                    && let Some(rws) =
-                        fold_value_call_site(&idx, stmts, call_idx, try_option, &val_name)
-                {
-                    site_rws.extend(rws);
+        for ret_k in 0u8..8 {
+            // Try `-> i16` first if never used as bool/`?`, else `-> Option<i16>`.
+            let try_option = used_as_bool_or_try.contains(&key)
+                || analyze_private_ret_temp_k(&idx, &t.body, ret_k, false).is_none();
+            let Some((_, body_rws)) = analyze_private_ret_temp_k(&idx, &t.body, ret_k, try_option)
+            else {
+                continue;
+            };
+            // Only lift a private helper to `#[ret(temp = k)]` when at least one call site in the
+            // file reads its `temp[k]` return value.
+            let mut site_rws = Vec::new();
+            for_each_stmt_list(&file, |stmts| {
+                for call_idx in 0..stmts.len() {
+                    let Some(ce) = head_call_expr(&stmts[call_idx]) else {
+                        continue;
+                    };
+                    if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
+                        && ck == key
+                        && let Some(rws) = fold_value_call_site(
+                            &idx, stmts, call_idx, ret_k, try_option, &val_name,
+                        )
+                    {
+                        site_rws.extend(rws);
+                    }
                 }
+            });
+            if site_rws.is_empty() {
+                continue;
             }
-        });
-        if site_rws.is_empty() {
-            continue;
+            let ret_ty = if try_option { "Option<i16>" } else { "i16" };
+            let mut group = vec![
+                TextRewrite {
+                    range: fn_start..fn_start,
+                    text: format!("#[ret(temp = {ret_k})] "),
+                },
+                TextRewrite {
+                    range: rp_end..body_open_start,
+                    text: format!(" -> {ret_ty} "),
+                },
+            ];
+            group.extend(body_rws);
+            group.extend(site_rws);
+            groups.push(non_overlapping(group));
+            break;
         }
-        let ret_ty = if try_option { "Option<i16>" } else { "i16" };
-        let mut group = vec![
-            TextRewrite {
-                range: fn_start..fn_start,
-                text: "#[ret(temp = 0)] ".to_owned(),
-            },
-            TextRewrite {
-                range: rp_end..body_open_start,
-                text: format!(" -> {ret_ty} "),
-            },
-        ];
-        group.extend(body_rws);
-        group.extend(site_rws);
-        groups.push(non_overlapping(group));
     }
 
-    // Part 2: `extern` functions declared `-> bool;` whose call sites read `temp[0]`.
+    // Part 2: `extern` functions declared `-> bool;` whose call sites read `temp[k]`.
     for em in collect_extern_mods(&file) {
         for f in &em.fns {
             if f.ret != ReturnAbi::Bool {
@@ -3310,24 +3425,6 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
                 name: f.name.clone(),
             };
             if used_in_return.contains(&key) {
-                continue;
-            }
-            let mut site_rws = Vec::new();
-            for_each_stmt_list(&file, |stmts| {
-                for call_idx in 0..stmts.len() {
-                    let Some(ce) = head_call_expr(&stmts[call_idx]) else {
-                        continue;
-                    };
-                    if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
-                        && ck == key
-                        && let Some(rws) =
-                            fold_value_call_site(&idx, stmts, call_idx, true, &val_name)
-                    {
-                        site_rws.extend(rws);
-                    }
-                }
-            });
-            if site_rws.is_empty() {
                 continue;
             }
             let Some((fn_tok, _, rparen)) = idx.fn_header_tokens(f.span, &f.name) else {
@@ -3345,18 +3442,39 @@ pub(super) fn value_return_groups(text: &str) -> Vec<Vec<TextRewrite>> {
             let Some(semi_start) = idx.tok_start(semi) else {
                 continue;
             };
-            let mut group = vec![
-                TextRewrite {
-                    range: fn_start..fn_start,
-                    text: "#[ret(temp = 0)] ".to_owned(),
-                },
-                TextRewrite {
-                    range: rp_end..semi_start,
-                    text: " -> Option<i16>".to_owned(),
-                },
-            ];
-            group.extend(site_rws);
-            groups.push(non_overlapping(group));
+            for ret_k in 0u8..8 {
+                let mut site_rws = Vec::new();
+                for_each_stmt_list(&file, |stmts| {
+                    for call_idx in 0..stmts.len() {
+                        let Some(ce) = head_call_expr(&stmts[call_idx]) else {
+                            continue;
+                        };
+                        if let Some((ck, _, _, _)) = classify_call(ce, &private_names)
+                            && ck == key
+                            && let Some(rws) =
+                                fold_value_call_site(&idx, stmts, call_idx, ret_k, true, &val_name)
+                        {
+                            site_rws.extend(rws);
+                        }
+                    }
+                });
+                if site_rws.is_empty() {
+                    continue;
+                }
+                let mut group = vec![
+                    TextRewrite {
+                        range: fn_start..fn_start,
+                        text: format!("#[ret(temp = {ret_k})] "),
+                    },
+                    TextRewrite {
+                        range: rp_end..semi_start,
+                        text: " -> Option<i16>".to_owned(),
+                    },
+                ];
+                group.extend(site_rws);
+                groups.push(non_overlapping(group));
+                break;
+            }
         }
     }
 
@@ -3668,6 +3786,10 @@ fn fold_match_temp_chain(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<TextRew
 pub(super) struct BehavioralTempEdit {
     pub(super) range: Range<usize>,
     pub(super) text: String,
+    /// True when this edit introduces a new local slot (`let tmp_k`, `random(...)`,
+    /// `distance_to(...)`), requiring any pinned `locals = N` in `#[bhav(...)]`/`#[frame(...)]`
+    /// to be unpinned.
+    pub(super) needs_local: bool,
 }
 
 /// Checks if `stmt` is `random_into(temp[k], <range>)[?];` and returns `(k, range_expr, range_text, stmt_range)`.
@@ -3733,15 +3855,21 @@ fn match_random_into_temp<'a>(
 #[derive(Clone, Copy)]
 struct LiveCtx {
     live_out: u8,
+    exit_live: u8,
+    /// When the tree has `#[ret(temp = k)]` (value return in `temp[k]`), `return Some(e)` /
+    /// `return e` overwrites `temp[k]` before returning.
+    ret_temp: Option<u8>,
     break_live: u8,
     cont_live: u8,
     loop_depth: u8,
 }
 
 impl LiveCtx {
-    const fn exit() -> Self {
+    const fn for_tree(exit_live: u8, ret_temp: Option<u8>) -> Self {
         Self {
-            live_out: 0xFF,
+            live_out: exit_live,
+            exit_live,
+            ret_temp,
             break_live: 0xFF,
             cont_live: 0xFF,
             loop_depth: 0,
@@ -3753,34 +3881,252 @@ impl LiveCtx {
     }
 }
 
+/// Resolves a `V2Expr::Call` callee to a known BHAV ID (`private_ids`, `extern_ids`, or
+/// `std_global_ids`) so Stage 2 can look up `callee_temp_effects`.
+fn resolve_callee_id(callee: &V2Expr, env: &BehBlockEnv<'_>) -> Option<u16> {
+    match callee {
+        V2Expr::Ident(_, fname) => env
+            .private_ids
+            .get(fname)
+            .copied()
+            .or_else(|| env.std_global_ids.get(fname.as_str()).copied()),
+        V2Expr::Path(_, segs) if segs.len() == 2 => env
+            .extern_ids
+            .get(&(segs[0].clone(), segs[1].clone()))
+            .copied()
+            .or_else(|| {
+                (segs[0] == "globals")
+                    .then(|| env.std_global_ids.get(segs[1].as_str()).copied())
+                    .flatten()
+            }),
+        _ => None,
+    }
+}
+
+/// Stage-2-aware `expr_temp_read_mask`: uses known `callee_temp_effects` for private and
+/// trusted library calls (when not passing temps directly), and models `set_headline` /
+/// `alter_budget`.
+fn expr_temp_read_mask_env(e: &V2Expr, env: &BehBlockEnv<'_>) -> u8 {
+    match e {
+        V2Expr::Index { base, index, .. } => {
+            if matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "temp") {
+                if let V2Expr::Int(_, k) = index.as_ref()
+                    && (0..8).contains(k)
+                {
+                    return 1u8 << (*k as u8);
+                }
+                return 0xFF;
+            }
+            expr_temp_read_mask_env(base, env) | expr_temp_read_mask_env(index, env)
+        }
+        V2Expr::Field { base, .. } => expr_temp_read_mask_env(base, env),
+        V2Expr::Deref { inner, .. }
+        | V2Expr::MutRef { inner, .. }
+        | V2Expr::Unary { inner, .. }
+        | V2Expr::Try { inner, .. } => expr_temp_read_mask_env(inner, env),
+        V2Expr::Binary { lhs, rhs, .. } => {
+            expr_temp_read_mask_env(lhs, env) | expr_temp_read_mask_env(rhs, env)
+        }
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items
+            .iter()
+            .fold(0u8, |acc, it| acc | expr_temp_read_mask_env(it, env)),
+        V2Expr::Call { callee, args, .. } => {
+            let arg_reads = || {
+                args.iter()
+                    .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env))
+            };
+            if let V2Expr::Ident(_, fname) = callee.as_ref() {
+                if is_temp_independent_builtin(fname) || fname == "alter_budget" {
+                    return arg_reads();
+                }
+                if fname == "set_headline" {
+                    let reads_t0 = args.iter().any(|a| match a.name.as_deref() {
+                        Some("add_temp_0") => !matches!(a.value, V2Expr::Bool(_, false)),
+                        Some("options") => eval_lit_i64(&a.value).is_none_or(|v| (v & 0x1000) != 0),
+                        _ => false,
+                    });
+                    return arg_reads() | if reads_t0 { 1 } else { 0 };
+                }
+            }
+            if let Some(cid) = resolve_callee_id(callee, env)
+                && let Some(&(mr, _)) = env.callee_temp_effects.get(&cid)
+                && is_temps_call_args(args).is_none()
+            {
+                return mr | arg_reads();
+            }
+            0xFF
+        }
+        V2Expr::MethodCall {
+            receiver,
+            method,
+            args,
+            ..
+        } => {
+            let arg_reads = || {
+                expr_temp_read_mask_env(receiver, env)
+                    | args
+                        .iter()
+                        .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env))
+            };
+            if is_temp_independent_builtin(method) {
+                return arg_reads();
+            }
+            if let Some(&cid) = env.private_ids.get(method)
+                && let Some(&(mr, _)) = env.callee_temp_effects.get(&cid)
+                && is_temps_call_args(args).is_none()
+            {
+                return mr | arg_reads();
+            }
+            0xFF
+        }
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            expr_temp_read_mask_env(cond, env)
+                | expr_temp_read_mask_env(then_value, env)
+                | expr_temp_read_mask_env(else_value, env)
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => arms
+            .iter()
+            .fold(expr_temp_read_mask_env(scrutinee, env), |acc, a| {
+                acc | expr_temp_read_mask_env(&a.value, env)
+            }),
+        V2Expr::Block { .. } => 0xFF,
+        V2Expr::Int(..)
+        | V2Expr::Bool(..)
+        | V2Expr::Str(..)
+        | V2Expr::Ident(..)
+        | V2Expr::Path(..) => 0,
+    }
+}
+
 /// Conservative loop-aware backward liveness of `temp[0..8]` across a statement slice.
 /// Returns `(live_in, live_after)` where `live_after[i]` is the bitmask of temps live right
 /// AFTER `stmts[i]` finishes.
-fn backward_temp_liveness_ctx(stmts: &[V2Stmt], ctx: LiveCtx) -> (u8, Vec<u8>) {
+fn backward_temp_liveness_ctx(
+    stmts: &[V2Stmt],
+    ctx: LiveCtx,
+    env: &BehBlockEnv<'_>,
+) -> (u8, Vec<u8>) {
     let mut live_after = vec![0u8; stmts.len()];
     let mut live = ctx.live_out;
     for i in (0..stmts.len()).rev() {
         live_after[i] = live;
-        live = stmt_temp_live_in_ctx(&stmts[i], ctx.with_out(live));
+        live = stmt_temp_live_in_ctx(&stmts[i], ctx.with_out(live), env);
     }
     (live, live_after)
 }
 
-fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
+/// Conservative check for whether evaluating `expr` may fault at runtime (in which case
+/// `verify/live.rs` observes all 8 `temp[0..8]` registers at `Exit::PrimitiveFault` /
+/// `Exit::Trap`, so a preceding edit that stopped writing `temp[k]` will be rejected).
+fn expr_may_fault_for_filter(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) | V2Expr::Ident(..) => false,
+        V2Expr::Path(..) => false,
+        V2Expr::Unary { inner, .. } => expr_may_fault_for_filter(inner),
+        V2Expr::Binary { lhs, op, rhs, .. } => {
+            if matches!(op, V2BinOp::Div | V2BinOp::Mod)
+                && !eval_lit_i64(rhs).is_some_and(|v| v != 0)
+            {
+                return true;
+            }
+            expr_may_fault_for_filter(lhs) || expr_may_fault_for_filter(rhs)
+        }
+        V2Expr::Field { base, field, .. } => match base.as_ref() {
+            V2Expr::Ident(_, b) if b == "self" => {
+                // `self.id` and guaranteed `self.attr_*` / state fields do not fault on `me`.
+                // Conservatively treat `self.person` / `self.motive` / `self.skill` as may-fault.
+                matches!(
+                    field.as_str(),
+                    "person" | "motive" | "skill" | "personality" | "motives" | "skills"
+                )
+            }
+            _ => true,
+        },
+        V2Expr::Index { base, index, .. } => {
+            if bare_temp_index(e).is_some() || bare_param_index(e).is_some() {
+                return false;
+            }
+            if matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "local")
+                && eval_lit_i64(index).is_some()
+            {
+                return false;
+            }
+            if let V2Expr::Field {
+                base: fb, field, ..
+            } = base.as_ref()
+                && matches!(fb.as_ref(), V2Expr::Ident(_, b) if b == "self")
+                && field == "data"
+                && eval_lit_i64(index).is_some_and(|i| (0..72).contains(&i) && i != 38)
+            {
+                return false;
+            }
+            true
+        }
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            expr_may_fault_for_filter(cond)
+                || expr_may_fault_for_filter(then_value)
+                || expr_may_fault_for_filter(else_value)
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_may_fault_for_filter(scrutinee)
+                || arms.iter().any(|a| expr_may_fault_for_filter(&a.value))
+        }
+        _ => true,
+    }
+}
+
+/// If `expr` is `distance_to(...)`, returns the temp register `0..8` it writes (`0` by default,
+/// or `n` when `temp: n` is specified).
+fn distance_to_written_temp(expr: &V2Expr) -> Option<u8> {
+    let V2Expr::Call { callee, args, .. } = expr else {
+        return None;
+    };
+    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "distance_to") {
+        return None;
+    }
+    match args.iter().find(|a| a.name.as_deref() == Some("temp")) {
+        None => Some(0),
+        Some(a) => eval_lit_i64(&a.value).and_then(|v| (0..8).contains(&v).then_some(v as u8)),
+    }
+}
+
+fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> u8 {
     let live_out = ctx.live_out;
     match s {
         V2Stmt::Assign {
             target, op, value, ..
         } => {
+            let op_may_fault = matches!(op, V2AssignOp::Div | V2AssignOp::Mod)
+                && !eval_lit_i64(value).is_some_and(|v| v != 0);
+            if op_may_fault || expr_may_fault_for_filter(target) || expr_may_fault_for_filter(value)
+            {
+                return 0xFF;
+            }
             if let Some(k) = bare_temp_index(target) {
                 let bit = 1u8 << k;
                 if *op == V2AssignOp::Set {
-                    (live_out & !bit) | expr_temp_read_mask(value)
+                    (live_out & !bit) | expr_temp_read_mask_env(value, env)
                 } else {
-                    live_out | bit | expr_temp_read_mask(value)
+                    live_out | bit | expr_temp_read_mask_env(value, env)
                 }
             } else {
-                live_out | expr_temp_read_mask(target) | expr_temp_read_mask(value)
+                live_out
+                    | expr_temp_read_mask_env(target, env)
+                    | expr_temp_read_mask_env(value, env)
             }
         }
         V2Stmt::Expr { expr, .. } => {
@@ -3788,37 +4134,39 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
                 V2Expr::Try { inner, .. } => inner.as_ref(),
                 other => other,
             };
-            if let V2Expr::Call { callee, args, .. } = call {
-                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
-                    && args.len() == 2
-                    && let Some(k) = bare_temp_index(&args[0].value)
-                {
-                    return (live_out & !(1u8 << k)) | expr_temp_read_mask(&args[1].value);
-                }
-                if matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship") {
-                    let is_write = args
-                        .iter()
-                        .find(|a| a.name.as_deref() == Some("flags"))
-                        .and_then(|a| eval_lit_i64(&a.value))
-                        .is_none_or(|f| f & 4 == 0);
-                    if is_write
-                        && let Some(val_arg) =
-                            args.iter().find(|a| a.name.as_deref() == Some("value"))
-                        && let Some(k) = bare_temp_index(&val_arg.value)
-                    {
-                        let other_reads = args
-                            .iter()
-                            .filter(|a| a.name.as_deref() != Some("value"))
-                            .fold(0u8, |acc, a| acc | expr_temp_read_mask(&a.value));
-                        return (live_out & !(1u8 << k)) | other_reads;
-                    }
-                }
+            if let V2Expr::Call { callee, args, .. } = call
+                && matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "random_into")
+                && args.len() == 2
+                && let Some(k) = bare_temp_index(&args[0].value)
+                && eval_lit_i64(&args[1].value).is_some_and(|v| v != 0)
+            {
+                return live_out & !(1u8 << k);
             }
-            live_out | expr_temp_read_mask(expr)
+            // Any other expression statement (calls, primitives, relationship, etc.) may fault,
+            // and `verify/live.rs` observes all 8 temps (`0xFF`) at fault exits.
+            0xFF
         }
-        V2Stmt::Let { init, .. } => live_out | expr_temp_read_mask(init),
+        V2Stmt::Let { init, .. } => {
+            if expr_may_fault_for_filter(init) {
+                0xFF
+            } else {
+                live_out | expr_temp_read_mask_env(init, env)
+            }
+        }
         V2Stmt::LetUninit { .. } => live_out,
-        V2Stmt::Return { value, .. } => 0xFF | value.as_ref().map_or(0, expr_temp_read_mask),
+        V2Stmt::Return { value, .. } => {
+            if value.as_ref().is_some_and(expr_may_fault_for_filter) {
+                return 0xFF;
+            }
+            let kill = match (value.is_some(), ctx.ret_temp) {
+                (true, Some(k)) if k < 8 => 1u8 << k,
+                _ => 0,
+            };
+            (ctx.exit_live & !kill)
+                | value
+                    .as_ref()
+                    .map_or(0, |e| expr_temp_read_mask_env(e, env))
+        }
         V2Stmt::ReturnError { .. } => 0xFF,
         V2Stmt::Break { label: None, .. } => ctx.break_live,
         V2Stmt::Continue { label: None, .. } => ctx.cont_live,
@@ -3829,16 +4177,22 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
             else_body,
             ..
         } => {
-            let (lt, _) = backward_temp_liveness_ctx(then_body, ctx);
-            let (le, _) = backward_temp_liveness_ctx(else_body, ctx);
-            expr_temp_read_mask(cond) | lt | le
+            if expr_may_fault_for_filter(cond) {
+                return 0xFF;
+            }
+            let (lt, _) = backward_temp_liveness_ctx(then_body, ctx, env);
+            let (le, _) = backward_temp_liveness_ctx(else_body, ctx, env);
+            expr_temp_read_mask_env(cond, env) | lt | le
         }
         V2Stmt::Match {
             scrutinee, arms, ..
         } => {
-            let mut acc = expr_temp_read_mask(scrutinee);
+            if expr_may_fault_for_filter(scrutinee) {
+                return 0xFF;
+            }
+            let mut acc = expr_temp_read_mask_env(scrutinee, env);
             for a in arms {
-                let (la, _) = backward_temp_liveness_ctx(&a.body, ctx);
+                let (la, _) = backward_temp_liveness_ctx(&a.body, ctx, env);
                 acc |= la;
             }
             acc
@@ -3846,10 +4200,10 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
         V2Stmt::While {
             cond, body, label, ..
         } => {
-            if ctx.loop_depth >= 2 {
+            if ctx.loop_depth >= 2 || expr_may_fault_for_filter(cond) {
                 return 0xFF;
             }
-            let cond_reads = expr_temp_read_mask(cond);
+            let cond_reads = expr_temp_read_mask_env(cond, env);
             let is_infinite = matches!(cond, V2Expr::Bool(_, true));
             let base_out = if is_infinite { 0 } else { live_out };
             let break_target = if label.is_some() { 0xFF } else { live_out };
@@ -3857,11 +4211,13 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
             for _ in 0..2 {
                 let bctx = LiveCtx {
                     live_out: loop_in,
+                    exit_live: ctx.exit_live,
+                    ret_temp: ctx.ret_temp,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: ctx.loop_depth + 1,
                 };
-                let (body_in, _) = backward_temp_liveness_ctx(body, bctx);
+                let (body_in, _) = backward_temp_liveness_ctx(body, bctx, env);
                 let next = cond_reads | base_out | body_in;
                 if next == loop_in {
                     break;
@@ -3881,11 +4237,12 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
                 return 0xFF;
             }
             let (iter_reads, iter_counter) = match iter {
-                ForEachIter::ObjectsByGuid(e) => (expr_temp_read_mask(e), 0u8),
+                ForEachIter::ObjectsByGuid(e) => (expr_temp_read_mask_env(e, env), 0u8),
                 ForEachIter::Range {
                     start, end, temp, ..
                 } => {
-                    let reads = expr_temp_read_mask(start) | expr_temp_read_mask(end);
+                    let reads =
+                        expr_temp_read_mask_env(start, env) | expr_temp_read_mask_env(end, env);
                     let counter = temp.filter(|&k| k < 8).map_or(0u8, |k| 1u8 << k);
                     (reads, counter)
                 }
@@ -3893,17 +4250,19 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
             };
             let else_in = else_body
                 .as_ref()
-                .map_or(live_out, |eb| backward_temp_liveness_ctx(eb, ctx).0);
+                .map_or(live_out, |eb| backward_temp_liveness_ctx(eb, ctx, env).0);
             let break_target = if label.is_some() { 0xFF } else { live_out };
             let mut loop_in = iter_reads | iter_counter | else_in;
             for _ in 0..2 {
                 let bctx = LiveCtx {
                     live_out: loop_in,
+                    exit_live: ctx.exit_live,
+                    ret_temp: ctx.ret_temp,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: ctx.loop_depth + 1,
                 };
-                let (body_in, _) = backward_temp_liveness_ctx(body, bctx);
+                let (body_in, _) = backward_temp_liveness_ctx(body, bctx, env);
                 let next = iter_reads | iter_counter | else_in | body_in;
                 if next == loop_in {
                     break;
@@ -3915,17 +4274,23 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
         V2Stmt::Block { body, .. } => {
             let bctx = LiveCtx {
                 live_out,
+                exit_live: ctx.exit_live,
+                ret_temp: ctx.ret_temp,
                 break_live: live_out | ctx.break_live,
                 cont_live: ctx.cont_live,
                 loop_depth: ctx.loop_depth,
             };
-            backward_temp_liveness_ctx(body, bctx).0
+            backward_temp_liveness_ctx(body, bctx, env).0
         }
         V2Stmt::Animate { args, body, .. } => {
             let arg_reads = args
                 .iter()
-                .fold(0u8, |acc, a| acc | expr_temp_read_mask(&a.value));
-            let (body_in, _) = backward_temp_liveness_ctx(body, LiveCtx::exit());
+                .fold(0u8, |acc, a| acc | expr_temp_read_mask_env(&a.value, env));
+            let (body_in, _) = backward_temp_liveness_ctx(
+                body,
+                LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                env,
+            );
             live_out | arg_reads | body_in
         }
         _ => 0xFF,
@@ -4000,28 +4365,304 @@ fn expr_reads_stack_obj_or_self(e: &V2Expr) -> bool {
     }
 }
 
-/// Computes Stage 2 (behavioral equivalence) dead-temp and call-staging edits per eligible tree.
+/// Whether a statement list already declares any local (`let` / `let Some`).
+fn body_has_let(stmts: &[V2Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        V2Stmt::Let { .. } | V2Stmt::LetUninit { .. } | V2Stmt::LetSome { .. } => true,
+        V2Stmt::If {
+            then_body,
+            else_body,
+            ..
+        }
+        | V2Stmt::IfLetSome {
+            then_body,
+            else_body,
+            ..
+        } => body_has_let(then_body) || body_has_let(else_body),
+        V2Stmt::While { body, .. }
+        | V2Stmt::Block { body, .. }
+        | V2Stmt::WithLock { body, .. }
+        | V2Stmt::Defer { body, .. }
+        | V2Stmt::Animate { body, .. } => body_has_let(body),
+        V2Stmt::ForEach {
+            body, else_body, ..
+        } => body_has_let(body) || else_body.as_ref().is_some_and(|e| body_has_let(e)),
+        V2Stmt::Match { arms, .. } => arms.iter().any(|a| body_has_let(&a.body)),
+        _ => false,
+    })
+}
+
+/// Whether introducing a new `let` local in this tree preserves the verifier's frame-shape
+/// invariant (`args > 0 || locals > 0`, or non-`Main` tree with `allow_locals_from_zero`)
+/// and is allowed by the BHAV format.
+fn tree_can_add_local(
+    params: &[crate::v2::ast::AbiParam],
+    frame: Option<&crate::v2::ast::TreeFrame>,
+    body: &[V2Stmt],
+    allow_from_zero: bool,
+) -> bool {
+    if frame.and_then(|f| f.format) == Some(0x8000) {
+        return false;
+    }
+    if allow_from_zero && frame.and_then(|f| f.kind) != Some(4) {
+        return true;
+    }
+    let has_pos_arg = params
+        .iter()
+        .any(|p| matches!(p.slot, AbiParamSlot::Positional))
+        || frame.and_then(|f| f.args).is_some_and(|a| a > 0);
+    let has_local = frame.and_then(|f| f.locals).is_some_and(|l| l > 0) || body_has_let(body);
+    has_pos_arg || has_local
+}
+
+/// Parenthesizes `rhs_text` when `expr` could shift operator precedence if pasted into a
+/// comparison or compound assignment.
+fn wrap_expr_for_paste(expr: &V2Expr, rhs_text: &str) -> String {
+    match expr {
+        V2Expr::Binary { .. } | V2Expr::Unary { .. } | V2Expr::If { .. } | V2Expr::Match { .. } => {
+            format!("({rhs_text})")
+        }
+        _ => rhs_text.to_owned(),
+    }
+}
+
+struct RelReadStmt {
+    temp: u8,
+    val_range: Range<usize>,
+    stmt_range: Range<usize>,
+    fail_if_missing: bool,
+    is_try: bool,
+}
+
+/// Matches a statement `relationship(..., value: temp[k])[?];` in read mode (`flags & 4 == 0`).
+fn match_relationship_read_stmt(idx: &SourceIndex<'_>, stmt: &V2Stmt) -> Option<RelReadStmt> {
+    let V2Stmt::Expr { expr, .. } = stmt else {
+        return None;
+    };
+    let (call, is_try) = match expr {
+        V2Expr::Try { inner, .. } => (inner.as_ref(), true),
+        other => (other, false),
+    };
+    let (temp, val_range, fail_if_missing) = match_relationship_read_expr(idx, call)?;
+    let stmt_range = idx.stmt_range(stmt)?;
+    if has_comment(&idx.text[stmt_range.clone()]) {
+        return None;
+    }
+    Some(RelReadStmt {
+        temp,
+        val_range,
+        stmt_range,
+        fail_if_missing,
+        is_try,
+    })
+}
+
+/// Matches an expression `relationship(..., value: temp[k])` in read mode (`flags & 4 == 0`).
+/// Returns `(k, val_temp_range, fail_if_missing)`.
+fn match_relationship_read_expr(
+    idx: &SourceIndex<'_>,
+    expr: &V2Expr,
+) -> Option<(u8, Range<usize>, bool)> {
+    let V2Expr::Call { callee, args, .. } = expr else {
+        return None;
+    };
+    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship") {
+        return None;
+    }
+    let flags = args
+        .iter()
+        .find(|a| a.name.as_deref() == Some("flags"))
+        .and_then(|a| eval_lit_i64(&a.value))?;
+    if (flags & 4) != 0 {
+        return None;
+    }
+    let val_arg = args.iter().find(|a| a.name.as_deref() == Some("value"))?;
+    let k = bare_temp_index(&val_arg.value)?;
+    let val_range = idx.index_expr_range(&val_arg.value)?;
+    Some((k, val_range, (flags & 1) != 0))
+}
+
+/// Matches a statement `relationship(..., flags: f, ..., value: temp[k])[?];` in write mode
+/// (`f & 4 != 0`). Returns `(k, val_temp_range, stmt_range)`.
+fn match_relationship_write_stmt(
+    idx: &SourceIndex<'_>,
+    stmt: &V2Stmt,
+) -> Option<(u8, Range<usize>, Range<usize>)> {
+    let V2Stmt::Expr { expr, .. } = stmt else {
+        return None;
+    };
+    let call = match expr {
+        V2Expr::Try { inner, .. } => inner.as_ref(),
+        other => other,
+    };
+    let V2Expr::Call { callee, args, .. } = call else {
+        return None;
+    };
+    if !matches!(callee.as_ref(), V2Expr::Ident(_, n) if n == "relationship") {
+        return None;
+    }
+    let flags = args
+        .iter()
+        .find(|a| a.name.as_deref() == Some("flags"))
+        .and_then(|a| eval_lit_i64(&a.value))?;
+    if (flags & 4) == 0 {
+        return None;
+    }
+    let val_arg = args.iter().find(|a| a.name.as_deref() == Some("value"))?;
+    let k = bare_temp_index(&val_arg.value)?;
+    let val_range = idx.index_expr_range(&val_arg.value)?;
+    let stmt_range = idx.stmt_range(stmt)?;
+    if has_comment(&idx.text[stmt_range.clone()]) {
+        return None;
+    }
+    Some((k, val_range, stmt_range))
+}
+
+/// Whether `e` is a simple atomic operand directly accepted by `relationship(value: ...)`.
+fn is_simple_relationship_value(e: &V2Expr) -> bool {
+    match e {
+        V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Ident(..) | V2Expr::Path(..) => true,
+        V2Expr::Unary {
+            op: V2UnaryOp::Neg,
+            inner,
+            ..
+        } => matches!(inner.as_ref(), V2Expr::Int(..)),
+        V2Expr::Field { base, .. } => matches!(base.as_ref(), V2Expr::Ident(_, n) if n == "self"),
+        V2Expr::Index { base, index, .. } => {
+            matches!(base.as_ref(), V2Expr::Ident(_, n) if matches!(n.as_str(), "param" | "local" | "my"))
+                && matches!(index.as_ref(), V2Expr::Int(..))
+        }
+        _ => false,
+    }
+}
+
+/// Shared read-only metadata passed down [`collect_behavioral_block_edits`].
+struct BehBlockEnv<'a> {
+    private_names: &'a BTreeSet<String>,
+    private_ids: &'a BTreeMap<String, u16>,
+    extern_ids: &'a BTreeMap<(String, String), u16>,
+    std_global_ids: &'a BTreeMap<&'static str, u16>,
+    callee_temp_effects: &'a BTreeMap<u16, (u8, u8)>,
+    declared: &'a BTreeMap<CallKey, Vec<AbiParamSlot>>,
+    can_add_local: bool,
+}
+
+/// Computes a rewrite removing `locals = N` from a tree's `#[bhav(...)]` / `#[frame(...)]`
+/// attribute so behavioral Stage 2 edits that introduce new locals (`let tmp_k`, `random(...)`,
+/// `distance_to(...)`) can allocate extra local slots cleanly.
+fn header_unpin_locals_edit(idx: &SourceIndex<'_>, decl_span: Span) -> Option<BehavioralTempEdit> {
+    // `decl_span` starts at `fn`, AFTER the item's `#[...]` attributes: walk backwards across
+    // every preceding `#[...]` attribute attached to this declaration.
+    let fn_tok = idx.tok_at(decl_span)?;
+    let mut first_attr = fn_tok;
+    while first_attr > 0 && matches!(idx.tokens[first_attr - 1].kind, K::RBracket) {
+        let open = *idx.rev_pairs.get(&(first_attr - 1))?;
+        if matches!(idx.tokens[open].kind, K::HashBracket) {
+            first_attr = open;
+            continue;
+        }
+        break;
+    }
+    let mut i = first_attr;
+    while i < fn_tok {
+        if matches!(idx.tokens[i].kind, K::HashBracket) {
+            let close = *idx.pairs.get(&i)?;
+            // Scan inside `#[...]` for `locals = <int>`.
+            let mut j = i + 1;
+            while j + 2 < close {
+                if matches!(&idx.tokens[j].kind, K::Ident(w) if w == "locals")
+                    && matches!(idx.tokens[j + 1].kind, K::Assign)
+                    && matches!(idx.tokens[j + 2].kind, K::Int(_))
+                {
+                    let has_prev_comma = j > i + 1 && matches!(idx.tokens[j - 1].kind, K::Comma);
+                    let has_next_comma =
+                        j + 3 < close && matches!(idx.tokens[j + 3].kind, K::Comma);
+                    // Standalone `#[frame(locals = N)]` -> delete the entire attribute.
+                    if !has_prev_comma
+                        && !has_next_comma
+                        && matches!(&idx.tokens[i + 1].kind, K::Ident(w) if w == "frame")
+                    {
+                        let del_start = idx.tok_start(i)?;
+                        let del_end = idx.tok_end(close)?;
+                        return Some(BehavioralTempEdit {
+                            range: del_start..del_end,
+                            text: String::new(),
+                            needs_local: false,
+                        });
+                    }
+                    let del_start = if has_prev_comma {
+                        idx.tok_start(j - 1)?
+                    } else {
+                        idx.tok_start(j)?
+                    };
+                    let del_end = if has_prev_comma {
+                        idx.tok_end(j + 2)?
+                    } else if has_next_comma {
+                        idx.tok_end(j + 3)?
+                    } else {
+                        idx.tok_end(j + 2)?
+                    };
+                    return Some(BehavioralTempEdit {
+                        range: del_start..del_end,
+                        text: String::new(),
+                        needs_local: false,
+                    });
+                }
+                j += 1;
+            }
+            i = close + 1;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Computes Stage 2 (behavioral equivalence) dead-temp and call-staging edits per eligible tree,
+/// paired with an optional header edit removing `, locals = N` when the tree can safely add locals.
 pub(super) fn behavioral_temp_edits(
     text: &str,
     eligible_trees: &BTreeSet<u16>,
+    live_out_temps: &BTreeMap<u16, u8>,
+    callee_temp_effects: &BTreeMap<u16, (u8, u8)>,
+    allow_zero_trees: &BTreeSet<u16>,
     std_globals: &BTreeMap<&'static str, usize>,
-) -> BTreeMap<u16, Vec<BehavioralTempEdit>> {
+    std_global_ids: &BTreeMap<&'static str, u16>,
+) -> BTreeMap<u16, (Option<BehavioralTempEdit>, Vec<BehavioralTempEdit>)> {
     let Ok(file) = parse_v2_file(text) else {
         return BTreeMap::new();
     };
     let Some(idx) = SourceIndex::build(text) else {
         return BTreeMap::new();
     };
-    let private_names: BTreeSet<String> = collect_private_trees(&file)
-        .into_iter()
-        .map(|t| t.ident.clone())
+    let priv_list = collect_private_trees(&file);
+    let private_names: BTreeSet<String> = priv_list.iter().map(|t| t.ident.clone()).collect();
+    let private_ids: BTreeMap<String, u16> = priv_list
+        .iter()
+        .filter_map(|t| t.pinned_id.map(|id| (t.ident.clone(), id)))
         .collect();
+    let mut extern_ids: BTreeMap<(String, String), u16> = BTreeMap::new();
+    for em in collect_extern_mods(&file) {
+        for f in &em.fns {
+            extern_ids.insert((em.name.clone(), f.name.clone()), f.id);
+        }
+    }
     let declared = collect_declared_params(&file, std_globals);
 
-    let mut per_tree: BTreeMap<u16, Vec<BehavioralTempEdit>> = BTreeMap::new();
+    let mut per_tree: BTreeMap<u16, (Option<BehavioralTempEdit>, Vec<BehavioralTempEdit>)> =
+        BTreeMap::new();
 
-    // Find every object tree/hook along with its pinned BHAV ID.
-    let mut tree_bodies: Vec<(u16, &[V2Stmt])> = Vec::new();
+    struct BehTreeBody<'a> {
+        id: u16,
+        decl_span: Span,
+        body: &'a [V2Stmt],
+        can_add_local: bool,
+        ret_temp: Option<u8>,
+    }
+
+    // Find every object tree/hook along with its pinned BHAV ID, local-allocation ability,
+    // and return temp slot (for `#[ret(temp = k)]`).
+    let mut tree_bodies: Vec<BehTreeBody<'_>> = Vec::new();
     for item in &file.items {
         if let V2Item::Object(obj) = item {
             for m in &obj.members {
@@ -4030,7 +4671,23 @@ pub(super) fn behavioral_temp_edits(
                         if let Some(id) = t.pinned_id
                             && eligible_trees.contains(&id)
                         {
-                            tree_bodies.push((id, &t.body));
+                            let can_add_local = tree_can_add_local(
+                                &t.params,
+                                t.frame.as_ref(),
+                                &t.body,
+                                allow_zero_trees.contains(&id),
+                            );
+                            let ret_temp = match t.ret {
+                                ReturnAbi::Value { temp, .. } => Some(temp),
+                                _ => None,
+                            };
+                            tree_bodies.push(BehTreeBody {
+                                id,
+                                decl_span: t.span,
+                                body: &t.body,
+                                can_add_local,
+                                ret_temp,
+                            });
                         }
                     }
                     ObjectMember::ImplObject(imp) => {
@@ -4038,7 +4695,19 @@ pub(super) fn behavioral_temp_edits(
                             if let Some(id) = h.pinned_id
                                 && eligible_trees.contains(&id)
                             {
-                                tree_bodies.push((id, &h.body));
+                                let can_add_local = tree_can_add_local(
+                                    &[],
+                                    h.frame.as_ref(),
+                                    &h.body,
+                                    allow_zero_trees.contains(&id),
+                                );
+                                tree_bodies.push(BehTreeBody {
+                                    id,
+                                    decl_span: h.span,
+                                    body: &h.body,
+                                    can_add_local,
+                                    ret_temp: None,
+                                });
                             }
                         }
                     }
@@ -4048,15 +4717,31 @@ pub(super) fn behavioral_temp_edits(
         }
     }
 
-    for (tree_id, body) in tree_bodies {
+    for BehTreeBody {
+        id: tree_id,
+        decl_span,
+        body,
+        can_add_local,
+        ret_temp,
+    } in tree_bodies
+    {
+        let exit_live = live_out_temps.get(&tree_id).copied().unwrap_or(0xFF);
+        let env = BehBlockEnv {
+            private_names: &private_names,
+            private_ids: &private_ids,
+            extern_ids: &extern_ids,
+            std_global_ids,
+            callee_temp_effects,
+            declared: &declared,
+            can_add_local,
+        };
         let mut edits = Vec::new();
         let mut used_tmp_names = BTreeSet::new();
         collect_behavioral_block_edits(
             &idx,
             body,
-            LiveCtx::exit(),
-            &private_names,
-            &declared,
+            LiveCtx::for_tree(exit_live, ret_temp),
+            &env,
             &mut used_tmp_names,
             &mut edits,
         );
@@ -4076,7 +4761,10 @@ pub(super) fn behavioral_temp_edits(
                 }
                 dedup.push(e);
             }
-            per_tree.insert(tree_id, dedup);
+            let header_unpin = can_add_local
+                .then(|| header_unpin_locals_edit(&idx, decl_span))
+                .flatten();
+            per_tree.insert(tree_id, (header_unpin, dedup));
         }
     }
 
@@ -4087,13 +4775,12 @@ fn collect_behavioral_block_edits(
     idx: &SourceIndex<'_>,
     stmts: &[V2Stmt],
     ctx: LiveCtx,
-    private_names: &BTreeSet<String>,
-    declared: &BTreeMap<CallKey, Vec<AbiParamSlot>>,
+    env: &BehBlockEnv<'_>,
     used_tmp_names: &mut BTreeSet<String>,
     edits: &mut Vec<BehavioralTempEdit>,
 ) {
     let text = idx.text;
-    let (_, live_after) = backward_temp_liveness_ctx(stmts, ctx);
+    let (_, live_after) = backward_temp_liveness_ctx(stmts, ctx, env);
 
     for i in 0..stmts.len() {
         // 2A: `random_into(temp[k], range)[?];` where `temp[k]` is dead after the next statement!
@@ -4103,7 +4790,10 @@ fn collect_behavioral_block_edits(
             let bit = 1u8 << k;
             let dead_after_next = (live_after[i + 1] & bit) == 0;
             if dead_after_next {
-                // 2A-i: `random_into(temp[k], range)?; dst = temp[k];` -> `random_into(dst, range)?;`
+                // 2A-i: `random_into(temp[k], range)?; dst = temp[k];`
+                // -> `random_into(dst, range)?;` when `dst` is a tracked local/param, else
+                //    `dst = random(range);` (allocates a local so `verify/live.rs` proves the
+                //    `RandomDraw` + `Write(dst, Drawn)` sequence identical!).
                 if let V2Stmt::Assign {
                     target,
                     op: V2AssignOp::Set,
@@ -4113,12 +4803,18 @@ fn collect_behavioral_block_edits(
                 } = &stmts[i + 1]
                     && bare_temp_index(value) == Some(k)
                     && bare_temp_index(target).is_none()
-                    && expr_temp_read_mask(target) & bit == 0
+                    && expr_temp_read_mask_env(target, env) & bit == 0
                     && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
                     && !has_comment(&text[rand_range.start..next_range.end])
                     && let Some(eq_tok) = idx.tok_at(stmt_span(&stmts[i + 1]))
                     && let Some(semi) = idx.find_stmt_semi(eq_tok)
                 {
+                    let dst_is_local = matches!(target, V2Expr::Ident(..))
+                        || matches!(
+                            target,
+                            V2Expr::Index { base, .. }
+                                if matches!(base.as_ref(), V2Expr::Ident(_, b) if b == "local" || b == "param")
+                        );
                     let mut eq_idx = None;
                     let mut c = eq_tok;
                     while c < semi {
@@ -4130,34 +4826,45 @@ fn collect_behavioral_block_edits(
                     }
                     if let Some(eq_start) = eq_idx.and_then(|e| idx.tok_start(e)) {
                         let dst_text = text[next_range.start..eq_start].trim();
-                        let is_try = matches!(
-                            &stmts[i],
-                            V2Stmt::Expr {
-                                expr: V2Expr::Try { .. },
-                                ..
-                            }
-                        );
-                        let q = if is_try { "?" } else { "" };
-                        edits.push(BehavioralTempEdit {
-                            range: rand_range.start..next_range.end,
-                            text: format!("random_into({dst_text}, {range_text}){q};"),
-                        });
-                        continue;
+                        if dst_is_local {
+                            let is_try = matches!(
+                                &stmts[i],
+                                V2Stmt::Expr {
+                                    expr: V2Expr::Try { .. },
+                                    ..
+                                }
+                            );
+                            let q = if is_try { "?" } else { "" };
+                            edits.push(BehavioralTempEdit {
+                                range: rand_range.start..next_range.end,
+                                text: format!("random_into({dst_text}, {range_text}){q};"),
+                                needs_local: false,
+                            });
+                            continue;
+                        } else if env.can_add_local {
+                            edits.push(BehavioralTempEdit {
+                                range: rand_range.start..next_range.end,
+                                text: format!("{dst_text} = random({range_text});"),
+                                needs_local: true,
+                            });
+                            continue;
+                        }
                     }
                 }
                 // 2A-ii: `random_into(temp[k], range)?; if temp[k] <op> rhs {`
                 // -> `if random(range) <op> rhs {` (only when `temp[k]` is not read inside then/else!)
-                if let V2Stmt::If {
-                    span: if_span,
-                    cond,
-                    then_body,
-                    else_body,
-                } = &stmts[i + 1]
+                if env.can_add_local
+                    && let V2Stmt::If {
+                        span: if_span,
+                        cond,
+                        then_body,
+                        else_body,
+                    } = &stmts[i + 1]
                     && let Some(temp_node) = find_cond_temp_use(cond, k)
                 {
                     let bctx = ctx.with_out(live_after[i + 1]);
-                    let (lt, _) = backward_temp_liveness_ctx(then_body, bctx);
-                    let (le, _) = backward_temp_liveness_ctx(else_body, bctx);
+                    let (lt, _) = backward_temp_liveness_ctx(then_body, bctx, env);
+                    let (le, _) = backward_temp_liveness_ctx(else_body, bctx, env);
                     if (lt | le) & bit == 0
                         && let Some(tr) = idx.index_expr_range(temp_node)
                         && let Some(if_tok) = idx.tok_at(*if_span)
@@ -4172,56 +4879,465 @@ fn collect_behavioral_block_edits(
                         edits.push(BehavioralTempEdit {
                             range: rand_range.start..lb_end,
                             text: combined,
+                            needs_local: true,
                         });
                         continue;
                     }
                 }
+                // 2A-iii: `random_into(temp[k], range)?; match temp[k] {` -> `match random(range) {`
+                if env.can_add_local
+                    && let V2Stmt::Match {
+                        span: m_span,
+                        scrutinee,
+                        arms,
+                    } = &stmts[i + 1]
+                    && bare_temp_index(scrutinee) == Some(k)
+                    && arms.iter().all(|a| {
+                        let (la, _) = backward_temp_liveness_ctx(
+                            &a.body,
+                            ctx.with_out(live_after[i + 1]),
+                            env,
+                        );
+                        la & bit == 0
+                    })
+                    && let Some(sr) = idx.index_expr_range(scrutinee)
+                    && let Some(m_tok) = idx.tok_at(*m_span)
+                    && let Some(lbrace) = idx.find_depth0_lbrace(m_tok)
+                    && let (Some(m_start), Some(lb_end)) =
+                        (idx.tok_start(m_tok), idx.tok_end(lbrace))
+                    && !has_comment(&text[rand_range.start..lb_end])
+                {
+                    let mut combined = text[m_start..sr.start].to_owned();
+                    combined.push_str(&format!("random({range_text})"));
+                    combined.push_str(&text[sr.end..lb_end]);
+                    edits.push(BehavioralTempEdit {
+                        range: rand_range.start..lb_end,
+                        text: combined,
+                        needs_local: true,
+                    });
+                    continue;
+                }
+                // 2A-iv: `random_into(temp[k], range)?; return temp[k] <op> rhs;`
+                // -> `return random(range) <op> rhs;`
+                if env.can_add_local
+                    && let V2Stmt::Return {
+                        value: Some(ret_expr),
+                        ..
+                    } = &stmts[i + 1]
+                    && (ctx.exit_live & bit) == 0
+                    && let Some(temp_node) = find_cond_temp_use(ret_expr, k)
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[rand_range.start..next_range.end])
+                {
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&format!("random({range_text})"));
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: rand_range.start..next_range.end,
+                        text: combined,
+                        needs_local: true,
+                    });
+                    continue;
+                }
+                // 2A-v: `random_into(temp[k], range)?; let/const X = if temp[k] <op> rhs { a } else { b };`
+                // -> `let/const X = if random(range) <op> rhs { a } else { b };`
+                if env.can_add_local
+                    && let V2Stmt::Let {
+                        init:
+                            V2Expr::If {
+                                cond,
+                                then_value,
+                                else_value,
+                                ..
+                            },
+                        ..
+                    } = &stmts[i + 1]
+                    && let Some(temp_node) = find_cond_temp_use(cond, k)
+                    && (expr_temp_read_mask_env(then_value, env)
+                        | expr_temp_read_mask_env(else_value, env))
+                        & bit
+                        == 0
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[rand_range.start..next_range.end])
+                {
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&format!("random({range_text})"));
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: rand_range.start..next_range.end,
+                        text: combined,
+                        needs_local: true,
+                    });
+                    continue;
+                }
             }
         }
 
-        // 2B: Dead single-use `temp[k] = expr;` followed by `if temp[k] <op> rhs`, `dst = temp[k];`,
-        // or `match temp[k] { ... }`
+        // 2R-i: `relationship(..., value: temp[k])[?]; dst = temp[k];` (read mode)
+        // -> `relationship(..., value: dst)[?];`
         if i + 1 < stmts.len()
-            && let Some((k, rhs_text, set_range)) = idx.temp_set(&stmts[i])
-            && !rhs_text.starts_with("distance_to(")
+            && let Some(RelReadStmt {
+                temp: k,
+                val_range,
+                stmt_range: rel_range,
+                fail_if_missing,
+                is_try,
+            }) = match_relationship_read_stmt(idx, &stmts[i])
+            && (is_try || !fail_if_missing)
         {
             let bit = 1u8 << k;
-            if (live_after[i + 1] & bit) == 0 {
-                // 2B-i: `temp[k] = expr; dst = temp[k];` -> `dst = expr;`
-                if let V2Stmt::Assign {
+            if (live_after[i + 1] & bit) == 0
+                && let V2Stmt::Assign {
                     target,
+                    op: V2AssignOp::Set,
                     value,
                     pad4: None,
                     ..
                 } = &stmts[i + 1]
+                && bare_temp_index(value) == Some(k)
+                && bare_temp_index(target).is_none()
+                && expr_temp_read_mask_env(target, env) & bit == 0
+                && is_simple_relationship_value(target)
+                && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                && !has_comment(&text[rel_range.start..next_range.end])
+                && let Some(eq_tok) = idx.tok_at(stmt_span(&stmts[i + 1]))
+                && let Some(semi) = idx.find_stmt_semi(eq_tok)
+            {
+                let mut eq_idx = None;
+                let mut c = eq_tok;
+                while c < semi {
+                    if matches!(idx.tokens[c].kind, K::Assign) {
+                        eq_idx = Some(c);
+                        break;
+                    }
+                    c += 1;
+                }
+                if let Some(eq_start) = eq_idx.and_then(|e| idx.tok_start(e)) {
+                    let dst_text = text[next_range.start..eq_start].trim();
+                    let mut combined = text[rel_range.start..val_range.start].to_owned();
+                    combined.push_str(dst_text);
+                    combined.push_str(&text[val_range.end..rel_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: rel_range.start..next_range.end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        // 2R-ii: `if relationship(..., value: temp[k]) { ... uses of temp[k] ... } [else { ... }]`
+        // (read mode, `temp[k]` dead after the `if` and unread in `else_body`)
+        // -> `let tmp_k: i16;\nif relationship(..., value: tmp_k) { ... tmp_k ... } [else { ... }]`
+        if env.can_add_local
+            && let V2Stmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } = &stmts[i]
+            && let Some((k, val_range, _)) = match_relationship_read_expr(idx, cond)
+        {
+            let bit = 1u8 << k;
+            let bctx = ctx.with_out(live_after[i]);
+            let (le, _) = backward_temp_liveness_ctx(else_body, bctx, env);
+            if (live_after[i] & bit) == 0
+                && (le & bit) == 0
+                && !then_body
+                    .iter()
+                    .any(|s| stmt_blocks_temp_promo(s, k, bctx, env))
+                && let Some(if_range) = idx.stmt_range(&stmts[i])
+                && !has_comment(&text[if_range.clone()])
+                && !edits
+                    .iter()
+                    .any(|e| e.range.start < if_range.end && if_range.start < e.range.end)
+            {
+                let then_uses = temp_token_ranges_in_span(idx, val_range.end, if_range.end, k);
+                // Exclude any `temp[k]` occurrence inside `else_body` (already known dead there,
+                // e.g. a fresh re-assignment in `else_body`).
+                let else_start = else_body
+                    .first()
+                    .and_then(|s| idx.stmt_range(s))
+                    .map_or(if_range.end, |r| r.start);
+                let uses: Vec<Range<usize>> = then_uses
+                    .into_iter()
+                    .filter(|r| r.end <= else_start)
+                    .collect();
+                if !uses.is_empty() {
+                    let var_name = idx.fresh_name(&format!("tmp_{k}"), used_tmp_names);
+                    used_tmp_names.insert(var_name.clone());
+                    let mut rewritten = format!("let {var_name}: i16;\n");
+                    rewritten.push_str(&text[if_range.start..val_range.start]);
+                    rewritten.push_str(&var_name);
+                    let mut cursor = val_range.end;
+                    for ur in uses {
+                        rewritten.push_str(&text[cursor..ur.start]);
+                        rewritten.push_str(&var_name);
+                        cursor = ur.end;
+                    }
+                    rewritten.push_str(&text[cursor..if_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: if_range,
+                        text: rewritten,
+                        needs_local: true,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        // 2R-iv: `if !relationship(..., value: temp[k]) { <diverge> } <uses of temp[k] until dead>`
+        // -> `let tmp_k: i16;\nif !relationship(..., value: tmp_k) { <diverge> } <uses with tmp_k>`
+        if env.can_add_local
+            && i + 1 < stmts.len()
+            && let V2Stmt::If {
+                cond:
+                    V2Expr::Unary {
+                        op: V2UnaryOp::Not,
+                        inner,
+                        ..
+                    },
+                then_body,
+                else_body,
+                ..
+            } = &stmts[i]
+            && else_body.is_empty()
+            && then_body.last().is_some_and(|s| {
+                matches!(
+                    s,
+                    V2Stmt::Return { .. }
+                        | V2Stmt::ReturnError { .. }
+                        | V2Stmt::Break { .. }
+                        | V2Stmt::Continue { .. }
+                )
+            })
+            && let Some((k, val_range, _)) = match_relationship_read_expr(idx, inner)
+        {
+            let bit = 1u8 << k;
+            let mut end_idx = None;
+            for j in (i + 1)..stmts.len() {
+                if stmt_blocks_temp_promo(&stmts[j], k, ctx.with_out(live_after[j]), env) {
+                    break;
+                }
+                let redef_kills = idx.temp_set(&stmts[j]).is_some_and(|(tk, _, _)| {
+                    tk == k
+                        && matches!(
+                            &stmts[j],
+                            V2Stmt::Assign { value, .. }
+                                if expr_temp_read_mask_env(value, env) & bit == 0
+                        )
+                });
+                if redef_kills {
+                    break;
+                }
+                if (live_after[j] & bit) == 0 {
+                    end_idx = Some(j);
+                    break;
+                }
+            }
+            if let Some(end) = end_idx
+                && let Some(if_range) = idx.stmt_range(&stmts[i])
+                && let Some(end_range) = idx.stmt_range(&stmts[end])
+                && !has_comment(&text[if_range.start..end_range.end])
+                && !edits
+                    .iter()
+                    .any(|e| e.range.start < end_range.end && if_range.start < e.range.end)
+            {
+                let uses = temp_token_ranges_in_span(idx, if_range.end, end_range.end, k);
+                if !uses.is_empty() {
+                    let var_name = idx.fresh_name(&format!("tmp_{k}"), used_tmp_names);
+                    used_tmp_names.insert(var_name.clone());
+                    let mut rewritten = format!("let {var_name}: i16;\n");
+                    rewritten.push_str(&text[if_range.start..val_range.start]);
+                    rewritten.push_str(&var_name);
+                    let mut cursor = val_range.end;
+                    for ur in uses {
+                        rewritten.push_str(&text[cursor..ur.start]);
+                        rewritten.push_str(&var_name);
+                        cursor = ur.end;
+                    }
+                    rewritten.push_str(&text[cursor..end_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: if_range.start..end_range.end,
+                        text: rewritten,
+                        needs_local: true,
+                    });
+                    continue;
+                }
+            }
+        }
+
+        // 2B & 2R-iii: Dead single-use `temp[k] = expr;` followed by:
+        // - `relationship(..., write_flags, value: temp[k])[?];`
+        // - `dst <op>= temp[k];`
+        // - `if temp[k] <op> rhs {`
+        // - `match temp[k] { ... }`
+        // - `return temp[k] <op> rhs;`
+        if i + 1 < stmts.len()
+            && let Some((k, rhs_text, set_range)) = idx.temp_set(&stmts[i])
+            && let V2Stmt::Assign {
+                value: rhs_expr, ..
+            } = &stmts[i]
+        {
+            let bit = 1u8 << k;
+            let dist_in_place = distance_to_written_temp(rhs_expr) == Some(k);
+            // `temp[k] = distance_to(...);` followed by `if`/`match`/`return`/`let-if` using
+            // `temp[k]` lowers to the EXACT same `get_distance_to(temp[k])` without the redundant
+            // `temp[k] := temp[k]` self-copy and with zero extra locals, even when `temp[k]` is
+            // live after the statement or followed by potentially-faulting statements!
+            if dist_in_place {
+                if let V2Stmt::If {
+                    span: if_span,
+                    cond,
+                    ..
+                } = &stmts[i + 1]
+                    && let Some(temp_node) = find_cond_temp_use(cond, k)
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(if_tok) = idx.tok_at(*if_span)
+                    && let Some(lbrace) = idx.find_depth0_lbrace(if_tok)
+                    && let (Some(if_start), Some(lb_end)) =
+                        (idx.tok_start(if_tok), idx.tok_end(lbrace))
+                    && !has_comment(&text[set_range.start..lb_end])
+                {
+                    let mut combined = text[if_start..tr.start].to_owned();
+                    combined.push_str(&rhs_text);
+                    combined.push_str(&text[tr.end..lb_end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..lb_end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+                if let V2Stmt::Match {
+                    span: m_span,
+                    scrutinee,
+                    ..
+                } = &stmts[i + 1]
+                    && bare_temp_index(scrutinee) == Some(k)
+                    && let Some(sr) = idx.index_expr_range(scrutinee)
+                    && let Some(m_tok) = idx.tok_at(*m_span)
+                    && let Some(lbrace) = idx.find_depth0_lbrace(m_tok)
+                    && let (Some(m_start), Some(lb_end)) =
+                        (idx.tok_start(m_tok), idx.tok_end(lbrace))
+                    && !has_comment(&text[set_range.start..lb_end])
+                {
+                    let mut combined = text[m_start..sr.start].to_owned();
+                    combined.push_str(&rhs_text);
+                    combined.push_str(&text[sr.end..lb_end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..lb_end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+                if let V2Stmt::Return {
+                    value: Some(ret_expr),
+                    ..
+                } = &stmts[i + 1]
+                    && let Some(temp_node) = find_cond_temp_use(ret_expr, k)
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[set_range.start..next_range.end])
+                {
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&rhs_text);
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..next_range.end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+                if let V2Stmt::Let {
+                    init: V2Expr::If { cond, .. },
+                    ..
+                } = &stmts[i + 1]
+                    && let Some(temp_node) = find_cond_temp_use(cond, k)
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[set_range.start..next_range.end])
+                {
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&rhs_text);
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..next_range.end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+            }
+            if (live_after[i + 1] & bit) == 0 {
+                // 2R-iii: `temp[k] = simple_expr; relationship(..., write_flags, value: temp[k])[?];`
+                if is_simple_relationship_value(rhs_expr)
+                    && let Some((rk, val_range, rel_range)) =
+                        match_relationship_write_stmt(idx, &stmts[i + 1])
+                    && rk == k
+                    && !has_comment(&text[set_range.start..rel_range.end])
+                {
+                    let mut combined = text[rel_range.start..val_range.start].to_owned();
+                    combined.push_str(&rhs_text);
+                    combined.push_str(&text[val_range.end..rel_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..rel_range.end,
+                        text: combined,
+                        needs_local: false,
+                    });
+                    continue;
+                }
+                let is_distance = rhs_text.starts_with("distance_to(");
+                // 2B-i: `temp[k] = expr; dst <op>= temp[k];` -> `dst <op>= expr;`
+                let inline_needs_local = is_distance || !is_atomic_stage_expr(rhs_expr);
+                if let V2Stmt::Assign {
+                    target,
+                    op,
+                    value,
+                    pad4: None,
+                    ..
+                } = &stmts[i + 1]
+                    && (!inline_needs_local || env.can_add_local)
                     && bare_temp_index(value) == Some(k)
                     && bare_temp_index(target) != Some(k)
-                    && expr_temp_read_mask(target) & bit == 0
+                    && expr_temp_read_mask_env(target, env) & bit == 0
                     && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
                     && !has_comment(&text[set_range.start..next_range.end])
                     && let Some(vr) = idx.index_expr_range(value)
                 {
+                    let pasted = if *op == V2AssignOp::Set {
+                        rhs_text.clone()
+                    } else {
+                        wrap_expr_for_paste(rhs_expr, &rhs_text)
+                    };
                     let mut combined = text[next_range.start..vr.start].to_owned();
-                    combined.push_str(&rhs_text);
+                    combined.push_str(&pasted);
                     combined.push_str(&text[vr.end..next_range.end]);
                     edits.push(BehavioralTempEdit {
                         range: set_range.start..next_range.end,
                         text: combined,
+                        needs_local: inline_needs_local,
                     });
                     continue;
                 }
                 // 2B-ii: `temp[k] = expr; if temp[k] <op> rhs {` -> `if expr <op> rhs {`
-                if let V2Stmt::If {
-                    span: if_span,
-                    cond,
-                    then_body,
-                    else_body,
-                } = &stmts[i + 1]
+                if (!inline_needs_local || env.can_add_local)
+                    && let V2Stmt::If {
+                        span: if_span,
+                        cond,
+                        then_body,
+                        else_body,
+                    } = &stmts[i + 1]
                     && let Some(temp_node) = find_cond_temp_use(cond, k)
                 {
                     let bctx = ctx.with_out(live_after[i + 1]);
-                    let (lt, _) = backward_temp_liveness_ctx(then_body, bctx);
-                    let (le, _) = backward_temp_liveness_ctx(else_body, bctx);
+                    let (lt, _) = backward_temp_liveness_ctx(then_body, bctx, env);
+                    let (le, _) = backward_temp_liveness_ctx(else_body, bctx, env);
                     if (lt | le) & bit == 0
                         && let Some(tr) = idx.index_expr_range(temp_node)
                         && let Some(if_tok) = idx.tok_at(*if_span)
@@ -4230,26 +5346,32 @@ fn collect_behavioral_block_edits(
                             (idx.tok_start(if_tok), idx.tok_end(lbrace))
                         && !has_comment(&text[set_range.start..lb_end])
                     {
+                        let pasted = wrap_expr_for_paste(rhs_expr, &rhs_text);
                         let mut combined = text[if_start..tr.start].to_owned();
-                        combined.push_str(&rhs_text);
+                        combined.push_str(&pasted);
                         combined.push_str(&text[tr.end..lb_end]);
                         edits.push(BehavioralTempEdit {
                             range: set_range.start..lb_end,
                             text: combined,
+                            needs_local: inline_needs_local,
                         });
                         continue;
                     }
                 }
                 // 2B-iii: `temp[k] = expr; match temp[k] { ... }` -> `match expr { ... }`
-                if let V2Stmt::Match {
-                    span: m_span,
-                    scrutinee,
-                    arms,
-                } = &stmts[i + 1]
+                if (!inline_needs_local || env.can_add_local)
+                    && let V2Stmt::Match {
+                        span: m_span,
+                        scrutinee,
+                        arms,
+                    } = &stmts[i + 1]
                     && bare_temp_index(scrutinee) == Some(k)
                     && arms.iter().all(|a| {
-                        let (la, _) =
-                            backward_temp_liveness_ctx(&a.body, ctx.with_out(live_after[i + 1]));
+                        let (la, _) = backward_temp_liveness_ctx(
+                            &a.body,
+                            ctx.with_out(live_after[i + 1]),
+                            env,
+                        );
                         la & bit == 0
                     })
                     && let Some(sr) = idx.index_expr_range(scrutinee)
@@ -4265,6 +5387,63 @@ fn collect_behavioral_block_edits(
                     edits.push(BehavioralTempEdit {
                         range: set_range.start..lb_end,
                         text: combined,
+                        needs_local: inline_needs_local,
+                    });
+                    continue;
+                }
+                // 2B-iv: `temp[k] = expr; return temp[k] <op> rhs;` -> `return expr <op> rhs;`
+                if (!is_distance || env.can_add_local)
+                    && let V2Stmt::Return {
+                        value: Some(ret_expr),
+                        ..
+                    } = &stmts[i + 1]
+                    && (ctx.exit_live & bit) == 0
+                    && let Some(temp_node) = find_cond_temp_use(ret_expr, k)
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[set_range.start..next_range.end])
+                {
+                    let pasted = wrap_expr_for_paste(rhs_expr, &rhs_text);
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&pasted);
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..next_range.end,
+                        text: combined,
+                        needs_local: is_distance,
+                    });
+                    continue;
+                }
+                // 2B-v: `temp[k] = expr; let/const X = if temp[k] <op> rhs { a } else { b };`
+                // -> `let/const X = if expr <op> rhs { a } else { b };`
+                if (!is_distance || env.can_add_local)
+                    && let V2Stmt::Let {
+                        init:
+                            V2Expr::If {
+                                cond,
+                                then_value,
+                                else_value,
+                                ..
+                            },
+                        ..
+                    } = &stmts[i + 1]
+                    && let Some(temp_node) = find_cond_temp_use(cond, k)
+                    && (expr_temp_read_mask_env(then_value, env)
+                        | expr_temp_read_mask_env(else_value, env))
+                        & bit
+                        == 0
+                    && let Some(tr) = idx.index_expr_range(temp_node)
+                    && let Some(next_range) = idx.stmt_range(&stmts[i + 1])
+                    && !has_comment(&text[set_range.start..next_range.end])
+                {
+                    let pasted = wrap_expr_for_paste(rhs_expr, &rhs_text);
+                    let mut combined = text[next_range.start..tr.start].to_owned();
+                    combined.push_str(&pasted);
+                    combined.push_str(&text[tr.end..next_range.end]);
+                    edits.push(BehavioralTempEdit {
+                        range: set_range.start..next_range.end,
+                        text: combined,
+                        needs_local: is_distance,
                     });
                     continue;
                 }
@@ -4273,30 +5452,26 @@ fn collect_behavioral_block_edits(
 
         // 2D & 2E & 2F: Call-site folding in behavioral mode:
         // - All-literal positional `f(temps)` when `temp[0..k]` are dead after the call!
-        // - `temp[0..k] = ...; stack_obj = target; call(...)` -> `stack_obj = target; call(e0, ...)`!
+        // - `temp[0..k] = ...; stack_obj = target; ...; call(...)` -> `stack_obj = target; call(e0, ...)`!
         // - Out-of-order `run_tree_by_name` / `generic_call` `args: [...]`!
         if i >= 1
             && let Some(call_expr) = head_call_expr(&stmts[i])
         {
-            // Check for an optional single intervening `stack_obj = <target>;` at `i - 1`.
-            let (prefix_end, hoisted_stack) = if i >= 2
-                && let Some((sr, stext, smask)) = is_pure_stack_obj_assign(&stmts[i - 1], idx)
-            {
-                (i - 1, Some((sr, stext, smask)))
-            } else {
-                (i, None)
-            };
-            let prefix = trailing_temp_prefix(idx, stmts, prefix_end);
+            // Scan backwards across `temp[k] = ...;` and at most one interleaved `stack_obj = <target>;`.
+            let (prefix, hoisted_stack) = trailing_temp_prefix_with_stack_obj(idx, stmts, i);
             if !prefix.is_empty() {
                 // Verify hoisting safety if `hoisted_stack` is present.
                 let hoist_ok = match &hoisted_stack {
                     None => true,
-                    Some((_, _, smask)) => {
-                        let written_mask =
-                            prefix.iter().fold(0u8, |a, (_, k, _, _)| a | (1u8 << k));
-                        (smask & written_mask) == 0
+                    Some((_, _, stext_mask, stack_pos)) => {
+                        let written_before_stack = prefix
+                            .iter()
+                            .filter(|(pos, _, _, _)| pos < stack_pos)
+                            .fold(0u8, |a, (_, k, _, _)| a | (1u8 << k));
+                        (stext_mask & written_before_stack) == 0
                             && prefix
                                 .iter()
+                                .filter(|(pos, _, _, _)| pos < stack_pos)
                                 .all(|(_, _, _, e)| !expr_reads_stack_obj_or_self(e))
                     }
                 };
@@ -4328,13 +5503,20 @@ fn collect_behavioral_block_edits(
                         }
                         if let Some(start) = best {
                             let matched = &prefix[start..];
+                            let first_stmt_idx = match &hoisted_stack {
+                                Some((_, _, _, spos)) if *spos < matched[0].0 => *spos,
+                                _ => matched[0].0,
+                            };
+                            let has_hoisted = hoisted_stack
+                                .as_ref()
+                                .is_some_and(|(_, _, _, spos)| *spos > matched[0].0);
                             // Only emit if out of order OR hoisting `stack_obj` (Stage 1 already did in-order!).
                             let in_order = matched
                                 .iter()
                                 .enumerate()
                                 .all(|(p, (_, k, _, _))| usize::from(*k) == p);
-                            if (!in_order || hoisted_stack.is_some())
-                                && let Some(first_range) = idx.stmt_range(&stmts[matched[0].0])
+                            if (!in_order || has_hoisted)
+                                && let Some(first_range) = idx.stmt_range(&stmts[first_stmt_idx])
                                 && let Some(call_stmt_range) = idx.stmt_range(&stmts[i])
                                 && !has_comment(&text[first_range.start..rparen_start])
                             {
@@ -4344,15 +5526,26 @@ fn collect_behavioral_block_edits(
                                 }
                                 let sep = if args.is_empty() { "" } else { ", " };
                                 let mut new_text = String::new();
-                                if let Some((_, stext, _)) = &hoisted_stack {
+                                if let Some((_, stext, _, spos)) = &hoisted_stack
+                                    && *spos >= first_stmt_idx
+                                {
                                     new_text.push_str(stext);
                                     new_text.push('\n');
                                 }
                                 new_text.push_str(&text[call_stmt_range.start..rparen_start]);
                                 new_text.push_str(&format!("{sep}args: [{}]", ordered.join(", ")));
+                                let needs_loc = matched.iter().any(|(_, _, _, e)| {
+                                    matches!(
+                                        e,
+                                        V2Expr::Binary { .. }
+                                            | V2Expr::If { .. }
+                                            | V2Expr::Match { .. }
+                                    )
+                                });
                                 edits.push(BehavioralTempEdit {
                                     range: first_range.start..rparen_start,
                                     text: new_text,
+                                    needs_local: needs_loc,
                                 });
                                 continue;
                             }
@@ -4362,9 +5555,10 @@ fn collect_behavioral_block_edits(
                     // 2D & 2E: Parameterized `callee([sim,] temps)` call with dead temps,
                     // out-of-order non-constant staging (preserves exact final temp[0..k] values
                     // even when live-out!), or hoisted `stack_obj`.
-                    if let Some((key, call_span, args, _)) = classify_call(call_expr, private_names)
+                    if let Some((key, call_span, args, _)) =
+                        classify_call(call_expr, env.private_names)
                         && let Some(has_sim) = is_temps_call_args(args)
-                        && let Some(slots) = declared.get(&key)
+                        && let Some(slots) = env.declared.get(&key)
                     {
                         let expected = param_temp_slots(slots);
                         if !expected.is_empty() && prefix.len() >= expected.len() {
@@ -4372,7 +5566,6 @@ fn collect_behavioral_block_edits(
                             let exp_mask = expected.iter().fold(0u8, |a, &k| a | (1u8 << k));
                             let got_mask =
                                 matched.iter().fold(0u8, |a, (_, k, _, _)| a | (1u8 << k));
-                            let all_dead = (live_after[i] & exp_mask) == 0;
                             let has_temp_only =
                                 slots.iter().all(|s| matches!(s, AbiParamSlot::Temp(_)));
                             let has_non_lit = matched.iter().any(|(_, _, _, e)| {
@@ -4387,15 +5580,19 @@ fn collect_behavioral_block_edits(
                                     ))
                             });
                             let reorders_safely = (has_non_lit || expected.len() > 4)
-                                && matched
-                                    .iter()
-                                    .all(|(_, _, _, e)| (expr_temp_read_mask(e) & exp_mask) == 0);
+                                && matched.iter().all(|(_, _, _, e)| {
+                                    (expr_temp_read_mask_env(e, env) & exp_mask) == 0
+                                });
+                            let first_stmt_idx = match &hoisted_stack {
+                                Some((_, _, _, spos)) if *spos < matched[0].0 => *spos,
+                                _ => matched[0].0,
+                            };
+                            let has_hoisted = hoisted_stack
+                                .as_ref()
+                                .is_some_and(|(_, _, _, spos)| *spos > matched[0].0);
                             if got_mask == exp_mask
-                                && (all_dead
-                                    || has_temp_only
-                                    || reorders_safely
-                                    || hoisted_stack.is_some())
-                                && let Some(first_range) = idx.stmt_range(&stmts[matched[0].0])
+                                && (has_temp_only || reorders_safely || has_hoisted)
+                                && let Some(first_range) = idx.stmt_range(&stmts[first_stmt_idx])
                                 && let Some(call_stmt_range) = idx.stmt_range(&stmts[i])
                                 && let Some((clp, crp)) = idx.call_parens(call_span)
                                 && let (Some(clp_end), Some(crp_start)) =
@@ -4417,7 +5614,9 @@ fn collect_behavioral_block_edits(
                                     arg_text
                                 };
                                 let mut new_text = String::new();
-                                if let Some((_, stext, _)) = &hoisted_stack {
+                                if let Some((_, stext, _, spos)) = &hoisted_stack
+                                    && *spos >= first_stmt_idx
+                                {
                                     new_text.push_str(stext);
                                     new_text.push('\n');
                                 }
@@ -4426,6 +5625,7 @@ fn collect_behavioral_block_edits(
                                 edits.push(BehavioralTempEdit {
                                     range: first_range.start..crp_start,
                                     text: new_text,
+                                    needs_local: has_non_lit,
                                 });
                                 continue;
                             }
@@ -4437,65 +5637,110 @@ fn collect_behavioral_block_edits(
     }
 
     // 2C: Multi-use dead `temp[k]` live-range promotion to a local `let tmp_k = ...;`!
-    // Matches `temp[k] = expr;` or `random_into(temp[k], range)[?];` followed by statements in
-    // `i+1..=end` that use `temp[k]` (with no unknown call/raw clobbering `temp[k]`) and ends
-    // with `temp[k]` dead (`live_after[end] & (1 << k) == 0`).
-    let mut i = 0usize;
-    while i < stmts.len() {
-        let start_def: Option<(u8, String, Range<usize>)> =
-            if let Some((k, rhs, r)) = idx.temp_set(&stmts[i]) {
-                Some((k, rhs, r))
+    // Matches `temp[k] = expr;`, `random_into(temp[k], range)[?];`, or read-mode
+    // `relationship(..., value: temp[k])[?];` followed by statements in `i+1..=end` that
+    // use/mutate `temp[k]` (with no blocking call/raw/exit) and end with `temp[k]` dead
+    // (`live_after[end] & (1 << k) == 0`).
+    if env.can_add_local {
+        enum PromoStart {
+            Assign(u8, String, Range<usize>),
+            RelRead(u8, Range<usize>, Range<usize>),
+        }
+        let mut i = 0usize;
+        while i < stmts.len() {
+            let start_def: Option<PromoStart> = if let Some((k, rhs, r)) = idx.temp_set(&stmts[i]) {
+                Some(PromoStart::Assign(k, rhs, r))
             } else if let Some((k, _, range_text, r)) = match_random_into_temp(idx, &stmts[i]) {
-                Some((k, format!("random({range_text})"), r))
+                Some(PromoStart::Assign(k, format!("random({range_text})"), r))
+            } else if let Some(RelReadStmt {
+                temp: k,
+                val_range: vr,
+                stmt_range: r,
+                fail_if_missing,
+                is_try,
+            }) = match_relationship_read_stmt(idx, &stmts[i])
+                && (is_try || !fail_if_missing)
+            {
+                Some(PromoStart::RelRead(k, vr, r))
             } else {
                 None
             };
-        if let Some((k, init_expr, def_range)) = start_def {
-            let bit = 1u8 << k;
-            // Find the earliest `end > i` where `temp[k]` is dead after `stmts[end]` and no
-            // statement in `i+1..=end` has an unknown call/raw block or starts a new `temp[k]` def.
-            let mut end_idx = None;
-            for j in (i + 1)..stmts.len() {
-                if idx.temp_set(&stmts[j]).is_some_and(|(tk, _, _)| tk == k)
-                    || match_random_into_temp(idx, &stmts[j]).is_some_and(|(tk, _, _, _)| tk == k)
-                    || stmt_has_unknown_temp_effect(&stmts[j])
-                {
-                    break;
-                }
-                if (live_after[j] & bit) == 0 {
-                    end_idx = Some(j);
-                    break;
-                }
-            }
-            if let Some(end) = end_idx
-                && let Some(end_range) = idx.stmt_range(&stmts[end])
-                && !has_comment(&text[def_range.start..end_range.end])
-                && !edits
-                    .iter()
-                    .any(|e| e.range.start < end_range.end && def_range.start < e.range.end)
-            {
-                let uses = temp_token_ranges_in_span(idx, def_range.end, end_range.end, k);
-                if !uses.is_empty() {
-                    let var_name = idx.fresh_name(&format!("tmp_{k}"), used_tmp_names);
-                    used_tmp_names.insert(var_name.clone());
-                    let mut rewritten = format!("let {var_name} = {init_expr};");
-                    let mut cursor = def_range.end;
-                    for ur in uses {
-                        rewritten.push_str(&text[cursor..ur.start]);
-                        rewritten.push_str(&var_name);
-                        cursor = ur.end;
+            if let Some(start) = start_def {
+                let (k, def_range) = match &start {
+                    PromoStart::Assign(k, _, r) | PromoStart::RelRead(k, _, r) => (*k, r.clone()),
+                };
+                let bit = 1u8 << k;
+                // Find the earliest `end > i` where `temp[k]` is dead after `stmts[end]` and no
+                // statement in `i+1..=end` blocks promoting `temp[k]`.
+                let mut end_idx = None;
+                for j in (i + 1)..stmts.len() {
+                    if stmt_blocks_temp_promo(&stmts[j], k, ctx.with_out(live_after[j]), env) {
+                        break;
                     }
-                    rewritten.push_str(&text[cursor..end_range.end]);
-                    edits.push(BehavioralTempEdit {
-                        range: def_range.start..end_range.end,
-                        text: rewritten,
-                    });
-                    i = end + 1;
-                    continue;
+                    // A fresh independent re-def of `temp[k]` starts a new live range; if
+                    // `temp[k]` wasn't dead before it, it reads `temp[k]` on the RHS and IS
+                    // part of the same live range!
+                    let redef_kills = idx.temp_set(&stmts[j]).is_some_and(|(tk, _, _)| {
+                        tk == k
+                            && matches!(
+                                &stmts[j],
+                                V2Stmt::Assign { value, .. } if expr_temp_read_mask_env(value, env) & bit == 0
+                            )
+                    }) || match_random_into_temp(idx, &stmts[j]).is_some_and(
+                        |(tk, _, _, _)| {
+                            tk == k && expr_temp_read_mask_stmt(&stmts[j]) & bit == 0
+                        },
+                    );
+                    if redef_kills {
+                        break;
+                    }
+                    if (live_after[j] & bit) == 0 {
+                        end_idx = Some(j);
+                        break;
+                    }
+                }
+                if let Some(end) = end_idx
+                    && let Some(end_range) = idx.stmt_range(&stmts[end])
+                    && !has_comment(&text[def_range.start..end_range.end])
+                    && !edits
+                        .iter()
+                        .any(|e| e.range.start < end_range.end && def_range.start < e.range.end)
+                {
+                    let uses = temp_token_ranges_in_span(idx, def_range.end, end_range.end, k);
+                    if !uses.is_empty() {
+                        let var_name = idx.fresh_name(&format!("tmp_{k}"), used_tmp_names);
+                        used_tmp_names.insert(var_name.clone());
+                        let mut rewritten = match start {
+                            PromoStart::Assign(_, init_expr, _) => {
+                                format!("let {var_name} = {init_expr};")
+                            }
+                            PromoStart::RelRead(_, vr, r) => {
+                                let mut s = format!("let {var_name}: i16;\n");
+                                s.push_str(&text[r.start..vr.start]);
+                                s.push_str(&var_name);
+                                s.push_str(&text[vr.end..r.end]);
+                                s
+                            }
+                        };
+                        let mut cursor = def_range.end;
+                        for ur in uses {
+                            rewritten.push_str(&text[cursor..ur.start]);
+                            rewritten.push_str(&var_name);
+                            cursor = ur.end;
+                        }
+                        rewritten.push_str(&text[cursor..end_range.end]);
+                        edits.push(BehavioralTempEdit {
+                            range: def_range.start..end_range.end,
+                            text: rewritten,
+                            needs_local: true,
+                        });
+                        i = end + 1;
+                        continue;
+                    }
                 }
             }
+            i += 1;
         }
-        i += 1;
     }
 
     // Recurse into child blocks with exact loop-aware post-statement liveness.
@@ -4517,8 +5762,7 @@ fn collect_behavioral_block_edits(
                     idx,
                     then_body,
                     post_ctx,
-                    private_names,
-                    declared,
+                    env,
                     used_tmp_names,
                     edits,
                 );
@@ -4526,8 +5770,7 @@ fn collect_behavioral_block_edits(
                     idx,
                     else_body,
                     post_ctx,
-                    private_names,
-                    declared,
+                    env,
                     used_tmp_names,
                     edits,
                 );
@@ -4536,34 +5779,24 @@ fn collect_behavioral_block_edits(
                 collect_behavioral_block_edits(
                     idx,
                     else_body,
-                    LiveCtx::exit(),
-                    private_names,
-                    declared,
+                    LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                    env,
                     used_tmp_names,
                     edits,
                 );
             }
-            V2Stmt::While {
-                cond, body, label, ..
-            } => {
-                let loop_in = stmt_temp_live_in_ctx(s, post_ctx);
+            V2Stmt::While { body, label, .. } => {
+                let loop_in = stmt_temp_live_in_ctx(s, post_ctx, env);
                 let break_target = if label.is_some() { 0xFF } else { post };
                 let bctx = LiveCtx {
                     live_out: loop_in,
+                    exit_live: ctx.exit_live,
+                    ret_temp: ctx.ret_temp,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: 0,
                 };
-                let _ = cond;
-                collect_behavioral_block_edits(
-                    idx,
-                    body,
-                    bctx,
-                    private_names,
-                    declared,
-                    used_tmp_names,
-                    edits,
-                );
+                collect_behavioral_block_edits(idx, body, bctx, env, used_tmp_names, edits);
             }
             V2Stmt::ForEach {
                 body,
@@ -4571,45 +5804,40 @@ fn collect_behavioral_block_edits(
                 label,
                 ..
             } => {
-                let loop_in = stmt_temp_live_in_ctx(s, post_ctx);
+                let loop_in = stmt_temp_live_in_ctx(s, post_ctx, env);
                 let break_target = if label.is_some() { 0xFF } else { post };
                 let bctx = LiveCtx {
                     live_out: loop_in,
+                    exit_live: ctx.exit_live,
+                    ret_temp: ctx.ret_temp,
                     break_live: break_target,
                     cont_live: loop_in,
                     loop_depth: 0,
                 };
-                collect_behavioral_block_edits(
-                    idx,
-                    body,
-                    bctx,
-                    private_names,
-                    declared,
-                    used_tmp_names,
-                    edits,
-                );
+                collect_behavioral_block_edits(idx, body, bctx, env, used_tmp_names, edits);
                 if let Some(eb) = else_body {
-                    collect_behavioral_block_edits(
-                        idx,
-                        eb,
-                        post_ctx,
-                        private_names,
-                        declared,
-                        used_tmp_names,
-                        edits,
-                    );
+                    collect_behavioral_block_edits(idx, eb, post_ctx, env, used_tmp_names, edits);
                 }
             }
-            V2Stmt::Block { body, .. }
-            | V2Stmt::WithLock { body, .. }
+            V2Stmt::Block { body, .. } => {
+                let bctx = LiveCtx {
+                    live_out: post,
+                    exit_live: ctx.exit_live,
+                    ret_temp: ctx.ret_temp,
+                    break_live: post | ctx.break_live,
+                    cont_live: ctx.cont_live,
+                    loop_depth: ctx.loop_depth,
+                };
+                collect_behavioral_block_edits(idx, body, bctx, env, used_tmp_names, edits);
+            }
+            V2Stmt::WithLock { body, .. }
             | V2Stmt::Defer { body, .. }
             | V2Stmt::Animate { body, .. } => {
                 collect_behavioral_block_edits(
                     idx,
                     body,
-                    LiveCtx::exit(),
-                    private_names,
-                    declared,
+                    LiveCtx::for_tree(ctx.exit_live, ctx.ret_temp),
+                    env,
                     used_tmp_names,
                     edits,
                 );
@@ -4620,8 +5848,7 @@ fn collect_behavioral_block_edits(
                         idx,
                         &a.body,
                         post_ctx,
-                        private_names,
-                        declared,
+                        env,
                         used_tmp_names,
                         edits,
                     );
@@ -4632,96 +5859,238 @@ fn collect_behavioral_block_edits(
     }
 }
 
-/// Whether `s` may read or clobber `temp[0..8]` through a non-builtin call, `raw { }`, or exit.
-fn stmt_has_unknown_temp_effect(s: &V2Stmt) -> bool {
-    fn expr_unknown(e: &V2Expr) -> bool {
-        match e {
-            V2Expr::Call { callee, args, .. } => {
-                let known = matches!(callee.as_ref(), V2Expr::Ident(_, n) if is_temp_independent_builtin(n));
-                !known || args.iter().any(|a| expr_unknown(&a.value))
+/// Scans backwards from `call_idx` collecting distinct `temp[k] = expr;` assignments plus
+/// at most one interleaved `stack_obj = <rhs>;` assignment.
+#[allow(clippy::type_complexity)]
+fn trailing_temp_prefix_with_stack_obj<'a>(
+    idx: &SourceIndex<'_>,
+    stmts: &'a [V2Stmt],
+    call_idx: usize,
+) -> (
+    Vec<(usize, u8, String, &'a V2Expr)>,
+    Option<(Range<usize>, String, u8, usize)>,
+) {
+    let mut rev: Vec<(usize, u8, String, &'a V2Expr)> = Vec::new();
+    let mut seen_mask = 0u8;
+    let mut hoisted: Option<(Range<usize>, String, u8, usize)> = None;
+    let mut j = call_idx;
+    while j > 0 {
+        j -= 1;
+        if let Some((k, rhs_text, _)) = idx.temp_set(&stmts[j])
+            && let V2Stmt::Assign { value, .. } = &stmts[j]
+        {
+            let bit = 1u8 << k;
+            if seen_mask & bit != 0 {
+                break;
             }
-            V2Expr::MethodCall {
-                receiver,
-                method,
-                args,
-                ..
-            } => {
-                !is_temp_independent_builtin(method)
-                    || expr_unknown(receiver)
-                    || args.iter().any(|a| expr_unknown(&a.value))
-            }
-            V2Expr::Field { base, .. } => expr_unknown(base),
-            V2Expr::Index { base, index, .. } => expr_unknown(base) || expr_unknown(index),
-            V2Expr::Deref { inner, .. }
-            | V2Expr::MutRef { inner, .. }
-            | V2Expr::Unary { inner, .. }
-            | V2Expr::Try { inner, .. } => expr_unknown(inner),
-            V2Expr::Binary { lhs, rhs, .. } => expr_unknown(lhs) || expr_unknown(rhs),
-            V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items.iter().any(expr_unknown),
-            V2Expr::If {
-                cond,
-                then_value,
-                else_value,
-                ..
-            } => expr_unknown(cond) || expr_unknown(then_value) || expr_unknown(else_value),
-            V2Expr::Match {
-                scrutinee, arms, ..
-            } => expr_unknown(scrutinee) || arms.iter().any(|a| expr_unknown(&a.value)),
-            V2Expr::Block { .. } => true,
-            _ => false,
+            seen_mask |= bit;
+            rev.push((j, k, rhs_text, value));
+            continue;
         }
+        if hoisted.is_none()
+            && let Some((sr, stext, smask)) = is_pure_stack_obj_assign(&stmts[j], idx)
+        {
+            hoisted = Some((sr, stext, smask, j));
+            continue;
+        }
+        break;
     }
+    rev.reverse();
+    (rev, hoisted)
+}
+
+fn expr_temp_read_mask_stmt(s: &V2Stmt) -> u8 {
     match s {
-        V2Stmt::RawAir { .. }
-        | V2Stmt::Return { .. }
-        | V2Stmt::ReturnError { .. }
-        | V2Stmt::Break { .. }
-        | V2Stmt::Continue { .. } => true,
-        V2Stmt::Assign { target, value, .. } => expr_unknown(target) || expr_unknown(value),
-        V2Stmt::Let { init, .. } => expr_unknown(init),
+        V2Stmt::Expr { expr, .. } => expr_temp_read_mask(expr),
+        V2Stmt::Assign { value, .. } => expr_temp_read_mask(value),
+        _ => 0xFF,
+    }
+}
+
+/// Whether `s` may implicitly read or clobber `temp[k]` (preventing safe promotion of
+/// `temp[k]` to a local variable across `s`).
+fn stmt_blocks_temp_promo(s: &V2Stmt, k: u8, ctx: LiveCtx, env: &BehBlockEnv<'_>) -> bool {
+    let bit = 1u8 << k;
+    let callee_blocks = |callee: &V2Expr, args: &[CallArg]| -> bool {
+        if let V2Expr::Ident(_, callee_name) = callee {
+            if is_temp_independent_builtin(callee_name) || callee_name == "alter_budget" {
+                return false;
+            }
+            if callee_name == "set_headline" {
+                let reads_t0 = args.iter().any(|a| match a.name.as_deref() {
+                    Some("add_temp_0") => !matches!(a.value, V2Expr::Bool(_, false)),
+                    Some("options") => eval_lit_i64(&a.value).is_none_or(|v| (v & 0x1000) != 0),
+                    _ => false,
+                });
+                return k == 0 && reads_t0;
+            }
+        }
+        if let Some(cid) = resolve_callee_id(callee, env)
+            && let Some(&(mr, mw)) = env.callee_temp_effects.get(&cid)
+            && is_temps_call_args(args).is_none()
+            && ((mr | mw) & bit) == 0
+        {
+            return false;
+        }
+        true
+    };
+    let method_blocks = |method: &str, args: &[CallArg]| -> bool {
+        if is_temp_independent_builtin(method) {
+            return false;
+        }
+        if let Some(&cid) = env.private_ids.get(method)
+            && let Some(&(mr, mw)) = env.callee_temp_effects.get(&cid)
+            && is_temps_call_args(args).is_none()
+            && ((mr | mw) & bit) == 0
+        {
+            return false;
+        }
+        true
+    };
+    let expr_blocks = |e: &V2Expr| -> bool {
+        fn walk(
+            e: &V2Expr,
+            callee_blocks: &dyn Fn(&V2Expr, &[CallArg]) -> bool,
+            method_blocks: &dyn Fn(&str, &[CallArg]) -> bool,
+        ) -> bool {
+            match e {
+                V2Expr::Call { callee, args, .. } => {
+                    callee_blocks(callee, args)
+                        || args
+                            .iter()
+                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                }
+                V2Expr::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => {
+                    method_blocks(method, args)
+                        || walk(receiver, callee_blocks, method_blocks)
+                        || args
+                            .iter()
+                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                }
+                V2Expr::Field { base, .. } => walk(base, callee_blocks, method_blocks),
+                V2Expr::Index { base, index, .. } => {
+                    walk(base, callee_blocks, method_blocks)
+                        || walk(index, callee_blocks, method_blocks)
+                }
+                V2Expr::Deref { inner, .. }
+                | V2Expr::MutRef { inner, .. }
+                | V2Expr::Unary { inner, .. }
+                | V2Expr::Try { inner, .. } => walk(inner, callee_blocks, method_blocks),
+                V2Expr::Binary { lhs, rhs, .. } => {
+                    walk(lhs, callee_blocks, method_blocks)
+                        || walk(rhs, callee_blocks, method_blocks)
+                }
+                V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+                    items.iter().any(|x| walk(x, callee_blocks, method_blocks))
+                }
+                V2Expr::If {
+                    cond,
+                    then_value,
+                    else_value,
+                    ..
+                } => {
+                    walk(cond, callee_blocks, method_blocks)
+                        || walk(then_value, callee_blocks, method_blocks)
+                        || walk(else_value, callee_blocks, method_blocks)
+                }
+                V2Expr::Match {
+                    scrutinee, arms, ..
+                } => {
+                    walk(scrutinee, callee_blocks, method_blocks)
+                        || arms
+                            .iter()
+                            .any(|a| walk(&a.value, callee_blocks, method_blocks))
+                }
+                V2Expr::Block { .. } => true,
+                _ => false,
+            }
+        }
+        walk(e, &callee_blocks, &method_blocks)
+    };
+    match s {
+        V2Stmt::RawAir { .. } | V2Stmt::ReturnError { .. } => true,
+        V2Stmt::Return { value, .. } => {
+            let ret_overwrites = value.is_some() && ctx.ret_temp == Some(k);
+            (!ret_overwrites && (ctx.exit_live & bit) != 0)
+                || value.as_ref().is_some_and(expr_blocks)
+        }
+        V2Stmt::Break { label: None, .. } => (ctx.break_live & bit) != 0,
+        V2Stmt::Continue { label: None, .. } => (ctx.cont_live & bit) != 0,
+        V2Stmt::Break { label: Some(_), .. } | V2Stmt::Continue { label: Some(_), .. } => true,
+        V2Stmt::Assign { target, value, .. } => expr_blocks(target) || expr_blocks(value),
+        V2Stmt::Let { init, .. } => expr_blocks(init),
         V2Stmt::LetUninit { .. } => false,
-        V2Stmt::Expr { expr, .. } => expr_unknown(expr),
+        V2Stmt::Expr { expr, .. } => expr_blocks(expr),
         V2Stmt::If {
             cond,
             then_body,
             else_body,
             ..
         } => {
-            expr_unknown(cond)
-                || then_body.iter().any(stmt_has_unknown_temp_effect)
-                || else_body.iter().any(stmt_has_unknown_temp_effect)
+            expr_blocks(cond)
+                || then_body
+                    .iter()
+                    .any(|st| stmt_blocks_temp_promo(st, k, ctx, env))
+                || else_body
+                    .iter()
+                    .any(|st| stmt_blocks_temp_promo(st, k, ctx, env))
         }
-        V2Stmt::While { cond, body, .. } => {
-            expr_unknown(cond) || body.iter().any(stmt_has_unknown_temp_effect)
+        V2Stmt::While {
+            cond, body, label, ..
+        } => {
+            let bctx = LiveCtx {
+                break_live: if label.is_some() { 0xFF } else { ctx.live_out },
+                ..ctx
+            };
+            expr_blocks(cond)
+                || body
+                    .iter()
+                    .any(|st| stmt_blocks_temp_promo(st, k, bctx, env))
         }
         V2Stmt::ForEach {
             iter,
             body,
             else_body,
+            label,
             ..
         } => {
-            let iter_unknown = match iter {
-                ForEachIter::ObjectsByGuid(e) => expr_unknown(e),
+            let iter_blocked = match iter {
+                ForEachIter::ObjectsByGuid(e) => expr_blocks(e),
                 ForEachIter::Range {
                     start, end, temp, ..
-                } => temp.is_some() || expr_unknown(start) || expr_unknown(end),
+                } => temp.is_some_and(|tk| tk == k) || expr_blocks(start) || expr_blocks(end),
                 _ => false,
             };
-            iter_unknown
-                || body.iter().any(stmt_has_unknown_temp_effect)
+            let bctx = LiveCtx {
+                break_live: if label.is_some() { 0xFF } else { ctx.live_out },
+                ..ctx
+            };
+            iter_blocked
+                || body
+                    .iter()
+                    .any(|st| stmt_blocks_temp_promo(st, k, bctx, env))
                 || else_body
                     .as_ref()
-                    .is_some_and(|eb| eb.iter().any(stmt_has_unknown_temp_effect))
+                    .is_some_and(|eb| eb.iter().any(|st| stmt_blocks_temp_promo(st, k, ctx, env)))
         }
         V2Stmt::Match {
             scrutinee, arms, ..
         } => {
-            expr_unknown(scrutinee)
-                || arms
-                    .iter()
-                    .any(|a| a.body.iter().any(stmt_has_unknown_temp_effect))
+            expr_blocks(scrutinee)
+                || arms.iter().any(|a| {
+                    a.body
+                        .iter()
+                        .any(|st| stmt_blocks_temp_promo(st, k, ctx, env))
+                })
         }
-        V2Stmt::Block { body, .. } => body.iter().any(stmt_has_unknown_temp_effect),
+        V2Stmt::Block { body, .. } => body
+            .iter()
+            .any(|st| stmt_blocks_temp_promo(st, k, ctx, env)),
         _ => true,
     }
 }

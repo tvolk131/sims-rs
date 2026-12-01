@@ -778,7 +778,7 @@ impl<'a> TreeLowerer<'a> {
         if moves.is_empty() {
             return;
         }
-        if !in_place {
+        if !in_place || moves.iter().all(|(_, src)| bare_temp(src).is_none()) {
             for (dst, src) in moves {
                 self.line(format!("temp[{dst}] := {src};"));
             }

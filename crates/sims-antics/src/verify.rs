@@ -19,6 +19,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod domains;
 mod iff;
+pub(crate) use iff::{
+    common_callee_temp_effects, compute_callee_temp_effects, compute_live_out_temps,
+    main_callback_trees,
+};
 mod live;
 mod rename;
 mod replay;
@@ -29,8 +33,8 @@ pub use domains::{
 pub use iff::{
     IffEquivOptions, IffEquivReport, IffVerdict, Reach, ResourceReport, ResourceVerdict,
     check_iff_equivalent, check_tree_with_callees, library_argless_from_iff,
-    library_arities_from_iff, not_run_from_file, runs_from_own_file, same_tree_bytes,
-    single_file_problem, tree_reach,
+    library_arities_from_iff, library_temp_effects_from_iff, not_run_from_file, runs_from_own_file,
+    same_tree_bytes, single_file_problem, tree_reach,
 };
 pub use live::{GUARANTEED_ATTRIBUTES, LiveContext, LiveOptions, check_bhav_live_equivalent};
 pub use text::{TableLocals, TextLocals, string_locals};

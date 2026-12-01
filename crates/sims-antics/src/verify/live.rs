@@ -135,6 +135,11 @@ pub struct LiveContext {
     /// them, with its arguments in its operands (at most 4), compares only the other
     /// arguments ([`FrameVal::CallArgs`]).
     pub dead_args: Option<BTreeMap<u16, BTreeSet<usize>>>,
+    /// For private trees (`4096..=8191`) of the tree's own file that are not indexed
+    /// (kind 4): `(may_read_temps, may_write_temps)` bitmasks over `me.temps[0..8]`.
+    /// Used in behavioral mode so direct calls to private helpers only observe and havoc
+    /// temp registers that the callee (or `[0xFF; 8]` temp-argument passing) may touch.
+    pub callee_temp_effects: Option<BTreeMap<u16, (u8, u8)>>,
 }
 
 impl LiveContext {
@@ -200,6 +205,16 @@ impl LiveContext {
                 .and_then(|arities| arities.get(&id))
                 == Some(&0)
     }
+
+    /// `(may_read_temps, may_write_temps)` for a direct call from private tree `tree`
+    /// to a private (`4096..=8191`) or trusted global/semi-global (`256..4096` / `8192..`)
+    /// callee whose effects were supplied in `self.callee_temp_effects`.
+    pub(crate) fn callee_temp_effects(&self, tree: u16, callee: u16) -> Option<(u8, u8)> {
+        if !(4096..=8191).contains(&tree) || callee < 256 {
+            return None;
+        }
+        self.callee_temp_effects.as_ref()?.get(&callee).copied()
+    }
 }
 
 /// Whether node `opcode` with `ops` sets the running object's last branch result before
@@ -261,6 +276,7 @@ impl Default for LiveContext {
             param_domains: ParamDomains::new(),
             text_locals: None,
             last_result_overwriters: None,
+            callee_temp_effects: None,
         }
     }
 }
@@ -312,6 +328,20 @@ pub struct LiveOptions {
     /// (`verify-equiv --ignore-fault-scratch-pointer`) is an assumption that nothing
     /// reads it after a fault, which the CLI prints.
     pub observe_fault_scratch_pointer: bool,
+    /// Bitmask of `me.temps[0..8]` (bit `k` = `temp[k]`) observed on normal exit
+    /// (`Exit::True | Exit::False`) in behavioral mode (`behavioral == true`).
+    ///
+    /// Defaults to `0xFF` (observe all 8 temps). Strict mode (`behavioral == false`)
+    /// ignores this mask and always observes all 8 temps; fault exits always observe
+    /// all 8 temps in both modes.
+    pub live_out_temps: u8,
+    /// In behavioral mode (`behavioral == true`), allow an argument-less tree (`args == 0`)
+    /// to transition between `locals == 0` and `locals > 0` when the caller has proven the
+    /// tree is NOT `Callback::Main` (`OBJD`/`OBJf` slot 1). `Create New Object Instance`
+    /// flags `0x02`/`0x10` only write the newly created object's bottom frame (`Main`,
+    /// `sims-vm/src/factory.rs:532`, `create.rs:560`, `:588`), so non-`Main` trees cannot be
+    /// entered as a bottom frame. Defaults to `false`; strict mode always ignores this flag.
+    pub allow_locals_from_zero: bool,
 }
 
 impl LiveOptions {
@@ -333,6 +363,8 @@ impl Default for LiveOptions {
             behavioral: false,
             observe_fault_last_result: true,
             observe_fault_scratch_pointer: true,
+            live_out_temps: 0xFF,
+            allow_locals_from_zero: false,
         }
     }
 }
@@ -405,6 +437,8 @@ enum Scratch {
     ArgSlot,
     /// `SCRATCH_PTR_SET_TO_NEXT`, set by Set To Next (`set_to_next.rs:117`).
     SetToNext,
+    /// `SCRATCH_PTR_SET`, set by Relationship (`relationship.rs:174`).
+    Relationship,
 }
 
 /// Reading the running object's data words `0..MY_DATA_WORDS` (scope 3) cannot fail
@@ -416,11 +450,11 @@ enum Scratch {
 /// `objects.rs:579`), co-op and placement make 128 (`coop.rs:3467`,
 /// `placement.rs:2864`); only test fixtures make fewer. Reading a `Cell::Data` is a
 /// plain array read (`memory.rs:742`).
-const MY_DATA_WORDS: i16 = 72;
+pub(super) const MY_DATA_WORDS: i16 = 72;
 
 /// The data word whose resolution wakes the object (`memory.rs:22`, `LOCKOUT`, and
 /// `memory.rs:137`): reading it stays an event.
-const MY_DATA_LOCKOUT: i16 = 25;
+pub(super) const MY_DATA_LOCKOUT: i16 = 25;
 
 /// The parameters tree `bhav` overwrites before anything can see the value its caller
 /// passed ([`LiveContext::dead_args`]). Empty for an indexed (kind 4) tree, whose entry
@@ -577,6 +611,115 @@ fn scratch_effect(opcode: u16, ops: &[u8; 8]) -> Option<Option<Scratch>> {
     }
 }
 
+/// Bitmask of `me.temps[0..8]` (bit `k` = `temp[k]`) that resolving or reading operand
+/// `(scope, idx)` in `sims-vm` (`memory.rs:398-710`) may observe.
+pub(crate) fn scope_reads_temps(scope: u8, idx: i16) -> u8 {
+    let bit_or_all = |i: i16| {
+        if (0..TEMP_COUNT).contains(&i) {
+            1u8 << (i as u8)
+        } else {
+            0xFF
+        }
+    };
+    match scope {
+        8 => bit_or_all(idx),
+        11 => 0xFF,
+        13 | 17 | 27 | 30 | 31 => bit_or_all(idx),
+        23 => 1u8 << 0,
+        33 => (1u8 << 0) | (1u8 << 1),
+        6 if idx == 34 => 0xFF,
+        _ => 0,
+    }
+}
+
+/// For built-in primitives that return `bool` directly (never yield, never run a tree or
+/// callback, and never write `me.temps`): returns `Some(read_mask)` giving the bitmask of
+/// `me.temps[0..8]` the primitive may read. Returns `None` for any primitive that may
+/// yield, run a tree, write `me.temps`, or read Global 34.
+pub(crate) fn builtin_temp_reads_no_write(opcode: u16, ops: &[u8; 8]) -> Option<u8> {
+    let no_g34 = |scope: u8, idx: i16| !(scope == 6 && idx == 34);
+    match opcode {
+        6 | 7 | 10 | 21 | 23 | 24 | 48 | 49 | 50 => Some(0),
+        15 => {
+            let scope = u8::try_from(word_i16(ops, 2)).ok()?;
+            let idx = word_i16(ops, 0);
+            no_g34(scope, idx).then(|| scope_reads_temps(scope, idx))
+        }
+        25 => {
+            let scope = match ops[0] {
+                0 => 7,
+                1 => 9,
+                2 => 25,
+                _ => ops[1],
+            };
+            let idx = word_i16(ops, 2);
+            no_g34(scope, idx).then(|| scope_reads_temps(scope, idx))
+        }
+        29 => {
+            if ops[3] & 1 != 0 {
+                Some(0)
+            } else {
+                let (s0, i0) = (ops[0], word_i16(ops, 4));
+                let (s1, i1) = (ops[1], word_i16(ops, 6));
+                (no_g34(s0, i0) && no_g34(s1, i1))
+                    .then(|| scope_reads_temps(s0, i0) | scope_reads_temps(s1, i1))
+            }
+        }
+        31 if ops[4] & 0x80 == 0 || (ops[5] == 10 && ops[7] == 0) => Some(0),
+        32 => {
+            let (scope, idx) = (ops[6], word_i16(ops, 4));
+            no_g34(scope, idx).then(|| scope_reads_temps(scope, idx))
+        }
+        37 => {
+            if ops[0] == 1 {
+                let (scope, idx) = (ops[1], word_i16(ops, 2));
+                no_g34(scope, idx).then(|| scope_reads_temps(scope, idx))
+            } else {
+                Some(0)
+            }
+        }
+        41 => Some(if (word_i16(ops, 6) as u16) & 0x1000 != 0 {
+            1
+        } else {
+            0
+        }),
+        _ => None,
+    }
+}
+
+/// Bitmask of `me.temps[0..8]` read as call arguments when a call passes `[0xFF; 8]`.
+pub(crate) fn arity_temp_mask(arity: Option<usize>) -> u8 {
+    match arity {
+        None => 0xFF,
+        Some(0) => 0,
+        Some(n) if n >= 8 => 0xFF,
+        Some(n) => ((1u16 << n) - 1) as u8,
+    }
+}
+
+/// The range operand of a symbolically modeled `RandomNumber` (opcode 8) in behavioral mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RandomRange {
+    Tracked(Val),
+    Opaque {
+        scope: u8,
+        idx: i16,
+        indirect: Option<Val>,
+    },
+}
+
+/// The source-object operand of a symbolically modeled `GetDistanceTo` (opcode 11) in
+/// behavioral mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DistanceFrom {
+    Tracked(Val),
+    Opaque {
+        scope: u8,
+        idx: i16,
+        indirect: Option<Val>,
+    },
+}
+
 // ============================================================================
 // Events and trace prefixes
 // ============================================================================
@@ -619,6 +762,33 @@ enum EventKind {
         idx: i16,
         indirect: Option<Val>,
         rhs: Val,
+    },
+    /// Behavioral-mode `RandomNumber` (opcode 8) with a safe tracked destination
+    /// (`Temp(0..8)`, `Local(0..locals)`, `Param(0..args)`, or `Attr(0..my_attr)`).
+    /// Destination-independent so `temp[k]` vs `local[m]` draws equate when live outputs match.
+    RandomDraw { range: RandomRange },
+    /// Behavioral-mode `GetDistanceTo` (opcode 11) with a valid temp destination (`0..8`).
+    /// Destination-independent so `temp[k]` vs `temp[j]` draws equate when live outputs match.
+    DistanceTo {
+        from: DistanceFrom,
+        stack_object: Val,
+    },
+    /// Behavioral-mode `Relationship` (opcode 26, read mode) with a safe tracked destination.
+    RelationshipRead {
+        column: u8,
+        direction: u8,
+        flags: u8,
+        named: Option<Val>,
+        stack_object: Val,
+    },
+    /// Behavioral-mode `Relationship` (opcode 26, write mode) with a safe tracked value.
+    RelationshipWrite {
+        column: u8,
+        direction: u8,
+        flags: u8,
+        named: Option<Val>,
+        stack_object: Val,
+        value: Val,
     },
 }
 
@@ -666,6 +836,10 @@ struct LiveEvent {
     frame: Vec<FrameVal>,
     /// The epoch the store snapshot is relative to (fixed by the history before it).
     epoch: u32,
+    /// Per-temp epochs (`temp[0..8]`) the store snapshot is relative to.
+    temp_epoch: [u32; 8],
+    /// Bitmask of `me.temps[0..8]` observed in `store` (`0xFF` in strict mode).
+    temp_mask: u8,
     store: Vec<(Cell, Val)>,
     scratch: Option<Scratch>,
     /// The thread's last branch result before a primitive (`None` inside: entry value).
@@ -1073,6 +1247,8 @@ struct Outputs {
     prefix: u32,
     /// The epoch `store` is relative to (fixed by `prefix`).
     epoch: u32,
+    /// Per-temp epochs (`temp[0..8]`) `store` is relative to (fixed by `prefix`).
+    temp_epoch: [u32; 8],
     store: Vec<(Cell, Val)>,
     scratch: Option<Scratch>,
     /// The last branch result at exit (`Some(None)`: the caller's, nothing ran).
@@ -1155,9 +1331,12 @@ struct PathState {
     pc: u8,
     /// The trace so far.
     prefix: u32,
-    /// The last point that may have written shared memory; untouched tracked cells hold
-    /// their value from then.
+    /// The last point that may have written shared memory; untouched tracked attributes
+    /// hold their value from then.
     epoch: u32,
+    /// Per-temp epochs (`temp[0..8]`); untouched `temp[k]` holds its value from
+    /// `temp_epoch[k]`.
+    temp_epoch: [u32; 8],
     params: Vec<Val>,
     locals: Vec<Val>,
     store: BTreeMap<Cell, Val>,
@@ -1186,6 +1365,7 @@ impl PathState {
             pc: self.pc,
             prefix: self.prefix,
             epoch: self.epoch,
+            temp_epoch: self.temp_epoch,
             params: self.params.clone(),
             locals: self.locals.clone(),
             store: self.store.clone(),
@@ -1309,6 +1489,7 @@ impl<'a> Explorer<'a> {
             },
             prefix: 0,
             epoch: 0,
+            temp_epoch: [0; 8],
             params,
             locals,
             store: BTreeMap::new(),
@@ -1415,8 +1596,13 @@ impl<'a> Explorer<'a> {
         exit: Exit,
         interner: &mut Interner,
     ) -> PathSummary {
-        let store = self.normalized_store(state, interner);
         let faults = !matches!(exit, Exit::True | Exit::False);
+        let exit_temp_mask = if self.opts.behavioral && !faults {
+            self.opts.live_out_temps
+        } else {
+            0xFF
+        };
+        let store = self.normalized_store_masked(state, exit_temp_mask, interner);
         // A fault leaves the faulting frame on the stack and the thread's last result
         // in the object (`interpreter.rs:809`), so a faulting path compares the whole
         // state at the faulting node, whatever the observation policy says.
@@ -1461,6 +1647,7 @@ impl<'a> Explorer<'a> {
                 fault,
                 prefix: state.prefix,
                 epoch: state.epoch,
+                temp_epoch: state.temp_epoch,
                 store,
                 scratch: if faults {
                     self.opts.observe_fault_scratch_pointer
@@ -1477,12 +1664,31 @@ impl<'a> Explorer<'a> {
         }
     }
 
-    /// The tracked cells that differ from their value at the start of the epoch.
+    /// The tracked cells that differ from their value at the start of their epoch.
     fn normalized_store(&self, state: &PathState, interner: &Interner) -> Vec<(Cell, Val)> {
+        self.normalized_store_masked(state, 0xFF, interner)
+    }
+
+    /// The tracked cells (restricting `Cell::Temp(k)` to bits set in `temp_mask`) that
+    /// differ from their value at the start of their epoch.
+    fn normalized_store_masked(
+        &self,
+        state: &PathState,
+        temp_mask: u8,
+        interner: &Interner,
+    ) -> Vec<(Cell, Val)> {
         state
             .store
             .iter()
-            .filter(|&(&cell, &val)| interner.lookup(&SymKey::Cell(state.epoch, cell)) != Some(val))
+            .filter(|&(&cell, &val)| match cell {
+                Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
+                    (temp_mask & (1u8 << (i as u8))) != 0
+                        && interner.lookup(&SymKey::Cell(state.temp_epoch[i as usize], cell))
+                            != Some(val)
+                }
+                Cell::Temp(_) => false,
+                Cell::Attr(_) => interner.lookup(&SymKey::Cell(state.epoch, cell)) != Some(val),
+            })
             .map(|(&c, &v)| (c, v))
             .collect()
     }
@@ -1611,51 +1817,59 @@ impl<'a> Explorer<'a> {
             Loc::Local(i) => state.locals[i],
             Loc::Tracked(cell) => match state.store.get(&cell) {
                 Some(&v) => v,
-                None => interner.sym(SymKey::Cell(state.epoch, cell)),
+                None => {
+                    let ep = match cell {
+                        Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
+                            state.temp_epoch[i as usize]
+                        }
+                        _ => state.epoch,
+                    };
+                    interner.sym(SymKey::Cell(ep, cell))
+                }
             },
             Loc::Trap(_) | Loc::Opaque(_) => return None,
         })
     }
 
-    fn snapshot(
+    fn snapshot_with(
         &self,
         state: &PathState,
+        temp_mask: u8,
         interner: &Interner,
     ) -> (Vec<(Cell, Val)>, Option<Scratch>) {
         (
-            self.normalized_store(state, interner),
+            self.normalized_store_masked(state, temp_mask, interner),
             self.opts.observe_scratch_pointer.then_some(state.scratch),
         )
     }
 
-    /// Records an event and returns the prefix after it.
-    fn record(
-        &self,
-        state: &PathState,
-        kind: EventKind,
-        frame: Vec<FrameVal>,
-        last_result: Option<Option<bool>>,
-        interner: &mut Interner,
-    ) -> u32 {
-        self.record_with(state, kind, frame, last_result, true, interner)
-    }
-
-    /// [`Self::record`], leaving the scratch-pointer state out unless `scratch_observed`.
-    fn record_with(
+    /// Records an event and returns the prefix after it, leaving the scratch-pointer
+    /// state out unless `scratch_observed` and restricting temp snapshots to `temp_mask`
+    /// in behavioral mode (`0xFF` in strict).
+    #[allow(clippy::too_many_arguments)]
+    fn record_with_temps(
         &self,
         state: &PathState,
         kind: EventKind,
         frame: Vec<FrameVal>,
         last_result: Option<Option<bool>>,
         scratch_observed: bool,
+        temp_mask: u8,
         interner: &mut Interner,
     ) -> u32 {
-        let (store, scratch) = self.snapshot(state, interner);
+        let effective_mask = if self.opts.behavioral {
+            temp_mask
+        } else {
+            0xFF
+        };
+        let (store, scratch) = self.snapshot_with(state, effective_mask, interner);
         let scratch = scratch.filter(|_| scratch_observed);
         let event = LiveEvent {
             kind,
             frame,
             epoch: state.epoch,
+            temp_epoch: state.temp_epoch,
+            temp_mask: effective_mask,
             store,
             scratch,
             last_result,
@@ -1700,8 +1914,10 @@ impl<'a> Explorer<'a> {
         };
         // A read observes no scratch-pointer state: only an `Expression` or `UI Effect`
         // reading Global 34 does (`scratch_effect`), and Global 34 is refused. When it
-        // faults, the state at the fault is compared at that exit.
-        let prefix = self.record_with(
+        // faults, the state at the fault is compared at that exit. In behavioral mode,
+        // an opaque read observes only the temps its scope may read (`scope_reads_temps`),
+        // and never havocs any temp.
+        let prefix = self.record_with_temps(
             state,
             EventKind::Read {
                 scope,
@@ -1711,6 +1927,7 @@ impl<'a> Explorer<'a> {
             Vec::new(),
             None,
             false,
+            scope_reads_temps(scope, idx),
             interner,
         );
         state.prefix = prefix;
@@ -1758,7 +1975,7 @@ impl<'a> Explorer<'a> {
         if let Loc::Local(i) = loc
             && state.unwritten[i]
         {
-            let prefix = self.record_with(
+            let prefix = self.record_with_temps(
                 state,
                 EventKind::Read {
                     scope,
@@ -1768,6 +1985,7 @@ impl<'a> Explorer<'a> {
                 Vec::new(),
                 None,
                 false,
+                0,
                 interner,
             );
             state.prefix = prefix;
@@ -1793,8 +2011,32 @@ impl<'a> Explorer<'a> {
     /// pointer are whatever the event left.
     fn havoc_shared(state: &mut PathState) {
         state.epoch = state.prefix;
+        state.temp_epoch = [state.prefix; 8];
         state.store.clear();
         state.scratch = Scratch::Inherited;
+    }
+
+    /// After an event that may write shared memory (attributes, stack object, etc.) and
+    /// only the temp registers whose bits are set in `temp_havoc_mask`: preserves every
+    /// untouched `Cell::Temp(k)` and its `temp_epoch[k]`.
+    fn havoc_with_temp_mask(state: &mut PathState, temp_havoc_mask: u8) {
+        if temp_havoc_mask == 0xFF {
+            Self::havoc_shared(state);
+            return;
+        }
+        state.epoch = state.prefix;
+        state.scratch = Scratch::Inherited;
+        state.store.retain(|&cell, _| match cell {
+            Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
+                (temp_havoc_mask & (1u8 << (i as u8))) == 0
+            }
+            _ => false,
+        });
+        for k in 0..8usize {
+            if (temp_havoc_mask & (1u8 << (k as u8))) != 0 {
+                state.temp_epoch[k] = state.prefix;
+            }
+        }
     }
 
     /// After an opaque `Expression` write to `scope`: advances the shared epoch and
@@ -1812,7 +2054,7 @@ impl<'a> Explorer<'a> {
     /// - `Global` (`6`, where global 3 runs `PLACED` in co-op mode) and any other scope
     ///   fall back to [`Self::havoc_shared`].
     ///
-    /// Entries equal to the previous epoch's value are dropped before `epoch` advances
+    /// Entries equal to their previous epoch's value are dropped before `epoch` advances
     /// so an untouched cell never keeps an older epoch's symbol in `store`.
     fn havoc_after_write(state: &mut PathState, scope: u8, interner: &Interner) {
         let keep_temps = matches!(
@@ -1828,14 +2070,21 @@ impl<'a> Explorer<'a> {
             return;
         }
         let old_epoch = state.epoch;
-        state.store.retain(|&cell, &mut val| {
-            let keep = match cell {
-                Cell::Temp(_) => keep_temps,
-                Cell::Attr(_) => keep_attrs,
-            };
-            keep && interner.lookup(&SymKey::Cell(old_epoch, cell)) != Some(val)
+        state.store.retain(|&cell, &mut val| match cell {
+            Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
+                keep_temps
+                    && interner.lookup(&SymKey::Cell(state.temp_epoch[i as usize], cell))
+                        != Some(val)
+            }
+            Cell::Temp(_) => false,
+            Cell::Attr(_) => {
+                keep_attrs && interner.lookup(&SymKey::Cell(old_epoch, cell)) != Some(val)
+            }
         });
         state.epoch = state.prefix;
+        if !keep_temps {
+            state.temp_epoch = [state.prefix; 8];
+        }
         state.scratch = Scratch::Inherited;
     }
 
@@ -1982,7 +2231,32 @@ impl<'a> Explorer<'a> {
 
         // Writes to memory the checker does not track are events.
         if let Loc::Opaque(indirect) = lhs_loc {
-            let prefix = self.record(
+            let write_keep_temps = matches!(
+                lhs_scope,
+                1 | 3
+                    | 4
+                    | 10
+                    | 12
+                    | 14
+                    | 15
+                    | 17
+                    | 18
+                    | 19
+                    | 22
+                    | 27
+                    | 28
+                    | 29
+                    | 30
+                    | 31
+                    | 36
+                    | 37
+            );
+            let write_temp_mask = if write_keep_temps {
+                scope_reads_temps(lhs_scope, lhs_idx)
+            } else {
+                0xFF
+            };
+            let prefix = self.record_with_temps(
                 &state,
                 EventKind::Write {
                     op,
@@ -1997,6 +2271,8 @@ impl<'a> Explorer<'a> {
                 // person and runs PLACED on them (`memory.rs:846`,
                 // `overwrites_last_result_first`). So it records the last result.
                 (self.opts.observe_last_result && lhs_scope == 6).then_some(state.last_result),
+                true,
+                write_temp_mask,
                 interner,
             );
             state.prefix = prefix;
@@ -2136,6 +2412,336 @@ impl<'a> Explorer<'a> {
     // Primitives and subroutine calls
     // ------------------------------------------------------------------------
 
+    /// Resolves a safe, never-faulting, no-callback writable destination (`Temp(0..8)`,
+    /// `Local(0..locals)`, `Param(0..args)`, or `Attr(0..my_attribute_count)`).
+    fn safe_tracked_dst(&self, scope: u8, idx: i16) -> Option<Loc> {
+        let in_range = |count: usize| idx >= 0 && (idx as usize) < count;
+        match scope {
+            8 if (0..TEMP_COUNT).contains(&idx) => Some(Loc::Tracked(Cell::Temp(idx))),
+            25 if in_range(self.locals) => Some(Loc::Local(idx as usize)),
+            9 if in_range(self.args) => Some(Loc::Param(idx as usize)),
+            0 if in_range(self.ctx.my_attribute_count) => Some(Loc::Tracked(Cell::Attr(idx))),
+            _ => None,
+        }
+    }
+
+    /// Resolves a safe, never-faulting readable value for behavioral primitive modeling
+    /// (excluding unwritten locals, traps, Global 34, and opaque scopes).
+    fn safe_tracked_read(
+        &self,
+        state: &PathState,
+        scope: u8,
+        idx: i16,
+        interner: &mut Interner,
+    ) -> Result<Option<Val>, String> {
+        if scope == 10 && idx == 0 {
+            return Ok(Some(interner.sym(SymKey::StackObject(state.epoch))));
+        }
+        if scope == 3 && (0..MY_DATA_WORDS).contains(&idx) && idx != MY_DATA_LOCKOUT {
+            return Ok(Some(interner.sym(SymKey::MyData(state.prefix, idx))));
+        }
+        let loc = self.locate(state, scope, idx)?;
+        if let Loc::Local(i) = loc
+            && state.unwritten[i]
+        {
+            return Ok(None);
+        }
+        Ok(self.tracked(state, loc, interner))
+    }
+
+    /// Behavioral-mode symbolic model of `RandomNumber` (opcode 8, `random.rs`) when its
+    /// destination is a safe tracked cell (`Temp`, `Local`, `Param`, or `Attr`).
+    /// Returns `Ok(None)` to fall back to the generic primitive handler.
+    fn try_behavioral_random(
+        &self,
+        mut state: PathState,
+        ins: &Instruction,
+        ops: &[u8; 8],
+        interner: &mut Interner,
+    ) -> Result<Option<Vec<Step>>, String> {
+        if !self.opts.behavioral {
+            return Ok(None);
+        }
+        let dst_idx = word_i16(ops, 0);
+        let Ok(dst_scope) = u8::try_from(u16::from_le_bytes([ops[2], ops[3]])) else {
+            return Ok(None);
+        };
+        let Some(dst_loc) = self.safe_tracked_dst(dst_scope, dst_idx) else {
+            return Ok(None);
+        };
+        let rng_idx = word_i16(ops, 4);
+        let Ok(rng_scope) = u8::try_from(u16::from_le_bytes([ops[6], ops[7]])) else {
+            return Ok(None);
+        };
+        // Global 34 / scope 22 aliasing is already rejected before this helper runs.
+        let (range, temp_mask) =
+            if let Some(val) = self.safe_tracked_read(&state, rng_scope, rng_idx, interner)? {
+                (RandomRange::Tracked(val), 0u8)
+            } else {
+                match self.locate(&state, rng_scope, rng_idx)? {
+                    Loc::Opaque(indirect) => (
+                        RandomRange::Opaque {
+                            scope: rng_scope,
+                            idx: rng_idx,
+                            indirect,
+                        },
+                        scope_reads_temps(rng_scope, rng_idx),
+                    ),
+                    _ => return Ok(None),
+                }
+            };
+        // `random.rs:22` sets the scratch pointer before resolving destination or range.
+        state.scratch = Scratch::ArgSlot;
+        let last_result = (self.opts.observe_last_result
+            && (self.opts.observe_fault_last_result
+                || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
+        .then_some(state.last_result);
+        let prefix = self.record_with_temps(
+            &state,
+            EventKind::RandomDraw { range },
+            Vec::new(),
+            last_result,
+            false,
+            temp_mask,
+            interner,
+        );
+        state.prefix = prefix;
+        if let Some(at) = state.at.as_mut() {
+            at.event = Some(prefix);
+        }
+        if self.stop_at_primitive {
+            return Ok(Some(vec![self.finish(
+                state,
+                Exit::PrimitiveFault,
+                interner,
+            )]));
+        }
+        let mut out = Vec::new();
+        let faults = interner.prefix(PrefixNode::Fault(prefix));
+        out.push(self.finish_branch(
+            &state,
+            (Atom::Outcome(faults), true),
+            None,
+            Exit::PrimitiveFault,
+            interner,
+        ));
+        state.cond.push((Atom::Outcome(faults), false));
+        // `random.rs` never takes its false branch: on success it stores `Drawn(prefix)`
+        // into `dst_loc` alone and leaves every other cell untouched.
+        let drawn = interner.sym(SymKey::Drawn(state.prefix));
+        self.write(&mut state, dst_loc, drawn);
+        state.last_result = Some(true);
+        state.pc = ins.on_true;
+        out.push(Step::Continue(state));
+        Ok(Some(out))
+    }
+
+    /// Behavioral-mode symbolic model of `GetDistanceTo` (opcode 11, `distance.rs`) when
+    /// its destination temp index is in `0..8`.
+    fn try_behavioral_distance(
+        &self,
+        mut state: PathState,
+        ins: &Instruction,
+        ops: &[u8; 8],
+        interner: &mut Interner,
+    ) -> Result<Option<Vec<Step>>, String> {
+        if !self.opts.behavioral {
+            return Ok(None);
+        }
+        let temp_idx = word_i16(ops, 0);
+        if !(0..TEMP_COUNT).contains(&temp_idx) {
+            return Ok(None);
+        }
+        let (from_scope, from_idx) = if ops[2] & 1 != 0 {
+            (ops[3], word_i16(ops, 4))
+        } else {
+            (3, 11)
+        };
+        if from_scope == 6 && from_idx == 34 {
+            return Err("GetDistanceTo with Global 34 is not modeled".to_owned());
+        }
+        let (from, temp_mask) =
+            if let Some(val) = self.safe_tracked_read(&state, from_scope, from_idx, interner)? {
+                (DistanceFrom::Tracked(val), 0u8)
+            } else {
+                match self.locate(&state, from_scope, from_idx)? {
+                    Loc::Opaque(indirect) => (
+                        DistanceFrom::Opaque {
+                            scope: from_scope,
+                            idx: from_idx,
+                            indirect,
+                        },
+                        scope_reads_temps(from_scope, from_idx),
+                    ),
+                    _ => return Ok(None),
+                }
+            };
+        let stack_object = interner.sym(SymKey::StackObject(state.epoch));
+        let last_result = (self.opts.observe_last_result
+            && (self.opts.observe_fault_last_result
+                || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
+        .then_some(state.last_result);
+        let prefix = self.record_with_temps(
+            &state,
+            EventKind::DistanceTo { from, stack_object },
+            Vec::new(),
+            last_result,
+            false,
+            temp_mask,
+            interner,
+        );
+        state.prefix = prefix;
+        if let Some(at) = state.at.as_mut() {
+            at.event = Some(prefix);
+        }
+        if self.stop_at_primitive {
+            return Ok(Some(vec![self.finish(
+                state,
+                Exit::PrimitiveFault,
+                interner,
+            )]));
+        }
+        let mut out = Vec::new();
+        let faults = interner.prefix(PrefixNode::Fault(prefix));
+        out.push(self.finish_branch(
+            &state,
+            (Atom::Outcome(faults), true),
+            None,
+            Exit::PrimitiveFault,
+            interner,
+        ));
+        state.cond.push((Atom::Outcome(faults), false));
+        let dist = interner.sym(SymKey::EventValue(state.prefix));
+        state.store.insert(Cell::Temp(temp_idx), dist);
+        state.last_result = Some(true);
+        state.pc = ins.on_true;
+        out.push(Step::Continue(state));
+        Ok(Some(out))
+    }
+
+    /// Behavioral-mode symbolic model of `Relationship` (opcode 26, `relationship.rs`)
+    /// when its value/destination operand (and optional direction-2/3 local) are safe and
+    /// tracked.
+    fn try_behavioral_relationship(
+        &self,
+        mut state: PathState,
+        ins: &Instruction,
+        ops: &[u8; 8],
+        interner: &mut Interner,
+    ) -> Result<Option<Vec<Step>>, String> {
+        if !self.opts.behavioral {
+            return Ok(None);
+        }
+        let column = ops[0];
+        let direction = ops[1];
+        let flags = ops[2];
+        let writing = (flags & 4) != 0;
+        let fail_if_missing = (flags & 1) != 0;
+        let named = if matches!(direction, 2 | 3) {
+            let local = usize::from(ops[3]);
+            if local >= self.locals || state.unwritten[local] {
+                return Ok(None);
+            }
+            Some(state.locals[local])
+        } else {
+            None
+        };
+        let val_scope = ops[4];
+        let val_idx = word_i16(ops, 6);
+        let stack_object = interner.sym(SymKey::StackObject(state.epoch));
+        let (kind, dst_loc) = if writing {
+            let Some(value) = self.safe_tracked_read(&state, val_scope, val_idx, interner)? else {
+                return Ok(None);
+            };
+            (
+                EventKind::RelationshipWrite {
+                    column,
+                    direction,
+                    flags,
+                    named,
+                    stack_object,
+                    value,
+                },
+                None,
+            )
+        } else {
+            let Some(dst) = self.safe_tracked_dst(val_scope, val_idx) else {
+                return Ok(None);
+            };
+            (
+                EventKind::RelationshipRead {
+                    column,
+                    direction,
+                    flags,
+                    named,
+                    stack_object,
+                },
+                Some(dst),
+            )
+        };
+        let last_result = (self.opts.observe_last_result && self.opts.observe_fault_last_result)
+            .then_some(state.last_result);
+        // `relationship.rs` never reads `scratch_ptr` (our operand is never Global 34)
+        // and never reads `me.temps` beyond the already-evaluated `value` above.
+        let prefix =
+            self.record_with_temps(&state, kind, Vec::new(), last_result, false, 0, interner);
+        state.prefix = prefix;
+        if let Some(at) = state.at.as_mut() {
+            at.event = Some(prefix);
+        }
+        if self.stop_at_primitive {
+            return Ok(Some(vec![self.finish(
+                state,
+                Exit::PrimitiveFault,
+                interner,
+            )]));
+        }
+        let mut out = Vec::new();
+        let faults = interner.prefix(PrefixNode::Fault(prefix));
+        // Because the value/dst operand is guaranteed safe and never faults, any fault
+        // happens before `relationship.rs:173` sets `SCRATCH_PTR_SET`.
+        out.push(self.finish_branch(
+            &state,
+            (Atom::Outcome(faults), true),
+            None,
+            Exit::PrimitiveFault,
+            interner,
+        ));
+        state.cond.push((Atom::Outcome(faults), false));
+
+        if fail_if_missing {
+            let mut s_true = state.fork();
+            s_true.prefix = interner.prefix(PrefixNode::Branch(prefix, true));
+            s_true.cond.push((Atom::Outcome(prefix), true));
+            s_true.scratch = Scratch::Relationship;
+            if let Some(dst) = dst_loc {
+                let v = interner.sym(SymKey::EventValue(s_true.prefix));
+                self.write(&mut s_true, dst, v);
+            }
+            s_true.last_result = Some(true);
+            s_true.pc = ins.on_true;
+            out.push(Step::Continue(s_true));
+
+            // False branch returns at `relationship.rs:162` before touching scratch or dst.
+            let mut s_false = state;
+            s_false.prefix = interner.prefix(PrefixNode::Branch(prefix, false));
+            s_false.cond.push((Atom::Outcome(prefix), false));
+            s_false.last_result = Some(false);
+            s_false.pc = ins.on_false;
+            out.push(Step::Continue(s_false));
+        } else {
+            state.scratch = Scratch::Relationship;
+            if let Some(dst) = dst_loc {
+                let v = interner.sym(SymKey::EventValue(state.prefix));
+                self.write(&mut state, dst, v);
+            }
+            state.last_result = Some(true);
+            state.pc = ins.on_true;
+            out.push(Step::Continue(state));
+        }
+        Ok(Some(out))
+    }
+
     fn primitive(
         &self,
         mut state: PathState,
@@ -2155,6 +2761,25 @@ impl<'a> Explorer<'a> {
                     return Err(
                         "Random with Global 34 / scope 22 aliasing is not modeled".to_owned()
                     );
+                }
+                if let Some(steps) =
+                    self.try_behavioral_random(state.clone(), ins, ops, interner)?
+                {
+                    return Ok(steps);
+                }
+            }
+            11 => {
+                if let Some(steps) =
+                    self.try_behavioral_distance(state.clone(), ins, ops, interner)?
+                {
+                    return Ok(steps);
+                }
+            }
+            26 => {
+                if let Some(steps) =
+                    self.try_behavioral_relationship(state.clone(), ins, ops, interner)?
+                {
+                    return Ok(steps);
                 }
             }
             12 => {
@@ -2307,7 +2932,34 @@ impl<'a> Explorer<'a> {
             state.scratch = set;
         }
 
-        let prefix = self.record_with(
+        // In behavioral mode, built-in primitives that never yield, run trees, or write
+        // `me.temps` (`builtin_temp_reads_no_write`) and direct private callees with
+        // known `(may_read, may_write)` temp effects (`callee_temp_effects`) only observe
+        // and havoc the temps they may touch.
+        let (prim_temp_mask, prim_temp_havoc) = if self.opts.behavioral {
+            if ins.opcode < 256 {
+                match builtin_temp_reads_no_write(ins.opcode, ops) {
+                    Some(read_mask) => (read_mask, 0u8),
+                    None => (0xFF, 0xFF),
+                }
+            } else if let Some((may_read, may_write)) =
+                self.ctx.callee_temp_effects(self.bhav.id, ins.opcode)
+            {
+                let arg_temps = if *ops == [0xFF; 8] {
+                    arity_temp_mask(callee_arity)
+                } else {
+                    0
+                };
+                let touched = may_read | may_write | arg_temps;
+                (touched, touched)
+            } else {
+                (0xFF, 0xFF)
+            }
+        } else {
+            (0xFF, 0xFF)
+        };
+
+        let prefix = self.record_with_temps(
             &state,
             EventKind::Primitive {
                 // The behavioral relation observes neither the node a yield leaves the
@@ -2349,6 +3001,7 @@ impl<'a> Explorer<'a> {
                     || !self.ctx.overwrites_last_result(self.bhav.id, ins)))
             .then_some(state.last_result),
             scratch_effect.is_none(),
+            prim_temp_mask,
             interner,
         );
         state.prefix = prefix;
@@ -2420,7 +3073,7 @@ impl<'a> Explorer<'a> {
                 }
             }
             let scratch = s.scratch;
-            Self::havoc_shared(&mut s);
+            Self::havoc_with_temp_mask(&mut s, prim_temp_havoc);
             if scratch_effect.is_some() {
                 s.scratch = scratch;
             }
@@ -2708,6 +3361,7 @@ impl Explorer<'_> {
             pc: if side_b { ps.pc.1 } else { ps.pc.0 },
             prefix: root,
             epoch: root,
+            temp_epoch: [root; 8],
             params,
             locals,
             store,
@@ -2759,7 +3413,15 @@ fn abstraction(
         for &cell in &cells {
             let v = match store.iter().find(|&&(c, _)| c == cell) {
                 Some(&(_, v)) => v,
-                None => interner.sym(SymKey::Cell(state.epoch, cell)),
+                None => {
+                    let ep = match cell {
+                        Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => {
+                            state.temp_epoch[i as usize]
+                        }
+                        _ => state.epoch,
+                    };
+                    interner.sym(SymKey::Cell(ep, cell))
+                }
             };
             raw.push(v);
         }
@@ -3011,7 +3673,10 @@ fn check_as_written(
     // is compared, so check them up front, on the counts the VM uses (the format caps
     // them and the local count is a byte), not the header's.
     let ((args_a, locals_a), (args_b, locals_b)) = (frame_dims(a), frame_dims(b));
-    if args_a != args_b || (args_a == 0 && (locals_a == 0) != (locals_b == 0)) {
+    let locals_zero_mismatch = args_a == 0
+        && (locals_a == 0) != (locals_b == 0)
+        && !(opts.behavioral && opts.allow_locals_from_zero);
+    if args_a != args_b || locals_zero_mismatch {
         return EquivResult::Inconclusive {
             reason: format!(
                 "the trees' frames differ in shape ({args_a} arguments and {locals_a} locals \
@@ -3632,8 +4297,21 @@ fn decisive_difference(
             // `route_slot` resolves.
             if (oa, na, ia, ua, ca, ga, fa) != (ob, nb, ib, ub, cb, gb, fb)
                 || *oa != 45
-                || (ea.epoch, &ea.store, ea.scratch, ea.last_result)
-                    != (eb.epoch, &eb.store, eb.scratch, eb.last_result)
+                || (
+                    ea.epoch,
+                    ea.temp_epoch,
+                    ea.temp_mask,
+                    &ea.store,
+                    ea.scratch,
+                    ea.last_result,
+                ) != (
+                    eb.epoch,
+                    eb.temp_epoch,
+                    eb.temp_mask,
+                    &eb.store,
+                    eb.scratch,
+                    eb.last_result,
+                )
             {
                 continue;
             }
@@ -3811,7 +4489,15 @@ fn first_difference_inner(
     if let Some(d) = last_result_difference("at exit", a.last_result, b.last_result) {
         return d;
     }
-    if let Some(d) = store_difference("final", &a.store, &b.store, a.epoch, cond, interner) {
+    if let Some(d) = store_difference(
+        "final",
+        &a.store,
+        &b.store,
+        a.epoch,
+        &a.temp_epoch,
+        cond,
+        interner,
+    ) {
         return d;
     }
     // What the frame leaves behind shows only if a later frame reads a local before
@@ -3882,6 +4568,7 @@ fn store_difference(
     a: &[(Cell, Val)],
     b: &[(Cell, Val)],
     epoch: u32,
+    temp_epoch: &[u32; 8],
     cond: &[(Atom, bool)],
     interner: &Interner,
 ) -> Option<Difference> {
@@ -3893,11 +4580,15 @@ fn store_difference(
         if x == y {
             continue;
         }
+        let cell_epoch = match cell {
+            Cell::Temp(i) if (0..TEMP_COUNT).contains(&i) => temp_epoch[i as usize],
+            _ => epoch,
+        };
         let name = match cell {
             Cell::Temp(i) => format!("{when} temp[{i}]"),
             Cell::Attr(i) => format!("{when} my.attr[{i}]"),
         };
-        let untouched = || format!("unchanged since epoch {epoch}");
+        let untouched = || format!("unchanged since epoch {cell_epoch}");
         let (dx, dy) = (
             x.map_or_else(untouched, |&v| interner.describe(v)),
             y.map_or_else(untouched, |&v| interner.describe(v)),
@@ -3908,9 +4599,9 @@ fn store_difference(
         let decided = match (x, y) {
             (Some(&x), Some(&y)) => can_differ(x, y, cond, interner),
             (Some(&v), None) | (None, Some(&v)) => {
-                match interner.lookup(&SymKey::Cell(epoch, cell)) {
+                match interner.lookup(&SymKey::Cell(cell_epoch, cell)) {
                     Some(old) => can_differ(v, old, cond, interner),
-                    None if epoch == 0
+                    None if cell_epoch == 0
                         && (matches!(v, Val::Const(_)) || interner.is_input_val(v)) =>
                     {
                         Some(true)
@@ -4102,6 +4793,7 @@ fn event_difference(
         &a.store,
         &b.store,
         a.epoch,
+        &a.temp_epoch,
         cond,
         interner,
     ) {
@@ -4183,7 +4875,11 @@ fn is_primitive(node: &&PrefixNode) -> bool {
         PrefixNode::Event(
             _,
             LiveEvent {
-                kind: EventKind::Primitive { .. },
+                kind: EventKind::Primitive { .. }
+                    | EventKind::RandomDraw { .. }
+                    | EventKind::DistanceTo { .. }
+                    | EventKind::RelationshipRead { .. }
+                    | EventKind::RelationshipWrite { .. },
                 ..
             }
         )
@@ -4258,6 +4954,51 @@ fn same_shape(a: &EventKind, b: &EventKind) -> bool {
                 ..
             },
         ) => oa == ob && sa == sb && ia == ib,
+        (EventKind::RandomDraw { range: ra }, EventKind::RandomDraw { range: rb }) => ra == rb,
+        (
+            EventKind::DistanceTo {
+                from: fa,
+                stack_object: sa,
+            },
+            EventKind::DistanceTo {
+                from: fb,
+                stack_object: sb,
+            },
+        ) => fa == fb && sa == sb,
+        (
+            EventKind::RelationshipRead {
+                column: ca,
+                direction: da,
+                flags: fa,
+                named: na,
+                stack_object: sa,
+            },
+            EventKind::RelationshipRead {
+                column: cb,
+                direction: db,
+                flags: fb,
+                named: nb,
+                stack_object: sb,
+            },
+        ) => (ca, da, fa, na, sa) == (cb, db, fb, nb, sb),
+        (
+            EventKind::RelationshipWrite {
+                column: ca,
+                direction: da,
+                flags: fa,
+                named: na,
+                stack_object: sa,
+                value: va,
+            },
+            EventKind::RelationshipWrite {
+                column: cb,
+                direction: db,
+                flags: fb,
+                named: nb,
+                stack_object: sb,
+                value: vb,
+            },
+        ) => (ca, da, fa, na, sa, va) == (cb, db, fb, nb, sb, vb),
         _ => false,
     }
 }
@@ -4279,6 +5020,34 @@ fn describe_kind(kind: &EventKind, interner: &Interner) -> String {
             None => format!("read scope {scope}[{idx}]"),
         },
         EventKind::Write { op, scope, idx, .. } => format!("write op{op} scope {scope}[{idx}]"),
+        EventKind::RandomDraw { range } => match range {
+            RandomRange::Tracked(v) => format!("random({})", interner.describe(*v)),
+            RandomRange::Opaque { scope, idx, .. } => {
+                format!("random(scope {scope}[{idx}])")
+            }
+        },
+        EventKind::DistanceTo { from, .. } => match from {
+            DistanceFrom::Tracked(v) => format!("distance_to({})", interner.describe(*v)),
+            DistanceFrom::Opaque { scope, idx, .. } => {
+                format!("distance_to(scope {scope}[{idx}])")
+            }
+        },
+        EventKind::RelationshipRead {
+            column,
+            direction,
+            flags,
+            ..
+        } => format!("relationship_read(col={column}, dir={direction}, flags={flags:#x})"),
+        EventKind::RelationshipWrite {
+            column,
+            direction,
+            flags,
+            value,
+            ..
+        } => format!(
+            "relationship_write(col={column}, dir={direction}, flags={flags:#x}, val={})",
+            interner.describe(*value)
+        ),
     }
 }
 

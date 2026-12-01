@@ -11,20 +11,25 @@
 //! only, never their contents.
 
 use super::domains::{ParamDomain, ParamDomains};
-use super::live::{overwrites_last_result_first, params_written_first};
+use super::live::{
+    MY_DATA_LOCKOUT, MY_DATA_WORDS, arity_temp_mask, builtin_temp_reads_no_write,
+    overwrites_last_result_first, params_written_first, scope_reads_temps,
+};
 use super::text::TextLocals;
 use super::{
     EquivMethod, EquivOptions, EquivResult, LiveContext, LiveOptions, bhav_param_limit,
     check_bhav_equivalent_combined, context_mismatch, is_always_true_instruction,
-    reads_no_call_operands,
+    reads_no_call_operands, word_i16,
 };
 use crate::arity_catalog::vm_kept_bhavs;
 use crate::error::{Error, Result};
 use crate::ir::BhavChunk;
 use crate::lift::lift_bhav;
-use sims_formats::behavior::Behavior;
-use sims_formats::execution::constants;
-use sims_formats::iff::{Chunk, Iff};
+use crate::lower::{TARGET_ERROR, TARGET_FALSE, TARGET_TRUE};
+use sims_formats::behavior::{Behavior, InteractionTable};
+use sims_formats::execution::{ObjectFunctions, constants};
+use sims_formats::iff::{Chunk, DELETED, Iff};
+use sims_formats::strings::StringTable;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Options for [`check_iff_equivalent`].
@@ -58,6 +63,11 @@ pub struct IffEquivOptions {
     /// Empty by default. Each one applied is an [`IffEquivReport::assumptions`] line, and
     /// every verdict that depends on it holds only if it does.
     pub assume_equiv: BTreeSet<u16>,
+    /// Conservative `(may_read_temps, may_write_temps)` bitmasks over `me.temps[0..8]`
+    /// for trusted global (`256..4096`) and semi-global (`8192..`) library trees
+    /// ([`library_temp_effects_from_iff`]). Used only in behavioral mode (`live.behavioral`).
+    /// Entries for private IDs (`4096..=8191`) are ignored: those come from the file.
+    pub extra_temp_effects: BTreeMap<u16, (u8, u8)>,
 }
 
 impl Default for IffEquivOptions {
@@ -71,6 +81,7 @@ impl Default for IffEquivOptions {
             extra_argless: BTreeSet::new(),
             param_domains: ParamDomains::new(),
             assume_equiv: BTreeSet::new(),
+            extra_temp_effects: BTreeMap::new(),
         }
     }
 }
@@ -228,18 +239,53 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
     }
     // The structure check leaves the same chunks, in the same order, on both sides.
     let (trees_a, trees_b) = (lift_all(&iff_a), lift_all(&iff_b));
-    let common_dead = common_dead_args(
-        dead_args(
-            &trees_a,
-            &arities(&iff_a, &opts.extra_arities),
-            opts.live.behavioral,
-        ),
-        &dead_args(
-            &trees_b,
-            &arities(&iff_b, &opts.extra_arities),
-            opts.live.behavioral,
-        ),
+    let (arities_a, arities_b) = (
+        arities(&iff_a, &opts.extra_arities),
+        arities(&iff_b, &opts.extra_arities),
     );
+    let common_dead = common_dead_args(
+        dead_args(&trees_a, &arities_a, opts.live.behavioral),
+        &dead_args(&trees_b, &arities_b, opts.live.behavioral),
+    );
+    let lib_effects: BTreeMap<u16, (u8, u8)> = opts
+        .extra_temp_effects
+        .iter()
+        .filter(|&(&id, _)| id >= 256 && !runs_from_own_file(id))
+        .map(|(&id, &eff)| (id, eff))
+        .collect();
+    let common_temp_effects = opts.live.behavioral.then(|| {
+        let mut eff = common_callee_temp_effects(
+            &compute_callee_temp_effects(&trees_a, &arities_a, &lib_effects),
+            &compute_callee_temp_effects(&trees_b, &arities_b, &lib_effects),
+        );
+        for (&id, &e) in &lib_effects {
+            eff.insert(id, e);
+        }
+        eff
+    });
+    let live_out_by_tree: Option<BTreeMap<u16, u8>> = opts.live.behavioral.then(|| {
+        let a_map = compute_live_out_temps(
+            &iff_a,
+            &trees_a,
+            &arities_a,
+            &lib_effects,
+            opts.my_attribute_count,
+        );
+        let b_map = compute_live_out_temps(
+            &iff_b,
+            &trees_b,
+            &arities_b,
+            &lib_effects,
+            opts.my_attribute_count,
+        );
+        let mut merged = BTreeMap::new();
+        for &id in trees_a.keys().chain(trees_b.keys()) {
+            let ma = a_map.get(&id).copied().unwrap_or(0xFF);
+            let mb = b_map.get(&id).copied().unwrap_or(0xFF);
+            merged.insert(id, (ma | mb) & opts.live.live_out_temps);
+        }
+        merged
+    });
     let ctx = |iff: &Iff, trees: &BTreeMap<u16, BhavChunk>| LiveContext {
         dead_args: Some(common_dead.clone()),
         callee_arities: Some(arities(iff, &opts.extra_arities)),
@@ -249,8 +295,34 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
         param_domains: opts.param_domains.clone(),
         text_locals: Some(TextLocals::from_iff(iff)),
         last_result_overwriters: Some(last_result_overwriters(trees)),
+        callee_temp_effects: common_temp_effects.clone(),
     };
     let (ctx_a, ctx_b) = (ctx(&iff_a, &trees_a), ctx(&iff_b, &trees_b));
+    let main_trees: Option<BTreeSet<u16>> = opts
+        .live
+        .behavioral
+        .then(|| {
+            let (Some(ma), Some(mb)) = (main_callback_trees(&iff_a), main_callback_trees(&iff_b))
+            else {
+                return None;
+            };
+            Some(ma.into_iter().chain(mb).collect())
+        })
+        .flatten();
+    let tree_opts = |base: &IffEquivOptions, id: u16| -> IffEquivOptions {
+        let mut o = base.clone();
+        if o.live.behavioral {
+            if let Some(mask) = live_out_by_tree.as_ref().and_then(|m| m.get(&id).copied()) {
+                o.live.live_out_temps = mask;
+            }
+            if let Some(mains) = main_trees.as_ref()
+                && !mains.contains(&id)
+            {
+                o.live.allow_locals_from_zero = true;
+            }
+        }
+        o
+    };
     // The trees a call can reach in the file: only private ones. A call to any other ID
     // runs a library tree, which [`tree_reach`] treats as opaque.
     let ids: BTreeSet<u16> = iff_a
@@ -284,8 +356,9 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
     // back in chunk order.
     let checked = par_map(&to_check, |&(ca, cb)| {
         let mut notes = Vec::new();
+        let per_tree = tree_opts(opts, ca.id);
         let verdict = compare_bhav(
-            ca.id, ca, cb, &iff_a, &iff_b, &ctx_a, &ctx_b, opts, &mut notes,
+            ca.id, ca, cb, &iff_a, &iff_b, &ctx_a, &ctx_b, &per_tree, &mut notes,
         );
         (verdict, notes)
     });
@@ -302,6 +375,24 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
     let (assumptions, violations) =
         domain_calls(&opts.param_domains, &iff_a, &iff_b, &ctx_a, &ctx_b);
     report.assumptions = assumptions;
+    if let Some(ref masks) = live_out_by_tree {
+        for &(ca, cb) in &to_check {
+            if iff_a.data(ca) == iff_b.data(cb) {
+                continue;
+            }
+            if let Some(&mask) = masks.get(&ca.id)
+                && mask != 0xFF
+                && !ca.label.trim().is_empty()
+            {
+                report.assumptions.push(format!(
+                    "BHAV #{} dead live-out temp mask ({mask:#04x}): assumes no external \
+                     RunTreeByName, library caller, or other object's TTAB guard in an autonomy \
+                     scan reads masked-out temp registers on return",
+                    ca.id
+                ));
+            }
+        }
+    }
     if !opts.live.observe_fault_last_result {
         report.assumptions.push(
             "a path that faults is compared without the last branch result it leaves              (--ignore-fault-last-result): nothing reads it after the fault, although              play-mode recovery keeps it in the object's rebuilt frame and copies it into              a reset person's last-action flags"
@@ -332,6 +423,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
             })
             .collect();
         let rechecked = par_map(&recheck, |&(ca, cb)| {
+            let per_tree = tree_opts(&strict, ca.id);
             compare_bhav(
                 ca.id,
                 ca,
@@ -340,7 +432,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
                 &iff_b,
                 &ctx_a,
                 &ctx_b,
-                &strict,
+                &per_tree,
                 &mut Vec::new(),
             )
         });
@@ -738,7 +830,1010 @@ pub(crate) fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync)
     done.into_iter().map(|(_, r)| r).collect()
 }
 
-/// Every `BHAV` of the file that lifts, by ID.
+/// OBJD byte offsets of the 30 callback slots when no `OBJf` table exists
+/// (`sims-vm` `program.rs` `DEFINITION_CALLBACKS`).
+const DEFINITION_CALLBACKS: [usize; 30] = [
+    0x56, 0x0a, 0x5e, 0x68, 0x78, 0x2a, 0x7c, 0x64, 0x9c, 0x58, 0x94, 0x60, 0x5a, 0x6a, 0x6e, 0x22,
+    0x0c, 0x18, 0x30, 0x32, 0x34, 0x36, 0x38, 0x3a, 0x3c, 0x3e, 0x40, 0x42, 0x76, 0xa0,
+];
+
+/// Reachable nodes of a lifted [`BhavChunk`], matching [`runnable_nodes`].
+fn runnable_chunk_nodes(bhav: &BhavChunk) -> Vec<bool> {
+    const LAST_NODE: usize = 250;
+    let n = bhav.instructions.len();
+    let runnable = n.min(LAST_NODE + 1);
+    let mut runs = vec![false; n];
+    let mut stack: Vec<usize> = if bhav.kind == 4 {
+        (0..runnable).collect()
+    } else if runnable > 0 {
+        vec![0]
+    } else {
+        Vec::new()
+    };
+    while let Some(node) = stack.pop() {
+        if node >= runnable || runs[node] {
+            continue;
+        }
+        runs[node] = true;
+        let ins = &bhav.instructions[node];
+        stack.push(usize::from(ins.on_true));
+        let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+        if !always_true {
+            stack.push(usize::from(ins.on_false));
+        }
+    }
+    runs
+}
+
+/// Conservatively computes `(may_read_temps, may_write_temps)` bitmasks over
+/// `me.temps[0..8]` for every non-indexed private tree (`4096..=8191`, `kind != 4`),
+/// using `known_effects` for trusted global/semi-global library callees.
+/// Used in behavioral mode so direct calls to private/library helpers only observe and
+/// havoc temp registers that the callee may read or modify.
+pub(crate) fn compute_callee_temp_effects(
+    trees: &BTreeMap<u16, BhavChunk>,
+    arities: &BTreeMap<u16, usize>,
+    known_effects: &BTreeMap<u16, (u8, u8)>,
+) -> BTreeMap<u16, (u8, u8)> {
+    compute_temp_effects_in_range(trees, arities, known_effects, runs_from_own_file)
+}
+
+/// Conservatively computes `(may_read_temps, may_write_temps)` bitmasks for every
+/// non-indexed BHAV in a trusted global (`is_global == true`: `256..=4095`) or semi-global
+/// (`is_global == false`: `8192..=65535`) library IFF, using `known_effects` for already-
+/// analyzed libraries (e.g., globals when analyzing a semi-global file).
+///
+/// Uses the exact same chunk-selection order as `sims-vm`'s library loader ([`vm_kept_bhavs`]);
+/// any tree that fails to lift or has `kind == 4` is omitted (so callers conservatively treat
+/// it as `(0xFF, 0xFF)`).
+pub fn library_temp_effects_from_iff(
+    iff_bytes: &[u8],
+    arities: &BTreeMap<u16, usize>,
+    known_effects: &BTreeMap<u16, (u8, u8)>,
+    is_global: bool,
+) -> Result<BTreeMap<u16, (u8, u8)>> {
+    let iff = Iff::parse(iff_bytes.to_vec())?;
+    let in_range = |id: u16| {
+        if is_global {
+            (256..=4095).contains(&id)
+        } else {
+            id >= 8192
+        }
+    };
+    let kept = vm_kept_bhavs(&iff);
+    let mut trees = BTreeMap::new();
+    for c in kept.chunks {
+        if in_range(c.id)
+            && (c.flags & DELETED) == 0
+            && !kept.duplicates.contains_key(&c.id)
+            && let Ok(bhav) = lift(&iff, c)
+            && (0x8000..=0x8002).contains(&bhav.format)
+            && !bhav.instructions.is_empty()
+        {
+            trees.insert(c.id, bhav);
+        }
+    }
+    Ok(compute_temp_effects_in_range(
+        &trees,
+        arities,
+        known_effects,
+        in_range,
+    ))
+}
+
+/// Frame local count as `sims-vm` allocates it (`interpreter.rs:1770`, `verify/live.rs:frame_dims`).
+fn bhav_local_count(bhav: &BhavChunk) -> usize {
+    if bhav.format >= 0x8002 {
+        usize::from(bhav.locals & 0xFF)
+    } else {
+        0
+    }
+}
+
+/// Frame parameter count as `sims-vm` allocates it (`interpreter.rs:1770`, `verify/live.rs:frame_dims`).
+fn bhav_arg_count(bhav: &BhavChunk) -> usize {
+    if bhav.format >= 0x8001 {
+        usize::from(bhav.args)
+    } else {
+        0
+    }
+}
+
+/// Forward must-analysis: for each node `pc` in `bhav`, returns the bitmask of local
+/// slots `0..min(locals, 32)` that are definitely written on every path reaching `pc`
+/// before `pc` executes. Reading a local in this bitmask cannot fault in `check_local`
+/// (`sims-vm/src/memory.rs:774`).
+fn compute_def_locals(bhav: &BhavChunk, runs: &[bool]) -> Vec<u32> {
+    let n = bhav.instructions.len();
+    let locals = bhav_local_count(bhav).min(32);
+    if n == 0 || locals == 0 {
+        return vec![0u32; n];
+    }
+    let mut in_mask: Vec<Option<u32>> = vec![None; n];
+    in_mask[0] = Some(0);
+    loop {
+        let mut changed = false;
+        for pc in 0..n {
+            if !runs[pc] {
+                continue;
+            }
+            let Some(cur) = in_mask[pc] else {
+                continue;
+            };
+            let ins = &bhav.instructions[pc];
+            let ops = &ins.operands;
+            let written_bit = match ins.opcode {
+                2 if matches!(ops[5], 5 | 20) && ops[6] == 25 => {
+                    let idx = word_i16(ops, 0);
+                    if idx >= 0 && (idx as usize) < locals {
+                        1u32 << (idx as u32)
+                    } else {
+                        0
+                    }
+                }
+                8 => {
+                    let dst_idx = word_i16(ops, 0);
+                    let dst_scope = u16::from_le_bytes([ops[2], ops[3]]);
+                    if dst_scope == 25 && dst_idx >= 0 && (dst_idx as usize) < locals {
+                        1u32 << (dst_idx as u32)
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            };
+            let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+            let mut prop = |target: u8, out: u32| {
+                let t = usize::from(target);
+                if t < n && runs[t] {
+                    let next = match in_mask[t] {
+                        None => out,
+                        Some(prev) => prev & out,
+                    };
+                    if in_mask[t] != Some(next) {
+                        in_mask[t] = Some(next);
+                        changed = true;
+                    }
+                }
+            };
+            prop(ins.on_true, cur | written_bit);
+            if !always_true {
+                prop(ins.on_false, cur);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    in_mask.into_iter().map(|m| m.unwrap_or(0)).collect()
+}
+
+/// Whether reading `(scope, idx)` inside `bhav` is guaranteed never to fault or trigger
+/// a callback (`sims-vm/src/memory.rs`) under behavioral mode, assuming `me` has at least
+/// `my_attribute_count` attributes and locals in `def_locals` have definitely been written.
+fn safe_read_operand(
+    bhav: &BhavChunk,
+    scope: u8,
+    idx: i16,
+    my_attribute_count: usize,
+    def_locals: u32,
+) -> bool {
+    let args = bhav_arg_count(bhav);
+    let locals = bhav_local_count(bhav);
+    match scope {
+        0 => idx >= 0 && (idx as usize) < my_attribute_count,
+        3 => (0..MY_DATA_WORDS).contains(&idx) && idx != MY_DATA_LOCKOUT,
+        7 => true,
+        8 => (0..8).contains(&idx),
+        9 => idx >= 0 && (idx as usize) < args,
+        10 => idx == 0,
+        25 => {
+            idx >= 0
+                && (idx as usize) < locals
+                && (idx as u32) < 32
+                && (def_locals & (1u32 << (idx as u32))) != 0
+        }
+        _ => false,
+    }
+}
+
+/// Whether writing `(scope, idx)` inside `bhav` is guaranteed never to fault or trigger
+/// a callback (`sims-vm/src/memory.rs`), assuming `me` has at least `my_attribute_count`
+/// attributes.
+fn safe_write_operand(bhav: &BhavChunk, scope: u8, idx: i16, my_attribute_count: usize) -> bool {
+    let args = bhav_arg_count(bhav);
+    let locals = bhav_local_count(bhav);
+    match scope {
+        0 => idx >= 0 && (idx as usize) < my_attribute_count,
+        8 => (0..8).contains(&idx),
+        9 => idx >= 0 && (idx as usize) < args,
+        25 => idx >= 0 && (idx as usize) < locals,
+        _ => false,
+    }
+}
+
+/// Whether an `Expression` (opcode 2) instruction is guaranteed never to fault
+/// (`sims-vm/src/primitives/expression.rs:64-255`) assuming `my_attribute_count` and
+/// definitely-written local mask `def_locals`.
+fn expr_cannot_fault(
+    bhav: &BhavChunk,
+    ops: &[u8; 8],
+    my_attribute_count: usize,
+    def_locals: u32,
+) -> bool {
+    let (lhs_idx, rhs_idx) = (word_i16(ops, 0), word_i16(ops, 2));
+    let (op, lhs_scope, rhs_scope) = (ops[5], ops[6], ops[7]);
+    if !safe_read_operand(bhav, rhs_scope, rhs_idx, my_attribute_count, def_locals) {
+        return false;
+    }
+    match op {
+        0 | 1 | 2 | 14 | 15 | 16 => {
+            safe_read_operand(bhav, lhs_scope, lhs_idx, my_attribute_count, def_locals)
+        }
+        8 => {
+            rhs_scope == 7
+                && (0..=16).contains(&rhs_idx)
+                && safe_read_operand(bhav, lhs_scope, lhs_idx, my_attribute_count, def_locals)
+        }
+        // Pure assignment (`:=`, op 5) and sqrt (`:= sqrt(rhs)`, op 20) call `wrote_local`
+        // before `value(destination)` (`expression.rs:69-76`), so `lhs` need not be in `def_locals`.
+        5 => safe_write_operand(bhav, lhs_scope, lhs_idx, my_attribute_count),
+        20 => {
+            rhs_scope == 7
+                && rhs_idx >= 0
+                && safe_write_operand(bhav, lhs_scope, lhs_idx, my_attribute_count)
+        }
+        // All read-modify-write ops read `lhs` via `value(destination)` (`expression.rs:120`),
+        // which calls `check_local` when `lhs` is an unwritten local.
+        3 | 4 | 6 | 11 | 13 | 17 | 18 | 19 => {
+            safe_write_operand(bhav, lhs_scope, lhs_idx, my_attribute_count)
+                && safe_read_operand(bhav, lhs_scope, lhs_idx, my_attribute_count, def_locals)
+        }
+        7 | 12 => {
+            rhs_scope == 7
+                && rhs_idx != 0
+                && safe_write_operand(bhav, lhs_scope, lhs_idx, my_attribute_count)
+                && safe_read_operand(bhav, lhs_scope, lhs_idx, my_attribute_count, def_locals)
+        }
+        9 | 10 => {
+            rhs_scope == 7
+                && (0..=16).contains(&rhs_idx)
+                && safe_write_operand(bhav, lhs_scope, lhs_idx, my_attribute_count)
+                && safe_read_operand(bhav, lhs_scope, lhs_idx, my_attribute_count, def_locals)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a `RandomNumber` (opcode 8) instruction is guaranteed never to fault
+/// (`sims-vm/src/primitives/random.rs:19-40`): safe writable destination and nonzero literal range.
+fn random_cannot_fault(bhav: &BhavChunk, ops: &[u8; 8], my_attribute_count: usize) -> bool {
+    let dst_idx = word_i16(ops, 0);
+    let Ok(dst_scope) = u8::try_from(u16::from_le_bytes([ops[2], ops[3]])) else {
+        return false;
+    };
+    let rng_idx = word_i16(ops, 4);
+    let rng_scope = u16::from_le_bytes([ops[6], ops[7]]);
+    rng_scope == 7
+        && rng_idx != 0
+        && safe_write_operand(bhav, dst_scope, dst_idx, my_attribute_count)
+}
+
+/// Whether entering `callee` from a call node with operands `ops` cannot fault at frame entry
+/// (`sims-vm/src/interpreter.rs:1768-1786`, `factory.rs:494`).
+fn callee_entry_safe(callee: &BhavChunk, ops: &[u8; 8]) -> bool {
+    let args = bhav_arg_count(callee);
+    (0x8000..=0x8002).contains(&callee.format)
+        && !callee.instructions.is_empty()
+        && callee.kind != 4
+        && (args <= 4 || (*ops == [0xFF; 8] && args <= 8))
+}
+
+fn compute_temp_effects_in_range(
+    trees: &BTreeMap<u16, BhavChunk>,
+    arities: &BTreeMap<u16, usize>,
+    known_effects: &BTreeMap<u16, (u8, u8)>,
+    in_range: impl Fn(u16) -> bool,
+) -> BTreeMap<u16, (u8, u8)> {
+    let mut effects: BTreeMap<u16, (u8, u8)> = trees
+        .iter()
+        .filter(|&(&id, b)| in_range(id) && b.kind != 4)
+        .map(|(&id, _)| (id, (0u8, 0u8)))
+        .collect();
+    let temp_bit_or_all = |idx: i16| -> u8 {
+        if (0..8).contains(&idx) {
+            1u8 << (idx as u8)
+        } else {
+            0xFF
+        }
+    };
+    let runnable: BTreeMap<u16, Vec<bool>> = trees
+        .iter()
+        .filter(|&(&id, b)| in_range(id) && b.kind != 4)
+        .map(|(&id, b)| (id, runnable_chunk_nodes(b)))
+        .collect();
+    let def_locals_map: BTreeMap<u16, Vec<u32>> = trees
+        .iter()
+        .filter(|&(&id, b)| in_range(id) && b.kind != 4)
+        .map(|(&id, b)| (id, compute_def_locals(b, &runnable[&id])))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (&id, bhav) in trees {
+            if !in_range(id) || bhav.kind == 4 {
+                continue;
+            }
+            let runs = &runnable[&id];
+            let def_locals = &def_locals_map[&id];
+            let n = bhav.instructions.len();
+            if n == 0 || !(0x8000..=0x8002).contains(&bhav.format) {
+                if effects[&id] != (0xFF, 0xFF) {
+                    effects.insert(id, (0xFF, 0xFF));
+                    changed = true;
+                }
+                continue;
+            }
+            // 1. Flow-insensitive `may_write` over all reachable nodes.
+            let mut w = effects[&id].1;
+            for (pc, ins) in bhav.instructions.iter().enumerate() {
+                if !runs[pc] {
+                    continue;
+                }
+                let ops = &ins.operands;
+                match ins.opcode {
+                    2 => {
+                        let (lhs_idx, op, lhs_scope) = (word_i16(ops, 0), ops[5], ops[6]);
+                        if !matches!(op, 0 | 1 | 2 | 8 | 14 | 15 | 16) {
+                            match lhs_scope {
+                                8 | 13 => w |= temp_bit_or_all(lhs_idx),
+                                11 | 6 => w |= 0xFF,
+                                _ => {}
+                            }
+                        }
+                    }
+                    8 => {
+                        let dst_idx = word_i16(ops, 0);
+                        let dst_scope = u16::from_le_bytes([ops[2], ops[3]]);
+                        let rng_idx = word_i16(ops, 4);
+                        let rng_scope = u16::from_le_bytes([ops[6], ops[7]]);
+                        if (rng_scope == 6 && rng_idx == 34) || dst_scope == 22 {
+                            w |= 0xFF;
+                        } else {
+                            match dst_scope {
+                                8 => w |= temp_bit_or_all(dst_idx),
+                                0 | 9 | 25 => {}
+                                _ => w |= 0xFF,
+                            }
+                        }
+                    }
+                    11 => w |= temp_bit_or_all(word_i16(ops, 0)),
+                    26 => {
+                        let writing = (ops[2] & 4) != 0;
+                        if !writing {
+                            match ops[4] {
+                                8 => w |= temp_bit_or_all(word_i16(ops, 6)),
+                                0 | 9 | 25 => {}
+                                _ => w |= 0xFF,
+                            }
+                        }
+                    }
+                    op if op < 256 => {
+                        if builtin_temp_reads_no_write(op, ops).is_none() {
+                            w |= 0xFF;
+                        }
+                    }
+                    callee => {
+                        let found = if in_range(callee) {
+                            effects.get(&callee).copied()
+                        } else if !runs_from_own_file(callee) {
+                            known_effects.get(&callee).copied()
+                        } else {
+                            None
+                        };
+                        if let Some((_, cw)) = found {
+                            w |= cw;
+                        } else {
+                            w |= 0xFF;
+                        }
+                    }
+                }
+            }
+
+            // 2. Flow-sensitive, fault-safe `may_read` (entry `live_in` with normal exit = 0
+            //    and any potentially-faulting instruction forcing `0xFF`, because faults
+            //    observe all 8 temps). Uses `my_attribute_count = 0` so library summaries hold
+            //    for any caller's `my_attribute_count`.
+            let mut node_in = vec![0u8; n];
+            let target_live = |t: u8, node_in: &[u8]| -> u8 {
+                match t {
+                    TARGET_TRUE | TARGET_FALSE => 0u8,
+                    TARGET_ERROR | 251..=252 => 0xFF,
+                    idx => {
+                        let i = usize::from(idx);
+                        if i < node_in.len() { node_in[i] } else { 0xFF }
+                    }
+                }
+            };
+            loop {
+                let mut inner_changed = false;
+                for pc in (0..n).rev() {
+                    if !runs[pc] {
+                        continue;
+                    }
+                    let ins = &bhav.instructions[pc];
+                    let ops = &ins.operands;
+                    let out_true = target_live(ins.on_true, &node_in);
+                    let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+                    let out_false = if always_true {
+                        0u8
+                    } else {
+                        target_live(ins.on_false, &node_in)
+                    };
+                    let out_all = out_true | out_false;
+
+                    let new_in = match ins.opcode {
+                        2 => {
+                            if !expr_cannot_fault(bhav, ops, 0, def_locals[pc]) {
+                                0xFF
+                            } else {
+                                let (lhs_idx, rhs_idx) = (word_i16(ops, 0), word_i16(ops, 2));
+                                let (op, lhs_scope, rhs_scope) = (ops[5], ops[6], ops[7]);
+                                let rhs_read = scope_reads_temps(rhs_scope, rhs_idx);
+                                if matches!(op, 0 | 1 | 2 | 8 | 14 | 15 | 16) {
+                                    out_all | rhs_read | scope_reads_temps(lhs_scope, lhs_idx)
+                                } else if matches!(op, 5 | 20)
+                                    && lhs_scope == 8
+                                    && (0..8).contains(&lhs_idx)
+                                {
+                                    (out_true & !(1u8 << (lhs_idx as u8))) | rhs_read
+                                } else {
+                                    let lhs_read = match lhs_scope {
+                                        8 => temp_bit_or_all(lhs_idx),
+                                        _ => scope_reads_temps(lhs_scope, lhs_idx),
+                                    };
+                                    out_all | rhs_read | lhs_read
+                                }
+                            }
+                        }
+                        8 => {
+                            if !random_cannot_fault(bhav, ops, 0) {
+                                0xFF
+                            } else {
+                                let dst_idx = word_i16(ops, 0);
+                                let dst_scope = u16::from_le_bytes([ops[2], ops[3]]);
+                                if dst_scope == 8 && (0..8).contains(&dst_idx) {
+                                    out_true & !(1u8 << (dst_idx as u8))
+                                } else {
+                                    out_true
+                                }
+                            }
+                        }
+                        // All other primitives (11, 26, etc.) may fault on invalid target/state,
+                        // observing all 8 temps at the fault exit.
+                        op if op < 256 => 0xFF,
+                        callee => {
+                            let found = if in_range(callee) {
+                                trees
+                                    .get(&callee)
+                                    .filter(|c| callee_entry_safe(c, ops))
+                                    .and_then(|_| effects.get(&callee).copied())
+                            } else if !runs_from_own_file(callee)
+                                && arities
+                                    .get(&callee)
+                                    .is_some_and(|&a| a <= 4 || (*ops == [0xFF; 8] && a <= 8))
+                            {
+                                known_effects.get(&callee).copied()
+                            } else {
+                                None
+                            };
+                            if let Some((cr, _)) = found {
+                                let arg_temps = if *ops == [0xFF; 8] {
+                                    arity_temp_mask(arities.get(&callee).copied())
+                                } else {
+                                    0
+                                };
+                                out_all | cr | arg_temps
+                            } else {
+                                0xFF
+                            }
+                        }
+                    };
+                    if new_in != node_in[pc] {
+                        node_in[pc] = new_in;
+                        inner_changed = true;
+                    }
+                }
+                if !inner_changed {
+                    break;
+                }
+            }
+
+            let r = effects[&id].0 | node_in[0];
+            if (r, w) != effects[&id] {
+                effects.insert(id, (r, w));
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    effects
+}
+
+/// Conservative union of both sides' [`compute_callee_temp_effects`] so both sides agree on
+/// which temp registers each private callee may touch.
+pub(crate) fn common_callee_temp_effects(
+    a: &BTreeMap<u16, (u8, u8)>,
+    b: &BTreeMap<u16, (u8, u8)>,
+) -> BTreeMap<u16, (u8, u8)> {
+    let mut out = BTreeMap::new();
+    for (&id, &(ra, wa)) in a {
+        if let Some(&(rb, wb)) = b.get(&id) {
+            out.insert(id, (ra | rb, wa | wb));
+        }
+    }
+    out
+}
+
+/// Returns the set of private BHAV IDs (`4096..=8191`) registered as `Callback::Main`
+/// (slot 1) in any `OBJD` or `OBJf` chunk of `iff`. Returns `None` if any `OBJf` chunk
+/// fails to parse (callers must then conservatively assume any tree could be `Main`).
+pub(crate) fn main_callback_trees(iff: &Iff) -> Option<BTreeSet<u16>> {
+    let mut mains = BTreeSet::new();
+    for objd in iff.chunks.iter().filter(|c| &c.tag == b"OBJD") {
+        if let Some(objf_chunk) = iff.get(b"OBJf", objd.id) {
+            let objf = ObjectFunctions::parse(iff.data(objf_chunk)).ok()?;
+            if let Some(entry) = objf.entries.get(1)
+                && runs_from_own_file(entry.action)
+            {
+                mains.insert(entry.action);
+            }
+        } else if let Some(bytes) = iff
+            .data(objd)
+            .get(DEFINITION_CALLBACKS[1]..DEFINITION_CALLBACKS[1] + 2)
+        {
+            let tid = u16::from_le_bytes([bytes[0], bytes[1]]);
+            if runs_from_own_file(tid) {
+                mains.insert(tid);
+            }
+        }
+    }
+    for objf_chunk in iff.chunks.iter().filter(|c| &c.tag == b"OBJf") {
+        let objf = ObjectFunctions::parse(iff.data(objf_chunk)).ok()?;
+        if let Some(entry) = objf.entries.get(1)
+            && runs_from_own_file(entry.action)
+        {
+            mains.insert(entry.action);
+        }
+    }
+    Some(mains)
+}
+
+/// Computes conservative per-tree `live_out_temps` bitmasks (`0..8`, bit `k` = `temp[k]`)
+/// for private BHAVs (`4096..=8191`) of `iff` via inter-procedural backward liveness over
+/// the object's call graph and VM-verified entry points:
+///
+/// - Kind-4 indexed trees, `OBJD`/`OBJf` callbacks (other than slot 1 `Main`), `TTAB`
+///   action trees, trees whose label matches `STR# 303` or `CT*` cross-tree conventions,
+///   and private trees with no local callers (other than `Main` and `TTAB` guards) stay
+///   pinned to `0xFF`.
+/// - `Main` (slot 1 when not also pinned) seeds `live_out[Main] |= live_in[Main]`.
+/// - `TTAB` guards (`record.test`, when not also pinned) seed `live_out` with the union of
+///   `live_in` across all `TTAB` guards in the file (because `sims-vm` saves/restores
+///   `me.temps` around guard scans in `autonomy.rs:566`, `:1381` and `idle.rs:161`; if any
+///   guard is non-private or unparsed, all guards pin to `0xFF`).
+/// - Internal private helpers accumulate `live_after_call` from every reachable intra-IFF
+///   call site (across branches, loops, and recursive cycles) until fixed point.
+/// - Any `RunTreeByName` using the global string table (`ops[2] & 1 != 0`) or a non-303
+///   table propagates its post-call `live_after` into every non-empty-label private tree.
+pub(crate) fn compute_live_out_temps(
+    iff: &Iff,
+    trees: &BTreeMap<u16, BhavChunk>,
+    arities: &BTreeMap<u16, usize>,
+    known_effects: &BTreeMap<u16, (u8, u8)>,
+    my_attribute_count: usize,
+) -> BTreeMap<u16, u8> {
+    let all_ff = || -> BTreeMap<u16, u8> {
+        trees
+            .keys()
+            .filter(|&&id| runs_from_own_file(id))
+            .map(|&id| (id, 0xFFu8))
+            .collect()
+    };
+    // If any private BHAV chunk in the file failed to lift, fall back to 0xFF everywhere.
+    for c in vm_kept_bhavs(iff).chunks {
+        if runs_from_own_file(c.id) && !trees.contains_key(&c.id) {
+            return all_ff();
+        }
+    }
+
+    let mut pinned_ff: BTreeSet<u16> = BTreeSet::new();
+    let mut main_trees: BTreeSet<u16> = BTreeSet::new();
+    let mut guard_trees: BTreeSet<u16> = BTreeSet::new();
+    let mut foreign_guard = false;
+
+    // 1. OBJD + OBJf callbacks: slot 1 (Main) goes to `main_trees`; every other slot pins 0xFF.
+    for objd in iff.chunks.iter().filter(|c| &c.tag == b"OBJD") {
+        if let Some(objf_chunk) = iff.get(b"OBJf", objd.id) {
+            let Ok(objf) = ObjectFunctions::parse(iff.data(objf_chunk)) else {
+                return all_ff();
+            };
+            for (slot, entry) in objf.entries.iter().enumerate() {
+                if slot == 1 {
+                    if runs_from_own_file(entry.action) {
+                        main_trees.insert(entry.action);
+                    }
+                    if runs_from_own_file(entry.condition) {
+                        pinned_ff.insert(entry.condition);
+                    }
+                } else {
+                    if runs_from_own_file(entry.action) {
+                        pinned_ff.insert(entry.action);
+                    }
+                    if runs_from_own_file(entry.condition) {
+                        pinned_ff.insert(entry.condition);
+                    }
+                }
+            }
+        } else {
+            let data = iff.data(objd);
+            for (slot, &off) in DEFINITION_CALLBACKS.iter().enumerate() {
+                let Some(bytes) = data.get(off..off + 2) else {
+                    continue;
+                };
+                let tid = u16::from_le_bytes([bytes[0], bytes[1]]);
+                if !runs_from_own_file(tid) {
+                    continue;
+                }
+                if slot == 1 {
+                    main_trees.insert(tid);
+                } else {
+                    pinned_ff.insert(tid);
+                }
+            }
+        }
+    }
+    // Also inspect any standalone OBJf chunk whose ID didn't match an OBJD.
+    for objf_chunk in iff.chunks.iter().filter(|c| &c.tag == b"OBJf") {
+        let Ok(objf) = ObjectFunctions::parse(iff.data(objf_chunk)) else {
+            return all_ff();
+        };
+        for (slot, entry) in objf.entries.iter().enumerate() {
+            if slot == 1 {
+                if runs_from_own_file(entry.action) {
+                    main_trees.insert(entry.action);
+                }
+                if runs_from_own_file(entry.condition) {
+                    pinned_ff.insert(entry.condition);
+                }
+            } else {
+                if runs_from_own_file(entry.action) {
+                    pinned_ff.insert(entry.action);
+                }
+                if runs_from_own_file(entry.condition) {
+                    pinned_ff.insert(entry.condition);
+                }
+            }
+        }
+    }
+
+    // 2. TTAB interactions: actions pin 0xFF; guards go to `guard_trees`.
+    for ttab_chunk in iff.chunks.iter().filter(|c| &c.tag == b"TTAB") {
+        let Ok(table) = InteractionTable::parse(iff.data(ttab_chunk)) else {
+            return all_ff();
+        };
+        for entry in &table.interactions {
+            if runs_from_own_file(entry.action) {
+                pinned_ff.insert(entry.action);
+            }
+            if entry.test != 0 {
+                if runs_from_own_file(entry.test) && trees.contains_key(&entry.test) {
+                    guard_trees.insert(entry.test);
+                } else {
+                    foreign_guard = true;
+                }
+            }
+        }
+    }
+
+    // 3. STR# 303 tree names + CT* labels + kind-4 trees.
+    let mut str303_names: BTreeSet<String> = BTreeSet::new();
+    for str_chunk in iff
+        .chunks
+        .iter()
+        .filter(|c| &c.tag == b"STR#" && c.id == 303)
+    {
+        let Ok(table) = StringTable::parse_chunk(iff.data(str_chunk), str_chunk.flags) else {
+            return all_ff();
+        };
+        for entry in &table.entries {
+            let s = entry.text.trim().to_ascii_lowercase();
+            if !s.is_empty() {
+                str303_names.insert(s);
+            }
+        }
+    }
+
+    let mut non_empty_label_trees: Vec<u16> = Vec::new();
+    let mut has_local_caller: BTreeSet<u16> = BTreeSet::new();
+    let mut runnable: BTreeMap<u16, Vec<bool>> = BTreeMap::new();
+    for (&id, bhav) in trees {
+        if !runs_from_own_file(id) {
+            continue;
+        }
+        let runs = runnable_chunk_nodes(bhav);
+        for (pc, ins) in bhav.instructions.iter().enumerate() {
+            if runs[pc] && runs_from_own_file(ins.opcode) {
+                has_local_caller.insert(ins.opcode);
+            }
+        }
+        runnable.insert(id, runs);
+        if bhav.kind == 4 {
+            pinned_ff.insert(id);
+        }
+        let lbl = bhav.label.trim().to_ascii_lowercase();
+        if !lbl.is_empty() {
+            non_empty_label_trees.push(id);
+            if str303_names.contains(&lbl)
+                || lbl == "ct"
+                || lbl.starts_with("ct ")
+                || lbl.starts_with("ct-")
+                || lbl.starts_with("ct_")
+            {
+                pinned_ff.insert(id);
+            }
+        }
+    }
+    for &id in trees.keys() {
+        if runs_from_own_file(id)
+            && !has_local_caller.contains(&id)
+            && !main_trees.contains(&id)
+            && !guard_trees.contains(&id)
+        {
+            pinned_ff.insert(id);
+        }
+    }
+
+    // 4. Inter-procedural backward liveness fixed point.
+    let mut live_out: BTreeMap<u16, u8> = BTreeMap::new();
+    let mut live_in: BTreeMap<u16, u8> = BTreeMap::new();
+    for (&id, bhav) in trees {
+        if !runs_from_own_file(id) {
+            continue;
+        }
+        live_out.insert(id, if pinned_ff.contains(&id) { 0xFF } else { 0x00 });
+        live_in.insert(id, if bhav.kind == 4 { 0xFF } else { 0x00 });
+    }
+
+    let temp_bit_or_all = |idx: i16| -> u8 {
+        if (0..8).contains(&idx) {
+            1u8 << (idx as u8)
+        } else {
+            0xFF
+        }
+    };
+
+    let def_locals_map: BTreeMap<u16, Vec<u32>> = trees
+        .iter()
+        .filter(|&(&id, b)| runs_from_own_file(id) && b.kind != 4)
+        .map(|(&id, b)| (id, compute_def_locals(b, &runnable[&id])))
+        .collect();
+
+    loop {
+        let mut changed = false;
+        let mut callee_out_updates: BTreeMap<u16, u8> = BTreeMap::new();
+        let mut global_named_tree_out: u8 = 0;
+
+        for (&id, bhav) in trees {
+            if !runs_from_own_file(id) || bhav.kind == 4 {
+                continue;
+            }
+            let n = bhav.instructions.len();
+            if n == 0 {
+                continue;
+            }
+            let runs = &runnable[&id];
+            let def_locals = &def_locals_map[&id];
+            let tree_exit = live_out[&id];
+            let mut node_in = vec![0u8; n];
+            let target_live = |t: u8, node_in: &[u8]| -> u8 {
+                match t {
+                    TARGET_TRUE | TARGET_FALSE => tree_exit,
+                    TARGET_ERROR => 0xFF,
+                    251..=252 => 0xFF,
+                    idx => {
+                        let i = usize::from(idx);
+                        if i < node_in.len() { node_in[i] } else { 0xFF }
+                    }
+                }
+            };
+
+            // Intra-tree backward liveness to local fixed point.
+            loop {
+                let mut inner_changed = false;
+                for pc in (0..n).rev() {
+                    if !runs[pc] {
+                        continue;
+                    }
+                    let ins = &bhav.instructions[pc];
+                    let ops = &ins.operands;
+                    let out_true = target_live(ins.on_true, &node_in);
+                    let always_true = ins.opcode == 8 || is_always_true_instruction(ins);
+                    let out_false = if always_true {
+                        0u8
+                    } else {
+                        target_live(ins.on_false, &node_in)
+                    };
+                    let out_all = out_true | out_false;
+
+                    let new_in = match ins.opcode {
+                        2 => {
+                            if !expr_cannot_fault(bhav, ops, my_attribute_count, def_locals[pc]) {
+                                // Any Expression that may fault observes all 8 temps (`0xFF`)
+                                // at the fault exit before its write occurs.
+                                0xFF
+                            } else {
+                                let (lhs_idx, rhs_idx) = (word_i16(ops, 0), word_i16(ops, 2));
+                                let (op, lhs_scope, rhs_scope) = (ops[5], ops[6], ops[7]);
+                                let rhs_read = scope_reads_temps(rhs_scope, rhs_idx);
+                                if matches!(op, 0 | 1 | 2 | 8 | 14 | 15 | 16) {
+                                    out_all | rhs_read | scope_reads_temps(lhs_scope, lhs_idx)
+                                } else if matches!(op, 5 | 20)
+                                    && lhs_scope == 8
+                                    && (0..8).contains(&lhs_idx)
+                                {
+                                    (out_true & !(1u8 << (lhs_idx as u8))) | rhs_read
+                                } else {
+                                    let lhs_read = match lhs_scope {
+                                        8 => temp_bit_or_all(lhs_idx),
+                                        _ => scope_reads_temps(lhs_scope, lhs_idx),
+                                    };
+                                    out_all | rhs_read | lhs_read
+                                }
+                            }
+                        }
+                        8 => {
+                            if !random_cannot_fault(bhav, ops, my_attribute_count) {
+                                0xFF
+                            } else {
+                                let dst_idx = word_i16(ops, 0);
+                                let dst_scope = u16::from_le_bytes([ops[2], ops[3]]);
+                                if dst_scope == 8 && (0..8).contains(&dst_idx) {
+                                    out_true & !(1u8 << (dst_idx as u8))
+                                } else {
+                                    out_true
+                                }
+                            }
+                        }
+                        28 => {
+                            // RunTreeByName: if global table or non-303, propagate post-call
+                            // liveness into all non-empty-label private trees.
+                            let table = u16::from_le_bytes([ops[0], ops[1]]);
+                            if (ops[2] & 1 != 0) || table != 303 {
+                                global_named_tree_out |= out_all;
+                            }
+                            0xFF
+                        }
+                        // All other primitives (11, 26, etc.) may fault on invalid target/state,
+                        // observing all 8 temps (`0xFF`) at the fault exit.
+                        op if op < 256 => 0xFF,
+                        callee if runs_from_own_file(callee) => {
+                            if let Some(callee_bhav) = trees.get(&callee)
+                                && let Some(&cin) = live_in.get(&callee)
+                            {
+                                *callee_out_updates.entry(callee).or_insert(0) |= out_all;
+                                if callee_entry_safe(callee_bhav, ops) {
+                                    let arg_temps = if *ops == [0xFF; 8] {
+                                        arity_temp_mask(arities.get(&callee).copied())
+                                    } else {
+                                        0
+                                    };
+                                    out_all | cin | arg_temps
+                                } else {
+                                    0xFF
+                                }
+                            } else {
+                                0xFF
+                            }
+                        }
+                        callee => {
+                            if let Some(&(cr, _)) = known_effects.get(&callee)
+                                && let Some(&arity) = arities.get(&callee)
+                                && (arity <= 4 || (*ops == [0xFF; 8] && arity <= 8))
+                            {
+                                let arg_temps = if *ops == [0xFF; 8] {
+                                    arity_temp_mask(Some(arity))
+                                } else {
+                                    0
+                                };
+                                out_all | cr | arg_temps
+                            } else {
+                                0xFF
+                            }
+                        }
+                    };
+
+                    if new_in != node_in[pc] {
+                        node_in[pc] = new_in;
+                        inner_changed = true;
+                    }
+                }
+                if !inner_changed {
+                    break;
+                }
+            }
+
+            let entry_in = node_in[0];
+            let prev_in = live_in[&id];
+            if (prev_in | entry_in) != prev_in {
+                live_in.insert(id, prev_in | entry_in);
+                changed = true;
+            }
+        }
+
+        // Propagate caller post-call liveness into callees.
+        for (callee, mask) in callee_out_updates {
+            if let Some(slot) = live_out.get_mut(&callee) {
+                let next = *slot | mask;
+                if next != *slot {
+                    *slot = next;
+                    changed = true;
+                }
+            }
+        }
+        // Propagate global RunTreeByName post-call liveness into all non-empty-label trees.
+        if global_named_tree_out != 0 {
+            for &id in &non_empty_label_trees {
+                if let Some(slot) = live_out.get_mut(&id) {
+                    let next = *slot | global_named_tree_out;
+                    if next != *slot {
+                        *slot = next;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        // Seed Main trees with their own `live_in`.
+        for &id in &main_trees {
+            if !pinned_ff.contains(&id)
+                && let (Some(&lin), Some(slot)) = (live_in.get(&id), live_out.get_mut(&id))
+            {
+                let next = *slot | lin;
+                if next != *slot {
+                    *slot = next;
+                    changed = true;
+                }
+            }
+        }
+        // Seed TTAB guards with the union of `live_in` across all TTAB guards.
+        let all_guard_in: u8 = if foreign_guard {
+            0xFF
+        } else {
+            guard_trees.iter().fold(0u8, |acc, id| {
+                acc | live_in.get(id).copied().unwrap_or(0xFF)
+            })
+        };
+        for &id in &guard_trees {
+            if !pinned_ff.contains(&id)
+                && let Some(slot) = live_out.get_mut(&id)
+            {
+                let next = *slot | all_guard_in;
+                if next != *slot {
+                    *slot = next;
+                    changed = true;
+                }
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+
+    live_out
+}
+
 /// The private trees of `trees` a call runs from their first node, and whose first node
 /// sets the last branch result before anything reads it
 /// ([`LiveContext::last_result_overwriters`]).
@@ -1042,6 +2137,13 @@ pub fn check_tree_with_callees(
         dead_args(a, &arities_a, live.behavioral),
         &dead_args(b, &arities_b, live.behavioral),
     );
+    let empty_effects = BTreeMap::new();
+    let common_temp_effects = live.behavioral.then(|| {
+        common_callee_temp_effects(
+            &compute_callee_temp_effects(a, &arities_a, &empty_effects),
+            &compute_callee_temp_effects(b, &arities_b, &empty_effects),
+        )
+    });
     // A private callee reads no operand bytes when this side's argument count for it
     // is 0 and this side's tree is not indexed. Library trees are not known here.
     let ctx = |arities: &BTreeMap<u16, usize>,
@@ -1052,6 +2154,7 @@ pub fn check_tree_with_callees(
         text_locals: iff.as_ref().map(TextLocals::from_iff),
         last_result_overwriters: Some(last_result_overwriters(trees)),
         dead_args: Some(common_dead.clone()),
+        callee_temp_effects: common_temp_effects.clone(),
         argless_callees: Some(
             arities
                 .iter()

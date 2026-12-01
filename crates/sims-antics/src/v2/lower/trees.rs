@@ -232,6 +232,11 @@ pub(super) fn lower_standalone_tree(
                 positional += 1;
             }
             AbiParamSlot::Temp(n) => {
+                if !stmts_mention_ident(&d.body, &p.name) {
+                    // Unused `#[temp(n)]` pass-through parameter: emits zero snapshot instructions
+                    // and allocates zero frame locals (keeps `locals = 0` and `last_result` exact).
+                    continue;
+                }
                 let local = ctx.fresh(&format!("p_{}", p.name));
                 ctx.line(format!("let {local} = temp[{n}];"));
                 ctx.record_option_alias(&local);
@@ -542,4 +547,130 @@ pub(super) fn emit_guard_tree(
     air.push_str(&ctx.finish()?);
     air.push_str("}\n\n");
     Ok(())
+}
+
+/// Conservative check for whether identifier `name` appears anywhere inside `stmts`
+/// (used to elide zero-read `#[temp(n)]` pass-through parameter snapshots).
+fn stmts_mention_ident(stmts: &[V2Stmt], name: &str) -> bool {
+    stmts.iter().any(|s| match s {
+        V2Stmt::Let { init, .. } => expr_mentions_ident(init, name),
+        V2Stmt::LetSome {
+            init, else_body, ..
+        } => expr_mentions_ident(init, name) || stmts_mention_ident(else_body, name),
+        V2Stmt::IfLetSome {
+            init,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions_ident(init, name)
+                || stmts_mention_ident(then_body, name)
+                || stmts_mention_ident(else_body, name)
+        }
+        V2Stmt::Assign { target, value, .. } => {
+            expr_mentions_ident(target, name) || expr_mentions_ident(value, name)
+        }
+        V2Stmt::WithLock {
+            lock_expr, body, ..
+        } => expr_mentions_ident(lock_expr, name) || stmts_mention_ident(body, name),
+        V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => stmts_mention_ident(body, name),
+        V2Stmt::While { cond, body, .. } => {
+            expr_mentions_ident(cond, name) || stmts_mention_ident(body, name)
+        }
+        V2Stmt::ForEach {
+            iter,
+            body,
+            else_body,
+            ..
+        } => {
+            let iter_hit = match iter {
+                ForEachIter::Range { start, end, .. } => {
+                    expr_mentions_ident(start, name) || expr_mentions_ident(end, name)
+                }
+                ForEachIter::ObjectsByGuid(guid) => expr_mentions_ident(guid, name),
+                _ => false,
+            };
+            iter_hit
+                || stmts_mention_ident(body, name)
+                || else_body
+                    .as_deref()
+                    .is_some_and(|eb| stmts_mention_ident(eb, name))
+        }
+        V2Stmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions_ident(cond, name)
+                || stmts_mention_ident(then_body, name)
+                || stmts_mention_ident(else_body, name)
+        }
+        V2Stmt::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_mentions_ident(scrutinee, name)
+                || arms.iter().any(|a| stmts_mention_ident(&a.body, name))
+        }
+        V2Stmt::Return { value, .. } => {
+            value.as_ref().is_some_and(|v| expr_mentions_ident(v, name))
+        }
+        V2Stmt::Expr { expr, .. } => expr_mentions_ident(expr, name),
+        V2Stmt::Animate { args, body, .. } => {
+            args.iter().any(|a| expr_mentions_ident(&a.value, name))
+                || stmts_mention_ident(body, name)
+        }
+        V2Stmt::RawAir { code, .. } => code.contains(name),
+        V2Stmt::Break { .. }
+        | V2Stmt::Continue { .. }
+        | V2Stmt::ReturnError { .. }
+        | V2Stmt::LetUninit { .. } => false,
+    })
+}
+
+fn expr_mentions_ident(expr: &V2Expr, name: &str) -> bool {
+    match expr {
+        V2Expr::Ident(_, n) => n == name,
+        V2Expr::Path(_, segs) => segs.iter().any(|s| s == name),
+        V2Expr::Field { base, .. } => expr_mentions_ident(base, name),
+        V2Expr::Index { base, index, .. } => {
+            expr_mentions_ident(base, name) || expr_mentions_ident(index, name)
+        }
+        V2Expr::Deref { inner, .. }
+        | V2Expr::MutRef { inner, .. }
+        | V2Expr::Unary { inner, .. }
+        | V2Expr::Try { inner, .. } => expr_mentions_ident(inner, name),
+        V2Expr::Binary { lhs, rhs, .. } => {
+            expr_mentions_ident(lhs, name) || expr_mentions_ident(rhs, name)
+        }
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+            items.iter().any(|it| expr_mentions_ident(it, name))
+        }
+        V2Expr::Call { callee, args, .. } => {
+            expr_mentions_ident(callee, name)
+                || args.iter().any(|a| expr_mentions_ident(&a.value, name))
+        }
+        V2Expr::MethodCall { receiver, args, .. } => {
+            expr_mentions_ident(receiver, name)
+                || args.iter().any(|a| expr_mentions_ident(&a.value, name))
+        }
+        V2Expr::If {
+            cond,
+            then_value,
+            else_value,
+            ..
+        } => {
+            expr_mentions_ident(cond, name)
+                || expr_mentions_ident(then_value, name)
+                || expr_mentions_ident(else_value, name)
+        }
+        V2Expr::Match {
+            scrutinee, arms, ..
+        } => {
+            expr_mentions_ident(scrutinee, name)
+                || arms.iter().any(|a| expr_mentions_ident(&a.value, name))
+        }
+        V2Expr::Block { body, .. } => stmts_mention_ident(body, name),
+        V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Str(..) => false,
+    }
 }
