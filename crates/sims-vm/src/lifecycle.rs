@@ -3160,16 +3160,10 @@ fn boot_from_saved_lot(
     };
     load.libraries = program.libraries.len();
 
-    let player = if answers.is_empty() {
+    let stage_choices_after =
+        !answers.is_empty() && (saved.answered || saved.replay_view.is_some());
+    let player = if answers.is_empty() || saved.answered || saved.replay_view.is_some() {
         saved.answers
-    } else if saved.answered || saved.replay_view.is_some() {
-        // Preserve any already-committed dialog answer(s) for an in-flight
-        // dialog tick (including multi-dialog ticks paused on a second dialog
-        // where `answered` was cleared while `replay_view` stays set), and
-        // stage caller-supplied future answers in choice-only mode behind them.
-        let mut player = saved.answers;
-        player.extend_choices_after(answers);
-        player
     } else {
         Answers::choices(answers)
     };
@@ -3180,7 +3174,7 @@ fn boot_from_saved_lot(
     } else {
         saved.deferred_joiners
     };
-    Ok(Lot {
+    let mut lot = Lot {
         program,
         removed: Vec::new(),
         fast,
@@ -3202,6 +3196,7 @@ fn boot_from_saved_lot(
         special_panels: saved.special_panels,
         special_panel_responses: saved.special_panel_responses,
         answered: saved.answered,
+        answered_emergency: false,
         view_rotation: saved.view_rotation,
         floor_rotation: saved.floor_rotation,
         view_centre: effective_view_centre,
@@ -3235,7 +3230,18 @@ fn boot_from_saved_lot(
         live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
-    })
+    };
+    if (lot.answered || lot.replay_view.is_some()) && lot.world.fires.is_empty() {
+        lot.probe_answered_emergency(true);
+    }
+    if stage_choices_after {
+        // Preserve any already-committed dialog answer(s) for an in-flight
+        // dialog tick (including multi-dialog ticks paused on a second dialog
+        // where `answered` was cleared while `replay_view` stays set), and
+        // stage caller-supplied future answers in choice-only mode behind them.
+        lot.player.extend_choices_after(answers);
+    }
+    Ok(lot)
 }
 
 /// Boots a lot from its imported base `HouseXX.iff` bytes in REDB, supporting
@@ -3675,6 +3681,7 @@ fn boot_from_base_house(
         play: Play::default(),
         asks: false,
         answered: false,
+        answered_emergency: false,
         asking: None,
         asking_special_panel: None,
         special_panels: crate::SpecialPanels::default(),
@@ -4791,12 +4798,18 @@ mod tests {
             },
         );
 
+        world.fires.push(1);
         world.globals[10] = 2;
         assert!(!apply_vacant_zoned_load(&interpreter, &mut world).unwrap());
         assert!(world.removals.is_empty());
+        assert_eq!(world.fires, [1]);
         // Lot 0 has zoning 1 even without a zoning table.
         world.globals[10] = 0;
         assert!(apply_vacant_zoned_load(&interpreter, &mut world).unwrap());
+        assert!(
+            world.fires.is_empty(),
+            "clear_for_arrival (0x445e2e) must clear stale Load-time fires"
+        );
         assert_eq!((world.globals[HOURS], world.globals[MINUTES]), (10, 0));
         assert_eq!(world.globals[6], 37);
         assert_eq!(world.globals[TIME_OF_DAY], 0);
@@ -6070,6 +6083,110 @@ mod tests {
                 .as_ref()
                 .map(|q| q.iter().map(|a| a.status).collect::<Vec<_>>()),
             Some(vec![2])
+        );
+
+        // 4. Re-entering a saved household whose answered suspended tick
+        //    registered a fire before opening its dialog must reconstruct
+        //    `has_active_emergency() == true` before replay runs (even when
+        //    extra caller answers are supplied).
+        let db_fire = TempDb::new("dialog-answer-fire-reenter");
+        let store_fire = NeighborhoodStore::open(&db_fire.0).unwrap();
+        store_fire
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let mut fire_lot = enter_lot(
+            &root,
+            &store_fire,
+            "UserData",
+            5,
+            &[],
+            Frames::parse("none").unwrap(),
+        )
+        .unwrap();
+        fire_lot.wait_for_answers();
+        fire_lot.step().unwrap();
+        assert_eq!(
+            fire_lot.step().unwrap_err(),
+            crate::boot::StepError::Asking { tick: 2 }
+        );
+        // Find a real BHAV node in the loaded install program that executes
+        // `Generic Sims Call 10` (register fire) and returns immediately
+        // (`on_true >= 0xfe`), so reloading via `enter_lot` replays the exact
+        // same instruction from disk.
+        let (owner_type, fire_tree, fire_node) = fire_lot
+            .world
+            .types
+            .iter()
+            .find_map(|(&type_idx, &guid)| {
+                let &cat_idx = fire_lot.catalog.by_guid.get(&guid)?;
+                let res_id = fire_lot.catalog.objects[cat_idx].resource;
+                let lib = fire_lot.program.libraries.get(&res_id)?;
+                lib.behaviors.iter().find_map(|(&tree_id, bhav)| {
+                    bhav.instructions
+                        .iter()
+                        .enumerate()
+                        .find(|(_, ins)| {
+                            ins.opcode == 1 && ins.operands[0] == 10 && ins.on_true >= 0xfe
+                        })
+                        .map(|(node_idx, _)| (type_idx, tree_id, node_idx as u16))
+                })
+            })
+            .or_else(|| {
+                // Fall back to any `Generic Sims Call 10` node in a loaded
+                // object library on the lot.
+                fire_lot.world.types.iter().find_map(|(&type_idx, &guid)| {
+                    let &cat_idx = fire_lot.catalog.by_guid.get(&guid)?;
+                    let res_id = fire_lot.catalog.objects[cat_idx].resource;
+                    let lib = fire_lot.program.libraries.get(&res_id)?;
+                    lib.behaviors.iter().find_map(|(&tree_id, bhav)| {
+                        bhav.instructions
+                            .iter()
+                            .enumerate()
+                            .find(|(_, ins)| ins.opcode == 1 && ins.operands[0] == 10)
+                            .map(|(node_idx, _)| (type_idx, tree_id, node_idx as u16))
+                    })
+                })
+            })
+            .expect("loaded install program has a Generic Sims Call 10 node");
+        let caller = fire_lot.asking().unwrap().shown.object;
+        fire_lot.asking = None;
+        fire_lot.replay_view = None;
+        let caller_obj = fire_lot.world.objects.get_mut(&caller).unwrap();
+        caller_obj.set_countdown(-1);
+        caller_obj.stack.push(sims_formats::saved_objects::Frame {
+            tree: fire_tree,
+            node: fire_node,
+            stack_object: caller as i16,
+            parameters: vec![0; 4],
+            locals: vec![0; 8],
+            primitive_state: 0,
+            code_owner_type: owner_type as i16,
+        });
+        fire_lot.world.frame_storage.remove(&caller);
+        assert_eq!(
+            fire_lot.step().unwrap_err(),
+            crate::boot::StepError::Asking { tick: 2 }
+        );
+        assert!(fire_lot.world.fires.is_empty());
+        assert!(fire_lot.has_active_emergency());
+        fire_lot.answer(3).unwrap();
+        assert!(fire_lot.has_active_emergency());
+        save_and_leave_lot(&root, &store_fire, "UserData", &mut fire_lot).unwrap();
+
+        let reopened_fire = enter_lot(
+            &root,
+            &store_fire,
+            "UserData",
+            5,
+            &[2],
+            Frames::parse("none").unwrap(),
+        )
+        .unwrap();
+        assert!(reopened_fire.answered);
+        assert!(reopened_fire.world.fires.is_empty());
+        assert!(
+            reopened_fire.has_active_emergency(),
+            "re-entering a saved lot after answering a suspended fire tick must reconstruct the emergency lock before replay"
         );
     }
 

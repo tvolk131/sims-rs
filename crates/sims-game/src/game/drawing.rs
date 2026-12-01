@@ -251,6 +251,35 @@ impl Game {
         }
     }
 
+    /// The lot renderer's options from the Options panel's Graphics tab:
+    /// shadows, lighting and Terrain Detail. Purely local: none of them
+    /// reaches the world or a co-op peer.
+    pub(super) fn render_options(&self) -> sims_render::RenderOptions {
+        let graphics = &self.hud.controls.options.graphics;
+        sims_render::RenderOptions {
+            shadows: graphics.shadows,
+            lighting: graphics.lighting,
+            terrain_detail: terrain_detail(graphics.terrain_detail),
+        }
+    }
+
+    /// Opens the people at the Character Detail radio the first time,
+    /// before anything draws them (a frame, a picture-in-picture), so a
+    /// lot opened with a saved level never draws at another.
+    pub(super) fn follow_character_detail(&mut self) {
+        let level = self.hud.controls.options.graphics.character_detail;
+        self.people.follow_character_detail(self.lot.world(), level);
+    }
+
+    /// Runs the Character Detail setter (`0x4e6085`) with the radio's
+    /// level: on each press of the radio and each preference file read,
+    /// whether or not the level changed, as the original does. Two in a
+    /// row run it twice.
+    pub(super) fn apply_character_detail(&mut self) {
+        let level = self.hud.controls.options.graphics.character_detail;
+        self.people.apply_character_detail(self.lot.world(), level);
+    }
+
     /// Draws the frame, or with `photo` only the house view (the lot, its
     /// people and what they hold) without menus, panel or dialogs: what
     /// Camera Mode photographs.
@@ -292,10 +321,10 @@ impl Game {
             })
         };
         let viewport = self.house_viewport_size();
-        let render_options = sims_render::RenderOptions {
-            shadows: self.hud.controls.options.graphics.shadows,
-            lighting: self.hud.controls.options.graphics.lighting,
-        };
+        let render_options = self.render_options();
+        // Character Detail reaches the people before they are drawn.
+        self.people
+            .follow_character_detail(world, self.hud.controls.options.graphics.character_detail);
         // The lot, then the people, then the objects that hold someone
         // (a bench a Sim sits on), as the original's frame does.
         let preview = self.buy_cursor.as_ref().map(|c| (c.cursor, c.held));
@@ -717,6 +746,8 @@ impl Game {
         self.hud.controls.modal_pause = self.modal_reader_open();
         let external_modal = self.external_modal_active();
         self.hud.set_external_modal(external_modal);
+        self.hud
+            .set_emergency_override(self.lot.has_active_emergency());
         self.hud.draw_for_lot_at_with_selection(
             world,
             self.lot.residential(),
@@ -859,6 +890,19 @@ impl Game {
         &self.canvas
     }
 
+    /// The Character Detail new person models take, as the last
+    /// [`Game::render`] left it.
+    pub fn character_detail(&self) -> sims_people::tint::MeshDetail {
+        self.people.character_detail()
+    }
+
+    /// The detail `person`'s meshes are at, or None before their model is
+    /// loaded. Each person keeps their own (`0x5a1a1c`/`0x5a1a8f`): an
+    /// untinted model keeps the detail it was built at.
+    pub fn mesh_detail(&self, person: u16) -> Option<sims_people::tint::MeshDetail> {
+        self.people.mesh_detail(person)
+    }
+
     /// Where each person the last [`Game::render`] drew draws what they
     /// hold: their attach points ([`sims_render::PersonAttach`]), as the
     /// held pass took them. Empty in open-pack mode, whose sprite Sims have
@@ -895,5 +939,18 @@ impl Game {
         }
         self.lot.set_view_rotation(self.view.camera.rotation);
         self.sync_view_centre();
+    }
+}
+
+/// The Options panel's Terrain Detail as the grass's ([`sims_render::TerrainDetail`]):
+/// `0x4e6025` passes 0, 1 and 2 through to `0x4c4243`, `0x4c425a` and
+/// `0x4c4271`.
+pub(crate) fn terrain_detail(level: sims_ui::command::DetailLevel) -> sims_render::TerrainDetail {
+    use sims_render::TerrainDetail;
+    use sims_ui::command::DetailLevel;
+    match level {
+        DetailLevel::Low => TerrainDetail::Low,
+        DetailLevel::Med => TerrainDetail::Medium,
+        DetailLevel::High => TerrainDetail::High,
     }
 }

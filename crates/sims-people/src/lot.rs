@@ -117,13 +117,14 @@ use crate::rig;
 use crate::skin::{Skinned, skin_into};
 use crate::suit::{AGE, Clothes, GENDER, JOB, JOB_LEVEL, SUIT, Wardrobe, dress};
 use crate::texture::Texture;
-use crate::tint::{Blended, Tint};
+use crate::tint::{Blended, MeshDetail, Meshes, Tint};
 use sims_core::F32;
 use sims_formats::saved_objects::Person;
 use sims_render::Camera;
 use sims_render::depth::Depth;
 use sims_sim::World;
 use sims_sim::animator::{Animator, Base, Layer};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -975,7 +976,9 @@ impl<T: Target + ?Sized> Target for Packed565<'_, T> {
 ///
 /// A person `tint`ed by their words ([`Tint::of_person`]) lights each
 /// vertex with [`Tint::lit`] from the light they take unheld, lamps
-/// included; the caller blends ([`Blended`]) when the tint does.
+/// included; the caller blends ([`Blended`]) when the tint does. A mesh
+/// at [`MeshDetail::Low`] is not lit at all: each vertex takes shade 1,
+/// so each pixel is the texel.
 #[allow(clippy::too_many_arguments)]
 fn draw_lot_part_scratch<T: Target + ?Sized>(
     target: &mut T,
@@ -985,13 +988,16 @@ fn draw_lot_part_scratch<T: Target + ?Sized>(
     lighting: Lighting,
     lamps: &[Lamp],
     tint: Tint,
+    detail: MeshDetail,
     project: impl Fn(Vec3) -> Vec3,
     shades: &mut Vec<Shade>,
     screen: &mut Vec<Vec3>,
 ) {
     let towards = lighting.towards.normalize();
     shades.clear();
-    if tint.lit([0.0; 3]).is_some() {
+    if detail == MeshDetail::Low {
+        shades.resize(skinned.normals.len(), Shade::Grey(1.0));
+    } else if tint.lit([0.0; 3]).is_some() {
         let unheld = Lighting {
             held: false,
             ..lighting
@@ -1023,7 +1029,7 @@ fn draw_lot_part_scratch<T: Target + ?Sized>(
 /// [`draw_lot_part_scratch`] for one part of a person's body: uses a
 /// pre-expanded 5-6-5 [`Texture`] when `part` is textured (avoiding per-pixel
 /// [`Packed565`] bit-unpacking/repacking) and wraps `target` in [`Blended`]
-/// when the tint blends.
+/// when the model's meshes blend ([`Meshes::blends`]).
 #[allow(clippy::too_many_arguments)]
 fn draw_person_part<T: Target + ?Sized>(
     target: &mut T,
@@ -1032,12 +1038,13 @@ fn draw_person_part<T: Target + ?Sized>(
     skinned: &crate::skin::Skinned,
     lighting: Lighting,
     lamps: &[Lamp],
-    tint: Tint,
+    meshes: Meshes,
     project: impl Fn(Vec3) -> Vec3,
     shades: &mut Vec<Shade>,
     screen: &mut Vec<Vec3>,
 ) {
-    if tint.blends() {
+    let (tint, detail) = (meshes.material(), meshes.detail);
+    if meshes.blends() {
         draw_lot_part_scratch(
             &mut Blended(target),
             part,
@@ -1046,13 +1053,14 @@ fn draw_person_part<T: Target + ?Sized>(
             lighting,
             lamps,
             tint,
+            detail,
             project,
             shades,
             screen,
         );
     } else {
         draw_lot_part_scratch(
-            target, part, texture, skinned, lighting, lamps, tint, project, shades, screen,
+            target, part, texture, skinned, lighting, lamps, tint, detail, project, shades, screen,
         );
     }
 }
@@ -1076,6 +1084,7 @@ fn draw_lot_part<T: Target + ?Sized>(
         lighting,
         lamps,
         Tint::default(),
+        MeshDetail::High,
         project,
         &mut shades,
         &mut screen,
@@ -1573,6 +1582,9 @@ struct Loaded {
     /// on `body.parts` for offscreen callers like `People::posed`.
     textures_565: Vec<Option<Texture>>,
     cached_pose: Option<CachedPose>,
+    /// The model's meshes: their detail and tint flags. Taken and put
+    /// back as the person is drawn (the draw holds the model shared).
+    meshes: Cell<Meshes>,
 }
 
 /// A person posed for this frame.
@@ -1633,6 +1645,8 @@ pub struct People {
     censor_boxes: BTreeMap<String, Result<Vec<Part>, String>>,
     /// The censored people the last draw drew, by ID ([`People::censored`]).
     drawn_censor: Vec<sims_render::Censored>,
+    /// The detail new meshes take (`[0x6d6390]`, [`MeshDetail`]).
+    mesh_default: MeshDetail,
 }
 
 impl People {
@@ -1662,6 +1676,73 @@ impl People {
             drawn_attach: BTreeMap::new(),
             censor_boxes: BTreeMap::new(),
             drawn_censor: Vec::new(),
+            mesh_default: MeshDetail::High,
+        }
+    }
+
+    /// The detail new meshes take: the Options panel's Character Detail
+    /// as last set (`0x5d1665`). High to start with.
+    pub fn character_detail(&self) -> MeshDetail {
+        self.mesh_default
+    }
+
+    /// The detail `person`'s meshes are at, or None before their model is
+    /// loaded.
+    pub fn mesh_detail(&self, person: u16) -> Option<MeshDetail> {
+        self.people.get(&person).map(|l| l.meshes.get().detail)
+    }
+
+    /// The Options panel's Character Detail set to `level` (`0x4e6085`):
+    /// each loaded person's model takes `level` and is tinted again with
+    /// their flags in `world` as they are now ([`Meshes::set`]), then new
+    /// meshes take `level` (`0x5d166b`). A person no flag tints keeps the
+    /// detail new meshes took before, until their model is built again
+    /// ([`People::update`]) or tinted.
+    pub fn set_character_detail(&mut self, world: &World, level: MeshDetail) {
+        let default = self.mesh_default;
+        for (id, loaded) in &mut self.people {
+            let words = world
+                .objects
+                .get(id)
+                .and_then(|o| o.person.as_ref())
+                .map_or(&[][..], |p| &p.data[..]);
+            loaded
+                .meshes
+                .get_mut()
+                .set(level, Tint::of_person(words), default);
+        }
+        self.mesh_default = level;
+    }
+
+    /// Opens at Character Detail `level`: new meshes take it, and each
+    /// model already loaded is built again at it ([`Meshes::rebuild`]),
+    /// as if it had been loaded under it. For a lot opened with the
+    /// option already set, not for the option changing
+    /// ([`People::set_character_detail`]).
+    pub fn open_at_character_detail(&mut self, level: MeshDetail) {
+        self.mesh_default = level;
+        for loaded in self.people.values_mut() {
+            loaded.meshes.get_mut().rebuild(level);
+        }
+    }
+
+    /// The object `id` is gone (signal `0x87`). A person made later under
+    /// the same ID is a new model, built at the detail new meshes take,
+    /// even when the body this keeps for them is drawn again unchanged.
+    pub fn object_removed(&mut self, id: u16) {
+        let default = self.mesh_default;
+        if let Some(loaded) = self.people.get_mut(&id) {
+            *loaded.meshes.get_mut() = Meshes::new(default);
+        }
+    }
+
+    /// Every model is built again, as for a lot read again (a co-op
+    /// snapshot replacing the world): each takes the detail new meshes
+    /// take and is tinted when next drawn.
+    pub fn models_rebuilt(&mut self) {
+        let default = self.mesh_default;
+        for loaded in self.people.values_mut() {
+            *loaded.meshes.get_mut() = Meshes::new(default);
         }
     }
 
@@ -1730,8 +1811,8 @@ impl People {
         let mut problems = Vec::new();
         self.people
             .retain(|id, _| world.objects.get(id).is_some_and(|o| o.person.is_some()));
-        // A level belongs to the person it faded on, not to their ID.
         let people = &self.people;
+        // A level belongs to the person it faded on, not to their ID.
         self.levels.retain(|id, _| {
             let guid = world.objects.get(id).map(|o| o.guid);
             people.get(id).map(|l| l.key.guid) == guid
@@ -1753,6 +1834,18 @@ impl People {
                 continue;
             }
             let key = Key::of(object.guid, written, person, authoritative);
+            // The model built (again): its meshes take the default detail.
+            // One built again for new clothes is tinted again at once with
+            // the flags it last drew with (0x5857d1, 0x58d776); a new one
+            // is tinted when first drawn.
+            let meshes = match self.people.get(&id) {
+                Some(was) => {
+                    let mut meshes = was.meshes.get();
+                    meshes.rebuild(self.mesh_default);
+                    meshes
+                }
+                None => Meshes::new(self.mesh_default),
+            };
             let body = self
                 .cast
                 .residents_in(world, [(id, object.guid, person)])
@@ -1801,6 +1894,7 @@ impl People {
                     body,
                     textures_565,
                     cached_pose: None,
+                    meshes: Cell::new(meshes),
                 },
             );
         }
@@ -2212,8 +2306,10 @@ impl People {
             bobs,
             levels,
             drew_fading,
+            mesh_default,
             ..
         } = self;
+        let mesh_default = *mesh_default;
         let (clock, pointed) = (self.clock, self.pointed);
         levels.retain(|id, _| world.animators.contains_key(id));
         *drew_fading = false;
@@ -2329,8 +2425,12 @@ impl People {
                     eye,
                     &mut scratch.lamps,
                 );
-                // The material their words tint them with (0x590c20..0x590c61).
-                let tint = Tint::of_person(words);
+                // The material their words tint them with (0x590c20..0x590c61),
+                // given again when the flags change (0x590ed1..0x590f14).
+                let mut meshes = loaded.meshes.get();
+                if meshes.draw(Tint::of_person(words), mesh_default) {
+                    loaded.meshes.set(meshes);
+                }
                 for ((part, tex_565), skinned) in body
                     .parts
                     .iter()
@@ -2346,7 +2446,7 @@ impl People {
                         skinned,
                         lighting,
                         &scratch.lamps,
-                        tint,
+                        meshes,
                         project,
                         &mut scratch.shades,
                         &mut scratch.screen,
@@ -3058,6 +3158,89 @@ mod tests {
         draw_lot_part(&mut canvas, &front, &skinned(100.0), lighting, &[], |p| p);
         draw_lot_part(&mut canvas, &back, &skinned(50.0), lighting, &[], |p| p);
         assert_eq!(canvas.pixel_rgb(4, 3), [200, 100, 50]);
+    }
+
+    /// Character Detail: a model at Low draws each texel as it is, however
+    /// dim its light (`0x5d3588`, `D3DTOP_SELECTARG1`); Medium and High
+    /// light it alike (`0x5d35db`).
+    #[test]
+    fn a_model_at_low_detail_draws_its_texels_unlit() {
+        use crate::appearance::Part;
+        use crate::skin::Skinned;
+        use crate::texture::Texture;
+        use sims_formats::avatar::{Mesh, MeshBinding, Vertex};
+        use sims_render::Canvas as LotCanvas;
+
+        let part = Part {
+            appearance: "tri".into(),
+            bone: 0,
+            bones: vec![0],
+            mesh: Mesh {
+                name: "tri".into(),
+                texture: String::new(),
+                bones: vec!["ROOT".into()],
+                bindings: vec![MeshBinding {
+                    bone: 0,
+                    first_vertex: 0,
+                    vertex_count: 3,
+                    first_blend: 0,
+                    blend_count: 0,
+                }],
+                triangles: vec![[0, 1, 2]],
+                vertices: vec![
+                    Vertex {
+                        position: [0.0; 3],
+                        normal: [0.0, 0.0, 1.0],
+                        uv: [0.5, 0.5],
+                        bone: 0,
+                    };
+                    3
+                ],
+                blends: Vec::new(),
+            },
+            texture_name: None,
+            texture: Texture::solid([200, 100, 50, 255]),
+            censor: 0,
+        };
+        let skinned = Skinned {
+            positions: vec![
+                Vec3::new(1.0, 1.0, 100.0),
+                Vec3::new(7.0, 1.0, 100.0),
+                Vec3::new(4.0, 7.0, 100.0),
+            ],
+            normals: vec![Vec3::new(0.0, 0.0, 1.0); 3],
+        };
+        // A dim room: the lit texel is darker than the texture.
+        let lighting = Lighting::standard(Vec3::new(0.0, 0.0, 1.0), 0.4);
+        let drawn = |meshes: Meshes| {
+            let mut canvas = LotCanvas::new(8, 8, [0, 0, 0]);
+            let (mut shades, mut screen) = (Vec::new(), Vec::new());
+            draw_person_part(
+                &mut canvas,
+                &part,
+                &part.texture,
+                &skinned,
+                lighting,
+                &[],
+                meshes,
+                |p| p,
+                &mut shades,
+                &mut screen,
+            );
+            canvas.pixel_rgb(4, 3)
+        };
+        let low = drawn(Meshes::new(MeshDetail::Low));
+        let medium = drawn(Meshes::new(MeshDetail::Medium));
+        let high = drawn(Meshes::new(MeshDetail::High));
+        assert_eq!(low, [200, 100, 50]);
+        assert_ne!(high, low);
+        assert_eq!(medium, high);
+        // A tinted model is never at Low, and at Medium does not blend.
+        let mut tinted = Meshes::new(MeshDetail::Low);
+        tinted.draw(Tint::of_flags(true, false, false), MeshDetail::Low);
+        assert_eq!(tinted.detail, MeshDetail::Medium);
+        assert!(!tinted.blends());
+        assert_ne!(drawn(tinted), low);
     }
 
     /// The light keeps its place relative to the viewer as the view

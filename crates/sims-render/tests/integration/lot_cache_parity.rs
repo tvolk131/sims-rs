@@ -4,8 +4,8 @@
 use sims_formats::lot::Array;
 use sims_render::lot::{FULL, Lamps, NORTH, WEST};
 use sims_render::{
-    CacheHit, Camera, Canvas, Focus, Highlights, Lot, LotCache, RenderOptions, Selected, Walls,
-    Zoom, draw_lot_with_preview, draw_lot_with_preview_and_highlights,
+    CacheHit, Camera, Canvas, Focus, Highlights, Lot, LotCache, RenderOptions, Selected,
+    TerrainDetail, Walls, Zoom, draw_lot_with_preview, draw_lot_with_preview_and_highlights,
     draw_lot_with_preview_and_options, open_house,
 };
 use sims_sim::World;
@@ -1647,6 +1647,7 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     let opt_both = RenderOptions {
         shadows: true,
         lighting: true,
+        ..RenderOptions::default()
     };
     let both_canvas = assert_options_parity(
         &mut cache,
@@ -1671,6 +1672,7 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     let opt_no_lighting = RenderOptions {
         shadows: true,
         lighting: false,
+        ..RenderOptions::default()
     };
     let no_lighting_canvas = assert_options_parity(
         &mut cache,
@@ -1699,6 +1701,7 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     let opt_neither = RenderOptions {
         shadows: false,
         lighting: false,
+        ..RenderOptions::default()
     };
     let neither_canvas = assert_options_parity(
         &mut cache,
@@ -1732,6 +1735,72 @@ fn lot_cache_two_tier_hits_environment_and_matches_uncached() {
     assert_ne!(
         anim_neither_canvas.color, neither_canvas.color,
         "object glow toggle must visibly change pixels under shadows=false lighting=false"
+    );
+
+    // 11. Terrain Detail (`RenderOptions::terrain_detail`) sets the grass
+    //     blades: each change invalidates both tiers and the grass tables,
+    //     changes pixels, and High again draws what High drew before.
+    let high_canvas = assert_options_parity(
+        &mut cache,
+        &world,
+        &lot,
+        assets,
+        opt_neither,
+        CacheHit::Full,
+        "terrain detail high steady",
+    );
+    let at = |terrain_detail| RenderOptions {
+        terrain_detail,
+        ..opt_neither
+    };
+    let medium_canvas = assert_options_parity(
+        &mut cache,
+        &world,
+        &lot,
+        assets,
+        at(TerrainDetail::Medium),
+        CacheHit::Miss,
+        "terrain detail medium invalidates tier 1 and tier 2",
+    );
+    assert_ne!(
+        medium_canvas.color, high_canvas.color,
+        "Medium terrain detail must draw fewer grass blades"
+    );
+    assert_options_parity(
+        &mut cache,
+        &world,
+        &lot,
+        assets,
+        at(TerrainDetail::Medium),
+        CacheHit::Full,
+        "terrain detail medium steady",
+    );
+    let low_canvas = assert_options_parity(
+        &mut cache,
+        &world,
+        &lot,
+        assets,
+        at(TerrainDetail::Low),
+        CacheHit::Miss,
+        "terrain detail low invalidates tier 1 and tier 2",
+    );
+    assert_ne!(
+        low_canvas.color, medium_canvas.color,
+        "Low terrain detail must draw no grass blades"
+    );
+    assert_ne!(low_canvas.color, high_canvas.color);
+    let high_again = assert_options_parity(
+        &mut cache,
+        &world,
+        &lot,
+        assets,
+        at(TerrainDetail::High),
+        CacheHit::Miss,
+        "terrain detail high again invalidates tier 1 and tier 2",
+    );
+    assert_eq!(
+        high_again, high_canvas,
+        "High again must draw what High drew"
     );
 }
 

@@ -505,6 +505,7 @@ impl Game {
     /// rotation, on the target's floor, centred on its point (0x525756),
     /// raised for a person by the main view's rise (0x525931).
     fn pip_picture(&mut self, target: u16, zoom: Zoom, side: i32) -> Vec<u32> {
+        self.follow_character_detail();
         let size = usize::try_from(side).unwrap_or(0);
         let mut canvas = Canvas::new(size, size, [0, 0, 0]);
         let world = self.lot.world();
@@ -541,10 +542,10 @@ impl Game {
         origin[1] += rise;
         camera.origin = origin;
         let viewport = (side as u32, side as u32);
-        let options = sims_render::RenderOptions {
-            shadows: self.hud.controls.options.graphics.shadows,
-            lighting: self.hud.controls.options.graphics.lighting,
-        };
+        // The picture-in-picture draws the lot with the house view's own
+        // terrain (one grass renderer, `[[0x6e48bc]+0x20]`), so at the
+        // Options panel's Terrain Detail too.
+        let options = self.render_options();
         sims_render::draw_lot_in_viewport_with_options(
             world,
             &self.lot_shape,

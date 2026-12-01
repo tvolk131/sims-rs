@@ -1564,6 +1564,7 @@ impl Game {
             self.dirty = true;
         }
         self.close_pip(id);
+        self.people.object_removed(id);
     }
 
     /// Hands the interface each deletion made outside a lot update

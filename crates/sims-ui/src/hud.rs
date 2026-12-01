@@ -891,20 +891,27 @@ pub fn speed_for(world: &sims_sim::World) -> Option<Speed> {
     }
 }
 
-/// Whether Buy and Build modes can be entered: everywhere but on a
-/// community visit. The original keeps this in the controller's byte
-/// `+0x64` (read by `0x4cea1d`). The control panel's update disables the
-/// Buy and Build buttons while it is set (`0x53b1b8..0x53b221`), and the
-/// F2 and F3 keys do nothing (`0x4d1756`, `0x4d178d`, with no sound). A
-/// community lot opened for editing (budget mode, the funds hidden, so
-/// `show_money` false) keeps both.
-pub fn edit_modes_enabled(residential: bool, show_money: bool) -> bool {
-    residential || !show_money
+/// Whether Buy and Build modes can be entered. Both modes are locked:
+/// - during a community visit (`!residential && show_money`; a community lot
+///   opened for editing sets global 32 = 1 so `show_money` is false and keeps
+///   both enabled);
+/// - while an emergency is active on the lot (`emergency_active`, i.e.
+///   `!world.fires.is_empty()`). The original stores the emergency lock in
+///   the controller's byte `+0x64` (`0x4ce81c..0x4ce845` from
+///   `[registry + 0x38]` on signal `0x108` / dirty bit `0x1000000`, read by
+///   `0x4cea1d`). While set, the control panel disables only the Buy
+///   (`[esi + 0xf8]`) and Build (`[esi + 0xfc]`) buttons
+///   (`0x53b1b8..0x53b221`), and the F3 and F2 handlers return early with no
+///   sound (`0x4d1756`, `0x4d178d`). Save, Neighborhood, and Quit are not
+///   gated by `+0x64`.
+pub fn edit_modes_enabled(residential: bool, show_money: bool, emergency_active: bool) -> bool {
+    (residential || !show_money) && !emergency_active
 }
 
 /// Whether `mode` can be entered, by the panel's button or by its key, on
-/// a lot that is `residential` or not and opened for editing
-/// (`edit_mode`, global 32 = 1) or not:
+/// a lot that is `residential` or not, opened for editing (`edit_mode`,
+/// global 32 = 1) or not, and with an active emergency (`emergency_active`,
+/// `!world.fires.is_empty()`) or not:
 /// - Live: not while editing (the controller's byte `+0x65`, set at
 ///   `0x4f2482..0x4f248b`). The panel disables the Live button
 ///   (`0x53b233..0x53b254`) and F1 does nothing (`0x4d1826..0x4d1833`).
@@ -912,10 +919,15 @@ pub fn edit_modes_enabled(residential: bool, show_money: bool) -> bool {
 /// - Options: always.
 ///
 /// Neither refusal plays a sound.
-pub fn mode_enabled(mode: Mode, residential: bool, edit_mode: bool) -> bool {
+pub fn mode_enabled(
+    mode: Mode,
+    residential: bool,
+    edit_mode: bool,
+    emergency_active: bool,
+) -> bool {
     match mode {
         Mode::Live => !edit_mode,
-        Mode::Buy | Mode::Build => edit_modes_enabled(residential, !edit_mode),
+        Mode::Buy | Mode::Build => edit_modes_enabled(residential, !edit_mode, emergency_active),
         Mode::Options => true,
     }
 }
@@ -1038,7 +1050,11 @@ pub fn layout_with_options_lot(
             Command::SetMode(m)
         }
     };
-    let can_edit = edit_modes_enabled(snapshot.residential, snapshot.show_money);
+    let can_edit = edit_modes_enabled(
+        snapshot.residential,
+        snapshot.show_money,
+        snapshot.emergency_active,
+    );
     let edit_button = |id: i32, rect: Rect, m: Mode| Item {
         command: can_edit.then(|| mode(m)),
         ..button(id, 4, rect, can_edit && controls.mode == m, mode(m))
@@ -4303,6 +4319,7 @@ mod tests {
             paused: false,
             idle_speed: false,
             residential: true,
+            emergency_active: false,
             residents: [21, 18, 16]
                 .into_iter()
                 .map(|object| Resident {
@@ -4983,14 +5000,31 @@ mod tests {
                 pointer: Some(point),
                 ..Controls::default()
             };
-            for (residential, show_money, enabled) in [
-                (true, true, true),
-                (false, true, false),
-                (false, false, true),
+            for (residential, show_money, emergency_active, enabled) in [
+                (true, true, false, true),
+                (true, true, true, false),
+                (false, true, false, false),
+                (false, true, true, false),
+                (false, false, false, true),
+                (false, false, true, false),
             ] {
                 s.residential = residential;
                 s.show_money = show_money;
-                assert_eq!(edit_modes_enabled(residential, show_money), enabled);
+                s.emergency_active = emergency_active;
+                assert_eq!(
+                    edit_modes_enabled(residential, show_money, emergency_active),
+                    enabled
+                );
+                assert_eq!(
+                    mode_enabled(mode, residential, !show_money, emergency_active),
+                    enabled
+                );
+                assert!(mode_enabled(
+                    Mode::Options,
+                    residential,
+                    !show_money,
+                    emergency_active
+                ));
                 let items = layout([800, 600], &s, &controls);
                 assert!(covers(&items, point));
                 assert_eq!(hovered(&items, Some(point)).is_some(), enabled);
@@ -5005,6 +5039,37 @@ mod tests {
                     Some([if enabled { 3 } else { 4 }, 0, 0])
                 );
             }
+        }
+    }
+
+    #[test]
+    fn emergency_lock_keeps_save_neighborhood_and_quit_enabled() {
+        let mut s = snapshot();
+        s.emergency_active = true;
+        let controls = Controls {
+            mode: Mode::Options,
+            expanded: true,
+            ..Controls::default()
+        };
+        let items = layout([800, 600], &s, &controls);
+        // Buy and Build are disabled while an emergency is active.
+        for button_id in [id::BUY, id::BUILD] {
+            let item = items
+                .iter()
+                .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == button_id))
+                .expect("mode button laid out");
+            assert_eq!(item.command, None);
+        }
+        // Save, Neighborhood, and Quit are not gated by `+0x64`.
+        for expected in [
+            Command::OptionsAction(crate::command::OptionsAction::Save),
+            Command::OptionsAction(crate::command::OptionsAction::Neighborhood),
+            Command::OptionsAction(crate::command::OptionsAction::Quit),
+        ] {
+            assert!(
+                items.iter().any(|i| i.command.as_ref() == Some(&expected)),
+                "expected {expected:?} to remain enabled during an emergency"
+            );
         }
     }
 

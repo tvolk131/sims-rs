@@ -30,6 +30,7 @@ mod render_wire_528;
 mod save;
 mod sound;
 mod special_panels_camera_animations;
+mod terrain_and_character_detail;
 mod trip_requests_and_neighborhood_iff;
 mod tuning;
 mod ui_polish;
