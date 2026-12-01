@@ -904,12 +904,11 @@ fn expand_565([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     ]
 }
 
-/// Target adapter used by [`People::draw`] for textured parts: quantizes
-/// each sampled texel to 5-6-5 and expands it by MSB bit-replication on
-/// the lot draw path without mutating the cached `Body` textures (which
-/// [`People::posed`] shares with offscreen callers like the pie-menu
-/// portrait renderer) and without affecting untextured meshes such as the
-/// plumb bob.
+/// Target adapter used by offscreen portrait/preview callers that draw raw
+/// 8-bit `Body` textures with 5-6-5 quantization: quantizes each sampled texel
+/// to 5-6-5 and expands it by MSB bit-replication without mutating the shared
+/// 8-bit `Body` textures. ([`People::draw`] pre-expands textured lot parts once
+/// on load via [`Texture::expanded_565`] instead of wrapping writes.)
 pub(crate) struct Packed565<'a, T: ?Sized>(pub(crate) &'a mut T);
 
 impl<T: Target + ?Sized> Target for Packed565<'_, T> {

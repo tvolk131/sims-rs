@@ -773,6 +773,9 @@ mod tests {
         let max_regions = MAX_DENSE_SLOTS / 49;
         idx.insert_if_vacant(None, 0, 10);
         idx.insert_if_vacant(None, 0, 99); // duplicate must not overwrite
+        // Step through `max_regions - 2` before `max_regions - 1` so an uncapped
+        // doubling `Vec::resize` would overshoot `MAX_DENSE_SLOTS`.
+        idx.insert_if_vacant(Some(0), max_regions - 2, 15);
         idx.insert_if_vacant(Some(47), max_regions - 1, 20);
         idx.insert_if_vacant(Some(47), max_regions - 1, 88);
         match &idx {

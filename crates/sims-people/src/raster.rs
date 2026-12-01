@@ -799,7 +799,7 @@ struct Edge {
     ay: f32,
     dx: f32,
     dy: f32,
-    sign: f32,
+    sign_mask: u32,
     negate: bool,
 }
 
@@ -811,7 +811,7 @@ impl Edge {
                 ay: a.y,
                 dx: b.x - a.x,
                 dy: b.y - a.y,
-                sign: 1.0,
+                sign_mask: 0,
                 negate: false,
             }
         } else {
@@ -820,7 +820,7 @@ impl Edge {
                 ay: b.y,
                 dx: a.x - b.x,
                 dy: a.y - b.y,
-                sign: -1.0,
+                sign_mask: 0x8000_0000,
                 negate: true,
             }
         }
@@ -833,10 +833,11 @@ impl Edge {
 
     #[inline(always)]
     fn eval(&self, row_term: f32, qx: f32) -> f32 {
-        // Multiplying by `±1.0` is branchless and IEEE-754 bit-exact with
-        // `if self.negate { -v } else { v }` for all finite, infinite, and
-        // signed-zero values (`+0.0 * -1.0 == -0.0`).
-        (row_term - self.dy * (qx - self.ax)) * self.sign
+        // Flipping the IEEE-754 sign bit via XOR is branchless and bit-exact
+        // with `if self.negate { -v } else { v }` across all `2^32` `f32`
+        // patterns (including signed zeros, infinities, and NaN payloads).
+        let v = row_term - self.dy * (qx - self.ax);
+        f32::from_bits(v.to_bits() ^ self.sign_mask)
     }
 }
 
