@@ -1,11 +1,13 @@
 //! Skinning: places a mesh's vertices on the posed bones.
 //!
-//! Each vertex belongs to one bone (its binding's) and is moved with it.
-//! A blended vertex also has a second position on another bone, with a
-//! weight from 0 to 1: the vertex ends that fraction of the way from its
-//! own bone's position to the blend's. This is the old prototype's
-//! skinning (legacy/crates/sims-render/src/pose.rs, `skin`); how close it
-//! is to the original's own blend (0x5994c3 and after) is **unverified**.
+//! Each vertex belongs to one bone (its binding's) and is moved with it
+//! (`0x59a020`–`0x59a170`). A blended vertex also has a second position and
+//! normal on another bone, with a weight in `0..=32768` (`0x59a4e9`,
+//! `0x59a55a`–`0x59a625`): `weight <= 0` skips blending (`0x59a565`),
+//! `weight >= 32768` copies the secondary bone's position and normal directly
+//! (`0x59a56b`–`0x59a59a`), and interior weights `1..32768` interpolate
+//! `weight / 32768` toward the blend and re-normalize the normal (`0x49b698`,
+//! `0x59a59f`–`0x59a625`).
 
 use crate::appearance::Part;
 use crate::math::{Transform, Vec3};
@@ -58,10 +60,18 @@ pub(crate) fn skin_into(part: &Part, world: &[Transform], out: &mut Skinned) {
         }
         let m = world[part.bones[bone_idx]];
         for b in &mesh.blends[bstart..bend] {
+            if b.weight <= 0.0 {
+                continue;
+            }
             let p = m.point(rig::position(b.position));
             let norm = m.vector(rig::position(b.normal));
-            out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
-            out.normals[b.vertex] = out.normals[b.vertex].lerp(norm, b.weight);
+            if b.weight >= 1.0 {
+                out.positions[b.vertex] = p;
+                out.normals[b.vertex] = norm;
+            } else {
+                out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
+                out.normals[b.vertex] = out.normals[b.vertex].lerp(norm, b.weight);
+            }
         }
         bstart = bend;
     }
