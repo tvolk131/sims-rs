@@ -9,9 +9,11 @@
   - `crates/sims-render/src/cache.rs`
   - `crates/sims-render/src/lib.rs`
   - `crates/sims-render/src/assets.rs`
+  - `crates/sims-render/src/pools.rs`
   - `crates/sims-game/src/game/drawing.rs`
+  - `crates/sims-game/src/game/tests.rs`
   - `crates/sims-game/tests/ratchet.txt`
-- **Track:** Visual Parity Pass 5 (grass/floor seams, diagonal-wall split lighting and lamp filtering, unified moving-object deferral after 3D people, and audit of remaining low-floor ratchet scenes).
+- **Track:** Visual Parity Pass 5 (grass/floor seams, diagonal-wall split lighting and lamp filtering, unified moving-object deferral after 3D people, full-view censor shadow depth, and audit of remaining low-floor ratchet scenes).
 
 All changes are pure rendering parity fixes. `Saved::FORMAT` (`18`), `PROTOCOL_VERSION` (`12`), `sims-vm` simulation hashes, and all existing ratchet floors are preserved with **0 lowered floors** and strictly raised floors across **12 of 28** baseline scenes.
 
@@ -22,7 +24,7 @@ All changes are pure rendering parity fixes. `Saved::FORMAT` (`18`), `PROTOCOL_V
 - `0x4ad4bd` walks level-1 tiles in strict view back-to-front diagonal strip order (`vx + vy` ascending, `vx` ascending across rotated lot bounds) and calls `0x4aee4c` per tile.
 - Inside `0x4aee4c`, each tile draws its terrain grass (`0x4af029..0x4af1c0` -> `0x4c42f0` -> `0x49cecc`), then its floor tile (`0x4af43c..0x4b0000`), then pond/water (`0x4b0005..0x4b010c`).
 - Both grass rasterizers — the 4-pixel column fill (`0x49da21`: `0x49daa4..0x49dabe`) and the vertical grass-blade stroke (`0x49d902`: `0x49d99b..0x49d9b3`, `0x49da00..0x49da13`) — write color and depth **unconditionally with no Z-test**. Because tiles are visited back-to-front, grass blades on a nearer unfloored tile naturally protrude upward over the front edge of a floor tile behind them, while a floor tile on a nearer tile overwrites any grass drawn on tiles behind it.
-- Pool overlays (`0x4b0c80` at `0x4a93c9`) and floor shadows (`0x4b10c4` in `0x4ad363`) run in a separate pass after the ground+floor walk so unconditional grass writes on nearer tiles never erase shadows cast on earlier floor tiles.
+- In native 1.91, base pool coping (`0x4ae63b..0x4ae839`) draws before each tile's floor shadow (`0x4ae9d3` -> `0x4b10c4`), and the full-view path can also run a separate pool-surface pass (`0x4b0c80` at `0x4a93c9`) after the lot traversal returns. In the port, `pool` and `shadow` run together in a second pass after the ground+floor walk so nearer unconditional grass tiles never overwrite earlier floor shadows or pool coping (the separate full-view `0x4b0c80` surface pass is not modeled independently).
 
 **Port.**
 
@@ -30,34 +32,38 @@ All changes are pure rendering parity fixes. `Saved::FORMAT` (`18`), `PROTOCOL_V
 - `Painter::floors` (`crates/sims-render/src/scene.rs`) now walks tiles in view back-to-front `(vx + vy, vx)` diagonal order, interleaving each level-1 tile's `terrain`, optional `terrain_grid`, `floor`, and `water` before running `pool` and `shadow` in a second pass.
 - **Impact:** Eliminates the sidewalk/yard grass-blade seam across `pet-dog-near-1`, `pet-dog-near-3`, `pet-kneel` (`surface` reaches `100.00%`), `near-r3-down-0816`, and the interior/yard diagonal floor edges.
 
-## Decision 2: Diagonal-Wall Dual-Half Split Floors and Per-Half Room Lamp Filtering (`0x4af4e7`–`0x4aff8d`, `0x4aec34`, `0x4899d5`, `0x4aeca9`)
+## Decision 2: Diagonal-Wall Dual-Half Split Floors and Per-Half Room Lamp Filtering (`0x4af4e7`–`0x4aff8d`, `0x467297`–`0x4672cb`, `0x4aec34`, `0x4899d5`, `0x4aeca9`)
 
 **Native behavior.**
 
 - In `0x4aee4c`, `0x4af4e7` (`segments & 0x10`, ascending diagonal) and `0x4afae4` (`segments & 0x20`, descending diagonal) split **any** floored tile carrying a diagonal wall into two triangular halves — not only tiles whose floor ID equals `SPLIT_FLOOR`. When both `split_floors` entries are zero (`0x4af50b..0x4af518`, `0x4afb08..0x4afb13`), both halves fall back to the tile's uniform floor ID (`[floor, floor]`).
-- When the two halves belong to different rooms (`0x4af5bc..0x4af6b8`, `0x4af7c7..0x4af8d0`, `0x4afbbe..0x4afcc4`), each half samples its own room's light level and filters the tile's 2-slot lamp record: `0x4aec34` recovers each lamp's source tile (`tile - offset`), `0x4899d5` reads that source tile's room ID, and `0x4aeca9` removes any lamp whose room ID differs from the half's room. Previously the port only split `SPLIT_FLOOR` tiles and never filtered tile lamps by room, causing indoor lamp light to bleed across diagonal walls into adjacent darker/outdoor rooms (e.g. `night-interior-1`, `pie-open-a`, `panel-job`, `panel-house`, `panel-needs-exact`).
+- When one half of a split tile has a missing/invalid room ID (`>= 0xfffb`, `0x467297..0x4672cb`), native aliases the missing half to the valid room's light and clears split lamp filtering so neither half falls back to full light (`255`) or gets spuriously filtered.
+- When both halves have distinct valid rooms (`0x4af5bc..0x4af6b8`, `0x4af7c7..0x4af8d0`, `0x4afbbe..0x4afcc4`), each half samples its own room's light level and filters the tile's 2-slot lamp record: `0x4aec34` recovers each lamp's source tile (`tile - offset`), `0x4899d5` reads that source tile's room ID, and `0x4aeca9` removes any lamp whose room ID differs from the half's room. Previously the port only split `SPLIT_FLOOR` tiles and never filtered tile lamps by room, causing indoor lamp light to bleed across diagonal walls into adjacent darker/outdoor rooms (e.g. `night-interior-1`, `pie-open-a`, `panel-job`, `panel-house`, `panel-needs-exact`).
 
 **Port.**
 
 - Added `Painter::lamps_at_filtered` (`crates/sims-render/src/scene.rs`) implementing `0x4aec34` -> `0x4899d5` -> `0x4aeca9`.
-- Updated `Painter::floors` to split whenever `floor == lot::SPLIT_FLOOR || wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0`, falling back to `[floor, floor]` when both `split_floors` are zero, sampling each half's room light, and filtering tile lamps by that half's room whenever the two halves belong to distinct rooms.
+- Updated `Painter::floors` to split whenever `floor == lot::SPLIT_FLOOR || wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0`, fall back to `[floor, floor]` when both `split_floors` are zero, alias a missing secondary room to the valid half (`0x467297..0x4672cb`), sample each half's room light, and filter tile lamps by that half's room whenever both halves belong to distinct valid rooms.
 
-## Decision 3: Deferring Animated and Transient Moving Objects to the Unified Moving Pass (`0x4aacb9`, `0x457588`, `0x4aa1d7`)
+## Decision 3: Deferring Animated and Transient Moving Objects to the Unified Moving Pass (`0x4aacb9`, `0x457588`, `0x4aa1d7`) and Full-View Censor Shadow Depth
 
 **Native behavior.**
 
 - `0x4aacb9` populates the moving 2D sprite list (`[esi + 0x1c8]`, drawn by `0x4aa1d7` after 3D people `0x4a9458`) with:
   1. every non-person holder tree containing a person,
-  2. every non-person root whose definition is animated (`[def + 0xca] & 1`, `0x4aae0b`) or whose direct slots hold an animated object (`0x4aad90..0x4aae57`), and
-  3. every transiently moving non-person subtree (`[ecx + 0x15c] == 1`, `0x4aaedd`).
+  2. every unheld non-person root whose definition is animated and has graphics (`[def + 0xca] & 1` at `0x4aae0b` and `0x457588` at `0x4aae25`: `OBJD` word 10 `graphics != 0` or word 4 `dynamic_base != 0`), plus every unheld non-person holder whose direct slots hold an animated object (`0x4aad90..0x4aae57`, no graphics check on the holder), and
+  3. every unheld transiently moving non-person root with graphics (`0x4aae79..0x4aaea7`, `0x4aaedd`).
 - Previously, the port only deferred `holds_person(world)` out of `Pass::Lot`; animated objects (such as translucent glass/ride fixtures and active booths) drew in `Pass::Lot` *before* 3D people, causing 3D people standing behind a translucent animated sprite to overwrite it instead of blending through it (`lot96-vendor-1046` translucent shaft triangle, +116 px / +0.09% on `objects`).
 - Native `0x44054c` sorts `[esi + 0x1c8]` by rotated view tile `(vx + vy, vx - vy)` without comparing floor level or equal-tile order. For deterministic equal-tile ordering matching `Painter::objects`'s `draw_key`, the port breaks equal `(vx + vy, vx - vy)` ties by `TilePlaces` (`LINKED_AFTER`, word 26) and then ascending `root_id`.
+- On full-view redraws (`0x4a8de6`), 3D people do not write `[0x6f0c20]` while moving 2D sprites (`0x4a94ab` -> `0x4aa1d7`) do, testing against `[0x6f0c20]` before `0x4a8e6c` -> `0x4ac301` reads it. Because our port writes 3D mesh depth into `Canvas::depth`, deferring animated lot objects can produce pixels ordered `mesh < sprite <= censor_plane < static_lot` where the moving sprite fails `Canvas::depth`'s Z-test against the closer 3D mesh yet still wrote `[0x6f0c20]` in native 1.91.
 
 **Port.**
 
-- Added `sims_render::moving_pass_objects` (`crates/sims-render/src/scene.rs`) returning `holds_person ∪ moving_roots(d.animated) ∪ highlights.moving` (expanded to full non-person holder subtrees), excluding Buy Mode `preview` `(cursor, held)` so `Pass::Lot` keeps rendering Buy Mode previews with their blocked-placement tint.
+- Added `Definition::has_graphics` (`crates/sims-render/src/assets.rs`, matching `0x457588`) and `moving_roots_classified` (`crates/sims-render/src/scene.rs`, shared by `moving_pass_objects`, `Painter::objects`, and `cache::Order`).
+- Added `sims_render::moving_pass_objects` returning `holds_person`, `moving_roots_classified` subtrees, and unheld `highlights.moving` roots with `has_graphics()`, while excluding the full Buy Mode `preview` `(cursor, held)` multipart groups (`multi_tile_group_in`) and their slot subtrees so `Pass::Lot` keeps rendering every blocked-preview part with `buy_preview_overrides` and `SpriteShading::Blocked` (`0x42242f`).
 - Added `sims_render::draw_moving_pass_for_objects` and `LotCache::draw_static_lot_with_preview_options_highlights_and_dirty` (`crates/sims-render/src/cache.rs`), wired in `Game::draw` (`crates/sims-game/src/game/drawing.rs`), and added all drawn `deferred_moving` rects to `cur_dynamic_rects` (and `cur_restore_full_rects`) for Tier-2 partial dirty restores and present damage.
-- Refactored `draw_moving_pass_for_objects` to reuse a single `Painter`, a single `Cut` mask, and a single `listed_in` table (`O(M)` direct object lookup via `Painter::draw_single_moving_object` rather than per-node full-world scans), flushing commands before each person's headline to preserve strict `0x459da3` slot-before-headline ordering.
+- Refactored `draw_moving_pass_for_objects` to reuse a single `Painter`, a single `Cut` mask, and a single `listed_in` table (`O(M)` direct object lookup via `Painter::draw_single_moving_object`), flushing commands before each person's headline to preserve strict `0x459da3` slot-before-headline ordering.
+- Replaced the boolean `depth_write_mask` + post-hoc merge with `Canvas::begin_censor_depth_tracking(lot_depth)` / `Canvas::take_censor_depth()` (`crates/sims-render/src/canvas.rs`): only when a Sim is censored on a full-view redraw, depth-writing moving 2D sprites and SPR2 headlines update a shadow depth buffer seeded from `lot_depth` against its own depth (independently of 3D mesh depth, leaving color-only kind-7 pictures and legacy color-only sprites untouched and incurring zero cost when no Sim is censored).
 
 ## Ratchet Verification (Before / After)
 

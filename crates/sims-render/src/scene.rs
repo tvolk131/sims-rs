@@ -1228,6 +1228,7 @@ fn blit_headline_sprite(
                 let pixel_depth = d.clamp(0, crate::depth::EMPTY) as u16;
                 let cx = at_x + px;
                 let idx = dst_row + cx as usize;
+                canvas.note_censor_depth(idx, d, 0);
                 if pixel_depth <= canvas.depth[idx] {
                     let src_rgb = [img.rgba[off], img.rgba[off + 1], img.rgba[off + 2]];
                     canvas.color[idx] = if alpha == 255 {
@@ -1236,7 +1237,6 @@ fn blit_headline_sprite(
                         crate::canvas::blend565_packed(table, src_rgb, canvas.color[idx], alpha)
                     };
                     canvas.depth[idx] = pixel_depth;
-                    canvas.note_depth_write(idx);
                     record(cx, cy);
                 }
             }
@@ -1245,7 +1245,8 @@ fn blit_headline_sprite(
         // 0x4c7284 -> 0x4c2daa: legacy SPR# uses per-row upright depth (`0x49a5d3`).
         for py in y_start..y_end {
             let cy = at_y + py;
-            let row_depth = depth.stand(anchor, cy).clamp(0, crate::depth::EMPTY) as u16;
+            let row_depth_i32 = depth.stand(anchor, cy);
+            let row_depth = row_depth_i32.clamp(0, crate::depth::EMPTY) as u16;
             let dst_row = cy as usize * canvas.width;
             let src_row = py as usize * img.width;
             for px in x_start..x_end {
@@ -1255,6 +1256,7 @@ fn blit_headline_sprite(
                 }
                 let cx = at_x + px;
                 let idx = dst_row + cx as usize;
+                canvas.note_censor_depth(idx, row_depth_i32, 0);
                 if row_depth <= canvas.depth[idx] {
                     canvas.color[idx] = crate::canvas::pack_rgb([
                         img.rgba[off],
@@ -1262,7 +1264,6 @@ fn blit_headline_sprite(
                         img.rgba[off + 2],
                     ]);
                     canvas.depth[idx] = row_depth;
-                    canvas.note_depth_write(idx);
                     record(cx, cy);
                 }
             }
@@ -1751,13 +1752,17 @@ pub fn holds_person(world: &World) -> BTreeSet<u16> {
 /// into the moving 2D pass (`0x4aacb9` -> `[esi + 0x1c8]` -> `0x4aa1d7`):
 ///
 /// - every non-person subtree holding a person ([`holds_person`]),
-/// - every non-person subtree rooted at an animated object (`[def + 0xca] & 1`)
-///   or a direct holder of one ([`moving_roots`]), and
-/// - every non-person subtree marked transiently moving (`highlights.moving`,
-///   `0x4aaedd`).
+/// - every non-person subtree rooted at an animated object with graphics
+///   (`[def + 0xca] & 1` and `0x457588`, `0x4aae0b..0x4aae3d`) or an unheld
+///   direct holder of an animated object (`0x4aad90..0x4aae57`,
+///   [`moving_roots_classified`]), and
+/// - every unheld non-person subtree marked transiently moving with graphics
+///   (`highlights.moving`, `0x4aae79..0x4aaedd`).
 ///
-/// Any Buy Mode preview cursor/held object is excluded so [`Pass::Lot`] keeps
-/// drawing the preview with its blocked-placement tint.
+/// Any Buy Mode preview cursor/held object (including every multipart sibling
+/// in [`multi_tile_group_in`] and their slot subtrees) is excluded so
+/// [`Pass::Lot`] keeps drawing the full preview with its position overrides
+/// and blocked-placement tint (`0x42242f`).
 pub fn moving_pass_objects(
     world: &World,
     assets: &mut Assets,
@@ -1765,33 +1770,38 @@ pub fn moving_pass_objects(
     preview: Option<(u16, u16)>,
 ) -> BTreeSet<u16> {
     let mut out = holds_person(world);
-    let mut roots = moving_roots(&world.objects, |guid| {
-        assets.definition_ref(guid).is_some_and(|d| d.animated)
+    let mut roots = moving_roots_classified(&world.objects, |guid| {
+        assets
+            .definition_ref(guid)
+            .map_or((false, false), |d| (d.animated, d.has_graphics()))
     });
-    roots.extend(highlights.moving.iter().copied());
-    for root in roots {
-        let Some(obj) = world.objects.get(&root) else {
+    for &id in &highlights.moving {
+        let Some(obj) = world.objects.get(&id) else {
             continue;
         };
-        if obj.person.is_some() {
-            continue;
+        if obj.person.is_none()
+            && !in_slot(&world.objects, obj)
+            && assets
+                .definition_ref(obj.guid)
+                .is_some_and(|d| d.has_graphics())
+        {
+            roots.insert(id);
         }
-        let top = outermost_holder(&world.objects, root);
-        if world.objects.get(&top).is_some_and(|o| o.person.is_some()) {
-            continue;
-        }
-        for id in tree_of(&world.objects, top) {
+    }
+    for root in roots {
+        for id in tree_of(&world.objects, root) {
             if world.objects.get(&id).is_some_and(|o| o.person.is_none()) {
                 out.insert(id);
             }
         }
     }
     if let Some((cursor, held)) = preview {
-        for id in tree_of(&world.objects, cursor) {
-            out.remove(&id);
-        }
-        for id in tree_of(&world.objects, held) {
-            out.remove(&id);
+        for seed in [cursor, held] {
+            for part in multi_tile_group_in(&world.objects, seed) {
+                for id in tree_of(&world.objects, part) {
+                    out.remove(&id);
+                }
+            }
         }
     }
     out
@@ -3723,13 +3733,19 @@ impl<'a> Painter<'a> {
                         [12, 4]
                     }
                 };
+                // Native `0x467297..0x4672cb` aliases a missing secondary room
+                // (`>= 0xfffb` / `None`) to the primary room and disables
+                // split lamp filtering when only one half has a valid room.
                 let split_rooms = split.then(|| {
                     let i0 = half_inside(0);
                     let i1 = half_inside(1);
-                    (
-                        self.lot.room_at(index, [x * 16 + i0[0], y * 16 + i0[1]]),
-                        self.lot.room_at(index, [x * 16 + i1[0], y * 16 + i1[1]]),
-                    )
+                    let r0 = self.lot.room_at(index, [x * 16 + i0[0], y * 16 + i0[1]]);
+                    let r1 = self.lot.room_at(index, [x * 16 + i1[0], y * 16 + i1[1]]);
+                    match (r0, r1) {
+                        (Some(a), None) => (Some(a), Some(a)),
+                        (None, Some(b)) => (Some(b), Some(b)),
+                        other => other,
+                    }
                 });
                 for (half, id) in halves.into_iter().enumerate() {
                     let Some(id) = id.filter(|&id| id != 0) else {
@@ -3768,11 +3784,18 @@ impl<'a> Painter<'a> {
                         self.stats.floors += 1;
                         continue;
                     }
-                    // A point inside the half, for its room's light.
+                    // A point inside the half, for its room's light. When one
+                    // half's room was missing and aliased (`0x467297..0x4672cb`),
+                    // take the aliased room's light byte directly.
                     let inside = if split { half_inside(half) } else { [8, 8] };
-                    let byte = self
-                        .lot
-                        .light_at(index, [x * 16 + inside[0], y * 16 + inside[1]]);
+                    let half_room =
+                        split_rooms.and_then(|(r0, r1)| if half == 0 { r0 } else { r1 });
+                    let byte = half_room
+                        .and_then(|r| self.lot.room_lights.get(&r).copied())
+                        .unwrap_or_else(|| {
+                            self.lot
+                                .light_at(index, [x * 16 + inside[0], y * 16 + inside[1]])
+                        });
                     let room_filter = split_rooms.and_then(|(r0, r1)| {
                         (r0 != r1).then_some(if half == 0 { r0 } else { r1 })?
                     });
@@ -3816,9 +3839,11 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        // Pools (`0x4b0c80`) and floor shadows (`0x4b10c4`) draw after the
-        // entire ground+floor pass so nearer unconditional grass tiles never
-        // overwrite an earlier tile's floor shadow.
+        // Pool coping (`0x4ae63b..0x4ae839`) and tile floor shadows
+        // (`0x4ae9d3` -> `0x4b10c4`) draw after the ground+floor walk so
+        // unconditional grass writes on nearer tiles never erase shadows or
+        // pool coping on earlier tiles (the separate full-view `0x4b0c80`
+        // pool-surface pass at `0x4a93c9` is not modeled independently).
         for x in 0..size {
             for y in 0..size {
                 let top = [x + top_offset[0], y + top_offset[1]];
@@ -5157,8 +5182,10 @@ impl<'a> Painter<'a> {
             }
         }
         if list.len() > 1 {
-            let mut moving = moving_roots(&self.world.objects, |guid| {
-                self.assets.definition_ref(guid).is_some_and(|d| d.animated)
+            let mut moving = moving_roots_classified(&self.world.objects, |guid| {
+                self.assets
+                    .definition_ref(guid)
+                    .map_or((false, false), |d| (d.animated, d.has_graphics()))
             });
             moving.extend(self.highlights.moving.iter().copied());
             let places = TilePlaces::new(&self.world.objects);
@@ -6223,9 +6250,21 @@ fn id_word(o: &Object, i: usize) -> Option<u16> {
 /// Not modeled: an object also moves for a second of real time after any
 /// change to it or to what it holds (`0x434101`, `0x4aaedd`), and for as
 /// long as it holds a person. The lot's own words do not keep that.
+#[cfg(test)]
 pub(crate) fn moving_roots(
     objects: &CowMap<u16, Object>,
     mut animated: impl FnMut(u32) -> bool,
+) -> BTreeSet<u16> {
+    moving_roots_classified(objects, |guid| (animated(guid), true))
+}
+
+/// Like [`moving_roots`], checking both `[def + 0xca] & 1` (`animated`) and
+/// `0x457588` (`has_graphics`) on the self-animated root branch
+/// (`0x4aae0b..0x4aae3d`), while keeping the direct animated-child holder
+/// branch independent of the holder's own graphics (`0x4aad90..0x4aae57`).
+pub(crate) fn moving_roots_classified(
+    objects: &CowMap<u16, Object>,
+    mut classify: impl FnMut(u32) -> (bool, bool),
 ) -> BTreeSet<u16> {
     let mut roots = BTreeSet::new();
     for o in objects.values() {
@@ -6237,9 +6276,10 @@ pub(crate) fn moving_roots(
             u16::try_from(s.object)
                 .ok()
                 .and_then(|id| objects.get(&id))
-                .is_some_and(|held| animated(held.guid))
+                .is_some_and(|held| classify(held.guid).0)
         });
-        if holds || animated(o.guid) {
+        let (animated, has_graphics) = classify(o.guid);
+        if holds || (animated && has_graphics) {
             roots.insert(o.id);
         }
     }
@@ -9952,7 +9992,7 @@ mod tests {
     }
 
     #[test]
-    fn canvas_depth_write_tracking_records_equal_depth_writes_and_ignores_color_only_draws() {
+    fn canvas_censor_depth_tracking_tracks_moving_sprites_independent_of_3d_mesh() {
         let lot = flat_lot(0);
         let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
         let base_cam = Camera {
@@ -9970,9 +10010,11 @@ mod tests {
         };
         let depth = Depth::new(&camera);
         let (_, anchor) = place_moved(&depth, &camera, &lot, [pos[0], pos[1]], 1, 0.0);
+        let far_lot = crate::EMPTY_DEPTH - 10;
+        let lot_depth = vec![far_lot; 96 * 96];
 
         // 1. Color-only kind-7 headline picture (`0x49b994`) changes color but
-        //    must NOT set any bit in `depth_write_mask`.
+        //    leaves `censor_depth` at static `lot_depth`.
         let pic = crate::canvas::Image {
             width: 4,
             height: 4,
@@ -9980,7 +10022,7 @@ mod tests {
             depth: None,
         };
         let mut pic_canvas = Canvas::new(96, 96, [10, 20, 30]);
-        pic_canvas.begin_depth_write_tracking();
+        pic_canvas.begin_censor_depth_tracking(&lot_depth);
         let mut drawn_pic = None;
         blit_headline_picture(
             &pic,
@@ -9995,14 +10037,14 @@ mod tests {
             &mut drawn_pic,
         );
         assert!(drawn_pic.is_some(), "kind-7 picture must draw");
-        let pic_mask = pic_canvas.take_depth_write_mask().expect("mask");
+        let pic_cd = pic_canvas.take_censor_depth().expect("censor depth");
         assert!(
-            pic_mask.iter().all(|&b| b == 0),
-            "color-only kind-7 headline picture must not mark depth_write_mask"
+            pic_cd.iter().all(|&d| d == far_lot),
+            "color-only kind-7 headline picture must not modify censor_depth"
         );
 
-        // 2. Depth-writing SPR2 headline sprite marks `depth_write_mask` even
-        //    when re-drawn at exact equal depth with identical color and ID.
+        // 2. Depth-writing SPR2 headline sprite updates `censor_depth` even
+        //    when occluded in `canvas.depth` by a closer 3D mesh (`mesh < sprite < far_lot`).
         let spr = crate::assets::HeadlineSprite {
             image: crate::canvas::Image {
                 width: 4,
@@ -10013,20 +10055,8 @@ mod tests {
             left: 0,
         };
         let mut spr_canvas = Canvas::new(96, 96, [10, 20, 30]);
-        let mut d1 = None;
-        blit_headline_sprite(
-            &spr,
-            48,
-            48,
-            96,
-            96,
-            &depth,
-            anchor,
-            &mut spr_canvas,
-            &mut d1,
-        );
-        assert!(d1.is_some());
-        spr_canvas.begin_depth_write_tracking();
+        spr_canvas.depth.fill(5); // closer 3D person mesh in front of sprite
+        spr_canvas.begin_censor_depth_tracking(&lot_depth);
         let mut d2 = None;
         blit_headline_sprite(
             &spr,
@@ -10039,15 +10069,19 @@ mod tests {
             &mut spr_canvas,
             &mut d2,
         );
-        assert!(d2.is_some());
-        let spr_mask = spr_canvas.take_depth_write_mask().expect("mask");
+        let spr_cd = spr_canvas.take_censor_depth().expect("censor depth");
+        let expected_spr_d = depth
+            .sprite(anchor, 10)
+            .expect("sprite depth")
+            .clamp(0, crate::depth::EMPTY) as u16;
         assert!(
-            spr_mask.iter().any(|&b| b != 0),
-            "equal-depth identical-color SPR2 headline write must mark depth_write_mask"
+            spr_cd.contains(&expected_spr_d),
+            "SPR2 headline behind 3D mesh must still record its sprite depth in censor_depth"
         );
 
-        // 3. Depth-writing object sprite marks `depth_write_mask` on equal-depth
-        //    identical-color re-draw, while a `legacy_no_depth` sprite leaves it 0.
+        // 3. Depth-writing object sprite updates `censor_depth` even when
+        //    occluded by a closer 3D mesh (preserving 3D mesh color on canvas),
+        //    while a `legacy_no_depth` sprite leaves `censor_depth` untouched.
         const GUID_DEPTH: u32 = 0x3344_0020;
         const GUID_COLOR_ONLY: u32 = 0x3344_0021;
         let mut world = World::empty();
@@ -10066,7 +10100,7 @@ mod tests {
                 image: crate::canvas::Image {
                     width: 4,
                     height: 4,
-                    rgba: [10, 20, 30, 255].repeat(16),
+                    rgba: [200, 40, 40, 255].repeat(16),
                     depth: Some(vec![10; 16]),
                 },
                 sprite: 1,
@@ -10098,7 +10132,10 @@ mod tests {
             }],
         );
 
+        let mesh_rgb = crate::canvas::pack_rgb([10, 20, 30]);
         let mut obj_canvas = Canvas::new(96, 96, [10, 20, 30]);
+        obj_canvas.depth.fill(5); // closer 3D mesh everywhere
+        obj_canvas.begin_censor_depth_tracking(&lot_depth);
         draw_set(
             &world,
             &lot,
@@ -10110,27 +10147,19 @@ mod tests {
             &NO_HIGHLIGHTS,
             &mut obj_canvas,
         );
-        // Re-drawing `1` hits exact equal depth + identical color + identical ID.
-        obj_canvas.begin_depth_write_tracking();
-        draw_set(
-            &world,
-            &lot,
-            &mut assets,
-            &camera,
-            RenderOptions::default(),
-            &BTreeMap::new(),
-            BTreeSet::from([1]),
-            &NO_HIGHLIGHTS,
-            &mut obj_canvas,
-        );
-        let obj_mask = obj_canvas.take_depth_write_mask().expect("mask");
+        let obj_cd = obj_canvas.take_censor_depth().expect("censor depth");
         assert!(
-            obj_mask.iter().any(|&b| b != 0),
-            "equal-depth identical-color object sprite write must mark depth_write_mask"
+            obj_cd.iter().any(|&d| d < far_lot),
+            "depth-writing sprite behind 3D mesh must still update censor_depth against static lot"
+        );
+        assert!(
+            obj_canvas.color.iter().all(|&c| c == mesh_rgb),
+            "3D mesh color in front of sprite must remain untouched on the main canvas"
         );
 
-        // Drawing color-only `2` changes color without marking `depth_write_mask`.
-        obj_canvas.begin_depth_write_tracking();
+        // Drawing color-only `2` leaves `censor_depth` untouched.
+        obj_canvas.depth.fill(far_lot);
+        obj_canvas.begin_censor_depth_tracking(&lot_depth);
         draw_set(
             &world,
             &lot,
@@ -10142,10 +10171,10 @@ mod tests {
             &NO_HIGHLIGHTS,
             &mut obj_canvas,
         );
-        let legacy_mask = obj_canvas.take_depth_write_mask().expect("mask");
+        let legacy_cd = obj_canvas.take_censor_depth().expect("censor depth");
         assert!(
-            legacy_mask.iter().all(|&b| b == 0),
-            "legacy_no_depth color-only object sprite must not mark depth_write_mask"
+            legacy_cd.iter().all(|&d| d == far_lot),
+            "legacy_no_depth color-only object sprite must not modify censor_depth"
         );
     }
 
@@ -10155,23 +10184,25 @@ mod tests {
         // diagonal wall into two halves (falling back to `[floor, floor]` when
         // `split_floors` are 0) so each half samples its own room light and
         // filters tile lamps by each lamp source tile's room (`0x4aec34` ->
-        // `0x4899d5` -> `0x4aeca9`).
+        // `0x4899d5` -> `0x4aeca9`), while aliasing a missing secondary room
+        // to the primary room (`0x467297..0x4672cb`).
         let mut lot = flat_lot(0);
-        lot.time_of_day = 2; // night: room 0 dark, room 1 bright
+        lot.time_of_day = 2; // night: low base light allows lamp pools to brighten
         let mut rooms = vec![0i16; 64 * 64];
         let tile = [5usize, 5usize];
         let cell = Lot::cell(tile[0], tile[1]);
         rooms[cell] = sims_sim::rooms::NO_ROOM;
-        rooms[Lot::cell(4, 5)] = 0; // lamp A in room 0 (offset [+1, 0])
-        rooms[Lot::cell(6, 5)] = 1; // lamp B in room 1 (offset [-1, 0])
+        rooms[Lot::cell(4, 5)] = 0; // tile in room 0 (offset [+1, 0])
+        rooms[Lot::cell(6, 5)] = 1; // lamp in room 1 (offset [-1, 0])
         lot.levels[0].rooms = Some(rooms);
         // Descending diagonal (`lot::DESCENDING`): half 0 at `[4, 4]` (triangle 4,
         // NW) in room 0, half 1 at `[12, 12]` (triangle 2, SE) in room 1.
         lot.halves
             .insert([1, tile[0] as u8, tile[1] as u8], [(4, 0), (2, 1)]);
+        // Both rooms start at the SAME base light (64); only room 1 has a lamp.
         lot.room_lights.insert(0, 64);
-        lot.room_lights.insert(1, 255);
-        lot.lamps[0][cell] = crate::lot::Lamps([Some([1, 0]), Some([-1, 0])]);
+        lot.room_lights.insert(1, 64);
+        lot.lamps[0][cell] = crate::lot::Lamps([Some([-1, 0]), None]);
 
         let camera = Camera {
             zoom: Zoom::Near,
@@ -10182,24 +10213,25 @@ mod tests {
             focus: crate::cutaway::Focus::default(),
         };
 
-        // `lamps_at_filtered` keeps only the lamp whose source tile matches the room.
-        let both = Painter::lamps_at(&lot, &camera, 0, [5, 5]);
-        assert_eq!(both, [Some([1, 0]), Some([-1, 0])]);
-        let room0_only = Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(0));
-        assert_eq!(room0_only, [Some([1, 0]), None]);
-        let room1_only = Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(1));
-        assert_eq!(room1_only, [Some([-1, 0]), None]);
+        // Direct helper check: lamp at `[-1, 0]` belongs to room 1 only.
+        assert_eq!(
+            Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(0)),
+            [None, None]
+        );
+        assert_eq!(
+            Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(1)),
+            [Some([-1, 0]), None]
+        );
 
-        // Uniform non-`SPLIT_FLOOR` floor ID (`42`) with a diagonal wall and
-        // zero `split_floors` must split into two halves with distinct lighting.
+        // End-to-end render with real synthetic lamp pool tables: room 1's half
+        // must be brighter than room 0's half even with identical base lights!
         lot.levels[0].floors[cell] = 42;
         lot.levels[0].walls[cell] = crate::lot::WallCell {
             segments: lot::DESCENDING,
             ..Default::default()
         };
         let mut assets = Assets::synthetic_for_tests();
-        // Solid opaque 128x64 diamond floor sprite (all pixels opaque white
-        // so both split sub-rects paint deterministic lit grays).
+        assets.set_test_pools(crate::pools::Pools::synthetic_uniform(140));
         assets.insert_test_floor(
             42,
             Zoom::Near,
@@ -10216,6 +10248,7 @@ mod tests {
             ..camera
         };
         let world = World::empty();
+        let luma = |px: u32| ((px >> 16) & 0xff) + ((px >> 8) & 0xff) + (px & 0xff);
         let mut canvas = Canvas::new(192, 192, [0, 0, 0]);
         draw_lot_with_preview_and_options(
             &world,
@@ -10228,33 +10261,62 @@ mod tests {
             &mut canvas,
         );
         let at = centered.project_fine(centered.rotate_fine([5 * 16, 5 * 16]), 1, 0);
-        // At rotation 0, `lot::DESCENDING` splits the diamond horizontally into
-        // upper half 0 (`[4, 4]`, room 0) and lower half 1 (`[12, 12]`, room 1).
         let top_px = canvas.color[(at[1] + 16) as usize * 192 + at[0] as usize];
         let bottom_px = canvas.color[(at[1] + 48) as usize * 192 + at[0] as usize];
-        assert_ne!(
-            top_px, bottom_px,
-            "uniform floor crossed by diagonal wall between rooms must shade each half separately"
+        assert!(
+            luma(bottom_px) > luma(top_px),
+            "room 1 lamp pool must brighten lower half without bleeding into room 0 upper half (top={top_px:#x}, bottom={bottom_px:#x})"
+        );
+
+        // Incomplete split-room record (`[(4, 0), (2, -1)]`): missing secondary
+        // room must alias to primary room 0 (`0x467297..0x4672cb`), giving both
+        // halves identical dark lighting rather than `255` on the missing half.
+        lot.halves
+            .insert([1, tile[0] as u8, tile[1] as u8], [(4, 0), (2, -1)]);
+        lot.lamps[0][cell] = crate::lot::Lamps([None, None]);
+        let mut aliased = Canvas::new(192, 192, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &world,
+            &lot,
+            &mut assets,
+            &centered,
+            (192, 192),
+            None,
+            RenderOptions::default(),
+            &mut aliased,
+        );
+        let a_top = aliased.color[(at[1] + 16) as usize * 192 + at[0] as usize];
+        let a_bot = aliased.color[(at[1] + 48) as usize * 192 + at[0] as usize];
+        assert_eq!(
+            a_top, a_bot,
+            "missing secondary split room must alias to primary room light"
+        );
+        assert_eq!(
+            a_top, top_px,
+            "aliased halves must match primary room 0's dark light rather than full light 255"
         );
     }
 
     #[test]
     fn moving_pass_objects_includes_animated_and_transient_and_excludes_preview() {
+        use sims_formats::saved_objects::Slot;
+
         const GUID_STATIC: u32 = 0x5566_0001;
         const GUID_ANIM: u32 = 0x5566_0002;
         const GUID_HOLDER: u32 = 0x5566_0003;
         const GUID_TRANSIENT: u32 = 0x5566_0004;
         const GUID_PREVIEW: u32 = 0x5566_0005;
+        const GUID_NO_GFX_ANIM: u32 = 0x5566_0006;
+        const GUID_NO_GFX_HOLDER: u32 = 0x5566_0007;
 
         let mut world = World::empty();
         let pos = [5 * 16 + 8, 5 * 16 + 8, 1];
         // 1: static object
         world.objects.insert(1, object(1, GUID_STATIC, pos, &[]));
-        // 2: animated root
+        // 2: animated root with graphics
         world.objects.insert(2, object(2, GUID_ANIM, pos, &[]));
         // 3: static table holding animated child 4 in slot 0
         let mut table = object(3, GUID_HOLDER, pos, &[]);
-        use sims_formats::saved_objects::Slot;
         table.slots = vec![
             Slot {
                 unknown: 0,
@@ -10271,10 +10333,76 @@ mod tests {
         child.data[LINK_SLOT] = 1;
         world.objects.insert(3, table);
         world.objects.insert(4, child);
-        // 5: transiently moving non-animated object
+        // 5: transiently moving unheld root with graphics
         world.objects.insert(5, object(5, GUID_TRANSIENT, pos, &[]));
-        // 6: Buy Mode preview cursor (even if animated, must stay in Pass::Lot)
+        // 6: Buy Mode cursor; 7: multipart held lead; 8: multipart sibling of 7
+        // (even if animated + transiently moving, ALL parts stay in Pass::Lot!)
         world.objects.insert(6, object(6, GUID_PREVIEW, pos, &[]));
+        let mut held_lead = object(7, GUID_PREVIEW, pos, &[]);
+        held_lead.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
+            parent: 0,
+            group: [0; 3],
+            offset: [0, 0, 0],
+        }));
+        let mut held_sibling = object(8, GUID_PREVIEW, [-16, -16, 1], &[]);
+        held_sibling.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
+            parent: 7,
+            group: [0; 3],
+            offset: [1, 0, 0],
+        }));
+        world.objects.insert(7, held_lead);
+        world.objects.insert(8, held_sibling);
+        // 9: zero-graphics animated root -> excluded by `0x457588`
+        world
+            .objects
+            .insert(9, object(9, GUID_NO_GFX_ANIM, pos, &[]));
+        // 10: zero-graphics transient root -> excluded by `0x457588`
+        world
+            .objects
+            .insert(10, object(10, GUID_NO_GFX_HOLDER, pos, &[]));
+        // 11: zero-graphics holder whose direct slot holds animated child 12
+        // -> enters via `0x4aad90..0x4aae57` (no `0x457588` gate on holder)
+        let mut bare_holder = object(11, GUID_NO_GFX_HOLDER, pos, &[]);
+        bare_holder.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 12,
+            },
+        ];
+        let mut anim_child = object(12, GUID_ANIM, pos, &[(CONTAINER, 11), (CONTAINER_SLOT, 0)]);
+        anim_child.data.resize(BEFORE.max(LINK_SLOT) + 1, 0);
+        anim_child.data[BEFORE] = 11;
+        anim_child.data[LINK_SLOT] = 1;
+        world.objects.insert(11, bare_holder);
+        world.objects.insert(12, anim_child);
+        // 13: static holder with non-animated in-slot child 14 marked in
+        // `highlights.moving` -> in-slot transient child must NOT promote holder
+        let mut static_holder = object(13, GUID_HOLDER, pos, &[]);
+        static_holder.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 14,
+            },
+        ];
+        let mut in_slot_child = object(
+            14,
+            GUID_TRANSIENT,
+            pos,
+            &[(CONTAINER, 13), (CONTAINER_SLOT, 0)],
+        );
+        in_slot_child.data.resize(BEFORE.max(LINK_SLOT) + 1, 0);
+        in_slot_child.data[BEFORE] = 13;
+        in_slot_child.data[LINK_SLOT] = 1;
+        world.objects.insert(13, static_holder);
+        world.objects.insert(14, in_slot_child);
 
         let mut assets = Assets::synthetic_for_tests();
         for guid in [
@@ -10283,16 +10411,24 @@ mod tests {
             GUID_HOLDER,
             GUID_TRANSIENT,
             GUID_PREVIEW,
+            GUID_NO_GFX_ANIM,
+            GUID_NO_GFX_HOLDER,
         ] {
             assets.insert_test_object(guid, 100, 0, Zoom::Near, Vec::new());
         }
         assets.set_test_object_animated(GUID_ANIM, true);
         assets.set_test_object_animated(GUID_PREVIEW, true);
+        assets.set_test_object_animated(GUID_NO_GFX_ANIM, true);
+        assets.set_test_object_graphics(GUID_NO_GFX_ANIM, 0, 0);
+        assets.set_test_object_graphics(GUID_NO_GFX_HOLDER, 0, 0);
 
         let mut highlights = Highlights::default();
         highlights.moving.insert(5);
+        highlights.moving.insert(8);
+        highlights.moving.insert(10);
+        highlights.moving.insert(14);
 
-        let deferred = moving_pass_objects(&world, &mut assets, &highlights, Some((6, 6)));
+        let deferred = moving_pass_objects(&world, &mut assets, &highlights, Some((6, 7)));
         assert!(!deferred.contains(&1), "static object stays in Pass::Lot");
         assert!(deferred.contains(&2), "animated root defers to moving pass");
         assert!(
@@ -10301,11 +10437,27 @@ mod tests {
         );
         assert!(
             deferred.contains(&5),
-            "transiently moving object defers to moving pass"
+            "transiently moving unheld root with graphics defers to moving pass"
         );
         assert!(
-            !deferred.contains(&6),
-            "Buy Mode preview object stays in Pass::Lot for blocked tint"
+            !deferred.contains(&6) && !deferred.contains(&7) && !deferred.contains(&8),
+            "Buy Mode preview cursor, lead, and multipart siblings must stay in Pass::Lot"
+        );
+        assert!(
+            !deferred.contains(&9),
+            "zero-graphics animated root must not enter moving pass (0x457588)"
+        );
+        assert!(
+            !deferred.contains(&10),
+            "zero-graphics transient root must not enter moving pass (0x457588)"
+        );
+        assert!(
+            deferred.contains(&11) && deferred.contains(&12),
+            "direct holder of an animated child defers even without its own graphics"
+        );
+        assert!(
+            !deferred.contains(&13) && !deferred.contains(&14),
+            "in-slot transient ID must not promote an unrelated static holder"
         );
     }
 
@@ -10419,13 +10571,36 @@ mod tests {
 
         let mut assets = Assets::synthetic_for_tests();
         let floor_rgb = [240u8, 40, 240]; // distinct magenta so grass vs floor is unmistakable
+        // Diamond-masked 128x64 floor sprite matching a real isometric tile
+        // (`|dx|/64 + |dy|/32 <= 1`) so pixels inside `rear_tile`'s diamond
+        // are strictly painted by `rear_tile` unless overwritten by blades
+        // from the adjoining nearer tile `front_grass`.
+        let mut diamond_rgba = vec![0u8; 128 * 64 * 4];
+        let in_diamond = |x: usize, y: usize| -> bool {
+            let dx = (x as i32 * 2 - 127).abs();
+            let dy = (y as i32 * 2 - 63).abs();
+            dx + dy * 2 <= 126
+        };
+        for y in 0..64 {
+            for x in 0..128 {
+                if in_diamond(x, y) {
+                    let off = (y * 128 + x) * 4;
+                    diamond_rgba[off..off + 4].copy_from_slice(&[
+                        floor_rgb[0],
+                        floor_rgb[1],
+                        floor_rgb[2],
+                        255,
+                    ]);
+                }
+            }
+        }
         assets.insert_test_floor(
             77,
             Zoom::Near,
             crate::canvas::Image {
                 width: 128,
                 height: 64,
-                rgba: [floor_rgb[0], floor_rgb[1], floor_rgb[2], 255].repeat(128 * 64),
+                rgba: diamond_rgba,
                 depth: None,
             },
         );
@@ -10477,29 +10652,53 @@ mod tests {
             r > 150 && b > 150 && g < 80,
             "nearer floor tile must cover grass from tiles behind it, got rgb=({r},{g},{b})"
         );
-        // Conversely, unconditional grass blades on `front_grass` must overlap
-        // the shared seam of `rear_tile`'s floor (producing non-magenta grass
-        // pixels inside `rear_tile`'s bounding rect along its front-left edge).
+        // Compare pixels strictly inside `rear_tile`'s diamond against a control
+        // render where `front_grass` is also floored: any pixel that switches from
+        // magenta to green strictly inside `rear_tile`'s diamond comes directly
+        // from unconditional grass blades on `front_grass` overlapping the seam.
+        let mut control_lot = lot.clone();
+        control_lot.levels[0].floors[Lot::cell(front_grass[0], front_grass[1])] = 77;
+        let mut control = Canvas::new(256, 256, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &world,
+            &control_lot,
+            &mut assets,
+            &camera,
+            (256, 256),
+            None,
+            RenderOptions::default(),
+            &mut control,
+        );
         let rp = camera.project_fine(
             camera.rotate_fine([rear_tile[0] as i32 * 16, rear_tile[1] as i32 * 16]),
             1,
             0,
         );
-        let mut grass_on_rear_seam = 0usize;
-        for y in (rp[1] + 32)..(rp[1] + 64) {
-            for x in (rp[0] - 64)..rp[0] {
-                let c = canvas.color[y as usize * 256 + x as usize];
+        let mut blades_from_front_grass = 0usize;
+        for dy in 0..64usize {
+            for dx in 0..128usize {
+                if !in_diamond(dx, dy) {
+                    continue;
+                }
+                let x = (rp[0] - 64 + dx as i32) as usize;
+                let y = (rp[1] + dy as i32) as usize;
+                let idx = y * 256 + x;
+                let cc = control.color[idx];
+                let cr0 = ((cc >> 16) & 0xff) as u8;
+                let cg0 = ((cc >> 8) & 0xff) as u8;
+                let cb0 = (cc & 0xff) as u8;
+                let c = canvas.color[idx];
                 let cr = ((c >> 16) & 0xff) as u8;
                 let cg = ((c >> 8) & 0xff) as u8;
                 let cb = (c & 0xff) as u8;
-                if cg > cr && cg > cb {
-                    grass_on_rear_seam += 1;
+                if cr0 > 150 && cb0 > 150 && cg0 < 80 && cg > cr && cg > cb {
+                    blades_from_front_grass += 1;
                 }
             }
         }
         assert!(
-            grass_on_rear_seam > 0,
-            "unconditional grass blades on front tile must overlap the rear floor seam"
+            blades_from_front_grass > 0,
+            "unconditional grass blades on adjoining front_grass tile must overwrite rear_tile diamond seam pixels"
         );
     }
 }

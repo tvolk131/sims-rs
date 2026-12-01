@@ -185,6 +185,15 @@ impl Pools {
         Some(Self { maps, walls })
     }
 
+    #[cfg(test)]
+    pub(crate) fn synthetic_uniform(value: u8) -> Self {
+        let sizes = [1, 2, 3].map(|z| pool_width(z) * pool_width(z) / 2);
+        Self {
+            maps: sizes.map(|size| vec![value; size]),
+            walls: Vec::new(),
+        }
+    }
+
     /// Borrowed slice of one wall table image ([`Pools::wall`] without copying).
     pub(crate) fn wall_ref(
         &self,

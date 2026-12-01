@@ -26,7 +26,7 @@ use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
     Edge, Highlights, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person,
-    moving_roots, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
+    moving_roots_classified, paint_lot_from_env, paint_lot_with_env_hook, shadow_of_chain,
     wall_objects_on_level,
 };
 use sims_sim::{Object, World};
@@ -165,8 +165,10 @@ impl Order {
     fn new(world: &World, assets: &mut Assets) -> Self {
         Self {
             places: TilePlaces::new(&world.objects),
-            moving: moving_roots(&world.objects, |guid| {
-                assets.definition_ref(guid).is_some_and(|d| d.animated)
+            moving: moving_roots_classified(&world.objects, |guid| {
+                assets
+                    .definition_ref(guid)
+                    .map_or((false, false), |d| (d.animated, d.has_graphics()))
             }),
         }
     }
