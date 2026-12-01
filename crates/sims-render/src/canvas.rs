@@ -25,7 +25,38 @@
 //! multi-tile object is its own object and names itself.
 
 pub use crate::depth::EMPTY;
+use crate::depth::{Anchor, Depth};
 use crate::light::{self, Light};
+use wide::{CmpGt, CmpLt, i32x4, u16x8, u32x4};
+
+/// Row-hoisted wall depth strategy for [`CanvasBand::draw_wall_masked_flat`]
+/// and [`CanvasBand::draw_wall_masked_shaded`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WallDepth {
+    Straight {
+        anchor: Anchor,
+        first: i32,
+        sprite_left: i32,
+    },
+    Diagonal {
+        anchor: Anchor,
+        edge_on: bool,
+    },
+}
+
+/// Depth strategy for [`CanvasBand::blit_depth_sprite_flat`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SpriteDepth {
+    Flat(i32),
+    Sprite(Anchor),
+    Trim { anchor: Anchor, left: i32 },
+}
+
+/// Packs an RGBA pixel `[r, g, b, a]` into `0x00RRGGBB` (`pack_rgb([r, g, b])`).
+#[inline]
+const fn pack_rgba_le(px: [u8; 4]) -> u32 {
+    u32::from_le_bytes(px).swap_bytes() >> 8
+}
 
 /// The faintest alpha drawn: 8 of the files' 31 steps (8 * 255 / 31,
 /// rounded down). The original's SPR2 object blitters (`0x4bbab8` at
@@ -590,6 +621,103 @@ impl Canvas {
             self.depth[pixels..].fill(EMPTY_DEPTH);
         }
         self.ids[..pixels].copy_from_slice(&other.ids);
+        if self.ids.len() > pixels {
+            self.ids[pixels..].fill(ID_NONE);
+        }
+        self.pen = other.pen;
+        self.rects.clone_from(&other.rects);
+    }
+
+    /// Restores only the clamped sub-rectangles `full_rects` (across `color`,
+    /// `depth`, and `ids`) and `color_only_rects` (across `color` only) from
+    /// `other` into `self`, plus `pen`, `rects`, and any trailing pixels past
+    /// `width * height`.
+    ///
+    /// Falls back to [`Canvas::restore_pixels_from`] if the summed restore
+    /// byte-weighted area reaches at least half of a full-canvas restore so
+    /// wide dirty sets remain a single linear copy.
+    pub(crate) fn restore_rects_from(
+        &mut self,
+        other: &Canvas,
+        full_rects: &[[i32; 4]],
+        color_only_rects: &[[i32; 4]],
+        background: [u8; 3],
+    ) {
+        let pixels = other.width * other.height;
+        debug_assert_eq!(self.width, other.width);
+        debug_assert_eq!(self.height, other.height);
+        debug_assert_eq!(other.color.len(), pixels);
+        debug_assert_eq!(other.depth.len(), pixels);
+        debug_assert_eq!(other.ids.len(), pixels);
+
+        let w = i32::try_from(self.width).unwrap_or(i32::MAX);
+        let h = i32::try_from(self.height).unwrap_or(i32::MAX);
+        // Full pixel = 8 bytes (color 4 + depth 2 + ids 2); color-only = 4 bytes.
+        let half_full_units = pixels;
+        let mut units = 0usize;
+        for &[x0, y0, x1, y1] in full_rects {
+            let cx0 = x0.clamp(0, w);
+            let cy0 = y0.clamp(0, h);
+            let cx1 = x1.clamp(cx0, w);
+            let cy1 = y1.clamp(cy0, h);
+            let area = ((cx1 - cx0) as usize).saturating_mul((cy1 - cy0) as usize);
+            units = units.saturating_add(area.saturating_mul(2));
+            if units >= half_full_units {
+                self.restore_pixels_from(other, background);
+                return;
+            }
+        }
+        for &[x0, y0, x1, y1] in color_only_rects {
+            let cx0 = x0.clamp(0, w);
+            let cy0 = y0.clamp(0, h);
+            let cx1 = x1.clamp(cx0, w);
+            let cy1 = y1.clamp(cy0, h);
+            let area = ((cx1 - cx0) as usize).saturating_mul((cy1 - cy0) as usize);
+            units = units.saturating_add(area);
+            if units >= half_full_units {
+                self.restore_pixels_from(other, background);
+                return;
+            }
+        }
+
+        let width = self.width;
+        for &[x0, y0, x1, y1] in full_rects {
+            let cx0 = x0.clamp(0, w) as usize;
+            let cy0 = y0.clamp(0, h) as usize;
+            let cx1 = x1.clamp(cx0 as i32, w) as usize;
+            let cy1 = y1.clamp(cy0 as i32, h) as usize;
+            if cx0 >= cx1 || cy0 >= cy1 {
+                continue;
+            }
+            for py in cy0..cy1 {
+                let start = py * width + cx0;
+                let end = py * width + cx1;
+                self.color[start..end].copy_from_slice(&other.color[start..end]);
+                self.depth[start..end].copy_from_slice(&other.depth[start..end]);
+                self.ids[start..end].copy_from_slice(&other.ids[start..end]);
+            }
+        }
+        for &[x0, y0, x1, y1] in color_only_rects {
+            let cx0 = x0.clamp(0, w) as usize;
+            let cy0 = y0.clamp(0, h) as usize;
+            let cx1 = x1.clamp(cx0 as i32, w) as usize;
+            let cy1 = y1.clamp(cy0 as i32, h) as usize;
+            if cx0 >= cx1 || cy0 >= cy1 {
+                continue;
+            }
+            for py in cy0..cy1 {
+                let start = py * width + cx0;
+                let end = py * width + cx1;
+                self.color[start..end].copy_from_slice(&other.color[start..end]);
+            }
+        }
+
+        if self.color.len() > pixels {
+            self.color[pixels..].fill(pack_rgb(background));
+        }
+        if self.depth.len() > pixels {
+            self.depth[pixels..].fill(EMPTY_DEPTH);
+        }
         if self.ids.len() > pixels {
             self.ids[pixels..].fill(ID_NONE);
         }
@@ -1291,7 +1419,9 @@ impl Canvas {
     }
 
     /// Writes a 4-pixel horizontal grass span starting at `(x, y)` with
-    /// constant `depth` (already clamped to `[0, EMPTY]` in `depth_clamped`).
+    /// Plots a four-pixel horizontal grass span of pre-packed `0x00RRGGBB`
+    /// colors at `(x..x+4, y)` with constant `depth` (already clamped to
+    /// `[0, EMPTY]` in `depth_clamped`).
     #[cfg(test)]
     #[inline]
     pub(crate) fn plot_grass_span(
@@ -1300,7 +1430,7 @@ impl Canvas {
         y: i32,
         depth: i32,
         depth_clamped: u16,
-        pixels: [[u8; 3]; 4],
+        pixels: [u32; 4],
     ) {
         let Ok(py) = usize::try_from(y) else {
             return;
@@ -1325,13 +1455,13 @@ impl Canvas {
             for i in 0..4 {
                 if depth <= i32::from(dst_depth[i]) {
                     dst_depth[i] = depth_clamped;
-                    dst_color[i] = pack_rgb(pixels[i]);
+                    dst_color[i] = pixels[i];
                     dst_ids[i] = pen;
                 }
             }
             return;
         }
-        for (i, &rgb) in pixels.iter().enumerate() {
+        for (i, &packed) in pixels.iter().enumerate() {
             let Some(px) = x
                 .checked_add(i as i32)
                 .and_then(|v| usize::try_from(v).ok())
@@ -1344,7 +1474,7 @@ impl Canvas {
                     let pixel = &mut self.color[target];
                     self.depth[target] = depth_clamped;
                     self.ids[target] = pen;
-                    *pixel = pack_rgb(rgb);
+                    *pixel = packed;
                 }
             }
         }
@@ -1361,7 +1491,7 @@ impl Canvas {
         bottom: i32,
         depth: i32,
         depth_clamped: u16,
-        color: [u8; 3],
+        packed: u32,
     ) {
         if top > bottom || self.height == 0 {
             return;
@@ -1382,7 +1512,6 @@ impl Canvas {
         }
         let width = self.width;
         let pen = self.pen;
-        let packed = pack_rgb(color);
         for py in y0..=y1 {
             let idx = py * width + px;
             if depth <= i32::from(self.depth[idx]) {
@@ -1719,8 +1848,11 @@ impl CanvasBand<'_> {
         y: i32,
         depth: i32,
         depth_clamped: u16,
-        pixels: [[u8; 3]; 4],
+        pixels: [u32; 4],
     ) {
+        if depth > i32::from(u16::MAX) {
+            return;
+        }
         let Ok(py) = usize::try_from(y) else {
             return;
         };
@@ -1734,16 +1866,44 @@ impl CanvasBand<'_> {
             let dst_depth = &mut self.depth[start..end];
             let dst_color = &mut self.color[start..end];
             let dst_ids = &mut self.ids[start..end];
+            if depth <= 0 {
+                dst_depth.fill(depth_clamped);
+                dst_color.copy_from_slice(&pixels);
+                dst_ids.fill(ID_NONE);
+                return;
+            }
+            // Portable SIMD 4-pixel span: depth is in 1..=65535 so
+            // `depth <= i32::from(d)` equals `!(depth > d)`.
+            let d_dst = i32x4::new([
+                i32::from(dst_depth[0]),
+                i32::from(dst_depth[1]),
+                i32::from(dst_depth[2]),
+                i32::from(dst_depth[3]),
+            ]);
+            let pass_i32 = !i32x4::splat(depth).cmp_gt(d_dst);
+            let pass_u32 = u32x4::new(pass_i32.to_array().map(|v| v as u32));
+            let c_dst = u32x4::new([dst_color[0], dst_color[1], dst_color[2], dst_color[3]]);
+            let c_out = pass_u32.blend(u32x4::new(pixels), c_dst).to_array();
+            dst_color.copy_from_slice(&c_out);
+            let d_out = pass_i32
+                .blend(i32x4::splat(i32::from(depth_clamped)), d_dst)
+                .to_array();
+            let i_dst = i32x4::new([
+                i32::from(dst_ids[0]),
+                i32::from(dst_ids[1]),
+                i32::from(dst_ids[2]),
+                i32::from(dst_ids[3]),
+            ]);
+            let i_out = pass_i32
+                .blend(i32x4::splat(i32::from(ID_NONE)), i_dst)
+                .to_array();
             for i in 0..4 {
-                if depth <= i32::from(dst_depth[i]) {
-                    dst_depth[i] = depth_clamped;
-                    dst_color[i] = pack_rgb(pixels[i]);
-                    dst_ids[i] = ID_NONE;
-                }
+                dst_depth[i] = d_out[i] as u16;
+                dst_ids[i] = i_out[i] as u16;
             }
             return;
         }
-        for (i, &rgb) in pixels.iter().enumerate() {
+        for (i, &packed) in pixels.iter().enumerate() {
             let Some(px) = x
                 .checked_add(i as i32)
                 .and_then(|v| usize::try_from(v).ok())
@@ -1755,7 +1915,7 @@ impl CanvasBand<'_> {
                 if depth <= i32::from(self.depth[target]) {
                     self.depth[target] = depth_clamped;
                     self.ids[target] = ID_NONE;
-                    self.color[target] = pack_rgb(rgb);
+                    self.color[target] = packed;
                 }
             }
         }
@@ -1769,9 +1929,9 @@ impl CanvasBand<'_> {
         bottom: i32,
         depth: i32,
         depth_clamped: u16,
-        color: [u8; 3],
+        packed: u32,
     ) {
-        if top > bottom || self.y0 >= self.y1 {
+        if depth > i32::from(u16::MAX) || top > bottom || self.y0 >= self.y1 {
             return;
         }
         let Ok(px) = usize::try_from(x) else {
@@ -1789,7 +1949,6 @@ impl CanvasBand<'_> {
             return;
         }
         let width = self.width;
-        let packed = pack_rgb(color);
         for py in y0..=y1 {
             let idx = (py - self.y0) * width + px;
             if depth <= i32::from(self.depth[idx]) {
@@ -2155,7 +2314,8 @@ impl CanvasBand<'_> {
         columns: Option<[i32; 2]>,
         light: Light,
         pen: Option<u16>,
-        depth: impl Fn(i32, i32) -> i32,
+        depth_table: &Depth,
+        wall_depth: WallDepth,
     ) {
         let Some((x0, x1, ax, left_skip, _, _)) = clip_x(at[0], pattern.width, self.width, columns)
         else {
@@ -2178,6 +2338,7 @@ impl CanvasBand<'_> {
         let light_rows = light.level().map(|l| (&lt.r[l], &lt.g[l], &lt.b[l]));
         let ix_min = (x0 as i64 - ax) as usize + left_skip;
         let ix_max = ix_min + (x1 - x0);
+        let depth_cols = depth_table.columns();
         for py in y0..y1 {
             let sy = py as i32;
             let iy = (py as i64 - ay) as usize;
@@ -2189,6 +2350,13 @@ impl CanvasBand<'_> {
             if p_lo >= p_hi {
                 continue;
             }
+            // Hoist row-constant `Depth::stand(anchor, sy)` out of the X loop.
+            let stand_y = match wall_depth {
+                WallDepth::Straight { anchor, .. } => depth_table.stand(anchor, sy),
+                WallDepth::Diagonal { anchor, edge_on } => {
+                    depth_table.diagonal(anchor, sy, edge_on)
+                }
+            };
             let pat_row = iy * pat_w;
             let mask_row = iy * mask_w;
             let dst_base = (py - self.y0) * width + x0;
@@ -2205,6 +2373,23 @@ impl CanvasBand<'_> {
                 let dc = &mut self.color[dst_off..dst_off + len];
                 let dd = &mut self.depth[dst_off..dst_off + len];
                 let di = &mut self.ids[dst_off..dst_off + len];
+                // When straight-wall column indices lie strictly within `depth_cols`,
+                // slice them once to eliminate per-pixel clamping in the inner loop.
+                let col_slice: Option<&[i32]> = match wall_depth {
+                    WallDepth::Straight {
+                        first, sprite_left, ..
+                    } => {
+                        let start_idx =
+                            i64::from(first) + (i64::from(px_start) - i64::from(sprite_left));
+                        let end_idx = start_idx + len as i64;
+                        if start_idx >= 0 && end_idx <= depth_cols.len() as i64 {
+                            Some(&depth_cols[start_idx as usize..end_idx as usize])
+                        } else {
+                            None
+                        }
+                    }
+                    WallDepth::Diagonal { .. } => None,
+                };
                 if span.all_opaque {
                     // ma == 255 for every pixel in this span => (pa * 255) / 255 == pa.
                     for i in 0..len {
@@ -2213,7 +2398,19 @@ impl CanvasBand<'_> {
                         if a < FAINT {
                             continue;
                         }
-                        let d = depth(px_start + i as i32, sy);
+                        let d = match wall_depth {
+                            WallDepth::Straight {
+                                first, sprite_left, ..
+                            } => match col_slice {
+                                Some(cs) => stand_y.saturating_add(cs[i]),
+                                None => depth_table.wall_with_stand(
+                                    stand_y,
+                                    first,
+                                    (px_start + i as i32).saturating_sub(sprite_left),
+                                ),
+                            },
+                            WallDepth::Diagonal { .. } => stand_y,
+                        };
                         if d > i32::from(dd[i]) + 1 {
                             continue;
                         }
@@ -2246,7 +2443,19 @@ impl CanvasBand<'_> {
                         if a < FAINT {
                             continue;
                         }
-                        let d = depth(px_start + i as i32, sy);
+                        let d = match wall_depth {
+                            WallDepth::Straight {
+                                first, sprite_left, ..
+                            } => match col_slice {
+                                Some(cs) => stand_y.saturating_add(cs[i]),
+                                None => depth_table.wall_with_stand(
+                                    stand_y,
+                                    first,
+                                    (px_start + i as i32).saturating_sub(sprite_left),
+                                ),
+                            },
+                            WallDepth::Diagonal { .. } => stand_y,
+                        };
                         if d > i32::from(dd[i]) + 1 {
                             continue;
                         }
@@ -2282,7 +2491,8 @@ impl CanvasBand<'_> {
         columns: Option<[i32; 2]>,
         light: impl Fn(usize, usize) -> Light,
         pen: Option<u16>,
-        depth: impl Fn(i32, i32) -> i32,
+        depth_table: &Depth,
+        wall_depth: WallDepth,
     ) {
         let Some((x0, x1, ax, left_skip, _, _)) = clip_x(at[0], pattern.width, self.width, columns)
         else {
@@ -2304,6 +2514,7 @@ impl CanvasBand<'_> {
         let pen = encode_id(pen);
         let ix_min = (x0 as i64 - ax) as usize + left_skip;
         let ix_max = ix_min + (x1 - x0);
+        let depth_cols = depth_table.columns();
         for py in y0..y1 {
             let sy = py as i32;
             let iy = (py as i64 - ay) as usize;
@@ -2315,6 +2526,12 @@ impl CanvasBand<'_> {
             if p_lo >= p_hi {
                 continue;
             }
+            let stand_y = match wall_depth {
+                WallDepth::Straight { anchor, .. } => depth_table.stand(anchor, sy),
+                WallDepth::Diagonal { anchor, edge_on } => {
+                    depth_table.diagonal(anchor, sy, edge_on)
+                }
+            };
             let pat_row = iy * pat_w;
             let mask_row = iy * mask_w;
             let dst_base = (py - self.y0) * width + x0;
@@ -2332,6 +2549,21 @@ impl CanvasBand<'_> {
                 let dc = &mut self.color[dst_off..dst_off + len];
                 let dd = &mut self.depth[dst_off..dst_off + len];
                 let di = &mut self.ids[dst_off..dst_off + len];
+                let col_slice: Option<&[i32]> = match wall_depth {
+                    WallDepth::Straight {
+                        first, sprite_left, ..
+                    } => {
+                        let start_idx =
+                            i64::from(first) + (i64::from(px_start) - i64::from(sprite_left));
+                        let end_idx = start_idx + len as i64;
+                        if start_idx >= 0 && end_idx <= depth_cols.len() as i64 {
+                            Some(&depth_cols[start_idx as usize..end_idx as usize])
+                        } else {
+                            None
+                        }
+                    }
+                    WallDepth::Diagonal { .. } => None,
+                };
                 for i in 0..len {
                     let p = pat_slice[i];
                     let pa = p[3];
@@ -2346,7 +2578,19 @@ impl CanvasBand<'_> {
                     if a < FAINT {
                         continue;
                     }
-                    let d = depth(px_start + i as i32, sy);
+                    let d = match wall_depth {
+                        WallDepth::Straight {
+                            first, sprite_left, ..
+                        } => match col_slice {
+                            Some(cs) => stand_y.saturating_add(cs[i]),
+                            None => depth_table.wall_with_stand(
+                                stand_y,
+                                first,
+                                (px_start + i as i32).saturating_sub(sprite_left),
+                            ),
+                        },
+                        WallDepth::Diagonal { .. } => stand_y,
+                    };
                     if d > i32::from(dd[i]) + 1 {
                         continue;
                     }
@@ -2374,7 +2618,8 @@ impl CanvasBand<'_> {
         slack: i32,
         columns: Option<[i32; 2]>,
         pen: Option<u16>,
-        depth: impl Fn(i32, i32, u8) -> Option<i32>,
+        depth_table: &Depth,
+        sprite_depth: SpriteDepth,
     ) {
         let Some((x0, x1, ax, left_skip, _, _)) = clip_x(at[0], image.width, self.width, columns)
         else {
@@ -2386,16 +2631,21 @@ impl CanvasBand<'_> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
+        let depth_bytes = image.depth.as_deref();
+        if matches!(sprite_depth, SpriteDepth::Sprite(_)) && depth_bytes.is_none() {
+            // Byte defaults to 255, which `Depth::sprite` never draws.
+            return;
+        }
         let width = self.width;
         let img_w = image.width;
         let rgba = image.rgba.as_chunks::<4>().0;
-        let depth_bytes = image.depth.as_deref();
         let table = blend_table();
         let lt = light::tables();
         let pen = encode_id(pen);
         let light_rows = light.level().map(|l| (&lt.r[l], &lt.g[l], &lt.b[l]));
         let ix_base = (x0 as i64 - ax) as usize + left_skip;
         let ix_end = ix_base + (x1 - x0);
+        let sprite_bytes = depth_table.sprite_bytes();
         for py in y0..y1 {
             let sy = py as i32;
             let iy = (py as i64 - ay) as usize;
@@ -2403,6 +2653,10 @@ impl CanvasBand<'_> {
             if row_spans.is_empty() {
                 continue;
             }
+            let trim_stand_y = match sprite_depth {
+                SpriteDepth::Trim { anchor, .. } => depth_table.stand(anchor, sy),
+                _ => 0,
+            };
             let src_row = iy * img_w;
             let dst_base = (py - self.y0) * width + x0;
             if !flip {
@@ -2421,29 +2675,77 @@ impl CanvasBand<'_> {
                     let di = &mut self.ids[dst_off..dst_off + len];
                     if span.all_opaque {
                         match light_rows {
-                            None => {
-                                for i in 0..len {
-                                    let byte = depth_bytes.map_or(255, |db| {
-                                        db.get(src_row + s + i).copied().unwrap_or(255)
-                                    });
-                                    let Some(d) = depth(px_start + i as i32, sy, byte) else {
-                                        continue;
-                                    };
-                                    if d > i32::from(dd[i]).saturating_add(slack) {
-                                        continue;
-                                    }
-                                    let px = src_px[i];
-                                    dd[i] = clamp_depth(d);
-                                    di[i] = pen;
-                                    dc[i] = pack_rgb([px[0], px[1], px[2]]);
+                            None => match sprite_depth {
+                                SpriteDepth::Flat(d) => {
+                                    blit_opaque_flat_depth_unlit(src_px, dc, dd, di, d, slack, pen);
                                 }
-                            }
+                                SpriteDepth::Sprite(anchor) => {
+                                    if let Some(db) = depth_bytes
+                                        && src_row + e <= db.len()
+                                        && let Ok(bytes_arr) = <&[i32; 255]>::try_from(sprite_bytes)
+                                        && (0..=1024).contains(&slack)
+                                    {
+                                        blit_opaque_sprite_depth_unlit(
+                                            src_px,
+                                            &db[src_row + s..src_row + e],
+                                            dc,
+                                            dd,
+                                            di,
+                                            anchor.depth,
+                                            slack,
+                                            pen,
+                                            bytes_arr,
+                                        );
+                                    } else {
+                                        for i in 0..len {
+                                            let byte = depth_bytes.map_or(255, |db| {
+                                                db.get(src_row + s + i).copied().unwrap_or(255)
+                                            });
+                                            let Some(d) = depth_table.sprite(anchor, byte) else {
+                                                continue;
+                                            };
+                                            if d > i32::from(dd[i]).saturating_add(slack) {
+                                                continue;
+                                            }
+                                            dd[i] = clamp_depth(d);
+                                            di[i] = pen;
+                                            dc[i] = pack_rgba_le(src_px[i]);
+                                        }
+                                    }
+                                }
+                                SpriteDepth::Trim { left, .. } => {
+                                    for i in 0..len {
+                                        let byte = depth_bytes.map_or(255, |db| {
+                                            db.get(src_row + s + i).copied().unwrap_or(255)
+                                        });
+                                        let Some(d) = depth_table.trim_with_stand(
+                                            trim_stand_y,
+                                            (px_start + i as i32).saturating_sub(left),
+                                            byte,
+                                        ) else {
+                                            continue;
+                                        };
+                                        if d > i32::from(dd[i]).saturating_add(slack) {
+                                            continue;
+                                        }
+                                        dd[i] = clamp_depth(d);
+                                        di[i] = pen;
+                                        dc[i] = pack_rgba_le(src_px[i]);
+                                    }
+                                }
+                            },
                             Some((tr, tg, tb)) => {
                                 for i in 0..len {
                                     let byte = depth_bytes.map_or(255, |db| {
                                         db.get(src_row + s + i).copied().unwrap_or(255)
                                     });
-                                    let Some(d) = depth(px_start + i as i32, sy, byte) else {
+                                    let Some(d) = eval_sprite_depth(
+                                        depth_table,
+                                        sprite_depth,
+                                        trim_stand_y,
+                                        px_start + i as i32,
+                                        byte,
+                                    ) else {
                                         continue;
                                     };
                                     if d > i32::from(dd[i]).saturating_add(slack) {
@@ -2469,7 +2771,13 @@ impl CanvasBand<'_> {
                             }
                             let byte = depth_bytes
                                 .map_or(255, |db| db.get(src_row + s + i).copied().unwrap_or(255));
-                            let Some(d) = depth(px_start + i as i32, sy, byte) else {
+                            let Some(d) = eval_sprite_depth(
+                                depth_table,
+                                sprite_depth,
+                                trim_stand_y,
+                                px_start + i as i32,
+                                byte,
+                            ) else {
                                 continue;
                             };
                             if d > i32::from(dd[i]).saturating_add(slack) {
@@ -2516,7 +2824,13 @@ impl CanvasBand<'_> {
                         }
                         let byte =
                             depth_bytes.map_or(255, |db| db.get(source).copied().unwrap_or(255));
-                        let Some(d) = depth(px_start + i as i32, sy, byte) else {
+                        let Some(d) = eval_sprite_depth(
+                            depth_table,
+                            sprite_depth,
+                            trim_stand_y,
+                            px_start + i as i32,
+                            byte,
+                        ) else {
                             continue;
                         };
                         if d > i32::from(dd[i]).saturating_add(slack) {
@@ -2693,6 +3007,259 @@ impl CanvasBand<'_> {
                         pack_rgb(Light::from_sum(s).apply_with(lt, unpack_rgb(dst_color[i])));
                 }
             }
+        }
+    }
+}
+
+#[inline]
+fn eval_sprite_depth(
+    depth_table: &Depth,
+    sprite_depth: SpriteDepth,
+    trim_stand_y: i32,
+    sx: i32,
+    byte: u8,
+) -> Option<i32> {
+    match sprite_depth {
+        SpriteDepth::Flat(d) => Some(d),
+        SpriteDepth::Sprite(anchor) => depth_table.sprite(anchor, byte),
+        SpriteDepth::Trim { left, .. } => {
+            depth_table.trim_with_stand(trim_stand_y, sx.saturating_sub(left), byte)
+        }
+    }
+}
+
+/// Branchless 8-pixel opaque fast path for unlit flat-depth sprite spans
+/// using safe portable SIMD (`wide::u16x8` + `wide::u32x4`).
+#[inline(never)]
+fn blit_opaque_flat_depth_unlit(
+    src_px: &[[u8; 4]],
+    dc: &mut [u32],
+    dd: &mut [u16],
+    di: &mut [u16],
+    d: i32,
+    slack: i32,
+    pen: u16,
+) {
+    let threshold = i64::from(d) - i64::from(slack);
+    if threshold > i64::from(u16::MAX) {
+        return;
+    }
+    let d_clamped = clamp_depth(d);
+    if threshold <= 0 {
+        dd.fill(d_clamped);
+        di.fill(pen);
+        for (dst, &src) in dc.iter_mut().zip(src_px.iter()) {
+            *dst = pack_rgba_le(src);
+        }
+        return;
+    }
+    let threshold_u16 = threshold as u16;
+    let thresh_v = u16x8::splat(threshold_u16);
+    let d_clamped_v = u16x8::splat(d_clamped);
+    let pen_v = u16x8::splat(pen);
+    let (dd_chunks, dd_rem) = dd.as_chunks_mut::<8>();
+    let (dc_chunks, dc_rem) = dc.as_chunks_mut::<8>();
+    let (di_chunks, di_rem) = di.as_chunks_mut::<8>();
+    let (src_chunks, src_rem) = src_px.as_chunks::<8>();
+    for (((ddc, dcc), dic), srcc) in dd_chunks
+        .iter_mut()
+        .zip(dc_chunks.iter_mut())
+        .zip(di_chunks.iter_mut())
+        .zip(src_chunks.iter())
+    {
+        let d_dst = u16x8::new(*ddc);
+        // Exact unsigned `threshold_u16 <= d_dst`: `max(d_dst, threshold) == d_dst`.
+        let mask16 = d_dst.max(thresh_v).cmp_eq(d_dst);
+        *ddc = mask16.blend(d_clamped_v, d_dst).to_array();
+        let i_dst = u16x8::new(*dic);
+        *dic = mask16.blend(pen_v, i_dst).to_array();
+        let m_arr = mask16.to_array();
+        let mask_lo = u32x4::new([
+            i32::from(m_arr[0] as i16) as u32,
+            i32::from(m_arr[1] as i16) as u32,
+            i32::from(m_arr[2] as i16) as u32,
+            i32::from(m_arr[3] as i16) as u32,
+        ]);
+        let mask_hi = u32x4::new([
+            i32::from(m_arr[4] as i16) as u32,
+            i32::from(m_arr[5] as i16) as u32,
+            i32::from(m_arr[6] as i16) as u32,
+            i32::from(m_arr[7] as i16) as u32,
+        ]);
+        let c_src_lo = u32x4::new([
+            pack_rgba_le(srcc[0]),
+            pack_rgba_le(srcc[1]),
+            pack_rgba_le(srcc[2]),
+            pack_rgba_le(srcc[3]),
+        ]);
+        let c_dst_lo = u32x4::new([dcc[0], dcc[1], dcc[2], dcc[3]]);
+        let c_out_lo = mask_lo.blend(c_src_lo, c_dst_lo).to_array();
+        dcc[0..4].copy_from_slice(&c_out_lo);
+        let c_src_hi = u32x4::new([
+            pack_rgba_le(srcc[4]),
+            pack_rgba_le(srcc[5]),
+            pack_rgba_le(srcc[6]),
+            pack_rgba_le(srcc[7]),
+        ]);
+        let c_dst_hi = u32x4::new([dcc[4], dcc[5], dcc[6], dcc[7]]);
+        let c_out_hi = mask_hi.blend(c_src_hi, c_dst_hi).to_array();
+        dcc[4..8].copy_from_slice(&c_out_hi);
+    }
+    for (((d_out, c_out), i_out), &src) in dd_rem
+        .iter_mut()
+        .zip(dc_rem.iter_mut())
+        .zip(di_rem.iter_mut())
+        .zip(src_rem.iter())
+    {
+        if threshold_u16 <= *d_out {
+            *d_out = d_clamped;
+            *i_out = pen;
+            *c_out = pack_rgba_le(src);
+        }
+    }
+}
+
+/// Branchless 8-pixel opaque fast path for unlit per-pixel depth-buffer sprites
+/// using safe portable SIMD (`wide::i32x4`, `wide::u32x4`, `wide::u16x8`).
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn blit_opaque_sprite_depth_unlit(
+    src_px: &[[u8; 4]],
+    db_slice: &[u8],
+    dc: &mut [u32],
+    dd: &mut [u16],
+    di: &mut [u16],
+    anchor_depth: i32,
+    slack: i32,
+    pen: u16,
+    sprite_bytes: &[i32; 255],
+) {
+    let slack_v = i32x4::splat(slack);
+    let zero_v = i32x4::splat(0);
+    let max_d_v = i32x4::splat(EMPTY);
+    let byte_limit_v = i32x4::splat(255);
+    let pen_v = u16x8::splat(pen);
+    let (db_chunks, db_rem) = db_slice.as_chunks::<8>();
+    let (dd_chunks, dd_rem) = dd.as_chunks_mut::<8>();
+    let (dc_chunks, dc_rem) = dc.as_chunks_mut::<8>();
+    let (di_chunks, di_rem) = di.as_chunks_mut::<8>();
+    let (src_chunks, src_rem) = src_px.as_chunks::<8>();
+    for ((((dbc, ddc), dcc), dic), srcc) in db_chunks
+        .iter()
+        .zip(dd_chunks.iter_mut())
+        .zip(dc_chunks.iter_mut())
+        .zip(di_chunks.iter_mut())
+        .zip(src_chunks.iter())
+    {
+        if *dbc == [255u8; 8] {
+            continue;
+        }
+        // Low 4 pixels (0..4)
+        let b_lo = i32x4::new([
+            i32::from(dbc[0]),
+            i32::from(dbc[1]),
+            i32::from(dbc[2]),
+            i32::from(dbc[3]),
+        ]);
+        let d_lo = i32x4::new([
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[0].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[1].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[2].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[3].min(254))]),
+        ]);
+        let dst_d_lo = i32x4::new([
+            i32::from(ddc[0]),
+            i32::from(ddc[1]),
+            i32::from(ddc[2]),
+            i32::from(ddc[3]),
+        ]);
+        let pass_lo = b_lo.cmp_lt(byte_limit_v) & !d_lo.cmp_gt(dst_d_lo + slack_v);
+        let clamped_lo = d_lo.max(zero_v).min(max_d_v).to_array();
+
+        // High 4 pixels (4..8)
+        let b_hi = i32x4::new([
+            i32::from(dbc[4]),
+            i32::from(dbc[5]),
+            i32::from(dbc[6]),
+            i32::from(dbc[7]),
+        ]);
+        let d_hi = i32x4::new([
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[4].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[5].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[6].min(254))]),
+            anchor_depth.saturating_add(sprite_bytes[usize::from(dbc[7].min(254))]),
+        ]);
+        let dst_d_hi = i32x4::new([
+            i32::from(ddc[4]),
+            i32::from(ddc[5]),
+            i32::from(ddc[6]),
+            i32::from(ddc[7]),
+        ]);
+        let pass_hi = b_hi.cmp_lt(byte_limit_v) & !d_hi.cmp_gt(dst_d_hi + slack_v);
+        let clamped_hi = d_hi.max(zero_v).min(max_d_v).to_array();
+
+        let p_lo_arr = pass_lo.to_array();
+        let p_hi_arr = pass_hi.to_array();
+        let mask16 = u16x8::new([
+            p_lo_arr[0] as u16,
+            p_lo_arr[1] as u16,
+            p_lo_arr[2] as u16,
+            p_lo_arr[3] as u16,
+            p_hi_arr[0] as u16,
+            p_hi_arr[1] as u16,
+            p_hi_arr[2] as u16,
+            p_hi_arr[3] as u16,
+        ]);
+        let d_new = u16x8::new([
+            clamped_lo[0] as u16,
+            clamped_lo[1] as u16,
+            clamped_lo[2] as u16,
+            clamped_lo[3] as u16,
+            clamped_hi[0] as u16,
+            clamped_hi[1] as u16,
+            clamped_hi[2] as u16,
+            clamped_hi[3] as u16,
+        ]);
+        let d_dst16 = u16x8::new(*ddc);
+        *ddc = mask16.blend(d_new, d_dst16).to_array();
+        let i_dst16 = u16x8::new(*dic);
+        *dic = mask16.blend(pen_v, i_dst16).to_array();
+
+        let mask_u32_lo = u32x4::new(p_lo_arr.map(|v| v as u32));
+        let c_src_lo = u32x4::new([
+            pack_rgba_le(srcc[0]),
+            pack_rgba_le(srcc[1]),
+            pack_rgba_le(srcc[2]),
+            pack_rgba_le(srcc[3]),
+        ]);
+        let c_dst_lo = u32x4::new([dcc[0], dcc[1], dcc[2], dcc[3]]);
+        dcc[0..4].copy_from_slice(&mask_u32_lo.blend(c_src_lo, c_dst_lo).to_array());
+
+        let mask_u32_hi = u32x4::new(p_hi_arr.map(|v| v as u32));
+        let c_src_hi = u32x4::new([
+            pack_rgba_le(srcc[4]),
+            pack_rgba_le(srcc[5]),
+            pack_rgba_le(srcc[6]),
+            pack_rgba_le(srcc[7]),
+        ]);
+        let c_dst_hi = u32x4::new([dcc[4], dcc[5], dcc[6], dcc[7]]);
+        dcc[4..8].copy_from_slice(&mask_u32_hi.blend(c_src_hi, c_dst_hi).to_array());
+    }
+    for ((((&b, d_out), c_out), i_out), &src) in db_rem
+        .iter()
+        .zip(dd_rem.iter_mut())
+        .zip(dc_rem.iter_mut())
+        .zip(di_rem.iter_mut())
+        .zip(src_rem.iter())
+    {
+        if b == 255 {
+            continue;
+        }
+        let d = anchor_depth.saturating_add(sprite_bytes[usize::from(b)]);
+        if d <= i32::from(*d_out) + slack {
+            *d_out = clamp_depth(d);
+            *i_out = pen;
+            *c_out = pack_rgba_le(src);
         }
     }
 }
@@ -3246,13 +3813,24 @@ mod tests {
         huge.draw_floor_shaded(&one, [0, 0], Some([0, 0, 1, 1]), |_, _| Light::FULL, |_| 10);
         assert_eq!(unpack_rgb(huge.color[0]), [200, 100, 50]);
         assert_eq!(huge.depth[0], 10);
-        huge.plot_grass_span(-3, 0, 8, 8, [[1, 1, 1], [2, 2, 2], [3, 3, 3], [40, 50, 60]]);
+        huge.plot_grass_span(
+            -3,
+            0,
+            8,
+            8,
+            [
+                pack_rgb([1, 1, 1]),
+                pack_rgb([2, 2, 2]),
+                pack_rgb([3, 3, 3]),
+                pack_rgb([40, 50, 60]),
+            ],
+        );
         assert_eq!(unpack_rgb(huge.color[0]), [40, 50, 60]);
         assert_eq!(huge.depth[0], 8);
-        huge.plot_grass_blade(1, 0, 0, 7, 7, [70, 80, 90]);
+        huge.plot_grass_blade(1, 0, 0, 7, 7, pack_rgb([70, 80, 90]));
         assert_eq!(unpack_rgb(huge.color[1]), [70, 80, 90]);
         assert_eq!(huge.depth[1], 7);
-        huge.plot_grass_blade(0, -3, -1, 1, 1, [9, 9, 9]);
+        huge.plot_grass_blade(0, -3, -1, 1, 1, pack_rgb([9, 9, 9]));
         assert_eq!(unpack_rgb(huge.color[0]), [40, 50, 60]);
     }
 
@@ -3455,6 +4033,156 @@ mod tests {
                 } else {
                     assert_eq!(sparse.id_at(x, y), None, "outside ({x}, {y})");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn restore_rects_from_matches_full_restore_across_full_and_color_only_dirty_sets() {
+        let mut base = Canvas::new(40, 30, [10, 20, 30]);
+        for y in 0..30 {
+            for x in 0..40 {
+                let idx = y * 40 + x;
+                base.color[idx] = pack_rgb([(x * 5) as u8, (y * 7) as u8, ((x + y) * 3) as u8]);
+                base.depth[idx] = (1000 + y * 40 + x) as u16;
+                base.ids[idx] = if (x + y) % 3 == 0 {
+                    (x as u16) + 1
+                } else {
+                    ID_NONE
+                };
+            }
+        }
+        base.set_id(Some(7));
+        base.record_rect_for(7, 2, 3, 10, 8);
+
+        let mut partial = base.clone();
+        let mut full = base.clone();
+        // Simulate moving character writing color+depth+ids in [4..12, 5..15)
+        // and HUD writing color-only in [0..40, 24..30).
+        let full_rects = [[-2, 5, 12, 15], [30, 2, 44, 9]];
+        let color_rects = [[0, 24, 40, 30]];
+        for &[x0, y0, x1, y1] in &full_rects {
+            for y in y0.clamp(0, 30)..y1.clamp(0, 30) {
+                for x in x0.clamp(0, 40)..x1.clamp(0, 40) {
+                    let idx = y as usize * 40 + x as usize;
+                    partial.color[idx] = 0x00ff_00ff;
+                    partial.depth[idx] = 1;
+                    partial.ids[idx] = 99;
+                }
+            }
+        }
+        for &[x0, y0, x1, y1] in &color_rects {
+            for y in y0.clamp(0, 30)..y1.clamp(0, 30) {
+                for x in x0.clamp(0, 40)..x1.clamp(0, 40) {
+                    let idx = y as usize * 40 + x as usize;
+                    partial.color[idx] = 0x0011_2233;
+                }
+            }
+        }
+        partial.set_id(Some(99));
+        partial.record_rect_for(99, 4, 5, 8, 10);
+
+        partial.restore_rects_from(&base, &full_rects, &color_rects, [0, 0, 0]);
+        full.restore_pixels_from(&base, [0, 0, 0]);
+        assert_eq!(partial, full);
+
+        // Wide dirty set (>= half canvas) falls back to full copy and stays identical.
+        partial.color.fill(0x00aa_bbcc);
+        partial.depth.fill(42);
+        partial.ids.fill(123);
+        partial.restore_rects_from(&base, &[[0, 0, 40, 20]], &[], [0, 0, 0]);
+        assert_eq!(partial, full);
+    }
+
+    #[test]
+    fn simd_opaque_blitters_match_scalar_reference_across_edges_and_slack() {
+        let len = 21usize; // 2x8 SIMD chunks + 5-pixel scalar tail
+        let src: Vec<[u8; 4]> = (0..len)
+            .map(|i| [(i * 11) as u8, (i * 17) as u8, (i * 23) as u8, 255])
+            .collect();
+        let init_color: Vec<u32> = (0..len).map(|i| pack_rgb([1, 2, i as u8])).collect();
+        let init_depth: Vec<u16> = (0..len)
+            .map(|i| match i % 5 {
+                0 => 0,
+                1 => 100,
+                2 => 500,
+                3 => 65534,
+                _ => EMPTY_DEPTH,
+            })
+            .collect();
+        let init_ids: Vec<u16> = (0..len).map(|i| i as u16).collect();
+        let pen = 77u16;
+
+        // 1. Flat-depth SIMD blitter across negative, boundary, mid, and >65535 depths.
+        for slack in [0i32, 1] {
+            for d in [-10i32, 0, 1, 100, 101, 500, 65535, 65536, 65537] {
+                let (mut dc_s, mut dd_s, mut di_s) =
+                    (init_color.clone(), init_depth.clone(), init_ids.clone());
+                let (mut dc_v, mut dd_v, mut di_v) =
+                    (init_color.clone(), init_depth.clone(), init_ids.clone());
+                for i in 0..len {
+                    if d <= i32::from(dd_s[i]).saturating_add(slack) {
+                        dd_s[i] = clamp_depth(d);
+                        di_s[i] = pen;
+                        dc_s[i] = pack_rgb([src[i][0], src[i][1], src[i][2]]);
+                    }
+                }
+                blit_opaque_flat_depth_unlit(&src, &mut dc_v, &mut dd_v, &mut di_v, d, slack, pen);
+                assert_eq!(dc_v, dc_s, "flat color d={d} slack={slack}");
+                assert_eq!(dd_v, dd_s, "flat depth d={d} slack={slack}");
+                assert_eq!(di_v, di_s, "flat ids d={d} slack={slack}");
+            }
+        }
+
+        // 2. Per-pixel depth-byte SIMD blitter (including an all-255 8-byte chunk).
+        let sprite_bytes: [i32; 255] = std::array::from_fn(|i| (i as i32) * 3 - 200);
+        let db: Vec<u8> = (0..len)
+            .map(|i| {
+                if (8..16).contains(&i) || i % 4 == 0 {
+                    255
+                } else {
+                    ((i * 29) % 255) as u8
+                }
+            })
+            .collect();
+        for slack in [0i32, 1] {
+            for anchor_depth in [-50i32, 200, 65500] {
+                let (mut dc_s, mut dd_s, mut di_s) =
+                    (init_color.clone(), init_depth.clone(), init_ids.clone());
+                let (mut dc_v, mut dd_v, mut di_v) =
+                    (init_color.clone(), init_depth.clone(), init_ids.clone());
+                for i in 0..len {
+                    let b = db[i];
+                    if b == 255 {
+                        continue;
+                    }
+                    let d = anchor_depth.saturating_add(sprite_bytes[usize::from(b)]);
+                    if d <= i32::from(dd_s[i]).saturating_add(slack) {
+                        dd_s[i] = clamp_depth(d);
+                        di_s[i] = pen;
+                        dc_s[i] = pack_rgb([src[i][0], src[i][1], src[i][2]]);
+                    }
+                }
+                blit_opaque_sprite_depth_unlit(
+                    &src,
+                    &db,
+                    &mut dc_v,
+                    &mut dd_v,
+                    &mut di_v,
+                    anchor_depth,
+                    slack,
+                    pen,
+                    &sprite_bytes,
+                );
+                assert_eq!(
+                    dc_v, dc_s,
+                    "sprite color anchor={anchor_depth} slack={slack}"
+                );
+                assert_eq!(
+                    dd_v, dd_s,
+                    "sprite depth anchor={anchor_depth} slack={slack}"
+                );
+                assert_eq!(di_v, di_s, "sprite ids anchor={anchor_depth} slack={slack}");
             }
         }
     }

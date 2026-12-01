@@ -800,6 +800,26 @@ impl ReferenceBookDialog {
         self.hovered = layout.hit(x, y);
     }
 
+    /// Updates hover state for `(x, y)` and returns `true` only if the
+    /// hovered control changed.
+    pub fn pointer_move_changed(
+        &mut self,
+        frame_size: [u32; 2],
+        snapshot: &ReferenceBookSnapshot,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let prev = self.hovered;
+        self.pointer_move(frame_size, snapshot, x, y);
+        self.hovered != prev
+    }
+
+    /// Clears transient hover highlight when the pointer leaves the window,
+    /// preserving any active press capture. Returns `true` if hover changed.
+    pub fn clear_hover(&mut self) -> bool {
+        self.hovered.take().is_some()
+    }
+
     pub fn pointer_down(
         &mut self,
         frame_size: [u32; 2],

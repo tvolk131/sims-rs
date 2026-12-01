@@ -388,10 +388,27 @@ impl Depth {
     /// The depth of a straight wall's pixel on row `y`, `column` columns
     /// along the wall's column table from its start `first` (0x4c4907).
     pub fn wall(&self, anchor: Anchor, y: i32, first: i32, column: i32) -> i32 {
+        self.wall_with_stand(self.stand(anchor, y), first, column)
+    }
+
+    /// Wall column table slice for row-hoisted straight wall rasterization.
+    #[inline]
+    pub(crate) fn columns(&self) -> &[i32] {
+        &self.columns
+    }
+
+    /// Sprite depth byte table (`0..=254`; byte `255` is never drawn).
+    #[inline]
+    pub(crate) fn sprite_bytes(&self) -> &[i32] {
+        &self.bytes
+    }
+
+    /// Straight wall pixel depth using a row-hoisted `Depth::stand(anchor, y)`.
+    #[inline]
+    pub(crate) fn wall_with_stand(&self, stand_y: i32, first: i32, column: i32) -> i32 {
         let last = self.columns.len() as i32 - 1;
         let i = first.saturating_add(column).clamp(0, last);
-        self.stand(anchor, y)
-            .saturating_add(self.columns[i as usize])
+        stand_y.saturating_add(self.columns[i as usize])
     }
 
     /// The depth of a diagonal wall's pixel on row `y` (0x4c7bce: its
@@ -417,6 +434,12 @@ impl Depth {
     /// the wall columns `C` from one of three starts, or a step of the
     /// columns' peak or half of it.
     pub fn trim(&self, anchor: Anchor, y: i32, column: i32, byte: u8) -> Option<i32> {
+        self.trim_with_stand(self.stand(anchor, y), column, byte)
+    }
+
+    /// Cut wall trim pixel depth using a row-hoisted `Depth::stand(anchor, y)`.
+    #[inline]
+    pub(crate) fn trim_with_stand(&self, stand_y: i32, column: i32, byte: u8) -> Option<i32> {
         // The original's starts are its column pointer for this zoom
         // (C plus 16 << zoom entries), less 8 << zoom and less one more.
         let e = 8i32 << self.zoom;
@@ -433,11 +456,7 @@ impl Depth {
             let last = self.columns.len() as i32 - 1;
             self.columns[start.saturating_add(column).clamp(0, last) as usize]
         });
-        Some(
-            self.stand(anchor, y)
-                .saturating_add(ramp)
-                .saturating_add(step),
-        )
+        Some(stand_y.saturating_add(ramp).saturating_add(step))
     }
 
     /// Where a straight wall's columns start: the rising ramp for a wall

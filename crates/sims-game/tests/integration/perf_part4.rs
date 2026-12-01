@@ -742,3 +742,84 @@ fn wave_b_picking_parity_and_steady_present_damage_completeness() {
         "steady-state partial damage area ({damage_area} px) should be a small fraction of full screen"
     );
 }
+
+#[test]
+fn steady_partial_tier2_restore_and_modal_hover_parity() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let house = root.join("UserData/Houses/House05.iff");
+    let opts = || sims_game::Options {
+        install: root.clone(),
+        house: house.clone(),
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    };
+    let mut partial = Game::open(&opts()).expect("open partial game");
+    let mut reference = Game::open(&opts()).expect("open reference game");
+    for g in [&mut partial, &mut reference] {
+        g.resize([800, 600]);
+        g.set_mode(Mode::Live);
+        let _ = g.run(40);
+    }
+
+    // Step through moving characters + plumb-bob spin + HUD updates while
+    // `partial` uses incremental Tier-2 dirty-rect restores and `reference`
+    // clears its LotCache before every frame (forcing a full repaint/restore).
+    for frame in 0..8 {
+        for g in [&mut partial, &mut reference] {
+            let _ = g.run(5);
+            let _ = g.advance(50_000);
+        }
+        let p_canvas = partial.render().clone();
+        reference.invalidate_lot_cache_surface();
+        let r_canvas = reference.render().clone();
+        assert_eq!(
+            p_canvas.color, r_canvas.color,
+            "color mismatch frame {frame}"
+        );
+        assert_eq!(
+            p_canvas.depth, r_canvas.depth,
+            "depth mismatch frame {frame}"
+        );
+        assert_eq!(p_canvas.ids(), r_canvas.ids(), "ids mismatch frame {frame}");
+    }
+
+    // Pan, zoom, and resize transitions stay byte-for-byte identical.
+    for mv in [
+        Move::Scroll([24, 0]),
+        Move::Scroll([24, 0]),
+        Move::Scroll([24, 0]),
+        Move::ZoomIn,
+    ] {
+        let _ = partial.apply(mv);
+        let _ = reference.apply(mv);
+        let p_canvas = partial.render().clone();
+        reference.invalidate_lot_cache_surface();
+        let r_canvas = reference.render().clone();
+        assert_eq!(p_canvas.color, r_canvas.color, "color after {mv:?}");
+        assert_eq!(p_canvas.depth, r_canvas.depth, "depth after {mv:?}");
+        assert_eq!(p_canvas.ids(), r_canvas.ids(), "ids after {mv:?}");
+    }
+    partial.resize([640, 480]);
+    reference.resize([640, 480]);
+    let p_canvas = partial.render().clone();
+    reference.invalidate_lot_cache_surface();
+    let r_canvas = reference.render().clone();
+    assert_eq!(p_canvas.color, r_canvas.color, "color after resize");
+    assert_eq!(p_canvas.depth, r_canvas.depth, "depth after resize");
+    assert_eq!(p_canvas.ids(), r_canvas.ids(), "ids after resize");
+
+    // Modal hover on unchanged empty pixel returns false (no spurious redraw).
+    partial.open_coop_lobby(None);
+    let _ = partial.hover([10, 10]);
+    assert!(
+        !partial.hover([10, 10]),
+        "repeating hover at the same pixel over open co-op lobby must not request redraw"
+    );
+    assert!(
+        !partial.hover([12, 10]),
+        "moving hover across non-interactive background of open co-op lobby must not request redraw"
+    );
+}

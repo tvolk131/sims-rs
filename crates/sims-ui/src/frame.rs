@@ -63,14 +63,80 @@ pub const fn unpack_rgb(pixel: u32) -> [u8; 3] {
     [(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8]
 }
 
+/// Maximum number of coalesced clipped write rectangles tracked by a
+/// [`Frame`] before marking overflow so callers fall back to full restore.
+const MAX_TRACKED_DIRTY_RECTS: usize = 64;
+
+#[derive(Debug, Clone, Default)]
+struct DirtyTracker {
+    rects: Vec<[i32; 4]>,
+    overflow: bool,
+}
+
+impl DirtyTracker {
+    fn record(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        if self.overflow || x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        // Fast path: already contained inside an existing tracked rect (e.g.
+        // the control cluster or bottom strip absorbs almost all HUD writes).
+        if self
+            .rects
+            .iter()
+            .any(|r| x0 >= r[0] && y0 >= r[1] && x1 <= r[2] && y1 <= r[3])
+        {
+            return;
+        }
+        // Coalesce with the most recent rect when adjacent/nearby and the
+        // union adds negligible slack (e.g. per-pixel glyphs and queue icons).
+        if let Some(last) = self.rects.last_mut()
+            && x0 <= last[2].saturating_add(16)
+            && x1 >= last[0].saturating_sub(16)
+            && y0 <= last[3].saturating_add(16)
+            && y1 >= last[1].saturating_sub(16)
+        {
+            let ux0 = last[0].min(x0);
+            let uy0 = last[1].min(y0);
+            let ux1 = last[2].max(x1);
+            let uy1 = last[3].max(y1);
+            let last_area = i64::from(last[2] - last[0]) * i64::from(last[3] - last[1]);
+            let new_area = i64::from(x1 - x0) * i64::from(y1 - y0);
+            let union_area = i64::from(ux1 - ux0) * i64::from(uy1 - uy0);
+            if union_area <= last_area + new_area + 2048 {
+                *last = [ux0, uy0, ux1, uy1];
+                return;
+            }
+        }
+        if self.rects.len() < MAX_TRACKED_DIRTY_RECTS {
+            self.rects.push([x0, y0, x1, y1]);
+        } else {
+            self.overflow = true;
+            self.rects.clear();
+        }
+    }
+
+    fn finish(self) -> Option<Vec<[i32; 4]>> {
+        (!self.overflow).then_some(self.rects)
+    }
+}
+
 /// An RGB image, row by row from the top. The buffer always holds exactly
 /// `width * height` packed `0x00RRGGBB` pixels.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Frame {
     width: u32,
     height: u32,
     pixels: Vec<u32>,
+    dirty: Option<DirtyTracker>,
 }
+
+impl PartialEq for Frame {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && self.pixels == other.pixels
+    }
+}
+
+impl Eq for Frame {}
 
 impl Frame {
     /// A frame of `width` by `height` filled with `background`. A size
@@ -81,6 +147,7 @@ impl Frame {
             width,
             height,
             pixels: vec![pack_rgb(background); width as usize * height as usize],
+            dirty: None,
         }
     }
 
@@ -100,7 +167,24 @@ impl Frame {
             width,
             height,
             pixels,
+            dirty: None,
         })
+    }
+
+    /// Like [`Frame::from_packed`], while recording clipped `[x0, y0, x1, y1]`
+    /// (exclusive) bounds of every write made through [`Frame::blend`],
+    /// [`Frame::fill`], [`Frame::draw`], and [`Frame::draw_all`].
+    pub fn from_packed_tracked(
+        width: u32,
+        height: u32,
+        pixels: Vec<u32>,
+    ) -> std::result::Result<Self, Vec<u32>> {
+        let mut frame = Self::from_packed(width, height, pixels)?;
+        frame.dirty = Some(DirtyTracker {
+            rects: Vec::with_capacity(16),
+            overflow: false,
+        });
+        Ok(frame)
     }
 
     /// A frame from an `[r, g, b]` pixel buffer. The buffer is handed back if
@@ -117,6 +201,7 @@ impl Frame {
             width,
             height,
             pixels: rgb.into_iter().map(pack_rgb).collect(),
+            dirty: None,
         })
     }
 
@@ -136,6 +221,13 @@ impl Frame {
     /// The packed `0x00RRGGBB` buffer, handed back to the host with zero copy.
     pub fn into_packed(self) -> Vec<u32> {
         self.pixels
+    }
+
+    /// Returns the packed buffer together with the tracked clipped write
+    /// bounds (`[x0, y0, x1, y1]`, exclusive), or `None` if tracking was not
+    /// enabled or overflowed the rect budget.
+    pub fn into_packed_and_dirty(self) -> (Vec<u32>, Option<Vec<[i32; 4]>>) {
+        (self.pixels, self.dirty.and_then(DirtyTracker::finish))
     }
 
     /// The pixels unpacked as `[r, g, b]`, row by row from the top.
@@ -167,10 +259,13 @@ impl Frame {
         let Some(i) = self.index(x, y) else {
             return;
         };
-        let pixel = &mut self.pixels[i];
         if alpha <= 7 {
             return;
         }
+        if let Some(dirty) = &mut self.dirty {
+            dirty.record(x, y, x + 1, y + 1);
+        }
+        let pixel = &mut self.pixels[i];
         if alpha >= 248 {
             *pixel = pack_rgb(rgb);
             return;
@@ -198,7 +293,19 @@ impl Frame {
         };
         let packed = pack_rgb(rgb);
         let xs = clip(rect.x, rect.width, self.width);
-        for y in clip(rect.y, rect.height, self.height) {
+        let ys = clip(rect.y, rect.height, self.height);
+        if xs.is_empty() || ys.is_empty() {
+            return;
+        }
+        if let Some(dirty) = &mut self.dirty {
+            dirty.record(
+                xs.start as i32,
+                ys.start as i32,
+                xs.end as i32,
+                ys.end as i32,
+            );
+        }
+        for y in ys {
             let row = y * self.width as usize;
             self.pixels[row + xs.start..row + xs.end].fill(packed);
         }
@@ -243,6 +350,11 @@ impl Frame {
         let src_x0 = (i64::from(source.x) + xs.start) as usize;
         let dst_x0 = (i64::from(at[0]) + xs.start) as usize;
         let len = (xs.end - xs.start) as usize;
+        if let Some(dirty) = &mut self.dirty {
+            let dst_y0 = (i64::from(at[1]) + ys.start) as i32;
+            let dst_y1 = (i64::from(at[1]) + ys.end) as i32;
+            dirty.record(dst_x0 as i32, dst_y0, (dst_x0 + len) as i32, dst_y1);
+        }
         let rgba = &image.rgba;
         for sy in ys {
             let iy = (i64::from(source.y) + sy) as usize;
@@ -320,6 +432,7 @@ impl Frame {
             width: self.width,
             height: self.height,
             pixels: self.pixels.iter().map(|&c| q(c)).collect(),
+            dirty: None,
         }
     }
 
@@ -481,6 +594,65 @@ mod tests {
         let f = Frame::from_rgb(2, 1, vec![[1, 2, 3]; 2]).unwrap();
         assert_eq!(f.pixel(1, 0), Some([1, 2, 3]));
         assert_eq!(f.into_rgb().len(), 2);
+    }
+
+    #[test]
+    fn tracked_dirty_rects_cover_oversized_images_blends_fills_and_overflow() {
+        let base = vec![pack_rgb([30, 60, 90]); 800 * 600];
+        let mut f = Frame::from_packed_tracked(800, 600, base.clone()).unwrap();
+
+        // Simulate an oversized 230x182 cluster bitmap at (0, 418) with a
+        // translucent pixel at (225, 418) extending beyond the 220px layout
+        // width.
+        let mut rgba = vec![0u8; 230 * 182 * 4];
+        let px = 225 * 4;
+        rgba[px..px + 4].copy_from_slice(&[240, 120, 40, 128]);
+        let oversized = Image {
+            width: 230,
+            height: 182,
+            rgba,
+        };
+        f.draw_all(&oversized, [0, 418]);
+        // Also exercise `fill` and `blend` outside the cluster rect.
+        f.fill(Rect::new(500, 10, 20, 15), [200, 10, 20]);
+        f.blend(799, 599, [255, 255, 255], 128);
+        // Alpha <= 7 writes nothing and must not panic or corrupt tracking.
+        f.blend(400, 300, [255, 0, 0], 7);
+
+        let (pixels, dirty) = f.into_packed_and_dirty();
+        let dirty = dirty.expect("bounded writes must not overflow dirty tracking");
+        assert!(
+            dirty
+                .iter()
+                .any(|r| r[0] <= 225 && 225 < r[2] && r[1] <= 418 && 418 < r[3]),
+            "oversized image pixel (225, 418) must be covered by tracked dirty rects: {dirty:?}"
+        );
+        // Every pixel that changed relative to `base` must lie inside at least
+        // one tracked dirty rect.
+        for y in 0..600i32 {
+            for x in 0..800i32 {
+                let idx = (y as usize) * 800 + (x as usize);
+                if pixels[idx] != base[idx] {
+                    assert!(
+                        dirty
+                            .iter()
+                            .any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]),
+                        "modified pixel ({x}, {y}) escaped tracked dirty rects: {dirty:?}"
+                    );
+                }
+            }
+        }
+
+        // More than MAX_TRACKED_DIRTY_RECTS widely separated writes must signal
+        // overflow (`None`) so callers safely fall back to a full restore.
+        let mut overflow_frame = Frame::from_packed_tracked(800, 600, base).unwrap();
+        for i in 0..=(MAX_TRACKED_DIRTY_RECTS + 4) {
+            let x = ((i % 10) * 70) as i32;
+            let y = ((i / 10) * 70) as i32;
+            overflow_frame.fill(Rect::new(x, y, 4, 4), [10, 20, 30]);
+        }
+        let (_, overflow_dirty) = overflow_frame.into_packed_and_dirty();
+        assert_eq!(overflow_dirty, None);
     }
 
     #[test]

@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Whether any animated or roster person currently carries a non-zero censor
+/// word (`person.data[30] != 0`), matching the roster `People::refresh_poses`
+/// can render and censor (`world.animators`) plus `world.people`.
+pub(super) fn any_censored_person(world: &sims_sim::World) -> bool {
+    world.animators.keys().chain(world.people.iter()).any(|id| {
+        world.objects.get(id).is_some_and(|o| {
+            o.person
+                .as_ref()
+                .is_some_and(|p| p.data.get(30).is_some_and(|&w| w != 0))
+        })
+    })
+}
+
 impl Game {
     /// Draws the tutorial marker over its control. A modal dialog hides it
     /// while it is up (`0x5dab61..0x5dab8e`); shown again after, it starts
@@ -119,11 +132,23 @@ impl Game {
             self.lot_depth_from_cache = false;
         }
         self.lot_cache.clear();
+        self.prev_lot_restore_dirty = None;
         self.prev_steady_key = None;
         self.present_damage = None;
         // A lot restored or rebuilt starts with nothing moving for the
         // interface, and its IDs may name other objects now.
         self.highlights.forget();
+    }
+
+    /// Drops the cached `Pass::Lot` surface without resetting `highlights`, so
+    /// tests can compare incremental Tier-2 restores against a full repaint.
+    #[doc(hidden)]
+    pub fn invalidate_lot_cache_surface(&mut self) {
+        self.lot_cache.clear();
+        self.lot_depth_from_cache = false;
+        self.prev_lot_restore_dirty = None;
+        self.prev_steady_key = None;
+        self.present_damage = None;
     }
 
     /// Read-only view of the lot depth buffer for the frame last drawn
@@ -227,6 +252,7 @@ impl Game {
         let [w, h] = self.view.size.map(|n| n.max(1) as usize);
         if (self.canvas.width, self.canvas.height) != (w, h) {
             self.canvas = Canvas::new(w, h, [0, 0, 0]);
+            self.prev_lot_restore_dirty = None;
         }
         let sell = self.buy_sell_info();
         let tool = self.cutaway_tool();
@@ -264,17 +290,26 @@ impl Game {
         // (a bench a Sim sits on), as the original's frame does.
         let preview = self.buy_cursor.as_ref().map(|c| (c.cursor, c.held));
         let draw_shape = self.build_preview_shape.as_ref().unwrap_or(&self.lot_shape);
-        self.lot_cache.draw_lot_with_preview_options_and_highlights(
-            world,
-            draw_shape,
-            &mut self.assets,
-            &self.view.camera,
-            viewport,
-            preview,
-            render_options,
-            &highlights,
-            &mut self.canvas,
-        );
+        let dirty_restore =
+            self.prev_lot_restore_dirty
+                .as_ref()
+                .map(|dirty| sims_render::DirtyRestore {
+                    full_rects: dirty.full.as_slice(),
+                    color_only_rects: dirty.color_only.as_slice(),
+                });
+        self.lot_cache
+            .draw_lot_with_preview_options_highlights_and_dirty(
+                world,
+                draw_shape,
+                &mut self.assets,
+                &self.view.camera,
+                viewport,
+                preview,
+                render_options,
+                &highlights,
+                dirty_restore,
+                &mut self.canvas,
+            );
         let lot_hit = self.lot_cache.last_hit();
         self.drawn_camera = self.view.camera;
         self.drawn_restore_generation = self.restore_generation;
@@ -311,11 +346,7 @@ impl Game {
         // reads, and the Sims' meshes (Direct3D) not. So while someone is
         // censored, each Sim's held objects are drawn again into a canvas
         // holding only the lot's depth.
-        let censoring = world.objects.values().any(|o| {
-            o.person
-                .as_ref()
-                .is_some_and(|p| p.data.get(30).is_some_and(|&w| w != 0))
-        });
+        let censoring = any_censored_person(world);
         let mut censor_canvas: Option<sims_render::Canvas> = None;
         if self.open_pack_mode {
             crate::open_pack::draw_open_pack_sims(
@@ -442,6 +473,21 @@ impl Game {
                 cur_dynamic_rects.push(rect);
             }
         }
+        let mut cur_restore_full_rects = cur_dynamic_rects.clone();
+        for &id in &held_by_people {
+            if let Some(rect) = self.canvas.drawn(id) {
+                cur_restore_full_rects.push(rect);
+            }
+        }
+        for &person_id in &world.people {
+            for id in sims_render::held_by(world, person_id) {
+                if !held_by_people.contains(&id)
+                    && let Some(rect) = self.canvas.drawn(id)
+                {
+                    cur_restore_full_rects.push(rect);
+                }
+            }
+        }
         // Build Mode Part 2 previews (Terrain overlay, Water/Pool digging preview
         // with coping border, and isometric Roof preview). Never drawn during static
         // Live Mode frames when `roof_view` is false, keeping ratchet frames bit-exact.
@@ -474,6 +520,7 @@ impl Game {
         if photo {
             // The next frame presents in full: this one never reaches the
             // window.
+            self.prev_lot_restore_dirty = None;
             self.prev_steady_key = None;
             self.present_damage = None;
             self.prev_dynamic_rects = cur_dynamic_rects;
@@ -680,6 +727,43 @@ impl Game {
         } else {
             self.present_damage = None;
         }
+        let partial_restore_eligible = self.hud.controls.mode == Mode::Live
+            && self.hud.controls.help.is_none()
+            && !self.hud.has_visible_balloon()
+            && !self.debug
+            && !self.roof_view
+            && self.terrain_hover_overlay.is_none()
+            && self.water_hover_overlay.is_none()
+            && self.build_preview_shape.is_none()
+            && self.build_drag.is_none()
+            && self.buy_cursor.is_none()
+            && self.buy_selected.is_none()
+            && !self.coop.is_active_or_starting()
+            && !self.coop_lobby.is_open()
+            && self.hud.menu.is_none()
+            && self.hud.dialog().is_none()
+            && !self.hud.has_ui_dialog()
+            && self.help_dialog().is_none()
+            && self.lot.asking().is_none()
+            && self.lot.asking_special_panel().is_none()
+            && !self.hud.camera_strip_open()
+            && !self.cheat_console_open()
+            && !self.shop_dialog.is_open()
+            && !self.book_dialog.is_open()
+            && !self.phonebook_dialog.is_open()
+            && self.destination_picker.is_none()
+            && self.tutorial_marker.is_none()
+            && sell.is_none();
+        let hud_color_dirty = self.hud.take_last_color_dirty_rects();
+        self.prev_lot_restore_dirty =
+            if partial_restore_eligible && let Some(color_only) = hud_color_dirty {
+                Some(LotRestoreDirty {
+                    full: cur_restore_full_rects,
+                    color_only,
+                })
+            } else {
+                None
+            };
         self.prev_dynamic_rects = cur_dynamic_rects;
         self.prev_steady_key = cur_steady_key;
     }

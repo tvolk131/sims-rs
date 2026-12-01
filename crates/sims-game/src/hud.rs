@@ -393,6 +393,14 @@ pub struct Hud {
     /// held across modal redraws so a background selection change does not
     /// rebind or dismiss an open balloon until the live-panel update resumes.
     last_live_snapshot: Option<Snapshot>,
+    /// Whether `last_live_snapshot` already had [`Snapshot::with_selected_fame`]
+    /// applied, so switching to the Job tab right before a modal opens still
+    /// enriches the held snapshot once without losing its frozen selection.
+    last_live_snapshot_has_fame: bool,
+    /// Clipped screen-space write bounds recorded by `Frame::from_packed_tracked`
+    /// during the most recent [`Hud::draw_for_lot_at_with_selection`] call, or
+    /// `None` if tracking overflowed or the draw aborted early.
+    last_color_dirty_rects: Option<Vec<[i32; 4]>>,
     /// Open Relationships card relation captured outside `cGZWinMgr::DoModal`
     /// (`0x5dab4b`), pinned across modal redraws and resizes so width changes
     /// during `DoModal` never rebind or hide the held balloon.
@@ -890,6 +898,8 @@ impl Hud {
             funds_flash: FundsFlash::default(),
             sign_hook: SignHook::default(),
             last_live_snapshot: None,
+            last_live_snapshot_has_fame: false,
+            last_color_dirty_rects: None,
             modal_held_relation: None,
             pressed_relation_sign: None,
             overheads: std::collections::BTreeMap::new(),
@@ -963,6 +973,7 @@ impl Hud {
         self.pending_queue_origin = None;
         self.balloon_fade = BalloonFadeState::new();
         self.last_balloon = None;
+        self.last_color_dirty_rects = None;
         self.dialog_fade = DialogFadeState::hidden();
         self.clock_blink.reset();
         self.performance_blink = PerformanceBlink::default();
@@ -1414,6 +1425,7 @@ impl Hud {
         self.needs_trend_reuse_redraw = false;
         self.external_modal = false;
         self.last_live_snapshot = None;
+        self.last_live_snapshot_has_fame = false;
         self.modal_held_relation = None;
         self.pressed_relation_sign = None;
         self.controls.trends = [None; 8];
@@ -2010,9 +2022,9 @@ impl Hud {
         sell: Option<&SellInfo>,
     ) {
         let snapshot = if self.do_modal_held() {
-            self.last_live_snapshot.clone().unwrap_or_else(|| {
-                self.for_panel(
-                    self.household(world, residential, self.drawn_selection),
+            self.held_live_snapshot(world, |hud| {
+                hud.for_panel(
+                    hud.household(world, residential, hud.drawn_selection),
                     world,
                 )
             })
@@ -3101,7 +3113,38 @@ impl Hud {
     /// every neighborhood record), or while the house panel shows (the
     /// strip open on it), the house's ratings.
     pub fn snapshot(&self, world: &World, residential: bool) -> Snapshot {
-        self.for_panel(self.household(world, residential, None), world)
+        self.for_panel(
+            self.household(world, residential, None)
+                .with_fame(world, &self.known, &self.fame),
+            world,
+        )
+    }
+
+    /// True if a help/info balloon or tooltip is currently open or fading on
+    /// screen.
+    pub(crate) fn has_visible_balloon(&self) -> bool {
+        self.last_balloon.is_some()
+            || self.items.iter().any(|item| {
+                matches!(
+                    item.kind,
+                    hud::Kind::Balloon(_)
+                        | hud::Kind::OptionsBalloon(_)
+                        | hud::Kind::OptionsTooltip(_)
+                )
+            })
+    }
+
+    /// Takes the exact clipped write bounds recorded by `Frame` during the
+    /// most recent [`Hud::draw_for_lot_at_with_selection`] call, or `None` if
+    /// the frame did not complete tracked drawing (requiring a full restore).
+    pub(crate) fn take_last_color_dirty_rects(&mut self) -> Option<Vec<[i32; 4]>> {
+        self.last_color_dirty_rects.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_superstar_fame_for_test(&mut self, fame: Fame) {
+        self.known.superstar = true;
+        self.fame = fame;
     }
 
     /// The active household's live member roster (`0x4e97dc`): reads the
@@ -3134,8 +3177,11 @@ impl Hud {
     }
 
     /// The household with zoning-aware family friends, career needs/grades,
-    /// and Superstar fame progression data. When `selected_override` is `Some`,
+    /// and the Superstar pack flag. When `selected_override` is `Some`,
     /// overrides `selected` and `selected_guid` in-place without cloning `World`.
+    ///
+    /// Expensive Superstar `friend_star_power` scans are deferred to
+    /// [`Hud::for_panel`] so non-Fame frames avoid scanning all neighbors.
     fn household(
         &self,
         world: &World,
@@ -3149,15 +3195,38 @@ impl Hud {
             snap.selected = selected_obj.map(|o| o.id);
             snap.selected_guid = selected_obj.map(|o| o.guid);
         }
+        snap.superstar = self.known.superstar;
         snap.with_idle_speed(self.effective_idle_speed(world))
             .with_zoning(world, residential, self.known.friendship)
             .with_careers(&self.careers)
-            .with_fame(world, &self.known, &self.fame)
+    }
+
+    /// Returns the frozen `last_live_snapshot` during `DoModal` (or computes
+    /// `fallback` if none has been captured yet). If the Job tab was opened
+    /// after the snapshot was captured (e.g. switched from Needs right before a
+    /// modal opened), enriches the frozen selected resident's Fame fields once.
+    fn held_live_snapshot(
+        &mut self,
+        world: &World,
+        fallback: impl FnOnce(&Self) -> Snapshot,
+    ) -> Snapshot {
+        if let Some(mut held) = self.last_live_snapshot.take() {
+            if self.controls.panel == Some(UiPanel::Job) && !self.last_live_snapshot_has_fame {
+                held = held.with_selected_fame(world, &self.known, &self.fame);
+                self.last_live_snapshot_has_fame = true;
+            }
+            let out = held.clone();
+            self.last_live_snapshot = Some(held);
+            out
+        } else {
+            fallback(self)
+        }
     }
 
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
+            Some(UiPanel::Job) => snapshot.with_selected_fame(world, &self.known, &self.fame),
             Some(UiPanel::Relationships) => snapshot
                 .with_relations(world, self.members(world), &self.known)
                 .with_relation_surnames(|fam_id| {
@@ -3293,6 +3362,7 @@ impl Hud {
         selected_override: Option<Option<u16>>,
         canvas: &mut Canvas,
     ) {
+        self.last_color_dirty_rects = None;
         self.last_clock_us = clock_us;
         let now_ms = (clock_us / 1_000) as u32;
         let camera = &view.camera;
@@ -3318,9 +3388,7 @@ impl Hud {
         let live_household = self.household(world, residential, selected_override);
         let snapshot = if do_modal {
             self.step_needs_trend(world, &live_household, clock_us, true);
-            self.last_live_snapshot
-                .clone()
-                .unwrap_or_else(|| self.for_panel(live_household, world))
+            self.held_live_snapshot(world, |hud| hud.for_panel(live_household, world))
         } else {
             self.drawn_selection = selected_override;
             if self.controls.follow(Selected::of(&live_household)) {
@@ -3373,6 +3441,7 @@ impl Hud {
                 self.play(WHOOSH);
             }
             self.last_live_snapshot = Some(snapshot.clone());
+            self.last_live_snapshot_has_fame = self.controls.panel == Some(UiPanel::Job);
             snapshot
         };
         self.items = hud::layout_with_options_lot(
@@ -3449,13 +3518,14 @@ impl Hud {
             u32::try_from(canvas.width).unwrap_or(u32::MAX),
             u32::try_from(canvas.height).unwrap_or(u32::MAX),
         );
-        let mut frame = match Frame::from_packed(width, height, std::mem::take(&mut canvas.color)) {
-            Ok(frame) => frame,
-            Err(pixels) => {
-                canvas.color = pixels;
-                return;
-            }
-        };
+        let mut frame =
+            match Frame::from_packed_tracked(width, height, std::mem::take(&mut canvas.color)) {
+                Ok(frame) => frame,
+                Err(pixels) => {
+                    canvas.color = pixels;
+                    return;
+                }
+            };
         let current_balloon = self.items.iter().find_map(FadingBalloon::of);
         if clock_us == 0 {
             if let Some(b) = current_balloon {
@@ -3656,7 +3726,9 @@ impl Hud {
         if self.cheat_console.is_open() {
             self.cheat_console.draw(&mut frame, &self.art);
         }
-        canvas.color = frame.into_packed();
+        let (pixels, dirty_rects) = frame.into_packed_and_dirty();
+        canvas.color = pixels;
+        self.last_color_dirty_rects = dirty_rects;
     }
 
     /// Computes non-overlapping `(coop_rect, saves_rect)` placements for the

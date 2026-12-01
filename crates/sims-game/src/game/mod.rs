@@ -346,6 +346,16 @@ impl ActiveSpecialPanel {
     }
 }
 
+/// Dirty rects written on top of `self.canvas` after `LotCache` during the last
+/// clean Live-mode frame.
+#[derive(Debug, Default)]
+struct LotRestoreDirty {
+    /// Regions whose color, depth, and pick-id planes may have been modified.
+    full: Vec<[i32; 4]>,
+    /// Regions where only `canvas.color` was modified (2D Live HUD & queue).
+    color_only: Vec<[i32; 4]>,
+}
+
 /// Conservative invariant key for steady-state Tier-2 lot frames where all
 /// non-people pixels (lot surface, HUD, overlays) are guaranteed unchanged and
 /// pixel differences are strictly bounded by `prev_dynamic_rects ∪ cur_dynamic_rects`.
@@ -606,6 +616,10 @@ pub struct Game {
     /// Dynamic rects (`people_rects` + any `draw_held` rects) from the last
     /// completed `Game::draw`.
     prev_dynamic_rects: Vec<sims_render::canvas::Rect>,
+    /// Dirty rects written on top of `self.canvas` after `LotCache` during the
+    /// last clean Live-mode frame, or `None` when the next Tier-2 hit must
+    /// perform a full-canvas restore.
+    prev_lot_restore_dirty: Option<LotRestoreDirty>,
     /// Key describing all non-people inputs to `Game::draw` for proving that a
     /// steady-state Tier-2 frame only changed pixels inside
     /// `prev_dynamic_rects ∪ cur_dynamic_rects`.

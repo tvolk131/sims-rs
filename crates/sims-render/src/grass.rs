@@ -376,14 +376,28 @@ fn cached_scatter(zoom: u32) -> &'static [Vec<Blade>] {
 }
 
 /// One blade of the scatter: its rank, height, column offset (0 to 3),
-/// depth down the column (0 to 1) and shade offset.
+/// depth down the column (0 to 1) and shade offset (0 to 60).
+///
+/// Compact 8-byte layout keeps each column's scatter table L1-resident.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Blade {
-    rank: i32,
-    height: i32,
-    dx: i32,
     down: f32,
-    shade: i32,
+    rank: u16,
+    height: u8,
+    /// Packed `(dx << 6) | shade` (`dx` in `0..=3`, `shade` in `0..=60`).
+    dx_shade: u8,
+}
+
+impl Blade {
+    #[inline]
+    fn dx(self) -> i32 {
+        i32::from(self.dx_shade >> 6)
+    }
+
+    #[inline]
+    fn shade(self) -> i32 {
+        i32::from(self.dx_shade & 0x3f)
+    }
 }
 
 /// The blades scattered over one tile shape at a zoom (0x49dfbd).
@@ -414,7 +428,7 @@ fn scatter(zoom: u32) -> Vec<Vec<Blade>> {
         if !left {
             column = 2 * columns - column - 1;
         }
-        let dx = (random.next() & 3) as i32;
+        let dx = (random.next() & 3) as u8;
         let down = (f64::from(random.next() % 4001) * 0.000_249_937_515_621_094_75) as f32;
         let mut shade = (random.next() % BLADE_SPREAD) as i32;
         if random.next() & 1 != 0 {
@@ -425,12 +439,13 @@ fn scatter(zoom: u32) -> Vec<Vec<Blade>> {
             height -= (random.next() % (height / 2) as u32) as i32;
         }
         if let Some(list) = lists.get_mut(column as usize) {
+            let packed_shade = (BLADE_SHADE + shade) as u8;
+            debug_assert!(dx < 4 && packed_shade < 64);
             list.push(Blade {
-                rank,
-                height,
-                dx,
                 down,
-                shade: BLADE_SHADE + shade,
+                rank: rank as u16,
+                height: height as u8,
+                dx_shade: (dx << 6) | packed_shade,
             });
         }
     }
@@ -445,7 +460,7 @@ fn select(blades: &[Blade], threshold: i32, start: usize) -> usize {
     let mut at = start;
     while step != 0 {
         let i = step + at;
-        if i < count && blades[i].rank < threshold {
+        if i < count && i32::from(blades[i].rank) < threshold {
             at = i;
         } else {
             step >>= 1;
@@ -621,42 +636,110 @@ impl Grass {
         Self::index(view).map(|i| (self.shades[i], self.colors[i]))
     }
 
-    /// Zero-allocation visitor for the blades of one column (`index` 0 at
-    /// the left), passing `(x, foot, height, color_rgb)` to `visit`.
-    pub(crate) fn for_each_blade(
+    /// Pre-fetched tile blade parameters (`count`, `start`, `is_short`, `tallest`)
+    /// so per-column rasterization avoids repeating index lookups.
+    #[inline]
+    pub(crate) fn tile_blade_info(
         &self,
         view: [i32; 2],
+        zoom: u32,
+    ) -> Option<(i32, i32, bool, i32)> {
+        let i = Self::index(view)?;
+        let (count, start) = self.blades[i];
+        if count == 0 {
+            return None;
+        }
+        let is_short = self.short[i];
+        let tallest = BLADE_HEIGHT[zoom.clamp(1, 3) as usize];
+        let max_h = if is_short {
+            (tallest - 1).max(1)
+        } else {
+            tallest
+        };
+        Some((count, start, is_short, max_h))
+    }
+
+    /// Zero-allocation band-culled visitor for the blades of one column
+    /// (`index` 0 at the left) overlapping `[band_y0, band_y1)`, passing
+    /// `(bx, top, bottom, packed_rgb)` to `visit`.
+    ///
+    /// Rejects off-band columns before `select()` and rejects off-band blades
+    /// before `f64` conversion, shade/color interpolation, and palette lookup
+    /// while preserving exact rank order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn for_each_blade_in_band(
+        &self,
+        info: (i32, i32, bool, i32),
+        palette: &'static PackedPalette,
         column: &Column,
         index: usize,
-        mut visit: impl FnMut(i32, i32, i32, [u8; 3]),
+        clip_bottom: i32,
+        band_y0: i32,
+        band_y1: i32,
+        mut visit: impl FnMut(i32, i32, i32, u32),
     ) {
-        let Some(i) = Self::index(view) else {
+        let (count, start, is_short, max_h) = info;
+        if column.height < 1 || count == 0 || clip_bottom <= band_y0 || band_y0 >= band_y1 {
             return;
-        };
-        let (count, start) = self.blades[i];
+        }
+        let col_top = column.y.saturating_sub(max_h - 1).max(0);
+        let col_bottom = column
+            .y
+            .saturating_add(column.height - 1)
+            .min(clip_bottom - 1);
+        if col_bottom < band_y0 || col_top >= band_y1 {
+            return;
+        }
         let Some(list) = self.scatter.get(index) else {
             return;
         };
-        if column.height < 1 || count == 0 || list.is_empty() {
+        if list.is_empty() {
             return;
         }
         let lo = select(list, start, 0);
         let hi = select(list, start + count, lo);
-        let palette = widened_palette(self.ground);
-        let is_short = self.short[i];
         let col_h = f64::from(column.height);
+        let min_dy = (i64::from(band_y0) - i64::from(column.y)).max(0);
+        let max_dy_excl = i64::from(band_y1) - i64::from(column.y) + i64::from(max_h - 1);
+        if max_dy_excl <= min_dy {
+            return;
+        }
+        let min_down = if min_dy <= 0 {
+            0.0f32
+        } else {
+            ((min_dy as f64 / col_h) as f32).next_down().max(0.0)
+        };
+        let max_down = if max_dy_excl >= i64::from(column.height) {
+            f32::INFINITY
+        } else {
+            ((max_dy_excl as f64 / col_h) as f32).next_up()
+        };
+        let clip_last = clip_bottom - 1;
         for b in &list[lo..hi] {
+            if b.down < min_down || b.down > max_down {
+                continue;
+            }
             let dy = (col_h * f64::from(b.down)).trunc() as i32;
-            let mut height = b.height;
+            let mut height = i32::from(b.height);
             if is_short {
                 height = (height - 1).max(1);
             }
-            let t = (step(column.shade, dy) >> 8) + i64::from(b.shade);
+            let foot = column.y.saturating_add(dy);
+            let top = foot.saturating_sub(height - 1).max(0);
+            let bottom = foot.min(clip_last);
+            if bottom < band_y0 || top >= band_y1 {
+                continue;
+            }
+            let t = (step(column.shade, dy) >> 8) + i64::from(b.shade());
             let s = step(column.color, dy) >> 8;
             let t = t.clamp(0, i64::from(MAX_SHADE)) as usize;
             let s = s.clamp(0, COLORS as i64 - 1) as usize;
-            let (x, foot) = (column.x.saturating_add(b.dx), column.y.saturating_add(dy));
-            visit(x, foot, height, palette[s][t][0]);
+            visit(
+                column.x.saturating_add(b.dx()),
+                top,
+                bottom,
+                palette[s][t][0],
+            );
         }
     }
 
@@ -686,35 +769,35 @@ impl Grass {
             .iter()
             .map(|b| {
                 let dy = (f64::from(column.height) * f64::from(b.down)).trunc() as i32;
-                let mut height = b.height;
+                let mut height = i32::from(b.height);
                 if self.short[i] {
                     height = (height - 1).max(1);
                 }
-                let t = (step(column.shade, dy) >> 8) + i64::from(b.shade);
+                let t = (step(column.shade, dy) >> 8) + i64::from(b.shade());
                 let s = step(column.color, dy) >> 8;
                 let t = t.clamp(0, i64::from(MAX_SHADE)) as usize;
                 let s = s.clamp(0, COLORS as i64 - 1) as usize;
-                let (x, foot) = (column.x.saturating_add(b.dx), column.y.saturating_add(dy));
+                let (x, foot) = (column.x.saturating_add(b.dx()), column.y.saturating_add(dy));
                 (x, foot, height, palette[s][t][0])
             })
             .collect()
     }
 }
 
-type WidenedBlock = [[u8; 3]; 8];
-type WidenedPalette = [[WidenedBlock; SHADES]; COLORS];
+pub(crate) type PackedBlock = [u32; 8];
+pub(crate) type PackedPalette = [[PackedBlock; SHADES]; COLORS];
 
-/// Pre-widened 8-bit RGB copy of [`palette_of`] so grass drawing avoids
-/// per-pixel 5-6-5 unpacking.
-pub(crate) fn widened_palette(ground: Ground) -> &'static WidenedPalette {
-    static WIDENED: [OnceLock<Box<WidenedPalette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
-    WIDENED[ground.index()].get_or_init(|| {
+/// Pre-packed `0x00RRGGBB` copy of [`palette_of`] so grass drawing avoids
+/// per-pixel 5-6-5 unpacking and `pack_rgb` shifts.
+pub(crate) fn packed_palette(ground: Ground) -> &'static PackedPalette {
+    static PACKED: [OnceLock<Box<PackedPalette>>; GROUNDS] = [const { OnceLock::new() }; GROUNDS];
+    PACKED[ground.index()].get_or_init(|| {
         let src = palette_of(ground);
-        let mut out = Box::new([[[[0u8; 3]; 8]; SHADES]; COLORS]);
+        let mut out = Box::new([[[0u32; 8]; SHADES]; COLORS]);
         for (dst_c, src_c) in out.iter_mut().zip(src.iter()) {
             for (dst_s, src_s) in dst_c.iter_mut().zip(src_c.iter()) {
                 for (dst_p, &src_p) in dst_s.iter_mut().zip(src_s.iter()) {
-                    *dst_p = widen(src_p);
+                    *dst_p = crate::canvas::pack_rgb(widen(src_p));
                 }
             }
         }
@@ -893,30 +976,36 @@ impl Column {
         }
     }
 
-    /// The column's widened 8-bit RGB pixels on `ground` restricted to
-    /// screen rows `[band_y0, band_y1)`, preserving the exact unbanded
-    /// dither parity `(self.y + self.height + row) & 1`.
-    pub(crate) fn rows_rgb_in_band(
+    /// Visits the column's pre-packed `0x00RRGGBB` pixel spans on `palette`
+    /// restricted to screen rows `[band_y0, band_y1)`, preserving the exact
+    /// unbanded dither parity `(self.y + self.height + row) & 1`.
+    #[inline]
+    pub(crate) fn for_each_row_packed_in_band(
         &self,
-        ground: Ground,
+        palette: &'static PackedPalette,
         band_y0: i32,
         band_y1: i32,
-    ) -> impl Iterator<Item = (i32, [[u8; 3]; 4])> + '_ {
-        let palette = widened_palette(ground);
+        mut visit: impl FnMut(i32, [u32; 4]),
+    ) {
         let height = self.height.max(0);
-        let end = i64::from(self.y) + i64::from(height);
         let start = (i64::from(band_y0) - i64::from(self.y)).clamp(0, i64::from(height)) as i32;
         let stop = (i64::from(band_y1) - i64::from(self.y))
             .clamp(i64::from(start), i64::from(height)) as i32;
-        (start..stop).map(move |row| {
-            let t = step(self.shade, row) >> 8;
-            let s = step(self.color, row) >> 8;
-            let t = t.clamp(0, i64::from(MAX_SHADE)) as usize;
-            let s = s.clamp(0, COLORS as i64 - 1) as usize;
-            let parity = ((end + i64::from(row)) & 1) as usize;
+        if start >= stop {
+            return;
+        }
+        let end = i64::from(self.y) + i64::from(height);
+        let mut shade_acc = step(self.shade, start);
+        let mut color_acc = step(self.color, start);
+        let shade_step = i64::from(self.shade[1]);
+        let color_step = i64::from(self.color[1]);
+        let mut parity = ((end + i64::from(start)) & 1) as usize;
+        for row in start..stop {
+            let t = (shade_acc >> 8).clamp(0, i64::from(MAX_SHADE)) as usize;
+            let s = (color_acc >> 8).clamp(0, COLORS as i64 - 1) as usize;
             let block = &palette[s][t];
             let base = parity * 4;
-            (
+            visit(
                 self.y.saturating_add(row),
                 [
                     block[base],
@@ -924,8 +1013,11 @@ impl Column {
                     block[base + 2],
                     block[base + 3],
                 ],
-            )
-        })
+            );
+            shade_acc += shade_step;
+            color_acc += color_step;
+            parity ^= 1;
+        }
     }
 
     /// The column's pixels on the ordinary grass, top to bottom: each
@@ -1096,17 +1188,17 @@ mod tests {
                 assert!(list.windows(2).all(|w| w[0].rank < w[1].rank));
                 assert!(
                     list.iter()
-                        .all(|b| (0..4).contains(&b.dx) && (0.0..=1.0).contains(&b.down))
+                        .all(|b| (0..4).contains(&b.dx()) && (0.0..=1.0).contains(&b.down))
                 );
-                assert!(list.iter().all(|b| (0..=60).contains(&b.shade)));
+                assert!(list.iter().all(|b| (0..=60).contains(&b.shade())));
             }
-            let tallest = lists.iter().flatten().map(|b| b.height).max();
+            let tallest = lists.iter().flatten().map(|b| i32::from(b.height)).max();
             assert_eq!(tallest, Some(if zoom == 3 { 4 } else { 1 }));
         }
         // The window search lands on the last rank below the threshold.
         let list = &scatter(1)[0];
         let at = select(list, 1000, 0);
-        assert!(list[at].rank < 1000 && list[at + 1].rank >= 1000);
+        assert!(i32::from(list[at].rank) < 1000 && i32::from(list[at + 1].rank) >= 1000);
     }
 
     #[test]
@@ -1319,8 +1411,12 @@ mod tests {
             let p = palette_of(ground);
             assert_eq!(p[31][0][0], rgb565(light_green), "{ground:?}");
             assert_eq!(p[0][0][0], rgb565(light_brown), "{ground:?}");
-            let widened = widened_palette(ground);
-            assert_eq!(widened[17][40][3], widen(p[17][40][3]), "{ground:?}");
+            let packed = packed_palette(ground);
+            assert_eq!(
+                packed[17][40][3],
+                crate::canvas::pack_rgb(widen(p[17][40][3])),
+                "{ground:?}"
+            );
         }
         // Autumn's ends (0x49e3f3): the greenest dark end is 0x683c20 one
         // 128th short, the brownest light end 0x754b28.
@@ -1366,8 +1462,11 @@ mod tests {
         };
         let rows: Vec<_> = column.rows_on(Ground::Autumn).collect();
         assert_eq!(rows[0].1, palette_of(Ground::Autumn)[10][20][0..4]);
-        let wide: Vec<_> = column.rows_rgb_in_band(Ground::Autumn, 0, 2).collect();
-        assert_eq!(wide[0].1[0], widen(rows[0].1[0]));
+        let mut packed = Vec::new();
+        column.for_each_row_packed_in_band(packed_palette(Ground::Autumn), 0, 2, |y, px| {
+            packed.push((y, px));
+        });
+        assert_eq!(packed[0].1[0], crate::canvas::pack_rgb(widen(rows[0].1[0])));
         assert_ne!(column.rows().next(), rows.first().copied());
     }
 
@@ -1379,5 +1478,56 @@ mod tests {
         assert_eq!(rotate_bits(lot::DESCENDING, 2), lot::DESCENDING);
         assert_eq!(rotate_bits(lot::EAST, 3), lot::NORTH);
         assert_eq!(rotate_bits(0x30, 1), 0x30);
+    }
+
+    #[test]
+    fn band_culled_blades_match_unbanded_blades_in_exact_rank_order() {
+        for (zoom_enum, zoom_lvl) in [
+            (crate::Zoom::Far, 1),
+            (crate::Zoom::Medium, 2),
+            (crate::Zoom::Near, 3),
+        ] {
+            for grass_val in [-100i8, 0, 100] {
+                let grass = Grass::new(&lot(64, grass_val), &camera(zoom_enum));
+                let view = [10, 10];
+                let cols = columns(0, 100, [0; 4], [10; 4], [20; 4], zoom_lvl);
+                let info = grass.tile_blade_info(view, zoom_lvl).expect("has blades");
+                let palette = packed_palette(grass.ground);
+                let clip_bottom = 112;
+                for (index, col) in cols.iter().enumerate() {
+                    for &(by0, by1) in &[(0, 200), (95, 103), (103, 109), (109, 120), (120, 140)] {
+                        let expected: Vec<_> = grass
+                            .blades(view, col, index)
+                            .into_iter()
+                            .filter_map(|(bx, foot, h, rgb565)| {
+                                let top = foot.saturating_sub(h - 1).max(0);
+                                let bottom = foot.min(clip_bottom - 1);
+                                (bottom >= by0 && top < by1).then_some((
+                                    bx,
+                                    top,
+                                    bottom,
+                                    crate::canvas::pack_rgb(widen(rgb565)),
+                                ))
+                            })
+                            .collect();
+                        let mut got = Vec::new();
+                        grass.for_each_blade_in_band(
+                            info,
+                            palette,
+                            col,
+                            index,
+                            clip_bottom,
+                            by0,
+                            by1,
+                            |bx, top, bottom, packed| got.push((bx, top, bottom, packed)),
+                        );
+                        assert_eq!(
+                            got, expected,
+                            "zoom={zoom_lvl} grass={grass_val} col={index} band=[{by0},{by1})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

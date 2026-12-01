@@ -30,7 +30,7 @@ pub mod shadows;
 mod wall_rows;
 
 pub use assets::{Assets, BaseAssets};
-pub use cache::{CacheHit, LotCache};
+pub use cache::{CacheHit, DirtyRestore, LotCache};
 pub use camera::{Camera, Walls, Zoom};
 pub use canvas::{Canvas, EMPTY_DEPTH, ID_NONE, Ids, Image, clamp_depth, pack_rgb, unpack_rgb};
 pub use censor::{Censored, draw_censor};

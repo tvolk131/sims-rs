@@ -745,6 +745,16 @@ impl CoopController {
         )
     }
 
+    /// Returns whether [`Self::ui_snapshot`] would report
+    /// `ConnectionState::Hosting { .. }`, without allocating a snapshot.
+    pub fn is_hosting(&self) -> bool {
+        matches!(
+            &self.phase,
+            CoopPhase::Active(active)
+                if matches!(active.connection, ConnectionState::Hosting { .. })
+        )
+    }
+
     /// Returns whether the local node is currently a joined/connecting Peer.
     pub fn is_peer(&self) -> bool {
         matches!(
