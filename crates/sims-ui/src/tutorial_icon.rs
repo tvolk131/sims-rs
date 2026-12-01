@@ -16,10 +16,11 @@
 //! - Both mouse handlers (0x4ffefa, 0x525be1) return 1: presses on it
 //!   never reach the lot.
 //!
-//! What it does on a press (runs the owner's tree for its situation,
-//! 0x444c73), and the outline zoom to and from an anchored dialog
-//! (0x4ffbb3), are not drawn here; see
-//! `docs/decisions/20261201-budget-dialog-and-tutorial-icon.md`.
+//! Left presses run the event owner's `"show situation info"` named tree
+//! synchronously (`0x4ffefa` -> `0x444c73` -> `0x452bed`), wired in `sims-game`
+//! and `sims-vm`; see `docs/decisions/20261201-tutorial-icon-click-and-autosave.md`.
+//! The outline zoom to and from an anchored dialog (`0x4ffbb3`) is not drawn
+//! here; see `docs/decisions/20261201-budget-dialog-and-tutorial-icon.md`.
 
 use crate::frame::{Frame, Rect};
 use sims_content::{Catalog, Index};

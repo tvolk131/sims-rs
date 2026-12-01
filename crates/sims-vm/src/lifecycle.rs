@@ -3186,6 +3186,7 @@ fn boot_from_saved_lot(
     let mut lot = Lot {
         program,
         removed: Vec::new(),
+        auto_save_requested: false,
         fast,
         catalog: std::sync::Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -3677,6 +3678,7 @@ fn boot_from_base_house(
     Ok(Lot {
         program,
         removed: Vec::new(),
+        auto_save_requested: false,
         fast,
         catalog: std::sync::Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
