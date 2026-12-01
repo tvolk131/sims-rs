@@ -3772,18 +3772,23 @@ fn orphans_of(
         .iter()
         .flat_map(|family| family.members.iter().copied())
         .collect();
-    world
-        .neighbors
-        .slots
-        .iter()
-        .flatten()
-        .filter(|record| {
-            (characters.contains(&record.guid) || world.characters.made.contains_key(&record.guid))
-                && record.data.get(PERSON_FAMILY).copied().unwrap_or(0) == 0
-                && record.data.get(PERSON_HOME).copied().unwrap_or(0) == 0
-                && !listed.contains(&record.guid)
-                && !live.contains(&record.guid)
-        })
+    let orphaned = |record: &sims_sim::neighbors::Neighbor| {
+        (characters.contains(&record.guid) || world.characters.made.contains_key(&record.guid))
+            && record.data.get(PERSON_FAMILY).copied().unwrap_or(0) == 0
+            && record.data.get(PERSON_HOME).copied().unwrap_or(0) == 0
+            && !listed.contains(&record.guid)
+            && !live.contains(&record.guid)
+    };
+    let records = || world.neighbors.slots.iter().flatten();
+    // The commit tombstones a whole GUID, and the next load refuses a
+    // record whose GUID is tombstoned, so a GUID goes only when every
+    // record of it is an orphan, and then all of them go.
+    let kept: BTreeSet<u32> = records()
+        .filter(|record| !orphaned(record))
+        .map(|record| record.guid)
+        .collect();
+    records()
+        .filter(|record| orphaned(record) && !kept.contains(&record.guid))
         .map(|record| (record.id, record.guid))
         .collect()
 }
@@ -3854,7 +3859,22 @@ pub fn save_and_leave_lot(
     neighborhood_id: &str,
     lot: &mut Lot,
 ) -> Result<SaveReport, LifecycleError> {
-    save_and_leave_lot_inner(install_root, store, neighborhood_id, lot, None)
+    save_and_leave_lot_inner(install_root, store, neighborhood_id, lot, None, true)
+}
+
+/// Like [`save_and_leave_lot`] (or, with `cursor`,
+/// [`save_and_leave_lot_without_buy_cursor`]) for a lot whose world other
+/// players share: a co-op host's. It leaves the orphaned characters that
+/// 0x428687 deletes ([`orphan_characters`]) in place, since deleting them
+/// changes the host's world under its guests.
+pub fn save_and_leave_shared_lot(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    lot: &mut Lot,
+    cursor: Option<&BuyCursor>,
+) -> Result<SaveReport, LifecycleError> {
+    save_and_leave_lot_inner(install_root, store, neighborhood_id, lot, cursor, false)
 }
 
 /// Whether `lot` changed an outfit row that is not in a character file
@@ -3981,7 +4001,14 @@ pub fn save_and_leave_lot_without_buy_cursor(
     lot: &mut Lot,
     cursor: &BuyCursor,
 ) -> Result<SaveReport, LifecycleError> {
-    save_and_leave_lot_inner(install_root, store, neighborhood_id, lot, Some(cursor))
+    save_and_leave_lot_inner(
+        install_root,
+        store,
+        neighborhood_id,
+        lot,
+        Some(cursor),
+        true,
+    )
 }
 
 fn save_and_leave_lot_inner(
@@ -3990,6 +4017,7 @@ fn save_and_leave_lot_inner(
     neighborhood_id: &str,
     lot: &mut Lot,
     cursor: Option<&BuyCursor>,
+    delete_orphans: bool,
 ) -> Result<SaveReport, LifecycleError> {
     let Some(origin) = lot.neighborhood_origin.clone() else {
         return Err(LifecycleError::Lot(
@@ -4070,19 +4098,29 @@ fn save_and_leave_lot_inner(
     // the lot, its record and its character file (0x426fcd).
     // A community lot's save game may take the funds-only path that skips
     // 0x428687 (0x4f2728 → 0x4f272a → 0x4252cc), so only a residential lot's
-    // save deletes them here.
+    // save deletes them here. A shared lot's save
+    // ([`save_and_leave_shared_lot`]) leaves them.
     let lot_number = saved.world.globals.get(10).copied().unwrap_or(0);
     let residential = lot_number == 0 || lot.program.zoning.get(&lot_number) == Some(&1);
-    let orphans = if residential {
+    let orphans = if residential && delete_orphans {
         orphan_characters(&lot.program, &saved.world, &stored)
     } else {
         Vec::new()
     };
+    let deleted_guids: BTreeSet<u32> = orphans.iter().map(|&(_, guid)| guid).collect();
     let mut removed_character_files = Vec::new();
+    // The live lot after the commit, made before it so that a deletion
+    // that fails leaves both the store and the lot as they were.
+    let mut live_world = None;
     if !orphans.is_empty() {
+        let mut live = lot.world.clone();
         for &(id, guid) in &orphans {
             delete_orphan_character(&interpreter, &mut saved.world, id, guid)?;
+            delete_orphan_character(&interpreter, &mut live, id, guid)?;
         }
+        live_world = Some(live);
+        // The save took the indicator queues before the deletion.
+        saved.set_indicator_queues(saved.world.indicator_queues.clone());
         removed_character_files =
             orphan_character_files(&store.load_character_files(neighborhood_id)?, &orphans);
         stored.deletion_epoch = stored.deletion_epoch.saturating_add(1);
@@ -4127,6 +4165,12 @@ fn save_and_leave_lot_inner(
     outfits
         .files
         .retain(|(name, _)| !removed_character_files.contains(name));
+    if !deleted_guids.is_empty() {
+        saved.retain_made_outfits(|guid, _| !deleted_guids.contains(&guid));
+        outfits
+            .persisted
+            .retain(|guid, _| !deleted_guids.contains(guid));
+    }
     let lot_bytes = saved.encode();
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -4153,13 +4197,15 @@ fn save_and_leave_lot_inner(
             });
         }
     };
-    lot.world.family_flags = saved.world.family_flags;
     // The live lot loses the orphans too (0x44123f, 0x4259a2).
-    for &(id, guid) in &orphans {
-        delete_orphan_character(&interpreter, &mut lot.world, id, guid)?;
+    if let Some(live) = live_world {
+        lot.world = live;
     }
+    lot.world.family_flags = saved.world.family_flags;
     // The lot stays live: what the files now hold is what it loaded.
     outfits.rebase(&mut lot.committed_outfits);
+    lot.committed_outfits
+        .retain(|guid, _| !deleted_guids.contains(guid));
     lot.neighborhood_origin = Some(NeighborhoodOrigin {
         store_id: store.store_id(),
         neighborhood_id: neighborhood_id.to_owned(),
@@ -4785,6 +4831,16 @@ mod tests {
         });
         let listed = BTreeSet::from([0x50]);
         assert_eq!(orphans_of(&characters, &world, &listed), vec![(1, 0x10)]);
+        // A GUID goes whole: with a second record of 0x10 that has a home,
+        // neither goes (the tombstone would orphan it); with a second
+        // orphaned one, both go.
+        world.neighbors.slots.push(Some(record(8, 0x10, 0, 2)));
+        assert!(orphans_of(&characters, &world, &listed).is_empty());
+        world.neighbors.slots[7] = Some(record(8, 0x10, 0, 0));
+        assert_eq!(
+            orphans_of(&characters, &world, &listed),
+            vec![(1, 0x10), (8, 0x10)]
+        );
         // Files: only a loose file all of whose definitions go.
         assert!(
             orphan_character_files(

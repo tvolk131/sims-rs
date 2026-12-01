@@ -1363,7 +1363,17 @@ impl Game {
             self.note = Some(msg.into());
             return Err(msg.into());
         }
+        // A host's guests share its world: its save leaves the orphaned
+        // characters an ordinary save deletes, which would change it.
+        let shared = self.coop_active();
         let result = match self.buy_cursor.as_ref() {
+            cursor if shared => sims_vm::lifecycle::save_and_leave_shared_lot(
+                install_root,
+                store,
+                neighborhood_id,
+                &mut self.lot,
+                cursor,
+            ),
             Some(cursor) => sims_vm::lifecycle::save_and_leave_lot_without_buy_cursor(
                 install_root,
                 store,

@@ -139,7 +139,9 @@ now does the same in its single checked transaction:
 
 1. `orphan_characters` picks the records: a GUID in `Program::characters`
    or a character made in play, words 61 and 67 both 0, and listed by no
-   stored or live family.
+   stored or live family. The commit tombstones whole GUIDs, and a load
+   refuses a record whose GUID is tombstoned. So a GUID is deleted only
+   when every record of it matches, and then all of its records go.
 2. `delete_orphan_character` takes their people off the saved world with
    `remove_person_cleanly`, removes the record (`Neighbors::remove_record`)
    and drops the made character.
@@ -149,14 +151,26 @@ now does the same in its single checked transaction:
 4. The loose character files that define only deleted GUIDs
    (`orphan_character_files`) go in the commit's file removals. Outfit
    writes to those files are dropped.
-5. Only after the commit succeeds does the live lot lose the same people,
-   records and made characters.
+5. The live lot's world without the orphans is made before the commit,
+   and replaces the lot's world only after the commit succeeds. A deletion
+   that fails therefore changes neither the store nor the lot.
+6. The save's copy of the indicator queues is taken again after the
+   deletion. The deleted people's outfit rows are dropped from the saved
+   lot, from the transaction's bookkeeping, and from the live lot's
+   committed rows.
+7. The staged saves (a restored slot, a lot a cheat changed) save through
+   a staging store, then commit to the real one. They now pass on the
+   character files the staged save removed.
 
 **Fences.** The cleanup is only in the local save path (`save_and_leave_lot`):
 
 - the co-op guest, remote-world, trip and visit fences in the shell still
   decide whether that path runs at all;
-- trips and visits save through their own paths, which do not call it.
+- trips and visits save through their own paths, which do not call it;
+- a co-op host saves through `save_and_leave_shared_lot`, which leaves the
+  orphans in place. Deleting them would change the host's world (records
+  and perhaps people) under its guests, and the next fingerprint check
+  would see the drift.
 
 **Differences from the original:**
 
@@ -216,6 +230,17 @@ now does the same in its single checked transaction:
   so its requests are never served.
 - A co-op joiner's snapshot (`World::encode`) does not carry pending
   requests. This is harmless while nothing reaches routines 39 and 40.
+- A frame saved while routine 39 or 40 waits keeps state 1, but its
+  request is not saved, so after a load the frame yields until something
+  resets it. The original does the same: its frames are in the house file
+  and its queue is not. A request that ages out at 100 strands its frame
+  in the same way.
+- A co-op host's save keeps the orphaned characters, which the original
+  (with no co-op) would delete. They go on the next save made outside a
+  session.
+- Interpreter guards that refuse a primitive on a person queued for
+  removal also refuse routines 39 and 40. The two-way check (`same_lot`)
+  does not compare the request queue.
 
 ## Tests
 
@@ -229,4 +254,5 @@ now does the same in its single checked transaction:
   - strict mode halts, and play mode catches.
 - `interpreter::services` (4): routines 39 and 40 queue and yield, collect
   a done or a failed request, and the queue is neither encoded nor hashed.
-- `lifecycle::tests::a_lot_save_deletes_characters_of_no_family_and_no_home_that_no_family_lists`.
+- `lifecycle::tests::a_lot_save_deletes_characters_of_no_family_and_no_home_that_no_family_lists`,
+  including a GUID with two records.
