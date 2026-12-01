@@ -5882,3 +5882,172 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity after natural headline expiry and overhead clear"
     );
 }
+
+#[test]
+fn live_pause_and_rotation_refresh_visible_people_and_skip_non_live_modes() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let ticks_before = game.lot.world().ticks as i32;
+    let clk_before = game.lot.world().animators[&person].clock;
+    assert_eq!(
+        clk_before,
+        (ticks_before - 1) * 50,
+        "unpaused animator clock should lag world.ticks by one 50 ms tick"
+    );
+
+    // Pausing in Buy Mode (`mode != Mode::Live`) must NOT run `0x4b1bda`.
+    game.set_mode(Mode::Buy);
+    assert_eq!(game.mode(), Mode::Buy);
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        clk_before,
+        "switching to Buy Mode must not run 0x4cee7f Live pause refresh"
+    );
+    if game.paused() {
+        game.toggle_pause();
+        assert!(!game.paused());
+    }
+    game.toggle_pause(); // pause in Buy Mode -> must NOT refresh
+    assert!(game.paused());
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        clk_before,
+        "toggling pause in Buy Mode must not run 0x4cee7f Live pause refresh"
+    );
+
+    // Return to Live Mode, unpause if paused, advance a tick, and pause in Live Mode.
+    game.set_mode(Mode::Live);
+    if game.paused() {
+        game.toggle_pause();
+    }
+    let _ = game.run(5);
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.peek_present_damage().is_some());
+
+    let ticks_live = game.lot.world().ticks as i32;
+    let clk_live = game.lot.world().animators[&person].clock;
+    assert_eq!(clk_live, (ticks_live - 1) * 50);
+
+    // Pausing in Live Mode (`0x4cee7f -> 0x4b1bda -> 0x58da12(0)`) advances
+    // visible people's animators by +50 ms to `world.ticks * 50` and invalidates
+    // steady-frame present damage.
+    game.toggle_pause();
+    assert!(game.paused());
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        ticks_live * 50,
+        "Live Mode pause must refresh visible people to world.ticks * 50"
+    );
+    assert!(
+        game.peek_present_damage().is_none(),
+        "Live Mode pause refresh must invalidate present damage"
+    );
+
+    // Rotating the camera while paused (`0x4a7f9b -> 0x4b1bda -> 0x58da12(0)`)
+    // keeps `clock == ticks_live * 50` (zero-delta refresh) and invalidates damage.
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.apply(Move::Rotate(true)));
+    assert_eq!(game.lot.world().animators[&person].clock, ticks_live * 50);
+    assert!(
+        game.peek_present_damage().is_none(),
+        "camera rotation refresh must invalidate present damage"
+    );
+}
+
+#[test]
+fn tier2_partial_restore_parity_across_live_pause_and_rotation_refresh() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+
+    let opts = || Options {
+        install: root.clone(),
+        house: house.clone(),
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    };
+    let mut partial = Game::open(&opts()).expect("open partial");
+    let mut reference = Game::open(&opts()).expect("open reference");
+    for g in [&mut partial, &mut reference] {
+        g.resize([800, 600]);
+        g.set_mode(Mode::Live);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.run(40);
+        if let Some(id) = g.lot.world().selected()
+            && let Some(pos) = g.lot.world().objects.get(&id).map(|o| o.position)
+        {
+            g.view.camera.origin = [0, 0];
+            let screen = sims_render::object_screen(&g.view.camera, &g.lot_shape, pos);
+            g.view.camera.origin = [400 - screen[0], 300 - screen[1]];
+        }
+    }
+    let person = partial.lot.world().selected().expect("selected Sim");
+    let _ = partial.render();
+    let _ = reference.render();
+
+    let ticks = partial.lot.world().ticks as i32;
+    assert_eq!(
+        partial.lot.world().animators[&person].clock,
+        (ticks - 1) * 50
+    );
+
+    // Pause both games in Live Mode (`0x4cee7f -> 0x4b1bda`): animators advance +50 ms
+    // without incrementing `world.ticks`, and Tier-2 partial restore must match a full
+    // repaint bit-for-bit.
+    partial.toggle_pause();
+    reference.toggle_pause();
+    assert_eq!(partial.lot.world().animators[&person].clock, ticks * 50);
+
+    let p_paused = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "pausing on a steady lot must still use Tier-2 partial restore"
+    );
+    reference.invalidate_lot_cache_surface();
+    let r_paused = reference.render().clone();
+    assert_eq!(
+        p_paused.color, r_paused.color,
+        "Tier-2 color parity on Live Mode pause animator refresh"
+    );
+    assert_eq!(
+        p_paused.depth, r_paused.depth,
+        "Tier-2 depth parity on Live Mode pause animator refresh"
+    );
+    assert_eq!(
+        p_paused.ids(),
+        r_paused.ids(),
+        "Tier-2 ids parity on Live Mode pause animator refresh"
+    );
+
+    // Rotate while paused (`0x4a7f9b -> 0x4b1bda`): zero-delta refresh sets
+    // `previous == current` on active layers, re-enabling `Layer::interpolate()`.
+    assert!(partial.apply(Move::Rotate(true)));
+    let a = &partial.lot.world().animators[&person];
+    if let Some(fg) = a.foreground.as_ref() {
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, ticks * 50);
+        assert!(fg.interpolate());
+    }
+    if let Some(base) = partial.lot.world().base_layers.get(&person) {
+        assert_eq!(base.current, ticks * 50);
+        assert_eq!(base.previous, ticks * 50);
+        assert!(base.interpolate());
+    }
+}

@@ -26,9 +26,10 @@
 //! the posed bones and the skin as stored state (0x5994c3, 0x5a15bc,
 //! 0x5a0ef5; the head's measurement poses the bones it needs from the
 //! layers each time instead), the draw state (0x434101), the face
-//! (0x58faf6), what a carried object's position follows (the tail of
-//! 0x58dc72), and the base layer's own clock, whose clip has no events.
-//! That nothing the simulation reads depends on these is **unverified**.
+//! (0x58faf6), and what a carried object's position follows (the tail of
+//! 0x58dc72). The base layer's own playback and clock are kept separately
+//! in [`crate::World::base_layers`]. That nothing the simulation reads
+//! depends on the unkept presentation state is **unverified**.
 
 use crate::head::Head;
 use serde::{Deserialize, Serialize};

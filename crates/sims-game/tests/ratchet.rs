@@ -4457,21 +4457,27 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
                 paused_branch = None;
             }
             run_to(&mut game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
-            game.view.camera = scene.camera;
-            set_strip(&mut game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            let panel = game.live_panel();
-            set_panel(&mut game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            let (rotation, centre) = (game.lot().view_rotation(), game.lot().view_centre());
             // The original was paused for its screenshot. Paused, the lot's
             // clock stands, so the game runs on unpaused after the frame.
             if scene.paused {
                 game.toggle_pause();
             }
+            while game.view.camera.rotation != scene.camera.rotation {
+                game.apply(sims_game::view::Move::Rotate(true));
+            }
+            game.view.camera = scene.camera;
+            set_strip(&mut game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
+            let panel = game.live_panel();
+            set_panel(&mut game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             game.render();
             let canvas = game.canvas().clone();
             if scene.paused {
                 game.toggle_pause();
             }
             restore_panel(&mut game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
+            game.lot_mut().set_view_rotation(rotation);
+            game.lot_mut().set_view_centre(centre);
             (&game, canvas)
         } else {
             let needs_new = !matches!(

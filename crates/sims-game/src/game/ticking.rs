@@ -177,7 +177,9 @@ impl Game {
 
     /// Pauses the game, or runs it again, as the panel's pause button
     /// does. A paused lot goes on ticking, with its clock standing
-    /// ([`Lot::pause`]).
+    /// ([`Lot::pause`]). When Live Mode pauses in single-player, refreshes
+    /// every visible person's animator at the lot's tick count
+    /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
         if self.coop.is_active() {
             let next_paused = !self.coop.session().is_some_and(|s| s.time.explicit_pause);
@@ -188,16 +190,40 @@ impl Game {
             }
             return;
         }
+        let live = self.mode() == sims_ui::command::Mode::Live;
+        let mut paused_in_live = false;
         let result = if self.paused() {
             self.lot.unpause().map(|_| self.pace.restart())
         } else {
-            self.lot.pause().map(|_| ())
+            self.lot.pause().map(|paused_now| {
+                paused_in_live = paused_now && live;
+            })
         };
         if let Err(e) = result {
             self.note = Some(format!("The pause was not changed: {e}"));
+        } else if paused_in_live {
+            self.refresh_visible_people_for_view();
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
+        }
+    }
+
+    /// Refreshes every visible person's animator at the lot's tick count for
+    /// the current camera level (`0x4b1bda` -> `0x58da12(0)`), skipped in
+    /// co-op so local view state never perturbs the shared lockstep world.
+    pub(super) fn refresh_visible_people_for_view(&mut self) {
+        if self.coop.is_active_or_starting() {
+            return;
+        }
+        let level = self.view.camera.level.clamp(1, i8::MAX as i32) as i8;
+        if let Ok(sounds) = self.lot.refresh_visible_people(level) {
+            if !sounds.is_empty() {
+                self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+                self.keep_sounds(sounds);
+            }
+            self.prev_steady_key = None;
+            self.present_damage = None;
         }
     }
 

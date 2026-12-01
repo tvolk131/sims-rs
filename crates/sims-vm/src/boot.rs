@@ -2358,6 +2358,62 @@ impl Lot {
         Ok(sounds.into_inner())
     }
 
+    /// Refreshes every visible person's animator at the lot's tick count
+    /// (`0x4b1bda` -> `0x58da12(0)`), as the house view does when Live Mode
+    /// pauses (`0x4cee7f`) or rotates (`0x4a7f9b`).
+    pub fn refresh_visible_people(
+        &mut self,
+        level: i8,
+    ) -> Result<Vec<crate::SoundEvent>, OrderError> {
+        self.ready()?;
+        let size = i32::from(self.world.size);
+        let visible = |world: &World, id: u16| -> bool {
+            let Some(object) = world.objects.get(&id) else {
+                return false;
+            };
+            let Some(person) = object.person.as_ref() else {
+                return false;
+            };
+            let [x, y, z] = World::tile(object.position);
+            let inside =
+                (1..size - 1).contains(&i32::from(x)) && (1..size - 1).contains(&i32::from(y));
+            let upper = person.data.get(40).copied().unwrap_or(0) != 0;
+            (z <= level && inside) || (i32::from(z) == i32::from(level) + 1 && upper)
+        };
+        if !self.world.people.iter().any(|&id| visible(&self.world, id)) {
+            return Ok(Vec::new());
+        }
+        let sounds = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        let mut index = 0;
+        while index < world.people.len() {
+            let id = world.people[index];
+            index += 1;
+            if !visible(&world, id) {
+                continue;
+            }
+            interpreter
+                .refresh_animator(&mut world, id)
+                .map_err(|trap| {
+                    OrderError::Refused(crate::Fault {
+                        object: id,
+                        at: None,
+                        trap,
+                    })
+                })?;
+        }
+        self.world = world;
+        Ok(sounds.into_inner())
+    }
+
     /// Sets the idle loop's own speed between ticks (`0x46d9d6`,
     /// [`World::idle_speed`]), as the original's idle loop does on each
     /// pass, whether an update is due or not and paused or not. Each step
@@ -5592,5 +5648,167 @@ mod tests {
         assert!(!lot.save_sign_for_guid(202, 2));
         assert_eq!(lot.world.neighbors.first_of(202).unwrap().data[70], -2);
         assert!(!lot.save_sign_for_guid(999, 2));
+    }
+
+    #[test]
+    fn refresh_visible_people_matches_house_view_visibility_and_zero_delta() {
+        use sims_content::Clip;
+        use sims_core::F32;
+        use sims_formats::saved_objects::{Interaction, Person, Slot};
+        use sims_sim::Object;
+        use sims_sim::animator::{Animator, Base, Layer};
+
+        let make_person = |id: u16, tile: [i32; 3], upper_flag: i16| {
+            let mut data = vec![0; 88];
+            data[40] = upper_flag;
+            let interaction = Interaction {
+                join: 0,
+                uid: 0,
+                caller: 0,
+                target: 0,
+                icon: 0,
+                table_index: 0,
+                args: [0; 4],
+                priority: 0,
+                action: 0,
+                attenuation: 0.0,
+                flags: 0,
+            };
+            Object {
+                id,
+                guid: u32::from(id),
+                footprint: [0; 4],
+                position: [tile[0] * 16 + 8, tile[1] * 16 + 8, tile[2]],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![Slot {
+                    unknown: 0,
+                    object: 0,
+                }],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: Some(Person {
+                    animation_events: 0,
+                    engaged: 0,
+                    appearance: Default::default(),
+                    accessories: Vec::new(),
+                    animations: Default::default(),
+                    routing_state: 0,
+                    floats: [0.0; 9],
+                    previous_motives: [0.0; 16],
+                    motives: [0.0; 16],
+                    data,
+                    routing_frames: 0,
+                    active: interaction.clone(),
+                    last: interaction,
+                    queue: Vec::new(),
+                    object_uses: Vec::new(),
+                    motive_deltas: Vec::new(),
+                }),
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            }
+        };
+
+        let mut world = World::empty();
+        world.size = 64;
+        // Tick 11 has finished (`ticks == 11`, animators left at tick 10 -> clock 500).
+        world.ticks = 11;
+
+        // 1: visible on level 1 inside (1..63, 1..63)
+        // 2: off-lot border tile x=0 on level 1 (must be skipped)
+        // 3: off-lot border tile y=63 on level 1 (must be skipped)
+        // 4: upper floor z=2 with data[40]=0 (must be skipped at level 1)
+        // 5: upper floor z=2 with data[40]=1 (must be refreshed at level 1)
+        // 6: higher floor z=3 with data[40]=1 (must be skipped at level 1)
+        let specs = [
+            (1u16, [10, 10, 1], 0i16),
+            (2u16, [0, 10, 1], 0i16),
+            (3u16, [10, 63, 1], 0i16),
+            (4u16, [10, 10, 2], 0i16),
+            (5u16, [10, 10, 2], 1i16),
+            (6u16, [10, 10, 3], 1i16),
+        ];
+        for (id, tile, upper) in specs {
+            world.objects.insert(id, make_person(id, tile, upper));
+            world.order.push(id);
+            world.people.push(id);
+            let mut fg = Layer::start("walk_loop", F32::from_f32(1000.0), 30, true, 0, false, 6);
+            fg.mode = 1;
+            fg.set_speed(F32::from_f32(1.4));
+            fg.update(450).unwrap();
+            fg.update(500).unwrap();
+            assert!(!fg.interpolate());
+            let mut anim = Animator::new(500);
+            anim.base = Base::Empty;
+            anim.skin_clock = 500;
+            anim.foreground = Some(fg);
+            world.animators.insert(id, anim);
+        }
+
+        let mut lot = lot(world, true, Frames::parse("none").unwrap());
+        lot.program.animations.insert(
+            "synthetic.bcf",
+            Clip {
+                name: "walk_loop".into(),
+                skill: "walk_loop".into(),
+                duration: 1000.0f32.to_bits(),
+                distance: 0.0f32.to_bits(),
+                moving: true,
+                frames: 30,
+                motions: 1,
+                tracks: Vec::new(),
+                channels: Vec::new(),
+                samples: [0, 0],
+            },
+        );
+        lot.program.animations.insert_samples("walk_loop");
+
+        let before_phase_1 = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
+        let before_phase_2 = lot.world.animators[&2].foreground.as_ref().unwrap().phase;
+
+        // First refresh at level 1 (`0x4b1bda` on Live Mode pause): advances +50 ms to clock 550.
+        lot.refresh_visible_people(1).unwrap();
+        for refreshed_id in [1u16, 5] {
+            let a = &lot.world.animators[&refreshed_id];
+            let fg = a.foreground.as_ref().unwrap();
+            assert_eq!(a.clock, 550, "person {refreshed_id} should refresh to 550");
+            assert_eq!(fg.current, 550);
+            assert_eq!(fg.previous, 500);
+            assert!(fg.phase.to_f32() > before_phase_1.to_f32());
+            assert!(!fg.interpolate());
+        }
+        for skipped_id in [2u16, 3, 4, 6] {
+            let a = &lot.world.animators[&skipped_id];
+            let fg = a.foreground.as_ref().unwrap();
+            assert_eq!(a.clock, 500, "person {skipped_id} should stay at 500");
+            assert_eq!(fg.current, 500);
+            assert_eq!(fg.previous, 450);
+            assert_eq!(fg.phase, before_phase_2);
+        }
+
+        // Second refresh at the same tick (e.g. rotating while paused, `0x4a7f9b`):
+        // elapsed == 0 keeps phase unchanged and sets `previous == current` so
+        // `Layer::interpolate()` becomes `true`.
+        let phase_after_first = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
+        lot.refresh_visible_people(1).unwrap();
+        let fg1 = lot.world.animators[&1].foreground.as_ref().unwrap();
+        assert_eq!(fg1.current, 550);
+        assert_eq!(fg1.previous, 550);
+        assert_eq!(fg1.phase, phase_after_first);
+        assert!(fg1.interpolate());
+
+        // `level == i8::MAX` must not overflow `level + 1`.
+        lot.refresh_visible_people(i8::MAX).unwrap();
     }
 }

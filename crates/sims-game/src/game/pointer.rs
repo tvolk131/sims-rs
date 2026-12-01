@@ -88,6 +88,11 @@ impl Game {
         {
             self.sync_view();
         }
+        if after.rotation != before.rotation {
+            // 0x4a7f20 -> 0x4a7f9b: rotating the house view refreshes every
+            // visible person's animator at the lot's tick count (`0x4b1bda`).
+            self.refresh_visible_people_for_view();
+        }
         moved || cleared_roof
     }
 
