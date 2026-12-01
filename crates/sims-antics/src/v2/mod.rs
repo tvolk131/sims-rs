@@ -47,8 +47,10 @@ pub use decompile::{
 };
 pub use fmt::{format_v2_source, is_v2_formatted};
 pub use lint::{
-    LINT_RULES, LintDiagnostic, LintInput, LintRule, Severity, diagnostics_to_json, lint_v2_paths,
-    lint_v2_source, lint_v2_sources, pack_dir_of, render_diagnostic,
+    Applicability, AppliedFixPlan, LINT_RULES, LintDiagnostic, LintFix, LintFixOutcome, LintInput,
+    LintRule, MAX_FIX_PASSES, Severity, TextEdit, apply_fix_plan, apply_fix_plan_raw,
+    apply_verified_fixes, diagnostics_to_json, fix_v2_input, fix_v2_inputs, lint_v2_paths,
+    lint_v2_source, lint_v2_sources, pack_dir_of, render_diagnostic, select_non_overlapping_fixes,
 };
 pub use loader::{PackResolverConfig, ResolvedModule, resolve_v2_file, resolve_v2_source};
 pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};

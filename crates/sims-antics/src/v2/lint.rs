@@ -52,6 +52,68 @@ impl Severity {
     }
 }
 
+/// One exact UTF-8 byte-range replacement in a source file.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TextEdit {
+    pub start: usize,
+    pub end: usize,
+    pub replacement: String,
+}
+
+/// How safely a [`LintFix`] can be applied automatically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Applicability {
+    /// Mechanical, verified or semantically equivalent rewrite safe for `--fix`.
+    MachineApplicable,
+    /// May change intent or require human review; not applied automatically by `--fix`.
+    MaybeIncorrect,
+}
+
+impl Applicability {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MachineApplicable => "machine_applicable",
+            Self::MaybeIncorrect => "maybe_incorrect",
+        }
+    }
+}
+
+/// Structured source edits attached to a [`LintDiagnostic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintFix {
+    pub edits: Vec<TextEdit>,
+    /// `use ...;` lines required by these edits.
+    pub imports: Vec<String>,
+    pub applicability: Applicability,
+}
+
+/// Result of applying a batch of [`LintFix`] plans to a source string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedFixPlan {
+    pub source: String,
+    pub edits_applied: usize,
+    pub imports_added: usize,
+}
+
+/// Maximum fixed-point passes executed by [`fix_v2_input`] and [`fix_v2_inputs`].
+pub const MAX_FIX_PASSES: usize = 8;
+
+/// Outcome of running bounded fixed-point automated lint fixes on one `.antics` v2 file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LintFixOutcome {
+    pub name: String,
+    pub original_source: String,
+    pub fixed_source: String,
+    pub changed: bool,
+    pub passes: usize,
+    pub fixes_applied: usize,
+    pub edits_applied: usize,
+    pub imports_added: usize,
+    pub fixes_skipped: usize,
+    pub applied_rules: Vec<&'static str>,
+}
+
 /// One lint finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LintDiagnostic {
@@ -68,6 +130,8 @@ pub struct LintDiagnostic {
     /// Replacement source text, when the fix is mechanical.
     pub suggestion: Option<String>,
     pub note: Option<String>,
+    /// Structured byte-range edits when the fix is mechanical.
+    pub fix: Option<LintFix>,
 }
 
 /// A lint rule and its default severity.
@@ -303,6 +367,9 @@ enum LintMode {
     /// preserves every AST/frame diagnostic (`FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
     /// `NEGATED_COMPARISON`, and `STALE_LINT_ALLOW` on non-byte-checked rules).
     NoByteTrials,
+    /// Pure AST + token walk with zero lowering or compilation (for purely syntactic rules
+    /// such as `COLLAPSIBLE_ELSE_IF`).
+    AstOnly,
 }
 
 /// Runs only the `untyped_engine_field` verification path of [`lint_v2_source`] on one file,
@@ -350,6 +417,20 @@ pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec
             pack_dir: None,
         }],
         LintMode::NoByteTrials,
+    )
+}
+
+/// Runs pure AST/token lint rules on one file without lowering or compiling (used by lifter
+/// passes for purely syntactic rules such as `COLLAPSIBLE_ELSE_IF`).
+pub(crate) fn lint_v2_ast_only(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::AstOnly,
     )
 }
 
@@ -421,14 +502,18 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
         let directives = Directives::scan(&input.source, tokens);
         let mut inc_base: Option<crate::v2::lower::IncrementalV2Base> = None;
         let fast_single = input.pack_dir.is_none()
-            && mode != LintMode::NoByteTrials
+            && !matches!(mode, LintMode::NoByteTrials | LintMode::AstOnly)
             && ast
                 .items
                 .iter()
                 .filter(|i| matches!(i, V2Item::Object(_)))
                 .count()
                 == 1;
-        let (lower_error, lowers, frames, self_attr_indices, compiled) = if fast_single
+        let (lower_error, lowers, frames, self_attr_indices, compiled) = if mode
+            == LintMode::AstOnly
+        {
+            (None, false, None, BTreeMap::new(), None)
+        } else if fast_single
             && let Ok(built) =
                 crate::v2::lower::IncrementalV2Base::build_with_compile(&input.name, &input.source)
         {
@@ -610,10 +695,12 @@ fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<Lin
                 )),
                 suggestion: None,
                 note: None,
+                fix: None,
             });
         }
         if let Some(original) = compiled.as_deref() {
             match mode {
+                LintMode::AstOnly => {}
                 LintMode::EngineFieldsOnly => {
                     let pending: Vec<Pending> = pending
                         .into_iter()
@@ -737,6 +824,7 @@ fn stale_allows(
             help: Some(format!("remove `{}` from the directive", a.rule)),
             suggestion: None,
             note: unsuppressible.then(|| unsuppressible_note(a.rule)),
+            fix: None,
         });
     }
     out
@@ -2111,7 +2199,7 @@ struct FileLinter<'a> {
     pin_sites: BTreeMap<(usize, usize), PinSite>,
     /// The `keep_layout` edit of the tree being linted (a `#[bhav] fn` or a lifecycle tree),
     /// when it has no pin yet, and the help's advice for it.
-    layout_pin: Option<(Fix, String)>,
+    layout_pin: Option<(TextEdit, String)>,
     /// The `manual_raw_has_builtin` findings whose native form is built with and without
     /// `keep_layout` ([`layout_pins`]).
     layout_trials: Vec<LayoutTrial>,
@@ -3023,6 +3111,20 @@ impl FileLinter<'_> {
         suggestion: Option<String>,
         note: Option<String>,
     ) {
+        self.emit_with_fix(rule_name, at, message, help, suggestion, note, None);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_with_fix(
+        &mut self,
+        rule_name: &'static str,
+        at: Span,
+        message: String,
+        help: Option<String>,
+        suggestion: Option<String>,
+        note: Option<String>,
+        fix: Option<LintFix>,
+    ) {
         let severity = rule(rule_name).map_or(Severity::Warning, |r| r.severity);
         self.diags.push(LintDiagnostic {
             rule: rule_name,
@@ -3034,6 +3136,7 @@ impl FileLinter<'_> {
             help,
             suggestion,
             note,
+            fix,
         });
     }
 
@@ -3741,13 +3844,23 @@ impl FileLinter<'_> {
         {
             return;
         }
-        self.emit(
+        let fix = LintFix {
+            edits: vec![TextEdit {
+                start,
+                end,
+                replacement: typed.clone(),
+            }],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        };
+        self.emit_with_fix(
             UNTYPED_ENGINE_FIELD,
             at,
             format!("`{raw}` is `{typed}`"),
             Some(format!("write `{typed}`; it names the same cell")),
             Some(typed),
             None,
+            Some(fix),
         );
     }
 
@@ -4702,13 +4815,15 @@ impl FileLinter<'_> {
                 label,
             } => {
                 if self.text_at(*span).starts_with("while") {
-                    self.emit(
+                    let fix = self.while_true_fix(*span);
+                    self.emit_with_fix(
                         WHILE_TRUE,
                         *span,
                         "`while true` is spelled `loop` in v2".to_owned(),
                         Some("write `loop { ... }`; it lowers to the same tree".to_owned()),
                         Some("loop".to_owned()),
                         None,
+                        fix,
                     );
                 }
                 if !self.loop_exits_or_yields(label.as_deref(), body) {
@@ -4867,7 +4982,29 @@ impl FileLinter<'_> {
         if !(blank(e + 4, o) && blank(o + 1, f) && blank(x + 1, c)) {
             return;
         }
-        self.emit(
+        let fix = (self.source.get(e..e + 4) == Some("else")
+            && self.source.get(o..=o) == Some("{")
+            && self.source.get(x..=x) == Some("}")
+            && self.source.get(c..=c) == Some("}")
+            && e + 4 <= f
+            && x <= c)
+            .then(|| LintFix {
+                edits: vec![
+                    TextEdit {
+                        start: e + 4,
+                        end: f,
+                        replacement: " ".to_owned(),
+                    },
+                    TextEdit {
+                        start: x + 1,
+                        end: c + 1,
+                        replacement: String::new(),
+                    },
+                ],
+                imports: Vec::new(),
+                applicability: Applicability::MachineApplicable,
+            });
+        self.emit_with_fix(
             COLLAPSIBLE_ELSE_IF,
             toks[else_at].span,
             "this `else` block holds only an `if`".to_owned(),
@@ -4877,7 +5014,51 @@ impl FileLinter<'_> {
             ),
             None,
             None,
+            fix,
         );
+    }
+
+    /// Exact byte edit turning `while true` (or `while (true)`) at `span` into `loop`.
+    fn while_true_fix(&self, span: Span) -> Option<LintFix> {
+        let toks = self.tokens;
+        let at = self.token_at(span)?;
+        if !is_kw(toks.get(at), "while") {
+            return None;
+        }
+        let w_start = self.offset(toks[at].span)?;
+        if self.source.get(w_start..w_start + 5) != Some("while") {
+            return None;
+        }
+        let end = if is_kw(toks.get(at + 1), "true") {
+            let t_start = self.offset(toks[at + 1].span)?;
+            if self.source.get(t_start..t_start + 4) != Some("true") {
+                return None;
+            }
+            t_start + 4
+        } else if toks.get(at + 1).map(|t| &t.kind) == Some(&TokenKind::LParen)
+            && is_kw(toks.get(at + 2), "true")
+            && toks.get(at + 3).map(|t| &t.kind) == Some(&TokenKind::RParen)
+        {
+            let rp = self.offset(toks[at + 3].span)?;
+            if self.source.get(rp..=rp) != Some(")") {
+                return None;
+            }
+            rp + 1
+        } else {
+            return None;
+        };
+        if self.source.get(w_start..end).is_none_or(has_comment) {
+            return None;
+        }
+        Some(LintFix {
+            edits: vec![TextEdit {
+                start: w_start,
+                end,
+                replacement: "loop".to_owned(),
+            }],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        })
     }
 
     /// Byte bounds `(if_start, cond_start, body_open, body_close)` of a plain `if <cond> { .. }`
@@ -4963,10 +5144,10 @@ impl FileLinter<'_> {
                     format!("{count} consecutive `if` guards share the same `{jump_text}` body"),
                     format!("combine their conditions with `||`: `if c1 || c2 {{ {jump_text} }}`"),
                     format!("if {combined} {{ {jump_text} }}"),
-                    vec![Fix {
+                    vec![TextEdit {
                         start: first_if,
                         end: prev_close + 1,
-                        text: replacement,
+                        replacement,
                     }],
                     None,
                 );
@@ -5112,15 +5293,15 @@ impl FileLinter<'_> {
             "combine both conditions with `&&`: `if a && b { .. }`".to_owned(),
             format!("if {combined} {{ .. }}"),
             vec![
-                Fix {
+                TextEdit {
                     start: outer_if,
                     end: last_open,
-                    text: format!("if {combined} "),
+                    replacement: format!("if {combined} "),
                 },
-                Fix {
+                TextEdit {
                     start: last_close + 1,
                     end: outer_close + 1,
-                    text: String::new(),
+                    replacement: String::new(),
                 },
             ],
             None,
@@ -5611,7 +5792,8 @@ impl FileLinter<'_> {
             return;
         }
         let suggestion = print_expr(cond).map(|c| format!("return {c};"));
-        self.emit(
+        let fix = self.redundant_bool_return_fix(*span, else_body.is_empty(), list.get(i + 1));
+        self.emit_with_fix(
             REDUNDANT_BOOL_RETURN,
             *span,
             "this `if` returns true when the condition holds and false otherwise".to_owned(),
@@ -5622,7 +5804,102 @@ impl FileLinter<'_> {
                  tree on the opposite last result"
                     .to_owned(),
             ),
+            fix,
         );
+    }
+
+    /// Exact byte edit turning `if <cond> { return true; } [else { return false; } | return false;]`
+    /// into `return <cond>;`, skipped when preceded by `else` or when any replaced range holds a comment.
+    fn redundant_bool_return_fix(
+        &self,
+        if_span: Span,
+        no_else: bool,
+        next_stmt: Option<&V2Stmt>,
+    ) -> Option<LintFix> {
+        let toks = self.tokens;
+        let if_idx = self.token_at(if_span)?;
+        if !is_kw(toks.get(if_idx), "if") {
+            return None;
+        }
+        // `else if c { return true; } else { return false; }` cannot become `else return c;`.
+        if if_idx > 0 && is_kw(toks.get(if_idx - 1), "else") {
+            return None;
+        }
+        let mut depth = 0i32;
+        let mut open_idx = None;
+        for (k, t) in toks.iter().enumerate().skip(if_idx + 1) {
+            match t.kind {
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => depth -= 1,
+                TokenKind::LBrace if depth == 0 => {
+                    open_idx = Some(k);
+                    break;
+                }
+                TokenKind::RBrace | TokenKind::Semicolon | TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        let open_idx = open_idx?;
+        if open_idx <= if_idx + 1 {
+            return None;
+        }
+        let close_idx = *self.brace_pairs.get(&open_idx)?;
+        let if_start = self.offset(toks[if_idx].span)?;
+        let cond_start = self.offset(toks[if_idx + 1].span)?;
+        let open_off = self.offset(toks[open_idx].span)?;
+        let cond_src = self.source.get(cond_start..open_off)?.trim();
+        if cond_src.is_empty() {
+            return None;
+        }
+        let end_off = if no_else {
+            let V2Stmt::Return { span: ret_span, .. } = next_stmt? else {
+                return None;
+            };
+            let ret_idx = self.token_at(*ret_span)?;
+            if ret_idx != close_idx + 1 {
+                return None;
+            }
+            let mut semi_idx = None;
+            for (k, t) in toks.iter().enumerate().skip(ret_idx + 1) {
+                match t.kind {
+                    TokenKind::Semicolon => {
+                        semi_idx = Some(k);
+                        break;
+                    }
+                    TokenKind::LBrace | TokenKind::RBrace | TokenKind::Eof => return None,
+                    _ => {}
+                }
+            }
+            let semi_off = self.offset(toks[semi_idx?].span)?;
+            if self.source.get(semi_off..=semi_off) != Some(";") {
+                return None;
+            }
+            semi_off + 1
+        } else {
+            if !is_kw(toks.get(close_idx + 1), "else")
+                || toks.get(close_idx + 2).map(|t| &t.kind) != Some(&TokenKind::LBrace)
+            {
+                return None;
+            }
+            let else_close = *self.brace_pairs.get(&(close_idx + 2))?;
+            let close_off = self.offset(toks[else_close].span)?;
+            if self.source.get(close_off..=close_off) != Some("}") {
+                return None;
+            }
+            close_off + 1
+        };
+        if if_start >= end_off || self.source.get(if_start..end_off).is_none_or(has_comment) {
+            return None;
+        }
+        Some(LintFix {
+            edits: vec![TextEdit {
+                start: if_start,
+                end: end_off,
+                replacement: format!("return {cond_src};"),
+            }],
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
+        })
     }
 
     /// `negated_comparison`: an `if` / `while` testing `!(a op b)` whose both successors
@@ -5680,13 +5957,31 @@ impl FileLinter<'_> {
         let suggestion = operand(lhs)
             .zip(operand(rhs))
             .map(|(l, r)| format!("{l} {flip_s} {r}"));
-        self.emit(
+        let fix = self.token_at(*span).and_then(|bang_idx| {
+            let (edit, close) = find_negated_comparison_edit(
+                self.source,
+                self.tokens,
+                &|s| self.offset(s),
+                bang_idx,
+                self.tokens.len(),
+            )?;
+            // Must be the whole condition right before `{`.
+            (self.tokens.get(close + 1).map(|t| &t.kind) == Some(&TokenKind::LBrace)).then(|| {
+                LintFix {
+                    edits: vec![edit],
+                    imports: Vec::new(),
+                    applicability: Applicability::MachineApplicable,
+                }
+            })
+        });
+        self.emit_with_fix(
             NEGATED_COMPARISON,
             *span,
             format!("`!(a {op_s} b)` is `a {flip_s} b`"),
             Some(format!("write the comparison with `{flip_s}`")),
             suggestion,
             Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a plain store that cannot fault, so the node's own result is never the tree's last result. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
+            fix,
         );
     }
 
@@ -5970,6 +6265,7 @@ impl FileLinter<'_> {
                     )),
                     suggestion: None,
                     note: None,
+                    fix: None,
                 };
                 self.layout_trial(span, &stmts, Some(finding));
             }
@@ -6171,7 +6467,7 @@ impl FileLinter<'_> {
     /// For appended hooks (`init`, `load`, `reset`, `cleanup`) composed with a same-file
     /// template, the hook that carries the `#[frame]` / `#[bhav]` header (or the template's
     /// hook when neither has one) is the pin site.
-    fn lifecycle_pin(&self, head: &crate::v2::ast::LifecycleBlock) -> Option<(Fix, String)> {
+    fn lifecycle_pin(&self, head: &crate::v2::ast::LifecycleBlock) -> Option<(TextEdit, String)> {
         let (target_span, target_frame) = if head.kind != crate::v2::ast::LifecycleKind::Run
             && let Some((tpl_span, tpl_frame)) = self.template_lifecycle_hooks.get(&head.kind)
         {
@@ -6200,17 +6496,17 @@ impl FileLinter<'_> {
         &self,
         span: Span,
         frame: Option<&crate::v2::ast::TreeFrame>,
-    ) -> Option<(Fix, String)> {
+    ) -> Option<(TextEdit, String)> {
         if frame.is_some_and(|f| f.keep_layout) {
             return None;
         }
         let site = self.pin_sites.get(&(span.line, span.column))?;
         let start = self.offset(site.at)? + site.past;
         Some((
-            Fix {
+            TextEdit {
                 start,
                 end: start,
-                text: site.text.to_owned(),
+                replacement: site.text.to_owned(),
             },
             site.advice.to_owned(),
         ))
@@ -6258,10 +6554,10 @@ impl FileLinter<'_> {
         self.layout_trials.push(LayoutTrial {
             at: span,
             object: self.object.clone(),
-            native: Fix {
+            native: TextEdit {
                 start,
                 end,
-                text: stmts.join(&format!("\n{indent}")),
+                replacement: stmts.join(&format!("\n{indent}")),
             },
             pin,
             advice,
@@ -6789,21 +7085,42 @@ impl FileLinter<'_> {
             return;
         };
         // A loop keeps its keyword's span: its label is the `'l` `:` before it.
-        let at = self
+        let label_span = self
             .token_at(kw)
             .and_then(|i| Some((toks.get(i.checked_sub(2)?)?, toks.get(i - 1)?)))
             .filter(|(l, colon)| is_label(l) && colon.kind == TokenKind::Colon)
-            .map_or(kw, |(l, _)| l.span);
+            .map(|(l, _)| l.span);
+        let at = label_span.unwrap_or(kw);
         // Lowering keeps a loop label any jump in its body spells, even one naming a
         // same-spelled label of a nested `defer` / `animate` / `else` scope.
-        let help = if spells_jump_to(body, label) {
-            format!(
-                "a jump inside names a nested label also spelled `'{label}`, and the build keeps this label for it: rename one of them, or keep it and allow this lint"
+        let (help, fix) = if spells_jump_to(body, label) {
+            (
+                format!(
+                    "a jump inside names a nested label also spelled `'{label}`, and the build keeps this label for it: rename one of them, or keep it and allow this lint"
+                ),
+                None,
             )
         } else {
-            format!("remove `'{label}: `; a label no jump names builds nothing")
+            let fix = label_span.and_then(|l_span| {
+                let start = self.offset(l_span)?;
+                let end = self.offset(kw)?;
+                let slice = self.source.get(start..end)?;
+                (start < end && slice.starts_with('\'') && !has_comment(slice)).then(|| LintFix {
+                    edits: vec![TextEdit {
+                        start,
+                        end,
+                        replacement: String::new(),
+                    }],
+                    imports: Vec::new(),
+                    applicability: Applicability::MachineApplicable,
+                })
+            });
+            (
+                format!("remove `'{label}: `; a label no jump names builds nothing"),
+                fix,
+            )
         };
-        self.emit(UNUSED_LABEL, at, message, Some(help), None, None);
+        self.emit_with_fix(UNUSED_LABEL, at, message, Some(help), None, None, fix);
     }
 
     /// The index of the token at `at`. Tokens are in source order, so it is searched by
@@ -6865,6 +7182,7 @@ impl FileLinter<'_> {
         };
         if self.source.get(open_at..=open_at) != Some("{")
             || self.source.get(close_at..=close_at) != Some("}")
+            || self.source.get(start..open_at + 1).is_none_or(has_comment)
         {
             return;
         }
@@ -6873,15 +7191,15 @@ impl FileLinter<'_> {
             label: label.to_owned(),
             declares,
             fixes: vec![
-                Fix {
+                TextEdit {
                     start,
                     end: open_at + 1,
-                    text: String::new(),
+                    replacement: String::new(),
                 },
-                Fix {
+                TextEdit {
                     start: close_at,
                     end: close_at + 1,
-                    text: String::new(),
+                    replacement: String::new(),
                 },
             ],
         });
@@ -7175,19 +7493,11 @@ impl FileLinter<'_> {
 // Rewrites checked by building them
 // ---------------------------------------------------------------------------------------
 
-/// One source edit: bytes `start..end` become `text`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Fix {
-    start: usize,
-    end: usize,
-    text: String,
-}
-
 /// A finding that stands only if its rewrite builds the file to the same bytes.
 #[derive(Debug, Clone)]
 struct Pending {
     diag: LintDiagnostic,
-    fixes: Vec<Fix>,
+    fixes: Vec<TextEdit>,
     /// A `use` line the rewrite needs, inserted at the top of the file.
     import: Option<String>,
     /// The statement it is in: two findings of one statement are built apart, so a rewrite
@@ -7312,7 +7622,7 @@ fn verified(
     // The static table's suggestions (`self.id`, ...) are always applied, as the lift applies
     // them. Each half joins only if it builds with everything kept so far; what the budget does
     // not reach is dropped.
-    let statics = lift_fixes(&input.source, reported);
+    let statics = lift_fixes(reported);
     stands.sort_unstable();
     let (fields, mut kept): (Vec<usize>, Vec<usize>) = stands
         .into_iter()
@@ -7474,7 +7784,7 @@ struct UnwrapTrial {
     label: String,
     /// The block declares names (`let`, `const`) whose scope it ends.
     declares: bool,
-    fixes: Vec<Fix>,
+    fixes: Vec<TextEdit>,
 }
 
 /// How many [`UnwrapTrial`]s a file builds.
@@ -7520,6 +7830,7 @@ fn unwrap_proofs(
                 help: None,
                 suggestion: None,
                 note: None,
+                fix: None,
             },
             fixes: t.fixes.clone(),
             import: None,
@@ -7544,6 +7855,11 @@ fn unwrap_proofs(
             d.help = Some(format!(
                 "unwrap the block: drop `'{label}: {{` and its closing `}}` (v2 has no unlabelled block); the file builds the same bytes without them{names}"
             ));
+            d.fix = Some(LintFix {
+                edits: t.fixes.clone(),
+                imports: Vec::new(),
+                applicability: Applicability::MachineApplicable,
+            });
         }
     }
 }
@@ -7559,9 +7875,9 @@ struct LayoutTrial {
     /// The finding's position.
     at: Span,
     /// The raw block, rewritten to its exact statements.
-    native: Fix,
+    native: TextEdit,
     /// `keep_layout` added to the tree's header, when the tree takes one and has none yet.
-    pin: Option<Fix>,
+    pin: Option<TextEdit>,
     /// Where the help says the pin goes ([`PinSite::advice`]).
     advice: String,
     /// For a block naming `local[N]`, the finding: it is reported only when the trial builds
@@ -7654,7 +7970,7 @@ fn layout_pins(
     let Some(builds_same) = same_bytes(input, original, inc_base) else {
         return findings();
     };
-    let builds = |fixes: Vec<Fix>| {
+    let builds = |fixes: Vec<TextEdit>| {
         let p = Pending {
             diag: LintDiagnostic {
                 rule: MANUAL_RAW_HAS_BUILTIN,
@@ -7666,6 +7982,7 @@ fn layout_pins(
                 help: None,
                 suggestion: None,
                 note: None,
+                fix: None,
             },
             fixes,
             import: None,
@@ -7707,7 +8024,15 @@ fn layout_pins(
             .iter()
             .zip(&stands)
             .filter(|(_, s)| **s)
-            .filter_map(|(t, _)| t.finding.clone()),
+            .filter_map(|(t, _)| {
+                let mut d = t.finding.clone()?;
+                d.fix = Some(LintFix {
+                    edits: vec![t.native.clone()],
+                    imports: Vec::new(),
+                    applicability: Applicability::MachineApplicable,
+                });
+                Some(d)
+            }),
     );
     // The single trials' budgets: of the trials with their own finding, and of the others.
     let mut budgets = [LAYOUT_BUDGET, LAYOUT_BUDGET];
@@ -7723,14 +8048,19 @@ fn layout_pins(
             continue;
         }
         *budget -= 1;
-        let pinned = if !alone_failed[i] && builds(vec![t.native.clone()]) {
-            false
+        let (pinned, proven_edits) = if !alone_failed[i] && builds(vec![t.native.clone()]) {
+            (false, vec![t.native.clone()])
         } else if let Some(pin) = &t.pin
             && builds(vec![t.native.clone(), pin.clone()])
         {
-            true
+            (true, vec![t.native.clone(), pin.clone()])
         } else {
             continue;
+        };
+        let proven_fix = LintFix {
+            edits: proven_edits,
+            imports: Vec::new(),
+            applicability: Applicability::MachineApplicable,
         };
         let advice = format!(
             ", and {}: this block keeps the tree's layout, and the native form builds the same \
@@ -7742,10 +8072,8 @@ fn layout_pins(
             if pinned && let Some(help) = &mut d.help {
                 help.push_str(&advice);
             }
+            d.fix = Some(proven_fix);
             diags.push(d);
-            continue;
-        }
-        if !pinned {
             continue;
         }
         let Some(d) = diags.iter_mut().find(|d| {
@@ -7753,7 +8081,8 @@ fn layout_pins(
         }) else {
             continue;
         };
-        if let Some(help) = &mut d.help {
+        d.fix = Some(proven_fix);
+        if pinned && let Some(help) = &mut d.help {
             help.push_str(&advice);
         }
     }
@@ -7912,29 +8241,17 @@ fn wide_strings(tokens: &[crate::v2::lexer::Token]) -> BTreeMap<usize, Vec<(usiz
     out
 }
 
-/// The `untyped_engine_field` suggestions of `reported` as the lift applies them: from the
-/// column (read as a byte offset) to the first `]` of the line.
-fn lift_fixes(source: &str, reported: &[LintDiagnostic]) -> Vec<Pending> {
-    let starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
+/// The `untyped_engine_field` suggestions of `reported` as structured edits.
+fn lift_fixes(reported: &[LintDiagnostic]) -> Vec<Pending> {
     reported
         .iter()
         .filter(|d| d.rule == UNTYPED_ENGINE_FIELD)
         .filter_map(|d| {
-            let line = *starts.get(d.line.checked_sub(1)?)?;
-            let start = line + d.column.checked_sub(1)?;
-            let rest = source.get(start..)?;
-            let rest = &rest[..rest.find('\n').unwrap_or(rest.len())];
-            let end = start + rest.find(']')? + 1;
+            let fix = d.fix.as_ref()?;
             Some(Pending {
                 diag: d.clone(),
-                fixes: vec![Fix {
-                    start,
-                    end,
-                    text: d.suggestion.clone()?,
-                }],
-                import: None,
+                fixes: fix.edits.clone(),
+                import: fix.imports.first().cloned(),
                 stmt: None,
                 body: 0,
                 flows: false,
@@ -7951,21 +8268,24 @@ fn groups_built_whole(part: &[usize], accepted: &[Vec<usize>]) -> bool {
 
 /// `source` with the fixes and imports of `pending` applied, or `None` when two fixes overlap.
 fn apply_fixes<'p>(source: &str, pending: impl Iterator<Item = &'p Pending>) -> Option<String> {
-    let mut fixes: Vec<&Fix> = Vec::new();
+    let mut fixes: Vec<&TextEdit> = Vec::new();
     let mut imports = BTreeSet::new();
     for p in pending {
         fixes.extend(&p.fixes);
         imports.extend(p.import.as_deref());
     }
-    fixes.sort_by_key(|f| (f.start, f.end));
+    fixes.sort_by(|a, b| (a.start, a.end, &a.replacement).cmp(&(b.start, b.end, &b.replacement)));
     fixes.dedup();
-    if fixes.windows(2).any(|w| w[1].start < w[0].end) {
+    if fixes
+        .windows(2)
+        .any(|w| w[1].start < w[0].end || (w[0].start == w[1].start && w[0].end == w[1].end))
+    {
         return None;
     }
     let mut out = source.to_owned();
     for f in fixes.iter().rev() {
         source.get(f.start..f.end)?;
-        out.replace_range(f.start..f.end, &f.text);
+        out.replace_range(f.start..f.end, &f.replacement);
     }
     // A `use` goes before every item; the lines it adds change no built byte.
     let mut head: String = imports.into_iter().map(|i| format!("{i}\n")).collect();
@@ -8527,7 +8847,7 @@ impl FileLinter<'_> {
         message: String,
         help: String,
         suggestion: String,
-        fixes: Vec<Fix>,
+        fixes: Vec<TextEdit>,
         import: Option<String>,
     ) {
         // A rewrite drops what it replaces: a comment there is lost.
@@ -8541,6 +8861,11 @@ impl FileLinter<'_> {
             return;
         }
         let severity = rule(rule_name).map_or(Severity::Warning, |r| r.severity);
+        let fix = (!fixes.is_empty()).then(|| LintFix {
+            edits: fixes.clone(),
+            imports: import.iter().cloned().collect(),
+            applicability: Applicability::MachineApplicable,
+        });
         self.pending.push(Pending {
             diag: LintDiagnostic {
                 rule: rule_name,
@@ -8552,6 +8877,7 @@ impl FileLinter<'_> {
                 help: Some(help),
                 suggestion: Some(suggestion),
                 note: None,
+                fix,
             },
             fixes,
             import,
@@ -8657,10 +8983,10 @@ impl FileLinter<'_> {
             format!("`{raw}` is `{typed}`"),
             format!("write `{typed}`; it names the same cell"),
             typed.clone(),
-            vec![Fix {
+            vec![TextEdit {
                 start,
                 end,
-                text: typed,
+                replacement: typed,
             }],
             None,
         );
@@ -8746,10 +9072,10 @@ impl FileLinter<'_> {
             format!("`{raw}` is {what}, `{typed}`"),
             help,
             typed.clone(),
-            vec![Fix {
+            vec![TextEdit {
                 start,
                 end: start + len,
-                text: typed,
+                replacement: typed,
             }],
             import,
         );
@@ -8819,10 +9145,10 @@ impl FileLinter<'_> {
             format!("`{raw}` is `RouteSide` mask {v}, `{typed}`"),
             help,
             typed.clone(),
-            vec![Fix {
+            vec![TextEdit {
                 start,
                 end: start + len,
-                text: typed,
+                replacement: typed,
             }],
             import,
         );
@@ -9043,6 +9369,17 @@ impl FileLinter<'_> {
         }
         let end = path_end + ws_len + 1;
         let text = format!("{receiver}.{method}({path})");
+        // Drop redundant outer parens in `!(x.has_bit(F))` -> `!x.contains(F)`.
+        let (edit_start, edit_end) = if method == "contains"
+            && start >= 2
+            && src.as_bytes()[start - 1] == b'('
+            && src.as_bytes()[start - 2] == b'!'
+            && src.as_bytes().get(end) == Some(&b')')
+        {
+            (start - 1, end + 1)
+        } else {
+            (start, end)
+        };
         self.secondary = true;
         self.propose(
             PREFER_METHOD_SYNTAX,
@@ -9050,7 +9387,11 @@ impl FileLinter<'_> {
             format!("`.{op}(...)` on a typed flag word has a method form"),
             format!("write `{text}`; it builds the same nodes"),
             text.clone(),
-            vec![Fix { start, end, text }],
+            vec![TextEdit {
+                start: edit_start,
+                end: edit_end,
+                replacement: text,
+            }],
             None,
         );
         self.secondary = false;
@@ -9219,7 +9560,11 @@ impl FileLinter<'_> {
             format!("this `if` only returns the error of `{name}`"),
             format!("write `{text}`; `?` returns the error the same way"),
             text.clone(),
-            vec![Fix { start, end, text }],
+            vec![TextEdit {
+                start,
+                end,
+                replacement: text,
+            }],
             None,
         );
     }
@@ -9400,29 +9745,29 @@ impl FileLinter<'_> {
             let Some(end) = self.block_end(at) else {
                 return;
             };
-            fixes.push(Fix {
+            fixes.push(TextEdit {
                 start,
                 end: call_start,
-                text: binding.clone(),
+                replacement: binding.clone(),
             });
-            fixes.push(Fix {
+            fixes.push(TextEdit {
                 start: call_end,
                 end: call_end,
-                text: " else".to_owned(),
+                replacement: " else".to_owned(),
             });
-            fixes.push(Fix {
+            fixes.push(TextEdit {
                 start: end,
                 end,
-                text: ";".to_owned(),
+                replacement: ";".to_owned(),
             });
             let text = format!("{binding}{call_text} else {{ .. }};");
             let help = format!("write `{text}`; `{name}` is the value for the rest of the block");
             (text, help)
         } else {
-            fixes.push(Fix {
+            fixes.push(TextEdit {
                 start: call_start,
                 end: call_start,
-                text: binding.clone(),
+                replacement: binding.clone(),
             });
             let text = format!("if {binding}{call_text} {{");
             let help = format!("write `{text}`; `{name}` is the value in the block");
@@ -9451,10 +9796,10 @@ impl FileLinter<'_> {
             let Some(e) = group_end(src, b) else {
                 return;
             };
-            fixes.push(Fix {
+            fixes.push(TextEdit {
                 start: a,
                 end: e,
-                text: name.clone(),
+                replacement: name.clone(),
             });
         }
         self.propose(
@@ -9619,7 +9964,11 @@ impl FileLinter<'_> {
             format!("`{name}(..)` has a method form on its target"),
             format!("write `{text}`; it builds the same primitive"),
             text.clone(),
-            vec![Fix { start, end, text }],
+            vec![TextEdit {
+                start,
+                end,
+                replacement: text,
+            }],
             None,
         );
     }
@@ -11231,6 +11580,656 @@ fn expand_for_lint(
 }
 
 // ---------------------------------------------------------------------------------------
+// Shared structured autofix engine
+// ---------------------------------------------------------------------------------------
+
+/// Scans `!(lhs op rhs)` starting at token `bang_idx` (before `limit_idx`) and returns the
+/// flipped comparison [`TextEdit`] along with the closing `)` token index, or `None` when the
+/// parenthesized expression is not a single plain comparison or contains a comment.
+pub(crate) fn find_negated_comparison_edit(
+    source: &str,
+    tokens: &[crate::v2::lexer::Token],
+    offset_of: &dyn Fn(Span) -> Option<usize>,
+    bang_idx: usize,
+    limit_idx: usize,
+) -> Option<(TextEdit, usize)> {
+    let limit = limit_idx.min(tokens.len());
+    if bang_idx + 2 >= limit
+        || tokens[bang_idx].kind != TokenKind::Bang
+        || tokens[bang_idx + 1].kind != TokenKind::LParen
+    {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut op: Option<(usize, &'static str)> = None;
+    let mut close = None;
+    for (k, t) in tokens.iter().enumerate().take(limit).skip(bang_idx + 2) {
+        match &t.kind {
+            TokenKind::LParen | TokenKind::LBracket => depth += 1,
+            TokenKind::RParen if depth == 0 => {
+                close = Some(k);
+                break;
+            }
+            TokenKind::RParen | TokenKind::RBracket => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::Gt
+            | TokenKind::LtEq
+            | TokenKind::GtEq
+                if depth == 0 =>
+            {
+                if op.is_some() {
+                    return None;
+                }
+                let flipped = match t.kind {
+                    TokenKind::EqEq => "!=",
+                    TokenKind::BangEq => "==",
+                    TokenKind::Lt => ">=",
+                    TokenKind::Gt => "<=",
+                    TokenKind::LtEq => ">",
+                    _ => "<",
+                };
+                op = Some((k, flipped));
+            }
+            TokenKind::AndAnd
+            | TokenKind::OrOr
+            | TokenKind::Bang
+            | TokenKind::LBrace
+            | TokenKind::RBrace
+            | TokenKind::Semicolon
+            | TokenKind::Eof
+                if depth == 0 =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    let (close, (at, flipped)) = (close?, op?);
+    if at <= bang_idx + 2 || at + 1 >= close {
+        return None;
+    }
+    let bang = offset_of(tokens[bang_idx].span)?;
+    let lhs_start = offset_of(tokens[bang_idx + 2].span)?;
+    let op_start = offset_of(tokens[at].span)?;
+    let op_end = offset_of(tokens[at + 1].span)?;
+    let close_at = offset_of(tokens[close].span)?;
+    if bang > close_at
+        || source.get(bang..=bang) != Some("!")
+        || source.get(close_at..=close_at) != Some(")")
+        || source.get(bang..close_at + 1).is_none_or(has_comment)
+    {
+        return None;
+    }
+    let lhs = source.get(lhs_start..op_start)?.trim();
+    let rhs = source.get(op_end..close_at)?.trim();
+    if lhs.is_empty() || rhs.is_empty() {
+        return None;
+    }
+    Some((
+        TextEdit {
+            start: bang,
+            end: close_at + 1,
+            replacement: format!("{lhs} {flipped} {rhs}"),
+        },
+        close,
+    ))
+}
+
+fn edits_conflict(a: &TextEdit, b: &TextEdit) -> bool {
+    if a == b {
+        return false;
+    }
+    (a.start < b.end && b.start < a.end) || (a.start == b.start && a.end == b.end)
+}
+
+fn select_non_overlapping_fix_indices(fixes: &[&LintFix]) -> Vec<usize> {
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
+    for (idx, fix) in fixes.iter().enumerate() {
+        if fix.edits.is_empty() {
+            continue;
+        }
+        let mut valid = true;
+        for (i, a) in fix.edits.iter().enumerate() {
+            if a.start > a.end {
+                valid = false;
+                break;
+            }
+            for b in &fix.edits[i + 1..] {
+                if edits_conflict(a, b) {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid {
+                break;
+            }
+        }
+        if !valid {
+            continue;
+        }
+        let min_start = fix.edits.iter().map(|e| e.start).min().unwrap_or(0);
+        let max_end = fix.edits.iter().map(|e| e.end).max().unwrap_or(0);
+        candidates.push((min_start, max_end, idx));
+    }
+    // Earliest edit first; widest span first so outer rewrites win over inner ones in pass 1.
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    let mut chosen: Vec<usize> = Vec::new();
+    let mut accepted_edits: Vec<&TextEdit> = Vec::new();
+    for (_, _, idx) in candidates {
+        let fix = fixes[idx];
+        let clashes = fix
+            .edits
+            .iter()
+            .any(|e| accepted_edits.iter().any(|a| edits_conflict(e, a)));
+        if !clashes {
+            chosen.push(idx);
+            accepted_edits.extend(&fix.edits);
+        }
+    }
+    chosen
+}
+
+/// Selects a deterministic, non-overlapping subset of [`LintFix`]es suitable for one pass
+/// (earliest span first, widest span first so outer rewrites win and inner ones are
+/// rediscovered on the next fixed-point pass).
+#[must_use]
+pub fn select_non_overlapping_fixes<'a>(fixes: &[&'a LintFix]) -> Vec<&'a LintFix> {
+    select_non_overlapping_fix_indices(fixes)
+        .into_iter()
+        .map(|i| fixes[i])
+        .collect()
+}
+
+/// Parses a single `use a::b::Item;` line into `(["a", "b"], "Item")`.
+fn parse_single_use_line(line: &str) -> Option<(Vec<&str>, &str)> {
+    let inner = line.trim().strip_prefix("use ")?.strip_suffix(';')?.trim();
+    let (mod_part, item) = inner.rsplit_once("::")?;
+    let item = item.trim();
+    if item.is_empty() || item.contains('{') || item.contains(' ') {
+        return None;
+    }
+    let module: Vec<&str> = mod_part.split("::").map(str::trim).collect();
+    if module.is_empty() || module.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+    Some((module, item))
+}
+
+fn import_already_present(
+    text: &str,
+    parsed_uses: Option<&[crate::v2::ast::UseDecl]>,
+    import_line: &str,
+) -> bool {
+    let trimmed = import_line.trim();
+    if text.lines().any(|l| l.trim() == trimmed) {
+        return true;
+    }
+    let Some(uses) = parsed_uses else {
+        return false;
+    };
+    let Some((module, item)) = parse_single_use_line(trimmed) else {
+        return false;
+    };
+    uses.iter().any(|u| {
+        u.module_path.len() == module.len()
+            && u.module_path
+                .iter()
+                .zip(&module)
+                .all(|(a, b)| a.as_str() == *b)
+            && u.items
+                .iter()
+                .any(|i| i.name == "*" || (i.name == item && i.alias.is_none()))
+    })
+}
+
+fn skip_blank_lines(text: &str) -> usize {
+    text.split_inclusive('\n')
+        .take_while(|l| l.trim().is_empty())
+        .map(str::len)
+        .sum()
+}
+
+/// Inserts any missing `use ...;` lines into `text`'s top `use` block (or creates one after
+/// file-header comments), returning `(updated_source, imports_added)`.
+fn insert_imports_dedup(text: &str, imports: &BTreeSet<&str>) -> (String, usize) {
+    if imports.is_empty() {
+        return (text.to_owned(), 0);
+    }
+    let parsed = parse_v2_file(text).ok();
+    let parsed_uses = parsed.as_ref().map(|f| f.uses.as_slice());
+    let missing: Vec<&str> = imports
+        .iter()
+        .copied()
+        .filter(|line| !import_already_present(text, parsed_uses, line))
+        .collect();
+    if missing.is_empty() {
+        return (text.to_owned(), 0);
+    }
+    let added = missing.len();
+    let comment_end: usize = text
+        .split_inclusive('\n')
+        .take_while(|l| l.starts_with("//"))
+        .map(str::len)
+        .sum();
+    let after_comments = &text[comment_end..];
+    let blank_after_comments = skip_blank_lines(after_comments);
+    let block = comment_end + blank_after_comments;
+    let has_use_block = text[block..].lines().next().is_some_and(|l| {
+        let l = l.trim_end();
+        l.starts_with("use ") && l.ends_with(';')
+    });
+    // Only keep leading `//` lines above the inserted `use` block when they are separated by a
+    // blank line, are followed by an existing `use` block, or are file-level `//!` lines. This
+    // avoids detaching a line-level `// antics-lint: allow(...)` from the first item.
+    let header = if has_use_block || blank_after_comments > 0 {
+        comment_end
+    } else {
+        text.split_inclusive('\n')
+            .take_while(|l| l.starts_with("//!"))
+            .map(str::len)
+            .sum()
+    };
+    let rest = &text[header..];
+    let block = header + skip_blank_lines(rest);
+    let mut uses: BTreeSet<&str> = missing.into_iter().collect();
+    let mut end = block;
+    if has_use_block {
+        for line in text[block..].split_inclusive('\n') {
+            let l = line.trim_end();
+            if !(l.starts_with("use ") && l.ends_with(';')) {
+                break;
+            }
+            uses.insert(l);
+            end += line.len();
+        }
+    }
+    let mut out = text[..header].to_owned();
+    if header > 0 {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+    for line in uses {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if !text[end..].is_empty() && !text[end..].starts_with('\n') && !text[end..].starts_with("\r\n")
+    {
+        out.push('\n');
+    }
+    out.push_str(&text[end..]);
+    (out, added)
+}
+
+/// Applies `fixes` to `source` without running the formatter (used by trial compiles and the
+/// decompiler). Validates UTF-8 char boundaries and rejects overlapping edits.
+pub fn apply_fix_plan_raw(source: &str, fixes: &[&LintFix]) -> Result<AppliedFixPlan> {
+    let mut edits: Vec<&TextEdit> = Vec::new();
+    let mut imports: BTreeSet<&str> = BTreeSet::new();
+    for fix in fixes {
+        for edit in &fix.edits {
+            if edit.start > edit.end || edit.end > source.len() {
+                return Err(Error::new(format!(
+                    "lint fix span {}..{} is out of bounds for source length {}",
+                    edit.start,
+                    edit.end,
+                    source.len()
+                )));
+            }
+            if !source.is_char_boundary(edit.start) || !source.is_char_boundary(edit.end) {
+                return Err(Error::new(format!(
+                    "lint fix span {}..{} is not on a UTF-8 character boundary",
+                    edit.start, edit.end
+                )));
+            }
+            edits.push(edit);
+        }
+        for imp in &fix.imports {
+            let trimmed = imp.trim();
+            if !trimmed.is_empty() {
+                imports.insert(trimmed);
+            }
+        }
+    }
+    edits.sort_by(|a, b| (a.start, a.end, &a.replacement).cmp(&(b.start, b.end, &b.replacement)));
+    edits.dedup();
+    if edits
+        .windows(2)
+        .any(|w| w[1].start < w[0].end || (w[0].start == w[1].start && w[0].end == w[1].end))
+    {
+        return Err(Error::new("overlapping lint fix edits"));
+    }
+    let edits_applied = edits.len();
+    let mut out = source.to_owned();
+    for edit in edits.iter().rev() {
+        out.replace_range(edit.start..edit.end, &edit.replacement);
+    }
+    let (out, imports_added) = insert_imports_dedup(&out, &imports);
+    Ok(AppliedFixPlan {
+        source: out,
+        edits_applied,
+        imports_added,
+    })
+}
+
+/// Applies `fixes` to `source` and formats the result with [`crate::v2::fmt::format_v2_source`]
+/// whenever at least one edit or import was applied.
+pub fn apply_fix_plan(source: &str, fixes: &[&LintFix]) -> Result<AppliedFixPlan> {
+    let mut plan = apply_fix_plan_raw(source, fixes)?;
+    if plan.edits_applied > 0 || plan.imports_added > 0 {
+        plan.source = crate::v2::fmt::format_v2_source(&plan.source)?;
+    }
+    Ok(plan)
+}
+
+fn compile_v2_input_bytes(input: &LintInput) -> Option<Vec<Vec<u8>>> {
+    if parse_v2_file(&input.source).is_err() {
+        return None;
+    }
+    let objects = expand_for_lint(input).ok()?;
+    let mut out = Vec::with_capacity(objects.len());
+    for obj in objects {
+        let compiled = crate::v2::compile_expanded_v2_object_for_check(obj).ok()?;
+        out.push(compiled.iff_bytes);
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixVerifyMode {
+    /// Candidate must parse, format, and compile cleanly.
+    Compiles,
+    /// Candidate must parse, format, compile, and produce byte-for-byte identical IFFs.
+    SameBytes,
+}
+
+/// Whether a mechanical lint rule promises exact compiled-IFF byte preservation.
+/// `negated_comparison` and `redundant_bool_return` intentionally change compiled nodes while
+/// preserving semantics, so they run in a separate compile-checked phase after byte-preserving
+/// fixes converge.
+fn fix_must_preserve_bytes(rule: &str) -> bool {
+    !matches!(rule, NEGATED_COMPARISON | REDUNDANT_BOOL_RETURN)
+}
+
+const AUTOFIX_BISECT_BUDGET: usize = 32;
+
+/// Applies a batch of candidate fixes to `input` with parse, format, and compile validation.
+/// If the full non-overlapping batch fails validation, it bisects the batch so every valid fix
+/// is kept and any invalid fix is rolled back.
+///
+/// Returns `(applied_plan, applied_indices, rejected_count)`.
+pub fn apply_verified_fixes(
+    input: &LintInput,
+    fixes: &[&LintFix],
+) -> Result<(AppliedFixPlan, Vec<usize>, usize)> {
+    apply_verified_fixes_with_mode(input, fixes, FixVerifyMode::Compiles)
+}
+
+fn apply_verified_fixes_with_mode(
+    input: &LintInput,
+    fixes: &[&LintFix],
+    mode: FixVerifyMode,
+) -> Result<(AppliedFixPlan, Vec<usize>, usize)> {
+    let selected = select_non_overlapping_fix_indices(fixes);
+    if selected.is_empty() {
+        return Ok((
+            AppliedFixPlan {
+                source: input.source.clone(),
+                edits_applied: 0,
+                imports_added: 0,
+            },
+            Vec::new(),
+            0,
+        ));
+    }
+    let baseline_bytes = match mode {
+        FixVerifyMode::Compiles => None,
+        FixVerifyMode::SameBytes => {
+            let Some(bytes) = compile_v2_input_bytes(input) else {
+                return Ok((
+                    AppliedFixPlan {
+                        source: input.source.clone(),
+                        edits_applied: 0,
+                        imports_added: 0,
+                    },
+                    Vec::new(),
+                    selected.len(),
+                ));
+            };
+            Some(bytes)
+        }
+    };
+    let try_batch = |indices: &[usize]| -> Option<AppliedFixPlan> {
+        let batch: Vec<&LintFix> = indices.iter().map(|&i| fixes[i]).collect();
+        let plan = apply_fix_plan(&input.source, &batch).ok()?;
+        if plan.edits_applied == 0 && plan.imports_added == 0 {
+            return Some(plan);
+        }
+        let candidate = LintInput {
+            name: input.name.clone(),
+            source: plan.source.clone(),
+            path: input.path.clone(),
+            pack_dir: input.pack_dir.clone(),
+        };
+        let compiled_bytes = compile_v2_input_bytes(&candidate)?;
+        if let Some(expected) = &baseline_bytes
+            && &compiled_bytes != expected
+        {
+            return None;
+        }
+        Some(plan)
+    };
+    if let Some(plan) = try_batch(&selected) {
+        return Ok((plan, selected, 0));
+    }
+    // Bisect incrementally so the final kept set is guaranteed to pass together.
+    fn keep_valid(
+        kept: &mut Vec<usize>,
+        part: &[usize],
+        try_batch: &dyn Fn(&[usize]) -> Option<AppliedFixPlan>,
+        budget: &mut usize,
+    ) {
+        if part.is_empty() || *budget == 0 {
+            return;
+        }
+        *budget -= 1;
+        let mut trial = kept.clone();
+        trial.extend_from_slice(part);
+        if try_batch(&trial).is_some() {
+            kept.extend_from_slice(part);
+            return;
+        }
+        if part.len() == 1 {
+            return;
+        }
+        let (a, b) = part.split_at(part.len() / 2);
+        keep_valid(kept, a, try_batch, budget);
+        keep_valid(kept, b, try_batch, budget);
+    }
+    let mut kept = Vec::new();
+    let mut budget = AUTOFIX_BISECT_BUDGET;
+    keep_valid(&mut kept, &selected, &try_batch, &mut budget);
+    let rejected = selected.len() - kept.len();
+    if kept.is_empty() {
+        return Ok((
+            AppliedFixPlan {
+                source: input.source.clone(),
+                edits_applied: 0,
+                imports_added: 0,
+            },
+            Vec::new(),
+            rejected,
+        ));
+    }
+    let Some(plan) = try_batch(&kept) else {
+        return Ok((
+            AppliedFixPlan {
+                source: input.source.clone(),
+                edits_applied: 0,
+                imports_added: 0,
+            },
+            Vec::new(),
+            selected.len(),
+        ));
+    };
+    Ok((plan, kept, rejected))
+}
+
+/// Runs bounded fixed-point automated lint fixes (`MachineApplicable` only) across `inputs`,
+/// enforcing exact compiled-IFF byte preservation for all byte-preserving rules (before
+/// applying semantic-only rewrites such as `negated_comparison` / `redundant_bool_return`)
+/// and formatting modified files. Returns per-file outcomes and the final post-fix diagnostics.
+pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
+    let mut unique_names = BTreeSet::new();
+    for inp in inputs {
+        if !unique_names.insert(inp.name.as_str()) {
+            return Err(Error::new(format!(
+                "duplicate lint input name '{}' passed to fix_v2_inputs",
+                inp.name
+            )));
+        }
+    }
+    let mut current: Vec<LintInput> = inputs.to_vec();
+    let mut outcomes: Vec<LintFixOutcome> = inputs
+        .iter()
+        .map(|i| LintFixOutcome {
+            name: i.name.clone(),
+            original_source: i.source.clone(),
+            fixed_source: i.source.clone(),
+            changed: false,
+            passes: 0,
+            fixes_applied: 0,
+            edits_applied: 0,
+            imports_added: 0,
+            fixes_skipped: 0,
+            applied_rules: Vec::new(),
+        })
+        .collect();
+    let mut seen: Vec<BTreeSet<String>> = inputs
+        .iter()
+        .map(|i| BTreeSet::from([i.source.clone()]))
+        .collect();
+
+    for _pass in 0..MAX_FIX_PASSES {
+        let diags = lint_v2_sources(&current)?;
+        let mut by_file: BTreeMap<&str, Vec<&LintDiagnostic>> = BTreeMap::new();
+        for d in &diags {
+            if let Some(fix) = &d.fix
+                && fix.applicability == Applicability::MachineApplicable
+            {
+                by_file.entry(d.file.as_str()).or_default().push(d);
+            }
+        }
+        let mut any_changed = false;
+        for (i, inp) in current.iter_mut().enumerate() {
+            let Some(file_diags) = by_file.get(inp.name.as_str()) else {
+                outcomes[i].fixes_skipped = 0;
+                continue;
+            };
+            let byte_diags: Vec<&LintDiagnostic> = file_diags
+                .iter()
+                .copied()
+                .filter(|d| fix_must_preserve_bytes(d.rule))
+                .collect();
+            let semantic_diags: Vec<&LintDiagnostic> = file_diags
+                .iter()
+                .copied()
+                .filter(|d| !fix_must_preserve_bytes(d.rule))
+                .collect();
+
+            let mut file_skipped = 0usize;
+            let mut file_changed = false;
+            // Phase A: byte-preserving rules verified against exact baseline IFF bytes.
+            if !byte_diags.is_empty() {
+                let fixes: Vec<&LintFix> =
+                    byte_diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+                let rules: Vec<&'static str> = byte_diags
+                    .iter()
+                    .filter(|d| d.fix.is_some())
+                    .map(|d| d.rule)
+                    .collect();
+                let (plan, kept, rejected) =
+                    apply_verified_fixes_with_mode(inp, &fixes, FixVerifyMode::SameBytes)?;
+                file_skipped += rejected;
+                if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source)
+                {
+                    seen[i].insert(plan.source.clone());
+                    inp.source = plan.source;
+                    outcomes[i].fixed_source = inp.source.clone();
+                    outcomes[i].changed = true;
+                    outcomes[i].passes += 1;
+                    outcomes[i].fixes_applied += kept.len();
+                    outcomes[i].edits_applied += plan.edits_applied;
+                    outcomes[i].imports_added += plan.imports_added;
+                    for idx in kept {
+                        outcomes[i].applied_rules.push(rules[idx]);
+                    }
+                    file_changed = true;
+                    any_changed = true;
+                }
+            }
+            // Phase B: intentionally byte-changing semantic rules run once Phase A has no
+            // further changes on this pass (so byte-preserving cascades such as multi-raw-block
+            // `keep_layout` discovery finish under exact byte parity first).
+            if !file_changed && !semantic_diags.is_empty() {
+                let fixes: Vec<&LintFix> = semantic_diags
+                    .iter()
+                    .filter_map(|d| d.fix.as_ref())
+                    .collect();
+                let rules: Vec<&'static str> = semantic_diags
+                    .iter()
+                    .filter(|d| d.fix.is_some())
+                    .map(|d| d.rule)
+                    .collect();
+                let (plan, kept, rejected) =
+                    apply_verified_fixes_with_mode(inp, &fixes, FixVerifyMode::Compiles)?;
+                file_skipped += rejected;
+                if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source)
+                {
+                    seen[i].insert(plan.source.clone());
+                    inp.source = plan.source;
+                    outcomes[i].fixed_source = inp.source.clone();
+                    outcomes[i].changed = true;
+                    outcomes[i].passes += 1;
+                    outcomes[i].fixes_applied += kept.len();
+                    outcomes[i].edits_applied += plan.edits_applied;
+                    outcomes[i].imports_added += plan.imports_added;
+                    for idx in kept {
+                        outcomes[i].applied_rules.push(rules[idx]);
+                    }
+                    any_changed = true;
+                }
+            }
+            // Track only the unverified fixes remaining on the latest pass (no cross-pass double counting).
+            outcomes[i].fixes_skipped = file_skipped;
+        }
+        if !any_changed {
+            return Ok((outcomes, diags));
+        }
+    }
+    let final_diags = lint_v2_sources(&current)?;
+    Ok((outcomes, final_diags))
+}
+
+/// Runs bounded fixed-point automated lint fixes (`MachineApplicable` only) on a single file.
+pub fn fix_v2_input(input: &LintInput) -> Result<LintFixOutcome> {
+    let (mut outcomes, _) = fix_v2_inputs(std::slice::from_ref(input))?;
+    Ok(outcomes.remove(0))
+}
+
+// ---------------------------------------------------------------------------------------
 // Output
 // ---------------------------------------------------------------------------------------
 
@@ -11265,6 +12264,28 @@ pub fn render_diagnostic(d: &LintDiagnostic, source: Option<&str>) -> String {
     out
 }
 
+fn fix_to_json(fix: &LintFix) -> String {
+    let edits: Vec<String> = fix
+        .edits
+        .iter()
+        .map(|e| {
+            format!(
+                "{{\"start\":{},\"end\":{},\"replacement\":{}}}",
+                e.start,
+                e.end,
+                json_str(&e.replacement)
+            )
+        })
+        .collect();
+    let imports: Vec<String> = fix.imports.iter().map(|i| json_str(i)).collect();
+    format!(
+        "{{\"applicability\":{},\"edits\":[{}],\"imports\":[{}]}}",
+        json_str(fix.applicability.as_str()),
+        edits.join(","),
+        imports.join(",")
+    )
+}
+
 /// The diagnostics as a JSON array.
 #[must_use]
 pub fn diagnostics_to_json(diags: &[LintDiagnostic]) -> String {
@@ -11272,8 +12293,9 @@ pub fn diagnostics_to_json(diags: &[LintDiagnostic]) -> String {
     let items: Vec<String> = diags
         .iter()
         .map(|d| {
+            let fix = d.fix.as_ref().map_or_else(|| "null".to_owned(), fix_to_json);
             format!(
-                "{{\"rule\":{},\"severity\":{},\"file\":{},\"line\":{},\"column\":{},\"message\":{},\"help\":{},\"suggestion\":{},\"note\":{}}}",
+                "{{\"rule\":{},\"severity\":{},\"file\":{},\"line\":{},\"column\":{},\"message\":{},\"help\":{},\"suggestion\":{},\"note\":{},\"fix\":{}}}",
                 json_str(d.rule),
                 json_str(d.severity.as_str()),
                 json_str(&d.file),
@@ -11283,6 +12305,7 @@ pub fn diagnostics_to_json(diags: &[LintDiagnostic]) -> String {
                 opt(&d.help),
                 opt(&d.suggestion),
                 opt(&d.note),
+                fix,
             )
         })
         .collect();
