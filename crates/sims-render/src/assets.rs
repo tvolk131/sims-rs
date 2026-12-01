@@ -445,6 +445,19 @@ impl Assets {
         );
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_test_object_animated(&mut self, guid: u32, animated: bool) {
+        if let Some(Some(def)) = self.definitions.get_mut(&guid) {
+            def.animated = animated;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_floor(&mut self, id: u16, zoom: Zoom, image: Image) {
+        self.floor_images
+            .insert((id, zoom.index()), Some(CachedImage::from_sprite(image)));
+    }
+
     /// One frame of a headline sprite from the headline sprite archive
     /// (`[0x6f0c08]`, `0x4c8e0d`: `SPR#` first, then `SPR2`), decoded on first
     /// use and cached. Preserves legacy `SPR#` `left` origin and `SPR2` depth.

@@ -344,8 +344,10 @@ impl Game {
                     full_rects: dirty.full.as_slice(),
                     color_only_rects: dirty.color_only.as_slice(),
                 });
+        let deferred_moving =
+            sims_render::moving_pass_objects(world, &mut self.assets, &highlights, preview);
         self.lot_cache
-            .draw_lot_with_preview_options_highlights_and_dirty(
+            .draw_static_lot_with_preview_options_highlights_and_dirty(
                 world,
                 draw_shape,
                 &mut self.assets,
@@ -354,6 +356,7 @@ impl Game {
                 preview,
                 render_options,
                 &highlights,
+                deferred_moving.clone(),
                 dirty_restore,
                 &mut self.canvas,
             );
@@ -478,13 +481,14 @@ impl Game {
                     &mut censor_rects,
                 );
             }
-            sims_render::draw_moving_pass_highlighted(
+            sims_render::draw_moving_pass_for_objects(
                 world,
                 draw_shape,
                 &mut self.assets,
                 &camera,
                 viewport,
                 render_options,
+                &deferred_moving,
                 &person_moving,
                 &attach,
                 &highlights,
@@ -505,13 +509,14 @@ impl Game {
             if will_censor {
                 self.canvas.begin_depth_write_tracking();
             }
-            let held_by_people = sims_render::draw_moving_pass_highlighted(
+            let held_by_people = sims_render::draw_moving_pass_for_objects(
                 world,
                 draw_shape,
                 &mut self.assets,
                 &camera,
                 viewport,
                 render_options,
+                &deferred_moving,
                 &person_moving,
                 &attach,
                 &highlights,
@@ -549,7 +554,7 @@ impl Game {
         cur_dynamic_rects.extend_from_slice(&headline_rects);
         cur_dynamic_rects.extend_from_slice(&censor_rects);
         cur_dynamic_rects.extend_from_slice(&overhead_rects);
-        for id in sims_render::holds_person(world) {
+        for &id in &deferred_moving {
             if let Some(rect) = self.canvas.drawn(id) {
                 cur_dynamic_rects.push(rect);
             }

@@ -144,11 +144,11 @@ walls = down
 paused = yes
 strip = no
 original = near-r3-down-0816.ppm f4e0c19091303a8529ed8fb57b17d4f32ec7ea688d5966dabbd9e9e57ba6873a
-ours = 9a4d8f082199cd03a7958ad36d1da3af23e7f0bdb229163d68247f8a08482e8f
+ours = 4035f1654c9f7e6f91d2f5c8224a2c01f4e6bc862c1f750d701e64271866f019
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 0 100 78 258 the fountain, whose water runs
-floors = frame 99.78 surface 99.70 objects 99.93 panel 99.88
+floors = frame 99.78 surface 99.72 objects 99.93 panel 99.88
 
 [near-r0-up-0816]
 about = 8:16 AM, paused. The house's side with walls up: windows, the front door, the hall and the stairs. Scroll (1036, -970).
@@ -179,7 +179,7 @@ walls = cutaway
 paused = yes
 strip = no
 original = night-far-r0-cut-2153.ppm 38a2f43c0e0c41e118ad39e6d5e2ca4becd590d57ef09fce5622f37957b26458
-ours = 4d4b6ee113bbd2a8dc4e4e101b62b982a5d5ce11f260e866344ea14f23a28d35
+ours = e3ae9516880841d4af46c70aeeb0778d1ff7b49f99aa7202feff3709aea8b8a6
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 442 306 458 332 the plumb bob, which spins
@@ -200,11 +200,11 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-fair-paused.ppm ce7bbcfd7cb177d852e49557cdd165f62d4304b563935db3f89b68a475a64b69
-ours = 507b33fd3c91905500efd6149f9db9c6fe7e1b2c735d807c25e57d9fa95ad053
+ours = 07121d1df5269c9762afcf5ecbbffdc407261bbbfa6b0cf380577db5e2c6f594
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 395 100 556 238 the ride, which the original drew brightened in this capture only (not in the capture after it); the pointer was not recorded
-floors = frame 99.89 surface 99.89 objects 99.88 people 94.22 panel 99.93
+floors = frame 99.89 surface 99.89 objects 99.89 people 94.22 panel 99.93
 
 [lot96-vendor-1031]
 about = 10:31 AM, paused, on lot 96 1072 updates after the arrival; Bella is at the food cart. Scroll (192, -86).
@@ -219,10 +219,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = a14a4fcba23d6b4f817c6c3d6908d215c3eec556ec22fe04a4d0af5fc5bc16ad
+ours = c190ef2cee08992b988f4575c07100b4ceacc03e77f6a6392d81380bc3f214f3
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.92 surface 99.93 objects 99.95 people 93.81 panel 99.97
+floors = frame 99.92 surface 99.93 objects 99.96 people 93.81 panel 99.97
 
 [lot96-vendor-1046]
 about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
@@ -237,10 +237,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = ab7bbbe84a85edde77c163f8a172aabd8cd5551108e9777206d1757b2c2462c1
+ours = 13916c5993dfc823960b0858e9c0c6ad8013e5081f76fbcab5b6c42b90113bc1
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.85 surface 99.99 objects 99.87 people 94.51 panel 99.59
+floors = frame 99.87 surface 99.99 objects 99.96 people 94.51 panel 99.59
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
@@ -342,10 +342,10 @@ paused = yes
 strip = yes
 panel = needs
 original = night-interior-1.ppm b9a574c7c2817c585c05f20e6a117be8b7dd6911323ecb15a107de87cd407b5f
-ours = d12e9362b1c19e936a67bc1eed16ef82b9ccd19bc73ebb1216d4da3f71c5df2a
+ours = f3fd919346ad435d67fb5344125425808bbb90b2b49c7c4fe97b41b955830af3
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.91 surface 99.88 objects 99.90 people 100.00 panel 99.99
+floors = frame 99.93 surface 99.90 objects 99.98 people 100.00 panel 99.99
 
 [pie-open-a]
 about = 9:49 PM, the clock running (seg4h, update 350): person 16 selected, its pie menu open on the fish tank with its head in the middle. The original's screenshot, taken while ticks 116018 to 116045 ran, shows the lot's last frame before it, drawn after tick 116015 (the capture's frame watch); the pie and its head are drawn over it.
@@ -362,8 +362,8 @@ strip = yes
 panel = needs
 pie = 248 312
 original = pie-open-a.ppm 0358769938527921768a406bf812f101c4b25309c3b9e3fb7375ef06c8df7685
-ours = ce8e2042a2ad077e351f118b8fcbe80c5f76275f3056cfc625ae03fd040d4b29
-floors = frame 99.69 surface 99.62 objects 99.64 people 100.00 panel 99.97
+ours = 450faf1dd589055197b0b0c7b8dc4e867ce2a51a0aed1420f1392a0e614e21fd
+floors = frame 99.71 surface 99.63 objects 99.71 people 100.00 panel 99.97
 
 [panel-job]
 about = 10:20 PM, the clock running (seg4j, update 383): person 16 selected, the job panel shows a child's school grade. The original's screenshot, taken while ticks 116955 to 116963 ran, shows the lot's last frame before it, drawn after tick 116932 (the capture's frame watch), while the living room's lamp was still lit (it goes dark at tick 116945).
@@ -380,8 +380,8 @@ strip = yes
 panel = job
 pointer = 200 290 502 548
 original = panel-job.ppm aecbdb0c008eb201e43ef664e735e87e636710ecf91b1926250a4f7c48086b08
-ours = 597cfd7cf2110ec9d1f14bdeff5ab33ccef42d0e1a2b43b4f5d14bd9ef8a7e12
-floors = frame 99.32 surface 99.48 objects 97.56 people 98.57 panel 99.99
+ours = df4277b77449ac441bd07af005e8ab5708ec6766376f68d3c087d2f28d13ec29
+floors = frame 99.34 surface 99.50 objects 97.63 people 98.57 panel 99.99
 
 [panel-house]
 about = 10:30 PM, the clock running (seg4j, update 666): the house panel, its counts and its five gauges. The original's screenshot, taken while ticks 117238 to 117240 ran, shows the lot's last frame before it, drawn after tick 117209 (the capture's frame watch).
@@ -398,8 +398,8 @@ strip = yes
 panel = house
 pointer = 200 290 502 578
 original = panel-house.ppm b4f42002c80433bbde95d992959a64a9c31f1b412795d255f3792146510e480f
-ours = db62832c7c76ed893ecfebfb61c7b526f6d6e49e178c9abfdd19cfbe064477ef
-floors = frame 99.05 surface 99.07 objects 97.53 people 99.79 panel 99.99
+ours = 3552f63c36f177508696f7ad506549a1a871a6cdedfe26ad4bdb9cfc550006a7
+floors = frame 99.07 surface 99.09 objects 97.61 people 99.79 panel 99.99
 
 [panel-needs-exact]
 about = 11:20 PM, paused (seg4k, update 824): person 16 selected, the needs panel.
@@ -416,10 +416,10 @@ strip = yes
 panel = needs
 pointer = 200 290 398 466 437 548
 original = panel-needs-exact.ppm 7def76e3bd2094d8ec4a9db39199f5cde273b0b89ac7a1406725d72126e8cceb
-ours = 505ec99b24ac615d6ddd1a3b035f58fd6e6dcfc97d40e7b960b4130f04ee077a
+ours = a6917f096c0a89190ab67eb59d249dac6b6d4941c5d6a100f952c09bb3a47e24
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.34 surface 99.05 objects 99.69 people 100.00 panel 99.99
+floors = frame 99.36 surface 99.07 objects 99.76 people 100.00 panel 99.99
 
 [pet-overview]
 about = Paused, on house 69 opened from the neighborhood view (Scenario 3's seg5d, update 127): the whole lot turned three times, the person at the door; the strip closed.
@@ -453,10 +453,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-dog-near-1.ppm c4e2663aac09d5d160e6aa68a07b934432c3ea3844f3cf799d326eb05d252622
-ours = 288deb4a8168f30bfca08de5b588ecf9c6d038a8f676a31483a0a88c68d4532d
+ours = f8c6251f3d1f55d1a664be51c58f5ff0e7a5d278f182bc5ba02b27e2ee264727
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 97.81 surface 96.81 objects 99.36 people 90.52 panel 100.00
+floors = frame 97.86 surface 96.88 objects 99.36 people 90.52 panel 100.00
 
 [pet-dog-near-3]
 about = Paused (seg5f, update 435): the dog still selected, a few steps on; the needs panel.
@@ -472,10 +472,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-dog-near-3.ppm 21ab2e0d2d173e2d238a19dd3aa04e82ad5be8384bbcbc38bddd62527747e16d
-ours = b8dcbf93f7d6b7f4c274899b0548d2878573c0391f0940f7418b1b1beadfa646
+ours = fe0369fea841466c952206793735f4ce09b62005d747a41d7ed6f0cc81e71372
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 97.78 surface 96.77 objects 99.23 people 99.57 panel 100.00
+floors = frame 97.83 surface 96.85 objects 99.24 people 99.57 panel 100.00
 
 [pet-kneel]
 about = Paused (seg5j, update 234): the person, selected again, kneels and pets the dog; the needs panel.
@@ -491,10 +491,10 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-kneel.ppm 91b566ff321a05ae00b8336b34d2273b0f13c61cb10078534708b4b51d10e94a
-ours = 8274407900ec29055d368a0ac21bd9cbe05c84802d40dc4ad81c370812b49f78
+ours = a5f3f2125f1a6959bc52ca502311d705862e7e2713a083fe3f4c99059fdb9f4c
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.82 surface 99.90 objects 99.01 people 99.54 panel 99.97
+floors = frame 99.88 surface 100.00 objects 99.01 people 99.54 panel 99.97
 
 [pet-kitchen]
 about = Paused (seg6e, update 475): the kitchen near and unturned, the person by the counter and the dog by the stove; the needs panel.
@@ -510,7 +510,7 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-kitchen.ppm 7f4e1e876223b9cf82873d5ffec0211f294fec42d45ecb463935684f38ce755e
-ours = 99731f6082403ba9e5239d805cd9006d0cddbf7d21caf64d8ca370ff3c4c7d5c
+ours = 372507a0de51101d78d2f99fcabe8411cd004c4f5f02cd5a7454f1166a58f6d4
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.88 surface 99.95 objects 99.59 people 99.68 panel 100.00
@@ -529,7 +529,7 @@ paused = no
 strip = yes
 panel = needs
 original = pet-groceries.ppm f2beae2fce2e2e1481f7e2afd8ed60073c63261e1e7e1536e019d0e312f49339
-ours = 7007f52eafcc0eab1866ac9e35ff554c83a8934225c4f995bf9fa27a771bd796
+ours = e97a1fa8dc39b881169039c8856acc2f4c0f9088c409cabf959a2ac4ab1da77a
 floors = frame 99.85 surface 99.95 objects 99.82 people 97.46 panel 99.70
 
 [pet-plate]
@@ -546,7 +546,7 @@ paused = yes
 strip = yes
 panel = needs
 original = pet-plate.ppm 4347c156fdc9447017aa39c58899630f6c7d16619b5dba689239ff4fb66a68ed
-ours = bf37232f858c5efc6368e60fe67dd30aa2efa9babfa20297fb553c4e7e7cb2e6
+ours = a44b6b75c35a594cc1232d6c174cd3d206dc768131f8d1686f5874d68762973d
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.86 surface 99.94 objects 99.52 people 99.67 panel 100.00

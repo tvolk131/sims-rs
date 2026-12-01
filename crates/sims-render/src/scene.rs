@@ -628,13 +628,19 @@ pub fn draw_held_by_highlighted(
 /// `0x44054c`): `(vx + vy, vx - vy)` ascending with no floor-level comparison.
 /// Native `0x44054c` treats equal `(vx + vy, vx - vy)` keys as ties (leaving
 /// same-tile order to the registry walk and sort); the port breaks equal-tile
-/// ties deterministically by ascending `root` ID.
-fn moving_root_key(camera: &Camera, objects: &CowMap<u16, Object>, root: u16) -> (i32, i32, u16) {
+/// ties deterministically by tile link order ([`TilePlaces`]) and then
+/// ascending `root` ID, matching [`draw_key`].
+fn moving_root_key(
+    camera: &Camera,
+    objects: &CowMap<u16, Object>,
+    places: &TilePlaces,
+    root: u16,
+) -> (i32, i32, u16, u16) {
     let Some(o) = objects.get(&root) else {
-        return (i32::MAX, i32::MAX, root);
+        return (i32::MAX, i32::MAX, u16::MAX, root);
     };
     let [vx, vy] = camera.rotate_tile([o.position[0] >> 4, o.position[1] >> 4]);
-    (vx + vy, vx - vy, root)
+    (vx + vy, vx - vy, places.of(root), root)
 }
 
 /// Resolves the immediate holder of `id` for moving-pass slot traversal:
@@ -771,10 +777,47 @@ pub fn draw_moving_pass_highlighted(
     fallback_attach: &BTreeMap<u16, PersonAttach>,
     highlights: &Highlights,
     canvas: &mut Canvas,
+    headline_for: impl FnMut(u16) -> Option<HeadlineDraw>,
+    on_headline_rect: impl FnMut(crate::canvas::Rect),
+) -> BTreeSet<u16> {
+    let all_held = holds_person(world);
+    draw_moving_pass_for_objects(
+        world,
+        lot,
+        assets,
+        camera,
+        viewport,
+        options,
+        &all_held,
+        person_moving,
+        fallback_attach,
+        highlights,
+        canvas,
+        headline_for,
+        on_headline_rect,
+    )
+}
+
+/// Like [`draw_moving_pass_highlighted`], drawing the explicit set `all_moving`
+/// of non-person moving objects (e.g. [`moving_pass_objects`]) unified with
+/// `person_moving` in one view-tile-sorted root walk (`0x440397` -> `0x44054c`
+/// -> `0x4aacb9` -> `0x4aa1d7`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_moving_pass_for_objects(
+    world: &World,
+    lot: &Lot,
+    assets: &mut Assets,
+    camera: &Camera,
+    viewport: (u32, u32),
+    options: RenderOptions,
+    all_held: &BTreeSet<u16>,
+    person_moving: &[(u16, PersonAttach)],
+    fallback_attach: &BTreeMap<u16, PersonAttach>,
+    highlights: &Highlights,
+    canvas: &mut Canvas,
     mut headline_for: impl FnMut(u16) -> Option<HeadlineDraw>,
     mut on_headline_rect: impl FnMut(crate::canvas::Rect),
 ) -> BTreeSet<u16> {
-    let all_held = holds_person(world);
     if person_moving.is_empty() && all_held.is_empty() {
         return BTreeSet::new();
     }
@@ -814,11 +857,33 @@ pub fn draw_moving_pass_highlighted(
     for &(person, _) in person_moving {
         root_set.insert(moving_owner_root(&world.objects, person));
     }
-    for &id in &all_held {
+    for &id in all_held {
         root_set.insert(moving_owner_root(&world.objects, id));
     }
+    let places = TilePlaces::new(&world.objects);
     let mut roots: Vec<u16> = root_set.into_iter().collect();
-    roots.sort_by_key(|&root| moving_root_key(camera, &world.objects, root));
+    roots.sort_by_key(|&root| moving_root_key(camera, &world.objects, &places, root));
+
+    let top = camera.level.clamp(1, 2);
+    let top_cut = cut(lot, camera, top, top, None);
+    let canvas_viewport = (canvas.width as u32, canvas.height as u32);
+    let mut painter = Painter::new(
+        world,
+        lot,
+        assets,
+        camera,
+        canvas_viewport,
+        None,
+        options,
+        canvas,
+        Pass::Held,
+        None,
+        BTreeSet::new(),
+        Some(1),
+    );
+    painter.listed = listed_in(world, &effective_attach);
+    painter.person_attach = effective_attach.clone();
+    painter.highlights = highlights;
 
     let mut held_by_people = BTreeSet::new();
     let mut drawn_all = BTreeSet::new();
@@ -828,18 +893,14 @@ pub fn draw_moving_pass_highlighted(
     fn visit_node(
         node: u16,
         under_visible_person: bool,
-        world: &World,
-        lot: &Lot,
-        assets: &mut Assets,
-        camera: &Camera,
+        painter: &mut Painter<'_>,
         viewport: (u32, u32),
-        options: RenderOptions,
+        top: i32,
+        top_cut: &Cut<'_>,
         all_held: &BTreeSet<u16>,
         person_attach: &BTreeMap<u16, PersonAttach>,
         effective_attach: &BTreeMap<u16, PersonAttach>,
         container_children: &BTreeMap<u16, Vec<(i16, u16)>>,
-        highlights: &Highlights,
-        canvas: &mut Canvas,
         headline_for: &mut impl FnMut(u16) -> Option<HeadlineDraw>,
         on_headline_rect: &mut impl FnMut(crate::canvas::Rect),
         held_by_people: &mut BTreeSet<u16>,
@@ -849,6 +910,7 @@ pub fn draw_moving_pass_highlighted(
         if !visited.insert(node) {
             return;
         }
+        let world = painter.world;
         let Some(obj) = world.objects.get(&node) else {
             return;
         };
@@ -926,18 +988,14 @@ pub fn draw_moving_pass_highlighted(
                 visit_node(
                     child,
                     under_visible_person || is_visible,
-                    world,
-                    lot,
-                    assets,
-                    camera,
+                    painter,
                     viewport,
-                    options,
+                    top,
+                    top_cut,
                     all_held,
                     person_attach,
                     effective_attach,
                     container_children,
-                    highlights,
-                    canvas,
                     headline_for,
                     on_headline_rect,
                     held_by_people,
@@ -949,11 +1007,21 @@ pub fn draw_moving_pass_highlighted(
             // Headline draws after slots 0, 2, 3, 4 (`0x45a07b`..`0x45a100`).
             if let Some(&attach) = person_attach.get(&node)
                 && let Some(headline) = headline_for(node)
-                && let Some(rect) = draw_person_headline(
-                    world, lot, assets, camera, viewport, node, attach, &headline, canvas,
-                )
             {
-                on_headline_rect(rect);
+                painter.flush_commands();
+                if let Some(rect) = draw_person_headline(
+                    painter.world,
+                    painter.lot,
+                    painter.assets,
+                    painter.camera,
+                    viewport,
+                    node,
+                    attach,
+                    &headline,
+                    painter.canvas,
+                ) {
+                    on_headline_rect(rect);
+                }
             }
             return;
         }
@@ -962,17 +1030,7 @@ pub fn draw_moving_pass_highlighted(
             if under_visible_person {
                 held_by_people.insert(node);
             }
-            draw_set(
-                world,
-                lot,
-                assets,
-                camera,
-                options,
-                effective_attach,
-                BTreeSet::from([node]),
-                highlights,
-                canvas,
-            );
+            painter.draw_single_moving_object(node, top, top_cut);
         }
 
         // Walk the non-person holder's slots in native 0x437c56 slot order,
@@ -1004,18 +1062,14 @@ pub fn draw_moving_pass_highlighted(
             visit_node(
                 child,
                 under_visible_person,
-                world,
-                lot,
-                assets,
-                camera,
+                painter,
                 viewport,
-                options,
+                top,
+                top_cut,
                 all_held,
                 person_attach,
                 effective_attach,
                 container_children,
-                highlights,
-                canvas,
                 headline_for,
                 on_headline_rect,
                 held_by_people,
@@ -1029,18 +1083,14 @@ pub fn draw_moving_pass_highlighted(
         visit_node(
             root,
             false,
-            world,
-            lot,
-            assets,
-            camera,
+            &mut painter,
             viewport,
-            options,
-            &all_held,
+            top,
+            &top_cut,
+            all_held,
             &person_attach,
             &effective_attach,
             &container_children,
-            highlights,
-            canvas,
             &mut headline_for,
             &mut on_headline_rect,
             &mut held_by_people,
@@ -1056,18 +1106,14 @@ pub fn draw_moving_pass_highlighted(
             visit_node(
                 person,
                 false,
-                world,
-                lot,
-                assets,
-                camera,
+                &mut painter,
                 viewport,
-                options,
-                &all_held,
+                top,
+                &top_cut,
+                all_held,
                 &person_attach,
                 &effective_attach,
                 &container_children,
-                highlights,
-                canvas,
                 &mut headline_for,
                 &mut on_headline_rect,
                 &mut held_by_people,
@@ -1078,18 +1124,13 @@ pub fn draw_moving_pass_highlighted(
     }
     let remaining: BTreeSet<u16> = all_held.difference(&drawn_all).copied().collect();
     if !remaining.is_empty() {
-        draw_set(
-            world,
-            lot,
-            assets,
-            camera,
-            options,
-            &effective_attach,
-            remaining,
-            highlights,
-            canvas,
-        );
+        painter.held = remaining;
+        for level in 1..=top {
+            let level_cut = if level < top { &Cut::None } else { &top_cut };
+            painter.objects(level, level_cut);
+        }
     }
+    painter.flush_commands();
 
     held_by_people
 }
@@ -1704,6 +1745,56 @@ pub fn holds_person(world: &World) -> BTreeSet<u16> {
         .map(|(&id, _)| id)
         .collect();
     held_trees(&world.objects, &people)
+}
+
+/// Returns the non-person object IDs that Complete Collection 1.91 classifies
+/// into the moving 2D pass (`0x4aacb9` -> `[esi + 0x1c8]` -> `0x4aa1d7`):
+///
+/// - every non-person subtree holding a person ([`holds_person`]),
+/// - every non-person subtree rooted at an animated object (`[def + 0xca] & 1`)
+///   or a direct holder of one ([`moving_roots`]), and
+/// - every non-person subtree marked transiently moving (`highlights.moving`,
+///   `0x4aaedd`).
+///
+/// Any Buy Mode preview cursor/held object is excluded so [`Pass::Lot`] keeps
+/// drawing the preview with its blocked-placement tint.
+pub fn moving_pass_objects(
+    world: &World,
+    assets: &mut Assets,
+    highlights: &Highlights,
+    preview: Option<(u16, u16)>,
+) -> BTreeSet<u16> {
+    let mut out = holds_person(world);
+    let mut roots = moving_roots(&world.objects, |guid| {
+        assets.definition_ref(guid).is_some_and(|d| d.animated)
+    });
+    roots.extend(highlights.moving.iter().copied());
+    for root in roots {
+        let Some(obj) = world.objects.get(&root) else {
+            continue;
+        };
+        if obj.person.is_some() {
+            continue;
+        }
+        let top = outermost_holder(&world.objects, root);
+        if world.objects.get(&top).is_some_and(|o| o.person.is_some()) {
+            continue;
+        }
+        for id in tree_of(&world.objects, top) {
+            if world.objects.get(&id).is_some_and(|o| o.person.is_none()) {
+                out.insert(id);
+            }
+        }
+    }
+    if let Some((cursor, held)) = preview {
+        for id in tree_of(&world.objects, cursor) {
+            out.remove(&id);
+        }
+        for id in tree_of(&world.objects, held) {
+            out.remove(&id);
+        }
+    }
+    out
 }
 
 /// What the interface changes about how a frame's objects draw, beyond
@@ -3424,24 +3515,48 @@ impl<'a> Painter<'a> {
     /// The lamps whose pools reach tile (`x`, `y`) of a level, as view
     /// offsets from the lamp to the tile: those of the tile's record
     /// within the pool map's reach each way (0x4c8049).
-    fn lamps_at(
+    fn lamps_at(lot: &Lot, camera: &Camera, level: usize, tile: [i32; 2]) -> [Option<[i32; 2]>; 2] {
+        Self::lamps_at_filtered(lot, camera, level, tile, None)
+    }
+
+    /// Like [`Self::lamps_at`], optionally filtering each lamp by its source
+    /// tile's room ID (`0x4af5bc..0x4af6b8`, `0x4af7c7..0x4af8d0`,
+    /// `0x4afbbe..0x4afcc4` -> `0x4aec34` / `0x4899d5` / `0x4aeca9`).
+    fn lamps_at_filtered(
         lot: &Lot,
         camera: &Camera,
         level: usize,
         [x, y]: [i32; 2],
+        room_filter: Option<i16>,
     ) -> [Option<[i32; 2]>; 2] {
         let record = usize::try_from(x)
             .ok()
             .zip(usize::try_from(y).ok())
             .and_then(|(x, y)| lot.lamps[level].get(Lot::cell(x, y)).copied())
             .unwrap_or_default();
-        record.0.map(|lamp| {
-            let offset = lamp?.map(i32::from);
-            offset
-                .iter()
-                .all(|n| n.abs() <= pools::REACH)
-                .then(|| rotate_direction(camera.rotation, offset))
-        })
+        let rooms = room_filter.and_then(|_| lot.levels.get(level)?.rooms.as_deref());
+        let mut out = [None; 2];
+        let mut count = 0;
+        for lamp in record.0.into_iter().flatten() {
+            let offset = lamp.map(i32::from);
+            if !offset.iter().all(|n| n.abs() <= pools::REACH) {
+                continue;
+            }
+            if let (Some(target_room), Some(rooms)) = (room_filter, rooms) {
+                let lx = x - offset[0];
+                let ly = y - offset[1];
+                if !lot.contains(lx, ly) {
+                    continue;
+                }
+                let lamp_room = rooms[Lot::cell(lx as usize, ly as usize)];
+                if lamp_room != target_room {
+                    continue;
+                }
+            }
+            out[count] = Some(rotate_direction(camera.rotation, offset));
+            count += 1;
+        }
+        out
     }
 
     /// Returns `(along, dist)` lamp table keys for a straight wall face along
@@ -3506,31 +3621,16 @@ impl<'a> Painter<'a> {
     }
 
     fn floors(&mut self, level: i32) {
-        // The ground shows wherever a floor leaves it uncovered, such as
-        // half of a split tile. All of it goes first: a grass column can
-        // reach a pixel or two into the next tile, and floors win there.
-        // The original draws no ground on the lot's outermost tiles
-        // (0x49cecc).
-        if level == 1 {
-            let inner = 1..self.lot.size as i32 - 1;
-            for x in inner.clone() {
-                for y in inner.clone() {
-                    if ground_shows(self.lot, [x, y]) {
-                        self.terrain([x, y]);
-                    }
-                }
-            }
-            // Buy (`2`) and Build (`1`) modes draw the dotted black lot
-            // placement grid over unfloored buildable terrain (`0x4ce44f` →
-            // `0x4c4222`, `0x4c42f0`, `0x4c3ba4`, `0x4c3c23`, `0x4c37f2`).
-            if matches!(self.world.globals.get(19).copied().unwrap_or(0), 1 | 2) {
-                for x in inner.clone() {
-                    for y in inner.clone() {
-                        self.terrain_grid([x, y]);
-                    }
-                }
-            }
+        let size = self.lot.size as i32;
+        if size <= 0 {
+            return;
         }
+        let inner = 1..size - 1;
+        // Buy (`2`) and Build (`1`) modes draw the dotted black lot placement
+        // grid over unfloored buildable terrain (`0x4ce44f` → `0x4c4222`,
+        // `0x4c42f0`, `0x4c3ba4`, `0x4c3c23`, `0x4c37f2`).
+        let show_grid =
+            level == 1 && matches!(self.world.globals.get(19).copied().unwrap_or(0), 1 | 2);
         let index = (level - 1) as usize;
         let zoom = self.camera.zoom.index();
         // Constant rotation-indexed top corner offset (the corner with minimum
@@ -3544,8 +3644,32 @@ impl<'a> Painter<'a> {
         let wide = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
         let canvas_w_wide = wide(self.canvas.width);
         let canvas_h_wide = wide(self.canvas.height);
-        for x in 0..self.lot.size as i32 {
-            for y in 0..self.lot.size as i32 {
+
+        // Native `0x4ad4bd` -> `0x4aee4c` walks tiles back-to-front in
+        // view-diagonal (`vx + vy`) strip order, drawing each level-1 tile's
+        // ground (`0x4af029..0x4af1c0`, `0x49cecc`, writing columns/blades
+        // unconditionally at `0x49da21` / `0x49d902`) immediately before its
+        // own floor (`0x4af43c..0x4b0000`) and water overlay (`0x4b0005..
+        // 0x4b010c`). Interleaving ground and floors per tile lets blades on
+        // a nearer grass tile overlap the front edges of floor tiles behind it.
+        let [a0, b0] = self.camera.rotate_tile([0, 0]);
+        let [a1, b1] = self.camera.rotate_tile([size - 1, size - 1]);
+        let (vx_min, vx_max) = (a0.min(a1), a0.max(a1));
+        let (vy_min, vy_max) = (b0.min(b1), b0.max(b1));
+        for diag in (vx_min + vy_min)..=(vx_max + vy_max) {
+            let vx_start = (diag - vy_max).max(vx_min);
+            let vx_end = (diag - vy_min).min(vx_max);
+            for vx in vx_start..=vx_end {
+                let vy = diag - vx;
+                let [x, y] = self.camera.unrotate_tile([vx, vy]);
+                if level == 1 && inner.contains(&x) && inner.contains(&y) {
+                    if ground_shows(self.lot, [x, y]) {
+                        self.terrain([x, y]);
+                    }
+                    if show_grid {
+                        self.terrain_grid([x, y]);
+                    }
+                }
                 let cell = Lot::cell(x as usize, y as usize);
                 let floor = self.lot.levels[index].floors[cell];
                 let top = [x + top_offset[0], y + top_offset[1]];
@@ -3553,15 +3677,32 @@ impl<'a> Painter<'a> {
                 let (view, height) = (self.rotate_corner(top), self.corner_elevation(top) / 16);
                 if floor == 0 {
                     if level == 1 {
-                        self.pool([x, y], view, height);
                         self.water([x, y], view, height, p);
                     }
-                    self.shadow(level, [x, y], view, height);
                     continue;
                 }
                 let wall = self.lot.levels[index].walls[cell];
-                let halves = if floor == lot::SPLIT_FLOOR {
-                    wall.split_floors().map(Some)
+                // Native `0x4af4e7` (`segments & 0x10`) and `0x4afae4`
+                // (`segments & 0x20`) split any floored tile with a diagonal
+                // wall into two halves, falling back to `[floor, floor]` when
+                // both `split_floors` are 0 (`0x4af50b..0x4af518`,
+                // `0x4afb08..0x4afb13`), so each half samples its own room
+                // light and filters lamp pools by room (`0x4af5bc..0x4af6b8`).
+                let has_diagonal = wall.segments & (lot::ASCENDING | lot::DESCENDING) != 0;
+                let split = floor == lot::SPLIT_FLOOR || has_diagonal;
+                let halves = if split {
+                    let [a, b] = wall.split_floors();
+                    if floor != lot::SPLIT_FLOOR && a == 0 && b == 0 {
+                        let id = floor_for_rotation(
+                            floor,
+                            level,
+                            self.camera.rotation,
+                            self.lot.floor_rotation,
+                        );
+                        [Some(id), Some(id)]
+                    } else {
+                        [a, b].map(|id| (id != 0).then_some(id))
+                    }
                 } else {
                     [
                         Some(floor_for_rotation(
@@ -3573,6 +3714,23 @@ impl<'a> Painter<'a> {
                         None,
                     ]
                 };
+                let half_inside = |half: usize| {
+                    if wall.segments & lot::DESCENDING != 0 {
+                        if half == 0 { [4, 4] } else { [12, 12] }
+                    } else if half == 0 {
+                        [4, 12]
+                    } else {
+                        [12, 4]
+                    }
+                };
+                let split_rooms = split.then(|| {
+                    let i0 = half_inside(0);
+                    let i1 = half_inside(1);
+                    (
+                        self.lot.room_at(index, [x * 16 + i0[0], y * 16 + i0[1]]),
+                        self.lot.room_at(index, [x * 16 + i1[0], y * 16 + i1[1]]),
+                    )
+                });
                 for (half, id) in halves.into_iter().enumerate() {
                     let Some(id) = id.filter(|&id| id != 0) else {
                         continue;
@@ -3594,7 +3752,7 @@ impl<'a> Painter<'a> {
                         self.stats.floors += 1;
                         continue;
                     }
-                    let sub_rect = (floor == lot::SPLIT_FLOOR)
+                    let sub_rect = split
                         .then(|| split_half_rect(self.camera, img_w, img_h, wall.segments, half));
                     let (mut y0, mut y1, ay_clip) = clip_span(at[1], img_h, self.canvas.height);
                     if let Some([ix0, iy0, ix1, iy1]) = sub_rect {
@@ -3611,18 +3769,15 @@ impl<'a> Painter<'a> {
                         continue;
                     }
                     // A point inside the half, for its room's light.
-                    let inside = match (floor == lot::SPLIT_FLOOR, wall.segments, half) {
-                        (false, _, _) => [8, 8],
-                        (true, s, 0) if s & lot::DESCENDING != 0 => [4, 4],
-                        (true, s, _) if s & lot::DESCENDING != 0 => [12, 12],
-                        (true, _, 0) => [4, 12],
-                        (true, _, _) => [12, 4],
-                    };
+                    let inside = if split { half_inside(half) } else { [8, 8] };
                     let byte = self
                         .lot
                         .light_at(index, [x * 16 + inside[0], y * 16 + inside[1]]);
+                    let room_filter = split_rooms.and_then(|(r0, r1)| {
+                        (r0 != r1).then_some(if half == 0 { r0 } else { r1 })?
+                    });
                     let lamps = if self.options.lighting {
-                        Self::lamps_at(self.lot, self.camera, index, [x, y])
+                        Self::lamps_at_filtered(self.lot, self.camera, index, [x, y], room_filter)
                     } else {
                         [None; 2]
                     };
@@ -3657,8 +3812,19 @@ impl<'a> Painter<'a> {
                     self.stats.floors += 1;
                 }
                 if level == 1 {
-                    self.pool([x, y], view, height);
                     self.water([x, y], view, height, p);
+                }
+            }
+        }
+        // Pools (`0x4b0c80`) and floor shadows (`0x4b10c4`) draw after the
+        // entire ground+floor pass so nearer unconditional grass tiles never
+        // overwrite an earlier tile's floor shadow.
+        for x in 0..size {
+            for y in 0..size {
+                let top = [x + top_offset[0], y + top_offset[1]];
+                let (view, height) = (self.rotate_corner(top), self.corner_elevation(top) / 16);
+                if level == 1 {
+                    self.pool([x, y], view, height);
                 }
                 self.shadow(level, [x, y], view, height);
             }
@@ -4896,16 +5062,88 @@ impl<'a> Painter<'a> {
         );
     }
 
+    fn prepare_object(&mut self, id: u16, o: &'a Object, level: i32) -> Option<ObjectEntry<'a>> {
+        let preview_at = self.preview_overrides.get(&id).copied();
+        let [x, y, z] = preview_at.map_or(o.position, |(pos, _)| pos);
+        if o.person.is_some() || z != level || x < 0 || y < 0 {
+            return None;
+        }
+        // A script can hide an object (data word 34); the original
+        // skips it when drawing, as the old prototype did
+        // (`legacy/crates/sims-render/src/lib.rs`).
+        if o.data.get(HIDDEN).is_some_and(|&w| w != 0) {
+            return None;
+        }
+        let tile = [x >> 4, y >> 4];
+        if !self.lot.contains(tile[0], tile[1]) {
+            return None;
+        }
+        let assets = &mut *self.assets;
+        let slot = |guid, i: usize| assets.definition_ref(guid)?.slots.get(i).copied();
+        let person_attach = &self.person_attach;
+        let objects = &self.world.objects;
+        let attach = |person: u16, i: usize| person_point(objects, person_attach, person, i);
+        let listed = |id: u16| self.listed.get(&id).copied();
+        // The object's base altitude comes from `0x478dfe` (`0x4b9613`),
+        // and its base screen position and depth anchor from `0x4b97ea`
+        // (unheld) or `0x4b9991` (held in a slot, `0x437fdd`, or an
+        // invalid Buy preview drawn via `0x42242f`).
+        let base_altitude = self.lot.altitude_at([x, y]);
+        let (pose, screen, anchor) = if let Some((_, lift)) = preview_at {
+            let pose = [x as f32, y as f32, base_altitude + lift];
+            let (screen, anchor) =
+                place_moved(&self.depth, self.camera, self.lot, [x, y], level, pose[2]);
+            (pose, screen, anchor)
+        } else {
+            // In a person's slot with an unbound point: not drawn.
+            let (is_held, pose) = held(
+                &self.world.objects,
+                slot,
+                attach,
+                listed,
+                id,
+                [x as f32, y as f32, base_altitude],
+            )?;
+            let (screen, anchor) = if is_held {
+                let fine = [
+                    (pose[0] + 0.5).trunc() as i32,
+                    (pose[1] + 0.5).trunc() as i32,
+                ];
+                place_moved(&self.depth, self.camera, self.lot, fine, level, pose[2])
+            } else {
+                place_base(
+                    &self.depth,
+                    self.camera,
+                    self.lot,
+                    [x, y],
+                    level,
+                    base_altitude,
+                )
+            };
+            (pose, screen, anchor)
+        };
+        Some((anchor, screen, id, o, pose, [x, y], preview_at.is_some()))
+    }
+
+    fn draw_single_moving_object(&mut self, id: u16, top: i32, top_cut: &Cut) {
+        let Some(o) = self.world.objects.get(&id) else {
+            return;
+        };
+        let level = o.position[2];
+        if !(1..=top).contains(&level) {
+            return;
+        }
+        let Some(item) = self.prepare_object(id, o, level) else {
+            return;
+        };
+        let cut = if level < top { &Cut::None } else { top_cut };
+        self.emit_object(level, cut, item);
+    }
+
     fn objects(&mut self, level: i32, cut: &Cut) {
-        let zoom = self.camera.zoom.index();
         let mut list = std::mem::take(&mut self.object_scratch);
         list.clear();
         for (&id, o) in &self.world.objects {
-            let preview_at = self.preview_overrides.get(&id).copied();
-            let [x, y, z] = preview_at.map_or(o.position, |(pos, _)| pos);
-            if o.person.is_some() || z != level || x < 0 || y < 0 {
-                continue;
-            }
             let wanted = match self.pass {
                 Pass::All => true,
                 Pass::Lot => !self.held.contains(&id),
@@ -4914,63 +5152,9 @@ impl<'a> Painter<'a> {
             if !wanted {
                 continue;
             }
-            // A script can hide an object (data word 34); the original
-            // skips it when drawing, as the old prototype did
-            // (`legacy/crates/sims-render/src/lib.rs`).
-            if o.data.get(HIDDEN).is_some_and(|&w| w != 0) {
-                continue;
+            if let Some(item) = self.prepare_object(id, o, level) {
+                list.push(item);
             }
-            let tile = [x >> 4, y >> 4];
-            if !self.lot.contains(tile[0], tile[1]) {
-                continue;
-            }
-            let assets = &mut *self.assets;
-            let slot = |guid, i: usize| assets.definition_ref(guid)?.slots.get(i).copied();
-            let person_attach = &self.person_attach;
-            let objects = &self.world.objects;
-            let attach = |person: u16, i: usize| person_point(objects, person_attach, person, i);
-            let listed = |id: u16| self.listed.get(&id).copied();
-            // The object's base altitude comes from `0x478dfe` (`0x4b9613`),
-            // and its base screen position and depth anchor from `0x4b97ea`
-            // (unheld) or `0x4b9991` (held in a slot, `0x437fdd`, or an
-            // invalid Buy preview drawn via `0x42242f`).
-            let base_altitude = self.lot.altitude_at([x, y]);
-            let (pose, screen, anchor) = if let Some((_, lift)) = preview_at {
-                let pose = [x as f32, y as f32, base_altitude + lift];
-                let (screen, anchor) =
-                    place_moved(&self.depth, self.camera, self.lot, [x, y], level, pose[2]);
-                (pose, screen, anchor)
-            } else {
-                let Some((is_held, pose)) = held(
-                    &self.world.objects,
-                    slot,
-                    attach,
-                    listed,
-                    id,
-                    [x as f32, y as f32, base_altitude],
-                ) else {
-                    // In a person's slot with an unbound point: not drawn.
-                    continue;
-                };
-                let (screen, anchor) = if is_held {
-                    let fine = [
-                        (pose[0] + 0.5).trunc() as i32,
-                        (pose[1] + 0.5).trunc() as i32,
-                    ];
-                    place_moved(&self.depth, self.camera, self.lot, fine, level, pose[2])
-                } else {
-                    place_base(
-                        &self.depth,
-                        self.camera,
-                        self.lot,
-                        [x, y],
-                        level,
-                        base_altitude,
-                    )
-                };
-                (pose, screen, anchor)
-            };
-            list.push((anchor, screen, id, o, pose, [x, y], preview_at.is_some()));
         }
         if list.len() > 1 {
             let mut moving = moving_roots(&self.world.objects, |guid| {
@@ -4989,178 +5173,184 @@ impl<'a> Painter<'a> {
                 (item.2, item.3, key)
             });
         }
-        for &(base_anchor, base_screen, id, o, pose, pos, blocked_preview) in &list {
-            let Some(definition) = self.assets.definition_ref(o.guid) else {
-                self.stats.missing_objects += 1;
-                continue;
-            };
-            let resource = Assets::resource_of(definition);
-            let def_graphic = definition.graphic;
-            let def_graphics = definition.graphics;
-            let def_kind = definition.kind;
-            let def_dynamic_base = definition.dynamic_base;
-            let def_shapes_wall = definition.shapes_wall();
-            let def_lit_at_brightest = definition.lit_at_brightest();
-            // Doors, windows and the like hide where the walls are cut
-            // (0x4aa446). Their scripts mark them when the lot loads; in a
-            // house read without running those, the objects that shape a
-            // wall still hide.
-            let tile = [pos[0] >> 4, pos[1] >> 4];
-            let walled = cutaway::hides_with_walls(&o.data) || def_shapes_wall;
-            let hidden = walled
-                && match cut {
-                    Cut::None => false,
-                    Cut::All => true,
-                    Cut::Mask(mask) => mask.hides(self.camera, tile, &o.data),
-                    Cut::Borrowed(mask) => mask.hides(self.camera, tile, &o.data),
-                };
-            if hidden {
-                continue;
-            }
-            let Some(group) = u16::try_from(o.data.first().copied().unwrap_or(0))
-                .ok()
-                .filter(|&g| g < def_graphics)
-                .and_then(|g| def_graphic.checked_add(g))
-            else {
-                continue;
-            };
-            let direction = view_direction(o.data.get(1).copied().unwrap_or(0), self.camera);
-            let parts = self
-                .assets
-                .group_by_resource(resource, group, direction, zoom);
-            if parts.is_empty() {
-                self.stats.missing_objects += 1;
-                continue;
-            }
-            let facing = o.data.get(1).copied().unwrap_or(0);
-            // An object takes the light of the room at its position (the
-            // original samples the tile light map there, 0x467482). One
-            // that gives light (data word 51), other than a window, shows
-            // in full light (0x437f7d, 0x4b455f). Then one whose master's
-            // word 69 is 7 takes a light of 1 through the setter, held by
-            // the time of day's cap (0x437adb to 0x437aed).
-            // 0x437abd..0x437aed: `0x437f7d` sets full light first, then
-            // master word 69 == 7 (`lit_at_brightest`) overwrites it with the
-            // time-of-day cap (`0x4b4525(1.0)`).
-            let glows = o.data.get(LIGHT).is_some_and(|&w| w != 0) && def_kind != WINDOW;
-            let light = if def_lit_at_brightest {
-                Light::from_fraction(1.0, self.lot.brightest())
-            } else if glows {
-                Light::FULL
-            } else {
-                Light::from_byte(
-                    self.lot.light_at((level - 1) as usize, pos),
-                    self.lot.brightest(),
-                )
-            };
-            // The blitter's order (0x4c7740..0x4c779c): the red blocked
-            // palette (draw context +0x38) before the pointer's (+0x35).
-            let shading = if blocked_preview {
-                SpriteShading::Blocked
-            } else if self.highlights.pointed.contains(&id) {
-                SpriteShading::Pointed
-            } else {
-                SpriteShading::Flat(light)
-            };
-            for (part_idx, part) in parts.iter().enumerate() {
-                if !sprite_visible(part.sprite, def_dynamic_base, &o.dynamic_sprites) {
-                    continue;
-                }
-                // Offsets come from the files and may be anything; the
-                // canvas clips whatever this gives.
-                let height = i32::try_from(part.image.height).unwrap_or(i32::MAX);
-                // When the sprite has no world offset (`0x437af2`–`0x437b1a`:
-                // `fcomp 0.0; jne`, so both `0.0` and `NaN` stay on the base
-                // path), it uses the object's base screen position and depth
-                // anchor. Otherwise `0x437b7e` adds the rotated offset and
-                // calls `0x4b9991`, projecting onto the sloped terrain at the
-                // moved position and lifting by `(total_z - ground_here) * (2 << zoom)`.
-                let (screen, anchor) = if part.object.iter().all(|&v| v == 0.0 || v.is_nan()) {
-                    (base_screen, base_anchor)
-                } else {
-                    let fine = part_fine([pose[0], pose[1]], facing, part.object);
-                    let total_z = pose[2] + sprite_offset(part.object)[2];
-                    place_moved(&self.depth, self.camera, self.lot, fine, level, total_z)
-                };
-                let at = [
-                    screen[0]
-                        .saturating_add(part.offset[0])
-                        .saturating_add(OBJECT_COLUMN),
-                    screen[1]
-                        .saturating_add(part.offset[1])
-                        .saturating_sub(height),
-                ];
-                let pixels = part.image.width.checked_mul(part.image.height);
-                if pixels.and_then(|n| n.checked_mul(4)) != Some(part.image.rgba.len())
-                    || pixels == Some(0)
-                    || self.canvas.color.is_empty()
-                {
-                    continue;
-                }
-                let Some((x0, x1, _, _, rect_x, rect_w)) =
-                    clip_x(at[0], part.image.width, self.canvas.width, None)
-                else {
-                    continue;
-                };
-                // Record the object's full drawn rectangle on the main thread
-                // (preserving exact `Canvas::drawn(id)` semantics even for
-                // off-screen parts).
-                self.canvas
-                    .record_rect_for(id, rect_x, at[1], rect_w, part.image.height);
-                let (y0, y1, _) = clip_span(at[1], part.image.height, self.canvas.height);
-                if x0 >= x1 || y0 >= y1 {
-                    continue;
-                }
-                // DGRP sprite flag bit 2 (`0x04`, `0x4c1b30` / `0x4c72c9`):
-                // forces full light (`1.0f`, `0x4b4499`) unless overridden by
-                // the blocked (`+0x38`) or pointed (`+0x35`) palette (`0x4c1b4e`).
-                let part_shading = match shading {
-                    SpriteShading::Flat(_) if part.luminous => SpriteShading::Flat(Light::FULL),
-                    other => other,
-                };
-                if part.legacy_no_depth {
-                    self.commands.push(DrawCmd {
-                        y0,
-                        y1,
-                        kind: DrawCmdKind::LegacyColorSprite {
-                            sprite: SpriteRef::GroupPart(
-                                resource, group, direction, zoom, part_idx,
-                            ),
-                            at,
-                            flip: part.flip,
-                            pen: Some(id),
-                            shading: part_shading,
-                        },
-                    });
-                } else {
-                    let depth_mode = if part.image.depth.is_none() {
-                        PixelDepthMode::Flat(anchor.depth)
-                    } else {
-                        PixelDepthMode::Sprite(anchor)
-                    };
-                    self.commands.push(DrawCmd {
-                        y0,
-                        y1,
-                        kind: DrawCmdKind::DepthSprite {
-                            sprite: SpriteRef::GroupPart(
-                                resource, group, direction, zoom, part_idx,
-                            ),
-                            at,
-                            flip: part.flip,
-                            slack: 0,
-                            columns: None,
-                            pen: Some(id),
-                            shading: part_shading,
-                            depth: depth_mode,
-                        },
-                    });
-                }
-            }
-            self.canvas.set_id(None);
-            self.stats.objects += 1;
+        for &item in &list {
+            self.emit_object(level, cut, item);
         }
         list.clear();
         self.object_scratch = list;
+    }
+
+    fn emit_object(
+        &mut self,
+        level: i32,
+        cut: &Cut,
+        (base_anchor, base_screen, id, o, pose, pos, blocked_preview): ObjectEntry<'a>,
+    ) {
+        let zoom = self.camera.zoom.index();
+        let Some(definition) = self.assets.definition_ref(o.guid) else {
+            self.stats.missing_objects += 1;
+            return;
+        };
+        let resource = Assets::resource_of(definition);
+        let def_graphic = definition.graphic;
+        let def_graphics = definition.graphics;
+        let def_kind = definition.kind;
+        let def_dynamic_base = definition.dynamic_base;
+        let def_shapes_wall = definition.shapes_wall();
+        let def_lit_at_brightest = definition.lit_at_brightest();
+        // Doors, windows and the like hide where the walls are cut
+        // (0x4aa446). Their scripts mark them when the lot loads; in a
+        // house read without running those, the objects that shape a
+        // wall still hide.
+        let tile = [pos[0] >> 4, pos[1] >> 4];
+        let walled = cutaway::hides_with_walls(&o.data) || def_shapes_wall;
+        let hidden = walled
+            && match cut {
+                Cut::None => false,
+                Cut::All => true,
+                Cut::Mask(mask) => mask.hides(self.camera, tile, &o.data),
+                Cut::Borrowed(mask) => mask.hides(self.camera, tile, &o.data),
+            };
+        if hidden {
+            return;
+        }
+        let Some(group) = u16::try_from(o.data.first().copied().unwrap_or(0))
+            .ok()
+            .filter(|&g| g < def_graphics)
+            .and_then(|g| def_graphic.checked_add(g))
+        else {
+            return;
+        };
+        let direction = view_direction(o.data.get(1).copied().unwrap_or(0), self.camera);
+        let parts = self
+            .assets
+            .group_by_resource(resource, group, direction, zoom);
+        if parts.is_empty() {
+            self.stats.missing_objects += 1;
+            return;
+        }
+        let facing = o.data.get(1).copied().unwrap_or(0);
+        // An object takes the light of the room at its position (the
+        // original samples the tile light map there, 0x467482). One
+        // that gives light (data word 51), other than a window, shows
+        // in full light (0x437f7d, 0x4b455f). Then one whose master's
+        // word 69 is 7 takes a light of 1 through the setter, held by
+        // the time of day's cap (0x437adb to 0x437aed).
+        // 0x437abd..0x437aed: `0x437f7d` sets full light first, then
+        // master word 69 == 7 (`lit_at_brightest`) overwrites it with the
+        // time-of-day cap (`0x4b4525(1.0)`).
+        let glows = o.data.get(LIGHT).is_some_and(|&w| w != 0) && def_kind != WINDOW;
+        let light = if def_lit_at_brightest {
+            Light::from_fraction(1.0, self.lot.brightest())
+        } else if glows {
+            Light::FULL
+        } else {
+            Light::from_byte(
+                self.lot.light_at((level - 1) as usize, pos),
+                self.lot.brightest(),
+            )
+        };
+        // The blitter's order (0x4c7740..0x4c779c): the red blocked
+        // palette (draw context +0x38) before the pointer's (+0x35).
+        let shading = if blocked_preview {
+            SpriteShading::Blocked
+        } else if self.highlights.pointed.contains(&id) {
+            SpriteShading::Pointed
+        } else {
+            SpriteShading::Flat(light)
+        };
+        for (part_idx, part) in parts.iter().enumerate() {
+            if !sprite_visible(part.sprite, def_dynamic_base, &o.dynamic_sprites) {
+                continue;
+            }
+            // Offsets come from the files and may be anything; the
+            // canvas clips whatever this gives.
+            let height = i32::try_from(part.image.height).unwrap_or(i32::MAX);
+            // When the sprite has no world offset (`0x437af2`–`0x437b1a`:
+            // `fcomp 0.0; jne`, so both `0.0` and `NaN` stay on the base
+            // path), it uses the object's base screen position and depth
+            // anchor. Otherwise `0x437b7e` adds the rotated offset and
+            // calls `0x4b9991`, projecting onto the sloped terrain at the
+            // moved position and lifting by `(total_z - ground_here) * (2 << zoom)`.
+            let (screen, anchor) = if part.object.iter().all(|&v| v == 0.0 || v.is_nan()) {
+                (base_screen, base_anchor)
+            } else {
+                let fine = part_fine([pose[0], pose[1]], facing, part.object);
+                let total_z = pose[2] + sprite_offset(part.object)[2];
+                place_moved(&self.depth, self.camera, self.lot, fine, level, total_z)
+            };
+            let at = [
+                screen[0]
+                    .saturating_add(part.offset[0])
+                    .saturating_add(OBJECT_COLUMN),
+                screen[1]
+                    .saturating_add(part.offset[1])
+                    .saturating_sub(height),
+            ];
+            let pixels = part.image.width.checked_mul(part.image.height);
+            if pixels.and_then(|n| n.checked_mul(4)) != Some(part.image.rgba.len())
+                || pixels == Some(0)
+                || self.canvas.color.is_empty()
+            {
+                continue;
+            }
+            let Some((x0, x1, _, _, rect_x, rect_w)) =
+                clip_x(at[0], part.image.width, self.canvas.width, None)
+            else {
+                continue;
+            };
+            // Record the object's full drawn rectangle on the main thread
+            // (preserving exact `Canvas::drawn(id)` semantics even for
+            // off-screen parts).
+            self.canvas
+                .record_rect_for(id, rect_x, at[1], rect_w, part.image.height);
+            let (y0, y1, _) = clip_span(at[1], part.image.height, self.canvas.height);
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            // DGRP sprite flag bit 2 (`0x04`, `0x4c1b30` / `0x4c72c9`):
+            // forces full light (`1.0f`, `0x4b4499`) unless overridden by
+            // the blocked (`+0x38`) or pointed (`+0x35`) palette (`0x4c1b4e`).
+            let part_shading = match shading {
+                SpriteShading::Flat(_) if part.luminous => SpriteShading::Flat(Light::FULL),
+                other => other,
+            };
+            if part.legacy_no_depth {
+                self.commands.push(DrawCmd {
+                    y0,
+                    y1,
+                    kind: DrawCmdKind::LegacyColorSprite {
+                        sprite: SpriteRef::GroupPart(resource, group, direction, zoom, part_idx),
+                        at,
+                        flip: part.flip,
+                        pen: Some(id),
+                        shading: part_shading,
+                    },
+                });
+            } else {
+                let depth_mode = if part.image.depth.is_none() {
+                    PixelDepthMode::Flat(anchor.depth)
+                } else {
+                    PixelDepthMode::Sprite(anchor)
+                };
+                self.commands.push(DrawCmd {
+                    y0,
+                    y1,
+                    kind: DrawCmdKind::DepthSprite {
+                        sprite: SpriteRef::GroupPart(resource, group, direction, zoom, part_idx),
+                        at,
+                        flip: part.flip,
+                        slack: 0,
+                        columns: None,
+                        pen: Some(id),
+                        shading: part_shading,
+                        depth: depth_mode,
+                    },
+                });
+            }
+        }
+        self.canvas.set_id(None);
+        self.stats.objects += 1;
     }
 }
 
@@ -9956,6 +10146,360 @@ mod tests {
         assert!(
             legacy_mask.iter().all(|&b| b == 0),
             "legacy_no_depth color-only object sprite must not mark depth_write_mask"
+        );
+    }
+
+    #[test]
+    fn diagonal_wall_uniform_floor_splits_lighting_and_filters_room_lamps() {
+        // Native `0x4af4e7` / `0x4afae4` split any floored tile carrying a
+        // diagonal wall into two halves (falling back to `[floor, floor]` when
+        // `split_floors` are 0) so each half samples its own room light and
+        // filters tile lamps by each lamp source tile's room (`0x4aec34` ->
+        // `0x4899d5` -> `0x4aeca9`).
+        let mut lot = flat_lot(0);
+        lot.time_of_day = 2; // night: room 0 dark, room 1 bright
+        let mut rooms = vec![0i16; 64 * 64];
+        let tile = [5usize, 5usize];
+        let cell = Lot::cell(tile[0], tile[1]);
+        rooms[cell] = sims_sim::rooms::NO_ROOM;
+        rooms[Lot::cell(4, 5)] = 0; // lamp A in room 0 (offset [+1, 0])
+        rooms[Lot::cell(6, 5)] = 1; // lamp B in room 1 (offset [-1, 0])
+        lot.levels[0].rooms = Some(rooms);
+        // Descending diagonal (`lot::DESCENDING`): half 0 at `[4, 4]` (triangle 4,
+        // NW) in room 0, half 1 at `[12, 12]` (triangle 2, SE) in room 1.
+        lot.halves
+            .insert([1, tile[0] as u8, tile[1] as u8], [(4, 0), (2, 1)]);
+        lot.room_lights.insert(0, 64);
+        lot.room_lights.insert(1, 255);
+        lot.lamps[0][cell] = crate::lot::Lamps([Some([1, 0]), Some([-1, 0])]);
+
+        let camera = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::cutaway::Focus::default(),
+        };
+
+        // `lamps_at_filtered` keeps only the lamp whose source tile matches the room.
+        let both = Painter::lamps_at(&lot, &camera, 0, [5, 5]);
+        assert_eq!(both, [Some([1, 0]), Some([-1, 0])]);
+        let room0_only = Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(0));
+        assert_eq!(room0_only, [Some([1, 0]), None]);
+        let room1_only = Painter::lamps_at_filtered(&lot, &camera, 0, [5, 5], Some(1));
+        assert_eq!(room1_only, [Some([-1, 0]), None]);
+
+        // Uniform non-`SPLIT_FLOOR` floor ID (`42`) with a diagonal wall and
+        // zero `split_floors` must split into two halves with distinct lighting.
+        lot.levels[0].floors[cell] = 42;
+        lot.levels[0].walls[cell] = crate::lot::WallCell {
+            segments: lot::DESCENDING,
+            ..Default::default()
+        };
+        let mut assets = Assets::synthetic_for_tests();
+        // Solid opaque 128x64 diamond floor sprite (all pixels opaque white
+        // so both split sub-rects paint deterministic lit grays).
+        assets.insert_test_floor(
+            42,
+            Zoom::Near,
+            crate::canvas::Image {
+                width: 128,
+                height: 64,
+                rgba: [220, 220, 220, 255].repeat(128 * 64),
+                depth: None,
+            },
+        );
+        let p = camera.project_fine(camera.rotate_fine([5 * 16, 5 * 16]), 1, 0);
+        let centered = Camera {
+            origin: [96 - p[0], 96 - p[1]],
+            ..camera
+        };
+        let world = World::empty();
+        let mut canvas = Canvas::new(192, 192, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &world,
+            &lot,
+            &mut assets,
+            &centered,
+            (192, 192),
+            None,
+            RenderOptions::default(),
+            &mut canvas,
+        );
+        let at = centered.project_fine(centered.rotate_fine([5 * 16, 5 * 16]), 1, 0);
+        // At rotation 0, `lot::DESCENDING` splits the diamond horizontally into
+        // upper half 0 (`[4, 4]`, room 0) and lower half 1 (`[12, 12]`, room 1).
+        let top_px = canvas.color[(at[1] + 16) as usize * 192 + at[0] as usize];
+        let bottom_px = canvas.color[(at[1] + 48) as usize * 192 + at[0] as usize];
+        assert_ne!(
+            top_px, bottom_px,
+            "uniform floor crossed by diagonal wall between rooms must shade each half separately"
+        );
+    }
+
+    #[test]
+    fn moving_pass_objects_includes_animated_and_transient_and_excludes_preview() {
+        const GUID_STATIC: u32 = 0x5566_0001;
+        const GUID_ANIM: u32 = 0x5566_0002;
+        const GUID_HOLDER: u32 = 0x5566_0003;
+        const GUID_TRANSIENT: u32 = 0x5566_0004;
+        const GUID_PREVIEW: u32 = 0x5566_0005;
+
+        let mut world = World::empty();
+        let pos = [5 * 16 + 8, 5 * 16 + 8, 1];
+        // 1: static object
+        world.objects.insert(1, object(1, GUID_STATIC, pos, &[]));
+        // 2: animated root
+        world.objects.insert(2, object(2, GUID_ANIM, pos, &[]));
+        // 3: static table holding animated child 4 in slot 0
+        let mut table = object(3, GUID_HOLDER, pos, &[]);
+        use sims_formats::saved_objects::Slot;
+        table.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 4,
+            },
+        ];
+        let mut child = object(4, GUID_ANIM, pos, &[(CONTAINER, 3), (CONTAINER_SLOT, 0)]);
+        child.data.resize(BEFORE.max(LINK_SLOT) + 1, 0);
+        child.data[BEFORE] = 3;
+        child.data[LINK_SLOT] = 1;
+        world.objects.insert(3, table);
+        world.objects.insert(4, child);
+        // 5: transiently moving non-animated object
+        world.objects.insert(5, object(5, GUID_TRANSIENT, pos, &[]));
+        // 6: Buy Mode preview cursor (even if animated, must stay in Pass::Lot)
+        world.objects.insert(6, object(6, GUID_PREVIEW, pos, &[]));
+
+        let mut assets = Assets::synthetic_for_tests();
+        for guid in [
+            GUID_STATIC,
+            GUID_ANIM,
+            GUID_HOLDER,
+            GUID_TRANSIENT,
+            GUID_PREVIEW,
+        ] {
+            assets.insert_test_object(guid, 100, 0, Zoom::Near, Vec::new());
+        }
+        assets.set_test_object_animated(GUID_ANIM, true);
+        assets.set_test_object_animated(GUID_PREVIEW, true);
+
+        let mut highlights = Highlights::default();
+        highlights.moving.insert(5);
+
+        let deferred = moving_pass_objects(&world, &mut assets, &highlights, Some((6, 6)));
+        assert!(!deferred.contains(&1), "static object stays in Pass::Lot");
+        assert!(deferred.contains(&2), "animated root defers to moving pass");
+        assert!(
+            deferred.contains(&3) && deferred.contains(&4),
+            "holder of an animated child and its subtree defer to moving pass"
+        );
+        assert!(
+            deferred.contains(&5),
+            "transiently moving object defers to moving pass"
+        );
+        assert!(
+            !deferred.contains(&6),
+            "Buy Mode preview object stays in Pass::Lot for blocked tint"
+        );
+    }
+
+    #[test]
+    fn draw_moving_pass_for_objects_respects_tile_places_on_equal_tile() {
+        // Two equal-tile, equal-depth animated objects where the higher ID (20)
+        // precedes the lower ID (10) in `TilePlaces` (`LINKED_AFTER`, word 26):
+        // `draw_moving_pass_for_objects` must draw 20 first and 10 second so 10
+        // wins on equal-depth overlap (matching `draw_key`).
+        const GUID_A: u32 = 0x5577_0001;
+        const GUID_B: u32 = 0x5577_0002;
+        let lot = flat_lot(0);
+        let pos = [5 * 16 + 8, 5 * 16 + 8, 1];
+        let base_cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::cutaway::Focus::default(),
+        };
+        let p = base_cam.project_fine(base_cam.rotate_fine([pos[0], pos[1]]), 1, 0);
+        let camera = Camera {
+            origin: [48 - p[0], 48 - p[1]],
+            ..base_cam
+        };
+
+        let mut world = World::empty();
+        // Object 10 is linked AFTER object 20 on the same tile (`places.of(20) == 0`, `places.of(10) == 1`).
+        world
+            .objects
+            .insert(10, object(10, GUID_A, pos, &[(LINKED_AFTER, 20)]));
+        world.objects.insert(20, object(20, GUID_B, pos, &[]));
+
+        let mut assets = Assets::synthetic_for_tests();
+        let dir = view_direction(0, &camera);
+        let make_part = |rgb: [u8; 3], sprite: u16| crate::assets::Part {
+            image: crate::canvas::Image {
+                width: 8,
+                height: 8,
+                rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(64),
+                depth: Some(vec![10; 64]),
+            },
+            sprite,
+            offset: [0, 0],
+            flip: false,
+            luminous: true,
+            legacy_no_depth: false,
+            object: [0.0; 3],
+        };
+        assets.insert_test_object(
+            GUID_A,
+            100,
+            dir,
+            Zoom::Near,
+            vec![make_part([200, 40, 40], 1)],
+        );
+        assets.insert_test_object(
+            GUID_B,
+            100,
+            dir,
+            Zoom::Near,
+            vec![make_part([40, 40, 200], 2)],
+        );
+        assets.set_test_object_animated(GUID_A, true);
+        assets.set_test_object_animated(GUID_B, true);
+
+        let deferred = moving_pass_objects(&world, &mut assets, &NO_HIGHLIGHTS, None);
+        assert_eq!(deferred, BTreeSet::from([10, 20]));
+
+        let mut canvas = Canvas::new(96, 96, [0, 0, 0]);
+        draw_moving_pass_for_objects(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            RenderOptions::default(),
+            &deferred,
+            &[],
+            &BTreeMap::new(),
+            &NO_HIGHLIGHTS,
+            &mut canvas,
+            |_| None,
+            |_| {},
+        );
+        // Object 10 (drawn second at equal depth) must own the overlapping pixels.
+        let drawn_10 = canvas.drawn(10).expect("object 10 rect");
+        let cx = (drawn_10[0] + drawn_10[2]) / 2;
+        let cy = (drawn_10[1] + drawn_10[3]) / 2;
+        assert_eq!(
+            canvas.id_at(cx, cy),
+            Some(10),
+            "later tile-linked moving root (id 10) must draw after earlier one (id 20)"
+        );
+    }
+
+    #[test]
+    fn floors_interleave_grass_and_floor_back_to_front_per_tile() {
+        // Native `0x4ad4bd` -> `0x4aee4c` draws terrain grass and floors
+        // tile-by-tile in view back-to-front diagonal order (`vx + vy`
+        // ascending): a floor tile behind an unfloored grass tile receives
+        // unconditional grass blades from the nearer tile on their seam,
+        // while a floor tile in front covers grass from the tile behind it.
+        let mut lot = flat_lot(0);
+        let rear_tile = [5usize, 5usize];
+        let front_grass = [5usize, 6usize]; // vx+vy = 11 > 10 (in front of rear_tile)
+        let front_floor = [5usize, 7usize]; // vx+vy = 12 > 11 (in front of front_grass)
+        lot.levels[0].floors[Lot::cell(rear_tile[0], rear_tile[1])] = 77;
+        lot.levels[0].floors[Lot::cell(front_floor[0], front_floor[1])] = 77;
+
+        let mut assets = Assets::synthetic_for_tests();
+        let floor_rgb = [240u8, 40, 240]; // distinct magenta so grass vs floor is unmistakable
+        assets.insert_test_floor(
+            77,
+            Zoom::Near,
+            crate::canvas::Image {
+                width: 128,
+                height: 64,
+                rgba: [floor_rgb[0], floor_rgb[1], floor_rgb[2], 255].repeat(128 * 64),
+                depth: None,
+            },
+        );
+        let base_cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::cutaway::Focus::default(),
+        };
+        let center = base_cam.project_fine(
+            base_cam.rotate_fine([front_grass[0] as i32 * 16, front_grass[1] as i32 * 16]),
+            1,
+            0,
+        );
+        let camera = Camera {
+            origin: [128 - center[0], 128 - center[1]],
+            ..base_cam
+        };
+        let world = World::empty();
+        let mut canvas = Canvas::new(256, 256, [0, 0, 0]);
+        draw_lot_with_preview_and_options(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (256, 256),
+            None,
+            RenderOptions::default(),
+            &mut canvas,
+        );
+        // The nearer floor (`front_floor`) must overwrite any grass drawn on
+        // the earlier tile (`front_grass`): verify its interior pixel is magenta.
+        let fp = camera.project_fine(
+            camera.rotate_fine([front_floor[0] as i32 * 16, front_floor[1] as i32 * 16]),
+            1,
+            0,
+        );
+        let fx = fp[0] as usize;
+        let fy = (fp[1] + 32) as usize;
+        let px = canvas.color[fy * 256 + fx];
+        let [r, g, b] = [
+            ((px >> 16) & 0xff) as u8,
+            ((px >> 8) & 0xff) as u8,
+            (px & 0xff) as u8,
+        ];
+        assert!(
+            r > 150 && b > 150 && g < 80,
+            "nearer floor tile must cover grass from tiles behind it, got rgb=({r},{g},{b})"
+        );
+        // Conversely, unconditional grass blades on `front_grass` must overlap
+        // the shared seam of `rear_tile`'s floor (producing non-magenta grass
+        // pixels inside `rear_tile`'s bounding rect along its front-left edge).
+        let rp = camera.project_fine(
+            camera.rotate_fine([rear_tile[0] as i32 * 16, rear_tile[1] as i32 * 16]),
+            1,
+            0,
+        );
+        let mut grass_on_rear_seam = 0usize;
+        for y in (rp[1] + 32)..(rp[1] + 64) {
+            for x in (rp[0] - 64)..rp[0] {
+                let c = canvas.color[y as usize * 256 + x as usize];
+                let cr = ((c >> 16) & 0xff) as u8;
+                let cg = ((c >> 8) & 0xff) as u8;
+                let cb = (c & 0xff) as u8;
+                if cg > cr && cg > cb {
+                    grass_on_rear_seam += 1;
+                }
+            }
+        }
+        assert!(
+            grass_on_rear_seam > 0,
+            "unconditional grass blades on front tile must overlap the rear floor seam"
         );
     }
 }

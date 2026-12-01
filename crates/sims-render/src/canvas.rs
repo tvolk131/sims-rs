@@ -1508,6 +1508,9 @@ impl Canvas {
         depth_clamped: u16,
         pixels: [u32; 4],
     ) {
+        if depth > i32::from(u16::MAX) {
+            return;
+        }
         let Ok(py) = usize::try_from(y) else {
             return;
         };
@@ -1525,16 +1528,12 @@ impl Canvas {
             && end <= self.color.len()
             && end <= self.ids.len()
         {
-            let dst_depth = &mut self.depth[start..end];
-            let dst_color = &mut self.color[start..end];
-            let dst_ids = &mut self.ids[start..end];
-            for i in 0..4 {
-                if depth <= i32::from(dst_depth[i]) {
-                    dst_depth[i] = depth_clamped;
-                    dst_color[i] = pixels[i];
-                    dst_ids[i] = pen;
-                }
-            }
+            // Native `0x49da21` (`0x49daa4..0x49dabe`) writes grass columns
+            // unconditionally (no depth test) in back-to-front diagonal tile
+            // order (`0x4ad4bd` -> `0x4aee4c`).
+            self.depth[start..end].fill(depth_clamped);
+            self.color[start..end].copy_from_slice(&pixels);
+            self.ids[start..end].fill(pen);
             return;
         }
         for (i, &packed) in pixels.iter().enumerate() {
@@ -1546,18 +1545,16 @@ impl Canvas {
             };
             if px < self.width {
                 let target = py * self.width + px;
-                if depth <= i32::from(self.depth[target]) {
-                    let pixel = &mut self.color[target];
-                    self.depth[target] = depth_clamped;
-                    self.ids[target] = pen;
-                    *pixel = packed;
-                }
+                self.depth[target] = depth_clamped;
+                self.ids[target] = pen;
+                self.color[target] = packed;
             }
         }
     }
 
     /// Plots a vertical grass blade at column `x` for rows `top..=bottom`
-    /// (`top >= 0`, `bottom < height`), testing `depth` against each row.
+    /// (`top >= 0`, `bottom < height`), writing color and depth unconditionally
+    /// (`0x49d902`: `0x49d99b..0x49d9b3`, `0x49da00..0x49da13`).
     #[cfg(test)]
     #[inline]
     pub(crate) fn plot_grass_blade(
@@ -1569,7 +1566,7 @@ impl Canvas {
         depth_clamped: u16,
         packed: u32,
     ) {
-        if top > bottom || self.height == 0 {
+        if depth > i32::from(u16::MAX) || top > bottom || self.height == 0 {
             return;
         }
         let Ok(px) = usize::try_from(x) else {
@@ -1590,12 +1587,9 @@ impl Canvas {
         let pen = self.pen;
         for py in y0..=y1 {
             let idx = py * width + px;
-            if depth <= i32::from(self.depth[idx]) {
-                let pixel = &mut self.color[idx];
-                self.depth[idx] = depth_clamped;
-                self.ids[idx] = pen;
-                *pixel = packed;
-            }
+            self.depth[idx] = depth_clamped;
+            self.ids[idx] = pen;
+            self.color[idx] = packed;
         }
     }
 
@@ -1988,44 +1982,12 @@ impl CanvasBand<'_> {
         if x >= 0 && (x as usize).saturating_add(4) <= self.width {
             let start = local_row + x as usize;
             let end = start + 4;
-            let dst_depth = &mut self.depth[start..end];
-            let dst_color = &mut self.color[start..end];
-            let dst_ids = &mut self.ids[start..end];
-            if depth <= 0 {
-                dst_depth.fill(depth_clamped);
-                dst_color.copy_from_slice(&pixels);
-                dst_ids.fill(ID_NONE);
-                return;
-            }
-            // Portable SIMD 4-pixel span: depth is in 1..=65535 so
-            // `depth <= i32::from(d)` equals `!(depth > d)`.
-            let d_dst = i32x4::new([
-                i32::from(dst_depth[0]),
-                i32::from(dst_depth[1]),
-                i32::from(dst_depth[2]),
-                i32::from(dst_depth[3]),
-            ]);
-            let pass_i32 = !i32x4::splat(depth).cmp_gt(d_dst);
-            let pass_u32 = u32x4::new(pass_i32.to_array().map(|v| v as u32));
-            let c_dst = u32x4::new([dst_color[0], dst_color[1], dst_color[2], dst_color[3]]);
-            let c_out = pass_u32.blend(u32x4::new(pixels), c_dst).to_array();
-            dst_color.copy_from_slice(&c_out);
-            let d_out = pass_i32
-                .blend(i32x4::splat(i32::from(depth_clamped)), d_dst)
-                .to_array();
-            let i_dst = i32x4::new([
-                i32::from(dst_ids[0]),
-                i32::from(dst_ids[1]),
-                i32::from(dst_ids[2]),
-                i32::from(dst_ids[3]),
-            ]);
-            let i_out = pass_i32
-                .blend(i32x4::splat(i32::from(ID_NONE)), i_dst)
-                .to_array();
-            for i in 0..4 {
-                dst_depth[i] = d_out[i] as u16;
-                dst_ids[i] = i_out[i] as u16;
-            }
+            // Native `0x49da21` (`0x49daa4..0x49dabe`) writes grass columns
+            // unconditionally (no depth test) in back-to-front diagonal tile
+            // order (`0x4ad4bd` -> `0x4aee4c`).
+            self.depth[start..end].fill(depth_clamped);
+            self.color[start..end].copy_from_slice(&pixels);
+            self.ids[start..end].fill(ID_NONE);
             return;
         }
         for (i, &packed) in pixels.iter().enumerate() {
@@ -2037,11 +1999,9 @@ impl CanvasBand<'_> {
             };
             if px < self.width {
                 let target = local_row + px;
-                if depth <= i32::from(self.depth[target]) {
-                    self.depth[target] = depth_clamped;
-                    self.ids[target] = ID_NONE;
-                    self.color[target] = packed;
-                }
+                self.depth[target] = depth_clamped;
+                self.ids[target] = ID_NONE;
+                self.color[target] = packed;
             }
         }
     }
@@ -2074,13 +2034,13 @@ impl CanvasBand<'_> {
             return;
         }
         let width = self.width;
+        // Native `0x49d902` (`0x49d99b..0x49d9b3`, `0x49da00..0x49da13`)
+        // writes grass blades unconditionally (no depth test).
         for py in y0..=y1 {
             let idx = (py - self.y0) * width + px;
-            if depth <= i32::from(self.depth[idx]) {
-                self.depth[idx] = depth_clamped;
-                self.ids[idx] = ID_NONE;
-                self.color[idx] = packed;
-            }
+            self.depth[idx] = depth_clamped;
+            self.ids[idx] = ID_NONE;
+            self.color[idx] = packed;
         }
     }
 
@@ -4355,5 +4315,72 @@ mod tests {
                 assert_eq!(di_v, di_s, "sprite ids anchor={anchor_depth} slack={slack}");
             }
         }
+    }
+
+    #[test]
+    fn grass_span_and_blade_write_unconditionally_in_canvas_and_band() {
+        // Native `0x49da21` (`0x49daa4..0x49dabe`) and `0x49d902`
+        // (`0x49d99b..0x49d9b3`, `0x49da00..0x49da13`) write grass columns and
+        // blades without a Z-test, overwriting closer depth when drawn later
+        // in back-to-front tile order, while skipping depths past `u16::MAX`.
+        let mut canvas = Canvas::new(16, 16, [0, 0, 0]);
+        let closer_depth = 100u16;
+        let grass_depth = 5000i32;
+        let grass_clamped = clamp_depth(grass_depth);
+        let floor_rgb = pack_rgb([180, 180, 180]);
+        let grass_rgb = pack_rgb([40, 120, 40]);
+        let blade_rgb = pack_rgb([20, 90, 20]);
+
+        canvas.depth.fill(closer_depth);
+        canvas.color.fill(floor_rgb);
+        canvas.ids.fill(42);
+
+        canvas.plot_grass_span(4, 5, grass_depth, grass_clamped, [grass_rgb; 4]);
+        for x in 4..8 {
+            let idx = 5 * 16 + x;
+            assert_eq!(canvas.color[idx], grass_rgb);
+            assert_eq!(canvas.depth[idx], grass_clamped);
+            assert_eq!(canvas.ids[idx], ID_NONE);
+        }
+
+        canvas.plot_grass_blade(2, 3, 6, grass_depth, grass_clamped, blade_rgb);
+        for y in 3..=6 {
+            let idx = y * 16 + 2;
+            assert_eq!(canvas.color[idx], blade_rgb);
+            assert_eq!(canvas.depth[idx], grass_clamped);
+            assert_eq!(canvas.ids[idx], ID_NONE);
+        }
+
+        // Depth past `u16::MAX` is still rejected (matches `CanvasBand` guard).
+        let rejected_rgb = pack_rgb([255, 0, 0]);
+        canvas.plot_grass_span(4, 5, i32::from(u16::MAX) + 1, u16::MAX, [rejected_rgb; 4]);
+        canvas.plot_grass_blade(2, 3, 6, i32::from(u16::MAX) + 1, u16::MAX, rejected_rgb);
+        assert_eq!(canvas.color[5 * 16 + 4], grass_rgb);
+        assert_eq!(canvas.color[4 * 16 + 2], blade_rgb);
+
+        // Band path must match `Canvas` identically.
+        let mut band_canvas = Canvas::new(16, 16, [0, 0, 0]);
+        band_canvas.depth.fill(closer_depth);
+        band_canvas.color.fill(floor_rgb);
+        band_canvas.ids.fill(42);
+        {
+            let mut band = CanvasBand {
+                width: 16,
+                height: 16,
+                y0: 0,
+                y1: 16,
+                color: &mut band_canvas.color,
+                depth: &mut band_canvas.depth,
+                ids: &mut band_canvas.ids,
+                depth_write_mask: None,
+            };
+            band.plot_grass_span(4, 5, grass_depth, grass_clamped, [grass_rgb; 4]);
+            band.plot_grass_blade(2, 3, 6, grass_depth, grass_clamped, blade_rgb);
+            band.plot_grass_span(4, 5, i32::from(u16::MAX) + 1, u16::MAX, [rejected_rgb; 4]);
+            band.plot_grass_blade(2, 3, 6, i32::from(u16::MAX) + 1, u16::MAX, rejected_rgb);
+        }
+        assert_eq!(band_canvas.color, canvas.color);
+        assert_eq!(band_canvas.depth, canvas.depth);
+        assert_eq!(band_canvas.ids, canvas.ids);
     }
 }
