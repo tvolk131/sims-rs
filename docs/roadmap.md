@@ -2990,9 +2990,9 @@ Progress:
     - the wall buffer's contents at a level's start.
 - Next (post-v1 polish): unmodeled cutaway mask triggers (`0x85` message
   senders; rooms with `+0x34 == 0`, #301) (Batch 27, #520, above: the
-  senders are traced, and `sims-game` must still reset `masks_built_at`
-  on a terrain edit, undo and redo; retired rooms' stale mask parts stay
-  unmodeled); unmodeled off-screen clear
+  senders are traced; `sims-game` resets `masks_built_at` on a terrain
+  edit, undo and redo, and Batch 46, #604, ported `0x85`'s person
+  refresh; retired rooms' stale mask parts stay unmodeled); unmodeled off-screen clear
   override (`view+0x17c`/`+0x182`) and 15-bit 5-5-5 display path
   (`0x49f087`, #306).
 
@@ -4092,8 +4092,9 @@ through their public interfaces only; the simulation never depends on it.
       clock) have round-tripped since #426 and #430. A test now covers
       departure, arrival and return. (Batch 25, #501: the arrival now
       takes the clock tokens before routine 21.)
-    - The lot shift (0x444991) is reached only from the `offset_world`
-      developer cheat, which the port does not have. 0x467436 empties
+    - The lot shift (0x444991) is reached only from a developer cheat
+      (index 6 of the table at 0x6c68d0, 0x4a557e), which the port does
+      not have. 0x467436 empties
       planner rectangles the port never keeps. Neither needs a port.
   - **The `.antics` v2 language (Track 8):**
     - PR I-3 (#466): the expansion-pack gaps.
@@ -6575,11 +6576,87 @@ through their public interfaces only; the simulation never depends on it.
       **`1.48×–1.84×`**; `png::encode` 1024×768 **`9.24×`**
       (`11.50 → 1.24 ms`); 36-view `render_house` **`3.70×–4.79×`**.
   - **Follow-ups:** see Next.
+- **Done (Batch 46 — Budget dialog and the event owner's icon, `.antics`
+  Zero-`temp` Phase 1, Special Effect presentation, and signal-bus parity,
+  #601, #602, #603, #604):**
+  - **Budget breakdown dialog and the event owner's icon (P1, #601,
+    `5a5a0fb6a`,
+    `docs/decisions/20261201-budget-dialog-and-tutorial-icon.md`):**
+    - The live panel's funds box opens the Budget dialog (`0x53a757`) on
+      residential lots when global 32 is 0. It holds the lot as Help
+      Topics does, never opens in co-op, and does not open during a held
+      Buy or Build drag. Its 20 rows, indents, fonts and labels come from
+      the dialog's row table and string table 146; the figures are worked
+      out on opening. Nothing in `sims-vm` or `sims-sim` changes.
+    - The event owner's icon (`0x4ff69f`, refresh `0x4ffd1d` on signals
+      `0x107` and `0xf6`) is drawn 45 × 45 at the lot view's top right
+      from the owner's bitmap 300 (or three nested frames), hides while
+      an anchored dialog is up, and swallows presses.
+    - `Saved::FORMAT`, `PROTOCOL_VERSION`, the snapshot formats and
+      `ratchet.txt` are unchanged; all 28 ratchet scenes stay pinned.
+  - **`.antics` Zero-`temp` Phase 1 (#602, `dbd068d8e`,
+    `docs/decisions/20261201-antics-zero-temp-phase1.md`):**
+    - Compiler additions (structured `args: [...]` for `run_tree_by_name`
+      and `generic_call`, named `manage_inventory` temp arguments,
+      zero-local `#[temp(k)]` parameters, in-place `temp[k] = if/match`
+      and `#[ret(temp = k)]` staging, a `random(n)` value expression) and
+      two-stage lifter passes (`zero_temp.rs`).
+    - Full 1,191-object relift (26,206 trees each mode): non-raw
+      `temp[N]` tokens **40,163 → 33,083** behavioral (**-7,080**,
+      **-17.63%**) and **33,222 → 27,452** strict (**-5,770**,
+      **-17.37%**); **0 `Different`**; `raw { }` blocks unchanged (0
+      regressions); `open-pack/` **65/65** files SHA-256 identical;
+      `verify/{live,iff}.rs` untouched.
+  - **Special Effect (opcode 35) presentation chain (#603,
+    `d59f5a5ec`,
+    `docs/decisions/20261201-special-effect-pip-autocenter-snapshot.md`):**
+    - `0x44aaa6`'s hand-off to the view (`0x4a6950` → `0x4d3816`) as
+      `UiEffectEvent::SpecialEffect`; the live picture-in-picture window
+      (`0x525132`: placement, sizes 100/200/300, caption, close button,
+      timer on the system clock); Auto-Center (`0x434ced(0)`) or the error
+      cue; the centred snapshot and Auto-Snapshot to the household album.
+    - Live PiP (`0x44ab49`) is a VM input: `Lot::live_pip`, set from the
+      Options panel before every step and pinned on in co-op. With it on,
+      every world and simulation hash is bit-exact.
+    - The ratchet's `run_to` advances the system clock 1000 ms per update;
+      28/28 `SIMS_RATCHET` `ok`, `ratchet.txt` untouched.
+  - **Signal-bus parity: `0x87`, `0x85`, `0x106` (P1, #604, `d5c6c8b37`,
+    `docs/decisions/20261201-signal-parity-0x87-0x106-0x85.md`):**
+    - **`0x87` (deletion):** the scheduler cursor moves on when the object
+      under it is deleted (`0x46d329`, wrapping past 32767 as the
+      original's dword does); `UiEffectEvent::Removed` is announced once
+      the object has gone; Buy/Build edits and co-op command and
+      mode-change deletions go to the new `Lot::take_removed` outbox; the
+      shell closes a pie menu or listing that names the object
+      (`0x48e19f`, fallback entries by `Listing::target`) and the PiP
+      window on it.
+    - **`0x85` (height edit):** every person is refreshed after a terrain
+      commit, undo or redo (`0x45e519`: animator unset, word 64 from the
+      pool test), and `refresh_person` tests the lot border by the lot's
+      own size (`0x422632`).
+    - **`0x106` (lot shift):** verified cheat-only (the developer cheat at
+      index 6 of the table at `0x6c68d0`, `0x4a557e`); nothing to port.
+    - `Saved::FORMAT`, `PROTOCOL_VERSION` and every pinned hash unchanged;
+      28/28 `SIMS_RATCHET` `ok`.
+  - **Follow-ups:** see Next and the ADRs' Residuals (Budget tooltips,
+    co-op and press-vs-click; the icon's press action, zoom outline and
+    hover; PiP Esc, show/hide transition and album format; levelling flat
+    ground, the stalker camera and object animators for `0x85`/`0x87`).
 - **Next (in flight, in order of player impact):**
   - **Active / queued waves:**
     - **Visual parity wave (Track A):** continued capture-backed pixel
       ratchet and presentation parity across remaining scene residuals.
-    - **Budget dialog and tutorial icon (P1):** the next code PR.
+    - **Terrain Detail and Character Detail Options radios (P1):** the
+      next code PR, and the last P1 item from the 1.91 VM→UI audit.
+      (Batch 46 closed the Budget dialog and the event owner's icon, #601;
+      the Special Effect presentation, #603; and the `0x87` / `0x85` /
+      `0x106` signal parity, #604.)
+    - **P0 emergency Buy/Build lock and the school badge.**
+    - **Visual Parity Pass 2 (Track A).**
+    - **`.antics` Zero-`temp` Phase 2 (after #602):** dead
+      live-out `temp[N]` masking in `verify/live.rs`, symbolic `random` /
+      `relationship` / `distance_to` destinations, and inter-procedural
+      `#[temp(k)]` / `#[ret(temp = k)]` lifting (the ADR's section 5).
     - **Scenario 3B follow-ups (#598, Track A):** route the player's
       camera rotations in `crates/sims-game/src/game/drawing.rs` through
       `Lot::rotate_view()` (a stamped command in co-op), and consider

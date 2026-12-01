@@ -4157,12 +4157,22 @@ fn check(game: &Game, leg: &Leg) -> Result<(), String> {
 /// The neighborhood a recording's archive holds.
 const NEIGHBORHOOD: &str = "UserData";
 
+/// The system's milliseconds one update of the captures takes, where
+/// the replay does not split them into passes: a full pass of
+/// [`UPDATES_A_PASS`] updates takes [`CAPTURE_FRAME_MS`] ([`pass_ms`]).
+const CAPTURE_UPDATE_MS: u64 = (CAPTURE_FRAME_MS / UPDATES_A_PASS) as u64;
+
 /// Runs the lot on to `tick`, answering each dialog with its first
-/// button.
+/// button. The system's clock moves [`CAPTURE_UPDATE_MS`] an update, so
+/// what runs on it (the picture-in-picture window's timer) runs out as
+/// it did in the capture.
 fn run_to(game: &mut Game, tick: u32) -> Result<(), String> {
     while game.lot().ticks() < tick {
-        let left = tick - game.lot().ticks();
-        if game.run(left) < left {
+        let before = game.lot().ticks();
+        let ran = game.run(1);
+        let moved = u64::from(game.lot().ticks().saturating_sub(before));
+        game.set_system_clock_ms(game.system_clock_ms() + moved * CAPTURE_UPDATE_MS);
+        if ran < 1 {
             if let Some(stop) = game.stopped() {
                 return Err(stop.to_string());
             }

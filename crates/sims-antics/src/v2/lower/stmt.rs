@@ -178,6 +178,61 @@ impl<'a> TreeLowerer<'a> {
                     };
                     return self.emit_lvalue_assign(&lval, *op, &bit.to_string());
                 }
+                // In-place `temp[k] = if ... { ... } else { ... };` and `temp[k] = match ...`
+                // lowering: `temp[k]` has no dynamic index or stack_obj address, so writing each
+                // branch directly into `temp[k]` is sound with zero scratch locals when layout is
+                // not observable (`!copy_staging()`).
+                if *op == V2AssignOp::Set
+                    && !self.copy_staging()
+                    && let LValue::Direct { ref air, .. } = lval
+                    && air.starts_with("temp[")
+                {
+                    if let V2Expr::If {
+                        span: ispan,
+                        cond,
+                        then_value,
+                        else_value,
+                    } = value
+                    {
+                        let val_ty = self
+                            .lower_if_expr(*ispan, cond, then_value, else_value, Some(air), false)?
+                            .1;
+                        if !types_compatible_for_assign(&target_ty, &val_ty) {
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "cannot assign '{}' expression to '{}' target",
+                                    self.env.display_value_type(&val_ty),
+                                    self.env.display_value_type(&target_ty)
+                                ),
+                            ));
+                        }
+                        self.staged_in_place = true;
+                        return Ok(());
+                    }
+                    if let V2Expr::Match {
+                        span: mspan,
+                        scrutinee,
+                        arms,
+                    } = value
+                    {
+                        let val_ty = self
+                            .lower_match_expr(*mspan, scrutinee, arms, Some(air), false)?
+                            .1;
+                        if !types_compatible_for_assign(&target_ty, &val_ty) {
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "cannot assign '{}' expression to '{}' target",
+                                    self.env.display_value_type(&val_ty),
+                                    self.env.display_value_type(&target_ty)
+                                ),
+                            ));
+                        }
+                        self.staged_in_place = true;
+                        return Ok(());
+                    }
+                }
                 // Compact in-place compound arithmetic lowering when target is Direct, alias-free,
                 // side-effect-free, and cannot trap partway through! An `as i16` around the
                 // arithmetic adds no node.
@@ -3052,6 +3107,12 @@ impl<'a> TreeLowerer<'a> {
                                     self.line(format!("{prim};"));
                                 }
                                 return Ok(());
+                            }
+                            if fname == "random" {
+                                return Err(Error::at(
+                                    *span,
+                                    "random(n) returns a value; assign it (e.g. 'let x = random(n);') or use 'random_into(dst, n);'",
+                                ));
                             }
                             return Err(Error::at(*span, format!("unknown function '{fname}'")));
                         }

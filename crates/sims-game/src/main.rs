@@ -1873,11 +1873,12 @@ impl App {
                     within_step_budget(ran, now.elapsed(), SIM_BUDGET)
                 });
                 self.wake_clock.finish(now, Instant::now(), capped);
-                redraw |= ran > 0 || game.blink_due();
+                redraw |= ran > 0 || game.blink_due() || game.pip_due();
             } else {
                 self.wake_clock.finish(now, Instant::now(), false);
             }
             if let Session::Shell(shell) = &mut self.session {
+                redraw |= shell.pump_auto_snapshots();
                 redraw |= shell.pump_coop_restage();
             }
             // Reconcile any lot/restore generation change (e.g. a co-op
@@ -1946,7 +1947,8 @@ impl App {
             || panning
             || game.spin_due()
             || game.blink_due()
-            || game.moving_due();
+            || game.moving_due()
+            || game.pip_due();
         let start = self.printed.min(game.errors().len());
         for error in &game.errors()[start..] {
             eprintln!("sims-game: error caught: {error}");
@@ -1962,7 +1964,15 @@ impl App {
             self.reported = true;
             redraw = true;
         }
+        if let Session::Standalone { game, .. } = &mut self.session {
+            // A house opened alone has no album to keep its Special
+            // Effects' snapshots in.
+            game.take_auto_snapshots();
+        }
         if let Session::Shell(shell) = &mut self.session {
+            // The snapshots go to the album of the lot that took them,
+            // before a restage or a trip replaces it.
+            redraw |= shell.pump_auto_snapshots();
             redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
         } else if let Session::Standalone { game, .. } = &mut self.session
@@ -2161,7 +2171,7 @@ impl App {
                     && !self
                         .session
                         .game()
-                        .is_some_and(|game| game.event_icon_takes(point))
+                        .is_some_and(|game| game.lot_window_takes(point))
                     && let Some(pos) = self.cursor
                 {
                     self.drag = Some(pos);

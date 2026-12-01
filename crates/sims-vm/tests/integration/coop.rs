@@ -729,6 +729,34 @@ fn coop_mode_global_19_multi_reason_pause_fixed_globals_and_catalog_build_prices
     assert_eq!(host.lot.world().ticks, ticks_before_pause);
     assert_eq!(r3[0].state_fingerprint, r3[1].state_fingerprint);
 
+    // A sale's deletion (0x87) reaches every peer's interface through
+    // `Lot::take_removed`; a refused sale deletes nothing.
+    let candidates: Vec<u16> = host
+        .lot
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_none() && o.position[0] >= 0)
+        .map(|(&id, _)| id)
+        .collect();
+    let mut sold = None;
+    for object_id in candidates {
+        bob.submit(Command::BuyBuild(BuyBuildEdit::SellObject { object_id }));
+        pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+        let reports = step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+        let removed = host.lot.take_removed();
+        assert_eq!(removed, bob.lot.take_removed());
+        assert_eq!(reports[0].state_fingerprint, reports[1].state_fingerprint);
+        if reports[0].command_results[0].1 == CoopCommandStatus::BuyBuildApplied {
+            assert!(removed.contains(&object_id), "{removed:?}");
+            assert!(!host.lot.world().objects.contains_key(&object_id));
+            sold = Some(object_id);
+            break;
+        }
+        assert!(removed.is_empty());
+    }
+    assert!(sold.is_some(), "an object on the reference house sells");
+
     // 2. Alice enters Build mode while Bob is in Buy -> Global 19 = 1 (Build)!
     //    Also test Build edit fidelity in the SAME batch:
     //    - Unknown wall style (999) is refused cleanly without changing funds/world.
@@ -1188,4 +1216,80 @@ fn coop_refuses_a_peer_pick_on_an_object_parked_off_the_lot() {
         lot.apply_coop_tick_batch(&batch(&lot, Vec::new()))
             .expect("the lot goes on after the refusal");
     }
+}
+
+#[test]
+fn live_pip_is_a_single_player_input_and_on_in_coop() {
+    // Special Effect reads the Options panel's live picture-in-picture box
+    // (options +4, 0x4cfe18, at 0x44ab49). Turned off, the reference day's
+    // effects without flag 8 (tick 2747, flags 0x43) are not shown, so
+    // their scripts wait a turn less. A co-op lot runs with it on whatever
+    // it is given, so every player's lot stays the same.
+    let Some((root, house)) = goth_house() else {
+        return;
+    };
+    const TICKS: usize = 2760;
+    let single = |live_pip: bool| {
+        // The answers are the reference day's first two dialogs'.
+        let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).expect("load");
+        lot.set_live_pip(live_pip);
+        let mut effects = 0;
+        for _ in 0..TICKS {
+            let update = lot.step().expect("step");
+            effects += update
+                .ui_effects
+                .iter()
+                .filter(|e| matches!(e, sims_vm::UiEffectEvent::SpecialEffect(_)))
+                .count();
+        }
+        (lot.world().hash(), effects)
+    };
+    let (on, on_effects) = single(true);
+    let (off, off_effects) = single(false);
+    assert!(
+        on_effects > 0,
+        "the reference day shows an effect by tick {TICKS}"
+    );
+    assert!(off_effects < on_effects, "{off_effects} vs {on_effects}");
+    assert_ne!(on, off, "the input changes the single-player lot");
+
+    let coop = |live_pip: bool| {
+        let mut lot = load_goth_lot(&root, &house);
+        lot.set_live_pip(live_pip);
+        let mut session = SessionState::new("Host", None, SessionConfig::default());
+        lot.sync_initial_coop_session(&mut session);
+        lot.attach_coop_context(CoopVmContext::new(session))
+            .unwrap();
+        let mut effects = 0;
+        for _ in 0..TICKS {
+            let session = &lot.coop().unwrap().session;
+            let batch = sims_net::TickBatch {
+                epoch: session.epoch,
+                tick: session.current_tick.next(),
+                commands: Vec::new(),
+                stamped_command_seqs: Default::default(),
+                stamped_focus_acquire_seqs: Default::default(),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+            };
+            let report = lot.apply_coop_tick_batch(&batch).expect("the tick runs");
+            effects += report
+                .update
+                .iter()
+                .flat_map(|u| &u.ui_effects)
+                .filter(|e| matches!(e, sims_vm::UiEffectEvent::SpecialEffect(_)))
+                .count();
+        }
+        (lot.world().hash(), effects)
+    };
+    let (coop_off, coop_off_effects) = coop(false);
+    assert!(
+        coop_off_effects > 0,
+        "co-op shows the effects with the box off"
+    );
+    assert_eq!(
+        (coop_off, coop_off_effects),
+        coop(true),
+        "co-op pins the box on"
+    );
 }

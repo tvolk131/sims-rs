@@ -86,9 +86,9 @@ Nothing changed in the snapshot or envelope formats (`TRAVEL_ENVELOPE_VERSION` s
 **Lot shift (0x444991).**
 - It has one caller, 0x47be52 in 0x47be21, which then also shifts the terrain (0x47c292).
 - 0x47be21 has one caller: the HouseViewer message handler 0x47b22a, for message 0x106 (0x47b2d9).
-- The one `push 0x106` in the image posts it from the developer cheat `offset_world [x_amt] [y_amt]` (0x4a557e; usage string at 0x6c7178). It refuses unless the view is at rotation 0 (0x6c719c).
+- The one `push 0x106` in the image posts it from the developer cheat at index 6 of the cheat table 0x6c68d0, which takes an x and a y offset (0x4a557e; usage string at 0x6c7178). It refuses unless the view is at rotation 0 (0x6c719c).
 - 0x444991 first forgets the routes (0x444805). It then walks the objects and offsets each one's position. Depending on whether 0x422632 finds the new place on the lot, it calls either 0x44123f with the object's ID or 0x433e50 with the new place.
-- Neither the VM nor the shell has `offset_world`. No path in the port moves a lot, so no cached route can outlive one. A future port of the cheat must call `forget_routes` first, as 0x444991 does. `routing.rs` says so.
+- Neither the VM nor the shell has that cheat. No path in the port moves a lot, so no cached route can outlive one. A future port of the cheat must call `forget_routes` first, as 0x444991 does. `routing.rs` says so.
 
 **0x467436 at go-live.**
 - 0x416534 calls 0x467436, then 0x466c01 (marking the rooms), 0x444805 and 0x416085.

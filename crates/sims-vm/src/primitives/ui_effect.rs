@@ -91,7 +91,7 @@ pub enum HeadlineIcon {
 /// Like [`crate::SoundEvent`], highlight requests are recorded in a sink
 /// ([`crate::Interpreter::ui_effects`], returned in [`crate::Update::ui_effects`])
 /// without mutating [`sims_sim::World`] or changing its hash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiEffectEvent {
     /// Mode 0 (`0x44ad3f` → `0x476468` → `0x476485`): toggle highlight on the
     /// `cTSWinBtn` whose control ID (`[ecx + 0x30]`) equals `i32::from(id)`.
@@ -136,6 +136,54 @@ pub enum UiEffectEvent {
     /// Not from UI Effect: an object's tick kept its first headline active and
     /// stepped its 12-tick animation counter (`0x46e004`).
     HeadlineStep { target: u16 },
+    /// Not from UI Effect: Special Effect (opcode 35, `0x44aaa6`) showed
+    /// its effect and handed it to the lot view (`0x44acd3` → `0x4a6950`
+    /// → `0x4d3816`). See [`SpecialEffect`].
+    SpecialEffect(SpecialEffect),
+    /// Not from UI Effect: an object or person was deleted (0x440eeb),
+    /// which signals 0x87 with its ID (0x441009) before anything else
+    /// goes. The interface's handler (0x4f665a) hands it to the current
+    /// tool, whose pie menu closes if it lists the object (0x48e19f), and
+    /// to the house view, whose picture-in-picture window closes if it
+    /// shows it (0x4d2db4 -> 0x525390). Noted for every object, the tiles
+    /// of a group and the objects a deleted object holds included.
+    Removed { object: u16 },
+}
+
+/// What a shown Special Effect hands the lot view (`0x44ac86..0x44acd3`,
+/// the ten arguments of `0x4a6950` → `0x4d3816`). The view centres on
+/// the target, takes a snapshot, or shows or takes down its
+/// picture-in-picture window, all presentation (`sims-game`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialEffect {
+    /// The stack object (`0x40743b`), which the primitive checked exists.
+    pub target: u16,
+    /// Operand flag 1 (`0x44acb4`): show the picture-in-picture window
+    /// (`0x525132`) rather than take it down (`0x525390`).
+    pub show: bool,
+    /// Operand flag 8 (`0x44aca1..0x44aca6`): the effect wants the view
+    /// centred on the target (`0x4d3848`); it also shows the effect
+    /// whatever the options say (`0x44ab52`).
+    pub centre: bool,
+    /// Operand flag 4 clear (`0x44acaa..0x44acae`): the window shows only
+    /// while the target is out of the view (`0x5251dd`).
+    pub only_unseen: bool,
+    /// Operand flag 0x10 (`0x44ac98..0x44ac9d`): the effect asks for a
+    /// snapshot (`0x4d3823`).
+    pub snapshot: bool,
+    /// How long the window stays, in milliseconds: the duration read
+    /// (`0x453141`) as a signed word times 1000 (`0x44acc1..0x44acc5`).
+    pub duration_ms: i32,
+    /// Operand byte 2 (`0x44acb7`): the window's size, 0, 1, or 2 and up
+    /// (`0x525234`).
+    pub size: u8,
+    /// Operand byte 3 (`0x44acbc`), which the window keeps (`+0xe0`,
+    /// `0x52519a`).
+    pub style: u8,
+    /// The caption: entry operand byte 5 (1-based, `0x4704fa`) of the
+    /// tree's `STR#` 0x131 (`0x47028b`), formatted (`0x44bf1a`); None for
+    /// byte 5 = 0 or an empty or missing entry.
+    pub caption: Option<String>,
 }
 
 /// Scope 6: global words.

@@ -6260,6 +6260,7 @@ fn boot_destination_for_edit(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     Ok(Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -6310,6 +6311,7 @@ fn boot_destination_for_edit(
         coop: None,
         deferred_offline_sync: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners: None,
     })
@@ -7567,6 +7569,7 @@ fn boot_destination_lot(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     let lot = Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -7612,6 +7615,7 @@ fn boot_destination_lot(
         coop: None,
         deferred_offline_sync: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners: None,
     };
@@ -8773,6 +8777,7 @@ fn reconcile_frozen_home_lot(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     let lot = Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -8823,6 +8828,7 @@ fn reconcile_frozen_home_lot(
         coop: None,
         deferred_offline_sync: None,
         move_objects: false,
+        live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
     };

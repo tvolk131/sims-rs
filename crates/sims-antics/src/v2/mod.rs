@@ -39,6 +39,7 @@ mod opt;
 pub mod parser;
 mod raw_facts;
 mod specialize;
+mod zero_temp;
 
 pub use decompile::{
     DecompileV2Options, DecompileV2Report, DecompiledTree, TreeCheck, TreeStyle,

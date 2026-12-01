@@ -49,6 +49,7 @@ mod sleep;
 mod snap;
 mod special_effect;
 mod support;
+mod terrain_heights;
 mod tick;
 mod ui_effect;
 mod visits;

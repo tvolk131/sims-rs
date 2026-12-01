@@ -968,6 +968,9 @@ impl Game {
         if audio_paused_before && !self.audio_paused() {
             self.record_coop_audio_pause_transition(false);
         }
+        // Each deletion a command or a mode change made (a sale) is a
+        // `0x87` the interface takes as one the step made (`0x4f665a`).
+        self.deliver_lot_removals();
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
             for line in in_order(at, &update.errors, &update.frame_errors) {

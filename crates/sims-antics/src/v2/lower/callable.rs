@@ -359,7 +359,10 @@ impl<'a> TreeLowerer<'a> {
                         TreeContext::ObjectSelf => {
                             facts
                                 .ro_object_calls
-                                .push((label, sig.display.clone(), span));
+                                .push((label.clone(), sig.display.clone(), span));
+                            if self.stack_obj_may_be_self {
+                                facts.ro_sim_calls.push((label, sig.display.clone(), span));
+                            }
                         }
                         TreeContext::SimOnObject { .. } if self.stack_obj_may_be_self => {
                             facts.ro_sim_calls.push((label, sig.display.clone(), span));
@@ -450,6 +453,75 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 )
             })?);
+        }
+
+        // Single-argument non-constant arithmetic chain, `if`, or `match` expression staged
+        // directly into its destination `temp[dst]` with zero scratch locals (byte-identical to
+        // `temp[dst] := ...; call ID(temps)`). Disabled under `copy_staging()` so observable node
+        // layout / frame words keep the copying form.
+        if n == 1 && !self.copy_staging() {
+            let expr = values[0];
+            let dst = match sig.params[0].slot {
+                AbiParamSlot::Temp(t) => usize::from(t),
+                AbiParamSlot::Positional => 0,
+            };
+            let dst_air = format!("temp[{dst}]");
+            let staged_ty = if self.can_stage_arith_in_place(expr)
+                && self
+                    .try_const_i16_air_operand(expr)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                Some(self.lower_arith_into_dest(expr, &dst_air, false)?)
+            } else if let V2Expr::If {
+                span: ispan,
+                cond,
+                then_value,
+                else_value,
+            } = expr
+            {
+                Some(
+                    self.lower_if_expr(
+                        *ispan,
+                        cond,
+                        then_value,
+                        else_value,
+                        Some(&dst_air),
+                        false,
+                    )?
+                    .1,
+                )
+            } else if let V2Expr::Match {
+                span: mspan,
+                scrutinee,
+                arms,
+            } = expr
+            {
+                Some(
+                    self.lower_match_expr(*mspan, scrutinee, arms, Some(&dst_air), false)?
+                        .1,
+                )
+            } else {
+                None
+            };
+            if let Some(ty) = staged_ty {
+                let pty = &sig.params[0].ty;
+                if !types_compatible_for_assign(pty, &ty) {
+                    return Err(Error::at(
+                        expr.span(),
+                        format!(
+                            "argument '{}' of {} expects '{}', found '{}'",
+                            sig.params[0].name,
+                            sig.display,
+                            self.env.display_value_type(pty),
+                            self.env.display_value_type(&ty)
+                        ),
+                    ));
+                }
+                self.staged_in_place = true;
+                return Ok(format!("call {}(temps)", sig.id));
+            }
         }
 
         // Evaluate operands left to right in source order (named arguments may be reordered). An
@@ -615,9 +687,66 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
+    /// Whether `arg` is a left-associative arithmetic/bitwise chain whose base and every RHS
+    /// operand are pure single operands not reading any `temp[k]`, without arithmetic traps or
+    /// faulting RHS reads, so [`Self::lower_arith_into_dest`] can stage it directly into
+    /// `temp[dst]` without allocating a scratch local or risking aliasing/partial writes.
+    pub(super) fn can_stage_arith_in_place(&self, arg: &V2Expr) -> bool {
+        let V2Expr::Binary { op, .. } = arg else {
+            return false;
+        };
+        if !matches!(
+            op,
+            V2BinOp::Add
+                | V2BinOp::Sub
+                | V2BinOp::Mul
+                | V2BinOp::Div
+                | V2BinOp::Mod
+                | V2BinOp::BitAnd
+                | V2BinOp::BitOr
+                | V2BinOp::BitXor
+        ) {
+            return false;
+        }
+        if self.expr_may_trap_arith(arg) {
+            return false;
+        }
+        let (base, ops) = flatten_arith_chain(arg);
+        if ops.is_empty() {
+            return false;
+        }
+        let no_temps = |e: &V2Expr| -> bool {
+            fn walk(e: &V2Expr) -> bool {
+                match e {
+                    V2Expr::Ident(_, n) => n != "temp",
+                    V2Expr::Index { base, index, .. } => walk(base) && walk(index),
+                    V2Expr::Field { base, .. } => walk(base),
+                    V2Expr::Unary { inner, .. } | V2Expr::Deref { inner, .. } => walk(inner),
+                    V2Expr::Int(..) | V2Expr::Bool(..) | V2Expr::Path(..) => true,
+                    _ => false,
+                }
+            }
+            walk(e)
+        };
+        let neg_base_faults = matches!(
+            base,
+            V2Expr::Unary {
+                op: V2UnaryOp::Neg,
+                inner,
+                ..
+            } if self.expr_may_fault_read(inner)
+        );
+        !neg_base_faults
+            && self.is_pure_single_operand(base)
+            && no_temps(base)
+            && ops.iter().all(|(_, rhs)| {
+                self.is_pure_single_operand(rhs) && no_temps(rhs) && !self.expr_may_fault_read(rhs)
+            })
+    }
+
     /// Whether `arg` can be staged in place: a literal, or a bare `temp[k]` (`k < 8`). Neither
     /// can fault or run code, and the second is read where it is stored.
-    fn stages_in_place(&self, arg: &V2Expr) -> bool {
+    pub(super) fn stages_in_place(&self, arg: &V2Expr) -> bool {
         match arg {
             V2Expr::Int(..) | V2Expr::Bool(..) => true,
             V2Expr::Unary {
@@ -646,6 +775,9 @@ impl<'a> TreeLowerer<'a> {
     /// other store is observable once the next one runs. The destinations are distinct (the
     /// signature check refuses a `#[temp(N)]` inside the positional window).
     pub(super) fn emit_temp_moves(&mut self, mut moves: Vec<(usize, String)>, in_place: bool) {
+        if moves.is_empty() {
+            return;
+        }
         if !in_place {
             for (dst, src) in moves {
                 self.line(format!("temp[{dst}] := {src};"));
@@ -878,6 +1010,7 @@ impl<'a> TreeLowerer<'a> {
         }
         let tmp = self.fresh("xret");
         self.line(format!("let {tmp} = temp[{temp}];"));
+        self.record_option_alias(&tmp);
         tmp
     }
 
@@ -1065,17 +1198,52 @@ impl<'a> TreeLowerer<'a> {
                 ),
             )
         };
-        if abi.in_place
-            && !self.has_active_cleanups()
-            && is_compound_arith_or_neg(inner_expr)
-            && self.can_lower_arith_in_place(&dest, inner_expr, false)
-        {
-            let val_ty = self.lower_arith_into_dest(inner_expr, &dest, false)?;
-            if !types_compatible_for_assign(&expected_ty, &val_ty) {
-                return Err(type_err(self, &val_ty));
+        if abi.in_place && !self.has_active_cleanups() {
+            if is_compound_arith_or_neg(inner_expr)
+                && self.can_lower_arith_in_place(&dest, inner_expr, false)
+            {
+                let val_ty = self.lower_arith_into_dest(inner_expr, &dest, false)?;
+                if !types_compatible_for_assign(&expected_ty, &val_ty) {
+                    return Err(type_err(self, &val_ty));
+                }
+                self.line("return true;".to_owned());
+                return Ok(());
             }
-            self.line("return true;".to_owned());
-            return Ok(());
+            if !self.copy_staging()
+                && let V2Expr::If {
+                    span: ispan,
+                    cond,
+                    then_value,
+                    else_value,
+                } = inner_expr
+            {
+                let val_ty = self
+                    .lower_if_expr(*ispan, cond, then_value, else_value, Some(&dest), false)?
+                    .1;
+                if !types_compatible_for_assign(&expected_ty, &val_ty) {
+                    return Err(type_err(self, &val_ty));
+                }
+                self.staged_in_place = true;
+                self.line("return true;".to_owned());
+                return Ok(());
+            }
+            if !self.copy_staging()
+                && let V2Expr::Match {
+                    span: mspan,
+                    scrutinee,
+                    arms,
+                } = inner_expr
+            {
+                let val_ty = self
+                    .lower_match_expr(*mspan, scrutinee, arms, Some(&dest), false)?
+                    .1;
+                if !types_compatible_for_assign(&expected_ty, &val_ty) {
+                    return Err(type_err(self, &val_ty));
+                }
+                self.staged_in_place = true;
+                self.line("return true;".to_owned());
+                return Ok(());
+            }
         }
         let (val_air, val_ty) = self.lower_value_expr(inner_expr)?;
         if !types_compatible_for_assign(&expected_ty, &val_ty) {
@@ -1086,6 +1254,12 @@ impl<'a> TreeLowerer<'a> {
             self.emit_let(&ret_snap, &val_air);
             self.emit_all_cleanups()?;
             self.emit_store(&dest, ":=", &ret_snap);
+        } else if val_air == dest
+            && abi.in_place
+            && !self.copy_staging()
+            && !self.env.reads_global_34
+        {
+            self.staged_in_place = true;
         } else {
             self.emit_store(&dest, ":=", &val_air);
         }

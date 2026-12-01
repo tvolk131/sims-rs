@@ -548,6 +548,9 @@ pub struct Game {
     budget_strings: Option<sims_ui::budget::Strings>,
     /// The event owner's icon (`cTutorialIcon`): what it last loaded.
     event_icon: event_icon::EventIcon,
+    /// Special Effect's presentation: the picture-in-picture window and
+    /// the snapshots asked for and taken.
+    effects: special_effect::Effects,
     book_art: Option<Art>,
     book_strings: Option<BookStrings>,
     book_snapshot: Option<ReferenceBookSnapshot>,
@@ -958,6 +961,8 @@ mod coop_shell;
 mod dialogs;
 mod drawing;
 mod event_icon;
+mod special_effect;
+pub use special_effect::{AutoSnapshot, SNAPSHOT_SOUND};
 mod help_dialog;
 mod highlights;
 mod opening;
@@ -1810,7 +1815,28 @@ fn centre_position(world: &sims_sim::World, id: u16) -> Option<[i32; 3]> {
 /// while preserving the low 4-bit sub-tile offset, worked out from the lot's
 /// own corner and then moved by the origin.
 fn lot_point(camera: &Camera, lot: &sims_render::Lot, position: [i32; 3]) -> [i32; 2] {
+    lot_point_with(camera, lot, position, false)
+}
+
+/// The screen point of the top corner of the tile `position` stands on,
+/// after rotation, at its altitude (0x434f58, 0x479567 and 0x4b3d45 →
+/// 0x4b3c88 on the tile's lattice point).
+fn tile_vertex_point(camera: &Camera, lot: &sims_render::Lot, position: [i32; 3]) -> [i32; 2] {
+    lot_point_with(camera, lot, position, true)
+}
+
+fn lot_point_with(
+    camera: &Camera,
+    lot: &sims_render::Lot,
+    position: [i32; 3],
+    whole_tile: bool,
+) -> [i32; 2] {
     let rotated = sound::rotate_object_fine(camera, [position[0], position[1]]);
+    let rotated = if whole_tile {
+        [rotated[0] & !15, rotated[1] & !15]
+    } else {
+        rotated
+    };
     let tile = [
         i32::from((rotated[0] >> 4) as i8),
         i32::from((rotated[1] >> 4) as i8),

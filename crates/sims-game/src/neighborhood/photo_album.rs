@@ -93,6 +93,38 @@ impl NeighborhoodShell {
     /// is returned; an open album that then fails to refresh is reported
     /// with a notice, not as an error, so a retry cannot store it twice.
     pub fn capture_lot_photo(&mut self) -> Result<PhotoId, String> {
+        let ActiveScreen::Lot(session) = &mut self.screen else {
+            return Err("a photo needs an open lot".to_owned());
+        };
+        let photo = session.game.take_photo();
+        self.store_lot_photo(&photo, "")
+    }
+
+    /// Stores the snapshots the open lot's Special Effects took (0x4ed79c,
+    /// with their captions, 0x4ed8b0) in its household's album. A lot with
+    /// no household keeps none; a snapshot the store refuses is reported
+    /// with a notice. Returns whether anything changed on the screen.
+    pub fn pump_auto_snapshots(&mut self) -> bool {
+        let ActiveScreen::Lot(session) = &mut self.screen else {
+            return false;
+        };
+        let snapshots = session.game.take_auto_snapshots();
+        if snapshots.is_empty() || self.album_family().is_none() {
+            return false;
+        }
+        let mut redraw = false;
+        for snapshot in snapshots {
+            if let Err(err) = self.store_lot_photo(&snapshot.image, &snapshot.caption) {
+                self.show_notice("Photo Album", format!("The snapshot was not saved: {err}"));
+                redraw = true;
+            }
+        }
+        redraw
+    }
+
+    /// Stores `photo` of the open lot, with `caption`, in its household's
+    /// album, as its current photo.
+    fn store_lot_photo(&mut self, photo: &Canvas, caption: &str) -> Result<PhotoId, String> {
         let family_id = self
             .album_family()
             .ok_or_else(|| "no household for the photo".to_owned())?;
@@ -100,7 +132,7 @@ impl NeighborhoodShell {
             return Err("a photo needs an open lot".to_owned());
         };
         let nh_id = session.neighborhood_id.clone();
-        let image = capture_canvas_to_album_image(&session.game.take_photo())?;
+        let image = capture_canvas_to_album_image(photo)?;
         let sim_day = u32::try_from(
             session
                 .game
@@ -128,7 +160,7 @@ impl NeighborhoodShell {
             .family_token(&nh_id, family_id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("family {family_id} not found in neighborhood {nh_id:?}"))?;
-        let mut entry = NewAlbumPhoto::with_image(title, "", image);
+        let mut entry = NewAlbumPhoto::with_image(title, caption, image);
         if let Some(day) = sim_day {
             entry = entry.with_sim_day(day);
         }

@@ -504,6 +504,10 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        // The picture-in-picture window takes the press too (0x52547b).
+        if self.pip_takes(point) {
+            return self.pip_press(point);
+        }
         // 0x51f3c5..0x51f3e5, 0x51d312, 0x51d354: pressing outside the live
         // control panel dismisses any open help balloon with `UI_whoosh`.
         let dismissed = self.hud.dismiss_help();
@@ -1354,6 +1358,11 @@ impl Game {
     /// The person or object the pointer at `point` is on in the frame
     /// last drawn, by the original's pointer pick ([`pick::at`]).
     pub fn under(&self, point: [i32; 2]) -> Option<u16> {
+        // The picture-in-picture window hides the lot under it: it takes
+        // the mouse's moves too (0x525be1).
+        if self.pip_covers(point) {
+            return None;
+        }
         let world = self.lot.world();
         pick::at(
             &self.lot,
@@ -1440,7 +1449,8 @@ impl Game {
                 } else {
                     self.note = why.map(|why| format!("Every entry is shown, as {why}"));
                     self.highlighted = None;
-                    let menu = if self.pie_animations_active() {
+                    let target = listing.target.unwrap_or(object);
+                    let mut menu = if self.pie_animations_active() {
                         Menu::new_animated(
                             person,
                             object,
@@ -1464,6 +1474,7 @@ impl Game {
                     // after any on-screen clamp warp (0x5ebab2) and updates
                     // hit state (0x5ebd29), so the opening frame aims the head
                     // at the press or warped center rather than a stale hover.
+                    menu.target = target;
                     let effective = menu.pending_pointer().unwrap_or(point);
                     self.pointer = Some(effective);
                     self.hud.set_pointer(effective);
@@ -1511,6 +1522,55 @@ impl Game {
             self.highlighted = None;
         }
         closed
+    }
+
+    /// The interface's part of signal 0x87, sent as object or person `id`
+    /// is deleted (0x441009 → 0x4f665a). The person hook (0x4cfa62)
+    /// does nothing. The current tool's hook (`vf+0x6c`) does something
+    /// only for the live mode's picker (0x48e19f): if an entry of the
+    /// menu it listed has `id` for its caller or target (+4, +8), the pie
+    /// menu closes (`vf+0x268(-1)` on both of its windows), the tool
+    /// forgets the entry it reached (0x48dce2 with -1) and the object
+    /// under the pointer becomes none (0x48c834 with 0), so the next
+    /// frame's pick lists whatever is under the pointer anew
+    /// ([`Game::follow`]). The house view then takes down its
+    /// picture-in-picture window if it shows `id` (0x4d2db4 → 0x525390).
+    pub(super) fn object_removed(&mut self, id: u16) {
+        if self.picker_lists(id) {
+            self.close_menu();
+            self.highlighted = None;
+            self.listed = None;
+            self.reached = None;
+            self.dirty = true;
+        }
+        self.close_pip(id);
+    }
+
+    /// Hands the interface each deletion made outside a lot update
+    /// (`Lot::take_removed`): an edit's, or a co-op command's.
+    pub(super) fn deliver_lot_removals(&mut self) {
+        for object in self.lot.take_removed() {
+            self.object_removed(object);
+        }
+    }
+
+    /// Whether the menu the live mode's picker listed, open or not, has
+    /// an entry whose caller or target is `id` (0x48e1b6..0x48e1c4). An
+    /// entry of the fallback listing, which has no action, is the menu's
+    /// person's on the object its orders are queued on (`menu::target`).
+    fn picker_lists(&self, id: u16) -> bool {
+        let lists = |person: u16, target: u16, entries: &[menu::Entry]| {
+            entries.iter().any(|entry| match &entry.action {
+                Some(action) => action.caller == id as i16 || action.target == id as i16,
+                None => person == id || target == id,
+            })
+        };
+        self.hud
+            .menu
+            .as_ref()
+            .is_some_and(|m| lists(m.person, m.target, &m.entries))
+            || matches!(&self.listed, Some((person, object, Ok(listing)))
+                if lists(*person, listing.target.unwrap_or(*object), &listing.entries))
     }
 
     /// Handles Escape in Options mode (`cWinOptions::OnKeyDown`,
@@ -1951,6 +2011,16 @@ impl Game {
             self.centre_screen_point_with_pan(at, view_size, smooth);
             return;
         }
+        self.centre_position_with_pan(position, smooth);
+    }
+
+    /// Shows `position`'s floor (0x4a80c7) and, unless it stands off the
+    /// lot's rotated tile bounds (0x4a7af0), brings its screen point on
+    /// that floor to the middle (0x4a7996).
+    pub(super) fn centre_position_with_pan(&mut self, position: [i32; 3], smooth: bool) {
+        let level = position[2];
+        let (w, h) = self.house_viewport_size();
+        let view_size = [w as i32, h as i32];
         if self.view.apply(Move::Floor(level)) {
             self.sync_view();
         }
@@ -2002,18 +2072,8 @@ impl Game {
         view_size: [i32; 2],
         smooth: bool,
     ) {
-        let middle = [view_size[0] / 2, view_size[1] / 2];
         let origin = self.view.camera.origin;
-        let target = [
-            origin[0].saturating_add(middle[0].saturating_sub(at[0])),
-            origin[1].saturating_add(middle[1].saturating_sub(at[1])),
-        ];
-        let ([min_x, max_x], [min_y, max_y]) =
-            scroll_limits(&self.lot_shape, &self.view.camera, view_size);
-        let native_x = target[0].max(min_x).min(max_x).wrapping_add(1) & !3;
-        let clamped_x = native_x.saturating_sub(pick::ORIGIN_COLUMN);
-        let clamped_y = target[1].max(min_y).min(max_y);
-        let goal = [clamped_x, clamped_y];
+        let goal = centred_origin(&self.lot_shape, &self.view.camera, at, view_size);
         if smooth && origin != goal {
             if self.camera_pan.is_some_and(|pan| pan.target_origin == goal) {
                 return;
@@ -2032,4 +2092,27 @@ impl Game {
             self.sync_view();
         }
     }
+}
+
+/// The camera origin that brings screen point `at` (drawn with
+/// `camera`) to the middle of `view_size`, clamped to the original's
+/// scroll limits (`0x4a9fa9`) and x-aligned via `(x + 1) & !3`
+/// (`0x4a81cc`).
+pub(super) fn centred_origin(
+    lot: &sims_render::Lot,
+    camera: &Camera,
+    at: [i32; 2],
+    view_size: [i32; 2],
+) -> [i32; 2] {
+    let middle = [view_size[0] / 2, view_size[1] / 2];
+    let origin = camera.origin;
+    let target = [
+        origin[0].saturating_add(middle[0].saturating_sub(at[0])),
+        origin[1].saturating_add(middle[1].saturating_sub(at[1])),
+    ];
+    let ([min_x, max_x], [min_y, max_y]) = scroll_limits(lot, camera, view_size);
+    let native_x = target[0].max(min_x).min(max_x).wrapping_add(1) & !3;
+    let clamped_x = native_x.saturating_sub(pick::ORIGIN_COLUMN);
+    let clamped_y = target[1].max(min_y).min(max_y);
+    [clamped_x, clamped_y]
 }

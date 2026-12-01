@@ -339,6 +339,13 @@ pub(crate) struct DeferredOfflineSync {
 /// A booted house: its linked code, its catalog and its lot.
 pub struct Lot {
     pub(crate) program: Program,
+    /// Each object deleted outside a lot update, in deletion order: by an
+    /// edit (Buy and Build Mode, their undo and redo, leaving Buy Mode) or
+    /// by a co-op batch's commands and mode change. Each is a `0x87`
+    /// (`0x441009`) the interface hears of ([`Lot::take_removed`]); an
+    /// update's own are in [`Update::ui_effects`]. Neither saved nor
+    /// hashed.
+    pub(crate) removed: Vec<u16>,
     pub(crate) fast: crate::program::ProgramFast,
     pub(crate) catalog: Arc<Catalog>,
     /// The floor and wall catalogs the load renumbered the lot's patterns
@@ -472,6 +479,11 @@ pub struct Lot {
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
+    /// The Options panel's live picture-in-picture check box (options +4,
+    /// `0x4cfe18`), which Special Effect reads at `0x44ab49`. On by
+    /// default; a co-op lot runs with it on whatever this holds, so every
+    /// player's scripts wait the same.
+    pub(crate) live_pip: bool,
     /// Specific `(object_id, tree_id, node)` comparisons where the caller has
     /// established from a recording that the overlapped `code_owner`
     /// (`cObjectModule*`) pointer has a nonzero low 16-bit half
@@ -1869,6 +1881,7 @@ impl Lot {
         let architecture_prices = crate::lifecycle::LotPrices::load(install, &surfaces);
         Ok(Self {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces,
@@ -1915,6 +1928,7 @@ impl Lot {
             coop: None,
             deferred_offline_sync: None,
             move_objects: false,
+            live_pip: true,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
         })
@@ -2118,6 +2132,7 @@ impl Lot {
             nonzero_low_pointer_checks: (coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut frame_errors = Vec::new();
@@ -2292,6 +2307,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2325,6 +2341,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2363,6 +2380,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2399,6 +2417,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2429,6 +2448,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2467,6 +2487,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2520,6 +2541,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2580,6 +2602,7 @@ impl Lot {
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (!self.nonzero_low_pointer_checks.is_empty())
                 .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2665,6 +2688,19 @@ impl Lot {
     /// Whether the Buy Mode `move_objects` cheat override is currently enabled.
     pub fn move_objects(&self) -> bool {
         self.move_objects
+    }
+
+    /// Sets the Options panel's live picture-in-picture check box (options
+    /// +4, `0x4cfe18`) this lot's scripts read (Special Effect, `0x44ab49`).
+    /// It changes how long a Special Effect waits, so a co-op lot ignores it
+    /// and runs with it on.
+    pub fn set_live_pip(&mut self, enabled: bool) {
+        self.live_pip = enabled;
+    }
+
+    /// The live picture-in-picture check box this lot was given.
+    pub fn live_pip(&self) -> bool {
+        self.live_pip
     }
 
     /// Adjusts household funds by signed `delta` directly on the live
@@ -2791,16 +2827,19 @@ impl Lot {
         let previous = self.mode();
         let clearing = previous != PanelMode::Live && mode != previous;
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let release_cursor = cursor
@@ -2903,6 +2942,7 @@ impl Lot {
                 .map_err(OrderError::Refused)?;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         if clearing {
             self.buy_undo.clear();
             self.buy_redo.clear();
@@ -2941,6 +2981,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2982,6 +3023,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -3001,6 +3043,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -3019,6 +3062,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -3045,6 +3089,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let lead = interpreter.lead_object(&self.world, id);
@@ -3120,6 +3165,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3196,16 +3242,19 @@ impl Lot {
     pub fn buy_sell(&mut self, cursor: &BuyCursor) -> Result<bool, OrderError> {
         self.ready()?;
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         if !self.is_live_buy_cursor(cursor) {
@@ -3233,6 +3282,7 @@ impl Lot {
                 .buy_purge_detached(&mut world, &build_redo_detached, &keep)
                 .map_err(OrderError::Refused)?;
             self.world = world;
+            keep_removed(&mut self.removed, &ui_effects);
             self.buy_undo.push(sell_record);
             self.buy_redo.clear();
             self.build_redo.clear();
@@ -3240,6 +3290,7 @@ impl Lot {
             self.redo_order.clear();
         } else {
             self.world = world;
+            keep_removed(&mut self.removed, &ui_effects);
         }
         self.active_buy_cursor = None;
         Ok(true)
@@ -3268,6 +3319,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3303,6 +3355,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3338,6 +3391,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3371,6 +3425,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3404,6 +3459,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3442,6 +3498,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3474,16 +3531,19 @@ impl Lot {
             }));
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3505,6 +3565,7 @@ impl Lot {
             .map_err(OrderError::Refused)?;
         let id = purchase.object;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.buy_undo.push(purchase);
         self.buy_redo.clear();
         self.build_redo.clear();
@@ -3530,22 +3591,30 @@ impl Lot {
     /// so [`Lot::save`] never silently serializes a detached object.
     fn purge_buy_history(&mut self, dropped: &[crate::BuyPurchase], keep: &BTreeSet<u16>) {
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         for purchase in dropped {
             let mut next = self.world.clone();
             match interpreter.buy_purge_detached(&mut next, std::slice::from_ref(purchase), keep) {
-                Ok(()) => self.world = next,
+                Ok(()) => {
+                    self.world = next;
+                    keep_removed(&mut self.removed, &ui_effects);
+                }
                 Err(_) => {
+                    // A purge that failed deleted nothing.
+                    ui_effects.take();
                     if self
                         .world
                         .objects
@@ -3573,16 +3642,19 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3613,6 +3685,7 @@ impl Lot {
                     self.active_buy_cursor = None;
                 }
                 self.world = world;
+                keep_removed(&mut self.removed, &ui_effects);
                 Ok(true)
             }
             Ok(false) => {
@@ -3666,16 +3739,19 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3706,6 +3782,7 @@ impl Lot {
                     self.active_buy_cursor = None;
                 }
                 self.world = world;
+                keep_removed(&mut self.removed, &ui_effects);
                 Ok(true)
             }
             Ok(false) => {
@@ -3725,6 +3802,7 @@ impl Lot {
                         self.active_buy_cursor = None;
                     }
                     self.world = world;
+                    keep_removed(&mut self.removed, &ui_effects);
                 } else {
                     if let Some(snapped) = after_snap {
                         self.world = snapped;
@@ -3770,16 +3848,19 @@ impl Lot {
             return Ok(());
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3803,6 +3884,7 @@ impl Lot {
                 .map_err(OrderError::Refused)?;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         if cursor.is_existing() {
             self.buy_redo.clear();
             self.build_redo.clear();
@@ -3822,16 +3904,19 @@ impl Lot {
             return Ok(());
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3840,6 +3925,7 @@ impl Lot {
             .buy_cancel(&mut world, &live)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.active_buy_cursor = None;
         Ok(())
     }
@@ -3870,6 +3956,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3910,6 +3997,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3940,6 +4028,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3969,6 +4058,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3998,15 +4088,18 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4039,6 +4132,7 @@ impl Lot {
             self.active_buy_cursor = None;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4055,15 +4149,18 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4089,6 +4186,7 @@ impl Lot {
             .buy_purge_detached(&mut world, &build_redo_detached, &keep)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4108,15 +4206,18 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -4142,6 +4243,7 @@ impl Lot {
             .buy_purge_detached(&mut world, &build_redo_detached, &keep)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4177,14 +4279,17 @@ impl Lot {
                     return Ok(false);
                 }
                 let sounds = RefCell::new(Vec::new());
+                let ui_effects = RefCell::new(Vec::new());
                 let interpreter = Interpreter {
                     floor_categories: Some(self.architecture_prices.floor_categories()),
                     sounds: Some(&sounds),
+                    ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),
+                    live_pip: self.coop.is_some() || self.live_pip,
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -4214,6 +4319,7 @@ impl Lot {
                             self.active_buy_cursor = None;
                         }
                         self.world = world;
+                        keep_removed(&mut self.removed, &ui_effects);
                         self.build_redo.push(entry);
                         if let Some(pos) = self
                             .undo_order
@@ -4264,14 +4370,17 @@ impl Lot {
                     return Ok(false);
                 }
                 let sounds = RefCell::new(Vec::new());
+                let ui_effects = RefCell::new(Vec::new());
                 let interpreter = Interpreter {
                     floor_categories: Some(self.architecture_prices.floor_categories()),
                     sounds: Some(&sounds),
+                    ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
                     nonzero_low_pointer_checks: (self.coop.is_none()
                         && !self.nonzero_low_pointer_checks.is_empty())
                     .then_some(&self.nonzero_low_pointer_checks),
+                    live_pip: self.coop.is_some() || self.live_pip,
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -4301,6 +4410,7 @@ impl Lot {
                             self.active_buy_cursor = None;
                         }
                         self.world = world;
+                        keep_removed(&mut self.removed, &ui_effects);
                         self.build_undo.push(entry);
                         if let Some(pos) = self
                             .redo_order
@@ -4474,6 +4584,12 @@ impl Lot {
     }
 
     /// The lot's state.
+    /// Takes each object deleted outside a lot update since the last
+    /// call, in deletion order ([`Lot::removed`]).
+    pub fn take_removed(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.removed)
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -4716,6 +4832,7 @@ impl Lot {
             nonzero_low_pointer_checks: (self.coop.is_none()
                 && !self.nonzero_low_pointer_checks.is_empty())
             .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let _ = interpreter
@@ -4763,6 +4880,21 @@ impl Lot {
     pub fn ticks(&self) -> u32 {
         self.ticks
     }
+}
+
+/// Keeps the deletions an edit's interpreter announced (`0x87`,
+/// [`crate::UiEffectEvent::Removed`]) once the edit commits
+/// ([`Lot::removed`]).
+fn keep_removed(removed: &mut Vec<u16>, effects: &RefCell<Vec<crate::UiEffectEvent>>) {
+    removed.extend(
+        effects
+            .take()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::UiEffectEvent::Removed { object } => Some(object),
+                _ => None,
+            }),
+    );
 }
 
 #[cfg(test)]
@@ -4822,6 +4954,7 @@ mod tests {
         let fast = crate::program::ProgramFast::build(&program, &catalog);
         Lot {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),
@@ -4868,6 +5001,7 @@ mod tests {
             coop: None,
             deferred_offline_sync: None,
             move_objects: false,
+            live_pip: true,
             nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
             deferred_joiners: None,
         }

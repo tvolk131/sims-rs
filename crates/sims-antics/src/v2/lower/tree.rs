@@ -662,7 +662,6 @@ impl<'a> TreeLowerer<'a> {
                     return true;
                 }
                 if !self.inherit_tree
-                    && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
                     && name == "stack_obj"
                     && self.lookup_var("stack_obj").is_none()
                     && self.stack_obj_may_be_self
@@ -672,6 +671,15 @@ impl<'a> TreeLowerer<'a> {
                 false
             }
             V2Expr::Field { base, field, .. } if field == "id" => self.expr_may_alias_self(base),
+            V2Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), V2Expr::Field { field, .. } if field == "data")
+                    && self.eval_const_i16(index).is_ok_and(|k| k == 11) =>
+            {
+                let V2Expr::Field { base: obj, .. } = base.as_ref() else {
+                    unreachable!()
+                };
+                self.expr_may_alias_self(obj)
+            }
             V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if (b == "temp" || b == "local") && self.lookup_var(b).is_none()) =>
             {
                 let V2Expr::Ident(_, b) = base.as_ref() else {
@@ -686,6 +694,17 @@ impl<'a> TreeLowerer<'a> {
                         .any(|s| s.starts_with(&prefix))
                 }
             }
+            V2Expr::Unary {
+                op: V2UnaryOp::AsI16,
+                inner,
+                ..
+            } => self.expr_may_alias_self(inner),
+            V2Expr::If {
+                then_value,
+                else_value,
+                ..
+            } => self.expr_may_alias_self(then_value) || self.expr_may_alias_self(else_value),
+            V2Expr::Match { arms, .. } => arms.iter().any(|a| self.expr_may_alias_self(&a.value)),
             _ => false,
         }
     }
@@ -810,7 +829,7 @@ impl<'a> TreeLowerer<'a> {
             return Ok(());
         }
         let affects_self = match self.tree_ctx {
-            TreeContext::ObjectSelf => mutates_me,
+            TreeContext::ObjectSelf => mutates_me || (mutates_stack && self.stack_obj_may_be_self),
             TreeContext::SimOnObject { .. } => mutates_stack && self.stack_obj_may_be_self,
         };
         if affects_self {
