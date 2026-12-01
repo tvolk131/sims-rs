@@ -728,6 +728,11 @@ impl Game {
             // whole 40 s, as after a press (`0x523825`).
             self.hud.clear_vm_dialog();
         }
+        // Each deletion a command made (a sale) is a `0x87` the interface
+        // takes as one the step made (`0x4f665a`).
+        for &object in &report.command_removals {
+            self.object_removed(object);
+        }
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
             for line in in_order(at, &update.errors, &update.frame_errors) {

@@ -464,6 +464,12 @@ pub struct CoopVmContext {
     /// The identity of each dialog that does not stop the game shown now
     /// ([`NonModalPrompts`]).
     pub non_modal_prompts: NonModalPrompts,
+    /// Every object deleted since [`Lot::apply_coop_batch`] last took them,
+    /// in deletion order ([`CoopVmContext::remove_object`]). The batch keeps
+    /// the ones its commands deleted for
+    /// [`CoopBatchReport::command_removals`] and drops the rest, whose `0x87`
+    /// reaches the UI through [`Update::ui_effects`]. It is not hashed.
+    pub(crate) removals: Vec<u16>,
 }
 
 /// The identity of each dialog that does not stop the game shown in co-op,
@@ -541,6 +547,7 @@ impl CoopVmContext {
             play_mode: false,
             active_player_override: None,
             non_modal_prompts: NonModalPrompts::default(),
+            removals: Vec::new(),
         }
     }
 
@@ -579,6 +586,7 @@ impl CoopVmContext {
     /// Removes a deleted object/Sim from `activity_owners` and clears any
     /// player selection pointing to it.
     pub fn remove_object(&mut self, id: u16) {
+        self.removals.push(id);
         self.activity_owners.remove(&id);
         self.session.apply_script_selection_change(id, None);
     }
@@ -816,6 +824,10 @@ pub struct CoopBatchReport {
     /// Any player selections altered by scripts (including immediate at-once /
     /// cancel callbacks and end-of-update reselection) during this batch.
     pub script_selection_changes: Vec<(PlayerId, Option<u16>)>,
+    /// Each object this batch's commands deleted (a Buy Mode sale, say), in
+    /// batch order. Each is a `0x87` (`0x441009`) the UI handles as
+    /// [`crate::UiEffectEvent::Removed`], before `update`'s own.
+    pub command_removals: Vec<u16>,
     /// Deterministic VM world hash after this batch (pass to
     /// `LockstepNode::report_local_tick`).
     pub world_hash: [u8; 32],
@@ -1545,7 +1557,9 @@ impl Lot {
 
         let mut command_results = Vec::with_capacity(batch.commands.len());
         let mut script_changes: BTreeMap<PlayerId, Option<u16>> = BTreeMap::new();
+        let mut command_removals = Vec::new();
 
+        ctx.removals.clear();
         for item in &batch.commands {
             let stamped = &item.stamped;
             let status = self.execute_single_coop_command(
@@ -1555,6 +1569,7 @@ impl Lot {
                 &mut running_session,
                 &mut script_changes,
             );
+            command_removals.append(&mut ctx.removals);
             command_results.push((stamped.clone(), status));
         }
 
@@ -1739,6 +1754,9 @@ impl Lot {
         let script_selection_changes: Vec<(PlayerId, Option<u16>)> =
             script_changes.into_iter().collect();
 
+        // The step's deletions reach the UI through `update.ui_effects`.
+        ctx.removals.clear();
+
         // Install `ctx` briefly so `coop_world_hash` includes all `ctx` metadata.
         self.coop = Some(ctx.clone());
         let world_hash = self.coop_world_hash();
@@ -1753,6 +1771,7 @@ impl Lot {
             opened_special_panel,
             command_results,
             script_selection_changes,
+            command_removals,
             world_hash,
             state_fingerprint,
         })

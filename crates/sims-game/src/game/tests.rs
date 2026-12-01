@@ -28,6 +28,7 @@ fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
             entries: entries.clone(),
             sounds: Vec::new(),
             unchecked: None,
+            target: None,
         }),
     ));
     assert_eq!(game.pointed_person(), Some(target));
@@ -111,7 +112,7 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
         attenuation: 0.0,
         flags: 0,
     };
-    let listing = |entries: Vec<menu::Entry>| {
+    let listing = |entries: Vec<menu::Entry>, fallback_target: Option<u16>| {
         Some((
             person,
             target,
@@ -119,6 +120,7 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
                 entries,
                 sounds: Vec::new(),
                 unchecked: None,
+                target: fallback_target,
             }),
         ))
     };
@@ -127,7 +129,7 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
         label: "Talk".into(),
         action: Some(action),
     }];
-    game.listed = listing(named.clone());
+    game.listed = listing(named.clone(), None);
     game.reached = Some(target);
     game.keep_ui_effects(removed(target));
     assert!(
@@ -138,12 +140,102 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
     assert!(game.listed.is_none());
     assert_eq!(game.reached, None);
 
+    // The fallback's entries go to the object its orders are queued on
+    // (`menu::target`), which need not be the one listed: the listing, and
+    // the menu it opens, name that one.
+    game.listed = listing(fallback.clone(), Some(third));
+    game.reached = Some(target);
+    game.keep_ui_effects(removed(target));
+    assert!(game.listed.is_some());
+    game.keep_ui_effects(removed(third));
+    assert!(game.listed.is_none());
+    let mut menu = Menu::new(
+        person,
+        target,
+        fallback.clone(),
+        [400, 200],
+        &game.hud.art,
+        game.view.size,
+    );
+    menu.target = third;
+    game.hud.menu = Some(menu);
+    game.keep_ui_effects(removed(target));
+    assert!(game.hud.menu.is_some());
+    game.keep_ui_effects(removed(third));
+    assert!(game.hud.menu.is_none());
+
     // A listing with nothing to offer names nothing (0x48e1b8).
-    game.listed = listing(Vec::new());
+    game.listed = listing(Vec::new(), None);
     game.reached = Some(target);
     game.keep_ui_effects(removed(target));
     assert!(game.listed.is_some());
     assert_eq!(game.reached, Some(target));
+}
+
+/// A co-op command's deletion (a sale) is a 0x87 too: the batch reports
+/// it ([`sims_vm::coop::CoopBatchReport::command_removals`], whose sale is
+/// `integration::coop` in sims-vm), and every peer's interface takes it as
+/// one the step made, closing a pie menu that names the object.
+#[test]
+fn a_coop_command_deletion_closes_the_pie_menu_that_names_it() {
+    use sims_net::{Command, PlayerMode, SessionConfig, SessionState, StampedCommand, TickBatch};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let object = game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.person.is_none())
+        .map(|(&id, _)| id)
+        .expect("an object");
+    let mut session = SessionState::new("Host", None, SessionConfig::default());
+    game.lot.sync_initial_coop_session(&mut session);
+    game.lot
+        .attach_coop_context(sims_vm::CoopVmContext::new(session))
+        .expect("attach co-op");
+    let session = game.lot.coop().expect("co-op").session.clone();
+    let tick = session.current_tick.next();
+    let batch = TickBatch {
+        epoch: session.epoch,
+        tick,
+        commands: vec![StampedCommand {
+            tick,
+            sequence: 0,
+            issuer: session.host_id,
+            command: Command::SetMode {
+                mode: PlayerMode::Buy,
+            },
+        }],
+        pacing_hint_ms: 0,
+        host_fingerprint: None,
+    };
+    let mut report = game.lot.apply_coop_tick_batch(&batch).expect("batch");
+    assert!(report.command_removals.is_empty());
+
+    let open = |game: &mut Game| {
+        game.hud.menu = Some(Menu::new(
+            person,
+            object,
+            vec![menu::Entry {
+                menu: 0,
+                label: "Talk".into(),
+                action: None,
+            }],
+            [400, 200],
+            &game.hud.art,
+            game.view.size,
+        ));
+    };
+    open(&mut game);
+    game.apply_coop_batch_side_effects(&report);
+    assert!(game.hud.menu.is_some());
+    report.command_removals = vec![object];
+    game.apply_coop_batch_side_effects(&report);
+    assert!(game.hud.menu.is_none());
 }
 
 #[test]
@@ -1969,6 +2061,7 @@ fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
                     }],
                     sounds: Vec::new(),
                     unchecked: None,
+                    target: None,
                 }),
             ));
             assert_eq!(game.pointed(), Some(other));

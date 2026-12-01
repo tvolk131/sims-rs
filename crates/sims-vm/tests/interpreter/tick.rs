@@ -1405,6 +1405,42 @@ fn deleting_the_object_under_the_scheduler_cursor_moves_the_cursor_on() {
     assert_eq!(third.ticked.first(), Some(&LAMP));
 }
 
+/// The original's cursor is a dword: deleting the last possible ID under
+/// it makes it 32768, past every ID, so the next pass ends at once, even
+/// when a new object has taken the ID meanwhile.
+#[test]
+fn deleting_the_last_id_under_the_scheduler_cursor_ends_the_next_pass() {
+    const LAST: u16 = i16::MAX as u16;
+    let mut fx = returning_lamp();
+    let mut play = Play::default();
+    play_update(&mut fx, &mut play);
+    // The lamp, whose tick faults, goes, and an object with the last ID
+    // comes.
+    for id in [LAMP, LAST] {
+        let object = match id {
+            LAMP => fx.lamp_mut(),
+            _ => fx.add_object(id),
+        };
+        object.data[2] = 0;
+        object.slots.truncate(1);
+        object.position = [-16, -16, 1];
+    }
+    let vm = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.delete(&mut fx.world, LAMP).unwrap();
+    // As a play-mode stop on it would leave the cursor.
+    fx.world.scheduler_cursor = LAST as i16;
+    vm.delete(&mut fx.world, LAST).unwrap();
+    assert_eq!(fx.world.scheduler_cursor, i16::MIN);
+    fx.add_object(LAST).registry_word = Some(0x0001_ffff);
+    fx.thread(LAST, 4096, &[0]);
+    let next = play_update(&mut fx, &mut play);
+    assert!(next.ticked.is_empty(), "{:?}", next.ticked);
+    assert!(next.errors.is_empty(), "{:?}", next.errors);
+    assert_eq!(fx.world.scheduler_cursor, 0);
+    let after = play_update(&mut fx, &mut play);
+    assert_eq!(after.ticked, vec![SIM, LAST]);
+}
+
 /// A fault in the rest of a person's tick after one caught in its thread
 /// is noted with it, and the person is dealt with once.
 #[test]
@@ -2617,6 +2653,12 @@ fn play_mode_force_removes_faulting_multipart_group_and_preserves_indicators() {
     assert!(fx.world.objects.contains_key(&383));
     assert_eq!(fx.world.indicators[0], 383);
     assert_eq!(fx.world.objects[&383].data[2], 0);
+    // Each object the recovery deleted is a deletion the interface hears
+    // of (0x87), once, and the indicator it kept is not.
+    assert_eq!(
+        u1.ui_effects,
+        [LAMP, 90, 91].map(|object| UiEffectEvent::Removed { object })
+    );
     // Next tick runs cleanly.
     let u2 = play_update(&mut fx, &mut play);
     assert!(u2.full && u2.errors.is_empty());

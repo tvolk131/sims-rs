@@ -894,6 +894,13 @@ impl Interpreter<'_> {
         let mut people_to_recover = BTreeSet::new();
         for &victim in &to_remove {
             let victim_i16 = victim as i16;
+            // Each victim still here is a deletion the interface hears of,
+            // as from `delete_one` (0x87). The scheduler's cursor needs no
+            // move: the end of an update follows a whole pass, which leaves
+            // it at 0 (0x46d678).
+            if world.objects.contains_key(&victim) {
+                self.emit_ui_effect(crate::UiEffectEvent::Removed { object: victim });
+            }
             let (old_tile, was_selected, is_portal) = match world.objects.get(&victim) {
                 Some(obj) => (
                     World::tile(obj.position),

@@ -85,6 +85,10 @@ pub struct Listing {
     /// Why the simulation could not list the menu, when the entries are
     /// every entry of the table instead (see `every_entry`).
     pub unchecked: Option<String>,
+    /// The object the fallback's entries would be queued on (`target`),
+    /// which the simulation's own entries name in their actions; None for
+    /// those.
+    pub target: Option<u16>,
 }
 
 /// What the pie menu offers `person` on `object`: the simulation's
@@ -104,11 +108,13 @@ pub fn entries(
             entries: named(lot, assets, menu.entries)?,
             sounds: menu.sounds,
             unchecked: None,
+            target: None,
         }),
         Err(OrderError::Refused(fault)) if unported(&fault.trap) => Ok(Listing {
             entries: every_entry(lot, assets, object)?,
             sounds: Vec::new(),
             unchecked: Some(fault.to_string()),
+            target: Some(target(lot, object)?),
         }),
         Err(e) => Err(e.to_string()),
     }
@@ -128,11 +134,13 @@ pub fn coop_entries(
             entries: named(lot, assets, menu.entries)?,
             sounds: menu.sounds,
             unchecked: None,
+            target: None,
         }),
         Err(OrderError::Refused(fault)) if unported(&fault.trap) => Ok(Listing {
             entries: every_entry(lot, assets, object)?,
             sounds: Vec::new(),
             unchecked: Some(fault.to_string()),
+            target: Some(target(lot, object)?),
         }),
         Err(e) => Err(e.to_string()),
     }
@@ -415,6 +423,9 @@ fn labels(assets: &Assets, resource: usize, id: u16) -> Option<StringTable> {
 pub struct Menu {
     pub person: u16,
     pub object: u16,
+    /// The object the entries without an action go to (the fallback's
+    /// `Listing::target`), `object` unless set.
+    pub target: u16,
     pub entries: Vec<Entry>,
     pie: Pie,
     /// The pie's menus as last laid out, the first menu first.
@@ -507,6 +518,7 @@ impl Menu {
         let mut menu = Self {
             person,
             object,
+            target: object,
             entries,
             pie,
             layouts: Vec::new(),

@@ -1444,7 +1444,8 @@ impl Game {
                 } else {
                     self.note = why.map(|why| format!("Every entry is shown, as {why}"));
                     self.highlighted = None;
-                    let menu = if self.pie_animations_active() {
+                    let target = listing.target.unwrap_or(object);
+                    let mut menu = if self.pie_animations_active() {
                         Menu::new_animated(
                             person,
                             object,
@@ -1468,6 +1469,7 @@ impl Game {
                     // after any on-screen clamp warp (0x5ebab2) and updates
                     // hit state (0x5ebd29), so the opening frame aims the head
                     // at the press or warped center rather than a stale hover.
+                    menu.target = target;
                     let effective = menu.pending_pointer().unwrap_or(point);
                     self.pointer = Some(effective);
                     self.hud.set_pointer(effective);
@@ -1542,20 +1544,20 @@ impl Game {
     /// Whether the menu the live mode's picker listed, open or not, has
     /// an entry whose caller or target is `id` (0x48e1b6..0x48e1c4). An
     /// entry of the fallback listing, which has no action, is the menu's
-    /// person's on its object.
+    /// person's on the object its orders are queued on (`menu::target`).
     fn picker_lists(&self, id: u16) -> bool {
-        let lists = |person: u16, object: u16, entries: &[menu::Entry]| {
+        let lists = |person: u16, target: u16, entries: &[menu::Entry]| {
             entries.iter().any(|entry| match &entry.action {
                 Some(action) => action.caller == id as i16 || action.target == id as i16,
-                None => person == id || object == id,
+                None => person == id || target == id,
             })
         };
         self.hud
             .menu
             .as_ref()
-            .is_some_and(|m| lists(m.person, m.object, &m.entries))
+            .is_some_and(|m| lists(m.person, m.target, &m.entries))
             || matches!(&self.listed, Some((person, object, Ok(listing)))
-                if lists(*person, *object, &listing.entries))
+                if lists(*person, listing.target.unwrap_or(*object), &listing.entries))
     }
 
     /// Handles Escape in Options mode (`cWinOptions::OnKeyDown`,
