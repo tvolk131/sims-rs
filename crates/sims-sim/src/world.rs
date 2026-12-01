@@ -1386,6 +1386,15 @@ pub struct Whereabouts {
 pub const FULL_SIZE: i16 = 64;
 
 impl World {
+    /// Forgets that person `id`'s data word `word` holds an unknown value.
+    /// Looks first, so a word that was never unknown leaves the shared
+    /// routing state alone rather than copying it ([`CowBox`]).
+    pub fn forget_unknown_word(&mut self, id: u16, word: usize) {
+        if self.routing.unknown_words.contains(&(id, word)) {
+            self.routing.unknown_words.remove(&(id, word));
+        }
+    }
+
     /// Drops [`World::trip_request_tail`] when `object`, the caller of the
     /// pending [`World::trip_request`], now holds fewer than its depth of
     /// frames: the frame that asked has left the stack, and whatever frame

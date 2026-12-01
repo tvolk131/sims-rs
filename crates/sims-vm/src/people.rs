@@ -776,8 +776,8 @@ pub(crate) fn read_appearance_if_stale(
             *w = 0;
         }
     }
-    world.routing.unknown_words.remove(&(id, 22));
-    world.routing.unknown_words.remove(&(id, 23));
+    world.forget_unknown_word(id, 22);
+    world.forget_unknown_word(id, 23);
 
     // 3. 0x588930 -> 0x58a178(0): dress BEFORE reloading profile words.
     crate::outfits::dress_person(catalog, program, world, id, false)?;

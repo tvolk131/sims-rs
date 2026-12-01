@@ -1622,7 +1622,7 @@ pub(crate) fn dress_person(
         {
             *slot = 0;
         }
-        world.routing.unknown_words.remove(&(person_id, BODY_SUIT));
+        world.forget_unknown_word(person_id, BODY_SUIT);
         0
     } else {
         raw_suit
@@ -1635,6 +1635,17 @@ pub(crate) fn dress_person(
         i32::from(hand_right_word),
     ];
 
+    // A dressed person whose words have not changed exits below untouched;
+    // finding that out without taking the outfit leaves an outfit a
+    // rollback snapshot shares where it is rather than copying it.
+    if !force
+        && world
+            .person_outfits
+            .get(&person_id)
+            .is_some_and(|o| o.initialized && o.last_dressed == dress_key)
+    {
+        return Ok(());
+    }
     let mut outfit = world.person_outfits.remove(&person_id).unwrap_or_default();
     outfit.initialized = true;
 
@@ -1871,8 +1882,8 @@ pub(crate) fn dress_person(
                         *w = 0;
                     }
                 }
-                world.routing.unknown_words.remove(&(person_id, HAND_LEFT));
-                world.routing.unknown_words.remove(&(person_id, HAND_RIGHT));
+                world.forget_unknown_word(person_id, HAND_LEFT);
+                world.forget_unknown_word(person_id, HAND_RIGHT);
                 // 0x58c5d9, 0x58c5f0: variant 3 binds `nohandl` and `nohandr`
                 // BEFORE `0x409315` / `0x40e5ce` / `0x40e9b2` at `0x58c76f`.
                 if variant == 3 {

@@ -909,7 +909,7 @@ impl Machine<'_, '_> {
             // 0x45810c → 0x4eb0eb → 0x4e895e); 77 and 81 notify indicators
             // (presentation only).
             Cell::Person(id, i) => {
-                world.routing.unknown_words.remove(&(id, i));
+                world.forget_unknown_word(id, i);
                 object_mut(world, id)?
                     .person
                     .as_mut()

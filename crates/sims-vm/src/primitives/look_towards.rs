@@ -79,7 +79,7 @@ impl Machine<'_, '_> {
                     .ok_or_else(|| Trap::invalid("person data too short for the head".into()))?;
                 slots.copy_from_slice(&words);
                 for index in HEAD_TARGET..HEAD_TARGET + words.len() {
-                    self.world.routing.unknown_words.remove(&(me, index));
+                    self.world.forget_unknown_word(me, index);
                 }
                 Ok(Flow::Branch(true))
             }

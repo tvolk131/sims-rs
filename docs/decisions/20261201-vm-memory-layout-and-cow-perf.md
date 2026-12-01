@@ -6,7 +6,7 @@
 - **Scope:**
   - `crates/sims-formats/src/{inline_words.rs, saved_objects.rs, lib.rs}`
   - `crates/sims-sim/src/{world.rs, cow.rs}` and every construction site of `Object`, `Frame` and `World` across the workspace (mechanical)
-  - `crates/sims-vm/src/{interpreter.rs, lifecycle.rs, travel.rs, coop.rs, boot/save.rs, autonomy.rs, outfits.rs, objects.rs, people.rs, animator.rs, frame.rs, primitives/{animate.rs, set_to_next.rs}}`
+  - `crates/sims-vm/src/{interpreter.rs, lifecycle.rs, travel.rs, coop.rs, boot/save.rs, autonomy.rs, outfits.rs, objects.rs, people.rs, animator.rs, frame.rs, primitives/{animate.rs, reach.rs, set_to_next.rs}}` and the eleven sites that clear a person word's unknown marker (`World::forget_unknown_word`)
   - `crates/sims-sim/tests/integration/layout.rs` (new), `crates/sims-vm/tests/integration/perf_asks.rs`, `crates/sims-game/src/game/tests.rs` (benches)
 - **Follows:** `20261121-vm-tick-and-two-tier-lot-cache-perf.md`, `20261122-perf-part4-vm-routing-and-storage.md` and the PR #599 interactive-tick work (the `Rollback` snapshot and `Arc<LibraryData>`).
 
@@ -29,7 +29,7 @@ serde writes `Box<T>` as `T`, so the encoding is unchanged. Readers use `as_dere
 
 The new `sims_formats::inline_words::InlineWords` keeps up to 8 `i16`s inline (`len: u8` + `[i16; 8]`) and moves them to a `Vec<i16>` past that. It is 100% safe Rust: an enum of the two representations, never uninitialised memory. It dereferences to `[i16]`, compares and prints (`Debug`) as the slice, and offers the `Vec` operations the VM uses: `push`, `pop`, `resize`, `truncate`, `insert`, `remove`, `extend_from_slice`, `FromIterator`, `Extend` and conversions both ways.
 
-`Object.temps` and `Frame.{parameters, locals}` use it. Temps are always 8 words in a real lot; a frame almost never has more than 8 parameters or locals. `Machine::call`, `enter_as` and `enter_on` now build the arguments straight into an `InlineWords` and the locals with `InlineWords::from_elem`, so pushing a frame no longer allocates.
+`Object.temps` and `Frame.{parameters, locals}` use it. Temps are always 8 words in a real lot; a frame almost never has more than 8 parameters or locals. `Machine::call`, `enter_as` and `enter_on` now build the arguments straight into an `InlineWords` and the locals with `InlineWords::from_elem`. Pushing a frame with at most 8 parameters and 8 locals no longer allocates for them; a ninth word still spills to the heap, and the object's stack and frame-storage vectors still grow as before.
 
 **Trade-off.** `InlineWords` is 32 bytes against a `Vec`'s 24: the enum cannot use `Vec`'s capacity niche, because the 17-byte inline variant does not fit in the 16 bytes beside it. So `Frame` grows from 64 to 80 bytes and `Object` carries 8 more bytes. That costs a few bytes of `memcpy` against two heap allocations and two frees per frame. A 7-word inline buffer would fit in 24 bytes, but temps are 8 words, so every object would spill.
 
@@ -118,7 +118,7 @@ What the numbers say:
 
 - **The snapshot is now nearly free.** An interactive tick's `World` clone falls from tens of microseconds to under a microsecond on both lots. After the change, the most expensive fields left are plain ones: `changed_types` (0.3 µs) and `person_ticks` (0.2 µs).
 - **Interactive lot 5 costs about 1.6× headless instead of 2×.** The remaining gap is the per-object rollback (residuals). Lot 21's interactive tick drops by about 7%, from 1.4× headless to 1.3×; its cost is dominated by its own simulation.
-- **Headless ticks are unchanged within noise.** The larger `Frame` (80 B) costs nothing measurable, because pushing a frame no longer allocates.
+- **Headless ticks are unchanged within noise.** The larger `Frame` (80 B) costs nothing measurable, because a frame's parameters and locals no longer allocate.
 - **Cached entry and PiP are unchanged within noise.** An earlier single run that showed cached entry about 9 ms faster did not hold up when the two builds alternated. The index `Arc` saves its 1.6 ms only for a neighborhood without character files.
 
 Bench and scenario hashes are identical in every run (Decision 5).
@@ -132,11 +132,18 @@ Review round 1 (cross-model, read-only) found no P0 or P1 problems. Its P2 findi
 - **Set To Next mode 4 copied the instance lists on every walk.** It used `entry`, which takes the shared map `&mut`. It now looks the list up first and inserts only when the list is missing.
 - **The layout bench could spin forever** if a step failed for any reason other than a dialog. It now panics the way the tick bench does.
 
+Review round 2 found no P0 or P1 problems either. Its findings were fixed in this PR too:
+
+- **An outfit that was already dressed was taken out and put back.** `remove` copied the shared outfit and `set` allocated it a new entry, only for the unchanged-dress check to return at once. Now the check reads the outfit in place first, and only an outfit that will change is taken.
+- **Clearing a person word's unknown marker copied the routing state.** Every write to a person data word, and ten other places, removed the word from `routing.unknown_words` through `&mut`, which copies the shared routing state even when the word was never marked. The new `World::forget_unknown_word` checks first and is used at all eleven sites.
+- **Reach put its animator back with `insert`**, which copies the displaced one; it uses `set` now.
+- **This ADR claimed that pushing a frame never allocates.** It now says what is true: parameters and locals no longer allocate up to 8 words each.
+
 Left open:
 
 - **No end-to-end save or co-op encoding baseline from the parent commit.** Review round 1 noted that the byte-identity proof is per type (Decision 5) plus the unchanged world hashes, which cover `World`'s postcard encoding and so every object and frame. `Saved` and the co-op snapshot view are not compared byte for byte against bytes written before this change. The save and co-op round-trip suites pass unchanged, and every changed field type is proved against its old encoding, so a difference would need a field whose type was not changed to encode differently. A golden-bytes save fixture from the parent commit would close this.
 - **The install index is still copied once per cached entry with character files** (1.6 ms, Decision 6).
 - **The interactive tick still costs more than the headless one.** What remains in the profile is per-object rollback bookkeeping (`Rollback::count_down` / `CowMap::get_mut_sharing`, about 4% of an interactive tick), copying the objects a tick writes to (`Arc::make_mut` on `Object`, about 2.3%), and dropping the snapshot (about 4%). Shrinking those means tracking writes per field rather than per object, which is a larger design change.
-- **Other `&mut`-for-reading paths on shared fields.** Decision 4's trade-off still applies wherever code takes a shared field `&mut` and then only reads it. The review found and fixed the three on per-tick paths; the rest run at load or on rare events.
+- **Other `&mut`-for-reading paths on shared fields.** Decision 4's trade-off still applies wherever code takes a shared field `&mut` and then only reads it. The two review rounds found and fixed the ones on per-tick paths; the rest run at load or on rare events.
 - **`InlineWords` is 8 bytes larger than a `Vec`** (Decision 2).
 - **PiP copies its 160 KB picture once a frame** for the chrome (Decision 7). It is below the bench's noise, so it was left alone.

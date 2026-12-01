@@ -1207,7 +1207,7 @@ impl Interpreter<'_> {
         match chosen.word_e {
             Some(word) => {
                 set_person_word(world, person, WORD_37, word).map_err(fail)?;
-                world.routing.unknown_words.remove(&(person, WORD_37));
+                world.forget_unknown_word(person, WORD_37);
             }
             None => {
                 set_person_word(world, person, WORD_37, 0).map_err(fail)?;

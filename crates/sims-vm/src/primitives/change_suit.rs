@@ -108,7 +108,7 @@ impl Machine<'_, '_> {
                 .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))? = value;
         }
         for i in [VARIANT, SUIT] {
-            self.world.routing.unknown_words.remove(&(me, i));
+            self.world.forget_unknown_word(me, i);
         }
         Ok(())
     }

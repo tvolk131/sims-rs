@@ -248,7 +248,7 @@ impl Machine<'_, '_> {
         *words
             .get_mut(PICKUP_WORD)
             .ok_or_else(|| Trap::invalid(format!("person data has no word {PICKUP_WORD}")))? = 0;
-        self.world.routing.unknown_words.remove(&(me, PICKUP_WORD));
+        self.world.forget_unknown_word(me, PICKUP_WORD);
         Ok(())
     }
 
