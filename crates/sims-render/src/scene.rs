@@ -10,7 +10,7 @@ use crate::canvas::{
 use crate::caps::{self, Cap, Corners, Line, solid};
 use crate::cutaway::{self, Mask};
 use crate::depth::{Anchor, Depth};
-use crate::grass::{self, Grass};
+use crate::grass::{self, Grass, TerrainDetail};
 use crate::light::Light;
 use crate::lot::{self, Lot, WallCell};
 use crate::pools::{self, Pools};
@@ -71,6 +71,8 @@ pub struct RenderOptions {
     /// Render dynamic lamp pools on floors and walls (`[0x6f018a]` at
     /// `0x4c7c1a` and `0x4c835c`); base room shading always applies.
     pub lighting: bool,
+    /// The grass blades (Options → Terrain Detail, [`TerrainDetail`]).
+    pub terrain_detail: TerrainDetail,
 }
 
 impl Default for RenderOptions {
@@ -78,6 +80,7 @@ impl Default for RenderOptions {
         Self {
             shadows: true,
             lighting: true,
+            terrain_detail: TerrainDetail::High,
         }
     }
 }
@@ -259,7 +262,7 @@ pub fn draw_lot_with_band_count(
     canvas: &mut Canvas,
     bands: usize,
 ) -> Stats {
-    let grass = Grass::new(lot, camera);
+    let grass = Grass::with_detail(lot, camera, options.terrain_detail);
     let held = holds_person(world);
     paint_with_precomputed(
         world,
@@ -1008,7 +1011,7 @@ fn paint_highlighted(
     pass: Pass,
     highlights: &Highlights,
 ) -> Stats {
-    let grass = Grass::new(lot, camera);
+    let grass = Grass::with_detail(lot, camera, options.terrain_detail);
     let held = if pass == Pass::All {
         BTreeSet::new()
     } else {

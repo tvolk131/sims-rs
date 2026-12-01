@@ -168,6 +168,8 @@ impl Game {
         }
         self.pace.restart();
         if !self.open_pack_mode {
+            // The restored world's people are models built anew.
+            self.people.models_rebuilt();
             self.people.refresh(world);
         }
         match sims_render::Lot::from_world(world) {
@@ -678,8 +680,17 @@ impl Game {
             | Command::InventoryPage(_)
             | Command::SelectInventoryItem(_)
             | Command::Help(_)
-            | Command::SetDetail { .. }
             | Command::SetVolume { .. } => Outcome::redraw(),
+            // The Character Detail radio runs its setter on every press,
+            // the level it shows or not (0x5162cd -> 0x4e6085).
+            Command::SetDetail {
+                radio: sims_ui::command::OptionsRadio::CharacterDetail,
+                ..
+            } => {
+                self.apply_character_detail();
+                Outcome::redraw()
+            }
+            Command::SetDetail { .. } => Outcome::redraw(),
         }
     }
 
