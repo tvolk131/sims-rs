@@ -15886,12 +15886,16 @@ fn escape_cancels_build_drag_and_tool_help_balloon_and_delete_clears_build_selec
 }
 
 #[test]
-fn rotate_held_preserves_buy_facing_for_repeat_placement() {
+fn rotate_held_rotates_object_without_overwriting_uncommitted_buy_facing() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
     let _ = game.render();
 
+    // Native `0x486cb8` rotates the held object in place without overwriting
+    // the Hand Tool's stored facing (`tool[0x10]`, updated only on commit at
+    // `0x486af6`). Verify clockwise and counter-clockwise rotation steps update
+    // `data[1]` and leave `buy_facing` unchanged until commit.
     let ((target_id, _), _) = find_two_pickable_objects(&mut game);
     let saved = game.save().expect("save");
     let mut world = saved.world().clone();
@@ -15902,75 +15906,31 @@ fn rotate_held_preserves_buy_facing_for_repeat_placement() {
     game.lot.set_move_objects(true);
 
     game.set_mode(Mode::Buy);
+    let stored_before = game.buy_facing;
     let cursor = game
         .lot
         .buy_pick_up(target_id)
         .expect("pick up")
         .expect("buy cursor");
     game.buy_cursor = Some(cursor);
+
     assert!(game.rotate_held(true));
-    let after_facing = game.lot.world().objects[&target_id].data[1];
-    assert_eq!(after_facing, (before_facing + 2).rem_euclid(8));
     assert_eq!(
-        game.buy_facing,
-        Some(after_facing),
-        "keyboard rotation (`0x486cb8 -> 0x486df7`) must update stored Buy tool facing"
-    );
-
-    // Ensure the rotated facing differs from `default_buy_direction` before
-    // cancelling, so the preservation vs reset checks below are non-vacuous.
-    let default_dir = sims_vm::default_buy_direction(game.view.camera.rotation);
-    if after_facing == default_dir {
-        assert!(game.rotate_held(true));
-    }
-    let preserved_facing = game.buy_facing.expect("rotated buy_facing");
-    assert_ne!(preserved_facing, default_dir);
-
-    // Arm a second purchase of the same catalog GUID and hover into the house
-    // view: `hover_buy` (`0x487d3d -> 0x486f5a`) must keep the rotated
-    // `buy_facing` (not reset it to `default_buy_direction`), while switching
-    // to a different catalog GUID resets `buy_facing` to `default_buy_direction`.
-    assert!(game.cancel_buy());
-    let funds = sims_vm::available_funds(game.lot.world());
-    let catalog_guids: Vec<u32> = game
-        .hud
-        .ensure_buy_catalog(&game.assets)
-        .items_for_zone(sims_ui::buy::BuyZone::Residential)
-        .into_iter()
-        .filter(|item| item.price <= funds)
-        .map(|item| item.guid)
-        .collect();
-    assert!(
-        catalog_guids.len() >= 2,
-        "at least two affordable Buy items"
-    );
-
-    let first_guid = catalog_guids[0];
-    let other_guid = catalog_guids[1];
-    game.buy_last_guid = Some(first_guid);
-    game.buy_selected = Some(first_guid);
-    game.buy_in_house = false;
-    game.hover([400, 220]);
-    assert!(
-        game.buy_cursor().is_some(),
-        "second catalog preview spawned on house entry"
+        game.lot.world().objects[&target_id].data[1],
+        (before_facing + 2).rem_euclid(8)
     );
     assert_eq!(
-        game.buy_facing,
-        Some(preserved_facing),
-        "re-entering house view with the same GUID must preserve rotated Buy facing"
+        game.buy_facing, stored_before,
+        "uncommitted keyboard rotation (`0x486cb8`) must not overwrite stored Buy facing"
     );
 
-    assert!(game.cancel_buy());
-    game.buy_selected = Some(other_guid);
-    game.buy_in_house = false;
-    game.hover([400, 220]);
-    assert!(game.buy_cursor().is_some());
+    assert!(game.rotate_held(false));
     assert_eq!(
-        game.buy_facing,
-        Some(default_dir),
-        "switching to a different catalog GUID must reset Buy facing to default_buy_direction"
+        game.lot.world().objects[&target_id].data[1],
+        before_facing,
+        "counter-clockwise rotation must return to the original facing"
     );
+    assert_eq!(game.buy_facing, stored_before);
 }
 
 #[test]

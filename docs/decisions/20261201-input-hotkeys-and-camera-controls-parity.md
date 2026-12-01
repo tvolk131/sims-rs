@@ -22,8 +22,8 @@ All addresses below were verified directly against Complete Collection 1.91 (`Si
 | `` ` `` / `~` / `p` / `P` | `0x4d0f8d..0x4d0fb3` → `0x4d1280` → `0x53b92b(0)` → `0x53a56b` | Toggle pause (`0x4cee4a`) | Wired (`LotHotkey::TogglePause`, physical `Backquote` + char) |
 | `z` / `Z` | `0x4d0fa8` → `0x4d11b5` → `0x50193f` (Build) / `0x507db9` (Buy) | Previous Buy/Build catalog page | Wired (`LotHotkey::CatalogPage(-1)`) |
 | `x` / `X` | `0x4d0f9f` → `0x4d1224` → `0x50196e` (Build) / `0x507de8` (Buy) | Next Buy/Build catalog page | Wired (`LotHotkey::CatalogPage(1)`) |
-| `,` / `<` | Tool `OnChar` (`0x4d0fc3` → `0x486b9e` → `0x486cb8`) else `0x4d0fde` → `0x4ced90(1)` | Rotate held object CCW (storing facing at `0x486df7`), else rotate camera CCW | **Fixed:** `Game::rotate_held` now persists rotated `buy_facing` in single-player to match `0x486df7` and co-op (`[` also aliased) |
-| `.` / `>` | Tool `OnChar` (`0x4d0fc3` → `0x486b9e` → `0x486ca2`) else `0x4d0fe3` → `0x4cedac(1)` | Rotate held object CW (storing facing at `0x486df7`), else rotate camera CW | **Fixed:** `Game::rotate_held` persists `buy_facing` (`]` also aliased) |
+| `,` / `<` | Tool `OnChar` (`0x4d0fc3` → `0x486b9e` → `0x486cb8`) else `0x4d0fde` → `0x4ced90(1)` | Rotate held object CCW (leaving stored commit facing `tool[0x10]` unchanged until commit at `0x486af6`), else rotate camera CCW | Wired (`Game::rotate_held` / `Move::Rotate(false)`; `[` also aliased; isolated in Camera Mode so `,` rotates camera) |
+| `.` / `>` | Tool `OnChar` (`0x4d0fc3` → `0x486b9e` → `0x486ca2`) else `0x4d0fe3` → `0x4cedac(1)` | Rotate held object CW (leaving stored commit facing `tool[0x10]` unchanged until commit at `0x486af6`), else rotate camera CW | Wired (`Game::rotate_held` / `Move::Rotate(true)`; `]` also aliased; isolated in Camera Mode so `.` rotates camera) |
 
 ### `cTSLotView::OnKeyDown` (`0x4d12b1..0x4d18a5`) & Panel/Tool Handlers
 

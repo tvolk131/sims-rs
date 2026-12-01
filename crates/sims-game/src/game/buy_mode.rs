@@ -673,6 +673,10 @@ impl Game {
         } else {
             false
         };
+        let had_build_drag = self.build_drag.take().is_some();
+        if had_build_drag {
+            self.build_preview_shape = None;
+        }
         let had_selection = self.buy_selected.take().is_some();
         let had_hud = self.hud.buy_state.selected.take().is_some();
         if self.hud.controls.mode == Mode::Build
@@ -680,7 +684,7 @@ impl Game {
         {
             self.hud.build_state.selected = None;
         }
-        if had_selection || had_hud || had_cursor || had_coop_preview {
+        if had_selection || had_hud || had_cursor || had_build_drag || had_coop_preview {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
             } else if self.hud.controls.mode == Mode::Build {
@@ -785,26 +789,10 @@ impl Game {
             return false;
         };
         let steps = if clockwise { 1 } else { -1 };
-        match self.lot.buy_turn(&mut cursor, steps) {
-            Ok(_) => {
-                // Native `0x486cb8 -> 0x486df7`: remember the rotated facing on
-                // the Hand Tool (`tool[0x10]`) so re-entering the house view or
-                // `Shift`-repeat placement preserves it even when the new angle
-                // does not currently fit at the hovered tile.
-                if let Some(facing) = self
-                    .lot
-                    .world()
-                    .objects
-                    .get(&cursor.held)
-                    .and_then(|o| o.data.get(1).copied())
-                {
-                    self.buy_facing = Some(facing);
-                }
-                self.refresh_world();
-            }
-            Err(e) => {
-                self.note = Some(format!("The object was not rotated: {e}"));
-            }
+        if let Err(e) = self.lot.buy_turn(&mut cursor, steps) {
+            self.note = Some(format!("The object was not rotated: {e}"));
+        } else {
+            self.refresh_world();
         }
         self.buy_cursor = Some(cursor);
         true
