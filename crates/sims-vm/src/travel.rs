@@ -6352,6 +6352,7 @@ fn boot_destination_for_edit(
         }),
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
+        deferred_offline_sync: None,
         move_objects: false,
         live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
@@ -7656,6 +7657,7 @@ fn boot_destination_lot(
         neighborhood_origin: None,
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
+        deferred_offline_sync: None,
         move_objects: false,
         live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
@@ -8915,6 +8917,7 @@ fn reconcile_frozen_home_lot(
         }),
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
+        deferred_offline_sync: None,
         move_objects: false,
         live_pip: true,
         nonzero_low_pointer_checks: BTreeSet::new(),
@@ -14750,6 +14753,8 @@ mod tests {
             tick: sims_net::Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let host_applied = host_session.apply_batch(&batch).unwrap();

@@ -229,6 +229,14 @@ fn mode_global(mode: PanelMode) -> i16 {
     }
 }
 
+/// Fallback writer for global 19 when co-op teardown must restore the local
+/// player's panel mode even if a return-to-Live script callback failed.
+pub(crate) fn write_mode_global(world: &mut World, mode: PanelMode) {
+    if let Some(slot) = world.globals.get_mut(MODE_GLOBAL) {
+        *slot = mode_global(mode);
+    }
+}
+
 /// Collects every object ID (root + recursive surface children) referenced by
 /// `purchases` into `out`, so purging discarded history never deletes an
 /// off-lot object still owned by a surviving Undo/Redo entry (`0x48c20e`).

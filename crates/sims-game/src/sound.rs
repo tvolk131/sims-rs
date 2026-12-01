@@ -432,6 +432,11 @@ pub struct Feed {
     /// Whether the most recent focus loss auto-paused the lot (true when
     /// `Sim In Background` was off at blur time, `[0x6c9fa1] == 1`).
     paused_for_blur: bool,
+    /// Whether [`Self::reset_for_lot`] cleared lot-scoped state and the next
+    /// [`Self::update`] must explicitly re-sync both the HIT player's pause bit
+    /// (which `StopAll` preserves) and the streaming mixer's pause state (which
+    /// `StopAll` clears).
+    needs_pause_sync: bool,
     /// The last `[fx, music, vox]` volume steps (`0..=10`) sent to the mixer
     /// (matching `Player::new`'s `[10, 10, 10]` startup defaults).
     volumes: [u8; 3],
@@ -457,6 +462,7 @@ impl Default for Feed {
             focused: true,
             saved_paused: false,
             paused_for_blur: false,
+            needs_pause_sync: false,
             volumes: [sims_ui::options::VOLUME_MAX; 3],
             music_mode: None,
             ambience_zone: None,
@@ -580,6 +586,7 @@ impl Feed {
         self.pause_dirty = false;
         self.saved_paused = false;
         self.paused_for_blur = false;
+        self.needs_pause_sync = true;
         self.music_mode = None;
         self.ambience_zone = None;
         self.zoom = None;
@@ -657,8 +664,8 @@ impl Feed {
     }
 
     /// Handles a window focus change (`WM_ACTIVATEAPP`, `0x4f7608`..`0x4f76dc`),
-    /// returning whether the lot's pause state changed (so the window should
-    /// redraw).
+    /// returning whether the lot's pause state or any visible person's animator
+    /// changed (so the window should redraw).
     ///
     /// Repeated notifications with the same state are ignored, including an
     /// initial `true` at window creation (`0x4eee14`, `0x4f7610`).
@@ -687,41 +694,64 @@ impl Feed {
         if self.focused == focused {
             return false;
         }
-        // Pick up any manual pause toggle or mode transition (`0x4ce4c4..0x4ce4d1`)
-        // that happened since the last update so `0x4f7645 -> 0x4939c0` saves
-        // the latest requested pause state.
         let live_mode = game.mode() == sims_ui::command::Mode::Live;
-        let current_audio_paused = game.paused() || !live_mode;
-        if current_audio_paused != self.observed_game_paused {
-            self.observed_game_paused = current_audio_paused;
-            self.requested_paused = current_audio_paused;
-            self.pause_dirty = true;
-        }
         let pause_changed = if !focused {
-            // Flush prior clicks, sounds, and camera moves before focus loss
-            // so kind 25 off cannot drop or overtake earlier events, without
-            // prematurely emitting a pending focus-regain `Unpause` when a
-            // rapid refocus-then-blur occurs before the next `update`.
+            game.clear_offline_blur_fallback();
+            // Flush prior clicks, sounds, ordered `pre_pause_audio` transitions,
+            // and camera moves before focus loss so kind 25 off cannot drop or
+            // overtake earlier events — BEFORE consuming any later deferred
+            // `pending_audio_pause` boundary (e.g. entering Options after a
+            // queued co-op `Pause`), so flushing an earlier `PrePauseAudio::Pause`
+            // never clears the later boundary's `pause_dirty` flag.
             self.flush_before_blur(game, &mut send);
+            // Pick up any manual pause toggle or mode transition (`0x4ce4c4..0x4ce4d1`)
+            // that happened since the last update so `0x4f7645 -> 0x4939c0` saves
+            // the latest requested pause state, reconciled against the latest
+            // committed effective pause state.
+            let current_audio_paused = game.audio_paused();
+            let needs_pause_sync = std::mem::replace(&mut self.needs_pause_sync, false);
+            let pending_audio_pause = game.take_pending_audio_pause();
+            if needs_pause_sync
+                || pending_audio_pause
+                || current_audio_paused != self.observed_game_paused
+            {
+                self.observed_game_paused = current_audio_paused;
+                self.requested_paused = current_audio_paused;
+                self.pause_dirty = true;
+            }
             // `0x4f762b..0x4f763c`: auto-pause only in Live mode (`mode == 2`)
             // and when `Sim In Background` is off (`byte [0x6c9fa1] == 1`,
             // toggled at `0x4e628d`).
             if !live_mode || game.options().play.sim_in_background {
                 self.paused_for_blur = false;
                 false
+            } else if game.coop_active() {
+                // In co-op, stage the focus-owned pause request so rapid
+                // refocus/re-blur toggles coalesce before the next batch and
+                // committed effective pause state drives mixer `Pause`/`Unpause`.
+                self.paused_for_blur = false;
+                game.request_coop_focus_pause(true);
+                false
             } else {
                 self.paused_for_blur = true;
                 self.saved_paused = self.requested_paused;
-                let before = game.paused();
-                if !before {
-                    game.toggle_pause();
+                // `0x4f7655`: calls `cControlPanel::SetPaused(1)` (`0x4cee4f`),
+                // which runs `0x4b1bda` on visible people even when already
+                // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`),
+                // without prematurely flushing post-boundary sounds queued in
+                // `game.sounds` after an earlier pause.
+                let (redraw, refresh_sounds) = game.set_paused_for_focus(true);
+                if !refresh_sounds.is_empty() {
+                    send(Input::Events(
+                        refresh_sounds.into_iter().map(event).collect(),
+                    ));
                 }
-                self.observed_game_paused = game.paused() || !live_mode;
+                self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
                 // pause dirty (`0x800000`) unconditionally.
                 self.requested_paused = true;
                 self.pause_dirty = true;
-                game.paused() != before
+                redraw
             }
         } else {
             let first = self.told.is_none();
@@ -729,25 +759,51 @@ impl Feed {
             if first {
                 send(Input::Events(enter_live()));
             }
-            if !self.paused_for_blur || !live_mode {
-                if live_mode {
-                    self.paused_for_blur = false;
-                }
+            if game.coop_active() {
+                // Always forward refocus to the co-op focus controller even
+                // when the local HUD is outside Live (e.g. Options, Buy, or
+                // Build): a focus pause acquired in Live (or still in flight)
+                // must still be released when the window regains focus.
+                // `Feed::update` follows the committed effective pause state so
+                // Buy/Build or peer pauses stay held.
+                game.clear_offline_blur_fallback();
+                self.paused_for_blur = false;
+                game.request_coop_focus_pause(false);
                 false
             } else {
-                self.paused_for_blur = false;
-                let before = game.paused();
-                if before != self.saved_paused {
-                    game.toggle_pause();
+                if let Some(saved_paused) = game.take_offline_blur_saved_paused() {
+                    self.paused_for_blur = true;
+                    self.saved_paused = saved_paused;
                 }
-                self.observed_game_paused = game.paused() || !live_mode;
-                // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
-                // marks pause dirty (`0x800000`) unconditionally, so a rapid
-                // blur-then-refocus still dispatches the final pause state on the
-                // next update (`0x4ce59e` → `0x4ce5b0`).
-                self.requested_paused = self.saved_paused;
-                self.pause_dirty = true;
-                game.paused() != before
+                game.clear_offline_blur_fallback();
+                if !self.paused_for_blur || !live_mode {
+                    if live_mode {
+                        self.paused_for_blur = false;
+                    }
+                    false
+                } else {
+                    self.paused_for_blur = false;
+                    // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
+                    // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
+                    // Flush any regain-refresh sounds before `0x4f76d5` sends
+                    // `Input::Active(true)` so the still-inactive mixer drops
+                    // kind 1 track starts just as native 1.91 does, without
+                    // disturbing post-boundary sounds queued in `game.sounds`.
+                    let (redraw, refresh_sounds) = game.set_paused_for_focus(self.saved_paused);
+                    if !refresh_sounds.is_empty() {
+                        send(Input::Events(
+                            refresh_sounds.into_iter().map(event).collect(),
+                        ));
+                    }
+                    self.observed_game_paused = game.audio_paused();
+                    // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
+                    // marks pause dirty (`0x800000`) unconditionally, so a rapid
+                    // blur-then-refocus still dispatches the final pause state on the
+                    // next update (`0x4ce59e` → `0x4ce5b0`).
+                    self.requested_paused = self.saved_paused;
+                    self.pause_dirty = true;
+                    redraw
+                }
             }
         };
         self.focused = focused;
@@ -766,9 +822,16 @@ impl Feed {
         if first {
             send(Input::Events(enter_live()));
         }
-        let sounds = game.take_sounds();
-        if !sounds.is_empty() {
-            send(Input::Events(sounds.into_iter().map(event).collect()));
+        self.flush_pre_pause_audio(game, &mut send);
+        // Keep post-boundary sounds queued when a deferred `Pause`/`Unpause`
+        // boundary is still waiting for the next `Feed::update`, so blur never
+        // delivers post-transition sounds (e.g. after entering Options) ahead
+        // of the deferred `Pause` that must precede them.
+        if !game.has_pending_audio_pause() && !self.pause_dirty && !self.needs_pause_sync {
+            let sounds = game.take_sounds();
+            if !sounds.is_empty() {
+                send(Input::Events(sounds.into_iter().map(event).collect()));
+            }
         }
         for voice_input in game.take_voice_inputs() {
             send(voice_input);
@@ -806,8 +869,47 @@ impl Feed {
         }
     }
 
+    fn flush_pre_pause_audio(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
+        let pre_audio = game.take_pre_pause_audio();
+        if pre_audio.is_empty() {
+            return;
+        }
+        let mut batch = Vec::with_capacity(pre_audio.len());
+        for item in pre_audio {
+            match item {
+                crate::game::PrePauseAudio::Sound(s) => batch.push(event(s)),
+                crate::game::PrePauseAudio::Pause(paused) => {
+                    batch.push(pause_event(paused));
+                    self.observed_game_paused = paused;
+                    self.requested_paused = paused;
+                    self.pause_dirty = false;
+                    self.needs_pause_sync = false;
+                }
+            }
+        }
+        send(Input::Events(batch));
+    }
+
+    /// Whether a deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
+    /// is pending and should be flushed before the scheduler runs (`0x46d553`).
+    pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
+        let audio_paused = game.audio_paused();
+        self.pause_dirty
+            || self.needs_pause_sync
+            || game.has_pending_audio_pause()
+            || game.has_pre_pause_audio_transition()
+            || audio_paused != self.observed_game_paused
+    }
+
     /// Sends every sound input that changed on `game` since the last call.
     pub fn update(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
+        if !game.coop_active()
+            && let Some(saved_paused) = game.take_offline_blur_saved_paused()
+            && !self.focused
+        {
+            self.paused_for_blur = true;
+            self.saved_paused = saved_paused;
+        }
         // What the tick's sounds may ask about their objects, before the
         // sounds themselves. Dirty-gated on simulation mutations + camera shot
         // so pure UI/hover wakeups skip rebuilding `Snapshot`, and pure camera
@@ -828,10 +930,23 @@ impl Feed {
             send(Input::AmbienceZone(desired_zone));
             self.ambience_zone = Some(desired_zone);
         }
-        // `0x4ce4c4..0x4ce4d1`: leaving Live mode (e.g. entering Options) pauses
-        // live audio; returning to Live unpauses unless the lot is paused.
-        let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
-        if audio_paused != self.observed_game_paused {
+        // Drain pre-transition callbacks (including `0x4cee7f -> 0x4b1bda`
+        // pause-refresh sounds and intermediate co-op catch-up transitions)
+        // before dispatching the final deferred `SoundEvent::Pause` / `Unpause`
+        // (`0x4ce5b0..0x4ce5d9`), so any non-exempt track started during pause
+        // is held instead of playing while paused, and running-tick sounds in a
+        // `paused -> Unpause -> Pause` catch-up arrive after `Unpause` and before `Pause`.
+        self.flush_pre_pause_audio(game, &mut send);
+        // `0x4ce4c4..0x4ce4d1` and `0x4cee52..0x4cee5d`: consume any explicit
+        // audio pause boundary reconciled against the latest committed
+        // effective pause state (so paused Live -> rotate -> Buy and double
+        // Live pause toggle still emit their transition, while a co-op peer
+        // unpause committing before `update` emits `Unpause` rather than a
+        // stale pre-commit `Pause`).
+        let audio_paused = game.audio_paused();
+        let needs_pause_sync = std::mem::replace(&mut self.needs_pause_sync, false);
+        let pending_audio_pause = game.take_pending_audio_pause();
+        if needs_pause_sync || pending_audio_pause || audio_paused != self.observed_game_paused {
             self.observed_game_paused = audio_paused;
             self.requested_paused = audio_paused;
             self.pause_dirty = true;
@@ -840,6 +955,9 @@ impl Feed {
             send(Input::Events(vec![pause_event(self.requested_paused)]));
             self.pause_dirty = false;
         }
+        // Scheduler and post-transition sounds (first unpaused tick after
+        // `Unpause`, paused partial-pass sounds after `Pause`, normal ticks)
+        // arrive after the transition.
         let sounds = game.take_sounds();
         if !sounds.is_empty() {
             send(Input::Events(sounds.into_iter().map(event).collect()));

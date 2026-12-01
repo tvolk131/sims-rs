@@ -1053,6 +1053,7 @@ fn apply_session_command(
                     CommandIgnoreReason::RedundantMembershipChange,
                 ));
             }
+            session.clear_focus_pause_owned_by(*player_id);
             Ok(())
         }
         Command::HostChanged { new_host, epoch } => {
@@ -1117,7 +1118,66 @@ fn apply_session_command(
             }
             session.time.explicit_pause = *paused;
             session.time.explicit_pause_by = Some(issuer);
+            session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+            session.time.explicit_pause_epoch = session.epoch;
+            session.time.explicit_pause_is_focus = false;
             Ok(())
+        }
+        Command::AcquireFocusPause {
+            max_explicit_pause_epoch,
+        } => {
+            if !session.players.contains_key(&issuer) {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::UnknownIssuer,
+                ));
+            }
+            if session.time.host_speed_lock && issuer != session.host_id {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::SpeedLockedByHost,
+                ));
+            }
+            if max_explicit_pause_epoch
+                .is_some_and(|epoch| session.time.explicit_pause_epoch >= epoch)
+            {
+                return Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
+                ));
+            }
+            if !session.is_paused() {
+                session.time.explicit_pause = true;
+                session.time.explicit_pause_by = Some(issuer);
+                session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_epoch = session.epoch;
+                session.time.explicit_pause_is_focus = true;
+                Ok(())
+            } else {
+                Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
+                ))
+            }
+        }
+        Command::ReleaseFocusPause { expected_gen } => {
+            if !session.players.contains_key(&issuer) {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::UnknownIssuer,
+                ));
+            }
+            if session.time.explicit_pause
+                && session.time.explicit_pause_is_focus
+                && session.time.explicit_pause_by == Some(issuer)
+                && session.time.explicit_pause_gen == *expected_gen
+            {
+                session.time.explicit_pause = false;
+                session.time.explicit_pause_by = Some(issuer);
+                session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_epoch = session.epoch;
+                session.time.explicit_pause_is_focus = false;
+                Ok(())
+            } else {
+                Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
+                ))
+            }
         }
         Command::SetFreeWill { enabled } => {
             if !session.players.contains_key(&issuer) {
@@ -1296,6 +1356,7 @@ impl Lot {
         self.enforce_emergency_live_mode(&mut ctx.session);
         self.sync_world_from_session(&mut ctx, true)?;
         ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
+        self.deferred_offline_sync = None;
         self.coop = Some(ctx);
         Ok(())
     }
@@ -1343,9 +1404,41 @@ impl Lot {
     }
 
     /// Detaches and returns the active [`CoopVmContext`], restoring
-    /// single-player execution (`coop == None`).
+    /// single-player execution (`coop == None`) and reconciling global 17 to
+    /// the session's committed manual pause state.
     pub fn detach_coop(&mut self) -> Option<CoopVmContext> {
-        self.coop.take()
+        self.detach_coop_with_local_mode(None)
+    }
+
+    /// Like [`Lot::detach_coop`], also reconciling the detached lot to the
+    /// local player's committed [`PanelMode`] (e.g. restoring Live when another
+    /// player held Buy/Build, or applying a local Buy/Build switch that
+    /// committed while a blocking dialog froze the VM). When a blocking dialog
+    /// has frozen `self.world`, both the mode and manual pause state are
+    /// deferred until the interrupted dialog tick finishes replaying offline.
+    pub fn detach_coop_with_local_mode(
+        &mut self,
+        local_mode: Option<PanelMode>,
+    ) -> Option<CoopVmContext> {
+        let ctx = self.coop.take()?;
+        let manual_pause =
+            ctx.session.time.explicit_pause && !ctx.session.time.explicit_pause_is_focus;
+        if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
+            self.deferred_offline_sync = Some(crate::boot::DeferredOfflineSync {
+                manual_pause,
+                mode: local_mode,
+            });
+        } else {
+            self.deferred_offline_sync = None;
+            if let Some(mode) = local_mode
+                && self.mode() != mode
+                && self.set_mode(mode).is_err()
+            {
+                crate::buy::write_mode_global(&mut self.world, mode);
+            }
+            sync_pause_global(&mut self.world, manual_pause);
+        }
+        Some(ctx)
     }
 
     /// Read-only access to the attached [`CoopVmContext`], if any.
@@ -1450,6 +1543,7 @@ impl Lot {
                 .collect();
             for gone in failover_removed {
                 ctx.session.players.remove(&gone);
+                ctx.session.clear_focus_pause_owned_by(gone);
                 ctx.activity_owners.retain(|_, owner| *owner != gone);
             }
             ctx.session.epoch = session.epoch;
@@ -1497,6 +1591,7 @@ impl Lot {
                 .collect();
             for gone in failover_removed {
                 ctx.session.players.remove(&gone);
+                ctx.session.clear_focus_pause_owned_by(gone);
                 ctx.activity_owners.retain(|_, owner| *owner != gone);
             }
             ctx.session.epoch = batch.epoch;
@@ -2034,7 +2129,9 @@ impl Lot {
                 }
                 CoopCommandStatus::Applied
             }
-            Command::SetPaused { .. } => {
+            Command::SetPaused { .. }
+            | Command::AcquireFocusPause { .. }
+            | Command::ReleaseFocusPause { .. } => {
                 if let Err(status) = apply_session_command(session, stamped) {
                     return status;
                 }
@@ -3569,6 +3666,7 @@ impl Lot {
         let backup_active_wall_cursor = self.active_wall_cursor.clone();
         let backup_neighborhood_origin = self.neighborhood_origin.clone();
         let backup_coop = self.coop.clone();
+        let backup_deferred_offline_sync = self.deferred_offline_sync;
         let backup_deferred_joiners = self.deferred_joiners.clone();
 
         let apply_result: Result<(), SaveError> = (|| {
@@ -3616,6 +3714,7 @@ impl Lot {
                 prompts.sync(&self.non_modal_dialogs());
                 prompts
             });
+            self.deferred_offline_sync = None;
             self.coop = Some(ctx);
 
             // If the snapshot was captured while a blocking dialog or special
@@ -3724,6 +3823,7 @@ impl Lot {
             self.active_wall_cursor = backup_active_wall_cursor;
             self.neighborhood_origin = backup_neighborhood_origin;
             self.coop = backup_coop;
+            self.deferred_offline_sync = backup_deferred_offline_sync;
             self.deferred_joiners = backup_deferred_joiners;
             return Err(err);
         }
@@ -4331,6 +4431,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_sync: None,
             move_objects: false,
             live_pip: true,
             nonzero_low_pointer_checks: BTreeSet::new(),
@@ -4365,6 +4466,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let applied1 = s.apply_batch(&batch1).expect("apply batch 1");
@@ -4429,6 +4532,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -4444,6 +4549,8 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -4493,6 +4600,8 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(3),
@@ -4567,6 +4676,8 @@ mod tests {
             tick: Tick(4),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(4),
                 sequence: 0,
@@ -4640,6 +4751,8 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -4781,6 +4894,8 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -4899,6 +5014,8 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -5046,6 +5163,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(1),
@@ -5259,6 +5378,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -5272,6 +5393,8 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -5305,6 +5428,8 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(3),
                 sequence: 0,
@@ -5389,6 +5514,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(1),
                 sequence: 0,
@@ -5416,6 +5543,8 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a2 = session.apply_batch(&b2).unwrap();
@@ -5461,6 +5590,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let bad_applied = tampered_session.apply_batch(&bad_batch).unwrap();
@@ -5479,6 +5610,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -5522,6 +5655,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(1),
                 sequence: 0,
@@ -5642,6 +5777,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(1),
@@ -5811,6 +5948,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1_h = host_session.apply_batch(&b1).unwrap();
@@ -5839,6 +5978,8 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -5908,6 +6049,8 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(3),
@@ -5963,6 +6106,8 @@ mod tests {
             tick: Tick(4),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a4_h = host_session.apply_batch(&b4).unwrap();
@@ -6426,6 +6571,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let applied_a = session_a.apply_batch(&batch).unwrap();
@@ -6791,6 +6938,199 @@ mod tests {
     }
 
     #[test]
+    fn detach_coop_during_blocking_dialog_defers_manual_pause_mode_and_survives_failed_restore() {
+        use sims_sim::Dialog;
+
+        for (manual_pause, committed_buy, answer_before_detach) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, true),
+        ] {
+            let (mut program, catalog, mut world) = run_expr_world();
+            for chunk in 1..=4 {
+                program
+                    .libraries
+                    .get_mut(&0)
+                    .unwrap()
+                    .definitions
+                    .insert(chunk, [0; crate::DEFINITION_WORDS]);
+            }
+            for obj in world.objects.values_mut() {
+                obj.set_flags(SCHEDULER_READY, false);
+            }
+            world.dialogs.records.push(Dialog {
+                caller: 40,
+                operands: [0, 0, 0, 0, 0, 1, 0, 0],
+                status: 0,
+            });
+
+            let mut lot =
+                synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap());
+            let mut session = two_player_session(Some(10), Some(20));
+            let ctx =
+                CoopVmContext::new(session.clone()).with_frames(Frames::parse("none").unwrap());
+            lot.attach_coop_context(ctx).expect("attach");
+
+            // Tick 1 opens the blocking dialog and freezes the VM on pre-tick state.
+            let b1 = TickBatch {
+                epoch: session.epoch,
+                tick: Tick(1),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
+                commands: Vec::new(),
+            };
+            let a1 = session.apply_batch(&b1).unwrap();
+            let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
+            assert!(!r1.stepped);
+            let (dlg_id, _) = r1.opened_dialog.expect("blocking dialog opens");
+            assert!(lot.asking().is_some());
+
+            // Capture a valid snapshot blob while attached so we can later test
+            // a failed snapshot restore (bad fingerprint) after detach.
+            let snap_bytes = lot.coop_snapshot_bytes().expect("capture snapshot");
+            let snap_session = session.clone();
+
+            // Tick 2 commits manual pause, optional Buy switch, and optional
+            // dialog answer while the blocking dialog keeps VM sync deferred.
+            let mut cmds = Vec::new();
+            let mut seq = 0u32;
+            if manual_pause {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::SetPaused { paused: true },
+                });
+                seq += 1;
+            }
+            if committed_buy {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::SetMode {
+                        mode: PlayerMode::Buy,
+                    },
+                });
+                seq += 1;
+            }
+            if answer_before_detach {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::AnswerBlockingDialog {
+                        dialog_id: dlg_id,
+                        answer: DialogAnswer {
+                            status: 2,
+                            bitmap_id: None,
+                            text: None,
+                        },
+                    },
+                });
+            }
+            let b2 = TickBatch {
+                epoch: session.epoch,
+                tick: Tick(2),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
+                commands: cmds,
+            };
+            let a2 = session.apply_batch(&b2).unwrap();
+            let _ = lot.apply_coop_batch(&a2, &mut session).unwrap();
+            assert_eq!(session.time.explicit_pause, manual_pause);
+            assert_eq!(lot.mode(), PanelMode::Live);
+            assert!(
+                !lot.world().paused(),
+                "global 17 must remain deferred while blocking dialog waits"
+            );
+
+            // Detach co-op carrying the local player's committed mode.
+            let local_mode = Some(if committed_buy {
+                PanelMode::Buy
+            } else {
+                PanelMode::Live
+            });
+            let _ = lot.detach_coop_with_local_mode(local_mode);
+            assert!(lot.coop().is_none());
+            assert!(
+                !lot.world().paused(),
+                "pre-tick world must stay unpaused so offline dialog replay executes"
+            );
+            assert_eq!(lot.has_answered_dialog(), answer_before_detach);
+
+            // A failed rejoin snapshot restore (mismatched fingerprint) must
+            // roll back cleanly WITHOUT erasing `deferred_offline_sync`.
+            let bad_fp = StateFingerprint([0xEE; 32]);
+            assert!(
+                lot.restore_coop_snapshot_verified(&snap_bytes, snap_session, bad_fp)
+                    .is_err(),
+                "mismatched fingerprint must fail and roll back"
+            );
+            assert!(lot.coop().is_none());
+
+            // Saving and restoring before the interrupted dialog tick replays
+            // must preserve `deferred_offline_sync` (both manual pause and mode).
+            let pre_replay_saved = lot.save().expect("save before deferred replay").encode();
+            lot.restore(
+                crate::boot::save::Saved::decode(&pre_replay_saved)
+                    .expect("decode pre-replay save"),
+            )
+            .expect("restore pre-replay save");
+            assert_eq!(lot.has_answered_dialog(), answer_before_detach);
+            assert!(!lot.world().paused());
+
+            // Answer offline (if not already answered in co-op) and replay the
+            // interrupted tick: deferred mode + manual pause must apply cleanly.
+            if !answer_before_detach {
+                // Restoring a save taken while `asking()` starts before the
+                // asking tick, so stepping once re-opens the dialog (leaving
+                // `deferred_offline_sync` intact) before answering.
+                assert!(matches!(
+                    lot.step(),
+                    Err(crate::boot::StepError::Asking { .. })
+                ));
+                lot.answer(crate::Answer {
+                    status: 2,
+                    bitmap_id: None,
+                    text: None,
+                })
+                .expect("answer dialog offline");
+            }
+            assert!(lot.has_answered_dialog());
+            let ticks_before = lot.ticks();
+            lot.step().expect("replay answered dialog tick offline");
+            assert!(!lot.has_answered_dialog());
+            assert_eq!(
+                lot.ticks(),
+                ticks_before + 1,
+                "answered dialog tick must replay cleanly offline"
+            );
+            assert_eq!(
+                lot.world().paused(),
+                manual_pause,
+                "deferred manual pause={manual_pause} must apply right after dialog replay"
+            );
+            assert_eq!(
+                lot.mode(),
+                if committed_buy {
+                    PanelMode::Buy
+                } else {
+                    PanelMode::Live
+                },
+                "deferred local mode (buy={committed_buy}) must apply right after dialog replay"
+            );
+            // Lot must now accept offline mode changes (no `OrderError::Asking`).
+            lot.set_mode(PanelMode::Live)
+                .expect("lot must be ready after answered dialog replay");
+        }
+    }
+
+    #[test]
     fn coop_refuses_buy_and_build_mode_during_active_fire() {
         let (program, catalog, mut world) = run_expr_world();
         for obj in world.objects.values_mut() {
@@ -6805,6 +7145,8 @@ mod tests {
         .expect("attach");
 
         let batch = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(1),
             pacing_hint_ms: 0,
@@ -6866,6 +7208,8 @@ mod tests {
         // Once fires clear, entering Buy mode succeeds immediately.
         lot.world.fires.clear();
         let batch2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -7018,6 +7362,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&empty_b1).expect("apply empty batch 1");
@@ -7077,6 +7423,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a2_h = host_session
@@ -7180,6 +7528,8 @@ mod tests {
                 tick: Tick(1),
                 pacing_hint_ms: 0,
                 host_fingerprint: None,
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
                 commands: Vec::new(),
             };
             let a1 = session.apply_batch(&b1).expect("apply tick 1");
@@ -7266,6 +7616,8 @@ mod tests {
                 ]
             };
             let b2 = TickBatch {
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
                 epoch: session.epoch,
                 tick: Tick(2),
                 pacing_hint_ms: 0,
@@ -7310,6 +7662,8 @@ mod tests {
         // be ignored so unpausing still replays and commits the fire.
         let (mut lot, mut session, dlg_id) = build_fire_dialog_lot();
         let b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -7372,6 +7726,8 @@ mod tests {
         );
 
         let b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -7409,6 +7765,8 @@ mod tests {
         );
 
         let b4 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: session.epoch,
             tick: Tick(4),
             pacing_hint_ms: 0,
@@ -7529,6 +7887,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let sp_a1 = sp_session.apply_batch(&sp_b1).expect("sp tick 1");
@@ -7541,6 +7901,8 @@ mod tests {
         assert!(sp_host.has_active_emergency());
 
         let sp_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: sp_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -7584,6 +7946,8 @@ mod tests {
         );
 
         let sp_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: sp_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -7619,6 +7983,8 @@ mod tests {
         );
 
         let sp_b4 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: sp_session.epoch,
             tick: Tick(4),
             pacing_hint_ms: 0,
@@ -7741,6 +8107,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let mx_a1 = mx_session.apply_batch(&mx_b1).expect("mx tick 1");
@@ -7755,6 +8123,8 @@ mod tests {
             "fire has not registered yet at the earlier special panel"
         );
         let mx_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mx_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -7780,6 +8150,8 @@ mod tests {
             .expect("ordinary dialog opens after GSC 10 fire");
         assert!(mx_host.has_active_emergency());
         let mx_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mx_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -7823,6 +8195,8 @@ mod tests {
             "mixed special panel + fire + ordinary dialog restore must probe the ordinary dialog, not the earlier fire-free special panel"
         );
         let mx_b4 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mx_session.epoch,
             tick: Tick(4),
             pacing_hint_ms: 0,
@@ -7938,6 +8312,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let dp_a1 = dp_session.apply_batch(&dp_b1).expect("dp tick 1");
@@ -7949,6 +8325,8 @@ mod tests {
             .expect("ordinary dialog opens first in end-of-update");
         assert!(dp_host.has_active_emergency());
         let dp_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: dp_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -7976,6 +8354,8 @@ mod tests {
             .expect("CallNeighbor special panel opens after ordinary dialog");
         assert!(dp_host.has_active_emergency());
         let dp_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: dp_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -8215,6 +8595,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let fc_a1 = fc_session.apply_batch(&fc_b1).expect("fc tick 1");
@@ -8226,6 +8608,8 @@ mod tests {
             .expect("inline special panel opens while fire is active");
         assert!(fc_host.has_active_emergency());
         let fc_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: fc_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -8250,6 +8634,8 @@ mod tests {
             .opened_dialog
             .expect("ordinary dialog opens after GSC 11 clears fire");
         let fc_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: fc_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -8296,6 +8682,8 @@ mod tests {
             "restored peer must match host emergency lock across multi-prompt tick before replay"
         );
         let fc_b4 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: fc_session.epoch,
             tick: Tick(4),
             pacing_hint_ms: 0,
@@ -8374,6 +8762,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let mid_a1 = mid_session.apply_batch(&mid_b1).expect("mid tick 1");
@@ -8384,6 +8774,8 @@ mod tests {
             .opened_special_panel
             .expect("special panel opens while fire is active");
         let mid_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mid_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -8415,6 +8807,8 @@ mod tests {
             .restore_coop_snapshot_verified(&mid_snap, mid_peer_session.clone(), mid_fp)
             .expect("mid verified restore");
         let mid_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mid_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,
@@ -8455,6 +8849,8 @@ mod tests {
             "peer restored between prompts must retain earlier prompt emergency once open dialog is answered under pause"
         );
         let mid_b4 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: mid_session.epoch,
             tick: Tick(4),
             pacing_hint_ms: 0,
@@ -8501,6 +8897,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let fut_a1 = fut_session.apply_batch(&fut_b1).expect("fut tick 1");
@@ -8512,6 +8910,8 @@ mod tests {
             .expect("fire-free special panel opens first");
         assert!(!fut_host.has_active_emergency());
         let fut_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: fut_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -8657,6 +9057,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let pq_a1 = pq_session.apply_batch(&pq_b1).expect("pq tick 1");
@@ -8667,6 +9069,8 @@ mod tests {
             .opened_special_panel
             .expect("special panel opens first before pre-queued ordinary dialog");
         let pq_b2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: pq_session.epoch,
             tick: Tick(2),
             pacing_hint_ms: 0,
@@ -8710,6 +9114,8 @@ mod tests {
             "restored peer probe must match live host emergency lock"
         );
         let pq_b3 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             epoch: pq_session.epoch,
             tick: Tick(3),
             pacing_hint_ms: 0,

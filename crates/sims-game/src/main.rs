@@ -1857,10 +1857,18 @@ impl App {
                     Session::Standalone { .. } | Session::Starting(_) => false,
                 };
             // Keep co-op lockstep & peer ACKs running beneath presentation
-            // modals (Save Manager / Photo Album) so neither side stalls.
+            // modals (Save Manager / Photo Album) so neither side stalls, and
+            // keep the sound feed synced with committed remote pauses/sounds.
+            let mut coop_was_active = false;
             if let Some(game) = self.session.game_mut()
                 && game.coop_active()
             {
+                coop_was_active = true;
+                if self.sound_feed.has_pending_pause(game) {
+                    let sound_rc = Rc::clone(&self.sound);
+                    self.sound_feed
+                        .update(game, |input| sound_rc.borrow().send(input));
+                }
                 let (ran, capped) = game.advance_while(clock_us, step_us, |ran| {
                     within_step_budget(ran, now.elapsed(), SIM_BUDGET)
                 });
@@ -1872,6 +1880,20 @@ impl App {
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_auto_snapshots();
                 redraw |= shell.pump_coop_restage();
+            }
+            // Reconcile any lot/restore generation change (e.g. a co-op
+            // snapshot restore or restage) BEFORE dispatching the new lot's
+            // audio so `StopAll` + `reset_for_lot()` precedes the new lot's
+            // pause/sound state rather than clearing it on the next frame.
+            self.drain_shell_audio();
+            if let Some(game) = self.session.game_mut()
+                && (coop_was_active
+                    || game.coop_active()
+                    || self.sound_feed.has_pending_pause(game))
+            {
+                let sound_rc = Rc::clone(&self.sound);
+                self.sound_feed
+                    .update(game, |input| sound_rc.borrow().send(input));
             }
             redraw |= self.reconcile_camera_drag();
             self.changed(redraw, false);
@@ -1890,6 +1912,14 @@ impl App {
             self.changed(redraw || reconciled, interactive);
             return;
         };
+
+        // Dispatch any pending `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
+        // and its pre-transition callbacks before the scheduler advances (`0x46d553`).
+        if self.sound_feed.has_pending_pause(game) {
+            let sound_rc = Rc::clone(&self.sound);
+            self.sound_feed
+                .update(game, |input| sound_rc.borrow().send(input));
+        }
 
         let waited = game.asking().is_some() || game.asking_special_panel().is_some();
         let (ran, capped) = game.advance_while(clock_us, step_us, |ran| {
@@ -1919,9 +1949,6 @@ impl App {
             || game.blink_due()
             || game.moving_due()
             || game.pip_due();
-        let sound_rc = Rc::clone(&self.sound);
-        self.sound_feed
-            .update(game, |input| sound_rc.borrow().send(input));
         let start = self.printed.min(game.errors().len());
         for error in &game.errors()[start..] {
             eprintln!("sims-game: error caught: {error}");
@@ -1948,8 +1975,32 @@ impl App {
             redraw |= shell.pump_auto_snapshots();
             redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
+        } else if let Session::Standalone { game, .. } = &mut self.session
+            && let Some((host_house, host_family)) = game.pending_coop_restage()
+        {
+            let msg = format!(
+                "Host is playing Lot {host_house} (family {host_family}), which does not match \
+                 this standalone house file. Relaunch with House{host_house:02}.iff or in \
+                 Neighborhood mode and rejoin."
+            );
+            game.fail_pending_coop_restage(msg.clone());
+            game.show_notice("Co-op", msg);
+            redraw = true;
+        }
+        // Reconcile any lot/restore generation change (e.g. a co-op snapshot
+        // restore or restage) BEFORE dispatching the current lot's audio, and
+        // flush the departing lot BEFORE scripted travel can replace it.
+        self.drain_shell_audio();
+        if let Some(game) = self.session.game_mut() {
+            let sound_rc = Rc::clone(&self.sound);
+            self.sound_feed
+                .update(game, |input| sound_rc.borrow().send(input));
+        }
+        let mut tripped = false;
+        if let Session::Shell(shell) = &mut self.session {
             // A trip a script asked for leaves the lot between ticks.
-            redraw |= shell.pump_trip_request();
+            tripped = shell.pump_trip_request();
+            redraw |= tripped;
         } else if let Session::Standalone { game, .. } = &mut self.session
             && game.trip_request().is_some()
             && game.asking().is_none()
@@ -1963,17 +2014,14 @@ impl App {
                     .to_owned(),
             );
             redraw = true;
-        } else if let Session::Standalone { game, .. } = &mut self.session
-            && let Some((host_house, host_family)) = game.pending_coop_restage()
-        {
-            let msg = format!(
-                "Host is playing Lot {host_house} (family {host_family}), which does not match \
-                 this standalone house file. Relaunch with House{host_house:02}.iff or in \
-                 Neighborhood mode and rejoin."
-            );
-            game.fail_pending_coop_restage(msg.clone());
-            game.show_notice("Co-op", msg);
-            redraw = true;
+        }
+        if tripped {
+            self.drain_shell_audio();
+            if let Some(game) = self.session.game_mut() {
+                let sound_rc = Rc::clone(&self.sound);
+                self.sound_feed
+                    .update(game, |input| sound_rc.borrow().send(input));
+            }
         }
         redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations
@@ -5685,6 +5733,36 @@ mod tests {
         );
         app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
         assert_eq!(app.session.game().unwrap().listed(), None);
+
+        // While Save Manager is open over an active co-op lot, `tick_session`
+        // must still flush `sound_feed` so a committed pause is not delayed
+        // until the modal closes.
+        {
+            let mesh = sims_net::MemoryMesh::new(236);
+            let tx = mesh.add_node("mem://r28-shell-modal-audio");
+            let game = app.session.game_mut().expect("lot game");
+            game.coop_start_host_with_transport(
+                sims_game::coop::CoopTransport::memory(tx),
+                sims_net::ManifestDigest([0xD0; 32]),
+                sims_game::coop::CoopStartOptions::default(),
+            )
+            .expect("host start");
+            let _ = game.coop_pump(true, true).expect("prime");
+            game.coop_submit_command(sims_net::Command::SetPaused { paused: true })
+                .expect("pause");
+        }
+        app.tick_session(Instant::now(), 60_000, 50_000);
+        app.tick_session(Instant::now(), 110_000, 50_000);
+        assert!(
+            app.session.game().unwrap().paused(),
+            "co-op pause must commit while Save Manager is open"
+        );
+        assert!(
+            !app.sound_feed
+                .has_pending_pause(app.session.game().unwrap()),
+            "sound_feed must stay synced with committed co-op pause while Save Manager is open"
+        );
+        app.session.game_mut().unwrap().leave_coop();
 
         // Close Save Manager via Escape-style leave_lot transition while dragging:
         // screen change from Lot -> Neighborhood must cancel drag on reconciliation.

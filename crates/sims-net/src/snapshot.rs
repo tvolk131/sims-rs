@@ -8,7 +8,7 @@
 
 use crate::error::{ProtocolError, SnapshotError};
 use crate::manifest::sha256_bytes;
-use crate::protocol::{Epoch, SnapshotId, StateFingerprint, Tick};
+use crate::protocol::{CommandSeq, Epoch, PlayerId, SnapshotId, StateFingerprint, Tick};
 use crate::session::SessionState;
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -48,6 +48,16 @@ pub struct SnapshotEnvelope {
     pub session: SessionState,
     /// Raw REDB snapshot bytes captured by the host at `at_tick`.
     pub redb_bytes: Vec<u8>,
+    /// Per-peer highest [`CommandSeq`] stamped into any tick batch at
+    /// `<= at_tick`, allowing restoring peers to prune exactly the local
+    /// submissions already covered by the snapshot (applied, ignored, or
+    /// rejected) while preserving newer submissions queued for ticks `> at_tick`.
+    pub stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest [`CommandSeq`] of any [`crate::Command::AcquireFocusPause`]
+    /// stamped into a tick batch at `<= at_tick`, so a restoring peer can tell
+    /// whether an acquire `N` was actually stamped vs dropped at ingress before
+    /// a later non-focus command `N+1` was accepted.
+    pub stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
 }
 
 impl SnapshotEnvelope {

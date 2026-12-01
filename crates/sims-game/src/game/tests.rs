@@ -1786,7 +1786,8 @@ fn coop_snapshot_restore_clears_needs_trend_and_latched_meters() {
     assert!(game.hud.controls.meters.is_some());
     assert!(game.hud.controls.trends.iter().any(Option::is_some));
 
-    game.sync_after_coop_snapshot_restore();
+    let audio_paused_before = game.audio_paused();
+    game.sync_after_coop_snapshot_restore(audio_paused_before);
 
     assert!(
         game.hud.needs_trend().histories().is_empty(),
@@ -6067,6 +6068,4692 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
 }
 
 #[test]
+fn live_pause_and_rotation_refresh_visible_people_and_skip_non_live_modes() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let ticks_before = game.lot.world().ticks as i32;
+    let clk_before = game.lot.world().animators[&person].clock;
+    assert_eq!(
+        clk_before,
+        (ticks_before - 1) * 50,
+        "unpaused animator clock should lag world.ticks by one 50 ms tick"
+    );
+
+    // Pausing in Buy Mode (`mode != Mode::Live`) must NOT run `0x4b1bda`.
+    game.set_mode(Mode::Buy);
+    assert_eq!(game.mode(), Mode::Buy);
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        clk_before,
+        "switching to Buy Mode must not run 0x4cee7f Live pause refresh"
+    );
+    if game.paused() {
+        game.toggle_pause();
+        assert!(!game.paused());
+    }
+    game.toggle_pause(); // pause in Buy Mode -> must NOT refresh
+    assert!(game.paused());
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        clk_before,
+        "toggling pause in Buy Mode must not run 0x4cee7f Live pause refresh"
+    );
+
+    // Return to Live Mode, unpause if paused, advance a tick, and pause in Live Mode.
+    game.set_mode(Mode::Live);
+    if game.paused() {
+        game.toggle_pause();
+    }
+    let _ = game.run(5);
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.peek_present_damage().is_some());
+
+    let ticks_live = game.lot.world().ticks as i32;
+    let clk_live = game.lot.world().animators[&person].clock;
+    assert_eq!(clk_live, (ticks_live - 1) * 50);
+
+    // Pausing in Live Mode (`0x4cee7f -> 0x4b1bda -> 0x58da12(0)`) advances
+    // visible people's animators by +50 ms to `world.ticks * 50` and invalidates
+    // steady-frame present damage.
+    game.toggle_pause();
+    assert!(game.paused());
+    assert_eq!(
+        game.lot.world().animators[&person].clock,
+        ticks_live * 50,
+        "Live Mode pause must refresh visible people to world.ticks * 50"
+    );
+    assert!(
+        game.peek_present_damage().is_none(),
+        "Live Mode pause refresh must invalidate present damage"
+    );
+
+    // Rotating the camera while paused (`0x4a7f9b -> 0x4b1bda -> 0x58da12(0)`)
+    // keeps `clock == ticks_live * 50` (zero-delta refresh) and invalidates damage.
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.apply(Move::Rotate(true)));
+    assert_eq!(game.lot.world().animators[&person].clock, ticks_live * 50);
+    assert!(
+        game.peek_present_damage().is_none(),
+        "camera rotation refresh must invalidate present damage"
+    );
+}
+
+#[test]
+fn tier2_partial_restore_parity_across_live_pause_and_rotation_refresh() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+
+    let opts = || Options {
+        install: root.clone(),
+        house: house.clone(),
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    };
+    let mut partial = Game::open(&opts()).expect("open partial");
+    let mut reference = Game::open(&opts()).expect("open reference");
+    for g in [&mut partial, &mut reference] {
+        g.resize([800, 600]);
+        g.set_mode(Mode::Live);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.run(40);
+        if let Some(id) = g.lot.world().selected()
+            && let Some(pos) = g.lot.world().objects.get(&id).map(|o| o.position)
+        {
+            g.view.camera.origin = [0, 0];
+            let screen = sims_render::object_screen(&g.view.camera, &g.lot_shape, pos);
+            g.view.camera.origin = [400 - screen[0], 300 - screen[1]];
+        }
+    }
+    let person = partial.lot.world().selected().expect("selected Sim");
+    let _ = partial.render();
+    let _ = reference.render();
+
+    let ticks = partial.lot.world().ticks as i32;
+    assert_eq!(
+        partial.lot.world().animators[&person].clock,
+        (ticks - 1) * 50
+    );
+
+    // Pause both games in Live Mode (`0x4cee7f -> 0x4b1bda`): animators advance +50 ms
+    // without incrementing `world.ticks`, and Tier-2 partial restore must match a full
+    // repaint bit-for-bit.
+    partial.toggle_pause();
+    reference.toggle_pause();
+    assert_eq!(partial.lot.world().animators[&person].clock, ticks * 50);
+
+    let p_paused = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "pausing on a steady lot must still use Tier-2 partial restore"
+    );
+    reference.invalidate_lot_cache_surface();
+    let r_paused = reference.render().clone();
+    assert_eq!(
+        p_paused.color, r_paused.color,
+        "Tier-2 color parity on Live Mode pause animator refresh"
+    );
+    assert_eq!(
+        p_paused.depth, r_paused.depth,
+        "Tier-2 depth parity on Live Mode pause animator refresh"
+    );
+    assert_eq!(
+        p_paused.ids(),
+        r_paused.ids(),
+        "Tier-2 ids parity on Live Mode pause animator refresh"
+    );
+
+    // Zero-delta pause refresh while already paused (`0x4f7655 -> 0x4cee4f -> 0x4b1bda`):
+    // steady camera still uses Tier-2 partial restore and matches full repaint bit-for-bit.
+    assert!(partial.set_paused(true));
+    assert!(reference.set_paused(true));
+    let p_refocus = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "zero-delta Live pause refresh on a steady lot must still use Tier-2 partial restore"
+    );
+    reference.invalidate_lot_cache_surface();
+    let r_refocus = reference.render().clone();
+    assert_eq!(
+        p_refocus.color, r_refocus.color,
+        "Tier-2 color parity on zero-delta Live pause refresh"
+    );
+    assert_eq!(
+        p_refocus.depth, r_refocus.depth,
+        "Tier-2 depth parity on zero-delta Live pause refresh"
+    );
+    assert_eq!(
+        p_refocus.ids(),
+        r_refocus.ids(),
+        "Tier-2 ids parity on zero-delta Live pause refresh"
+    );
+
+    // Rotate while paused (`0x4a7f9b -> 0x4b1bda`): zero-delta refresh sets
+    // `previous == current` on active layers, re-enabling `Layer::interpolate()`,
+    // and rendered color/depth/ids must match a freshly invalidated full repaint.
+    assert!(partial.apply(Move::Rotate(true)));
+    assert!(reference.apply(Move::Rotate(true)));
+    let a = &partial.lot.world().animators[&person];
+    if let Some(fg) = a.foreground.as_ref() {
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, ticks * 50);
+        assert!(fg.interpolate());
+    }
+    if let Some(base) = partial.lot.world().base_layers.get(&person) {
+        assert_eq!(base.current, ticks * 50);
+        assert_eq!(base.previous, ticks * 50);
+        assert!(base.interpolate());
+    }
+    let p_rot = partial.render().clone();
+    reference.invalidate_lot_cache_surface();
+    let r_rot = reference.render().clone();
+    assert_eq!(
+        p_rot.color, r_rot.color,
+        "color parity on paused camera-rotation animator refresh"
+    );
+    assert_eq!(
+        p_rot.depth, r_rot.depth,
+        "depth parity on paused camera-rotation animator refresh"
+    );
+    assert_eq!(
+        p_rot.ids(),
+        r_rot.ids(),
+        "ids parity on paused camera-rotation animator refresh"
+    );
+}
+
+#[test]
+fn focus_cycle_while_live_paused_runs_zero_delta_refresh_and_requests_redraw() {
+    use sims_core::F32;
+    use sims_sim::animator::Layer;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let ticks = game.lot.world().ticks as i32;
+
+    // Install a fast `1.4x` foreground layer with zero event tracks (`2 * frame_ms ~= 47.6 ms < 50 ms`)
+    // so a normal +50 ms Live pause leaves `Layer::interpolate() == false`.
+    let mut fg = Layer::start(
+        "fast_walk_focus",
+        F32::from_f32(1000.0),
+        30,
+        true,
+        0,
+        false,
+        6,
+    );
+    fg.mode = 1;
+    // Zero weight skips clip-channel lookup in `open_pack` (which ships no `.bcf`
+    // clips) while still running the full `Layer::update` clock & interpolation path.
+    fg.weight = F32::ZERO;
+    fg.set_speed(F32::from_f32(1.4));
+    fg.update((ticks - 2) * 50).unwrap();
+    fg.update((ticks - 1) * 50).unwrap();
+    assert!(!fg.interpolate());
+    let mut world = game.lot.world().clone();
+    world
+        .animators
+        .get_mut(&person)
+        .expect("person animator")
+        .foreground = Some(fg);
+    let saved = game.lot.save().expect("save lot").with_world(world);
+    game.lot.restore(saved).expect("restore lot");
+
+    // First Live Mode pause advances +50 ms (`!interpolate`).
+    game.toggle_pause();
+    assert!(game.paused());
+    let phase_after_pause = {
+        let fg = game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .expect("fg layer");
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, (ticks - 1) * 50);
+        assert!(!fg.interpolate());
+        fg.phase
+    };
+
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut game, |_| {});
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.peek_present_damage().is_some());
+
+    // Focus loss while already paused (`0x4f7655 -> SetPaused(1) -> 0x4b1bda`):
+    // runs zero-delta refresh, keeps phase unchanged, flips `interpolate` to `true`,
+    // invalidates present damage, and returns `true` to request a redraw.
+    assert!(feed.set_focused(false, &mut game, |_| {}));
+    assert!(game.paused());
+    assert!(game.peek_present_damage().is_none());
+    {
+        let fg = game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .expect("fg layer");
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, ticks * 50);
+        assert_eq!(fg.phase, phase_after_pause);
+        assert!(fg.interpolate());
+    }
+
+    // Reset `previous` so `!interpolate`, then regain focus (`0x4f7666 -> SetPaused(true)`):
+    // must again run zero-delta refresh and request a redraw while staying paused.
+    let reset_previous = |game: &mut Game| {
+        let mut w = game.lot.world().clone();
+        w.animators
+            .get_mut(&person)
+            .unwrap()
+            .foreground
+            .as_mut()
+            .unwrap()
+            .previous = (ticks - 1) * 50;
+        let saved = game.lot.save().expect("save").with_world(w);
+        game.lot.restore(saved).expect("restore");
+    };
+    reset_previous(&mut game);
+    assert!(
+        !game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+    assert!(feed.set_focused(true, &mut game, |_| {}));
+    assert!(game.paused());
+    assert!(
+        game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+
+    // With `Sim In Background` enabled, focus loss must neither pause nor refresh.
+    game.hud.controls.options.play.sim_in_background = true;
+    reset_previous(&mut game);
+    assert!(!feed.set_focused(false, &mut game, |_| {}));
+    assert!(
+        !game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+}
+
+#[test]
+fn pause_refresh_sound_events_precede_deferred_sound_pause() {
+    // Gate 1 check (no install needed):
+    // 1. Pre-transition callbacks (`0x4cee7f -> 0x4b1bda` or pre-pause ticks)
+    //    must reach the mixer strictly BEFORE deferred `SoundEvent::Pause`.
+    // 2. Post-pause callbacks (e.g. a paused partial pass after `Pause`) must
+    //    arrive strictly AFTER `SoundEvent::Pause`.
+    // 3. First-tick sounds emitted AFTER `Unpause` must arrive strictly AFTER
+    //    `SoundEvent::Unpause`.
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut game, |_| {});
+    assert!(!feed.has_pending_pause(&game));
+
+    // Sound before/during pause precedes `Pause`; sound after pause follows `Pause`.
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_pre_pause_fx".into(),
+    }]);
+    game.toggle_pause();
+    assert!(feed.has_pending_pause(&game));
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_post_pause_fx".into(),
+    }]);
+    let mut sent = Vec::new();
+    feed.update(&mut game, |input| sent.push(input));
+    assert!(!feed.has_pending_pause(&game));
+    let events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let pre_pos = events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_pre_pause_fx")
+        })
+        .expect("pre-pause sound event should be sent");
+    let pause_pos = events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("feed update should emit SoundEvent::Pause");
+    let post_pos = events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_post_pause_fx")
+        })
+        .expect("post-pause partial-pass sound event should be sent");
+    assert!(
+        pre_pos < pause_pos && pause_pos < post_pos,
+        "expected pre_pause ({pre_pos}) < Pause ({pause_pos}) < post_pause ({post_pos}): {events:?}"
+    );
+
+    // Unpause, then queue a first-tick sound: `Unpause` must arrive strictly BEFORE it.
+    game.toggle_pause();
+    assert!(feed.has_pending_pause(&game));
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_first_tick_fx".into(),
+    }]);
+    sent.clear();
+    feed.update(&mut game, |input| sent.push(input));
+    let unpause_events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let unpause_pos = unpause_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+        .expect("feed update should emit SoundEvent::Unpause");
+    let first_tick_pos = unpause_events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_first_tick_fx")
+        })
+        .expect("first-tick sound after Unpause should be sent");
+    assert!(
+        unpause_pos < first_tick_pos,
+        "SoundEvent::Unpause ({unpause_pos}) must precede first-tick Play ({first_tick_pos}): {unpause_events:?}"
+    );
+
+    // Two Live pause toggles before `Feed::update()` leave the final pause bit
+    // unchanged (`false`), yet native `0x4cee52` marks the request dirty on
+    // each call so `Feed::update()` must still emit the final `Unpause`.
+    game.toggle_pause();
+    game.toggle_pause();
+    assert!(
+        feed.has_pending_pause(&game),
+        "double Live pause toggle before feed update must remain pending"
+    );
+    sent.clear();
+    feed.update(&mut game, |input| sent.push(input));
+    assert!(!feed.has_pending_pause(&game));
+    let double_toggle_events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        double_toggle_events
+            .iter()
+            .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+        "double Live pause toggle before feed update must still emit final Unpause: {double_toggle_events:?}"
+    );
+
+    // Gate 2 check (real install + real `sims_audio` Mixer): arm a real clip
+    // whose timed `"sound"` event crosses during Live Mode `toggle_pause()`
+    // (`0x4cee7f -> 0x4b1bda`) and verify both `Play < Pause` ordering and
+    // that the real mixer holds the non-exempt track silent while paused.
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+    let mut live_game = Game::open(&Options {
+        install: root.clone(),
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("open house");
+    live_game.resize([800, 600]);
+    live_game.set_mode(Mode::Live);
+    let _ = live_game.run(20);
+    let sim_id = live_game.lot.world().selected().expect("selected Sim");
+    let ticks = live_game.lot.world().ticks as i32;
+
+    // Find a real clip in the install with a timed `"sound"` event at `time > 50`
+    // whose duration fits a normal forward step.
+    let (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, sound_name) = live_game
+        .lot
+        .program()
+        .animations
+        .names()
+        .find_map(|name| {
+            let clip = live_game.lot.program().animations.clip(name).ok()?;
+            let dur = f32::from_bits(clip.duration);
+            if !(150.0..=10_000.0).contains(&dur) || clip.frames == 0 || clip.tracks.is_empty() {
+                return None;
+            }
+            for track in &clip.tracks {
+                for ev in &track.events {
+                    if ev.time < 60 || (ev.time as f32) >= dur - 60.0 {
+                        continue;
+                    }
+                    for (k, v) in &ev.properties {
+                        if k == "sound" && !v.is_empty() {
+                            return Some((
+                                clip.name.clone(),
+                                clip.duration,
+                                clip.frames,
+                                clip.tracks.len(),
+                                ev.time,
+                                v.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+            None
+        })
+        .expect("install has at least one clip with a timed sound event");
+
+    let arm_real_sound_clip = |g: &mut Game, now_prev: i32| {
+        let dur_f = sims_core::F32::from_bits(clip_dur);
+        let mut fg = sims_sim::animator::Layer::start(
+            &clip_name,
+            dur_f,
+            clip_frames,
+            true,
+            clip_tracks,
+            false,
+            now_prev - 100,
+        );
+        fg.mode = 1;
+        fg.set_speed(sims_core::F32::from_f32(1.0));
+        fg.update(now_prev - 50).unwrap();
+        fg.update(now_prev).unwrap();
+        let before_ms = (event_time_ms - 25).max(0);
+        fg.phase = sims_core::F32::from_f32((before_ms as f32) / dur_f.to_f32());
+        fg.event_time = before_ms;
+        fg.previous_event_time = (before_ms - 50).max(0);
+        let mut w = g.lot.world().clone();
+        w.animators
+            .get_mut(&sim_id)
+            .expect("sim animator")
+            .foreground = Some(fg);
+        let saved = g.lot.save().expect("save").with_world(w);
+        g.lot.restore(saved).expect("restore");
+    };
+
+    const RATE: u32 = 22_050;
+    let mut mixer = crate::sound::Mixer::open(&root).expect("open mixer");
+    let mut control_mixer = crate::sound::Mixer::open(&root).expect("open control mixer");
+    let mut live_feed = crate::sound::Feed::default();
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    let _ = mixer.render(RATE as usize);
+    let _ = control_mixer.render(RATE as usize);
+
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    live_game.toggle_pause();
+    let mut live_sent = Vec::new();
+    live_feed.update(&mut live_game, |input| {
+        live_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    });
+    let live_events: Vec<sims_audio::SoundEvent> = live_sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let live_play_pos = live_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+        .expect("Live pause refresh crossing timed sound clip must emit SoundEvent::Play");
+    let live_pause_pos = live_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("Live pause feed update must emit SoundEvent::Pause");
+    assert!(
+        live_play_pos < live_pause_pos,
+        "real timed pause-refresh Play ({sound_name:?}) must precede Pause: {live_events:?}"
+    );
+    // While paused, the mixer with `Play` before `Pause` must match a control
+    // mixer that never received `Play` bit-for-bit (the track is held silent
+    // rather than playing while paused, independent of day/night fadeout).
+    let paused_pcm = mixer.render(2 * RATE as usize);
+    let control_pcm = control_mixer.render(2 * RATE as usize);
+    assert_eq!(
+        paused_pcm, control_pcm,
+        "pause-refresh sound track {sound_name:?} must be held silent while paused"
+    );
+
+    // Focus-loss pause crossing the same timed sound event must emit Play
+    // strictly before `Input::Active(false)` and before deferred `Pause`.
+    live_game.toggle_pause();
+    live_feed.update(&mut live_game, |input| mixer.input(input));
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    let mut blur_sent = Vec::new();
+    assert!(live_feed.set_focused(false, &mut live_game, |input| {
+        blur_sent.push(input.clone());
+        mixer.input(input);
+    }));
+    let blur_play_pos = blur_sent
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                crate::sound::Input::Events(ev)
+                    if ev.iter().any(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+            )
+        })
+        .expect("focus-loss pause refresh must emit Play before Active(false)");
+    let active_false_pos = blur_sent
+        .iter()
+        .position(|i| matches!(i, crate::sound::Input::Active(false)))
+        .expect("focus-loss must emit Active(false)");
+    assert!(
+        blur_play_pos < active_false_pos,
+        "focus-loss pause-refresh Play must precede Active(false): {blur_sent:?}"
+    );
+
+    // Focus regain while saved_paused == true (`0x4f7666 -> SetPaused(true) -> 0x4b1bda`):
+    // if refocus refreshes a newly visible Sim crossing a timed sound event, that
+    // Play must flush BEFORE `Input::Active(true)` so the still-inactive mixer
+    // drops it just as native 1.91 does.
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert!(live_feed.set_focused(true, &mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    }));
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    // Manually pause so `saved_paused = true`, blur, then arm the timed clip
+    // before refocusing so refocus refresh crosses the sound event.
+    live_game.toggle_pause();
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert!(live_feed.set_focused(false, &mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    }));
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    let mut regain_sent = Vec::new();
+    assert!(live_feed.set_focused(true, &mut live_game, |input| {
+        regain_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    }));
+    let regain_play_pos = regain_sent
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                crate::sound::Input::Events(ev)
+                    if ev.iter().any(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+            )
+        })
+        .expect("focus-regain pause refresh must emit Play before Active(true)");
+    let active_true_pos = regain_sent
+        .iter()
+        .position(|i| matches!(i, crate::sound::Input::Active(true)))
+        .expect("focus-regain must emit Active(true)");
+    assert!(
+        regain_play_pos < active_true_pos,
+        "focus-regain pause-refresh Play must precede Active(true): {regain_sent:?}"
+    );
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert_eq!(
+        mixer.render(RATE as usize),
+        control_mixer.render(RATE as usize),
+        "regain-refresh sound emitted while inactive must be dropped before Active(true)"
+    );
+
+    // Paused Live -> rotate (fires timed sound callback) -> enter Buy before
+    // the next `Feed::update()` (`0x4ce4d1` sends `Pause` on leaving Live even
+    // when the lot was already paused): must emit `Play` strictly before `Pause`
+    // and hold the track silent in the real mixer.
+    assert!(live_game.paused());
+    assert_eq!(live_game.mode(), Mode::Live);
+    assert!(!live_feed.has_pending_pause(&live_game));
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    assert!(live_game.move_camera(Move::Rotate(true)));
+    live_game.set_mode(Mode::Buy);
+    assert_eq!(live_game.mode(), Mode::Buy);
+    assert!(
+        live_feed.has_pending_pause(&live_game),
+        "leaving Live while already paused must keep an audio Pause boundary pending"
+    );
+    let mut buy_sent = Vec::new();
+    live_feed.update(&mut live_game, |input| {
+        buy_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    });
+    assert!(!live_feed.has_pending_pause(&live_game));
+    let buy_events: Vec<sims_audio::SoundEvent> = buy_sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let buy_play_pos = buy_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+        .expect("rotation refresh while paused before Buy must emit Play");
+    let buy_pause_pos = buy_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("leaving paused Live for Buy must still emit SoundEvent::Pause");
+    assert!(
+        buy_play_pos < buy_pause_pos,
+        "pre-Buy rotation Play ({buy_play_pos}) must precede Pause ({buy_pause_pos}): {buy_events:?}"
+    );
+    assert_eq!(
+        mixer.render(2 * RATE as usize),
+        control_mixer.render(2 * RATE as usize),
+        "rotation sound before paused Live->Buy transition must be held silent by Pause"
+    );
+}
+
+#[test]
+fn refresh_crossing_dress_event_rebuilds_rendered_body_on_first_frame() {
+    use sims_core::F32;
+    use sims_sim::animator::Layer;
+
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+
+    let opts = Options {
+        install: root,
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    };
+    let mut game = Game::open(&opts).expect("open house");
+    let mut control = Game::open(&opts).expect("open control");
+    for g in [&mut game, &mut control] {
+        g.resize([800, 600]);
+        g.set_mode(Mode::Live);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.run(40);
+    }
+    let person = game.lot.world().selected().expect("selected Sim");
+    let ticks = game.lot.world().ticks as i32;
+
+    let center_on = |g: &mut Game| {
+        g.view.camera.walls = sims_render::Walls::Down;
+        if let Some(pos) = g.lot.world().objects.get(&person).map(|o| o.position) {
+            g.view.camera.origin = [0, 0];
+            let screen = sims_render::object_screen(&g.view.camera, &g.lot_shape, pos);
+            g.view.camera.origin = [400 - screen[0], 300 - screen[1]];
+        }
+    };
+    let base_saved = game.save().expect("save baseline");
+
+    // Discover real clips in the install that carry a timed `"dress"` event
+    // for a known suit (no hardcoded asset names).
+    let mut dress_clips = Vec::new();
+    for name in game.lot.program().animations.names() {
+        let Ok(clip) = game.lot.program().animations.clip(name) else {
+            continue;
+        };
+        let dur = f32::from_bits(clip.duration);
+        if !(50.0..=10_000.0).contains(&dur) || clip.frames == 0 || clip.tracks.is_empty() {
+            continue;
+        }
+        'clip_search: for track in &clip.tracks {
+            for ev in &track.events {
+                if ev.time < 0 || (ev.time as f32) >= dur {
+                    continue;
+                }
+                for (k, v) in &ev.properties {
+                    if k == "dress"
+                        && !v.is_empty()
+                        && game.lot.program().people.suits.contains(v.as_str())
+                    {
+                        dress_clips.push((
+                            clip.name.clone(),
+                            clip.duration,
+                            clip.frames,
+                            clip.tracks.len(),
+                            ev.time,
+                            v.clone(),
+                        ));
+                        break 'clip_search;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        !dress_clips.is_empty(),
+        "install should contain at least one clip with a resolvable dress event"
+    );
+
+    let arm_clip = |g: &mut Game,
+                    clip_name: &str,
+                    clip_dur: u32,
+                    clip_frames: u32,
+                    clip_tracks: usize,
+                    event_time_ms: i32| {
+        let dur_f = F32::from_bits(clip_dur);
+        let mut fg = Layer::start(
+            clip_name,
+            dur_f,
+            clip_frames,
+            true,
+            clip_tracks,
+            false,
+            (ticks - 3) * 50,
+        );
+        fg.mode = 1;
+        fg.set_speed(F32::from_f32(1.0));
+        fg.update((ticks - 2) * 50).unwrap();
+        fg.update((ticks - 1) * 50).unwrap();
+        let before_ms = (event_time_ms - 25).max(-1);
+        fg.phase = F32::from_f32((before_ms.max(0) as f32) / dur_f.to_f32());
+        fg.event_time = before_ms;
+        fg.previous_event_time = before_ms - 50;
+        let mut w = g.lot.world().clone();
+        w.animators
+            .get_mut(&person)
+            .expect("person animator")
+            .foreground = Some(fg);
+        let saved = g.lot.save().expect("save").with_world(w);
+        g.lot.restore(saved).expect("restore");
+    };
+
+    // Pick the first real dress clip whose accessory visibly alters the Sim
+    // on Buy Mode rotation (comparing against the same clip posed without the
+    // accessory in `World`).
+    let mut chosen = None;
+    for candidate in &dress_clips {
+        let (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, accessory) = candidate;
+        control.restore(base_saved.clone()).expect("restore probe");
+        control.set_mode(Mode::Buy);
+        arm_clip(
+            &mut control,
+            clip_name,
+            *clip_dur,
+            *clip_frames,
+            *clip_tracks,
+            *event_time_ms,
+        );
+        let _ = control.apply(Move::Rotate(true));
+        if !control.lot.world().objects[&person]
+            .person
+            .as_ref()
+            .unwrap()
+            .accessories
+            .iter()
+            .any(|a| a.name == *accessory)
+        {
+            continue;
+        }
+        center_on(&mut control);
+        let dressed = control.render().clone();
+
+        // Strip the accessory while keeping the exact same post-rotation pose.
+        let mut stripped_world = control.lot.world().clone();
+        stripped_world
+            .objects
+            .get_mut(&person)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .accessories
+            .retain(|a| a.name != *accessory);
+        if let Some(outfit) = stripped_world.person_outfits.get_mut(&person) {
+            outfit.accessories.retain(|slot| slot.suit != *accessory);
+        }
+        // Use `base_saved.with_world(...)` so `hydrate_world_aux()` keeps the
+        // pre-dress `person_outfits` (without the newly dressed accessory).
+        let saved_stripped = base_saved.with_world(stripped_world);
+        control
+            .lot
+            .restore(saved_stripped)
+            .expect("restore stripped");
+        control.people.refresh(control.lot.world());
+        control.invalidate_lot_cache_surface();
+        let plain = control.render().clone();
+        if dressed.color != plain.color {
+            chosen = Some((candidate.clone(), plain));
+            break;
+        }
+    }
+    let (
+        (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, accessory),
+        without_accessory,
+    ) = chosen.expect("found a real dress clip whose accessory visibly renders on the Sim");
+
+    // Regression check: start from clean `game` in Buy Mode, arm the clip just
+    // before the `"dress"` event, render once so `People` holds the pre-dress
+    // body, rotate in Buy Mode (`0x4a7f9b -> 0x4b1bda`, no ticks run), and
+    // verify the VERY FIRST rendered frame already reflects the dressed accessory.
+    game.restore(base_saved).expect("restore game");
+    game.set_mode(Mode::Buy);
+    arm_clip(
+        &mut game,
+        &clip_name,
+        clip_dur,
+        clip_frames,
+        clip_tracks,
+        event_time_ms,
+    );
+    center_on(&mut game);
+    let _ = game.render();
+
+    assert!(game.apply(Move::Rotate(true)));
+    assert!(
+        game.lot.world().objects[&person]
+            .person
+            .as_ref()
+            .unwrap()
+            .accessories
+            .iter()
+            .any(|a| a.name == accessory),
+        "Buy Mode rotation refresh must commit the timed dress accessory to World"
+    );
+
+    center_on(&mut game);
+    let first_frame = game.render().clone();
+    assert_ne!(
+        first_frame.color, without_accessory.color,
+        "first rendered frame after Buy Mode rotation refresh must display the dressed accessory"
+    );
+
+    // Explicit `people.refresh` + full repaint must match the first frame bit-for-bit.
+    game.people.refresh(game.lot.world());
+    game.invalidate_lot_cache_surface();
+    let after_explicit_refresh = game.render().clone();
+    assert_eq!(first_frame.color, after_explicit_refresh.color);
+    assert_eq!(first_frame.depth, after_explicit_refresh.depth);
+    assert_eq!(first_frame.ids(), after_explicit_refresh.ids());
+}
+
+#[test]
+fn coop_focus_loss_while_remote_in_buy_mode_does_not_set_explicit_pause() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(19);
+    let host_tx = mesh.add_node("mem://host-focus");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-focus");
+    let manifest = ManifestDigest([0x6B; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump = |host: &mut Game, peer: &mut Game, steps: usize| {
+        for _ in 0..steps {
+            let _ = mesh.step_n(4);
+            let _ = host.advance(10_000);
+            let _ = mesh.step_n(4);
+            let _ = peer.advance(10_000);
+        }
+    };
+    pump(&mut host, &mut peer, 40);
+    assert!(host.coop_active() && peer.coop_active());
+    assert_eq!(host.mode(), Mode::Live);
+    assert!(!host.paused());
+
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut host, |_| {});
+
+    // Remote peer enters Buy Mode: shared lot pauses while host stays in Live
+    // Mode and `explicit_pause` remains false.
+    peer.set_mode(Mode::Buy);
+    pump(&mut host, &mut peer, 25);
+    assert_eq!(host.mode(), Mode::Live);
+    assert!(host.paused());
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+
+    // Host loses focus while remote peer holds Buy Mode pause: must NOT submit
+    // a shared `SetPaused(true)` or arm refocus to re-assert `true`.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "focus loss while a remote player holds Buy Mode pause must not set explicit_pause"
+    );
+
+    // Remote peer returns to Live Mode while host is still unfocused; lot resumes.
+    peer.set_mode(Mode::Live);
+    pump(&mut host, &mut peer, 25);
+    assert!(!host.paused());
+
+    // Host regains focus: lot must remain unpaused (not re-paused by stale blur state).
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(
+        !host.paused(),
+        "regaining focus after remote player exits Buy Mode must leave co-op lot unpaused"
+    );
+
+    // Normal unpaused co-op focus loss & regain still pauses and resumes cleanly.
+    feed.update(&mut host, |_| {});
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
+
+    // Rapid blur-then-refocus before the in-flight `SetPaused(true)` commits
+    // must still forward `SetPaused(false)` and settle unpaused.
+    feed.update(&mut host, |_| {});
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
+    feed.update(&mut host, |_| {});
+
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // Host blurs and its explicit pause commits; peer then enters Buy before
+    // host refocuses. Refocus clears `explicit_pause`, but the mixer must NOT
+    // receive `Unpause` while the remote peer still holds the lot paused;
+    // `Unpause` arrives only once the peer exits Buy and the lot resumes.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    let mut blur_commit_inputs = Vec::new();
+    feed.update(&mut host, |input| blur_commit_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&blur_commit_inputs),
+        vec![sims_audio::SoundEvent::Pause]
+    );
+
+    peer.set_mode(Mode::Buy);
+    pump(&mut host, &mut peer, 25);
+    assert!(host.paused());
+    feed.update(&mut host, |_| {});
+
+    let mut refocus_inputs = Vec::new();
+    assert!(!feed.set_focused(true, &mut host, |input| refocus_inputs.push(input)));
+    // Feed update before `SetPaused(false)` commits must not unpause mixer.
+    feed.update(&mut host, |input| refocus_inputs.push(input));
+    pump(&mut host, &mut peer, 25);
+    // Feed update after `SetPaused(false)` commits must still not unpause mixer
+    // while peer holds Buy Mode pause.
+    feed.update(&mut host, |input| refocus_inputs.push(input));
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+    assert!(
+        !collect_pause_events(&refocus_inputs)
+            .iter()
+            .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+        "refocus clearing explicit_pause while remote peer is in Buy must not emit Unpause: {refocus_inputs:?}"
+    );
+
+    peer.set_mode(Mode::Live);
+    pump(&mut host, &mut peer, 25);
+    assert!(!host.paused());
+    let mut resume_inputs = Vec::new();
+    feed.update(&mut host, |input| resume_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&resume_inputs),
+        vec![sims_audio::SoundEvent::Unpause]
+    );
+
+    // Reverse in-flight race: host blurs (commits explicit pause), refocuses
+    // (submits `SetPaused(false)` in flight), then immediately blurs again
+    // before `SetPaused(false)` commits. The second blur must re-submit
+    // `SetPaused(true)` so the lot remains paused while unfocused, and a final
+    // refocus must resume both the lot and mixer cleanly.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+    feed.update(&mut host, |_| {});
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "immediate re-blur while refocus SetPaused(false) is in flight must keep explicit_pause set"
+    );
+    assert!(
+        host.paused(),
+        "immediate re-blur while refocus SetPaused(false) is in flight must keep the lot paused"
+    );
+    feed.update(&mut host, |_| {});
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
+    let mut final_resume_inputs = Vec::new();
+    feed.update(&mut host, |input| final_resume_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&final_resume_inputs),
+        vec![sims_audio::SoundEvent::Unpause]
+    );
+}
+
+#[test]
+fn coop_focus_pause_edge_cases_quota_ownership_drop_and_mode_boundary() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // 1. `max_commands_per_peer_per_tick = 1`: host blur commits, then refocus
+    //    and immediate re-blur before the next batch must coalesce to zero
+    //    commands so neither the simulation ticks nor the mixer unpauses across
+    //    any intervening batch.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(23);
+        let host_tx = mesh.add_node("mem://host-quota");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-quota");
+        let manifest = ManifestDigest([0x71; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump_one = |host: &mut Game, peer: &mut Game| {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        };
+        for _ in 0..25 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(host.coop_active() && peer.coop_active());
+        assert!(!host.paused());
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+        for _ in 0..8 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(host.paused());
+        assert!(
+            host.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause
+        );
+        feed.update(&mut host, |_| {});
+
+        let paused_ticks = host.lot.world().ticks;
+        // Refocus then immediately re-blur before the next batch.
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+
+        for batch_idx in 0..10 {
+            pump_one(&mut host, &mut peer);
+            let mut batch_inputs = Vec::new();
+            feed.update(&mut host, |input| batch_inputs.push(input));
+            assert_eq!(
+                host.lot.world().ticks,
+                paused_ticks,
+                "batch {batch_idx}: coalesced refocus+re-blur must not advance simulation ticks"
+            );
+            assert!(
+                host.paused(),
+                "batch {batch_idx}: unfocused lot must stay paused"
+            );
+            assert!(
+                host.coop
+                    .session()
+                    .expect("coop session")
+                    .time
+                    .explicit_pause,
+                "batch {batch_idx}: explicit_pause must stay set"
+            );
+            assert!(
+                !collect_pause_events(&batch_inputs)
+                    .iter()
+                    .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+                "batch {batch_idx}: coalesced refocus+re-blur must not emit mixer Unpause: {batch_inputs:?}"
+            );
+        }
+
+        // Final refocus still releases the blur pause cleanly.
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        for _ in 0..8 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(!host.paused());
+        let mut resume_inputs = Vec::new();
+        feed.update(&mut host, |input| resume_inputs.push(input));
+        assert_eq!(
+            collect_pause_events(&resume_inputs),
+            vec![sims_audio::SoundEvent::Unpause]
+        );
+    }
+
+    // 2, 3, 4 on a standard 2-peer `MemoryMesh` session (`max_commands_per_peer_per_tick = 16`).
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(29);
+    let host_tx = mesh.add_node("mem://host-edge");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-edge");
+    let manifest = ManifestDigest([0x72; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump_ticks = |host: &mut Game, peer: &mut Game, n: usize| {
+        for _ in 0..n {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+    };
+    pump_ticks(&mut host, &mut peer, 25);
+    assert!(host.coop_active() && peer.coop_active());
+
+    let mut host_feed = crate::sound::Feed::default();
+    let mut peer_feed = crate::sound::Feed::default();
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 2. Peer submits `SetPaused(false)` then `SetPaused(true)` in ONE batch
+    //    while host's blur pause is committed: host must lose blur ownership
+    //    and refocusing host must NOT clear the peer's manual pause.
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(host.paused());
+    host_feed.update(&mut host, |_| {});
+
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer unpause");
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer re-pause");
+    // Deliver both peer commands before host schedules one batch containing both.
+    let _ = mesh.step_n(8);
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(host.paused());
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    host_feed.update(&mut host, |_| {});
+
+    assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "refocusing host must not clear a peer's manual pause established after SetPaused(false)+SetPaused(true) in one batch"
+    );
+    assert!(host.paused());
+
+    // Clear the peer's manual pause before probe 3.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer clear manual pause");
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused());
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 3. Fill the host's 64-command ingress queue for peer, then blur peer so
+    //    its `AcquireFocusPause` is dropped at host ingress (`CommandDropped`).
+    //    While peer stays blurred, `CommandDropped` preserves blur intent and
+    //    retries once a batch drains an ingress slot, pausing both players;
+    //    refocusing then resumes cleanly.
+    for i in 0..64u8 {
+        peer.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(i % 4),
+            })
+            .expect("fill ingress queue");
+    }
+    // Deliver all 64 commands to host ingress WITHOUT scheduling host ticks yet.
+    for _ in 0..16 {
+        let _ = mesh.step_n(16);
+        let _ = host.coop_poll();
+    }
+    // Blur peer and flush its staged focus pause onto the wire; host drops it
+    // because peer's ingress queue is full (64/64) and sends `CommandDropped`.
+    assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+    let _ = peer.coop_pump(false, true).expect("peer flush blur");
+    for _ in 0..8 {
+        let _ = mesh.step_n(8);
+        let _ = host.coop_poll();
+        let _ = mesh.step_n(8);
+        let _ = peer.coop_poll();
+    }
+    // Drain all 64 queued commands plus the retried `AcquireFocusPause`.
+    pump_ticks(&mut host, &mut peer, 16);
+    assert!(
+        !peer.coop.has_pending_local_pause(),
+        "retried AcquireFocusPause after CommandDropped must commit cleanly"
+    );
+    assert!(
+        host.paused() && peer.paused(),
+        "still-blurred peer must retry dropped AcquireFocusPause once ingress drains"
+    );
+    assert!(
+        peer.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_is_focus
+    );
+
+    // Refocusing releases the retried blur pause cleanly, and a subsequent
+    // blur/refocus cycle pauses and resumes both players.
+    assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused() && !peer.paused());
+    assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "peer blur after recovering from ingress drop must pause the lot"
+    );
+    assert!(host.paused() && peer.paused());
+    assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused() && !peer.paused());
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 4. Co-op mode boundary reconciliation: return from Buy to Live while the
+    //    lot is explicitly paused, then commit both the mode change and a peer
+    //    unpause BEFORE `Feed::update()`. The feed must reconcile its pending
+    //    boundary with the latest committed effective state (`Unpause`, not a
+    //    stale pre-commit `Pause`) and leave no stale pause pending.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer explicit pause");
+    host.set_mode(Mode::Buy);
+    pump_ticks(&mut host, &mut peer, 8);
+    assert_eq!(host.mode(), Mode::Buy);
+    assert!(host.paused());
+    host_feed.update(&mut host, |_| {});
+
+    // Host returns to Live while explicitly paused; under authoritative co-op
+    // mode syncing the HUD switches once `SetMode(Live)` commits and marks the
+    // audio pause boundary (`pending_audio_pause`).
+    host.set_mode(Mode::Live);
+    assert_eq!(host.mode(), Mode::Buy);
+    pump_ticks(&mut host, &mut peer, 8);
+    assert_eq!(host.mode(), Mode::Live);
+    assert!(host.paused());
+    assert!(host_feed.has_pending_pause(&host));
+    // Peer unpauses and commits before `host_feed.update()`.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer unpause before host feed update");
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused());
+
+    let mut mode_reconcile_inputs = Vec::new();
+    host_feed.update(&mut host, |input| mode_reconcile_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&mode_reconcile_inputs),
+        vec![sims_audio::SoundEvent::Unpause],
+        "pending Buy->Live boundary must reconcile to Unpause after peer unpause commits: {mode_reconcile_inputs:?}"
+    );
+    assert!(!host_feed.has_pending_pause(&host));
+}
+
+#[test]
+fn coop_focus_pause_wakeup_same_batch_and_failover() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command, ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // 1. Host wakeup before the pacing deadline (`advance_while(0, 0, ...)`)
+    //    with `max_commands_per_peer_per_tick = 1` must keep the staged focus
+    //    release cancellable until a due batch can actually stamp it.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(31);
+        let host_tx = mesh.add_node("mem://host-wakeup");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-wakeup");
+        let manifest = ManifestDigest([0x73; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump_one = |host: &mut Game, peer: &mut Game| {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        };
+        for _ in 0..25 {
+            pump_one(&mut host, &mut peer);
+        }
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+        for _ in 0..8 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(host.paused());
+        feed.update(&mut host, |_| {});
+
+        let paused_ticks = host.lot.world().ticks;
+        // Refocus, run a zero-elapsed host wakeup before any batch is due, then
+        // re-blur before the pacing deadline arrives.
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        let _ = host.advance_while(0, 0, |_| true);
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+
+        for batch_idx in 0..10 {
+            pump_one(&mut host, &mut peer);
+            let mut batch_inputs = Vec::new();
+            feed.update(&mut host, |input| batch_inputs.push(input));
+            assert_eq!(
+                host.lot.world().ticks,
+                paused_ticks,
+                "batch {batch_idx}: host wakeup before deadline must not defeat focus coalescing"
+            );
+            assert!(host.paused());
+            assert!(
+                !collect_pause_events(&batch_inputs)
+                    .iter()
+                    .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+                "batch {batch_idx}: unexpected mixer Unpause after wakeup-coalesced re-blur"
+            );
+        }
+    }
+
+    // 2. Same-batch peer manual pause vs host refocus + 3. Host promotion
+    //    preserving a peer's committed focus pause.
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(37);
+    let host_tx = mesh.add_node("mem://host-same-batch");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-same-batch");
+    let manifest = ManifestDigest([0x74; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump_ticks = |host: &mut Game, peer: &mut Game, n: usize| {
+        for _ in 0..n {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+    };
+    pump_ticks(&mut host, &mut peer, 25);
+    assert!(host.coop_active() && peer.coop_active());
+    let peer_id = peer.coop.local_player_id().expect("peer id");
+
+    let mut host_feed = crate::sound::Feed::default();
+    let mut peer_feed = crate::sound::Feed::default();
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 2. Host commits blur pause; deliver peer's `SetPaused(false)` and
+    //    `SetPaused(true)` into host ingress; refocus host; then schedule ONE
+    //    batch containing all three commands. `ReleaseFocusPause` must be
+    //    ignored so peer's manual pause survives.
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(host.paused());
+
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer unpause");
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer re-pause");
+    for _ in 0..4 {
+        let _ = mesh.step_n(4);
+        let _ = host.coop_poll();
+    }
+    assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 4);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "same-batch host refocus ReleaseFocusPause must not clear peer's manual pause"
+    );
+    assert_eq!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_by,
+        Some(peer_id)
+    );
+    assert!(host.paused());
+
+    // Clear peer's manual pause before failover probe.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer resume");
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused() && !peer.paused());
+    peer_feed.update(&mut peer, |_| {});
+
+    // 3. Peer blurs and its focus pause commits; original host leaves and peer
+    //    is promoted to Host; refocusing the promoted peer must preserve its
+    //    committed focus-pause identity and resume the lot cleanly.
+    assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(peer.paused());
+    assert_eq!(
+        peer.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_by,
+        Some(peer_id)
+    );
+    peer_feed.update(&mut peer, |_| {});
+
+    host.leave_coop();
+    for _ in 0..20 {
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(true, true).expect("peer failover pump");
+        if peer.coop.is_host() {
+            break;
+        }
+    }
+    assert!(peer.coop.is_host(), "peer must be promoted to host");
+    assert!(
+        peer.paused(),
+        "promoted host must retain its committed blur pause while still unfocused"
+    );
+    peer_feed.update(&mut peer, |_| {});
+
+    assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    for _ in 0..8 {
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(true, true).expect("promoted host resume");
+    }
+    assert!(
+        !peer
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "refocusing promoted host must clear its preserved committed blur pause"
+    );
+    assert!(!peer.paused());
+    let mut promoted_resume_inputs = Vec::new();
+    peer_feed.update(&mut peer, |input| promoted_resume_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&promoted_resume_inputs),
+        vec![sims_audio::SoundEvent::Unpause]
+    );
+}
+
+#[test]
+fn coop_focus_pause_r6_promotion_snapshot_drop_same_batch_and_budget() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        Command, DialogAnswer, MAX_WIRE_FRAME_BYTES, ManifestDigest, MemoryMesh, SessionConfig,
+        SimSpeed, Transport,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // 1. Refocus intent preserved across host promotion: peer's blur pause
+    //    commits, peer refocuses (release sent in flight), host leaves BEFORE
+    //    the release commits -> promoted host must reissue the release and
+    //    resume cleanly.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(41);
+        let host_tx = mesh.add_node("mem://host-r6-promo");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-r6-promo");
+        let manifest = ManifestDigest([0x75; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(4);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 8);
+        assert!(peer.paused());
+        peer_feed.update(&mut peer, |_| {});
+
+        // Refocus peer and transmit `ReleaseFocusPause`, then disconnect host
+        // BEFORE the host stamps or commits that release.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("peer send release");
+        host.leave_coop();
+        for _ in 0..25 {
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(true, true).expect("promoted host pump");
+            if peer.coop.is_host() && !peer.paused() {
+                break;
+            }
+        }
+        assert!(peer.coop.is_host());
+        assert!(
+            !peer.paused(),
+            "refocus release in flight across host promotion must be reissued and resume the lot"
+        );
+        let mut resume_inputs = Vec::new();
+        peer_feed.update(&mut peer, |input| resume_inputs.push(input));
+        assert_eq!(
+            collect_pause_events(&resume_inputs),
+            vec![sims_audio::SoundEvent::Unpause]
+        );
+    }
+
+    // 2. Delivered `CommandDropped` for `ReleaseFocusPause` at quota 1 (32
+    //    speed commands filling peer ingress): peer must restage and retry the
+    //    release once the queue begins draining, resuming the lot.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(43);
+        let host_tx = mesh.add_node("mem://host-r6-drop-rel");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-r6-drop-rel");
+        let manifest = ManifestDigest([0x76; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(4);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 8);
+        assert!(peer.paused() && host.paused());
+
+        // Fill peer's 32-command ingress queue (quota 1 -> max_queued = 32)
+        // without stepping host ticks.
+        for _ in 0..32 {
+            peer.coop
+                .submit_command(Command::SetSpeed {
+                    speed: SimSpeed::NORMAL,
+                })
+                .expect("fill speed queue");
+        }
+        for _ in 0..16 {
+            let _ = mesh.step_n(8);
+            let _ = host.coop_poll();
+        }
+        // Refocus peer: `ReleaseFocusPause` hits full host ingress, is dropped,
+        // and host sends `CommandDropped`.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("peer send release");
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+        }
+        // Pump to drain the 32 speed commands: peer must restage and retry
+        // `ReleaseFocusPause`, resuming the lot once ingress has room.
+        pump(&mut host, &mut peer, 45);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "dropped ReleaseFocusPause must restage and resume once ingress drains"
+        );
+    }
+
+    // 3. Same-epoch snapshot before host stamps accepted peer blur pause:
+    //    at quota 1, deliver a camera command + peer's `AcquireFocusPause` to
+    //    host ingress, diverge peer, schedule Tick T (stamping only the camera
+    //    command and triggering a drift snapshot at Tick T while
+    //    `AcquireFocusPause` remains unstamped at host), then restore snapshot
+    //    and apply Tick T+1. Refocusing peer afterwards must resume the lot.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(45);
+        let host_tx = mesh.add_node("mem://host-r6-snap");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-r6-snap");
+        let manifest = ManifestDigest([0x78; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(4);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        let before_restores = peer.coop.snapshot_restore_count();
+        // Queue camera command first, then peer blur (`AcquireFocusPause`), and
+        // deliver BOTH to host ingress while peer is Ready.
+        peer.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: sims_net::CameraRotation::new(1),
+            })
+            .expect("peer camera cmd");
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("peer send blur");
+        for _ in 0..6 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+        }
+
+        // Diverge peer's lot, then schedule Tick T (stamps only the camera
+        // command at quota 1; `AcquireFocusPause` stays unstamped in host
+        // ingress). Peer steps Tick T and reports the drifted fingerprint ->
+        // host streams a same-epoch snapshot at Tick T before Tick T+1 stamps
+        // `AcquireFocusPause`.
+        let _ = peer.lot_mut().step();
+        let _ = host.coop_pump(true, true).expect("host tick T");
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer tick T drift");
+        for _ in 0..12 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if peer.coop.snapshot_restore_count() > before_restores {
+                break;
+            }
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > before_restores,
+            "drift must restore a same-epoch snapshot before AcquireFocusPause is stamped"
+        );
+        assert!(
+            !peer.paused(),
+            "snapshot at Tick T must precede Tick T+1 where AcquireFocusPause lands"
+        );
+
+        // Now schedule Tick T+1 and let peer apply the newer batch containing
+        // `AcquireFocusPause`.
+        pump(&mut host, &mut peer, 8);
+        assert!(
+            peer.paused() && host.paused(),
+            "peer blur pause committed in newer batch after same-epoch snapshot must hold the lot paused"
+        );
+        assert!(
+            peer.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause_is_focus
+        );
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 8);
+        assert!(
+            !peer.paused() && !host.paused(),
+            "refocus after same-epoch snapshot + focus pause commit must resume the lot"
+        );
+    }
+
+    // 4, 5 on a standard 2-peer session:
+    //   - Host blur after peer manual pause in the same batch
+    //   - Encoded batch byte budget keeping staged host release cancellable
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(47);
+    let host_tx = mesh.add_node("mem://host-r6-combo");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-r6-combo");
+    let manifest = ManifestDigest([0x77; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+        for _ in 0..n {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+    };
+    pump(&mut host, &mut peer, 25);
+    let peer_id = peer.coop.local_player_id().expect("peer id");
+    let mut host_feed = crate::sound::Feed::default();
+    host_feed.update(&mut host, |_| {});
+
+    // 4. Host blur in same batch after peer manual pause must NOT take
+    //    ownership of the peer's manual pause.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer manual pause");
+    for _ in 0..4 {
+        let _ = mesh.step_n(4);
+        let _ = host.coop_poll();
+    }
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 4);
+    let time_after = &host.coop.session().expect("coop session").time;
+    assert!(time_after.explicit_pause);
+    assert_eq!(time_after.explicit_pause_by, Some(peer_id));
+    assert!(
+        !time_after.explicit_pause_is_focus,
+        "host blur in same batch after peer manual pause must not steal focus ownership"
+    );
+    // Refocusing host must leave peer's manual pause untouched.
+    assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 6);
+    assert!(host.paused());
+    assert_eq!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_by,
+        Some(peer_id)
+    );
+
+    // Clear peer's manual pause before probe 5.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer resume");
+    pump(&mut host, &mut peer, 6);
+    assert!(!host.paused());
+    host_feed.update(&mut host, |_| {});
+
+    // 5. Encoded batch byte budget: host owns committed blur pause; queue two
+    //    large valid commands exceeding `max_batch_bytes` together; refocus
+    //    before Batch 1, then re-blur before Batch 2 -> Batch 1 defers cmd 2
+    //    without stamping or enqueuing `ReleaseFocusPause`, so re-blur cancels
+    //    it cleanly and `explicit_pause_gen` never advances.
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 6);
+    assert!(host.paused());
+    host_feed.update(&mut host, |_| {});
+    let gen_before = host
+        .coop
+        .session()
+        .expect("coop session")
+        .time
+        .explicit_pause_gen;
+    let ticks_before = host.lot.world().ticks;
+
+    let big_text = "y".repeat(MAX_WIRE_FRAME_BYTES / 2);
+    let make_big = |prompt| Command::AnswerNonModalPrompt {
+        prompt,
+        caller: 1,
+        operands: [0; 8],
+        answer: DialogAnswer {
+            status: 1,
+            bitmap_id: None,
+            text: Some(big_text.clone()),
+        },
+    };
+    host.coop.submit_command(make_big(10)).expect("big cmd 1");
+    host.coop.submit_command(make_big(11)).expect("big cmd 2");
+    assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+    // Schedule Batch 1: stamps big cmd 1, defers big cmd 2 due to byte budget,
+    // and must keep `WantRelease` unstamped and cancellable.
+    let _ = host.coop_pump(true, true).expect("host batch 1");
+    let _ = mesh.step_n(4);
+    let _ = peer.coop_pump(false, true).expect("peer batch 1");
+    // Re-blur BEFORE Batch 2.
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    let mut batch_inputs = Vec::new();
+    for _ in 0..6 {
+        let _ = mesh.step_n(4);
+        let _ = host.coop_pump(true, true).expect("host follow-up");
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer follow-up");
+        host_feed.update(&mut host, |input| batch_inputs.push(input));
+    }
+    assert_eq!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_gen,
+        gen_before,
+        "byte-budget-deferred host release cancelled by re-blur must not advance explicit_pause_gen"
+    );
+    assert_eq!(host.lot.world().ticks, ticks_before);
+    assert!(host.paused());
+    assert!(
+        !collect_pause_events(&batch_inputs)
+            .iter()
+            .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+        "cancelled byte-budget-deferred release must not emit mixer Unpause"
+    );
+}
+
+#[test]
+fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Peer owns focus pause `G`, refocuses (`ReleaseFocusPause(G)`), blurs
+    //    again (second `AcquireFocusPause`), and restores a same-epoch snapshot
+    //    that still holds `G` while BOTH commands remain queued at host for
+    //    newer ticks. Snapshot cutoff must retain BOTH in FIFO order so a
+    //    pre-commit refocus stages `WantRelease` and resumes both players once
+    //    the queued release + second acquire commit.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(53);
+        let host_tx = mesh.add_node("mem://host-r7-retain");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-r7-retain");
+        let manifest = ManifestDigest([0x79; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(4);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Commit peer's focus pause G.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 8);
+        assert!(peer.paused() && host.paused());
+        assert!(
+            peer.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause_is_focus
+        );
+        let gen_g = peer
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_gen;
+
+        let before_restores = peer.coop.snapshot_restore_count();
+        // Queue: (1) camera cmd for Tick T, (2) ReleaseFocusPause(G) for T+1,
+        // (3) second AcquireFocusPause for T+2. Deliver all 3 to host ingress.
+        peer.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(2),
+            })
+            .expect("camera cmd");
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("send release");
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("send second acquire");
+        for _ in 0..6 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+        }
+
+        // Diverge peer, schedule Tick T (stamps only camera cmd at quota 1;
+        // ReleaseFocusPause(G) and second AcquireFocusPause stay queued), and
+        // restore the same-epoch snapshot at Tick T (still holding G).
+        let _ = peer.lot_mut().step();
+        let _ = host.coop_pump(true, true).expect("host tick T");
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer drift report");
+        for _ in 0..12 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if peer.coop.snapshot_restore_count() > before_restores {
+                break;
+            }
+        }
+        assert!(peer.coop.snapshot_restore_count() > before_restores);
+        assert_eq!(
+            peer.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause_gen,
+            gen_g,
+            "restored snapshot must still hold original focus pause G"
+        );
+        assert!(
+            peer.coop.has_pending_local_pause(),
+            "snapshot cutoff must retain queued Release(G) + second Acquire for ticks > at_tick"
+        );
+
+        // Refocus peer BEFORE the queued Release(G) and second Acquire commit:
+        // must stage WantRelease and resume both players once newer batches apply.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 16);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "pre-commit refocus after snapshot retaining second Acquire must resume both players"
+        );
+    }
+
+    // 2. Host manual pause causes peer's `AcquireFocusPause` to be ignored in
+    //    Tick T; peer restores a same-epoch snapshot covering Tick T BEFORE
+    //    applying Tick T's batch. Snapshot cutoff must prune the already-resolved
+    //    ignored Acquire so after host unpauses, a fresh blur on peer sends a
+    //    new AcquireFocusPause and pauses both players.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(59);
+        let host_tx = mesh.add_node("mem://host-r7-prune");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-r7-prune");
+        let manifest = ManifestDigest([0x7A; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(4);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+        let before_restores = peer.coop.snapshot_restore_count();
+
+        // Queue: host manual pause, peer camera cmd (Tick T-1 at quota 1), and
+        // peer blur `AcquireFocusPause` (Tick T at quota 1). Deliver both peer
+        // commands to host ingress while peer is Ready.
+        host.coop
+            .submit_command(Command::SetPaused { paused: true })
+            .expect("host manual pause");
+        peer.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(3),
+            })
+            .expect("peer camera cmd");
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        let _ = peer.coop_pump(false, true).expect("peer send acquire");
+        for _ in 0..6 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+        }
+        assert!(peer.coop.has_pending_local_pause());
+
+        // Diverge peer before Tick T-1. Host schedules and applies BOTH Tick T-1
+        // (host manual pause + peer camera cmd) and Tick T (peer's IGNORED
+        // `AcquireFocusPause`, advancing host's `host_applied_peer_seq` past it).
+        let _ = peer.lot_mut().step();
+        let _ = host.coop_pump(true, true).expect("host tick T-1");
+        let _ = host.coop_pump(true, true).expect("host tick T");
+        assert!(host.paused());
+        assert!(
+            !host
+                .coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause_is_focus
+        );
+
+        // Deliver Tick T-1 and Tick T batches to peer, then step ONLY Tick T-1
+        // on peer so peer sends a drifted TickAck(T-1) WITHOUT applying Tick T!
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_poll();
+        let stepped = peer
+            .coop
+            .step_next_batch(&mut peer.lot, true)
+            .expect("peer step tick T-1");
+        assert!(stepped.is_some());
+        assert!(
+            peer.coop.has_pending_local_pause(),
+            "peer has not applied Tick T yet, so AcquireFocusPause is still pending"
+        );
+
+        // Deliver peer's drifted TickAck(T-1) to host (currently at Tick T):
+        // host streams a snapshot at `at_tick = T` covering the ignored Acquire,
+        // and peer restores it (discarding buffered Tick T batch).
+        for _ in 0..16 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if peer.coop.snapshot_restore_count() > before_restores {
+                break;
+            }
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > before_restores,
+            "peer must restore snapshot covering ignored AcquireFocusPause"
+        );
+        assert!(
+            !peer.coop.has_pending_local_pause(),
+            "snapshot cutoff must prune the already-resolved ignored AcquireFocusPause"
+        );
+
+        // Host unpauses; both players resume.
+        host.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("host unpause");
+        pump(&mut host, &mut peer, 8);
+        assert!(!host.paused() && !peer.paused());
+
+        // Fresh blur cycle on peer must NOT be blocked by a stale pending entry.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 8);
+        assert!(
+            host.paused() && peer.paused(),
+            "fresh peer blur after snapshot pruned ignored Acquire must pause both players"
+        );
+        assert!(
+            peer.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r8_failover_refocus_and_sync_dropped_acquire() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Three-player host failover: guest (P3) blurs and refocuses before
+    //    receiving its pause batch, while P2 (next host) has already applied
+    //    that batch. When P1 leaves and P2 takes over, P3 enters Syncing and
+    //    pumps before the takeover snapshot installs. `WantRelease` must NOT
+    //    be cleared against P3's stale pre-snapshot state; once the takeover
+    //    snapshot restores P3's focus pause, P3 releases it and both resume.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+
+        let mesh = MemoryMesh::new(81);
+        let p1_tx = mesh.add_node("mem://r8-p1");
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node("mem://r8-p2");
+        let p3_tx = mesh.add_node("mem://r8-p3");
+        let manifest = ManifestDigest([0x81; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and sends `AcquireFocusPause` to P1, then immediately
+        // refocuses (staging `WantRelease`) BEFORE receiving the pause batch.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        let _ = p3.coop_pump(false, true).expect("p3 send acquire");
+        for _ in 0..4 {
+            let _ = mesh.step_n(4);
+            let _ = p1.coop_poll();
+        }
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        assert!(!p3.paused());
+
+        // P1 schedules and applies the batch containing P3's AcquireFocusPause;
+        // P2 receives and applies it, while P3 does NOT poll it before P1 dies!
+        let _ = p1.coop_pump(true, true).expect("p1 schedule pause");
+        let _ = mesh.step_n(4);
+        let _ = p2.coop_pump(false, true).expect("p2 apply pause");
+        assert!(p1.paused() && p2.paused() && !p3.paused());
+        assert!(
+            p2.coop
+                .session()
+                .expect("p2 session")
+                .time
+                .explicit_pause_is_focus
+        );
+
+        // P1 disconnects; P2 promotes to Host at `tick > p3.tick`.
+        p1.leave_coop();
+        let before_p3_restores = p3.coop.snapshot_restore_count();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.node().is_some_and(|n| n.role() == PlayerRole::Host) {
+                break;
+            }
+        }
+        assert_eq!(
+            p2.coop.node().expect("p2 node").role(),
+            PlayerRole::Host,
+            "P2 must promote to host"
+        );
+
+        // Let P3 receive HostTakeover (entering Syncing) and pump BEFORE the
+        // takeover snapshot finishes installing, exercising the pre-snapshot
+        // `flush_staged_focus_pause` path.
+        for _ in 0..4 {
+            let _ = mesh.step_n(2);
+            let _ = p3.coop_pump(false, true).expect("p3 pre-snapshot pump");
+            let _ = p2.coop_poll();
+            if p3.coop.node().is_some_and(|n| n.is_syncing()) {
+                // Pump P3 again while syncing to verify WantRelease is kept.
+                let _ = p3.coop_pump(false, true).expect("p3 syncing pump");
+                break;
+            }
+        }
+
+        // Complete takeover snapshot installation and pump P2 + P3.
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 new host pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 post-takeover pump");
+        }
+        assert!(
+            p3.coop.snapshot_restore_count() > before_p3_restores,
+            "P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "refocused guest P3 must release its focus pause after takeover snapshot restore"
+        );
+    }
+
+    // 2. Two-player same-epoch resync: host starts snapshot transfer (marking
+    //    peer Syncing) before peer receives SnapshotHeader; peer blurs and
+    //    host drops `AcquireFocusPause` (`CommandDropped`). After snapshot
+    //    installation, peer retries `AcquireFocusPause` and both players pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(82);
+        let host_tx = mesh.add_node("mem://r8-sync-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r8-sync-peer");
+        let manifest = ManifestDigest([0x82; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        for _ in 0..25 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        assert!(!host.paused() && !peer.paused());
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+        let before_restores = peer.coop.snapshot_restore_count();
+
+        // Diverge peer and deliver its drifted TickAck to host so host enters
+        // Syncing for peer and begins streaming snapshot chunks BEFORE peer
+        // polls SnapshotHeader.
+        let _ = peer.lot_mut().step();
+        let _ = host.coop_pump(true, true).expect("host tick");
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer drift report");
+        let _ = mesh.step_n(4);
+        let _ = host.coop_poll();
+
+        // Peer has NOT polled SnapshotHeader yet (still thinks it is Ready):
+        // blur peer and send `AcquireFocusPause` directly into host's Syncing
+        // gate so host replies with `CommandDropped`.
+        assert!(!peer.coop.node().expect("peer node").is_syncing());
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("peer submit acquire before receiving SnapshotHeader");
+        assert!(peer.coop.has_pending_local_pause());
+
+        // Deliver dropped Acquire to host (emits CommandDropped), install
+        // snapshot on peer, and pump both until peer's retried Acquire commits.
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > before_restores,
+            "peer must complete same-epoch snapshot resync"
+        );
+        assert!(
+            host.paused() && peer.paused(),
+            "blur acquire dropped during same-epoch resync must retry and pause both players"
+        );
+        assert!(
+            peer.coop
+                .session()
+                .expect("peer session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r9_failover_rollback_applied_release_acquire_and_manual_override() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let start_three = |seed: u64, tag: u8| {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let p1_tx = mesh.add_node(format!("mem://r9-{tag}-p1"));
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node(format!("mem://r9-{tag}-p2"));
+        let p3_tx = mesh.add_node(format!("mem://r9-{tag}-p3"));
+        let manifest = ManifestDigest([tag; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        (mesh, p1, p2, p3)
+    };
+
+    // 1. Focused guest whose already-applied `ReleaseFocusPause` is rolled back
+    //    by an earlier-tick takeover snapshot must re-release its restored
+    //    focus pause so both surviving players resume.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(91, 0x91);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and all three apply P3's focus pause.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 refocuses; P1 and P3 apply `ReleaseFocusPause`, while P2 does NOT
+        // poll that batch before P1 leaves (P2 stays paused on P3's focus gen).
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 release pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 release pump");
+            if !p3.paused() && !p3.coop.has_pending_local_pause() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && p2.paused() && !p3.paused());
+        assert!(!p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes at the earlier paused tick and sends a
+        // takeover snapshot rolling P3's release back.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(
+            p2.coop.node().expect("p2 node").role(),
+            PlayerRole::Host,
+            "P2 must promote to host"
+        );
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "P3 must install P2's earlier-tick takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "focused guest P3 must re-release its rolled-back focus pause after takeover"
+        );
+    }
+
+    // 2. Unfocused guest whose already-applied `AcquireFocusPause` is rolled
+    //    back by an earlier-tick takeover snapshot must re-acquire so both
+    //    surviving players stay paused.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(92, 0x92);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs; P1 and P3 apply `AcquireFocusPause` (clearing P3's pending
+        // queue), while P2 does NOT poll that batch before P1 leaves.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 acquire pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 acquire pump");
+            if p3.paused() && !p3.coop.has_pending_local_pause() {
+                break;
+            }
+        }
+        assert!(p1.paused() && !p2.paused() && p3.paused());
+        assert!(!p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes at the earlier unpaused tick and sends a
+        // takeover snapshot rolling P3's acquire back.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "P3 must install P2's earlier-tick takeover snapshot"
+        );
+        assert!(
+            p2.paused() && p3.paused(),
+            "unfocused guest P3 must re-acquire its rolled-back focus pause after takeover"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+
+    // 3. Manual override honored across failover: P3 blurs and all three apply
+    //    its focus pause (gen G), then P2 manually unpauses (gen G+1) and P1+P2
+    //    apply it while P3 lags at gen G. When P1 leaves and P2 sends a
+    //    takeover snapshot at gen G+1 (unpaused), P3 sees `gen >= G` and must
+    //    NOT re-acquire over the manual unpause!
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(93, 0x93);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and all three apply its focus pause.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P2 manually unpauses; P1 and P2 apply it while P3 lags behind still
+        // holding its committed focus pause gen G.
+        p2.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p2 manual unpause");
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 unpause pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 unpause pump");
+            if !p2.paused() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && !p2.paused() && p3.paused());
+
+        // P1 leaves; P2 promotes at the manually unpaused tick (gen G+1) and
+        // streams takeover snapshot to lagging P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "lagging P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "takeover snapshot at gen >= G must honor P2's manual unpause instead of re-acquiring"
+        );
+    }
+
+    // 4. Lagging guest with PENDING `AcquireFocusPause` already applied and
+    //    manually resumed on the winning host: P3 blurs and sends Acquire, P1
+    //    and P2 apply Acquire (gen 1) AND P2's manual resume (gen 2) while P3
+    //    still has Acquire pending. P2 preserves `applied_peer_seqs[P3]` across
+    //    promotion so its takeover snapshot carries P3's seq cutoff; P3 sees
+    //    its Acquire was already applied and keeps both survivors unpaused at
+    //    gen 2.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(94, 0x94);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and sends AcquireFocusPause onto the wire, then lags
+        // without polling any subsequent batches from P1.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 submit acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 and P2 apply P3's Acquire (gen 1).
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 apply acquire");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 apply acquire");
+            if p2.paused() {
+                break;
+            }
+        }
+        assert!(p1.paused() && p2.paused() && !p3.paused());
+
+        // P2 manually resumes (gen 2); P1 and P2 apply it while P3 still lags
+        // with its AcquireFocusPause pending.
+        p2.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p2 manual resume");
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 apply resume");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 apply resume");
+            if !p2.paused() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        assert!(p3.coop.has_pending_local_pause());
+        let manual_resume_gen = p2
+            .coop
+            .session()
+            .expect("p2 session")
+            .time
+            .explicit_pause_gen;
+
+        // P1 leaves; P2 promotes carrying P3's applied seq and streams a
+        // takeover snapshot to lagging P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "lagging P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "lagging P3 must not re-acquire over P2's manual resume when snapshot already applied P3's seq"
+        );
+        assert_eq!(
+            p2.coop
+                .session()
+                .expect("p2 session")
+                .time
+                .explicit_pause_gen,
+            manual_resume_gen,
+            "pause generation must stay at P2's manual resume instead of advancing to a duplicate acquire"
+        );
+    }
+
+    // 5. Pending `AcquireFocusPause` NOT applied on winning host before
+    //    failover: P3 blurs and sends Acquire, P1 leaves before P2 applies it
+    //    (P2's takeover snapshot cutoff < P3's seq) -> P3 retries Acquire and
+    //    pauses both survivors.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(95, 0x95);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Advance P1 and P2 by 1 tick so P3 lags and will need a takeover
+        // snapshot from P2, then have P3 blur without P1 stamping it.
+        let _ = p1.coop_pump(true, true).expect("p1 ahead tick");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 ahead tick");
+
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 submit acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(p3.coop.snapshot_restore_count() > before_restores);
+        assert!(
+            p2.paused() && p3.paused(),
+            "unapplied pending Acquire must retry after takeover snapshot when cutoff < seq"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r11_dropped_acquire_double_failover_depart_and_speed_lock() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        CameraRotation, Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let start_three = |seed: u64, tag: u8| {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let p1_tx = mesh.add_node(format!("mem://r11-{tag}-p1"));
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node(format!("mem://r11-{tag}-p2"));
+        let p3_tx = mesh.add_node(format!("mem://r11-{tag}-p3"));
+        let manifest = ManifestDigest([tag; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        (mesh, p1, p2, p3)
+    };
+
+    // 1. Dropped AcquireFocusPause(N) followed by accepted non-focus command
+    //    (N+1) before old host departs: takeover snapshot carries
+    //    `stamped_command_seqs[P3] = N+1` but `stamped_focus_acquire_seqs[P3] < N`,
+    //    so blurred P3 recognizes N was never stamped and retries Acquire.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(111, 0xB1);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Fill P1's 64-command ingress queue for P3.
+        for i in 0..64u8 {
+            p3.coop
+                .submit_command(Command::SetCameraRotation {
+                    rotation: CameraRotation::new(i % 4),
+                })
+                .expect("fill ingress");
+        }
+        for _ in 0..16 {
+            let _ = mesh.step_n(16);
+            let _ = p1.coop_poll();
+        }
+        // P3 blurs and submits AcquireFocusPause(N); P1 drops N at 64/64 ingress.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 send acquire N");
+        for _ in 0..4 {
+            let _ = mesh.step_n(8);
+            let _ = p1.coop_poll();
+        }
+        // P1 drains 1 batch (freeing ingress slots) and P2 applies it, while P3
+        // does NOT poll `CommandDropped(N)` or that batch yet!
+        let _ = p1.coop_pump(true, true).expect("p1 drain slot");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 apply drained batch");
+
+        // P3 submits non-focus command (N+1); P1 accepts and stamps N+1, and P2
+        // applies it (advancing `applied_peer_seqs[P3]` to N+1 while
+        // `applied_peer_focus_acquire_seqs[P3]` stays absent!).
+        p3.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(3),
+            })
+            .expect("p3 send N+1");
+        for _ in 0..16 {
+            let _ = mesh.step_n(8);
+            let _ = p1.coop_pump(true, true).expect("p1 stamp N+1");
+            let _ = mesh.step_n(8);
+            let _ = p2.coop_pump(false, true).expect("p2 apply N+1");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 departs before P3 ever receives `CommandDropped(N)`. P2 promotes
+        // and streams takeover snapshot to P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(p3.coop.snapshot_restore_count() > before_restores);
+        assert!(
+            p2.paused() && p3.paused(),
+            "blurred P3 must retry dropped Acquire(N) even when N+1 non-focus command was stamped"
+        );
+    }
+
+    // 2. Second failover promotes blurred guest P3 itself before P2's takeover
+    //    snapshot installs: `HostPromoted` clears `is_syncing()` and must
+    //    evaluate `focus_rollback_recovery` rather than erasing it.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(112, 0xB2);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Advance P1 and P2 ahead of P3 so P2's takeover puts P3 into Syncing.
+        let _ = p1.coop_pump(true, true).expect("p1 ahead");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 ahead");
+
+        // P3 blurs and sends AcquireFocusPause (never stamped by P1).
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop.flush_staged_focus_pause().expect("p3 send acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // Failover 1: P1 leaves, P2 promotes and sends HostTakeover to P3 so P3
+        // enters Syncing (moving pending Acquire into `focus_rollback_recovery`).
+        p1.leave_coop();
+        for _ in 0..10 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_poll();
+            if p3.coop.node().is_some_and(|n| n.is_syncing()) {
+                break;
+            }
+        }
+        assert!(
+            p3.coop.node().expect("p3 node").is_syncing(),
+            "P3 must enter Syncing on P2 takeover"
+        );
+        assert!(
+            !p3.coop.has_pending_local_pause(),
+            "Failover 1 moved Acquire from pending_local_pauses into focus_rollback_recovery"
+        );
+
+        // Failover 2: P2 leaves BEFORE P3 installs P2's snapshot; P3 promotes
+        // itself to Host and must pause itself cleanly!
+        p2.leave_coop();
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(true, true).expect("p3 self-promote pump");
+        }
+        assert_eq!(
+            p3.coop.node().expect("p3 node").role(),
+            PlayerRole::Host,
+            "P3 must promote itself to host on second failover"
+        );
+        assert!(
+            p3.paused(),
+            "blurred P3 promoted on second failover before snapshot must evaluate recovery and pause"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+
+    // 3. Departing guest (and departing host) clears its owned focus pause so
+    //    survivors resume automatically instead of staying stranded.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(113, 0xB3);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and acquires focus pause across all 3 players.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 leaves: `PlayerLeft` must clear P3's focus pause for P1 and P2.
+        p3.leave_coop();
+        for _ in 0..15 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump after leave");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump after leave");
+        }
+        assert!(
+            !p1.paused() && !p2.paused(),
+            "departing guest must clear its automatic focus pause for surviving players"
+        );
+
+        // Now host P1 blurs (acquiring focus pause) and leaves: `promote_host`
+        // must clear P1's focus pause so promoted P2 resumes automatically.
+        let mut p1_feed = crate::sound::Feed::default();
+        p1_feed.update(&mut p1, |_| {});
+        assert!(!p1_feed.set_focused(false, &mut p1, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 blur pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 blur pump");
+        }
+        assert!(p1.paused() && p2.paused());
+
+        p1.leave_coop();
+        for _ in 0..20 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 promoted pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            !p2.paused(),
+            "departing host must clear its automatic focus pause on failover"
+        );
+    }
+
+    // 4. Enabling `host_speed_lock` after a guest acquires a focus pause must
+    //    NOT strand that focus pause when the guest refocuses.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(114, 0xB4);
+        let mut p2_feed = crate::sound::Feed::default();
+        p2_feed.update(&mut p2, |_| {});
+
+        let pump_all = |p1: &mut Game, p2: &mut Game, p3: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = p1.coop_pump(true, true).expect("p1 pump");
+                let _ = mesh.step_n(6);
+                let _ = p2.coop_pump(false, true).expect("p2 pump");
+                let _ = p3.coop_pump(false, true).expect("p3 pump");
+            }
+        };
+
+        // P2 blurs and acquires focus pause before speed lock is enabled.
+        assert!(!p2_feed.set_focused(false, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 12);
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // Host enables `host_speed_lock`.
+        p1.coop
+            .submit_command(Command::SetHostSpeedLock { locked: true })
+            .expect("host enable speed lock");
+        pump_all(&mut p1, &mut p2, &mut p3, 10);
+        assert!(p1.coop.session().expect("p1 session").time.host_speed_lock);
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P2 refocuses: its `ReleaseFocusPause` for its own pause must succeed
+        // even under `host_speed_lock`!
+        assert!(!p2_feed.set_focused(true, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 12);
+        assert!(
+            !p1.paused() && !p2.paused() && !p3.paused(),
+            "guest refocus must release its own existing focus pause even when host_speed_lock is on"
+        );
+
+        // While `host_speed_lock` remains on, a NEW guest blur must still be
+        // rejected (not pause the host).
+        assert!(!p2_feed.set_focused(false, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 10);
+        assert!(
+            !p1.paused() && !p2.paused() && !p3.paused(),
+            "host_speed_lock must continue blocking new guest focus acquisitions"
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Speed-locked guest refocuses (staging `WantRelease`), then presses
+    //    the pause hotkey (`toggle_pause` -> manual `SetPaused { paused: false }`)
+    //    before the next co-op pump. Host rejects the manual unpause, yet the
+    //    automatic `ReleaseFocusPause` must stay pending and resume everyone.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(121);
+        let host_tx = mesh.add_node("mem://r12-lock-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r12-lock-peer");
+        let manifest = ManifestDigest([0xC1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Guest blurs and acquires focus pause, then host enables speed lock.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 10);
+        assert!(host.paused() && peer.paused());
+        host.coop
+            .submit_command(Command::SetHostSpeedLock { locked: true })
+            .expect("host enable speed lock");
+        pump(&mut host, &mut peer, 10);
+        assert!(
+            peer.coop
+                .session()
+                .expect("peer session")
+                .time
+                .host_speed_lock
+        );
+
+        // Guest refocuses, then presses manual pause/unpause hotkey BEFORE the
+        // next co-op pump sends `ReleaseFocusPause`.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("peer manual unpause hotkey");
+        pump(&mut host, &mut peer, 12);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "rejected manual unpause under host_speed_lock must not cancel refocus ReleaseFocusPause"
+        );
+    }
+
+    // 2. Four-player chained failover where second takeover matches the guest's
+    //    tick and state: guest entered Syncing during Failover 1 (P2 ahead of
+    //    P3/P4); before P2's snapshot finishes, P2 leaves and P3 (at P4's exact
+    //    tick) takes over. Same-tick takeover must clear P4's stale sync flag
+    //    so P4 resumes batch stepping and evaluates its focus recovery cleanly.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        let mut p4 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p4");
+        for g in [&mut p1, &mut p2, &mut p3, &mut p4] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(122);
+        let p1_tx = mesh.add_node("mem://r12-4p-p1");
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node("mem://r12-4p-p2");
+        let p3_tx = mesh.add_node("mem://r12-4p-p3");
+        let p4_tx = mesh.add_node("mem://r12-4p-p4");
+        let manifest = ManifestDigest([0xC2; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "P2",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(
+            CoopTransport::memory(p3_tx),
+            p1_addr.clone(),
+            manifest,
+            "P3",
+        )
+        .expect("p3 join");
+        p4.coop_start_join_with_transport(CoopTransport::memory(p4_tx), p1_addr, manifest, "P4")
+            .expect("p4 join");
+
+        for _ in 0..35 {
+            let _ = mesh.step_n(8);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(8);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+            let _ = p4.coop_pump(false, true).expect("p4 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused() && !p4.paused());
+        assert_eq!(
+            p3.coop.session().expect("p3 session").current_tick,
+            p4.coop.session().expect("p4 session").current_tick
+        );
+
+        let mut p4_feed = crate::sound::Feed::default();
+        p4_feed.update(&mut p4, |_| {});
+
+        // Advance P1 and P2 by 1 tick so P2 is ahead of P3 and P4 (while P3
+        // and P4 remain at the exact same tick & state!).
+        let _ = p1.coop_pump(true, true).expect("p1 ahead");
+        let _ = mesh.step_n(8);
+        let _ = p2.coop_pump(false, true).expect("p2 ahead");
+
+        // P4 blurs and sends AcquireFocusPause (never stamped by P1).
+        assert!(!p4_feed.set_focused(false, &mut p4, |_| {}));
+        p4.coop.flush_staged_focus_pause().expect("p4 send acquire");
+        assert!(p4.coop.has_pending_local_pause());
+
+        // Failover 1: P1 leaves, P2 promotes ahead of P3/P4; P4 receives
+        // HostTakeover from P2 and enters Syncing (moving pending Acquire into
+        // `focus_rollback_recovery`).
+        p1.leave_coop();
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_poll();
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_poll();
+            let _ = p4.coop_poll();
+            if p4.coop.node().is_some_and(|n| n.is_syncing()) {
+                break;
+            }
+        }
+        assert!(
+            p4.coop.node().expect("p4 node").is_syncing(),
+            "P4 must enter Syncing on P2 takeover"
+        );
+
+        // Failover 2: P2 leaves BEFORE P4 installs P2's snapshot; P3 (at P4's
+        // exact matching tick & state!) promotes and takes over.
+        let p4_tick_before = p4.coop.session().expect("p4 session").current_tick;
+        p2.leave_coop();
+        for _ in 0..35 {
+            let _ = mesh.step_n(8);
+            let _ = p3.coop_pump(true, true).expect("p3 new host pump");
+            let _ = mesh.step_n(8);
+            let _ = p4.coop_pump(false, true).expect("p4 post-takeover pump");
+        }
+        assert_eq!(p3.coop.node().expect("p3 node").role(), PlayerRole::Host);
+        assert!(
+            !p4.coop.node().expect("p4 node").is_syncing(),
+            "same-tick second takeover must clear P4's stale sync flag"
+        );
+        assert!(
+            p4.coop.session().expect("p4 session").current_tick > p4_tick_before,
+            "P4 must resume batch stepping after same-tick second takeover"
+        );
+        assert!(
+            p3.paused() && p4.paused(),
+            "blurred P4 must evaluate focus recovery and pause both survivors after same-tick second takeover"
+        );
+    }
+
+    // 3. Ending co-op while blurred clears the automatic focus pause on the
+    //    detached offline lot (so refocusing does not leave it stranded), while
+    //    preserving a manual pause on teardown.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(123);
+        let host_tx = mesh.add_node("mem://r12-close-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r12-close-peer");
+        let manifest = ManifestDigest([0xC3; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Peer blurs and acquires automatic focus pause, then disconnects
+        // (tearing down co-op while blurred).
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        assert!(peer.paused());
+
+        peer.leave_coop();
+        assert!(!peer.coop_active());
+        // Refocusing offline must leave the lot unpaused (not stranded).
+        let _ = peer_feed.set_focused(true, &mut peer, |_| {});
+        assert!(
+            !peer.paused(),
+            "ending co-op while holding an automatic focus pause must not strand the offline lot paused"
+        );
+
+        // Contrast: a MANUAL pause is preserved when ending co-op.
+        host.coop
+            .submit_command(Command::SetPaused { paused: true })
+            .expect("host manual pause");
+        for _ in 0..8 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host manual pause pump");
+        }
+        assert!(host.paused());
+        assert!(
+            !host
+                .coop
+                .session()
+                .expect("host session")
+                .time
+                .explicit_pause_is_focus
+        );
+        host.leave_coop();
+        assert!(!host.coop_active());
+        assert!(
+            host.paused(),
+            "ending co-op while manually paused must preserve the manual pause offline"
+        );
+    }
+
+    // 4. Failover while a focused guest has a pending `ManualUnpause` queued
+    //    behind its `FocusRelease(G)` (so `pending_local_pauses.back()` is
+    //    `ManualUnpause`): the departed host discards both commands, yet the
+    //    focused guest must still release `G` after promotion/takeover.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(124);
+        let p1_tx = mesh.add_node("mem://r12-failover-mu-p1");
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node("mem://r12-failover-mu-p2");
+        let p3_tx = mesh.add_node("mem://r12-failover-mu-p3");
+        let manifest = ManifestDigest([0xC4; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "P2",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "P3")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and acquires focus pause G across all three players.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 refocuses, flushes `ReleaseFocusPause(G)` onto the wire, then ALSO
+        // submits `ManualUnpause` so `pending_local_pauses.back()` is
+        // `ManualUnpause` before P1 departs (neither command is stamped!).
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        p3.coop.flush_staged_focus_pause().expect("p3 send release");
+        p3.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p3 send manual unpause");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes while still holding P3's focus pause G.
+        p1.leave_coop();
+        for _ in 0..35 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "pending ManualUnpause behind FocusRelease must not hide focus release across failover"
+        );
+    }
+
+    // 5. Teardown while another player is in Buy mode:
+    //    (a) local Live guest holding an automatic focus pause while host is
+    //        in Buy mode detaches back to Live and unpaused;
+    //    (b) local Live guest with no explicit pause while host is in Buy mode
+    //        detaches back to Live and unpaused;
+    //    (c) local Live guest while host is in Buy mode AND manually paused
+    //        detaches back to Live while preserving the manual pause.
+    for (seed, tag, auto_focus, manual_pause) in [
+        (125u64, 0xC5u8, true, false),
+        (126, 0xC6, false, false),
+        (127, 0xC7, false, true),
+    ] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let host_tx = mesh.add_node(format!("mem://r12-buy-{tag}-host"));
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node(format!("mem://r12-buy-{tag}-peer"));
+        let manifest = ManifestDigest([tag; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        if auto_focus {
+            assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+            pump(&mut host, &mut peer, 10);
+            assert!(peer.paused());
+        }
+        if manual_pause {
+            host.coop
+                .submit_command(Command::SetPaused { paused: true })
+                .expect("host manual pause");
+            pump(&mut host, &mut peer, 8);
+            assert!(peer.paused());
+        }
+
+        // Host enters Buy mode while peer stays in Live mode; peer's VM lot
+        // mirrors `effective_mode == Buy` (`PanelMode::Buy`) and is paused.
+        host.set_mode(sims_ui::command::Mode::Buy);
+        pump(&mut host, &mut peer, 10);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Buy);
+        assert!(peer.paused());
+
+        // End co-op on peer: local Live peer must return to `PanelMode::Live`,
+        // clearing automatic focus / remote-Buy pauses while preserving manual.
+        peer.leave_coop();
+        assert!(!peer.coop_active());
+        assert_eq!(
+            peer.lot.mode(),
+            sims_vm::PanelMode::Live,
+            "local Live peer must restore VM PanelMode::Live on teardown when remote was in Buy"
+        );
+        if auto_focus {
+            let _ = peer_feed.set_focused(true, &mut peer, |_| {});
+        }
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "teardown with remote Buy must clear auto/remote-Buy pause and preserve manual pause (auto={auto_focus}, manual={manual_pause})"
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_buy_teardown() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport as _,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Guest blurs while speed-locked, sends `AcquireFocusPause`, and
+    //    refocuses while that acquire is in flight (guest still sees
+    //    `host_speed_lock == true`). Host unlocks speed before executing the
+    //    acquire, so it commits — focused guest must still release it and
+    //    resume the shared lot.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(131);
+        let host_tx = mesh.add_node("mem://r13-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r13-c1-peer");
+        let manifest = ManifestDigest([0xD1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    host_speed_lock: true,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        assert!(peer.coop.session().expect("s").time.host_speed_lock);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Guest blurs -> transmits `AcquireFocusPause` while speed-locked.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("peer flush acquire");
+        assert!(peer.coop.has_pending_local_pause());
+
+        // Guest refocuses BEFORE host unlocks (guest still sees speed lock).
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+
+        // Host unlocks speed BEFORE polling/executing guest's `AcquireFocusPause`.
+        host.coop
+            .submit_command(Command::SetHostSpeedLock { locked: false })
+            .expect("host unlock");
+        let _ = host.coop_pump(true, true).expect("host unlock batch");
+        pump(&mut host, &mut peer, 20);
+
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused guest must release an in-flight AcquireFocusPause that succeeded after host unlocked speed"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P1 #2: Focused guest owns focus pause G, submits `ManualUnpause`
+    //    while local view still has `host_speed_lock == false`, then host
+    //    enables `host_speed_lock` and rejects `ManualUnpause`, and a
+    //    same-epoch drift snapshot covers that rejection before the guest steps
+    //    the batch. Snapshot reconciliation must still restore `WantRelease`
+    //    and resume both players.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(132);
+        let host_tx = mesh.add_node("mem://r13-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r13-c2-peer");
+        let manifest = ManifestDigest([0xD2; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Guest blurs and commits focus pause G.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 12);
+        assert!(host.paused() && peer.paused());
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Guest refocuses (`WantRelease`), then immediately submits manual
+        // unpause while local `host_speed_lock` is still false; flushing
+        // clears `WantRelease` because `ManualUnpause` is in flight.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("peer manual unpause");
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("flush clears WantRelease");
+
+        // Host enables `host_speed_lock` on Tick T; diverge peer so stepping
+        // Tick T reports a drifted fingerprint while host advances Tick T+1
+        // (stamping and rejecting peer's `ManualUnpause`) and then serves a
+        // same-epoch drift snapshot at Tick T+1 BEFORE peer ever steps T+1!
+        host.coop
+            .submit_command(Command::SetHostSpeedLock { locked: true })
+            .expect("host lock");
+        let _ = host.coop_pump(true, true).expect("host lock tick T");
+        // Diverge peer's lot before peer steps Tick T.
+        let _ = peer.lot_mut().unpause();
+        let _ = peer.lot_mut().step();
+        // Deliver Tick T to peer and let peer step Tick T (reporting drift),
+        // without letting peer step Tick T+1 yet.
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer step tick T drift");
+        // Now host receives peer's ManualUnpause AND stamps+rejects it at T+1,
+        // then sees peer's drifted TickAck(T) and captures the snapshot at T+1.
+        let _ = mesh.step_n(4);
+        let _ = host.coop_pump(true, true).expect("host reject tick T+1");
+        assert!(
+            host.coop.session().expect("s").time.explicit_pause_is_focus,
+            "host must still hold guest's automatic focus pause after rejecting manual unpause under speed lock"
+        );
+        let restores_before = peer.coop.snapshot_restore_count();
+        for _ in 0..20 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if peer.coop.snapshot_restore_count() > restores_before {
+                break;
+            }
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > restores_before,
+            "drift resync snapshot must have restored on guest before stepping T+1"
+        );
+        pump(&mut host, &mut peer, 20);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused guest must restore WantRelease after same-epoch snapshot prunes rejected ManualUnpause"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 3. P1 #4: Leaving co-op while the LOCAL player is in Buy or Build mode
+    //    must clear co-op's mirrored mode pause bit (global 17) when no manual
+    //    pause was active, while still preserving a manual pause.
+    for (seed, tag, mode, manual_pause) in [
+        (133u64, 0xD3u8, sims_ui::command::Mode::Buy, false),
+        (134, 0xD4, sims_ui::command::Mode::Build, false),
+        (135, 0xD5, sims_ui::command::Mode::Buy, true),
+    ] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let host_tx = mesh.add_node(format!("mem://r13-c4-{tag}-host"));
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node(format!("mem://r13-c4-{tag}-peer"));
+        let manifest = ManifestDigest([tag; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        if manual_pause {
+            host.coop
+                .submit_command(Command::SetPaused { paused: true })
+                .expect("manual pause");
+            pump(&mut host, &mut peer, 8);
+            assert!(peer.paused());
+        }
+
+        // Local peer enters Buy or Build mode; co-op mirrors pause into global 17.
+        peer.set_mode(mode);
+        pump(&mut host, &mut peer, 10);
+        assert!(peer.paused());
+        assert_eq!(peer.coop.node().expect("node").role(), PlayerRole::Peer);
+
+        // Peer disconnects while still in local Buy/Build, then returns to Live offline.
+        peer.leave_coop();
+        assert!(!peer.coop_active());
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "teardown from local {mode:?} must clear mirrored mode pause when manual={manual_pause}"
+        );
+        peer.set_mode(sims_ui::command::Mode::Live);
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "returning to Live offline after leaving from {mode:?} must have paused={manual_pause}"
+        );
+        host.leave_coop();
+    }
+}
+
+#[test]
+fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_teardown() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport as _,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Peer blurs (`AcquireFocusPause`), refocuses (`WantRelease`),
+    //    then submits `ManualPause` while `AcquireFocusPause` is still pending
+    //    and host ingress is full (64 queued commands -> `ManualPause` is
+    //    dropped via `CommandDropped`). Once `AcquireFocusPause` commits, the
+    //    focused peer must still release it and resume both players.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(141);
+        let host_tx = mesh.add_node("mem://r14-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c1-peer");
+        let manifest = ManifestDigest([0xE1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Fill 63 of the host's 64 per-peer ingress slots with camera commands,
+        // then blur so `AcquireFocusPause` occupies slot 64.
+        for i in 0..63u8 {
+            peer.coop
+                .submit_command(Command::SetCameraRotation {
+                    rotation: CameraRotation::new(i % 4),
+                })
+                .expect("fill ingress");
+        }
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("flush acquire into slot 64");
+
+        // Refocus stages `WantRelease`; submitting `ManualPause` clears
+        // `WantRelease` and overflows slot 65 -> host drops `ManualPause` via
+        // `CommandDropped` while `AcquireFocusPause` is still pending in slot 64.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.coop
+            .submit_command(Command::SetPaused { paused: true })
+            .expect("submit overflowing manual pause");
+
+        // Deliver all 65 commands to host WITHOUT scheduling a batch so host
+        // queues slots 1..=64 and drops slot 65 (`ManualPause`), then let peer
+        // receive `CommandDropped` BEFORE `AcquireFocusPause` commits!
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+        }
+        assert!(
+            !host.paused() && !peer.paused(),
+            "AcquireFocusPause must still be uncommitted when ManualPause drop arrives"
+        );
+
+        // Drain all 64 queued commands and subsequent release batches.
+        pump(&mut host, &mut peer, 50);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused peer must recover WantRelease when ManualPause is dropped while AcquireFocusPause is still pending"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P1 #2: Cancelling an unattached join (and also join rejection) must
+    //    never clear the offline lot's manual pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        // Manually pause the offline lot before attempting to join.
+        assert!(peer.set_paused(true));
+        assert!(peer.paused());
+
+        // (a) Voluntary cancel while still connecting (unattached).
+        let mesh = MemoryMesh::new(142);
+        let host_tx = mesh.add_node("mem://r14-c2a-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c2a-peer");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr.clone(),
+            ManifestDigest([0xE2; 32]),
+            "Peer",
+        )
+        .expect("start join");
+        assert!(peer.lot.coop().is_none());
+        peer.leave_coop();
+        assert!(
+            peer.paused(),
+            "cancelling an unattached join must preserve offline manual pause"
+        );
+
+        // (b) Host rejects join (manifest mismatch) while unattached.
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0xE3; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        let peer_tx2 = mesh.add_node("mem://r14-c2b-peer");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx2),
+            host_addr,
+            ManifestDigest([0xE4; 32]),
+            "Peer",
+        )
+        .expect("start rejected join");
+        for _ in 0..10 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(!peer.coop_active(), "mismatched join must fail");
+        assert!(
+            peer.paused(),
+            "rejected unattached join must preserve offline manual pause"
+        );
+        host.leave_coop();
+    }
+
+    // 3. P2 #3: Terminal `SessionClosed` (which clears `local_player_id` on
+    //    `LockstepNode`) must still restore a Live peer's VM panel mode when
+    //    the host was in Build mode, and clear the mirrored mode pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(143);
+        let host_tx = mesh.add_node("mem://r14-c3-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c3-peer");
+        let manifest = ManifestDigest([0xE5; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        // Host enters Build mode while peer remains Live.
+        host.set_mode(sims_ui::command::Mode::Build);
+        pump(&mut host, &mut peer, 10);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Build);
+        assert!(peer.paused());
+
+        // Host sends terminal `LeaveReason::SessionClosed`, which clears
+        // `local_player_id` on `peer`'s `LockstepNode` before `shutdown_active`
+        // runs; `shutdown_active` must still restore `PanelMode::Live` and
+        // clear the mirrored Build-mode pause via `last_local_mode`.
+        host.coop.send_session_closed_for_test();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(
+            !peer.coop_active(),
+            "peer must disconnect on terminal SessionClosed"
+        );
+        assert_eq!(
+            peer.lot.mode(),
+            sims_vm::PanelMode::Live,
+            "terminal SessionClosed must still restore local Live peer from remote Build mode"
+        );
+        assert!(
+            !peer.paused(),
+            "terminal SessionClosed must clear remote Build mode pause"
+        );
+        host.leave_coop();
+    }
+}
+
+#[test]
+fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport as _};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Blur in Live -> focus pause commits -> switch to Options while
+    //    unfocused -> refocus while in Options -> return to Live. Refocus must
+    //    be forwarded outside Live so both players resume unpaused.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(151);
+        let host_tx = mesh.add_node("mem://r15-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r15-c1-peer");
+        let manifest = ManifestDigest([0xF1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Blur in Live -> focus pause commits on both players.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 12);
+        assert!(host.paused() && peer.paused());
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Switch local HUD to Options while unfocused, then refocus in Options,
+        // then return to Live.
+        peer.set_mode(sims_ui::command::Mode::Options);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Options);
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.set_mode(sims_ui::command::Mode::Live);
+        pump(&mut host, &mut peer, 15);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "refocusing while in Options must release co-op focus pause so returning to Live resumes"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P2 #2: Peer clicks Buy (updating local HUD before `SetMode(Buy)`
+    //    commits) and receives terminal `SessionClosed` before the mode command
+    //    commits. Disconnect must realign `peer.mode()` back to `Mode::Live`
+    //    matching the detached VM's committed `PanelMode::Live`.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(152);
+        let host_tx = mesh.add_node("mem://r15-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r15-c2-peer");
+        let manifest = ManifestDigest([0xF2; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Live);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+
+        // Peer clicks Buy -> under authoritative co-op mode syncing the local
+        // HUD stays on `Mode::Live` until `SetMode(Buy)` commits.
+        peer.set_mode(sims_ui::command::Mode::Buy);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Live);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+
+        // Host closes session before `SetMode(Buy)` commits.
+        host.coop.send_session_closed_for_test();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(!peer.coop_active());
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+        assert_eq!(
+            peer.mode(),
+            sims_ui::command::Mode::Live,
+            "disconnect before uncommitted Buy switch must keep offline HUD aligned to Live"
+        );
+        assert!(!peer.paused());
+        host.leave_coop();
+    }
+}
+
+#[test]
 fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");
@@ -6283,6 +10970,964 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     assert_eq!(game.canvas.color, before);
 }
 
+#[test]
+fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
+    use sims_net::{
+        Command as NetCommand, DialogAnswer as NetDialogAnswer, IrohConfig, ManifestDigest,
+        MemoryMesh, SessionConfig, Transport as _,
+    };
+    use sims_vm::boot::save::Saved;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let inject_dialogs = |game: &mut Game, count: usize| {
+        let phone = *game
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone object")
+            .0;
+        let saved = game.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        for _ in 0..count {
+            world.dialogs.records.push(sims_sim::Dialog {
+                caller: phone,
+                operands: [0, 0, 2, 0, 0, 1, 0, 0],
+                status: 0,
+            });
+        }
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        game.lot
+            .restore(Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+    };
+
+    // 1. P1: Disconnect in Options with Help Topics open and blocking dialogs:
+    //    - 2-dialog case: Help Topics stays open without stepping under it;
+    //      closing Help lets `advance_while` in Options replay prompt #1 and
+    //      surface prompt #2 (never hidden under Help); prompt #2's 40 s
+    //      auto-answer timer completes replay in Options, applies deferred
+    //      manual pause, and switching Options -> Live succeeds.
+    //    - 1-dialog case: closing Help and immediately calling
+    //      `set_mode(Mode::Live)` (before `advance_while`) replays cleanly
+    //      without `OrderError::Asking` and applies deferred manual pause.
+    for dialog_count in [2usize, 1usize] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, dialog_count);
+
+        let mesh = MemoryMesh::new(171 + dialog_count as u64);
+        let host_tx = mesh.add_node("mem://r17-c1-host");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x71; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+
+        // Tick 1 opens blocking prompt #1 in co-op.
+        let _ = host.coop_pump(true, true).expect("open dialog 1");
+        assert!(host.asking().is_some(), "prompt #1 must be active");
+        let dlg_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+
+        // Manually pause and answer prompt #1 while paused so the answer stays
+        // queued on the VM until replay.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id: dlg_id,
+            answer: NetDialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer dialog 1");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        assert!(host.lot.has_answered_dialog());
+
+        // Enter Options and open Help Topics, then disconnect from co-op.
+        host.set_mode(sims_ui::command::Mode::Options);
+        assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+        host.command(Command::OpenHelp, None);
+        assert!(host.help_dialog().is_some());
+        host.leave_coop();
+        assert!(!host.coop_active());
+        assert!(
+            host.help_dialog().is_some(),
+            "disconnect must keep Help Topics open"
+        );
+        assert!(
+            host.lot.has_answered_dialog(),
+            "disconnect must not step the lot underneath Help Topics"
+        );
+
+        // Close Help Topics while still in Options.
+        assert!(host.dialog_confirm_key(DialogKey::Escape).redraw);
+        assert!(host.help_dialog().is_none());
+        assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+
+        if dialog_count == 2 {
+            // `advance_while` in Options replays prompt #1 and surfaces prompt #2
+            // cleanly with no modal reader covering it.
+            let _ = host.advance_while(100_000, 100_000, |_| true);
+            assert!(
+                host.asking().is_some(),
+                "replaying prompt #1 must open prompt #2"
+            );
+            assert!(host.help_dialog().is_none());
+            assert_eq!(host.mode(), sims_ui::command::Mode::Options);
+
+            // Letting prompt #2's 40 s auto-answer timer fire while still in
+            // Options replays cleanly and applies the deferred manual pause.
+            let _ = host.advance_while(45_000_000, 45_000_000, |_| true);
+            assert!(host.asking().is_none());
+            assert!(!host.lot.has_answered_dialog());
+            assert!(
+                host.paused(),
+                "deferred manual pause from co-op must apply once prompt #2 replays"
+            );
+            host.set_mode(sims_ui::command::Mode::Live);
+            assert_eq!(
+                host.mode(),
+                sims_ui::command::Mode::Live,
+                "switching Options -> Live after prompt #2 auto-answers must succeed"
+            );
+        } else {
+            // Immediate click on Live (before `advance_while`) must replay the
+            // answered tick cleanly and switch to Live without `OrderError::Asking`.
+            host.set_mode(sims_ui::command::Mode::Live);
+            assert_eq!(
+                host.mode(),
+                sims_ui::command::Mode::Live,
+                "switching Options -> Live after Help closes must not fail with OrderError::Asking"
+            );
+            assert!(!host.lot.has_answered_dialog());
+            assert!(
+                host.paused(),
+                "deferred manual pause from co-op must apply once replay completes"
+            );
+        }
+    }
+
+    // 2. P2 #1: Cancelling or failing an unattached join must NOT consume a
+    //    queued dialog answer or advance the offline lot.
+    for reject_instead_of_cancel in [false, true] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        inject_dialogs(&mut peer, 1);
+        assert_eq!(peer.run(1), 0, "offline lot stops on blocking dialog");
+        assert!(peer.asking().is_some());
+        peer.lot.answer(2).expect("answer offline dialog");
+        assert!(peer.lot.has_answered_dialog());
+        let ticks_before = peer.lot.ticks();
+
+        let mesh = MemoryMesh::new(173 + u64::from(reject_instead_of_cancel));
+        let host_tx = mesh.add_node("mem://r17-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r17-c2-peer");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0xA1; 32]),
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            ManifestDigest([0xB2; 32]),
+            "Peer",
+        )
+        .expect("unattached peer join");
+        assert!(peer.lot.coop().is_none(), "joiner lot is not attached yet");
+
+        if reject_instead_of_cancel {
+            for _ in 0..10 {
+                let _ = mesh.step_n(4);
+                let _ = host.coop_poll();
+                let _ = mesh.step_n(4);
+                let out = peer.coop_poll();
+                if out.ended {
+                    assert!(!out.detached_lot);
+                    break;
+                }
+            }
+            assert!(!peer.coop_active());
+        } else {
+            peer.leave_coop();
+            assert!(!peer.coop_active());
+        }
+        assert!(
+            peer.lot.has_answered_dialog(),
+            "unattached join cancel/reject must leave offline answered dialog untouched"
+        );
+        assert_eq!(
+            peer.lot.ticks(),
+            ticks_before,
+            "unattached join cancel/reject must not advance the offline lot"
+        );
+        host.leave_coop();
+    }
+
+    // 3. P2 #2: Sounds emitted during a dialog replay tick that applies a
+    //    deferred manual pause must reach the mixer BEFORE `SoundEvent::Pause`
+    //    so they are held instead of starting after `Pause`.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, 1);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        let mesh = MemoryMesh::new(175);
+        let host_tx = mesh.add_node("mem://r17-c3-host");
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x73; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+
+        let _ = host.coop_pump(true, true).expect("open dialog");
+        let dlg_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id: dlg_id,
+            answer: NetDialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer dialog");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        // Clear any earlier sounds and verify `Feed` currently sees paused == true
+        // in co-op, then leave while Help Topics defers replay so we can observe
+        // the exact unpaused -> paused replay transition.
+        feed.update(&mut host, |_| {});
+        host.command(Command::OpenHelp, None);
+        host.leave_coop();
+        assert!(!host.paused(), "pre-replay world is unpaused");
+        feed.update(&mut host, |_| {});
+        // Close Help and seed a sound just before the replay tick so even if
+        // the open-pack lot emits zero step sounds on this tick, both queued
+        // and step sounds are verified ahead of `SoundEvent::Pause`.
+        assert!(host.dialog_confirm_key(DialogKey::Escape).redraw);
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "replay_marker_sfx".into(),
+        }]);
+        assert_eq!(host.run(1), 1);
+        assert!(host.paused(), "deferred manual pause applied on replay");
+
+        let mut events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "replay_marker_sfx")
+            })
+            .expect("replay sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("deferred manual pause must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "replay sounds must arrive BEFORE SoundEvent::Pause (got sfx={sfx_pos}, pause={pause_pos})"
+        );
+    }
+
+    // 4. P2 #3: Focus loss during async `CoopPhase::Starting` (both host and
+    //    join) must be preserved into `Active` and pause the session once
+    //    connected/ready, while blur-then-refocus during `Starting` stays unpaused.
+    {
+        let manifest = ManifestDigest([0x74; 32]);
+
+        // 4a. Host blurs during async startup -> pauses once active & ticked.
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        let mut host_feed = crate::sound::Feed::default();
+        host_feed.update(&mut host, |_| {});
+        host.coop_start_host_async(Some(CoopStartOptions {
+            player_name: "AsyncHost".into(),
+            iroh_config: IrohConfig::Loopback,
+            manifest_override: Some(manifest),
+            ..CoopStartOptions::default()
+        }))
+        .expect("start host async");
+        assert!(host.coop.is_starting());
+        assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host.coop.is_starting() && std::time::Instant::now() < deadline {
+            let _ = host.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            host.coop.is_active(),
+            "async host must enter Active within timeout"
+        );
+        let _ = host.coop_pump(true, true).expect("host pump after startup");
+        assert!(
+            host.paused(),
+            "blur during async host startup must pause the session once active"
+        );
+        assert!(
+            host.coop.session().expect("s").time.explicit_pause_is_focus,
+            "pause from async-startup blur must be a focus pause"
+        );
+
+        // Refocus host so the session resumes, then test peer async join blur.
+        assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+        let _ = host.coop_pump(true, true).expect("host resume pump");
+        assert!(!host.paused());
+
+        // 4b. Peer blurs during async join startup -> pauses both peers once synced.
+        let ticket = host
+            .coop_invite_ticket()
+            .expect("host invite ticket")
+            .to_owned();
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        peer.resize([800, 600]);
+        assert_eq!(peer.run(1), 1);
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+        peer.coop_start_join_async(
+            ticket,
+            Some(CoopStartOptions {
+                player_name: "AsyncPeer".into(),
+                iroh_config: IrohConfig::Loopback,
+                manifest_override: Some(manifest),
+                ..CoopStartOptions::default()
+            }),
+        )
+        .expect("start join async");
+        assert!(peer.coop.is_starting());
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+
+        let join_deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while std::time::Instant::now() < join_deadline {
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+            if peer.coop.is_active() && peer.lot.coop().is_some() && host.paused() && peer.paused()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            host.paused() && peer.paused(),
+            "blur during async join startup must pause both peers once connected & synced"
+        );
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Refocus peer -> both resume cleanly.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        let resume_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < resume_deadline {
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+            if !host.paused() && !peer.paused() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!host.paused() && !peer.paused());
+        peer.leave_coop();
+        host.leave_coop();
+
+        // 4c. Blur then refocus during async host startup must stay unpaused.
+        let mut host2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host2");
+        host2.resize([800, 600]);
+        assert_eq!(host2.run(1), 1);
+        let mut feed2 = crate::sound::Feed::default();
+        feed2.update(&mut host2, |_| {});
+        host2
+            .coop_start_host_async(Some(CoopStartOptions {
+                player_name: "AsyncHost2".into(),
+                iroh_config: IrohConfig::Loopback,
+                manifest_override: Some(manifest),
+                ..CoopStartOptions::default()
+            }))
+            .expect("start host2 async");
+        assert!(host2.coop.is_starting());
+        assert!(!feed2.set_focused(false, &mut host2, |_| {}));
+        assert!(!feed2.set_focused(true, &mut host2, |_| {}));
+        let deadline2 = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while host2.coop.is_starting() && std::time::Instant::now() < deadline2 {
+            let _ = host2.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(host2.coop.is_active());
+        let _ = host2.coop_pump(true, true).expect("host2 pump");
+        assert!(
+            !host2.paused(),
+            "blur followed by refocus during async startup must stay unpaused"
+        );
+        host2.leave_coop();
+    }
+
+    // 5. Co-op batch catch-up audio ordering: when one catch-up pass queues
+    //    sounds from an unpaused batch and a later batch in the same pass
+    //    commits a focus pause, `Feed::update` must deliver those sounds
+    //    BEFORE `SoundEvent::Pause` so they are held instead of playing while paused.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(185);
+        let host_tx = mesh.add_node("mem://r18-c5-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r18-c5-peer");
+        let manifest = ManifestDigest([0x85; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.paused() && !peer.paused());
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Host schedules one unpaused tick, then blurs and schedules a second
+        // tick carrying `AcquireFocusPause`, BEFORE `peer` pumps either batch.
+        let _ = host.coop_pump(true, true).expect("host unpaused tick");
+        host.request_coop_focus_pause(true);
+        let _ = host.coop_pump(true, true).expect("host focus pause tick");
+        assert!(host.paused());
+
+        // Seed an unpaused sound on `peer` representing batch-1 sound output,
+        // then let `peer` catch up across both batches in one pass.
+        peer.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "coop_catchup_pre_pause_sfx".into(),
+        }]);
+        let _ = mesh.step_n(12);
+        let stats = peer.coop_pump(false, true).expect("peer catch-up");
+        assert!(stats.batches_applied >= 2);
+        assert!(peer.paused());
+
+        let mut events = Vec::new();
+        peer_feed.update(&mut peer, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "coop_catchup_pre_pause_sfx")
+            })
+            .expect("pre-pause catch-up sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("catch-up focus pause must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "co-op catch-up sounds must arrive BEFORE SoundEvent::Pause (got sfx={sfx_pos}, pause={pause_pos})"
+        );
+        peer.leave_coop();
+        host.leave_coop();
+    }
+
+    // 6. Co-op blocking-dialog audio pause boundary (both ordinary batch and
+    //    host prime tick): opening a blocking dialog pauses the session even
+    //    though the frozen pre-tick world keeps global 17 unpaused, so prior
+    //    unpaused sounds must reach the mixer BEFORE `SoundEvent::Pause`.
+    for use_prime_tick in [false, true] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, 1);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        let mesh = MemoryMesh::new(196 + u64::from(use_prime_tick));
+        let host_tx = mesh.add_node("mem://r19-c6-host");
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "coop_dialog_pre_pause_sfx".into(),
+        }]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x96; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: use_prime_tick,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        if !use_prime_tick {
+            let _ = host.coop_pump(true, true).expect("open dialog batch");
+        }
+        assert!(host.asking().is_some(), "blocking dialog must be active");
+        assert!(
+            !host.paused(),
+            "frozen pre-tick world keeps global 17 unpaused"
+        );
+        assert!(
+            host.audio_paused(),
+            "co-op blocking dialog must pause mixer audio"
+        );
+
+        let mut events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "coop_dialog_pre_pause_sfx")
+            })
+            .expect("pre-dialog sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("blocking dialog must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "sounds before co-op blocking dialog (prime={use_prime_tick}) must arrive BEFORE SoundEvent::Pause (sfx={sfx_pos}, pause={pause_pos})"
+        );
+
+        // Blurring and refocusing while the co-op blocking dialog remains open
+        // must NOT resend `SoundEvent::Pause` on subsequent `Feed::update` calls.
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+        let mut after_blur = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                after_blur.extend(batch);
+            }
+        });
+        assert!(
+            !after_blur
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "blurring during an open co-op blocking dialog must not resend Pause: {after_blur:?}"
+        );
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        let mut after_refocus = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                after_refocus.extend(batch);
+            }
+        });
+        assert!(
+            !after_refocus
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "refocusing during an open co-op blocking dialog must not resend Pause: {after_refocus:?}"
+        );
+        host.leave_coop();
+    }
+
+    // 7. Saving while hosting a co-op session must NOT persist temporary co-op
+    //    pauses (such as a guest's focus pause or remote Buy mode), while still
+    //    persisting an explicit manual pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(207);
+        let host_tx = mesh.add_node("mem://r20-c7-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r20-c7-peer");
+        let manifest = ManifestDigest([0xA7; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.paused());
+
+        // Guest acquires focus pause -> live host is paused, but offline save
+        // taken while hosting must strip the temporary focus pause.
+        peer.request_coop_focus_pause(true);
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        assert!(host.paused());
+        assert!(host.coop.session().expect("s").time.explicit_pause_is_focus);
+        let saved_focus = host.save().expect("save while guest focus-paused");
+        assert!(
+            !saved_focus.world().paused(),
+            "offline save while hosting must not persist a temporary co-op focus pause"
+        );
+        assert!(
+            host.paused(),
+            "saving must leave the live co-op host world paused"
+        );
+
+        // Guest switches to Buy while host stays in Live -> offline save must
+        // keep Live mode and unpaused state.
+        peer.request_coop_focus_pause(false);
+        peer.set_mode(sims_ui::command::Mode::Buy);
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        assert!(host.paused());
+        assert_eq!(host.lot.mode(), sims_vm::PanelMode::Buy);
+        let saved_remote_buy = host.save().expect("save while guest in Buy");
+        assert!(
+            !saved_remote_buy.world().paused(),
+            "offline save while hosting must not persist remote Buy pause"
+        );
+        assert_eq!(
+            sims_vm::panel_mode(saved_remote_buy.world()),
+            sims_vm::PanelMode::Live,
+            "offline save while hosting must restore host's Live mode"
+        );
+        assert_eq!(
+            host.lot.mode(),
+            sims_vm::PanelMode::Buy,
+            "saving must leave the live co-op host world in Buy mode while guest is in Buy"
+        );
+
+        // Explicit manual pause IS preserved in the offline save.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        for _ in 0..6 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        let saved_manual = host.save().expect("save while manually paused");
+        assert!(
+            saved_manual.world().paused(),
+            "offline save while hosting must preserve an explicit manual pause"
+        );
+        peer.leave_coop();
+        host.leave_coop();
+    }
+
+    // 8. Focus rollback recovery across host failover must NOT override a new
+    //    host's manual resume even when the new host's `explicit_pause_gen` is
+    //    lower than the blurred peer's old-epoch focus pause generation.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(228);
+        let t1 = mesh.add_node("mem://r22-p1");
+        let addr1 = t1.local_address().clone();
+        let t2 = mesh.add_node("mem://r22-p2");
+        let t3 = mesh.add_node("mem://r22-p3");
+        let manifest = ManifestDigest([0xC8; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(t1),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    tick_delay: 4,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(CoopTransport::memory(t2), addr1.clone(), manifest, "P2")
+            .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(t3), addr1, manifest, "P3")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2");
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        assert!(p1.lot.coop().is_some() && p2.lot.coop().is_some() && p3.lot.coop().is_some());
+
+        // Stop pumping P2 so P2 lags at `explicit_pause_gen == 0`, while P1
+        // and P3 advance through two manual toggles + P3's focus acquire
+        // (`explicit_pause_gen == 5` in epoch 1) without exceeding host lead.
+        for paused in [true, false, true, false] {
+            p1.coop_submit_command(NetCommand::SetPaused { paused })
+                .expect("p1 toggle");
+            for _ in 0..2 {
+                let _ = mesh.step_n(4);
+                let _ = p1.coop_pump(true, true).expect("p1");
+                let _ = mesh.step_n(4);
+                let _ = p3.coop_pump(false, true).expect("p3");
+            }
+            assert_eq!(p3.paused(), paused, "P3 must commit P1 toggle {paused}");
+        }
+        p3.request_coop_focus_pause(true);
+        for _ in 0..4 {
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+            let _ = mesh.step_n(4);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        let p3_time = &p3.coop.session().expect("p3").time;
+        assert!(
+            p3_time.explicit_pause
+                && p3_time.explicit_pause_is_focus
+                && p3_time.explicit_pause_by == p3.coop.local_player_id(),
+            "P3 must own the committed focus pause before failover: {p3_time:?}"
+        );
+        let p3_old_gen = p3_time.explicit_pause_gen;
+        assert!(
+            p3_old_gen >= 5,
+            "expected p3_old_gen >= 5, got {p3_old_gen}"
+        );
+        assert_eq!(p2.coop.session().expect("p2").time.explicit_pause_gen, 0);
+
+        // Drop P1's link to P2/P3 and leave so P2 promotes at its lagging tick
+        // (`gen == 0`, `epoch == 2`).
+        p1.leave_coop();
+        for _ in 0..12 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.is_host() {
+                break;
+            }
+        }
+        assert!(p2.coop.is_host(), "lagging P2 must promote to host");
+
+        // Before sending P3's takeover snapshot, P2 manually pauses (gen=1)
+        // and manually resumes (gen=2 < 5, epoch=2).
+        for paused in [true, false] {
+            p2.coop_submit_command(NetCommand::SetPaused { paused })
+                .expect("p2 manual toggle");
+            let _ = p2.coop_pump(true, true).expect("p2 pump");
+        }
+        assert!(!p2.paused());
+        let p2_gen = p2.coop.session().expect("p2").time.explicit_pause_gen;
+        assert!(
+            p2_gen < p3_old_gen,
+            "new host gen {p2_gen} must be strictly below P3 old gen {p3_old_gen}"
+        );
+
+        // Now pump P2 and P3 so P3 adopts failover, restores P2's takeover
+        // snapshot, and runs several ticks: P3 must NOT override P2's epoch-2
+        // manual resume.
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "blurred P3 must not override new host P2's manual resume despite lower explicit_pause_gen"
+        );
+        p3.leave_coop();
+        p2.leave_coop();
+    }
+
+    // 9. Co-op catch-up `paused -> Unpause + running sounds -> Pause` must
+    //    deliver `SoundEvent::Unpause`, then the running sounds, then `SoundEvent::Pause`
+    //    so running-tick sounds are never fed to a still-paused mixer.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(229);
+        let host_tx = mesh.add_node("mem://r22-c9-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r22-c9-peer");
+        let manifest = ManifestDigest([0xC9; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+
+        // Start paused on both peers and sync `peer_feed` while paused.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("initial pause");
+        for _ in 0..8 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(peer.paused());
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Host unpauses (batch 1), then focus-pauses (batch 2), before `peer`
+        // catches up across both transitions in one pass.
+        host.coop_submit_command(NetCommand::SetPaused { paused: false })
+            .expect("resume");
+        let _ = host.coop_pump(true, true).expect("host resume tick");
+        assert!(!host.paused());
+        host.request_coop_focus_pause(true);
+        let _ = host.coop_pump(true, true).expect("host re-pause tick");
+        assert!(host.paused());
+
+        // Deliver both batches to peer and pump one batch at a time BEFORE
+        // `peer_feed.update` so we can inject a running-tick sound right after
+        // the resume batch and before the re-pause batch.
+        let _ = mesh.step_n(12);
+        let _ = peer.coop_poll();
+        let b1_paused_before = peer.audio_paused();
+        let b1 = peer
+            .coop
+            .step_next_batch(&mut peer.lot, true)
+            .expect("peer batch 1")
+            .expect("resume batch ready");
+        peer.apply_coop_batch_side_effects(&b1, b1_paused_before);
+        assert!(!peer.audio_paused());
+        peer.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "coop_running_between_pauses_sfx".into(),
+        }]);
+        let b2_paused_before = peer.audio_paused();
+        let b2 = peer
+            .coop
+            .step_next_batch(&mut peer.lot, true)
+            .expect("peer batch 2")
+            .expect("re-pause batch ready");
+        peer.apply_coop_batch_side_effects(&b2, b2_paused_before);
+        assert!(peer.audio_paused());
+
+        let mut events = Vec::new();
+        peer_feed.update(&mut peer, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let unpause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("catch-up resume must emit SoundEvent::Unpause");
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "coop_running_between_pauses_sfx")
+            })
+            .expect("running-tick sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .rposition(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("catch-up re-pause must emit SoundEvent::Pause");
+        assert!(
+            unpause_pos < sfx_pos && sfx_pos < pause_pos,
+            "expected Unpause < running sfx < Pause, got unpause={unpause_pos}, sfx={sfx_pos}, pause={pause_pos}, events={events:?}"
+        );
+        peer.leave_coop();
+        host.leave_coop();
+    }
+}
+
 /// A Special Effect's presentation on the open pack's lot: its first
 /// person, the save round trip done so frames are drawn alike, and the
 /// frame before any effect.
@@ -6456,6 +12101,1159 @@ fn the_picture_is_drawn_again_each_frame_only_with_live_pip_on() {
 }
 
 #[test]
+fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        Command as NetCommand, ManifestDigest, MemoryMesh, SessionConfig, Transport as _,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Recovered `WantAcquire { failover_epoch }` must still be cancelled if
+    //    a buffered post-snapshot batch applies the new host's manual resume
+    //    before the peer flushes its staged focus goal.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(230);
+        let t1 = mesh.add_node("mem://r23-c10-p1");
+        let addr1 = t1.local_address().clone();
+        let t2 = mesh.add_node("mem://r23-c10-p2");
+        let t3 = mesh.add_node("mem://r23-c10-p3");
+        let manifest = ManifestDigest([0xCA; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(t1),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    tick_delay: 4,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(CoopTransport::memory(t2), addr1.clone(), manifest, "P2")
+            .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(t3), addr1, manifest, "P3")
+            .expect("p3 join");
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2");
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+
+        // Advance P1 and P3 while P2 lags at gen=0, epoch=0, staying within
+        // `max_ticks_ahead_of_slowest` so P3's focus pause actually commits.
+        for paused in [true, false, true, false] {
+            p1.coop_submit_command(NetCommand::SetPaused { paused })
+                .expect("p1 toggle");
+            for _ in 0..2 {
+                let _ = mesh.step_n(4);
+                let _ = p1.coop_pump(true, true).expect("p1");
+                let _ = mesh.step_n(4);
+                let _ = p3.coop_pump(false, true).expect("p3");
+            }
+            assert_eq!(p3.paused(), paused, "P3 must commit P1 toggle {paused}");
+        }
+        p3.request_coop_focus_pause(true);
+        for _ in 0..4 {
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+            let _ = mesh.step_n(4);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        let p3_time = &p3.coop.session().expect("p3").time;
+        assert!(
+            p3_time.explicit_pause
+                && p3_time.explicit_pause_is_focus
+                && p3_time.explicit_pause_by == p3.coop.local_player_id()
+                && p3_time.explicit_pause_gen >= 5,
+            "P3 must own the committed focus pause before failover: {p3_time:?}"
+        );
+        assert_eq!(p2.coop.session().expect("p2").time.explicit_pause_gen, 0);
+
+        // P1 leaves; lagging P2 promotes at epoch=2, gen=0, unpaused.
+        p1.leave_coop();
+        for _ in 0..12 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.is_host() {
+                break;
+            }
+        }
+        assert!(p2.coop.is_host());
+
+        // Let P3 adopt failover and restore P2's epoch-2 snapshot BEFORE P2
+        // manually pauses+resumes, using `coop_poll` only so P3 stages
+        // `WantAcquire { failover_epoch: Some(2) }` without flushing it yet.
+        let mut p3_restored = false;
+        for _ in 0..20 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh.step_n(4);
+            if p3.coop_poll().snapshot_restored {
+                p3_restored = true;
+                break;
+            }
+        }
+        assert!(p3_restored, "P3 must restore P2's takeover snapshot");
+        assert!(
+            p3.coop.expected_explicit_pause(),
+            "P3 must have staged failover-guarded WantAcquire after snapshot restore"
+        );
+
+        // Before P3 flushes its staged goal, new host P2 manually pauses and
+        // resumes in epoch 2 (`explicit_pause_epoch == 2`, `explicit_pause == false`).
+        for paused in [true, false] {
+            p2.coop_submit_command(NetCommand::SetPaused { paused })
+                .expect("p2 epoch-2 toggle");
+            let _ = p2.coop_pump(true, true).expect("p2 pump");
+        }
+        assert!(!p2.paused());
+
+        // Deliver both epoch-2 batches to P3 while staying BELOW P3's playback
+        // buffer threshold (`tick_delay == 4`, `flush_peer == false` as in the
+        // live peer loop): P3 flushes `AcquireFocusPause { max_explicit_pause_epoch: Some(2) }`
+        // onto the wire before playing back P2's manual resume, and P2 must
+        // stamp it and authoritatively return `IgnoredBySession(StaleFocusPause)`.
+        let p3_id = p3.coop.local_player_id().expect("p3 id");
+        let p2_epoch = p2.coop.session().expect("p2 session").epoch;
+        let _ = mesh.step_n(6);
+        let live_stats = p3.coop_pump(false, false).expect("p3 live peer pass");
+        assert_eq!(
+            live_stats.batches_applied, 0,
+            "2 buffered batches must remain below tick_delay=4 playback threshold"
+        );
+        assert!(
+            p3.coop.has_pending_local_pause(),
+            "P3 must transmit guarded AcquireFocusPause onto the wire before buffered resume plays back"
+        );
+        let mut saw_stale_focus_ignore = false;
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_poll();
+            let _ = p2.coop.advance_host_tick().expect("p2 host tick");
+            while let Some(report) = p2.coop.step_next_batch(&mut p2.lot, true).expect("p2 step") {
+                for (stamped, status) in &report.command_results {
+                    if stamped.issuer == p3_id
+                        && matches!(
+                            (&stamped.command, status),
+                            (
+                                NetCommand::AcquireFocusPause {
+                                    max_explicit_pause_epoch: Some(epoch),
+                                },
+                                sims_vm::coop::CoopCommandStatus::IgnoredBySession(
+                                    sims_net::CommandIgnoreReason::StaleFocusPause,
+                                ),
+                            ) if *epoch == p2_epoch
+                        )
+                    {
+                        saw_stale_focus_ignore = true;
+                    }
+                }
+                p2.apply_coop_batch_side_effects(&report, false);
+            }
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, false).expect("p3");
+        }
+        let _ = p3.coop_pump(false, true).expect("p3 drain");
+        assert!(
+            saw_stale_focus_ignore,
+            "new host P2 must stamp P3's guarded AcquireFocusPause and return IgnoredBySession(StaleFocusPause)"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "guarded AcquireFocusPause must be ignored at execution after new host's epoch-2 manual resume"
+        );
+        p3.leave_coop();
+        p2.leave_coop();
+    }
+
+    // 2. A snapshot restore that transitions `paused -> unpaused` followed in
+    //     the same catch-up pass by running-tick sounds and a pausing batch
+    //     must emit `Unpause < running sfx < Pause`.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(231);
+        let t1 = mesh.add_node("mem://r23-c11-p1");
+        let addr1 = t1.local_address().clone();
+        let t2 = mesh.add_node("mem://r23-c11-p2");
+        let t3 = mesh.add_node("mem://r23-c11-p3");
+        let manifest = ManifestDigest([0xCB; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(t1),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    tick_delay: 4,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(CoopTransport::memory(t2), addr1.clone(), manifest, "P2")
+            .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(t3), addr1, manifest, "P3")
+            .expect("p3 join");
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2");
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+
+        // Stop pumping P2 while unpaused; pause P1 and P3 and sync `p3_feed`
+        // while paused.
+        p1.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("p1 pause");
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        assert!(p3.audio_paused());
+        assert!(!p2.audio_paused());
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P1 leaves; unpaused P2 promotes and sends P3 an unpaused takeover
+        // snapshot. Once P3 restores that snapshot (`paused -> unpaused`),
+        // inject a running-tick sound and apply P2's next pausing batch before
+        // `p3_feed.update`.
+        p1.leave_coop();
+        for _ in 0..12 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.is_host() {
+                break;
+            }
+        }
+        assert!(p2.coop.is_host() && !p2.audio_paused());
+
+        let mut p3_restored = false;
+        for _ in 0..20 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh.step_n(4);
+            if p3.coop_poll().snapshot_restored {
+                p3_restored = true;
+                break;
+            }
+        }
+        assert!(p3_restored && !p3.audio_paused());
+        p3.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "snapshot_resume_running_sfx".into(),
+        }]);
+        p2.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("p2 pause");
+        let _ = p2.coop_pump(true, true).expect("p2 pause tick");
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+            if p3.audio_paused() {
+                break;
+            }
+        }
+        assert!(p3.audio_paused());
+
+        let mut events = Vec::new();
+        p3_feed.update(&mut p3, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let unpause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("snapshot resume must emit SoundEvent::Unpause");
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "snapshot_resume_running_sfx")
+            })
+            .expect("post-snapshot running sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .rposition(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("subsequent pause must emit SoundEvent::Pause");
+        assert!(
+            unpause_pos < sfx_pos && sfx_pos < pause_pos,
+            "expected Unpause < running sfx < Pause after snapshot resume, got unpause={unpause_pos}, sfx={sfx_pos}, pause={pause_pos}"
+        );
+        p3.leave_coop();
+        p2.leave_coop();
+    }
+
+    // 3. Exceeding `SOUNDS_KEPT` (4096) in `pre_pause_audio` between an
+    //     intermediate `Unpause` and final `Pause` must drop only the oldest
+    //     sound events, never evicting the preceding `Unpause` transition.
+    {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        game.set_paused(true);
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        game.record_coop_audio_pause_transition(false);
+        let first_batch: Vec<_> = (0..4096)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("cap_sfx_{i}"),
+            })
+            .collect();
+        game.keep_sounds(first_batch);
+        game.mark_audio_pause_boundary();
+        let overflow_batch: Vec<_> = (4096..4116)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("cap_sfx_{i}"),
+            })
+            .collect();
+        game.keep_sounds(overflow_batch);
+        game.mark_audio_pause_boundary();
+
+        let mut events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        assert!(
+            matches!(events.first(), Some(sims_audio::SoundEvent::Unpause)),
+            "Unpause must stay ahead of all retained sounds even after overflow"
+        );
+        assert!(
+            matches!(events.last(), Some(sims_audio::SoundEvent::Pause)),
+            "final Pause must follow all retained sounds"
+        );
+        let plays: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Play { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plays.len(), 4096, "sound retention cap must stay 4096");
+        assert_eq!(plays.first().copied(), Some("cap_sfx_20"));
+        assert_eq!(plays.last().copied(), Some("cap_sfx_4115"));
+
+        // Combined cap across `pre_pause_audio` + post-boundary `sounds`:
+        // 4096 pre-boundary sounds + 100 post-boundary sounds must still stay
+        // capped at 4096 total plays while preserving both `Unpause` and `Pause`.
+        game.record_coop_audio_pause_transition(false);
+        let pre_batch: Vec<_> = (0..4096)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("pre_cap_{i}"),
+            })
+            .collect();
+        game.keep_sounds(pre_batch);
+        game.mark_audio_pause_boundary();
+        let post_batch: Vec<_> = (0..100)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("post_cap_{i}"),
+            })
+            .collect();
+        game.keep_sounds(post_batch);
+
+        let mut combined_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                combined_events.extend(batch);
+            }
+        });
+        assert!(matches!(
+            combined_events.first(),
+            Some(sims_audio::SoundEvent::Unpause)
+        ));
+        let combined_pause_pos = combined_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("combined overflow must still emit Pause boundary");
+        let combined_plays: Vec<&str> = combined_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Play { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            combined_plays.len(),
+            4096,
+            "combined pre_pause_audio + sounds cap must stay 4096"
+        );
+        assert_eq!(combined_plays.first().copied(), Some("pre_cap_100"));
+        assert_eq!(combined_plays[3995], "pre_cap_4095");
+        assert_eq!(combined_plays[3996], "post_cap_0");
+        assert_eq!(combined_plays.last().copied(), Some("post_cap_99"));
+        let post0_pos = combined_events
+            .iter()
+            .position(
+                |e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_cap_0"),
+            )
+            .expect("post_cap_0 must be emitted");
+        assert!(combined_pause_pos < post0_pos);
+
+        // Evicting a sound from `[Pause, sound, Unpause, Pause, Unpause]` must
+        // drop only the sound and keep all four committed transitions intact.
+        game.set_paused(false);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "evicted_mid_sound".into(),
+        }]);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        let fill_batch: Vec<_> = (0..4096)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("fill_sfx_{i}"),
+            })
+            .collect();
+        game.keep_sounds(fill_batch);
+
+        let mut four_edge_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                four_edge_events.extend(batch);
+            }
+        });
+        let four_pauses: Vec<bool> = four_edge_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            four_pauses,
+            vec![true, false, true, false],
+            "sound overflow eviction must preserve all four committed Pause/Unpause edges"
+        );
+        assert!(
+            !four_edge_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "evicted_mid_sound")
+            }),
+            "oldest sound must be evicted when 4096 newer sounds fill the cap"
+        );
+    }
+
+    // 4. `running -> paused -> running` within a single catch-up pass (both via
+    //    lockstep batches and via a snapshot that enters pause followed by a
+    //    resuming batch) must preserve BOTH `SoundEvent::Pause` and
+    //    `SoundEvent::Unpause` in order even with zero intervening sounds.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(232);
+        let host_tx = mesh.add_node("mem://r24-c4-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r24-c4-peer");
+        let manifest = ManifestDigest([0xCC; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.audio_paused() && !peer.audio_paused());
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Host pauses (batch 1) and resumes (batch 2) before peer catches up.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("host pause");
+        let _ = host.coop_pump(true, true).expect("host pause batch");
+        host.coop_submit_command(NetCommand::SetPaused { paused: false })
+            .expect("host resume");
+        let _ = host.coop_pump(true, true).expect("host resume batch");
+        let _ = mesh.step_n(12);
+        let _ = peer.coop_pump(false, true).expect("peer catch-up");
+        assert!(!peer.audio_paused());
+
+        let mut events = Vec::new();
+        peer_feed.update(&mut peer, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("catch-up running -> paused -> running must preserve SoundEvent::Pause");
+        let unpause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("catch-up running -> paused -> running must preserve SoundEvent::Unpause");
+        assert!(
+            pause_pos < unpause_pos,
+            "expected Pause before Unpause, got pause={pause_pos}, unpause={unpause_pos}, events={events:?}"
+        );
+
+        // Also cover snapshot-enter-pause (`running -> paused`) followed by
+        // batch-resume (`paused -> running`) before the next mixer update.
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh2 = MemoryMesh::new(233);
+        let t1 = mesh2.add_node("mem://r24-c4b-p1");
+        let addr1 = t1.local_address().clone();
+        let t2 = mesh2.add_node("mem://r24-c4b-p2");
+        let t3 = mesh2.add_node("mem://r24-c4b-p3");
+        let manifest2 = ManifestDigest([0xCD; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(t1),
+            manifest2,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(t2),
+            addr1.clone(),
+            manifest2,
+            "P2",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(t3), addr1, manifest2, "P3")
+            .expect("p3 join");
+        for _ in 0..30 {
+            let _ = mesh2.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh2.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2");
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        assert!(!p3.audio_paused());
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Pause P1+P2 while P3 lags unpaused; P1 leaves and paused P2 promotes.
+        p1.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("p1 pause");
+        for _ in 0..4 {
+            let _ = mesh2.step_n(4);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_pump(false, true).expect("p2");
+        }
+        assert!(p2.audio_paused() && !p3.audio_paused());
+        p1.leave_coop();
+        for _ in 0..12 {
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.is_host() {
+                break;
+            }
+        }
+        assert!(p2.coop.is_host() && p2.audio_paused());
+
+        // P3 restores paused snapshot (`running -> paused`), then P2 resumes
+        // and P3 steps that resuming batch (`paused -> running`) before feed update.
+        let mut p3_restored = false;
+        for _ in 0..20 {
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh2.step_n(4);
+            if p3.coop_poll().snapshot_restored {
+                p3_restored = true;
+                break;
+            }
+        }
+        assert!(p3_restored && p3.audio_paused());
+        p2.coop_submit_command(NetCommand::SetPaused { paused: false })
+            .expect("p2 resume");
+        let _ = p2.coop_pump(true, true).expect("p2 resume tick");
+        for _ in 0..8 {
+            let _ = mesh2.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+            if !p3.audio_paused() {
+                break;
+            }
+        }
+        assert!(!p3.audio_paused());
+
+        let mut snap_events = Vec::new();
+        p3_feed.update(&mut p3, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                snap_events.extend(batch);
+            }
+        });
+        let snap_pause = snap_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("snapshot enter-pause + batch resume must preserve SoundEvent::Pause");
+        let snap_unpause = snap_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("snapshot enter-pause + batch resume must preserve SoundEvent::Unpause");
+        assert!(
+            snap_pause < snap_unpause,
+            "expected Pause before Unpause after snapshot-enter-pause + resume, got pause={snap_pause}, unpause={snap_unpause}, events={snap_events:?}"
+        );
+
+        p3.leave_coop();
+        p2.leave_coop();
+        peer.leave_coop();
+        host.leave_coop();
+    }
+
+    // 5. Soundless 3-edge `Pause -> Unpause -> Pause` preserves all three
+    //    committed edges in order (never dropping the leading `Pause`), while
+    //    a 4-edge zero-sound cycle collapses cleanly to `[Pause, Unpause]`.
+    {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        game.set_paused(true);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+
+        let mut events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let pause_events: Vec<bool> = events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pause_events,
+            vec![true, false, true],
+            "soundless Pause -> Unpause -> Pause must preserve all three edges"
+        );
+
+        // 4-edge zero-sound cycle collapses to [Pause, Unpause].
+        game.set_paused(false);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        let mut cycle_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                cycle_events.extend(batch);
+            }
+        });
+        let cycle_pauses: Vec<bool> = cycle_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cycle_pauses,
+            vec![true, false],
+            "4-edge zero-sound cycle must compact cleanly to [Pause, Unpause]"
+        );
+    }
+
+    // 6. Blurring the window when a committed co-op `Pause` is queued ahead of
+    //    a later deferred Options boundary must NOT discard the Options
+    //    boundary: blur flushes the earlier `Pause` + intervening sound, and
+    //    the next `Feed::update` still emits the Options `Pause` boundary.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        let mesh = MemoryMesh::new(234);
+        let host_tx = mesh.add_node("mem://r25-c6-host");
+        let manifest = ManifestDigest([0xCE; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        let _ = host.coop_pump(true, true).expect("host init");
+        assert!(!host.audio_paused());
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        // Queue a committed co-op `Pause`, an intervening sound, and then enter
+        // Options (recording a later deferred `pending_audio_pause` boundary).
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("host pause");
+        let _ = host.coop_pump(true, true).expect("host pause batch");
+        assert!(host.audio_paused());
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "between_coop_pause_and_options_sfx".into(),
+        }]);
+        host.set_mode(Mode::Options);
+        assert_eq!(host.mode(), Mode::Options);
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "after_options_boundary_sfx".into(),
+        }]);
+
+        let mut blur_events = Vec::new();
+        feed.set_focused(false, &mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        let blur_pause_pos = blur_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("blur must flush earlier committed co-op Pause");
+        let blur_sfx_pos = blur_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "between_coop_pause_and_options_sfx")
+            })
+            .expect("blur must flush intervening sound after earlier co-op Pause");
+        assert!(blur_pause_pos < blur_sfx_pos);
+        assert!(
+            !blur_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "after_options_boundary_sfx")
+            }),
+            "blur must NOT flush post-Options sounds ahead of the deferred Options Pause: {blur_events:?}"
+        );
+
+        let mut post_blur_events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                post_blur_events.extend(batch);
+            }
+        });
+        let options_pause_pos = post_blur_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("later Options deferred audio boundary must still fire on next Feed::update after blur");
+        let post_options_sfx_pos = post_blur_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "after_options_boundary_sfx")
+            })
+            .expect("post-Options sound must be emitted on Feed::update");
+        assert!(
+            options_pause_pos < post_options_sfx_pos,
+            "Options Pause must precede post-Options sound on Feed::update: {post_blur_events:?}"
+        );
+        host.leave_coop();
+    }
+
+    // 7. Single-player Live blur after pausing + queuing a post-pause click
+    //    (e.g. toggling the panel) must NOT flush that post-pause click during
+    //    blur's `set_paused_for_focus(true)`: the click must wait until the
+    //    next `Feed::update` dispatches the deferred `SoundEvent::Pause` first.
+    {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        assert!(game.set_paused(true));
+        game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "post_pause_panel_click_sfx".into(),
+        }]);
+
+        let mut blur_events = Vec::new();
+        feed.set_focused(false, &mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        assert!(
+            !blur_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_pause_panel_click_sfx")
+            }),
+            "single-player Live blur must NOT flush post-pause click ahead of deferred Pause: {blur_events:?}"
+        );
+
+        let mut update_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                update_events.extend(batch);
+            }
+        });
+        let pause_pos = update_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("Feed::update must dispatch deferred Pause");
+        let click_pos = update_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_pause_panel_click_sfx")
+            })
+            .expect("Feed::update must dispatch post-pause panel click");
+        assert!(
+            pause_pos < click_pos,
+            "deferred Pause must precede post-pause click on Feed::update: {update_events:?}"
+        );
+    }
+
+    // 8. Disconnecting from co-op with an answered blocking dialog while a
+    //    shell modal (`set_shell_modal(true)`, e.g. Photo Album / Save Manager)
+    //    is open must NOT replay the interrupted tick behind the shell modal
+    //    (in either Live or Options mode); once the modal closes,
+    //    `advance_while` respects the caller's `keep_going(0)` budget before
+    //    replaying cleanly.
+    for test_mode in [Mode::Live, Mode::Options] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+
+        let phone = *host
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone")
+            .0;
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(235 + u64::from(test_mode == Mode::Options));
+        let host_tx = mesh.add_node("mem://r28-c8-host");
+        let manifest = ManifestDigest([0xCF; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        let _ = host.coop_pump(true, true).expect("open dialog");
+        assert!(host.asking().is_some(), "blocking dialog must open");
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        assert!(host.lot.has_answered_dialog());
+
+        if test_mode != Mode::Live {
+            host.set_mode(test_mode);
+        }
+        host.set_shell_modal(true);
+        host.leave_coop();
+        assert!(
+            host.lot.has_answered_dialog(),
+            "disconnect under shell_modal(true) in {test_mode:?} must defer answered-dialog replay"
+        );
+        // Even with a large due step in Live mode, `advance_while` must not
+        // fall through to `run_while` and replay behind the shell modal.
+        let (ran_under_modal, capped_under_modal) = host.advance_while(100_000, 100_000, |_| true);
+        assert_eq!((ran_under_modal, capped_under_modal), (0, false));
+        assert!(host.lot.has_answered_dialog());
+
+        host.set_shell_modal(false);
+        // Caller declining the tick budget must keep the replay queued and
+        // report `capped = true`.
+        let (ran_declined, capped_declined) = host.advance_while(116_000, 16_000, |_| false);
+        assert_eq!((ran_declined, capped_declined), (0, true));
+        assert!(
+            host.lot.has_answered_dialog(),
+            "declining keep_going(0) must leave deferred replay queued"
+        );
+
+        let (ran_after_modal, capped_after_modal) = host.advance_while(132_000, 16_000, |_| true);
+        assert_eq!((ran_after_modal, capped_after_modal), (1, false));
+        assert!(
+            !host.lot.has_answered_dialog(),
+            "closing shell_modal must allow advance_while to replay the answered dialog in {test_mode:?}"
+        );
+    }
+
+    // 9. A co-op disconnect delivered during `advance_while` must honor
+    //    `keep_going(0)` when an answered blocking dialog is queued, and
+    //    return `(1, false)` (not `(0, false)`) when replay runs.
+    for decline_first in [true, false] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let phone = *host
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone")
+            .0;
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(237 + u64::from(decline_first));
+        let host_tx = mesh.add_node("mem://r30-c9-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r30-c9-peer");
+        let manifest = ManifestDigest([0xD1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host tick");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer tick");
+            if host.asking().is_some() && peer.asking().is_some() {
+                break;
+            }
+        }
+        assert!(
+            host.asking().is_some() && peer.asking().is_some(),
+            "blocking dialog must open on both host and peer"
+        );
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        for _ in 0..8 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host commit");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer commit");
+            if peer.lot.has_answered_dialog() {
+                break;
+            }
+        }
+        assert!(peer.lot.has_answered_dialog());
+
+        // Host sends terminal `SessionClosed`; deliver it to peer and let
+        // peer's `advance_while` detach the lot.
+        host.coop.send_session_closed_for_test();
+        let _ = mesh.step_n(12);
+        if decline_first {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| false);
+            assert!(!peer.coop_active());
+            assert_eq!(
+                (ran, capped),
+                (0, true),
+                "disconnect during advance_while must honor keep_going(0)"
+            );
+            assert!(
+                peer.lot.has_answered_dialog(),
+                "declining keep_going(0) on disconnect must keep replay queued"
+            );
+            let (ran2, capped2) = peer.advance_while(116_000, 16_000, |_| true);
+            assert_eq!((ran2, capped2), (1, false));
+            assert!(!peer.lot.has_answered_dialog());
+        } else {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| true);
+            assert!(!peer.coop_active());
+            assert_eq!(
+                (ran, capped),
+                (1, false),
+                "disconnect replay inside advance_while must report ran=1"
+            );
+            assert!(!peer.lot.has_answered_dialog());
+        }
+        host.leave_coop();
+    }
+
+    // 10. `Feed::reset_for_lot()` must explicitly re-sync mixer pause state on
+    //     the first `Feed::update` of the replacement lot — emitting `Unpause`
+    //     when transitioning from a paused lot to a running lot (since
+    //     `StopAll` preserves the HIT player's pause bit) and `Pause` when
+    //     transitioning to a paused lot (since `StopAll` clears streaming
+    //     `paused_by_game`).
+    {
+        let mut paused_lot = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g1");
+        let mut running_lot =
+            Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g2");
+        let mut paused_lot2 =
+            Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g3");
+        for g in [&mut paused_lot, &mut running_lot, &mut paused_lot2] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        paused_lot.set_paused(true);
+        paused_lot2.set_paused(true);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut paused_lot, |_| {});
+
+        // Paused lot -> reset_for_lot -> running replacement lot must emit Unpause.
+        feed.reset_for_lot();
+        assert!(feed.has_pending_pause(&running_lot));
+        let mut running_events = Vec::new();
+        feed.update(&mut running_lot, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                running_events.extend(batch);
+            }
+        });
+        assert!(
+            running_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+            "reset_for_lot into a running lot must emit SoundEvent::Unpause: {running_events:?}"
+        );
+        assert!(!feed.has_pending_pause(&running_lot));
+
+        // Reset into a paused replacement lot must emit Pause.
+        feed.reset_for_lot();
+        assert!(feed.has_pending_pause(&paused_lot2));
+        let mut paused_events = Vec::new();
+        feed.update(&mut paused_lot2, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                paused_events.extend(batch);
+            }
+        });
+        assert!(
+            paused_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "reset_for_lot into a paused lot must emit SoundEvent::Pause: {paused_events:?}"
+        );
+        assert!(!feed.has_pending_pause(&paused_lot2));
+    }
+}
+
+#[test]
 fn the_options_live_pip_box_is_the_lots_input_before_every_step() {
     let (mut game, _, _) = special_effect_lot();
     assert!(game.lot.live_pip());
@@ -6555,6 +13353,237 @@ fn auto_snapshot_takes_the_effects_snapshot_only_when_it_is_on() {
         game.render();
         assert!(game.take_auto_snapshots().is_empty());
         game.close_pip(person);
+    }
+}
+
+#[test]
+fn coop_r31_buy_catalog_preserved_on_disconnect_replay_and_failed_startup_blur() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command as NetCommand, IrohConfig, ManifestDigest, MemoryMesh, Transport as _};
+    use sims_ui::command::Mode;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Committed Buy mode + catalog category/page must NOT be wiped when
+    //    disconnecting during `advance_while` while an answered dialog holds
+    //    the VM frozen in Live (both when `keep_going(0)` defers replay and
+    //    when replay runs immediately).
+    for decline_first in [true, false] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let caller = *host
+            .lot
+            .world()
+            .objects
+            .keys()
+            .next()
+            .expect("lot has objects");
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&caller) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(if decline_first { 311 } else { 312 });
+        let host_tx = mesh.add_node("mem://r31-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r31-c1-peer");
+        let manifest = ManifestDigest([0x71; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host tick");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer tick");
+            if host.asking().is_some() && peer.asking().is_some() {
+                break;
+            }
+        }
+        assert!(
+            host.asking().is_some() && peer.asking().is_some(),
+            "blocking dialog must open on both host and peer"
+        );
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        // Commit the pause + dialog answer so `has_answered_dialog()` holds the
+        // VM frozen in Live, then confirm `SetMode(Buy)` is ignored while a
+        // dialog is pending/answered (keeping the authoritative HUD on Live).
+        peer.set_mode(Mode::Buy);
+        for _ in 0..20 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            if peer.lot.has_answered_dialog() {
+                break;
+            }
+        }
+        assert!(peer.lot.has_answered_dialog());
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+        assert_eq!(
+            peer.mode(),
+            Mode::Live,
+            "Buy mode switch must remain ignored while an answered dialog is frozen"
+        );
+        // Simulate a peer already in authoritative Buy mode when the answered
+        // dialog holds the VM frozen in Live (e.g. restored session state),
+        // with an active catalog category/page, and verify disconnect + replay
+        // preserves the catalog state via `effective_offline_mode()`.
+        peer.coop
+            .set_local_player_mode_for_test(sims_net::PlayerMode::Buy);
+        assert!(peer.sync_coop_hud_mode());
+        assert_eq!(peer.mode(), Mode::Buy);
+        peer.hud.buy_state.category = Some(2);
+        peer.hud.buy_state.page = 2;
+
+        host.coop.send_session_closed_for_test();
+        let _ = mesh.step_n(12);
+        if decline_first {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| false);
+            assert!(!peer.coop_active());
+            assert_eq!((ran, capped), (0, true));
+            assert_eq!(peer.mode(), Mode::Buy);
+            assert_eq!(
+                peer.hud.buy_state.category,
+                Some(2),
+                "disconnect before deferred dialog replay must keep Buy catalog category"
+            );
+            assert_eq!(peer.hud.buy_state.page, 2);
+            let (ran2, capped2) = peer.advance_while(116_000, 16_000, |_| true);
+            assert_eq!((ran2, capped2), (1, false));
+        } else {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| true);
+            assert!(!peer.coop_active());
+            assert_eq!((ran, capped), (1, false));
+        }
+        assert!(!peer.lot.has_answered_dialog());
+        assert_eq!(peer.mode(), Mode::Buy);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Buy);
+        assert_eq!(
+            peer.hud.buy_state.category,
+            Some(2),
+            "disconnect + dialog replay must preserve Buy catalog category"
+        );
+        assert_eq!(
+            peer.hud.buy_state.page, 2,
+            "disconnect + dialog replay must preserve Buy catalog page"
+        );
+        host.leave_coop();
+    }
+
+    // 2. Blurring during async co-op startup (`CoopPhase::Starting`) with Sim
+    //    In Background off must pause the offline lot if startup fails, and
+    //    refocusing afterwards must restore the lot's prior pause state
+    //    (both unpaused and manually paused).
+    for initially_paused in [false, true] {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        if initially_paused {
+            game.set_paused(true);
+            assert!(game.paused());
+        } else {
+            assert!(!game.paused());
+        }
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        // Point async manifest hashing at a nonexistent path so the background
+        // startup task fails asynchronously (`CoopPhase::Starting -> Failed`).
+        game.coop
+            .start_host_iroh_async(
+                std::path::PathBuf::from("/nonexistent-sims-rs-coop-manifest-path"),
+                CoopStartOptions {
+                    player_name: "FailHost".into(),
+                    iroh_config: IrohConfig::Loopback,
+                    manifest_override: None,
+                    ..CoopStartOptions::default()
+                },
+            )
+            .expect("start async host");
+        assert!(game.coop.is_starting());
+        assert!(!feed.set_focused(false, &mut game, |_| {}));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while game.coop.is_starting() && std::time::Instant::now() < deadline {
+            let _ = game.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !game.coop_active(),
+            "invalid session_config must fail async startup back to offline"
+        );
+        assert!(
+            game.paused(),
+            "failed async startup while unfocused must pause offline lot (initially_paused={initially_paused})"
+        );
+        // Feed update while unfocused adopts the blur pause and emits Pause.
+        let mut blur_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        assert!(
+            blur_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "failed startup fallback pause must dispatch SoundEvent::Pause: {blur_events:?}"
+        );
+        // Refocus restores the lot's prior pause state.
+        let _ = feed.set_focused(true, &mut game, |_| {});
+        assert_eq!(
+            game.paused(),
+            initially_paused,
+            "refocus after failed async startup must restore prior pause state"
+        );
     }
 }
 
@@ -6749,7 +13778,8 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
             .lot
             .coop_state_fingerprint(game.coop.session().unwrap()),
     };
-    game.apply_coop_batch_side_effects(&report);
+    let audio_paused_before = game.audio_paused();
+    game.apply_coop_batch_side_effects(&report, audio_paused_before);
     assert_eq!(
         game.mode(),
         Mode::Live,
@@ -6784,7 +13814,8 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
             .lot
             .coop_state_fingerprint(game.coop.session().unwrap()),
     };
-    game.apply_coop_batch_side_effects(&empty_fire_report);
+    let audio_paused_before = game.audio_paused();
+    game.apply_coop_batch_side_effects(&empty_fire_report, audio_paused_before);
     assert_eq!(game.mode(), Mode::Live);
 
     patch_coop_world(&mut game, |w| w.fires.clear());
@@ -7053,7 +14084,8 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
     );
     // Snapshot restore keeps HUD aligned with authoritative Build, and clicking
     // Live submits SetMode(Live) cleanly.
-    peer.sync_after_coop_snapshot_restore();
+    let audio_paused_before = peer.audio_paused();
+    peer.sync_after_coop_snapshot_restore(audio_paused_before);
     assert_eq!(peer.mode(), Mode::Build);
     peer.set_mode(Mode::Live);
     for _ in 0..6 {
@@ -7202,7 +14234,8 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
             .coop_pump(false, true)
             .expect("host_q recv pre-restore Buy+Live");
     }
-    peer_q.sync_after_coop_snapshot_restore();
+    let audio_paused_before = peer_q.audio_paused();
+    peer_q.sync_after_coop_snapshot_restore(audio_paused_before);
     assert_eq!(peer_q.mode(), Mode::Live);
     peer_q.hotkey_mode(Mode::Buy);
     assert_eq!(peer_q.mode(), Mode::Live);
@@ -7308,7 +14341,8 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
     host_q.coop_pump(true, true).expect("host_q stamp filler");
     let _ = mesh3.step_n(4);
     peer_q.coop_pump(false, true).expect("peer_q apply filler");
-    peer_q.sync_after_coop_snapshot_restore();
+    let audio_paused_before = peer_q.audio_paused();
+    peer_q.sync_after_coop_snapshot_restore(audio_paused_before);
     let peer_live_pt = mode_btn_pt(&mut peer_q, sims_ui::hud::id::LIVE);
     let _ = peer_q.press(peer_live_pt);
     let _ = peer_q.release(peer_live_pt);

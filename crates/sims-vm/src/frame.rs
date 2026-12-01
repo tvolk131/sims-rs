@@ -108,7 +108,7 @@ const DEFINITION_LISTS: usize = 101;
 
 /// The control panel's mode (word +8 of the panel object, set by
 /// 0x4cea5d), as far as a frame depends on it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PanelMode {
     Build = 0,
     Buy = 1,

@@ -618,6 +618,7 @@ impl NeighborhoodShell {
                 // a world-only snapshot must not pull an off-lot member to the
                 // curb or consume their kind-2 tokens on the next play tick.
                 spliced.forget_deferred_joiners();
+                spliced.forget_deferred_offline_sync();
                 let spliced = spliced.encode();
                 (spliced, Some(loaded.metadata.sim_tick))
             }

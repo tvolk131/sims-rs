@@ -75,7 +75,134 @@ impl Game {
     /// The sound requests of the steps run since the last call, in
     /// order, for the sound system ([`crate::sound::event`]).
     pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
-        self.sounds.drain(..).collect()
+        let mut out: Vec<SoundEvent> = self
+            .pre_pause_audio
+            .drain(..)
+            .filter_map(|item| match item {
+                PrePauseAudio::Sound(s) => Some(s),
+                PrePauseAudio::Pause(_) => None,
+            })
+            .collect();
+        out.extend(self.sounds.drain(..));
+        out
+    }
+
+    /// Sound requests and intermediate co-op pause/unpause transitions emitted
+    /// before the final deferred `SoundEvent::Pause` / `Unpause` boundary
+    /// (including `0x4cee7f -> 0x4b1bda` pause-refresh callbacks).
+    pub(crate) fn take_pre_pause_audio(&mut self) -> Vec<PrePauseAudio> {
+        self.pre_pause_audio.drain(..).collect()
+    }
+
+    /// Whether any intermediate `PrePauseAudio::Pause(_)` transition is queued
+    /// ahead of the final deferred pause boundary.
+    pub(crate) fn has_pre_pause_audio_transition(&self) -> bool {
+        self.pre_pause_audio
+            .iter()
+            .any(|item| matches!(item, PrePauseAudio::Pause(_)))
+    }
+
+    /// Whether a pause toggle, speed unpause, or Live-mode transition recorded
+    /// a deferred audio `Pause`/`Unpause` boundary awaiting `Feed::update`.
+    pub(crate) fn has_pending_audio_pause(&self) -> bool {
+        self.pending_audio_pause
+    }
+
+    /// Consumes any deferred audio `Pause`/`Unpause` boundary recorded on
+    /// `self` since the last feed sync.
+    pub(crate) fn take_pending_audio_pause(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_audio_pause, false)
+    }
+
+    /// Stages a focus-driven co-op pause (`true`) or release (`false`) for
+    /// coalescing and revalidated submission before the next batch.
+    pub(crate) fn request_coop_focus_pause(&mut self, paused: bool) {
+        self.coop.request_focus_pause(paused);
+    }
+
+    fn push_pre_pause_transition(queue: &mut VecDeque<PrePauseAudio>, paused: bool) {
+        if matches!(queue.back(), Some(PrePauseAudio::Pause(last)) if *last == paused) {
+            return;
+        }
+        // Preserve 1-, 2-, and 3-edge alternating sequences (`Pause -> Unpause`,
+        // `Unpause -> Pause`, `Pause -> Unpause -> Pause`,
+        // `Unpause -> Pause -> Unpause`) so every distinct leading/trailing
+        // mixer side effect (clearing ducking, stopping/restarting day-night
+        // loops, releasing held tracks) stays intact. Only collapse an exact
+        // 4-edge zero-sound cycle (`[a, b, a]` + `b` -> `[a, b]`) so the queue
+        // remains strictly bounded.
+        let len = queue.len();
+        if len >= 3
+            && matches!(queue[len - 1], PrePauseAudio::Pause(prev1) if prev1 != paused)
+            && matches!(queue[len - 2], PrePauseAudio::Pause(prev2) if prev2 == paused)
+            && matches!(queue[len - 3], PrePauseAudio::Pause(prev3) if prev3 != paused)
+        {
+            queue.pop_back();
+            return;
+        }
+        queue.push_back(PrePauseAudio::Pause(paused));
+    }
+
+    fn trim_pre_pause_audio_to(&mut self, max_sounds: usize) {
+        if self.pre_pause_audio.is_empty() {
+            return;
+        }
+        let mut sound_count = 0usize;
+        let mut pause_count = 0usize;
+        for item in &self.pre_pause_audio {
+            match item {
+                PrePauseAudio::Sound(_) => sound_count += 1,
+                PrePauseAudio::Pause(_) => pause_count += 1,
+            }
+        }
+        let mut drop_sounds = sound_count.saturating_sub(max_sounds);
+        let mut drop_pauses = pause_count.saturating_sub(SOUNDS_KEPT);
+        if drop_sounds == 0 && drop_pauses == 0 {
+            return;
+        }
+        // Evict only the oldest excess entries in place without collapsing
+        // remaining committed `PrePauseAudio::Pause(_)` transitions.
+        self.pre_pause_audio.retain(|item| match item {
+            PrePauseAudio::Sound(_) if drop_sounds > 0 => {
+                drop_sounds -= 1;
+                false
+            }
+            PrePauseAudio::Pause(_) if drop_pauses > 0 => {
+                drop_pauses -= 1;
+                false
+            }
+            _ => true,
+        });
+    }
+
+    fn flush_sounds_to_pre_pause(&mut self) {
+        if !self.sounds.is_empty() {
+            self.pre_pause_audio
+                .extend(self.sounds.drain(..).map(PrePauseAudio::Sound));
+            self.trim_pre_pause_audio_to(SOUNDS_KEPT);
+        }
+    }
+
+    /// Moves any queued sounds into [`Game::pre_pause_audio`] and marks a
+    /// deferred audio transition boundary so callbacks emitted before the
+    /// transition reach the mixer before `SoundEvent::Pause` / `Unpause`,
+    /// while subsequent scheduler sounds stay after it — even when the final
+    /// effective pause bit matches the previously observed state.
+    pub(super) fn mark_audio_pause_boundary(&mut self) {
+        self.flush_sounds_to_pre_pause();
+        self.pending_audio_pause = true;
+    }
+
+    /// Records a committed co-op audio pause/unpause transition in exact
+    /// chronological order inside [`Game::pre_pause_audio`] so multi-batch
+    /// catch-up (both `paused -> Unpause + running sounds -> Pause` and
+    /// `running -> Pause -> Unpause`) preserves every distinct committed mixer
+    /// edge in order while superseding any stale pre-commit
+    /// `pending_audio_pause` boundary.
+    pub(super) fn record_coop_audio_pause_transition(&mut self, paused: bool) {
+        self.flush_sounds_to_pre_pause();
+        self.pending_audio_pause = false;
+        Self::push_pre_pause_transition(&mut self.pre_pause_audio, paused);
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)
@@ -139,7 +266,8 @@ impl Game {
             }
             return;
         }
-        let result = if self.paused() {
+        let was_paused = self.paused();
+        let result = if was_paused {
             self.lot.unpause().map(|_| self.pace.restart())
         } else {
             Ok(())
@@ -155,6 +283,9 @@ impl Game {
         });
         match result {
             Ok(()) => {
+                if was_paused && !self.paused() {
+                    self.mark_audio_pause_boundary();
+                }
                 // 0x53a5e3, 0x53a661..0x53a666, 0x53a6dc..0x53a6e1: manual
                 // speed presses in Live mode clear `[control_panel + 0x1ec]`.
                 if self.hud.controls.mode == sims_ui::command::Mode::Live {
@@ -175,9 +306,21 @@ impl Game {
         self.lot.world().paused()
     }
 
+    /// Whether the sound mixer should currently be paused: global 17 is
+    /// paused, the HUD is outside Live mode, or an active co-op session is
+    /// effectively paused (including a blocking dialog whose frozen pre-tick
+    /// world keeps global 17 unpaused).
+    pub(crate) fn audio_paused(&self) -> bool {
+        self.paused()
+            || self.mode() != sims_ui::command::Mode::Live
+            || self.coop.session().is_some_and(|s| s.is_paused())
+    }
+
     /// Pauses the game, or runs it again, as the panel's pause button
     /// does. A paused lot goes on ticking, with its clock standing
-    /// ([`Lot::pause`]).
+    /// ([`Lot::pause`]). When Live Mode pauses in single-player, refreshes
+    /// every visible person's animator at the lot's tick count
+    /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
         if self.coop.is_active() {
             let next_paused = !self.coop.session().is_some_and(|s| s.time.explicit_pause);
@@ -188,17 +331,133 @@ impl Game {
             }
             return;
         }
-        let result = if self.paused() {
-            self.lot.unpause().map(|_| self.pace.restart())
-        } else {
+        let _ = self.set_paused(!self.paused());
+    }
+
+    /// Requests an explicit pause state (`cControlPanel::SetPaused`,
+    /// `0x4cee4f`), returning whether the lot's pause bit or any visible
+    /// person's animator state changed (so the caller should redraw).
+    ///
+    /// In single-player Live Mode, a `paused = true` request runs the native
+    /// visible-person refresh (`0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`) even
+    /// when the lot was already paused (e.g. `WM_ACTIVATEAPP` focus loss or
+    /// regain at `0x4f7655`/`0x4f7666`), unless the lot rejects the pause
+    /// request (such as while a modal dialog waits). In co-op, submits
+    /// [`NetCommand::SetPaused`] only when pausing an unpaused lot or clearing
+    /// an active explicit pause, and never runs a local view refresh.
+    pub fn set_paused(&mut self, paused: bool) -> bool {
+        if self.coop.is_active() {
+            let expected_explicit = self.coop.expected_explicit_pause();
+            let other_pause = self.coop.has_non_explicit_pause();
+            let should_submit = if paused {
+                // Pause only when no explicit pause is active/pending and no
+                // non-explicit reason (e.g. remote Buy/Build or dialog) holds
+                // the lot paused; a pending local unpause still allows an
+                // immediate re-blur to re-submit `SetPaused(true)`.
+                !expected_explicit && !other_pause
+            } else {
+                // Release only when an explicit pause is active or pending.
+                expected_explicit
+            };
+            if should_submit
+                && let Err(e) = self.coop.submit_command(NetCommand::SetPaused { paused })
+            {
+                self.note = Some(format!("The pause was not changed: {e}"));
+            }
+            return false;
+        }
+        let live = self.mode() == sims_ui::command::Mode::Live;
+        let before = self.paused();
+        let mut refreshed = false;
+        let result = if paused {
             self.lot.pause().map(|_| ())
+        } else {
+            self.lot.unpause().map(|was_paused| {
+                if was_paused {
+                    self.pace.restart();
+                }
+            })
         };
         if let Err(e) = result {
             self.note = Some(format!("The pause was not changed: {e}"));
+        } else {
+            if paused && live {
+                refreshed = self.refresh_visible_people_for_view();
+            }
+            self.mark_audio_pause_boundary();
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
         }
+        (self.paused() != before) || refreshed
+    }
+
+    /// Single-player focus-driven pause/resume (`0x4f7655` / `0x4f7666`) that
+    /// returns only the `0x4b1bda` refresh sounds emitted by this call without
+    /// pulling already-queued post-boundary sounds out of [`Game::sounds`] into
+    /// [`Game::pre_pause_audio`].
+    pub(crate) fn set_paused_for_focus(&mut self, paused: bool) -> (bool, Vec<SoundEvent>) {
+        debug_assert!(!self.coop.is_active_or_starting());
+        let live = self.mode() == sims_ui::command::Mode::Live;
+        let before = self.paused();
+        let mut refreshed = false;
+        let mut refresh_sounds = Vec::new();
+        let result = if paused {
+            self.lot.pause().map(|_| ())
+        } else {
+            self.lot.unpause().map(|was_paused| {
+                if was_paused {
+                    self.pace.restart();
+                }
+            })
+        };
+        if let Err(e) = result {
+            self.note = Some(format!("The pause was not changed: {e}"));
+        } else if paused && live {
+            let (did_refresh, sounds) = self.refresh_visible_people_for_view_returning_sounds();
+            refreshed = did_refresh;
+            refresh_sounds = sounds;
+        }
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        ((self.paused() != before) || refreshed, refresh_sounds)
+    }
+
+    /// Refreshes every visible person's animator at the lot's tick count for
+    /// the current camera level (`0x4b1bda` -> `0x58da12(0)`), skipped in
+    /// co-op so local view state never perturbs the shared lockstep world.
+    /// Returns whether at least one visible person was refreshed.
+    pub(super) fn refresh_visible_people_for_view(&mut self) -> bool {
+        let (refreshed, sounds) = self.refresh_visible_people_for_view_returning_sounds();
+        if !sounds.is_empty() {
+            self.keep_sounds(sounds);
+        }
+        refreshed
+    }
+
+    pub(super) fn refresh_visible_people_for_view_returning_sounds(
+        &mut self,
+    ) -> (bool, Vec<SoundEvent>) {
+        if self.coop.is_active_or_starting() {
+            return (false, Vec::new());
+        }
+        let level = self.view.camera.level.clamp(1, i8::MAX as i32) as i8;
+        let Ok(outcome) = self.lot.refresh_visible_people_at_level(level) else {
+            return (false, Vec::new());
+        };
+        if outcome.refreshed == 0 {
+            return (false, Vec::new());
+        }
+        if !outcome.sounds.is_empty() {
+            self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+        }
+        if !self.open_pack_mode {
+            self.people.refresh(self.lot.world());
+        }
+        self.prev_steady_key = None;
+        self.present_damage = None;
+        (true, outcome.sounds)
     }
 
     /// Whether the pointer is currently inside an active edge-scrolling band
@@ -465,15 +724,38 @@ impl Game {
             self.auto_answer(caller, status, modal);
             self.blink_dirty = true;
             if modal {
+                self.reconcile_offline_blur_fallback();
                 // The answered tick ran again at once; the time spent
                 // waiting is owed nothing, as after a press.
                 self.pace.restart();
                 return (0, false);
             }
         }
+        // An answered blocking dialog whose replay was held back by a modal
+        // reader (such as Help Topics) or a paused co-op disconnect finishes
+        // replaying as soon as the modal closes, even if the HUD is currently
+        // in Options/Buy/Build, so the lot is never left stuck in `Asking`.
+        if self.lot.has_answered_dialog()
+            && !self.hud.has_ui_dialog()
+            && !self.modal_reader_open()
+            && !self.shell_modal
+            && self.trip_request().is_none()
+        {
+            if !keep_going(0) {
+                self.pace.restart();
+                return (0, true);
+            }
+            let ran = self.run(1);
+            self.pace.restart();
+            if ran > 0 {
+                self.reconcile_offline_blur_fallback();
+            }
+            return (ran, false);
+        }
         if self.hud.controls.mode != Mode::Live
             || self.hud.has_ui_dialog()
             || self.modal_reader_open()
+            || self.shell_modal
             || self.lot.asking().is_some()
             || self.lot.asking_special_panel().is_some()
             || self.trip_request().is_some()
@@ -570,7 +852,11 @@ impl Game {
     ) -> (u32, bool) {
         let mut ran = 0;
         let mut capped = false;
-        while ran < ticks && self.stopped.is_none() && !self.modal_reader_open() {
+        while ran < ticks
+            && self.stopped.is_none()
+            && !self.modal_reader_open()
+            && !self.shell_modal
+        {
             // A trip a script asked for is carried out between ticks: the
             // host leaves the lot before the next one.
             if self.trip_request().is_some() {
@@ -605,6 +891,9 @@ impl Game {
             if cleared_direct_answer {
                 self.hud.clear_vm_dialog();
             }
+            let mode_before = self.lot.mode();
+            let paused_before = self.paused();
+            let replayed_answer = self.lot.has_answered_dialog();
             let step = if self.play {
                 self.lot.step_play()
             } else {
@@ -635,6 +924,14 @@ impl Game {
                     self.view.masks_rebuilt(update.masks_rebuilt);
                     self.keep_sounds(update.sounds);
                     self.keep_ui_effects(update.ui_effects);
+                    if self.lot.mode() != mode_before {
+                        self.sync_hud_mode_after_coop_disconnect();
+                    }
+                    if (self.paused() && !paused_before)
+                        || (replayed_answer && (self.paused() || self.mode() != Mode::Live))
+                    {
+                        self.mark_audio_pause_boundary();
+                    }
                     for (req, resp) in update.special_panels_answered {
                         if matches!(
                             req,
@@ -733,10 +1030,14 @@ impl Game {
         (ran, capped)
     }
 
-    /// Keeps a step's sound requests for the host, at most
-    /// [`SOUNDS_KEPT`], the oldest dropped first.
+    /// Keeps a step's sound requests for the host, capping the combined number
+    /// of pending sounds across [`Game::pre_pause_audio`] and [`Game::sounds`]
+    /// to at most [`SOUNDS_KEPT`], dropping the oldest sounds first while
+    /// preserving `PrePauseAudio::Pause(_)` transitions.
     pub(super) fn keep_sounds(&mut self, sounds: Vec<SoundEvent>) {
         keep(&mut self.sounds, sounds, SOUNDS_KEPT);
+        let remaining = SOUNDS_KEPT.saturating_sub(self.sounds.len());
+        self.trim_pre_pause_audio_to(remaining);
     }
 
     /// `0x5de13f`: a highlight shows the one marker over `target`, a clear

@@ -1395,6 +1395,7 @@ struct LayerKey {
     mode: i32,
     frames: u32,
     weight: F32,
+    interpolate: bool,
 }
 
 impl LayerKey {
@@ -1405,6 +1406,7 @@ impl LayerKey {
             mode: layer.mode,
             frames: layer.frames,
             weight: layer.weight,
+            interpolate: layer.interpolate(),
         }
     }
 
@@ -1413,6 +1415,7 @@ impl LayerKey {
             && self.mode == layer.mode
             && self.frames == layer.frames
             && self.weight == layer.weight
+            && self.interpolate == layer.interpolate()
             && self.clip == layer.clip
     }
 }
@@ -3791,5 +3794,31 @@ mod tests {
         assert!(!placed_in_lot_bounds(
             [f32::NAN, 24.0, 0.0].map(F32::from_f32)
         ));
+    }
+
+    #[test]
+    fn pose_cache_key_invalidates_when_layer_interpolate_flips_at_unchanged_phase() {
+        let mut fg = Layer::start("walk", F32::from_f32(100.0), 2, true, 0, false, 6);
+        fg.mode = 1;
+        fg.set_speed(F32::from_f32(2.0));
+        fg.update(0).unwrap();
+        fg.update(50).unwrap();
+        fg.phase = F32::from_f32(0.25);
+        assert!(!fg.interpolate());
+
+        let mut animator = Animator::new(50);
+        animator.position = [160.0, 240.0, 0.0].map(F32::from_f32);
+        animator.foreground = Some(fg.clone());
+        let placed = animator.placed_position().unwrap();
+        let key = PoseCacheKey::from_state(&animator, placed, 0.0f32.to_bits(), None, "");
+        assert!(key.matches(&animator, placed, 0.0f32.to_bits(), None, ""));
+
+        // Zero-delta refresh leaves `phase` identical while setting `previous == current`,
+        // flipping `Layer::interpolate()` from `false` to `true`: cache must miss.
+        fg.update(50).unwrap();
+        fg.phase = F32::from_f32(0.25);
+        assert!(fg.interpolate());
+        animator.foreground = Some(fg);
+        assert!(!key.matches(&animator, placed, 0.0f32.to_bits(), None, ""));
     }
 }

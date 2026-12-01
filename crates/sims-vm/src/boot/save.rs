@@ -33,16 +33,16 @@ use sims_sim::{
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Earliest [`Saved::encode`] layout version supported by the explicit forward
-/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 17`).
+/// schema migration chain ([`SAVED_MIGRATIONS`]: `6 -> 7 -> ... -> 18`).
 pub const MIN_FORMAT: u32 = 6;
 
 /// The version of [`Saved::encode`]'s layout: the fields of [`Saved`],
 /// their order and their types (postcard is not self-describing). Bump it
 /// in the commit that changes any of them. The world inside is versioned
 /// by [`sims_sim::SNAPSHOT_FORMAT`], which is written too. Formats in
-/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=17`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
+/// [`MIN_FORMAT`]..=[`FORMAT`] (`6..=18`) with matching [`sims_sim::SNAPSHOT_FORMAT`]
 /// are upgraded deterministically through [`SAVED_MIGRATIONS`]; older (`< 6`),
-/// future (`> 17`), or mismatched world-format saves are refused cleanly. Layout 2
+/// future (`> 18`), or mismatched world-format saves are refused cleanly. Layout 2
 /// keeps each pending dialog answer's bitmap ID ([`crate::Answer`]); layout 3
 /// kept the pre-resolved house view centre; layout 4 keeps the house file's saved
 /// floor rotation baseline (`HOUS 0` `camera_direction & 3`); layout 5
@@ -74,14 +74,16 @@ pub const MIN_FORMAT: u32 = 6;
 /// suit catalog locations (`World::loaded_indexed_suit_catalogs`); layout 16
 /// keeps non-zero stored animator placement offsets (`+0x8c..+0x94`,
 /// `Animator::offset`); layout 17 keeps any home-lot return's deferred joiner
-/// recovery record (`Lot::deferred_joiners`).
+/// recovery record (`Lot::deferred_joiners`); layout 18 keeps any deferred
+/// co-op teardown manual-pause and panel-mode reconciliation awaiting a
+/// blocking dialog replay (`Lot::deferred_offline_sync`).
 ///
 /// **A new format also bumps `sims_net::PROTOCOL_VERSION`.** A co-op host
 /// sends the lot as a [`Saved`], so a joiner on an older format would
 /// reject it after the handshake; the protocol bump turns it away at the
 /// handshake with a message instead. The same holds for a change to what
 /// the co-op world fingerprint covers (`crate::coop`).
-pub const FORMAT: u32 = 17;
+pub const FORMAT: u32 = 18;
 
 /// Historical `Answers` layout in [`Saved`] format 6 (before `choices_after`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1040,9 +1042,58 @@ fn migrate_v15_to_v16(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
     })
 }
 
+/// Historical [`Saved`] layout 17 (before format-18 `deferred_offline_sync`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedV17 {
+    world: World,
+    ticks: u32,
+    start: u32,
+    answers: Answers,
+    fresh: BTreeSet<u16>,
+    view_rotation: u8,
+    answered: bool,
+    house: u32,
+    family: u16,
+    loaded: [u8; 32],
+    view_centre: Option<[i8; 2]>,
+    floor_rotation: u8,
+    replay_view: Option<(u8, Option<[i8; 2]>)>,
+    last_dialog_text: String,
+    character_names: BTreeMap<u32, String>,
+    lot_name: String,
+    lot_description: String,
+    deletion_epoch: u64,
+    generated_portrait_2002: BTreeSet<PortraitFile>,
+    made_portrait_head: BTreeMap<u32, Option<bool>>,
+    ambiguous_portraits: BTreeSet<u32>,
+    loaded_indexed_skeletons: BTreeMap<String, Option<String>>,
+    loaded_indexed_suits: BTreeMap<String, Option<bool>>,
+    loaded_indexed_suit_bones: BTreeMap<String, Vec<Vec<String>>>,
+    made_outfits: BTreeMap<u32, BTreeMap<usize, String>>,
+    person_outfits: BTreeMap<u16, PersonOutfit>,
+    scratch_ptr_set: BTreeSet<u16>,
+    scratch_ptr_set_to_next: BTreeSet<u16>,
+    scratch_ptr_expression: BTreeSet<u16>,
+    scratch_ptr_arg_slot: BTreeSet<u16>,
+    runtime_added_suits: Vec<String>,
+    suit_scan_cache: Option<Vec<String>>,
+    special_panels: SpecialPanels,
+    special_panel_responses: VecDeque<SpecialPanelResponse>,
+    family_flags: Option<BTreeMap<i32, u32>>,
+    indicator_queues: sims_sim::IndicatorQueues,
+    trip_request: Option<sims_sim::TripRequest>,
+    trip_request_tail: Option<sims_sim::TripTail>,
+    highest_freed: u16,
+    dialog_texts: BTreeMap<u16, Vec<String>>,
+    loaded_indexed_suit_catalogs: BTreeMap<String, String>,
+    person_outfit_meta: BTreeMap<u16, PersonOutfitMeta>,
+    animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
+    deferred_joiners: Option<crate::travel::DeferredJoiners>,
+}
+
 fn migrate_v16_to_v17(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
     let v16: SavedV16 = decode_postcard_exact(record, 16, body)?;
-    let v17 = Saved {
+    let v17 = SavedV17 {
         world: v16.world,
         ticks: v16.ticks,
         start: v16.start,
@@ -1092,6 +1143,63 @@ fn migrate_v16_to_v17(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationErr
         record: record.to_owned(),
         from: 16,
         to: 17,
+        detail: error.to_string(),
+    })
+}
+
+fn migrate_v17_to_v18(record: &str, body: &[u8]) -> Result<Vec<u8>, MigrationError> {
+    let v17: SavedV17 = decode_postcard_exact(record, 17, body)?;
+    let v18 = Saved {
+        world: v17.world,
+        ticks: v17.ticks,
+        start: v17.start,
+        answers: v17.answers,
+        fresh: v17.fresh,
+        view_rotation: v17.view_rotation,
+        answered: v17.answered,
+        house: v17.house,
+        family: v17.family,
+        loaded: v17.loaded,
+        view_centre: v17.view_centre,
+        floor_rotation: v17.floor_rotation,
+        replay_view: v17.replay_view,
+        last_dialog_text: v17.last_dialog_text,
+        character_names: v17.character_names,
+        lot_name: v17.lot_name,
+        lot_description: v17.lot_description,
+        deletion_epoch: v17.deletion_epoch,
+        generated_portrait_2002: v17.generated_portrait_2002,
+        made_portrait_head: v17.made_portrait_head,
+        ambiguous_portraits: v17.ambiguous_portraits,
+        loaded_indexed_skeletons: v17.loaded_indexed_skeletons,
+        loaded_indexed_suits: v17.loaded_indexed_suits,
+        loaded_indexed_suit_bones: v17.loaded_indexed_suit_bones,
+        made_outfits: v17.made_outfits,
+        person_outfits: v17.person_outfits,
+        scratch_ptr_set: v17.scratch_ptr_set,
+        scratch_ptr_set_to_next: v17.scratch_ptr_set_to_next,
+        scratch_ptr_expression: v17.scratch_ptr_expression,
+        scratch_ptr_arg_slot: v17.scratch_ptr_arg_slot,
+        runtime_added_suits: v17.runtime_added_suits,
+        suit_scan_cache: v17.suit_scan_cache,
+        special_panels: v17.special_panels,
+        special_panel_responses: v17.special_panel_responses,
+        family_flags: v17.family_flags,
+        indicator_queues: v17.indicator_queues,
+        trip_request: v17.trip_request,
+        trip_request_tail: v17.trip_request_tail,
+        highest_freed: v17.highest_freed,
+        dialog_texts: v17.dialog_texts,
+        loaded_indexed_suit_catalogs: v17.loaded_indexed_suit_catalogs,
+        person_outfit_meta: v17.person_outfit_meta,
+        animator_offsets: v17.animator_offsets,
+        deferred_joiners: v17.deferred_joiners,
+        deferred_offline_sync: None,
+    };
+    postcard::to_allocvec(&v18).map_err(|error| MigrationError::StepFailed {
+        record: record.to_owned(),
+        from: 17,
+        to: 18,
         detail: error.to_string(),
     })
 }
@@ -1168,10 +1276,16 @@ static SAVED_STEPS: &[MigrationStep] = &[
         description: "add format-17 deferred home-lot joiner recovery state (None)",
         apply: migrate_v16_to_v17,
     },
+    MigrationStep {
+        from: 17,
+        to: 18,
+        description: "add format-18 deferred co-op teardown manual-pause/mode sync state (None)",
+        apply: migrate_v17_to_v18,
+    },
 ];
 
 /// Registered forward schema migration chain for [`Saved`] (`v6 -> v7 -> v8 -> v9 ->
-/// v10 -> v11 -> v12 -> v13 -> v14 -> v15 -> v16 -> v17`).
+/// v10 -> v11 -> v12 -> v13 -> v14 -> v15 -> v16 -> v17 -> v18`).
 ///
 /// Expects bytes framed with `[layout: u32 LE][postcard body]` (i.e. after
 /// verifying the 4-byte `world_format == sims_sim::SNAPSHOT_FORMAT` header).
@@ -1277,6 +1391,10 @@ pub struct Saved {
     /// (`Lot::deferred_joiners`) when homebound reconciliation deferred curb
     /// placement to a running routine-32 departure tail.
     pub(crate) deferred_joiners: Option<crate::travel::DeferredJoiners>,
+    /// Format 18 on: deferred co-op teardown manual-pause and panel-mode
+    /// reconciliation (`Lot::deferred_offline_sync`) awaiting offline replay
+    /// of an interrupted blocking dialog tick.
+    pub(crate) deferred_offline_sync: Option<crate::boot::DeferredOfflineSync>,
 }
 
 /// Zero-copy serialization view of [`Saved`] whose `animator_offsets` field is
@@ -1328,6 +1446,7 @@ struct SavedWire<'a> {
     person_outfit_meta: &'a BTreeMap<u16, PersonOutfitMeta>,
     animator_offsets: Option<BTreeMap<u16, [sims_core::F32; 3]>>,
     deferred_joiners: &'a Option<crate::travel::DeferredJoiners>,
+    deferred_offline_sync: Option<crate::boot::DeferredOfflineSync>,
 }
 
 fn collect_animator_offsets(world: &World) -> BTreeMap<u16, [sims_core::F32; 3]> {
@@ -1462,6 +1581,13 @@ impl Saved {
         self.deferred_joiners.is_some()
     }
 
+    /// Forgets any pending co-op teardown manual-pause/mode reconciliation
+    /// (`Lot::deferred_offline_sync`), for a save whose world was replaced by
+    /// a world-only payload (`WorldSnapshot`).
+    pub fn forget_deferred_offline_sync(&mut self) {
+        self.deferred_offline_sync = None;
+    }
+
     /// Save Card lot name (`0x50e1f8..0x50e42c`).
     pub fn lot_name(&self) -> &str {
         &self.lot_name
@@ -1531,6 +1657,7 @@ impl Saved {
             person_outfit_meta: &self.person_outfit_meta,
             animator_offsets,
             deferred_joiners: &self.deferred_joiners,
+            deferred_offline_sync: self.deferred_offline_sync,
         };
         let mut out = Vec::with_capacity(8 + 64 * 1024);
         out.extend_from_slice(&FORMAT.to_le_bytes());
@@ -1621,7 +1748,7 @@ impl Saved {
     }
 
     /// Reads [`Saved::encode`]'s bytes, deterministically migrating supported
-    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 -> 15 -> 16 -> 17`) forward
+    /// older layouts ([`MIN_FORMAT`]..=[`FORMAT`], i.e. `6 -> 7 -> 8 -> 9 -> 10 -> 11 -> 12 -> 13 -> 14 -> 15 -> 16 -> 17 -> 18`) forward
     /// through [`SAVED_MIGRATIONS`]. Truncated payloads, trailing bytes,
     /// unsupported layout versions, and mismatched world formats are refused.
     pub fn decode(bytes: &[u8]) -> Result<Self, SaveError> {
@@ -1849,6 +1976,71 @@ impl Lot {
         {
             crate::travel::cancel_trip_request_in(&mut world);
         }
+        let mut deferred_offline_sync = self.deferred_offline_sync;
+        if !keep_declined_trip && let Some(ctx) = self.coop.as_ref() {
+            // An offline save taken while hosting a co-op session must not
+            // persist temporary co-op pauses (such as a guest's focus pause or
+            // remote Buy/Build pause). Keep only a committed manual pause and
+            // the host's committed panel mode (deferring both across an
+            // interrupted blocking dialog so the frozen pre-tick world replays
+            // identically on reload).
+            let manual_pause =
+                ctx.session.time.explicit_pause && !ctx.session.time.explicit_pause_is_focus;
+            let host_mode = ctx
+                .session
+                .players
+                .get(&ctx.session.host_id)
+                .map(|p| match p.mode {
+                    sims_net::PlayerMode::Live => crate::PanelMode::Live,
+                    sims_net::PlayerMode::Buy => crate::PanelMode::Buy,
+                    sims_net::PlayerMode::Build => crate::PanelMode::Build,
+                });
+            if ctx.frozen_dialog.is_some()
+                || self.asking.is_some()
+                || self.asking_special_panel.is_some()
+                || self.answered
+            {
+                deferred_offline_sync = Some(crate::boot::DeferredOfflineSync {
+                    manual_pause,
+                    mode: host_mode,
+                });
+            } else {
+                let prev_mode = crate::panel_mode(&world);
+                if let Some(mode) = host_mode
+                    && prev_mode != mode
+                {
+                    let sounds = std::cell::RefCell::new(Vec::new());
+                    let interpreter = crate::interpreter::Interpreter {
+                        floor_categories: Some(self.architecture_prices.floor_categories()),
+                        fast: Some(&self.fast),
+                        sounds: Some(&sounds),
+                        view_rotation: self.view_rotation,
+                        view_centre: self.view_centre,
+                        move_objects: self.move_objects,
+                        ..crate::interpreter::Interpreter::new(
+                            &self.program,
+                            &self.catalog,
+                            crate::interpreter::Stream::Global,
+                        )
+                    };
+                    interpreter.set_mode(&mut world, mode).map_err(|e| {
+                        SaveError::Format(format!("reconciling co-op panel mode for save: {e}"))
+                    })?;
+                    if prev_mode != crate::PanelMode::Live && mode == crate::PanelMode::Live {
+                        interpreter.update_comeandsee(&mut world).map_err(|e| {
+                            SaveError::Format(format!(
+                                "updating come-and-see markers on co-op mode save: {e}"
+                            ))
+                        })?;
+                    }
+                }
+                if manual_pause {
+                    world.pause();
+                } else {
+                    world.unpause();
+                }
+            }
+        }
         let generated_portrait_2002 = world.generated_portrait_2002.clone();
         let made_portrait_head = world.made_portrait_head.clone();
         let ambiguous_portraits = world.ambiguous_portraits.clone();
@@ -1929,6 +2121,7 @@ impl Lot {
             person_outfit_meta,
             animator_offsets,
             deferred_joiners: self.deferred_joiners.clone(),
+            deferred_offline_sync,
         })
     }
 
@@ -2007,6 +2200,7 @@ impl Lot {
         // continuation of the store revision this `Lot` was opened from.
         self.neighborhood_origin = None;
         self.coop = None;
+        self.deferred_offline_sync = saved.deferred_offline_sync;
         if probe_answered
             && (self.answered || self.replay_view.is_some())
             && self.world.fires.is_empty()
@@ -2113,6 +2307,7 @@ mod tests {
             highest_freed: 0,
             dialog_texts: BTreeMap::new(),
             deferred_joiners: None,
+            deferred_offline_sync: None,
         };
         let bytes = saved.encode();
         let decoded = Saved::decode(&bytes).unwrap();
@@ -2249,7 +2444,7 @@ mod tests {
         let (migrated_v6, report_v6) = Saved::decode_with_report(&bytes_v6_replay).unwrap();
         assert_eq!(report_v6.original_version, 6);
         assert_eq!(report_v6.final_version, FORMAT);
-        assert_eq!(report_v6.steps_applied, 11);
+        assert_eq!(report_v6.steps_applied, 12);
         assert!(report_v6.was_migrated());
         assert_eq!(migrated_v6.ticks, 123);
         assert_eq!(migrated_v6.start, 10);
@@ -2322,7 +2517,7 @@ mod tests {
         let (migrated_v7, report_v7) = Saved::decode_with_report(&bytes_v7).unwrap();
         assert_eq!(report_v7.original_version, 7);
         assert_eq!(report_v7.final_version, FORMAT);
-        assert_eq!(report_v7.steps_applied, 10);
+        assert_eq!(report_v7.steps_applied, 11);
         assert_eq!(migrated_v7.answers, v7_answers);
         assert_eq!(migrated_v7.deletion_epoch, 19);
         assert_eq!(migrated_v7.lot_name(), "7 Sim Lane");
@@ -2356,7 +2551,7 @@ mod tests {
         let direct_v6 = SAVED_MIGRATIONS.migrate_bytes("test", &raw_v6).unwrap();
         assert_eq!(direct_v6.original_version, 6);
         assert_eq!(direct_v6.final_version, FORMAT);
-        assert_eq!(direct_v6.steps_applied, 11);
+        assert_eq!(direct_v6.steps_applied, 12);
 
         let mut raw_v8 = FORMAT.to_le_bytes().to_vec();
         raw_v8.extend_from_slice(&canonical_v8[8..]);
@@ -2433,8 +2628,8 @@ mod tests {
 
         let (dec_v6, rep_v6) = Saved::decode_with_report(&v6_bytes).unwrap();
         let (dec_v7, rep_v7) = Saved::decode_with_report(&v7_bytes).unwrap();
-        assert_eq!(rep_v6.steps_applied, 11);
-        assert_eq!(rep_v7.steps_applied, 10);
+        assert_eq!(rep_v6.steps_applied, 12);
+        assert_eq!(rep_v7.steps_applied, 11);
 
         let mut from_v6 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
         let mut from_v7 = Lot::load(&root, &house, &[], super::super::Frames::default()).unwrap();
@@ -2530,7 +2725,7 @@ mod tests {
         let (dec6, rep6) = Saved::decode_with_report(&raw_2ddea688).unwrap();
         assert_eq!(rep6.original_version, 6);
         assert_eq!(rep6.final_version, FORMAT);
-        assert_eq!(rep6.steps_applied, 11);
+        assert_eq!(rep6.steps_applied, 12);
         assert_eq!(dec6.ticks, 777);
         assert_eq!(dec6.start, 33);
         assert_eq!(
@@ -2595,7 +2790,7 @@ mod tests {
         let (dec7, rep7) = Saved::decode_with_report(&raw_50106efb).unwrap();
         assert_eq!(rep7.original_version, 7);
         assert_eq!(rep7.final_version, FORMAT);
-        assert_eq!(rep7.steps_applied, 10);
+        assert_eq!(rep7.steps_applied, 11);
         let mut expected_ans7 = Answers::replay(&[Answer::from(2)]);
         expected_ans7.extend_choices_after(&[3, 4]);
         assert_eq!(dec7.ticks, 888);
@@ -2651,7 +2846,7 @@ mod tests {
         let (mut dec8, rep8) = Saved::decode_with_report(&raw_v8).unwrap();
         assert_eq!(rep8.original_version, 8);
         assert_eq!(rep8.final_version, FORMAT);
-        assert_eq!(rep8.steps_applied, 9);
+        assert_eq!(rep8.steps_applied, 10);
         assert_eq!(dec8.ticks, 999);
         assert_eq!(dec8.deletion_epoch, 77);
         assert_eq!(dec8.special_panels, SpecialPanels::default());
@@ -2749,7 +2944,7 @@ mod tests {
         let (from10, rep) = Saved::decode_with_report(&raw_v10).unwrap();
         assert_eq!(rep.original_version, 10);
         assert_eq!(rep.final_version, FORMAT);
-        assert_eq!(rep.steps_applied, 7);
+        assert_eq!(rep.steps_applied, 8);
         assert_eq!(from10.world.hash(), with_stars.hash());
         assert_eq!(from10.world.family_flags, dec10.world.family_flags);
         assert_eq!(from10.special_panels, dec10.special_panels);
@@ -2868,7 +3063,7 @@ mod tests {
         let (from11, rep) = Saved::decode_with_report(&raw_v11).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (11, FORMAT, 6)
+            (11, FORMAT, 7)
         );
         assert_eq!(
             (from11.trip_request, from11.trip_request_tail),
@@ -2977,7 +3172,7 @@ mod tests {
         let (from13, rep) = Saved::decode_with_report(&raw_v13).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (13, FORMAT, 4)
+            (13, FORMAT, 5)
         );
         let last = BTreeMap::from([
             (10, vec!["read before".to_owned()]),
@@ -3121,7 +3316,7 @@ mod tests {
         let (from14, rep) = Saved::decode_with_report(&raw_v14).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (14, FORMAT, 3)
+            (14, FORMAT, 4)
         );
         let migrated = &from14.world().person_outfits[&7];
         assert_eq!(migrated.head.as_ref().unwrap().order, 0);
@@ -3237,7 +3432,7 @@ mod tests {
         let (from15, rep) = Saved::decode_with_report(&raw_v15).unwrap();
         assert_eq!(
             (rep.original_version, rep.final_version, rep.steps_applied),
-            (15, FORMAT, 2)
+            (15, FORMAT, 3)
         );
         assert!(from15.needs_legacy_animator_offsets());
         assert_eq!(from15.deferred_joiners, None);
@@ -3345,12 +3540,99 @@ mod tests {
                 rep16.final_version,
                 rep16.steps_applied
             ),
-            (16, FORMAT, 1)
+            (16, FORMAT, 2)
         );
         assert_eq!(from16.deferred_joiners, None);
+        assert_eq!(from16.deferred_offline_sync, None);
         assert_eq!(from16.world().animators[&7].offset, animator.offset);
         assert!(!from16.needs_legacy_animator_offsets());
         assert!(Saved::decode(&raw_v16[..raw_v16.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn format_18_keeps_deferred_offline_sync_and_17_migrates_to_none() {
+        let mut saved = bare_saved(World::empty());
+        let pending = crate::boot::DeferredOfflineSync {
+            manual_pause: true,
+            mode: Some(crate::PanelMode::Buy),
+        };
+        saved.deferred_offline_sync = Some(pending);
+        let bytes = saved.encode();
+        let (decoded, rep) = Saved::decode_with_report(&bytes).unwrap();
+        assert_eq!(
+            (rep.original_version, rep.final_version, rep.steps_applied),
+            (FORMAT, FORMAT, 0)
+        );
+        assert_eq!(decoded.deferred_offline_sync, Some(pending));
+
+        let edited = decoded.with_world(decoded.world().clone());
+        assert_eq!(edited.deferred_offline_sync, Some(pending));
+        let mut imported = edited.clone();
+        imported.forget_deferred_offline_sync();
+        let imported_rt = Saved::decode_strict(&imported.encode()).unwrap();
+        assert_eq!(imported_rt.deferred_offline_sync, None);
+
+        let v17 = SavedV17 {
+            world: saved.world.clone(),
+            ticks: saved.ticks,
+            start: saved.start,
+            answers: saved.answers.clone(),
+            fresh: saved.fresh.clone(),
+            view_rotation: saved.view_rotation,
+            answered: saved.answered,
+            house: saved.house,
+            family: saved.family,
+            loaded: saved.loaded,
+            view_centre: saved.view_centre,
+            floor_rotation: saved.floor_rotation,
+            replay_view: saved.replay_view,
+            last_dialog_text: saved.last_dialog_text.clone(),
+            character_names: saved.character_names.clone(),
+            lot_name: saved.lot_name.clone(),
+            lot_description: saved.lot_description.clone(),
+            deletion_epoch: saved.deletion_epoch,
+            generated_portrait_2002: saved.generated_portrait_2002.clone(),
+            made_portrait_head: saved.made_portrait_head.clone(),
+            ambiguous_portraits: saved.ambiguous_portraits.clone(),
+            loaded_indexed_skeletons: saved.loaded_indexed_skeletons.clone(),
+            loaded_indexed_suits: saved.loaded_indexed_suits.clone(),
+            loaded_indexed_suit_bones: saved.loaded_indexed_suit_bones.clone(),
+            made_outfits: saved.made_outfits.clone(),
+            person_outfits: saved.person_outfits.clone(),
+            scratch_ptr_set: saved.scratch_ptr_set.clone(),
+            scratch_ptr_set_to_next: saved.scratch_ptr_set_to_next.clone(),
+            scratch_ptr_expression: saved.scratch_ptr_expression.clone(),
+            scratch_ptr_arg_slot: saved.scratch_ptr_arg_slot.clone(),
+            runtime_added_suits: saved.runtime_added_suits.clone(),
+            suit_scan_cache: saved.suit_scan_cache.clone(),
+            special_panels: saved.special_panels.clone(),
+            special_panel_responses: saved.special_panel_responses.clone(),
+            family_flags: saved.family_flags.clone(),
+            indicator_queues: saved.indicator_queues.clone(),
+            trip_request: saved.trip_request.clone(),
+            trip_request_tail: saved.trip_request_tail,
+            highest_freed: saved.highest_freed,
+            dialog_texts: saved.dialog_texts.clone(),
+            loaded_indexed_suit_catalogs: saved.loaded_indexed_suit_catalogs.clone(),
+            person_outfit_meta: saved.person_outfit_meta.clone(),
+            animator_offsets: Some(collect_animator_offsets(&saved.world)),
+            deferred_joiners: saved.deferred_joiners.clone(),
+        };
+        let mut raw_v17 = Vec::new();
+        raw_v17.extend_from_slice(&17u32.to_le_bytes());
+        raw_v17.extend_from_slice(&sims_sim::SNAPSHOT_FORMAT.to_le_bytes());
+        raw_v17.extend_from_slice(&postcard::to_allocvec(&v17).unwrap());
+        let (from17, rep17) = Saved::decode_with_report(&raw_v17).unwrap();
+        assert_eq!(
+            (
+                rep17.original_version,
+                rep17.final_version,
+                rep17.steps_applied
+            ),
+            (17, FORMAT, 1)
+        );
+        assert_eq!(from17.deferred_offline_sync, None);
+        assert!(Saved::decode(&raw_v17[..raw_v17.len() - 1]).is_err());
     }
 
     #[cfg(test)]
@@ -3454,6 +3736,7 @@ mod tests {
             person_outfit_meta: BTreeMap::new(),
             animator_offsets: Some(BTreeMap::new()),
             deferred_joiners: None,
+            deferred_offline_sync: None,
         }
     }
 }

@@ -441,7 +441,12 @@ impl Game {
                     .coop_authoritative_hud_mode()
                     .or_else(|| self.mode_enabled(Mode::Live).then_some(Mode::Live));
                 if let Some(exit_mode) = exit_mode {
-                    self.set_coop_resynced_hud_mode(exit_mode);
+                    let prev_mode = self.hud.controls.mode;
+                    if self.set_coop_resynced_hud_mode(exit_mode)
+                        && (prev_mode == Mode::Live) != (exit_mode == Mode::Live)
+                    {
+                        self.mark_audio_pause_boundary();
+                    }
                 }
             }
             return;
@@ -461,12 +466,17 @@ impl Game {
         // held cursor intact.
         if self.coop.is_active() {
             self.coop_buy_preview = None;
-        } else if let Err(e) = self
-            .lot
-            .set_mode_releasing_buy_cursor(panel_mode_for(mode), self.buy_cursor.as_ref())
-        {
-            self.note = Some(format!("The mode was not changed: {e}"));
-            return;
+        } else {
+            if self.lot.has_answered_dialog() && !self.modal_reader_open() && !self.shell_modal {
+                let _ = self.run(1);
+            }
+            if let Err(e) = self
+                .lot
+                .set_mode_releasing_buy_cursor(panel_mode_for(mode), self.buy_cursor.as_ref())
+            {
+                self.note = Some(format!("The mode was not changed: {e}"));
+                return;
+            }
         }
         self.buy_cursor = None;
         self.buy_dragging = None;
@@ -498,6 +508,9 @@ impl Game {
             self.hud.controls.options.tab = None;
         }
         self.hud.controls.mode = mode;
+        if (prev_mode == Mode::Live) != (mode == Mode::Live) {
+            self.mark_audio_pause_boundary();
+        }
         self.hud.controls.expanded = next_expanded;
         if was_expanded != next_expanded {
             self.sync_view_centre();

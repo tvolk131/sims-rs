@@ -385,15 +385,18 @@ fn window_focus_changes_forward_kind_25_and_deduplicate_initial_focus() {
     assert!(!game.paused());
     feed.update(&mut game, |input| mixer.input(input));
 
-    // Focus cycling while the lot is ALREADY paused saves saved_paused=true
-    // and keeps the lot and live ambience paused after refocusing (still
-    // dispatching `SoundEvent::Pause` for the dirty pause bit at `0x4ce5c5`).
+    // Focus cycling while the lot is ALREADY paused saves saved_paused=true,
+    // runs the native `0x4cee7f -> 0x4b1bda` zero-delta refresh on visible
+    // people (returning `true` so the window redraws any pose whose
+    // `Layer::interpolate()` flipped), and keeps the lot and live ambience
+    // paused after refocusing (still dispatching `SoundEvent::Pause` for the
+    // dirty pause bit at `0x4ce5c5`).
     game.toggle_pause();
     feed.update(&mut game, |input| mixer.input(input));
     let _ = mixer.render(6 * RATE as usize);
-    assert!(!feed.set_focused(false, &mut game, |input| mixer.input(input)));
+    assert!(feed.set_focused(false, &mut game, |input| mixer.input(input)));
     assert!(game.paused());
-    assert!(!feed.set_focused(true, &mut game, |input| mixer.input(input)));
+    assert!(feed.set_focused(true, &mut game, |input| mixer.input(input)));
     assert!(game.paused());
     sent.clear();
     feed.update(&mut game, |input| {

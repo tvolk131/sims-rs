@@ -398,7 +398,7 @@ impl Interpreter<'_> {
         &self,
         world: &mut World,
         level: i8,
-    ) -> Result<(), (u16, Trap)> {
+    ) -> Result<usize, (u16, Trap)> {
         const UPPER_LEVEL: usize = 40;
         let size = i32::from(world.size);
         let inside = |t: i8| (1..size - 1).contains(&i32::from(t));
@@ -415,14 +415,16 @@ impl Interpreter<'_> {
                 };
                 let [x, y, z] = World::tile(object.position);
                 (z <= level && inside(x) && inside(y))
-                    || (z == level + 1 && person.data.get(UPPER_LEVEL).copied().unwrap_or(0) != 0)
+                    || (i32::from(z) == i32::from(level) + 1
+                        && person.data.get(UPPER_LEVEL).copied().unwrap_or(0) != 0)
             })
             .collect();
+        let refreshed = people.len();
         for id in people {
             self.refresh_animator(world, id)
                 .map_err(|trap| (id, trap))?;
         }
-        Ok(())
+        Ok(refreshed)
     }
 
     /// Person `id`'s animator refresh at its taking itself off the lot

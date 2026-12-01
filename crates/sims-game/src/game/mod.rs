@@ -385,6 +385,14 @@ enum OutfitSaveLocation {
     Visit(sims_vm::travel::TravelSession),
 }
 
+/// One pre-boundary audio event queued on [`Game`] ahead of the final deferred
+/// `SoundEvent::Pause` / `Unpause` dispatch.
+#[derive(Debug, Clone)]
+pub(crate) enum PrePauseAudio {
+    Sound(SoundEvent),
+    Pause(bool),
+}
+
 pub struct Game {
     lot: Lot,
     outfit_store: Option<(
@@ -404,7 +412,21 @@ pub struct Game {
     /// Why the lot stopped, once it has.
     stopped: Option<String>,
     errors: Errors,
-    /// The steps' sound requests, in order, until the host takes them.
+    /// Ordered sounds and committed co-op pause/unpause transitions emitted
+    /// ahead of the deferred `SoundEvent::Pause` / `Unpause` boundary
+    /// (`0x4ce5b0..0x4ce5d9`), including `0x4cee7f -> 0x4b1bda` pause-refresh
+    /// callbacks and multi-batch co-op catch-up `Unpause -> sounds -> Pause`
+    /// sequences.
+    pre_pause_audio: VecDeque<PrePauseAudio>,
+    /// Whether a Live pause toggle (`0x4cee52`), speed unpause, or Live-mode
+    /// transition (`0x4ce4c4..0x4ce4d1`) recorded a deferred audio pause
+    /// boundary paired with `pre_pause_audio`. `Feed::update` / `set_focused`
+    /// reconciles this boundary against the latest committed effective pause
+    /// state so it is still emitted even when that state matches the previously
+    /// observed bit, without ever dispatching a stale pre-commit pause value.
+    pending_audio_pause: bool,
+    /// The steps' sound requests after the last pause boundary, in order,
+    /// until the host takes them.
     sounds: VecDeque<SoundEvent>,
     /// UI Effect highlight requests from steps not yet taken by the host.
     ui_effects: VecDeque<UiEffectEvent>,
@@ -419,6 +441,11 @@ pub struct Game {
     /// A shell window (Save Manager, Photo Album, travel dialog) is drawn
     /// over this game, which hides the marker as a modal dialog does.
     shell_modal: bool,
+    /// Saved offline pause state recorded when an unfocused co-op startup
+    /// fails/cancels or a co-op session ends back to offline Live mode, so
+    /// [`crate::sound::Feed`] can adopt the blur pause and restore this prior
+    /// pause state when focus returns.
+    offline_blur_saved_paused: Option<bool>,
     /// The dialog clipboard kept inside this game, or `None` to use the
     /// system's ([`Game::use_local_clipboard`]).
     local_clipboard: Option<String>,

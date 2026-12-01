@@ -123,6 +123,9 @@ pub enum NodeEvent {
         player_id: PlayerId,
         name: String,
     },
+    /// Host dropped a peer-submitted command at ingress before stamping it
+    /// into any tick batch.
+    CommandDropped { seq: CommandSeq },
     /// A peer disconnected from the host.
     PeerDisconnected {
         peer: PeerAddress,
@@ -192,6 +195,8 @@ struct PendingSnapshotInstall {
     snapshot_id: SnapshotId,
     at_tick: Tick,
     session: SessionState,
+    stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
     total_chunks: u32,
 }
 
@@ -232,10 +237,19 @@ pub struct LockstepNode {
     next_schedule_tick: Tick,
     next_snapshot_id: u64,
     host_peers_by_addr: BTreeMap<PeerAddress, HostPeerTrack>,
-    /// FIFO host-receipt queue of `(issuer, command)` preserving exact arrival
-    /// order across players (e.g. for blocking dialog first-answer-wins).
-    host_pending_commands: VecDeque<(PlayerId, Command)>,
+    /// FIFO host-receipt queue of `(issuer, client_seq, command)` preserving
+    /// exact arrival order across players (e.g. for blocking dialog
+    /// first-answer-wins).
+    host_pending_commands: VecDeque<(PlayerId, Option<CommandSeq>, Command)>,
     host_peer_queued_counts: BTreeMap<PlayerId, usize>,
+    /// Per-peer highest `CommandSeq` applied in any batch at `<= session.current_tick`
+    /// (maintained identically on hosts and peers from `TickBatch::stamped_command_seqs`
+    /// and `SnapshotEnvelope::stamped_command_seqs`, preserved across host promotion).
+    applied_peer_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest `CommandSeq` of any `Command::AcquireFocusPause` applied
+    /// in a batch at `<= session.current_tick` (maintained identically on hosts
+    /// and peers, preserved across host promotion).
+    applied_peer_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
     host_system_commands: VecDeque<Command>,
     pending_snapshots: BTreeMap<SnapshotId, PendingSnapshotRequest>,
     active_snapshot_txs: BTreeMap<SnapshotId, ActiveSnapshotTx>,
@@ -249,6 +263,12 @@ pub struct LockstepNode {
     next_command_seq: CommandSeq,
     active_snapshot_rx: Option<SnapshotReceiver>,
     pending_snapshot_install: Option<PendingSnapshotInstall>,
+    /// This peer's highest `CommandSeq` stamped at `<= at_tick` in the most
+    /// recently confirmed snapshot (`confirm_snapshot_applied`).
+    last_snapshot_stamped_seq: Option<CommandSeq>,
+    /// This peer's highest `Command::AcquireFocusPause` `CommandSeq` stamped at
+    /// `<= at_tick` in the most recently confirmed snapshot.
+    last_snapshot_stamped_focus_acquire_seq: Option<CommandSeq>,
     awaiting_snapshot_id: Option<SnapshotId>,
     resync_requested: bool,
     snapshot_retry_count: u8,
@@ -297,6 +317,8 @@ impl LockstepNode {
             host_peers_by_addr: BTreeMap::new(),
             host_pending_commands: VecDeque::new(),
             host_peer_queued_counts: BTreeMap::new(),
+            applied_peer_seqs: BTreeMap::new(),
+            applied_peer_focus_acquire_seqs: BTreeMap::new(),
             host_system_commands: VecDeque::new(),
             pending_snapshots: BTreeMap::new(),
             active_snapshot_txs: BTreeMap::new(),
@@ -308,6 +330,8 @@ impl LockstepNode {
             next_command_seq: CommandSeq(1),
             active_snapshot_rx: None,
             pending_snapshot_install: None,
+            last_snapshot_stamped_seq: None,
+            last_snapshot_stamped_focus_acquire_seq: None,
             awaiting_snapshot_id: None,
             resync_requested: false,
             snapshot_retry_count: 0,
@@ -348,6 +372,8 @@ impl LockstepNode {
             host_peers_by_addr: BTreeMap::new(),
             host_pending_commands: VecDeque::new(),
             host_peer_queued_counts: BTreeMap::new(),
+            applied_peer_seqs: BTreeMap::new(),
+            applied_peer_focus_acquire_seqs: BTreeMap::new(),
             host_system_commands: VecDeque::new(),
             pending_snapshots: BTreeMap::new(),
             active_snapshot_txs: BTreeMap::new(),
@@ -359,6 +385,8 @@ impl LockstepNode {
             next_command_seq: CommandSeq(1),
             active_snapshot_rx: None,
             pending_snapshot_install: None,
+            last_snapshot_stamped_seq: None,
+            last_snapshot_stamped_focus_acquire_seq: None,
             awaiting_snapshot_id: None,
             resync_requested: false,
             snapshot_retry_count: 0,
@@ -406,6 +434,14 @@ impl LockstepNode {
             || self.active_snapshot_rx.is_some()
             || self.pending_snapshot_install.is_some()
             || self.resync_requested
+    }
+
+    /// Whether this node's local [`SessionState`] is authoritative for
+    /// evaluating and submitting player commands (`true` on hosts; on peers,
+    /// only once joined and not awaiting failover or snapshot installation).
+    pub fn is_ready_for_commands(&self) -> bool {
+        self.role == PlayerRole::Host
+            || (self.peer_phase == PeerConnectionPhase::Joined && !self.is_syncing())
     }
 
     /// The build identity this node sends and requires ([`BUILD_ID`] by
@@ -469,18 +505,29 @@ impl LockstepNode {
         transport: &mut T,
         command: Command,
     ) -> Result<(), SessionError> {
+        self.submit_command_tracked(transport, command).map(|_| ())
+    }
+
+    /// Like [`Self::submit_command`], returning the peer [`CommandSeq`] assigned
+    /// to a peer submission (`None` on host, where ingress enqueue is immediate)
+    /// so callers can reconcile [`NodeEvent::CommandDropped`].
+    pub fn submit_command_tracked<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        command: Command,
+    ) -> Result<Option<CommandSeq>, SessionError> {
         if command.is_system_membership() {
             return Err(SessionError::NotHost);
         }
         match self.role {
             PlayerRole::Host => {
                 let id = self.local_player_id.ok_or(SessionError::UnassignedPlayer)?;
-                if !self.enqueue_host_command(id, command) {
+                if !self.enqueue_host_command(id, None, command) {
                     return Err(
                         TransportError::Backpressure(format!("host queue full for {id}")).into(),
                     );
                 }
-                Ok(())
+                Ok(None)
             }
             PlayerRole::Peer => {
                 if self.local_player_id.is_none() {
@@ -495,7 +542,8 @@ impl LockstepNode {
                         seq,
                         command,
                     },
-                )
+                )?;
+                Ok(Some(seq))
             }
         }
     }
@@ -509,6 +557,17 @@ impl LockstepNode {
             .as_ref()
             .filter(|p| p.snapshot_id == snapshot_id)
             .map(|p| &p.session)
+    }
+
+    /// Clears any staged snapshot install together with any queued
+    /// [`NodeEvent::ApplySnapshot`] still sitting in `self.events` from the
+    /// same `poll()` pass so a superseded snapshot (e.g. final chunk followed
+    /// immediately by `HostTakeover`, promotion, or resync reset) can never
+    /// disconnect the peer on a missing pending session.
+    fn clear_pending_snapshot_install(&mut self) {
+        self.pending_snapshot_install = None;
+        self.events
+            .retain(|ev| !matches!(ev, NodeEvent::ApplySnapshot { .. }));
     }
 
     /// Confirms that the caller has finished loading the REDB snapshot emitted
@@ -537,6 +596,14 @@ impl LockstepNode {
         let at_tick = pending.at_tick;
         self.session = pending.session;
         self.session.current_tick = at_tick;
+        self.applied_peer_seqs = pending.stamped_command_seqs;
+        self.applied_peer_focus_acquire_seqs = pending.stamped_focus_acquire_seqs;
+        self.last_snapshot_stamped_seq = self
+            .local_player_id
+            .and_then(|id| self.applied_peer_seqs.get(&id).copied());
+        self.last_snapshot_stamped_focus_acquire_seq = self
+            .local_player_id
+            .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied());
         // Drop buffered batches at or before `at_tick`; keep strictly newer batches.
         self.pending_batches.retain(|&t, _| t > at_tick);
         self.local_fingerprints.clear();
@@ -557,6 +624,26 @@ impl LockstepNode {
             },
         );
         Ok(())
+    }
+
+    /// Peer-only: returns this peer's highest [`CommandSeq`] stamped into any
+    /// batch at `<= at_tick` in the most recently confirmed snapshot, if any.
+    pub fn last_snapshot_stamped_seq(&self) -> Option<CommandSeq> {
+        self.last_snapshot_stamped_seq
+    }
+
+    /// Peer-only: returns this peer's highest [`Command::AcquireFocusPause`]
+    /// [`CommandSeq`] stamped into any batch at `<= at_tick` in the most
+    /// recently confirmed snapshot, if any.
+    pub fn last_snapshot_stamped_focus_acquire_seq(&self) -> Option<CommandSeq> {
+        self.last_snapshot_stamped_focus_acquire_seq
+    }
+
+    /// Returns the local player's highest applied [`Command::AcquireFocusPause`]
+    /// [`CommandSeq`] observed up through `session.current_tick`, if any.
+    pub fn applied_local_focus_acquire_seq(&self) -> Option<CommandSeq> {
+        self.local_player_id
+            .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied())
     }
 
     /// Peer-only: signals that the currently awaited failover host candidate
@@ -641,6 +728,21 @@ impl LockstepNode {
         &mut self,
         transport: &mut T,
     ) -> Result<HostStepResult, SessionError> {
+        self.advance_host_tick_with_local_command(transport, None)
+            .map(|(res, _)| res)
+    }
+
+    /// Like [`Self::advance_host_tick`], optionally trying to stamp one staged
+    /// local host command (`local_command`) directly into the scheduled batch
+    /// only if pacing, per-peer quota, FIFO ordering, and the encoded batch
+    /// byte budget all allow stamping it right now. Returns `(result, stamped)`:
+    /// when `stamped` is `false`, `local_command` was NOT queued into
+    /// `host_pending_commands` and stays cancellable by the caller.
+    pub fn advance_host_tick_with_local_command<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        local_command: Option<Command>,
+    ) -> Result<(HostStepResult, bool), SessionError> {
         if self.role != PlayerRole::Host {
             return Err(SessionError::NotHost);
         }
@@ -669,10 +771,13 @@ impl LockstepNode {
                 .checked_sub(slowest_tick)
                 .unwrap_or(0);
             if lead > self.session.config.max_ticks_ahead_of_slowest {
-                return Ok(HostStepResult::WaitingForSlowestPeer {
-                    slowest_peer,
-                    slowest_tick,
-                });
+                return Ok((
+                    HostStepResult::WaitingForSlowestPeer {
+                        slowest_peer,
+                        slowest_tick,
+                    },
+                    false,
+                ));
             }
         }
 
@@ -687,6 +792,8 @@ impl LockstepNode {
             commands: Vec::new(),
             pacing_hint_ms,
             host_fingerprint,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
         };
         let mut seq = 0u32;
         let max_batch_bytes = MAX_WIRE_FRAME_BYTES.saturating_sub(BATCH_FRAME_HEADROOM);
@@ -696,6 +803,7 @@ impl LockstepNode {
         //    the wire frame limit even under simultaneous tick-0 joins.
         let host_id = self.session.host_id;
         let mut stamped_joins: Vec<PlayerId> = Vec::new();
+        let mut byte_deferred = false;
         while let Some(cmd) = self.host_system_commands.pop_front() {
             let join_pid = match &cmd {
                 Command::PlayerJoined { player_id, .. } => Some(*player_id),
@@ -712,6 +820,7 @@ impl LockstepNode {
             if !encoded_ok && batch.commands.len() > 1 {
                 let popped = batch.commands.pop().expect("just pushed");
                 self.host_system_commands.push_front(popped.command);
+                byte_deferred = true;
                 break;
             }
             if let Some(pid) = join_pid {
@@ -724,14 +833,15 @@ impl LockstepNode {
         //    per-peer per-tick quota AND encoded wire-frame size budget.
         let per_peer_cap = self.session.config.max_commands_per_peer_per_tick.max(1);
         let mut taken_per_peer: BTreeMap<PlayerId, usize> = BTreeMap::new();
-        let mut deferred: VecDeque<(PlayerId, Command)> = VecDeque::new();
+        let mut deferred: VecDeque<(PlayerId, Option<CommandSeq>, Command)> = VecDeque::new();
 
-        while let Some((player_id, cmd)) = self.host_pending_commands.pop_front() {
+        while let Some((player_id, client_seq, cmd)) = self.host_pending_commands.pop_front() {
             let taken = taken_per_peer.get(&player_id).copied().unwrap_or(0);
             if taken >= per_peer_cap {
-                deferred.push_back((player_id, cmd));
+                deferred.push_back((player_id, client_seq, cmd));
                 continue;
             }
+            let is_focus_acquire = matches!(cmd, Command::AcquireFocusPause { .. });
             let candidate = StampedCommand {
                 tick,
                 sequence: seq,
@@ -739,15 +849,54 @@ impl LockstepNode {
                 command: cmd,
             };
             batch.commands.push(candidate);
+            let prev_stamped_seq = client_seq.map(|cseq| {
+                let prev = batch.stamped_command_seqs.get(&player_id).copied();
+                batch
+                    .stamped_command_seqs
+                    .entry(player_id)
+                    .and_modify(|cur| *cur = (*cur).max(cseq))
+                    .or_insert(cseq);
+                prev
+            });
+            let prev_focus_acquire_seq = client_seq.filter(|_| is_focus_acquire).map(|cseq| {
+                let prev = batch.stamped_focus_acquire_seqs.get(&player_id).copied();
+                batch
+                    .stamped_focus_acquire_seqs
+                    .entry(player_id)
+                    .and_modify(|cur| *cur = (*cur).max(cseq))
+                    .or_insert(cseq);
+                prev
+            });
             let encoded_ok = encode_payload(&WireMessage::TickBatch(batch.clone()))
                 .is_ok_and(|bytes| bytes.len() <= max_batch_bytes);
             if !encoded_ok {
                 let popped = batch.commands.pop().expect("just pushed");
-                deferred.push_back((popped.issuer, popped.command));
+                if let Some(prev) = prev_stamped_seq {
+                    match prev {
+                        Some(old) => {
+                            batch.stamped_command_seqs.insert(player_id, old);
+                        }
+                        None => {
+                            batch.stamped_command_seqs.remove(&player_id);
+                        }
+                    }
+                }
+                if let Some(prev) = prev_focus_acquire_seq {
+                    match prev {
+                        Some(old) => {
+                            batch.stamped_focus_acquire_seqs.insert(player_id, old);
+                        }
+                        None => {
+                            batch.stamped_focus_acquire_seqs.remove(&player_id);
+                        }
+                    }
+                }
+                deferred.push_back((popped.issuer, client_seq, popped.command));
                 // Preserve exact FIFO order for remaining commands in queue.
                 while let Some(rest) = self.host_pending_commands.pop_front() {
                     deferred.push_back(rest);
                 }
+                byte_deferred = true;
                 break;
             }
             seq = seq.saturating_add(1);
@@ -760,6 +909,38 @@ impl LockstepNode {
             }
         }
         self.host_pending_commands = deferred;
+
+        // 3. Optional staged local host command: stamp directly only when no
+        //    earlier commands were byte-deferred, the host has no earlier
+        //    deferred commands and still has per-tick quota room, and the
+        //    encoded batch stays within `max_batch_bytes`.
+        let mut local_cmd_stamped = false;
+        if let Some(cmd) = local_command
+            && !cmd.is_system_membership()
+            && !byte_deferred
+            && let Some(local_id) = self.local_player_id
+            && !self
+                .host_pending_commands
+                .iter()
+                .any(|(pid, _, _)| *pid == local_id)
+        {
+            let taken = taken_per_peer.get(&local_id).copied().unwrap_or(0);
+            if taken < per_peer_cap {
+                batch.commands.push(StampedCommand {
+                    tick,
+                    sequence: seq,
+                    issuer: local_id,
+                    command: cmd,
+                });
+                let encoded_ok = encode_payload(&WireMessage::TickBatch(batch.clone()))
+                    .is_ok_and(|bytes| bytes.len() <= max_batch_bytes);
+                if encoded_ok {
+                    local_cmd_stamped = true;
+                } else {
+                    let _ = batch.commands.pop();
+                }
+            }
+        }
 
         // Mark stamped joins so a subsequent disconnect always emits PlayerLeft.
         for pid in stamped_joins {
@@ -783,7 +964,7 @@ impl LockstepNode {
             self.enqueue_peer_message(transport, &addr, WireMessage::TickBatch(batch.clone()));
         }
 
-        Ok(HostStepResult::Scheduled(batch))
+        Ok((HostStepResult::Scheduled(batch), local_cmd_stamped))
     }
 
     /// Returns whether the next tick (`session.current_tick + 1`) is ready to
@@ -832,6 +1013,25 @@ impl LockstepNode {
             self.smoothed_pacing_ms = batch.pacing_hint_ms;
         }
         let applied = self.session.apply_batch(&batch)?;
+        for (&pid, &cseq) in &batch.stamped_command_seqs {
+            self.applied_peer_seqs
+                .entry(pid)
+                .and_modify(|cur| *cur = (*cur).max(cseq))
+                .or_insert(cseq);
+        }
+        for (&pid, &cseq) in &batch.stamped_focus_acquire_seqs {
+            self.applied_peer_focus_acquire_seqs
+                .entry(pid)
+                .and_modify(|cur| *cur = (*cur).max(cseq))
+                .or_insert(cseq);
+        }
+        // Keep sequence tracking maps bounded to currently active players on
+        // both hosts and peers once `PlayerLeft` removes a departed player.
+        let active_players = &self.session.players;
+        self.applied_peer_seqs
+            .retain(|pid, _| active_players.contains_key(pid));
+        self.applied_peer_focus_acquire_seqs
+            .retain(|pid, _| active_players.contains_key(pid));
         // Transition any JoinStamped peers now present in `session.players` to Active.
         if self.role == PlayerRole::Host {
             for track in self.host_peers_by_addr.values_mut() {
@@ -940,6 +1140,8 @@ impl LockstepNode {
         let envelope = SnapshotEnvelope {
             session: self.session.clone(),
             redb_bytes,
+            stamped_command_seqs: self.applied_peer_seqs.clone(),
+            stamped_focus_acquire_seqs: self.applied_peer_focus_acquire_seqs.clone(),
         };
         // Validate and compress BEFORE consuming the pending request.
         let sender = SnapshotSender::from_envelope(
@@ -1183,7 +1385,7 @@ impl LockstepNode {
                 epoch,
                 seq,
                 command,
-            } => self.on_submit_command(from, epoch, seq, command),
+            } => self.on_submit_command(transport, from, epoch, seq, command),
             WireMessage::TickBatch(batch) => self.on_tick_batch(transport, from, batch),
             WireMessage::TickAck {
                 epoch,
@@ -1227,6 +1429,15 @@ impl LockstepNode {
             } => self.on_heartbeat(transport, from, epoch, tick, sender),
             WireMessage::Goodbye { epoch, reason } => {
                 self.on_goodbye(transport, from, epoch, reason);
+            }
+            WireMessage::CommandDropped { epoch, seq } => {
+                if self.role == PlayerRole::Peer
+                    && self.peer_phase == PeerConnectionPhase::Joined
+                    && self.host_addr.as_ref() == Some(&from)
+                    && epoch == self.session.epoch
+                {
+                    self.events.push_back(NodeEvent::CommandDropped { seq });
+                }
             }
         }
     }
@@ -1466,8 +1677,9 @@ impl LockstepNode {
         });
     }
 
-    fn on_submit_command(
+    fn on_submit_command<T: Transport>(
         &mut self,
+        transport: &mut T,
         from: PeerAddress,
         epoch: Epoch,
         seq: CommandSeq,
@@ -1483,6 +1695,14 @@ impl LockstepNode {
             return;
         };
         if !matches!(track.status, PeerStatus::Ready) {
+            self.enqueue_peer_message(
+                transport,
+                &from,
+                WireMessage::CommandDropped {
+                    epoch: self.session.epoch,
+                    seq,
+                },
+            );
             return;
         }
         if let Some(prev) = track.last_command_seq
@@ -1491,7 +1711,15 @@ impl LockstepNode {
             return;
         }
         let player_id = track.player_id;
-        if !self.enqueue_host_command(player_id, command) {
+        if !self.enqueue_host_command(player_id, Some(seq), command) {
+            self.enqueue_peer_message(
+                transport,
+                &from,
+                WireMessage::CommandDropped {
+                    epoch: self.session.epoch,
+                    seq,
+                },
+            );
             return;
         }
         if let Some(track) = self.host_peers_by_addr.get_mut(&from) {
@@ -1553,7 +1781,7 @@ impl LockstepNode {
                     // Syncing peer fell too far behind to catch up via buffered batches.
                     self.pending_batches.clear();
                     self.active_snapshot_rx = None;
-                    self.pending_snapshot_install = None;
+                    self.clear_pending_snapshot_install();
                     self.awaiting_snapshot_id = None;
                     self.retry_or_abort_snapshot(transport, "syncing tick buffer overflow");
                 }
@@ -1742,6 +1970,8 @@ impl LockstepNode {
                     snapshot_id: sid,
                     at_tick,
                     session: completed.envelope.session,
+                    stamped_command_seqs: completed.envelope.stamped_command_seqs,
+                    stamped_focus_acquire_seqs: completed.envelope.stamped_focus_acquire_seqs,
                     total_chunks,
                 });
                 self.events.push_back(NodeEvent::ApplySnapshot {
@@ -1854,6 +2084,8 @@ impl LockstepNode {
             self.host_peers_by_addr.clear();
             self.host_pending_commands.clear();
             self.host_peer_queued_counts.clear();
+            self.applied_peer_seqs.clear();
+            self.applied_peer_focus_acquire_seqs.clear();
             self.host_system_commands.clear();
             self.pending_snapshots.clear();
             self.active_snapshot_txs.clear();
@@ -1866,7 +2098,9 @@ impl LockstepNode {
             self.session.host_id = new_host;
             self.awaiting_snapshot_id = None;
             self.active_snapshot_rx = None;
-            self.pending_snapshot_install = None;
+            self.clear_pending_snapshot_install();
+            self.last_snapshot_stamped_seq = None;
+            self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
@@ -1947,6 +2181,14 @@ impl LockstepNode {
 
         if session_matches && world_fp_matches {
             self.session = candidate_session;
+            // Clear any stale snapshot-sync state left over from a previous
+            // aborted failover so this peer resumes batch stepping and focus
+            // recovery immediately at the matching tick.
+            self.awaiting_snapshot_id = None;
+            self.active_snapshot_rx = None;
+            self.clear_pending_snapshot_install();
+            self.resync_requested = false;
+            self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
                 transport,
                 WireMessage::TickAck {
@@ -1964,7 +2206,9 @@ impl LockstepNode {
                 .adopt_failover(new_epoch, new_host, Some(old_host));
             self.awaiting_snapshot_id = None;
             self.active_snapshot_rx = None;
-            self.pending_snapshot_install = None;
+            self.clear_pending_snapshot_install();
+            self.last_snapshot_stamped_seq = None;
+            self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
@@ -2042,7 +2286,7 @@ impl LockstepNode {
                         self.local_player_id = None;
                         self.peer_phase = PeerConnectionPhase::Connecting;
                         self.pending_batches.clear();
-                        self.pending_snapshot_install = None;
+                        self.clear_pending_snapshot_install();
                         self.active_snapshot_rx = None;
                         self.awaiting_snapshot_id = None;
                         self.events.push_back(NodeEvent::SessionEnded {
@@ -2113,6 +2357,7 @@ impl LockstepNode {
                 }
                 for gone in unreachable {
                     self.session.players.remove(&gone);
+                    self.session.clear_focus_pause_owned_by(gone);
                 }
                 self.role = PlayerRole::Host;
                 self.host_addr = None;
@@ -2121,7 +2366,15 @@ impl LockstepNode {
                 self.primed = true;
                 self.awaiting_snapshot_id = None;
                 self.active_snapshot_rx = None;
-                self.pending_snapshot_install = None;
+                self.clear_pending_snapshot_install();
+                self.last_snapshot_stamped_seq = None;
+                self.last_snapshot_stamped_focus_acquire_seq = None;
+                // Preserve surviving peers' already-applied `CommandSeq`s across
+                // promotion so takeover snapshots report exact per-peer cutoffs.
+                self.applied_peer_seqs
+                    .retain(|pid, _| self.session.players.contains_key(pid));
+                self.applied_peer_focus_acquire_seqs
+                    .retain(|pid, _| self.session.players.contains_key(pid));
                 self.resync_requested = false;
                 self.snapshot_retry_count = 0;
                 self.host_next_player_id = self.session.next_player_id;
@@ -2216,6 +2469,7 @@ impl LockstepNode {
         addr: PeerAddress,
         player_id: PlayerId,
     ) {
+        let last_command_seq = self.applied_peer_seqs.get(&player_id).copied();
         self.host_peers_by_addr
             .entry(addr.clone())
             .or_insert_with(|| HostPeerTrack {
@@ -2224,7 +2478,7 @@ impl LockstepNode {
                 join_lifecycle: JoinLifecycle::Active,
                 last_sent_tick: self.session.current_tick,
                 last_acked_tick: self.session.current_tick,
-                last_command_seq: None,
+                last_command_seq,
                 reported_step_us: 0,
                 outbound: VecDeque::new(),
             });
@@ -2245,7 +2499,7 @@ impl LockstepNode {
             return;
         };
         let pid = track.player_id;
-        self.host_pending_commands.retain(|(p, _)| *p != pid);
+        self.host_pending_commands.retain(|(p, _, _)| *p != pid);
         self.host_peer_queued_counts.remove(&pid);
         self.pending_snapshots.retain(|_, req| req.peer != peer);
         self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);
@@ -2253,15 +2507,23 @@ impl LockstepNode {
         match track.join_lifecycle {
             JoinLifecycle::PendingSnapshot { .. } => {
                 // `PlayerJoined` was never queued; clean drop with zero ghost player.
+                self.applied_peer_seqs.remove(&pid);
+                self.applied_peer_focus_acquire_seqs.remove(&pid);
             }
             JoinLifecycle::JoinQueued => {
                 // Cancel the unscheduled `PlayerJoined` in `host_system_commands`.
                 self.host_system_commands.retain(|cmd| {
                     !matches!(cmd, Command::PlayerJoined { player_id, .. } if *player_id == pid)
                 });
+                self.applied_peer_seqs.remove(&pid);
+                self.applied_peer_focus_acquire_seqs.remove(&pid);
             }
             JoinLifecycle::JoinStamped | JoinLifecycle::Active => {
-                // Already stamped or active: sequence `PlayerLeft` after it.
+                // Already stamped or active: keep `applied_peer_seqs` and
+                // `applied_peer_focus_acquire_seqs` intact until `PlayerLeft`
+                // commits in `step_next_tick`, so any snapshot captured while
+                // `pid` is still in `session.players` preserves their sequence
+                // history across host failover.
                 self.host_system_commands.push_back(Command::PlayerLeft {
                     player_id: pid,
                     reason,
@@ -2460,7 +2722,12 @@ impl LockstepNode {
         }
     }
 
-    fn enqueue_host_command(&mut self, player_id: PlayerId, command: Command) -> bool {
+    fn enqueue_host_command(
+        &mut self,
+        player_id: PlayerId,
+        client_seq: Option<CommandSeq>,
+        command: Command,
+    ) -> bool {
         let max_queued = self
             .session
             .config
@@ -2476,7 +2743,8 @@ impl LockstepNode {
             return false;
         }
         self.host_peer_queued_counts.insert(player_id, current + 1);
-        self.host_pending_commands.push_back((player_id, command));
+        self.host_pending_commands
+            .push_back((player_id, client_seq, command));
         true
     }
 
@@ -2612,4 +2880,130 @@ fn peer_matches_player(peer: &PeerAddress, player: &PerPlayerState) -> bool {
         .endpoint_hint
         .as_deref()
         .is_some_and(|hint| peer_matches_hint(peer, hint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::MemoryMesh;
+
+    #[test]
+    fn peer_prunes_applied_command_seq_maps_when_other_player_leaves() {
+        let mesh = MemoryMesh::new(188);
+        let manifest = ManifestDigest([0x88; 32]);
+        let mut t1 = mesh.add_node("mem:p1-prune");
+        let host_addr = t1.local_address().clone();
+        let mut t2 = mesh.add_node("mem:p2-prune");
+        let mut t3 = mesh.add_node("mem:p3-prune");
+
+        let mut n1 = LockstepNode::new_host(
+            "Host",
+            Some("mem:p1-prune".into()),
+            manifest,
+            SessionConfig::default(),
+        );
+        t2.connect(&host_addr).unwrap();
+        t3.connect(&host_addr).unwrap();
+        let mut n2 = LockstepNode::new_peer(
+            "P2",
+            Some("mem:p2-prune".into()),
+            manifest,
+            host_addr.clone(),
+        );
+        let mut n3 = LockstepNode::new_peer("P3", Some("mem:p3-prune".into()), manifest, host_addr);
+
+        for _ in 0..8 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            mesh.step();
+        }
+        let p3_id = n3.local_player_id().expect("P3 id");
+
+        // Advance tick 1 so P2 and P3 are active, then P3 submits a focus
+        // acquire so both sequence maps record P3 on P2.
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            let _ = n3.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        n3.submit_command(
+            &mut t3,
+            Command::AcquireFocusPause {
+                max_explicit_pause_epoch: None,
+            },
+        )
+        .unwrap();
+        for _ in 0..4 {
+            mesh.step();
+            n1.poll(&mut t1);
+        }
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            n3.poll(&mut t3);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            let _ = n3.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        assert!(n2.applied_peer_seqs.contains_key(&p3_id));
+        assert!(n2.applied_peer_focus_acquire_seqs.contains_key(&p3_id));
+
+        // P3 leaves gracefully -> host processes Goodbye (`remove_host_peer`)
+        // and queues `PlayerLeft`, but before `PlayerLeft` commits in a batch
+        // the host must retain P3's sequence history for any interim snapshot.
+        n3.leave_gracefully(&mut t3).unwrap();
+        for _ in 0..6 {
+            mesh.step();
+            n1.poll(&mut t1);
+        }
+        assert!(
+            n1.session().players.contains_key(&p3_id),
+            "P3 is still in session.players until PlayerLeft commits"
+        );
+        assert!(
+            n1.applied_peer_seqs.contains_key(&p3_id),
+            "host must keep departed peer seq history until PlayerLeft commits"
+        );
+        assert!(
+            n1.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "host must keep departed peer focus-acquire seq history until PlayerLeft commits"
+        );
+
+        // Once the batch carrying `PlayerLeft` commits, both host and surviving
+        // peer prune P3 from both sequence tracking maps.
+        n1.advance_host_tick(&mut t1).unwrap();
+        for _ in 0..6 {
+            n1.poll(&mut t1);
+            n2.poll(&mut t2);
+            let _ = n1.step_next_tick(true).unwrap();
+            let _ = n2.step_next_tick(true).unwrap();
+            mesh.step();
+        }
+        assert!(!n1.session().players.contains_key(&p3_id));
+        assert!(
+            !n1.applied_peer_seqs.contains_key(&p3_id),
+            "host must prune departed player from applied_peer_seqs once PlayerLeft commits"
+        );
+        assert!(
+            !n1.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "host must prune departed player from applied_peer_focus_acquire_seqs once PlayerLeft commits"
+        );
+        assert!(!n2.session().players.contains_key(&p3_id));
+        assert!(
+            !n2.applied_peer_seqs.contains_key(&p3_id),
+            "peer must prune departed player from applied_peer_seqs"
+        );
+        assert!(
+            !n2.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "peer must prune departed player from applied_peer_focus_acquire_seqs"
+        );
+    }
 }
