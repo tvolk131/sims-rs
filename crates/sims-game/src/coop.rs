@@ -1034,17 +1034,25 @@ impl CoopController {
     /// Returns `(committed_owned_gen, has_in_flight_focus_acquire)` after
     /// folding all locally submitted in-flight pause/release commands.
     fn in_flight_blur_pause_state(active: &ActiveCoop) -> (Option<u64>, bool) {
+        let peer_speed_locked =
+            active.node.role() == PlayerRole::Peer && active.node.session().time.host_speed_lock;
         let mut owned_gen = active.committed_owned_focus_gen();
         let mut pending_focus_acquire = false;
         for entry in &active.pending_local_pauses {
             match entry.kind {
                 LocalPauseKind::FocusAcquire => {
-                    owned_gen = None;
-                    pending_focus_acquire = true;
+                    if !peer_speed_locked {
+                        owned_gen = None;
+                        pending_focus_acquire = true;
+                    }
                 }
-                LocalPauseKind::ManualPause
-                | LocalPauseKind::ManualUnpause
-                | LocalPauseKind::FocusRelease(_) => {
+                LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause => {
+                    if !peer_speed_locked {
+                        owned_gen = None;
+                        pending_focus_acquire = false;
+                    }
+                }
+                LocalPauseKind::FocusRelease(_) => {
                     owned_gen = None;
                     pending_focus_acquire = false;
                 }
@@ -1495,14 +1503,36 @@ impl CoopController {
             .submit_command_tracked(&mut active.transport, command)
             .map_err(|e| format!("could not submit co-op command: {e}"))?;
         if let Some(kind) = pause_kind {
-            // A manual pause/unpause supersedes any unstamped focus pause goal.
-            if matches!(
-                kind,
-                LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
-            ) {
-                active.focus_goal = FocusPauseGoal::Idle;
-                active.focus_rollback_recovery = None;
-                active.wait_batch_before_focus_retry = false;
+            // A manual pause/unpause supersedes unstamped focus goals only when
+            // not already blocked by `host_speed_lock`; manual unpause also
+            // keeps any staged `WantRelease` intact in case the manual command
+            // is rejected (e.g., racing speed lock) or dropped at host ingress.
+            let peer_speed_locked = active.node.role() == PlayerRole::Peer
+                && active.node.session().time.host_speed_lock;
+            if !peer_speed_locked {
+                match kind {
+                    LocalPauseKind::ManualPause => {
+                        active.focus_goal = FocusPauseGoal::Idle;
+                        active.focus_rollback_recovery = None;
+                        active.wait_batch_before_focus_retry = false;
+                    }
+                    LocalPauseKind::ManualUnpause => {
+                        if active.focus_goal == FocusPauseGoal::WantAcquire {
+                            active.focus_goal = FocusPauseGoal::Idle;
+                        }
+                        if matches!(
+                            active.focus_rollback_recovery,
+                            Some(
+                                FocusRollbackRecovery::ReacquireIfSeqNotApplied(_)
+                                    | FocusRollbackRecovery::ReacquireIfRolledBackBefore(_)
+                            )
+                        ) {
+                            active.focus_rollback_recovery = None;
+                        }
+                        active.wait_batch_before_focus_retry = false;
+                    }
+                    LocalPauseKind::FocusAcquire | LocalPauseKind::FocusRelease(_) => {}
+                }
             }
             active
                 .pending_local_pauses
@@ -1867,6 +1897,7 @@ impl CoopController {
                             invite_ticket: ticket
                                 .unwrap_or_else(|| "local-memory-session".to_owned()),
                         };
+                        active.pending_restage = None;
                         active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
                         out.note = Some(format!(
@@ -1877,6 +1908,7 @@ impl CoopController {
                         new_host,
                         new_epoch,
                     } => {
+                        active.pending_restage = None;
                         active.reconcile_focus_pause_after_epoch_change();
                         active.refresh_known_names();
                         if Some(new_host) != active.node.local_player_id() {
@@ -1919,6 +1951,16 @@ impl CoopController {
                                     // dropped our release and no newer local pause
                                     // intent superseded it: retry after the next
                                     // applied batch or snapshot restore.
+                                    active.focus_goal = FocusPauseGoal::WantRelease;
+                                    active.wait_batch_before_focus_retry = true;
+                                }
+                                LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
+                                    if active.window_focused
+                                        && active.committed_owned_focus_gen().is_some() =>
+                                {
+                                    // A manual pause/unpause that was dropped
+                                    // must not leave a focused client holding
+                                    // its own automatic focus pause.
                                     active.focus_goal = FocusPauseGoal::WantRelease;
                                     active.wait_batch_before_focus_retry = true;
                                 }
@@ -2272,6 +2314,17 @@ impl CoopController {
                     // any earlier unmatched local pause entry cannot still be pending.
                     active.pending_local_pauses.drain(..=pos);
                 }
+                if *status != CoopCommandStatus::Applied
+                    && matches!(stamped.command, Command::SetPaused { .. })
+                    && active.window_focused
+                    && active.focus_goal == FocusPauseGoal::Idle
+                    && active.pending_local_pauses.is_empty()
+                    && active.committed_owned_focus_gen().is_some()
+                {
+                    // A manual pause/unpause rejected by `host_speed_lock` must
+                    // not strand a focused client's own automatic focus pause.
+                    active.focus_goal = FocusPauseGoal::WantRelease;
+                }
             }
             if *status != CoopCommandStatus::Applied {
                 continue;
@@ -2356,6 +2409,7 @@ impl CoopController {
 
     fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
+        let mut clear_auto_focus_pause = false;
         match prev {
             CoopPhase::Starting(mut pending) => {
                 if blocking {
@@ -2365,6 +2419,8 @@ impl CoopController {
                 }
             }
             CoopPhase::Active(mut active) => {
+                let t = &active.node.session().time;
+                clear_auto_focus_pause = t.explicit_pause && t.explicit_pause_is_focus;
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
                     active.transport.shutdown();
@@ -2375,6 +2431,9 @@ impl CoopController {
             CoopPhase::Idle | CoopPhase::Failed(_) => {}
         }
         let _ = lot.detach_coop();
+        if clear_auto_focus_pause && lot.mode() == sims_vm::PanelMode::Live {
+            let _ = lot.unpause();
+        }
     }
 
     /// Builds a read-only [`CoopSnapshot`] for [`sims_ui::coop::CoopLobbyDialog`]

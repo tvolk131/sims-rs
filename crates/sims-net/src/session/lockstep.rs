@@ -2163,6 +2163,14 @@ impl LockstepNode {
 
         if session_matches && world_fp_matches {
             self.session = candidate_session;
+            // Clear any stale snapshot-sync state left over from a previous
+            // aborted failover so this peer resumes batch stepping and focus
+            // recovery immediately at the matching tick.
+            self.awaiting_snapshot_id = None;
+            self.active_snapshot_rx = None;
+            self.pending_snapshot_install = None;
+            self.resync_requested = false;
+            self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
                 transport,
                 WireMessage::TickAck {
