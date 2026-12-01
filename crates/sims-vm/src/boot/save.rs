@@ -2133,6 +2133,14 @@ impl Lot {
     /// The frames drawn and whether the lot waits for the player's answers
     /// are this lot's, given at its load.
     pub fn restore(&mut self, saved: Saved) -> Result<(), SaveError> {
+        self.restore_inner(saved, true)
+    }
+
+    pub(crate) fn restore_inner(
+        &mut self,
+        saved: Saved,
+        probe_answered: bool,
+    ) -> Result<(), SaveError> {
         if self.load.finished.is_none() {
             return Err(SaveError::Incomplete);
         }
@@ -2175,6 +2183,7 @@ impl Lot {
         self.special_panels = saved.special_panels;
         self.special_panel_responses = saved.special_panel_responses;
         self.answered = saved.answered;
+        self.answered_emergency = false;
         self.buy_undo.clear();
         self.buy_redo.clear();
         self.buy_orphans.clear();
@@ -2192,6 +2201,12 @@ impl Lot {
         self.neighborhood_origin = None;
         self.coop = None;
         self.deferred_offline_sync = saved.deferred_offline_sync;
+        if probe_answered
+            && (self.answered || self.replay_view.is_some())
+            && self.world.fires.is_empty()
+        {
+            self.probe_answered_emergency(true);
+        }
         Ok(())
     }
 }

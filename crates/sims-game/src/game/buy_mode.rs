@@ -375,7 +375,13 @@ impl Game {
     /// by the water tool cheat, on this lot now
     /// ([`sims_ui::hud::mode_enabled`]). Neither refusal plays a sound.
     pub fn mode_enabled(&self, mode: Mode) -> bool {
-        crate::hud::mode_enabled(mode, self.lot.world(), self.lot.residential())
+        let edit_mode = self.lot.world().globals.get(32).copied().unwrap_or(0) == 1;
+        sims_ui::hud::mode_enabled(
+            mode,
+            self.lot.residential(),
+            edit_mode,
+            self.lot.has_active_emergency(),
+        )
     }
 
     /// Switches between Live, Buy, Build, and Options modes (`0x4cea5d`,
@@ -389,6 +395,57 @@ impl Game {
             return;
         }
         self.hud.close_camera_strip();
+        if self.coop.is_active()
+            && let Some(net_mode) = match mode {
+                Mode::Live => Some(NetPlayerMode::Live),
+                Mode::Buy => Some(NetPlayerMode::Buy),
+                Mode::Build => Some(NetPlayerMode::Build),
+                Mode::Options => None,
+            }
+        {
+            // Co-op Live/Buy/Build mode transitions are strictly authoritative:
+            // always submit `NetCommand::SetMode` (even if the HUD is still on
+            // `mode` while an earlier switch is in flight, e.g. rapid
+            // `set_mode(Build)` followed by `set_mode(Live)`) and keep the HUD
+            // on the session's confirmed mode until the lockstep batch commits
+            // so refused, ignored, dropped, or pre-restore batches never desync
+            // the HUD or clobber active Buy/Build selections. When leaving the
+            // local-only Options strip, close Options right away back to the
+            // confirmed session mode.
+            let now_tick = self
+                .coop
+                .session()
+                .map_or(sims_net::Tick(0), |s| s.current_tick);
+            let auth_net_mode = self
+                .coop
+                .local_player_id()
+                .and_then(|pid| self.coop.session().and_then(|s| s.players.get(&pid)))
+                .map(|p| p.mode);
+            let leaving_options_to_confirmed = self.hud.controls.mode == Mode::Options
+                && ((auth_net_mode == Some(net_mode)
+                    && self.coop_last_submitted_mode == Some((net_mode, now_tick)))
+                    || (auth_net_mode.is_none() && net_mode == NetPlayerMode::Live));
+            if !leaving_options_to_confirmed {
+                match self
+                    .coop
+                    .submit_command(NetCommand::SetMode { mode: net_mode })
+                {
+                    Ok(()) => self.coop_last_submitted_mode = Some((net_mode, now_tick)),
+                    Err(e) => {
+                        self.note = Some(format!("The mode was not changed: {e}"));
+                    }
+                }
+            }
+            if self.hud.controls.mode == Mode::Options {
+                let exit_mode = self
+                    .coop_authoritative_hud_mode()
+                    .or_else(|| self.mode_enabled(Mode::Live).then_some(Mode::Live));
+                if let Some(exit_mode) = exit_mode {
+                    self.set_coop_resynced_hud_mode(exit_mode);
+                }
+            }
+            return;
+        }
         // Native `0x4cea5d`: pressing a mode shortcut for the already-active
         // mode (e.g. F2 in Buy Mode, F1 in Live Mode) is a no-op and preserves
         // the open catalog state and any active Hand Tool pickup; in Options
@@ -403,18 +460,6 @@ impl Game {
         // marker IDs match native and any snapback refusal leaves the mode and
         // held cursor intact.
         if self.coop.is_active() {
-            if let Some(net_mode) = match mode {
-                Mode::Live => Some(NetPlayerMode::Live),
-                Mode::Buy => Some(NetPlayerMode::Buy),
-                Mode::Build => Some(NetPlayerMode::Build),
-                Mode::Options => None,
-            } && let Err(e) = self
-                .coop
-                .submit_command(NetCommand::SetMode { mode: net_mode })
-            {
-                self.note = Some(format!("The mode was not changed: {e}"));
-                return;
-            }
             self.coop_buy_preview = None;
         } else {
             if self.lot.has_answered_dialog() && !self.modal_reader_open() && !self.shell_modal {

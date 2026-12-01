@@ -575,6 +575,13 @@ pub struct Game {
     /// rejects the panel, or after a bounded retry wait if host ingress drops
     /// the command.
     submitted_coop_special_panel: Option<(NetDialogId, u32)>,
+    /// `(mode, tick)` of the most recent local `NetCommand::SetMode`
+    /// successfully submitted in the active co-op session (reset to `None` on
+    /// snapshot restore/leave). Used only to deduplicate repeated same-mode
+    /// panel/sort toggles within the same lockstep tick so tapping F1/F2/F3 in
+    /// place does not fill the command queue while still allowing a retry on
+    /// the next tick if a peer reversal was dropped by full host ingress.
+    coop_last_submitted_mode: Option<(NetPlayerMode, sims_net::Tick)>,
     /// Lazily cached native ordered wardrobe (`ImportWardrobe`) matching
     /// `sims-vm` pet/human skin indices for special pickers (kinds 6, 9, 14).
     ordered_wardrobe: Option<sims_content::ImportWardrobe>,

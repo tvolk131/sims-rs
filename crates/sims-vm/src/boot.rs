@@ -388,6 +388,10 @@ pub struct Lot {
     /// again yet: the lot is as it was before that tick, so it takes no
     /// input until the next step.
     pub(crate) answered: bool,
+    /// Whether the answered suspended tick had an active emergency
+    /// (`!asking.world.fires.is_empty()`), kept until the tick replays so
+    /// Buy/Build stay locked while replay is deferred (e.g. under pause).
+    pub(crate) answered_emergency: bool,
 
     /// The house view's rotation, 0 to 3 ([`Lot::set_view_rotation`]).
     pub(crate) view_rotation: u8,
@@ -1897,6 +1901,7 @@ impl Lot {
             play: Play::default(),
             asks: false,
             answered: false,
+            answered_emergency: false,
             asking: None,
             asking_special_panel: None,
             special_panels: crate::SpecialPanels::default(),
@@ -1984,6 +1989,7 @@ impl Lot {
             // A lot restored from a save made once a dialog was answered
             // takes input again after this step, as the saved lot would.
             self.answered = false;
+            self.answered_emergency = false;
             let result = self.advance(play, None).map_err(Stop::into_step);
             self.replay_view = None;
             if result.is_err() {
@@ -2013,13 +2019,23 @@ impl Lot {
             self.player.clone(),
             self.special_panels.clone(),
             self.special_panel_responses.clone(),
+            self.answered_emergency,
             self.coop.clone(),
         );
         self.answered = false;
+        self.answered_emergency = false;
         let result = self.advance(play, rollback.as_ref());
         let go_back = |lot: &mut Self| {
-            let (mut world, play, ticks, player, special_panels, special_panel_responses, coop) =
-                before;
+            let (
+                mut world,
+                play,
+                ticks,
+                player,
+                special_panels,
+                special_panel_responses,
+                answered_emergency,
+                coop,
+            ) = before;
             if let Some(rollback) = rollback {
                 rollback.into_inner().restore(&mut world);
             }
@@ -2029,6 +2045,7 @@ impl Lot {
             lot.player = player;
             lot.special_panels = special_panels;
             lot.special_panel_responses = special_panel_responses;
+            lot.answered_emergency = answered_emergency;
             lot.coop = coop;
             lot.replay_view
                 .get_or_insert((lot.view_rotation, lot.view_centre));
@@ -2796,6 +2813,163 @@ impl Lot {
         crate::panel_mode(&self.world)
     }
 
+    /// Whether an emergency (`world.fires`, signal `0x108` / `iface+0x64`) is
+    /// currently active on the committed lot or in a suspended mid-tick dialog
+    /// snapshot (`asking` / `asking_special_panel`).
+    pub fn has_active_emergency(&self) -> bool {
+        !self.world.fires.is_empty()
+            || (self.answered && self.answered_emergency)
+            || self
+                .asking
+                .as_ref()
+                .is_some_and(|a| !a.world.fires.is_empty())
+            || self
+                .asking_special_panel
+                .as_ref()
+                .is_some_and(|a| !a.world.fires.is_empty())
+    }
+
+    pub(crate) fn refuse_during_emergency(&self, action: &str) -> Result<(), OrderError> {
+        if self.has_active_emergency() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(format!(
+                    "{action} is unavailable while an emergency is active"
+                )),
+            }));
+        }
+        Ok(())
+    }
+
+    /// Reconstructs `self.answered_emergency` after restoring a snapshot taken
+    /// while an answered blocking dialog/panel tick was deferred before replay
+    /// (`self.answered == true`). Walks every prompt stop reached by the saved
+    /// answers/responses in execution order (checking `!world.fires.is_empty()`
+    /// at each stop before post-prompt fire unregistrations run) and restores
+    /// all mutable lot state verbatim.
+    pub(crate) fn probe_answered_emergency(&mut self, play: bool) {
+        if (!self.answered && self.replay_view.is_none())
+            || !self.world.fires.is_empty()
+            || self.load.finished.is_none()
+            || self.halted
+            || (self.player.len() == 0 && self.special_panel_responses.is_empty())
+        {
+            return;
+        }
+        if self.tuning.is_none() {
+            let Ok(tuning) = self.program.motive_tuning() else {
+                return;
+            };
+            self.tuning = Some(tuning);
+        }
+        let backup_world = self.world.clone();
+        let backup_player = self.player.clone();
+        let backup_ticks = self.ticks;
+        let backup_start = self.start;
+        let backup_halted = self.halted;
+        let backup_play = self.play.clone();
+        let backup_asks = self.asks;
+        let backup_asking = self.asking.clone();
+        let backup_asking_special_panel = self.asking_special_panel.clone();
+        let backup_special_panels = self.special_panels.clone();
+        let backup_special_panel_responses = self.special_panel_responses.clone();
+        let backup_answered = self.answered;
+        let backup_replay_view = self.replay_view;
+        let backup_last_dialog_text = self.last_dialog_text.clone();
+        let backup_character_names = self.character_names.clone();
+        let backup_active_buy_cursor = self.active_buy_cursor.clone();
+        let backup_coop = self.coop.clone();
+        let backup_deferred_joiners = self.deferred_joiners.clone();
+        let backup_removed = self.removed.clone();
+
+        let restore_probe = |lot: &mut Self| {
+            lot.world = backup_world.clone();
+            lot.ticks = backup_ticks;
+            lot.start = backup_start;
+            lot.halted = backup_halted;
+            lot.play = backup_play.clone();
+            lot.asks = true;
+            lot.asking = None;
+            lot.asking_special_panel = None;
+            lot.special_panels = backup_special_panels.clone();
+            lot.answered = false;
+            lot.answered_emergency = false;
+            lot.replay_view = backup_replay_view;
+            lot.last_dialog_text = backup_last_dialog_text.clone();
+            lot.character_names = backup_character_names.clone();
+            lot.active_buy_cursor = backup_active_buy_cursor.clone();
+            lot.coop = backup_coop.clone();
+            if let Some(ctx) = lot.coop.as_mut()
+                && let Some(frozen) = ctx.frozen_dialog.clone()
+            {
+                ctx.session = frozen.session;
+                ctx.activity_owners = frozen.activity_owners;
+                if let Some(slot) = lot.world.globals.get_mut(crate::coop::GLOBAL_FREE_WILL) {
+                    *slot = i16::from(frozen.free_will);
+                }
+            }
+            lot.deferred_joiners = backup_deferred_joiners.clone();
+            lot.removed.clear();
+        };
+
+        let max_dlg = backup_player.len();
+        let max_sp = backup_special_panel_responses.len();
+        let mut dlg_count = 0usize;
+        let mut sp_count = 0usize;
+        let emergency = loop {
+            restore_probe(self);
+            self.player = backup_player.prefix(dlg_count);
+            self.special_panel_responses = backup_special_panel_responses
+                .iter()
+                .take(sp_count)
+                .cloned()
+                .collect();
+            match self.advance(play, None) {
+                Err(Stop::Asks { .. }) => {
+                    if dlg_count >= max_dlg {
+                        break false;
+                    }
+                    if !self.world.fires.is_empty() {
+                        break true;
+                    }
+                    dlg_count += 1;
+                }
+                Err(Stop::AsksSpecialPanel { .. }) => {
+                    if sp_count >= max_sp {
+                        break false;
+                    }
+                    if !self.world.fires.is_empty() {
+                        break true;
+                    }
+                    sp_count += 1;
+                }
+                _ => break false,
+            }
+        };
+
+        self.world = backup_world;
+        self.player = backup_player;
+        self.ticks = backup_ticks;
+        self.start = backup_start;
+        self.halted = backup_halted;
+        self.play = backup_play;
+        self.asks = backup_asks;
+        self.asking = backup_asking;
+        self.asking_special_panel = backup_asking_special_panel;
+        self.special_panels = backup_special_panels;
+        self.special_panel_responses = backup_special_panel_responses;
+        self.answered = backup_answered;
+        self.replay_view = backup_replay_view;
+        self.last_dialog_text = backup_last_dialog_text;
+        self.character_names = backup_character_names;
+        self.active_buy_cursor = backup_active_buy_cursor;
+        self.coop = backup_coop;
+        self.deferred_joiners = backup_deferred_joiners;
+        self.removed = backup_removed;
+        self.answered_emergency = emergency;
+    }
+
     /// Switches the simulation's active panel mode between ticks
     /// (`0x4cea5d` + `0x4ce44f`). Leaving a non-Live mode back to
     /// [`PanelMode::Live`] marks all rooms uncounted, updates lot
@@ -2824,6 +2998,9 @@ impl Lot {
         cursor: Option<&BuyCursor>,
     ) -> Result<(), OrderError> {
         self.ready()?;
+        if matches!(mode, PanelMode::Buy | PanelMode::Build) {
+            self.refuse_during_emergency("Buy/Build mode")?;
+        }
         let previous = self.mode();
         let clearing = previous != PanelMode::Live && mode != previous;
         let sounds = RefCell::new(Vec::new());
@@ -2967,6 +3144,7 @@ impl Lot {
         direction: i16,
     ) -> Result<Option<BuyCursor>, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if self.active_buy_cursor.is_some() {
             return Ok(None);
         }
@@ -3075,6 +3253,7 @@ impl Lot {
     /// without changing the lot if `can_pick_up` refuses `id`.
     pub fn buy_pick_up(&mut self, id: u16) -> Result<Option<BuyCursor>, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if self.active_buy_cursor.is_some() {
             return Ok(None);
         }
@@ -3241,6 +3420,7 @@ impl Lot {
     ///   pushes a `BuyActionKind::Sell` undo record, and purges `buy_redo`.
     pub fn buy_sell(&mut self, cursor: &BuyCursor) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         let sounds = RefCell::new(Vec::new());
         let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
@@ -3305,6 +3485,7 @@ impl Lot {
         level: i32,
     ) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(false);
         }
@@ -3341,6 +3522,7 @@ impl Lot {
     /// one `cTSTileCursor::Turn(steps)` call (`0x486cb8` → `0x421be4`).
     pub fn buy_turn(&mut self, cursor: &mut BuyCursor, steps: i32) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(false);
         }
@@ -3377,6 +3559,7 @@ impl Lot {
         direction: i16,
     ) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(false);
         }
@@ -3411,6 +3594,7 @@ impl Lot {
     /// the house view (`0x487d4e`).
     pub fn buy_hide(&mut self, cursor: &mut BuyCursor) -> Result<(), OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(());
         }
@@ -3445,6 +3629,7 @@ impl Lot {
     /// physical `(x, y)` on `level` (`0x485b62..0x485bda` → `0x421e72`).
     pub fn buy_recheck(&mut self, cursor: &mut BuyCursor, level: i32) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(false);
         }
@@ -3484,6 +3669,7 @@ impl Lot {
         level: i32,
     ) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Ok(false);
         }
@@ -3523,6 +3709,7 @@ impl Lot {
     /// unchanged so the caller still owns `cursor`.
     pub fn buy_commit(&mut self, cursor: &BuyCursor) -> Result<u16, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy mode")?;
         if !self.is_live_buy_cursor(cursor) {
             return Err(OrderError::Refused(crate::Fault {
                 object: cursor.held,
@@ -3638,6 +3825,7 @@ impl Lot {
     /// top record could not be applied, matching `0x4932fa` → `0x493376`).
     pub fn buy_undo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy undo")?;
         if self.buy_undo.is_empty() {
             return Ok(false);
         }
@@ -3735,6 +3923,7 @@ impl Lot {
     /// redo stack and deletes detached redo instances (`0x4933a9` → `0x48c20e`).
     pub fn buy_redo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy redo")?;
         if self.buy_redo.is_empty() {
             return Ok(false);
         }
@@ -3946,6 +4135,7 @@ impl Lot {
     /// (`0x48b68b`, `0x48a66a`).
     pub fn build_cursor_open(&mut self, mode: i16) -> Result<crate::WallCursor, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build mode")?;
         let sounds = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
@@ -3984,6 +4174,7 @@ impl Lot {
         mode: Option<i16>,
     ) -> Result<(), OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build mode")?;
         if !self.is_active_wall_cursor(cursor) {
             return Ok(());
         }
@@ -4015,6 +4206,7 @@ impl Lot {
     /// `0x48a8ae`).
     pub fn build_cursor_hide(&mut self, cursor: &mut crate::WallCursor) -> Result<(), OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build mode")?;
         if !self.is_active_wall_cursor(cursor) {
             return Ok(());
         }
@@ -4084,6 +4276,7 @@ impl Lot {
     /// cannot lose its snapback wall and an unpaid preview cannot be sold.
     pub fn build_commit_wall(&mut self, plan: &crate::WallPlan) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build edits")?;
         if self.active_buy_cursor.is_some() {
             return Ok(false);
         }
@@ -4145,6 +4338,7 @@ impl Lot {
     /// funds and the unified Undo/Redo stack.
     pub fn build_commit_floor(&mut self, plan: &crate::FloorPlan) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build edits")?;
         if self.active_buy_cursor.is_some() {
             return Ok(false);
         }
@@ -4202,6 +4396,7 @@ impl Lot {
         plan: &crate::WallpaperPlan,
     ) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Build edits")?;
         if self.active_buy_cursor.is_some() {
             return Ok(false);
         }
@@ -4265,6 +4460,7 @@ impl Lot {
     /// Undoes the most recent Buy or Build Mode action in chronological order.
     pub fn undo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy/Build undo")?;
         let kind = match self.undo_order.last().copied() {
             Some(k) => k,
             None if !self.buy_undo.is_empty() => HistoryKind::Buy,
@@ -4356,6 +4552,7 @@ impl Lot {
     /// order.
     pub fn redo(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
+        self.refuse_during_emergency("Buy/Build redo")?;
         let kind = match self.redo_order.last().copied() {
             Some(k) => k,
             None if !self.buy_redo.is_empty() => HistoryKind::Buy,
@@ -4488,18 +4685,35 @@ impl Lot {
     /// The next step runs the tick again and gives it this answer; until
     /// then the lot is as it was before that tick and takes no orders.
     pub fn answer(&mut self, answer: impl Into<Answer>) -> Result<(), AnswerError> {
+        self.answer_inner(answer.into(), true)
+    }
+
+    pub(crate) fn answer_inner(
+        &mut self,
+        answer: Answer,
+        probe_emergency: bool,
+    ) -> Result<(), AnswerError> {
         let asking = self.asking.as_ref().ok_or(AnswerError::NotAsked)?;
         let offered = asking.shown.answers;
-        let answer = answer.into();
         if !offered.contains(&answer.status) {
             return Err(AnswerError::NotOffered {
                 answer: answer.status,
                 offered,
             });
         }
+        let emergency = !asking.world.fires.is_empty();
         self.player.push_back_answer(answer);
         self.asking = None;
         self.answered = true;
+        self.answered_emergency |= emergency;
+        if probe_emergency
+            && !self.answered_emergency
+            && self.world.fires.is_empty()
+            && self.player.len() + self.special_panel_responses.len() > 1
+        {
+            let play = self.coop.as_ref().is_none_or(|c| c.play_mode);
+            self.probe_answered_emergency(play);
+        }
         Ok(())
     }
 
@@ -4509,6 +4723,14 @@ impl Lot {
     pub fn answer_special_panel(
         &mut self,
         response: SpecialPanelResponse,
+    ) -> Result<(), SpecialPanelAnswerError> {
+        self.answer_special_panel_inner(response, true)
+    }
+
+    pub(crate) fn answer_special_panel_inner(
+        &mut self,
+        response: SpecialPanelResponse,
+        probe_emergency: bool,
     ) -> Result<(), SpecialPanelAnswerError> {
         let asking = self
             .asking_special_panel
@@ -4520,9 +4742,19 @@ impl Lot {
                 given: response,
             });
         }
+        let emergency = !asking.world.fires.is_empty();
         self.special_panel_responses.push_back(response);
         self.asking_special_panel = None;
         self.answered = true;
+        self.answered_emergency |= emergency;
+        if probe_emergency
+            && !self.answered_emergency
+            && self.world.fires.is_empty()
+            && self.player.len() + self.special_panel_responses.len() > 1
+        {
+            let play = self.coop.as_ref().is_none_or(|c| c.play_mode);
+            self.probe_answered_emergency(play);
+        }
         Ok(())
     }
 
@@ -4742,6 +4974,8 @@ impl Lot {
 
     /// Sets lot global 32 (`BUDGET_MODE` / `[lot + 0x50]`, `0x4f1bd9..0x4f1be5`)
     /// so edit-mode lots receive the native §999,999 budget (`0x46d8c9`).
+    /// Never clears `world.fires` so live cheats like `map_edit on` cannot
+    /// bypass an active emergency lock.
     pub fn set_edit_budget(&mut self, enabled: bool) {
         let value = i16::from(enabled);
         if let Some(slot) = self.world.globals.get_mut(32) {
@@ -4757,6 +4991,26 @@ impl Lot {
         {
             *slot = value;
         }
+    }
+
+    /// Clears stale `Load`-time emergency entries from `world.fires` when
+    /// booting an unoccupied unzoned destination lot into edit mode (matching
+    /// `0x4f1ff2 -> 0x445cd7 -> 0x445e2e`). Does nothing and returns `false` on
+    /// any occupied, zoned, already-stepped, or suspended-dialog lot so callers
+    /// cannot use it to bypass an active emergency lock.
+    pub fn clear_load_emergencies(&mut self) -> bool {
+        let vacant_unzoned_boot = self.world.globals.get(9).copied().unwrap_or(0) == 0
+            && self.lot_zoning().unwrap_or(0) == 0
+            && matches!(self.lot_id(), 21..=30 | 40..=49 | 81..=99)
+            && self.ticks == 0
+            && self.asking.is_none()
+            && self.asking_special_panel.is_none()
+            && !self.answered;
+        if !vacant_unzoned_boot {
+            return false;
+        }
+        self.world.fires.clear();
+        true
     }
 
     /// The text entered in the last answered kind 3 text-prompt dialog
@@ -4970,6 +5224,7 @@ mod tests {
             play: Play::default(),
             asks: false,
             answered: false,
+            answered_emergency: false,
             asking: None,
             asking_special_panel: None,
             special_panels: crate::SpecialPanels::default(),

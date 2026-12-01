@@ -4561,6 +4561,7 @@ where
     F: FnOnce(&Interpreter<'_>, &mut World) -> Result<Option<BuildHistory>, Fault>,
 {
     lot_ready(lot)?;
+    lot.refuse_during_emergency("Build edits")?;
     if lot.active_buy_cursor.is_some() {
         return Ok(false);
     }

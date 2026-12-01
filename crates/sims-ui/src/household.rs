@@ -460,6 +460,14 @@ pub struct Snapshot {
     /// family supplies [`Snapshot::family_friends`] (`0x4cfcdb`).
     /// Defaults to `true` until [`Snapshot::with_zoning`] sets it.
     pub residential: bool,
+    /// Whether an emergency (fire, burglar, repo, etc.) is active on the lot:
+    /// `!world.fires.is_empty()` (`[registry + 0x38]`, registered/unregistered
+    /// by Generic Sims Call 10/11 at `0x44fd29 -> 0x443b6d` and
+    /// `0x44fd3a -> 0x443bf7`, cleared by `clear_for_arrival` at
+    /// `0x445cd7 -> 0x445e2e`). Signal `0x108` (`0x4f68a4` -> dirty bit
+    /// `0x1000000` -> `0x4ce81c..0x4ce845`) stores this in `iface+0x64` to lock
+    /// Buy and Build.
+    pub emergency_active: bool,
     /// The household's people on the lot, in the family's member order.
     pub residents: Vec<Resident>,
     /// The selected Sim's object ID.
@@ -700,6 +708,7 @@ impl Snapshot {
             paused: global(PAUSED) != 0,
             idle_speed: world.return_speed() >= 0 && world.speed() == sims_sim::speed::IDLE,
             residential: true,
+            emergency_active: !world.fires.is_empty(),
             residents,
             selected,
             selected_guid,
@@ -1839,6 +1848,7 @@ mod tests {
             paused: false,
             idle_speed: false,
             residential: true,
+            emergency_active: false,
             residents: Vec::new(),
             selected: None,
             selected_guid: None,
@@ -2716,5 +2726,15 @@ mod tests {
                 "{words:?} {career} {has_career} {child}"
             );
         }
+    }
+
+    #[test]
+    fn snapshot_tracks_active_emergencies_from_world_fires() {
+        let mut world = World::empty();
+        assert!(!Snapshot::read(&world, &[]).emergency_active);
+        world.fires.push(42);
+        assert!(Snapshot::read(&world, &[]).emergency_active);
+        world.fires.clear();
+        assert!(!Snapshot::read(&world, &[]).emergency_active);
     }
 }

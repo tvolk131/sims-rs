@@ -337,6 +337,40 @@ impl Answers {
             self.queue.push_back(answer);
         }
     }
+
+    /// Total number of queued answers across `queue` and `choices_after`.
+    pub(crate) fn len(&self) -> usize {
+        self.queue.len() + self.choices_after.as_ref().map_or(0, VecDeque::len)
+    }
+
+    /// Returns a clone retaining only the first `count` queued answers in FIFO
+    /// order while preserving `include_single_button` transitions across the
+    /// `queue` -> `choices_after` boundary.
+    pub(crate) fn prefix(&self, count: usize) -> Self {
+        if self.queue.is_empty()
+            && let Some(extra) = self.choices_after.as_ref()
+        {
+            return Self {
+                queue: extra.iter().take(count).cloned().collect(),
+                include_single_button: false,
+                choices_after: None,
+            };
+        }
+        let queue_take = count.min(self.queue.len());
+        let extra_take = count.saturating_sub(self.queue.len());
+        let choices_after = (count >= self.queue.len())
+            .then(|| {
+                self.choices_after
+                    .as_ref()
+                    .map(|extra| extra.iter().take(extra_take).cloned().collect())
+            })
+            .flatten();
+        Self {
+            queue: self.queue.iter().take(queue_take).cloned().collect(),
+            include_single_button: self.include_single_button,
+            choices_after,
+        }
+    }
 }
 
 impl Player for Answers {
