@@ -637,6 +637,57 @@ fn moving_root_key(camera: &Camera, objects: &CowMap<u16, Object>, root: u16) ->
     (vx + vy, vx - vy, root)
 }
 
+/// Resolves the immediate holder of `id` for moving-pass slot traversal:
+/// follows `0x4325b5`'s link words (`LINK_SLOT` / `BEFORE`) first, and only
+/// when a non-person object has no link-word holder falls back to a `CONTAINER`
+/// holder whose own `slots` list `id` (supporting synthetic fixtures that omit
+/// link words).
+fn moving_direct_holder(objects: &CowMap<u16, Object>, id: u16) -> Option<u16> {
+    let word = |oid: u16, i: usize| objects.get(&oid).and_then(|o| o.data.get(i).copied());
+    let registered = |w: i16| {
+        u16::try_from(w)
+            .ok()
+            .filter(|&oid| oid != 0 && objects.contains_key(&oid))
+    };
+    let mut at = id;
+    let mut seen = BTreeSet::from([id]);
+    let link_holder = loop {
+        match word(at, LINK_SLOT) {
+            Some(0) => {
+                let Some(before) = word(at, BEFORE).and_then(registered) else {
+                    break None;
+                };
+                if !seen.insert(before) {
+                    break None;
+                }
+                at = before;
+            }
+            Some(_) => break word(at, BEFORE).and_then(registered).filter(|&h| h != id),
+            None => break None,
+        }
+    };
+    if link_holder.is_some() {
+        return link_holder;
+    }
+    let o = objects.get(&id)?;
+    if o.person.is_some() {
+        return None;
+    }
+    let holder = o
+        .data
+        .get(CONTAINER)
+        .copied()
+        .and_then(|w| u16::try_from(w).ok())
+        .filter(|&h| h != 0 && h != id && objects.contains_key(&h))?;
+    let listed = objects.get(&holder).is_some_and(|h| {
+        h.slots
+            .iter()
+            .skip(1)
+            .any(|s| u16::try_from(s.object).ok() == Some(id))
+    });
+    listed.then_some(holder)
+}
+
 /// Resolves the owning moving-pass root of `id`: follows `0x4325b5`'s link
 /// words ([`outermost_holder`]) first, and only when a non-person object has
 /// no link-word holder falls back to a `CONTAINER` holder whose own `slots`
@@ -644,28 +695,7 @@ fn moving_root_key(camera: &Camera, objects: &CowMap<u16, Object>, root: u16) ->
 fn moving_owner_root(objects: &CowMap<u16, Object>, id: u16) -> u16 {
     let mut at = outermost_holder(objects, id);
     let mut seen = BTreeSet::from([at]);
-    while let Some(o) = objects.get(&at) {
-        if o.person.is_some() {
-            break;
-        }
-        let Some(holder) = o
-            .data
-            .get(CONTAINER)
-            .copied()
-            .and_then(|w| u16::try_from(w).ok())
-            .filter(|&h| h != 0 && h != at && objects.contains_key(&h))
-        else {
-            break;
-        };
-        let listed = objects.get(&holder).is_some_and(|h| {
-            h.slots
-                .iter()
-                .skip(1)
-                .any(|s| u16::try_from(s.object).ok() == Some(at))
-        });
-        if !listed {
-            break;
-        }
+    while let Some(holder) = moving_direct_holder(objects, at) {
         let next = outermost_holder(objects, holder);
         if !seen.insert(next) {
             break;
@@ -675,21 +705,23 @@ fn moving_owner_root(objects: &CowMap<u16, Object>, id: u16) -> u16 {
     at
 }
 
-/// Marks `start` and its owned slot descendants (`moving_owner_root == root`)
-/// in `drawn_all` (non-person objects) and `visited` (people) so skipped slots
-/// (slot 1, unbound attach points, or hidden people) are not resurrected by
-/// the post-walk safety net.
+/// Marks `start` and its directly-held slot descendants in `drawn_all`
+/// (non-person objects) and `visited` (people) so skipped slots (slot 1,
+/// unbound attach points, or hidden people) are not resurrected by the
+/// post-walk safety net. Checks [`moving_direct_holder`] at every step so a
+/// stale slot pointing to a sibling held elsewhere (even under the same root)
+/// never suppresses that sibling's real branch.
 fn mark_skipped_subtree(
     objects: &CowMap<u16, Object>,
     start: u16,
-    root: u16,
+    expected_holder: u16,
     drawn_all: &mut BTreeSet<u16>,
     visited: &mut BTreeSet<u16>,
 ) {
-    let mut stack = vec![start];
+    let mut stack = vec![(start, expected_holder)];
     let mut seen = BTreeSet::new();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id) || moving_owner_root(objects, id) != root {
+    while let Some((id, holder)) = stack.pop() {
+        if !seen.insert(id) || moving_direct_holder(objects, id) != Some(holder) {
             continue;
         }
         let Some(o) = objects.get(&id) else {
@@ -705,7 +737,7 @@ fn mark_skipped_subtree(
                 && child != 0
                 && child != id
             {
-                stack.push(child);
+                stack.push((child, id));
             }
         }
     }
@@ -795,7 +827,6 @@ pub fn draw_moving_pass_highlighted(
     #[allow(clippy::too_many_arguments)]
     fn visit_node(
         node: u16,
-        root: u16,
         under_visible_person: bool,
         world: &World,
         lot: &Lot,
@@ -830,7 +861,7 @@ pub fn draw_moving_pass_highlighted(
                         && child != 0
                         && child != node
                     {
-                        mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
+                        mark_skipped_subtree(&world.objects, child, node, drawn_all, visited);
                     }
                 }
                 return;
@@ -865,7 +896,7 @@ pub fn draw_moving_pass_highlighted(
                     && child != node
                     && !claimed_elsewhere(child)
                 {
-                    mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
+                    mark_skipped_subtree(&world.objects, child, node, drawn_all, visited);
                 }
             }
 
@@ -882,19 +913,18 @@ pub fn draw_moving_pass_highlighted(
                     || child == node
                     || !world.objects.contains_key(&child)
                     || claimed_elsewhere(child)
-                    || moving_owner_root(&world.objects, child) != root
+                    || moving_direct_holder(&world.objects, child) != Some(node)
                 {
                     continue;
                 }
                 // Unbound attach point skips the slot and its subtree
                 // (`0x459e2c`, `0x591874`).
                 if active_attach.is_some_and(|a| a.for_slot(slot).is_none()) {
-                    mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
+                    mark_skipped_subtree(&world.objects, child, node, drawn_all, visited);
                     continue;
                 }
                 visit_node(
                     child,
-                    root,
                     under_visible_person || is_visible,
                     world,
                     lot,
@@ -947,15 +977,15 @@ pub fn draw_moving_pass_highlighted(
 
         // Walk the non-person holder's slots in native 0x437c56 slot order,
         // followed by any container-linked children absent from `slots`. Only
-        // descend into children owned by `root` so stale slot entries on an
-        // earlier holder cannot claim a person or object belonging elsewhere.
+        // descend into children whose immediate holder is `node` so stale slot
+        // entries cannot claim a person or object belonging elsewhere.
         let mut children = Vec::new();
         for entry in obj.slots.iter().skip(1) {
             if let Ok(child) = u16::try_from(entry.object)
                 && child != 0
                 && child != node
                 && world.objects.contains_key(&child)
-                && moving_owner_root(&world.objects, child) == root
+                && moving_direct_holder(&world.objects, child) == Some(node)
                 && !children.contains(&child)
             {
                 children.push(child);
@@ -963,7 +993,9 @@ pub fn draw_moving_pass_highlighted(
         }
         if let Some(extra) = container_children.get(&node) {
             for &(_, child) in extra {
-                if moving_owner_root(&world.objects, child) == root && !children.contains(&child) {
+                if moving_direct_holder(&world.objects, child) == Some(node)
+                    && !children.contains(&child)
+                {
                     children.push(child);
                 }
             }
@@ -971,7 +1003,6 @@ pub fn draw_moving_pass_highlighted(
         for child in children {
             visit_node(
                 child,
-                root,
                 under_visible_person,
                 world,
                 lot,
@@ -996,7 +1027,6 @@ pub fn draw_moving_pass_highlighted(
 
     for root in roots {
         visit_node(
-            root,
             root,
             false,
             world,
@@ -1025,7 +1055,6 @@ pub fn draw_moving_pass_highlighted(
         if !visited.contains(&person) {
             visit_node(
                 person,
-                moving_owner_root(&world.objects, person),
                 false,
                 world,
                 lot,
@@ -1166,6 +1195,7 @@ fn blit_headline_sprite(
                         crate::canvas::blend565_packed(table, src_rgb, canvas.color[idx], alpha)
                     };
                     canvas.depth[idx] = pixel_depth;
+                    canvas.note_depth_write(idx);
                     record(cx, cy);
                 }
             }
@@ -1191,6 +1221,7 @@ fn blit_headline_sprite(
                         img.rgba[off + 2],
                     ]);
                     canvas.depth[idx] = row_depth;
+                    canvas.note_depth_write(idx);
                     record(cx, cy);
                 }
             }
@@ -9528,9 +9559,11 @@ mod tests {
             ),
         );
 
-        // 3. Conflicting stale slot: earlier holder `30` (`pos_far`) has a
-        //    stale slot entry for person `41`, whose link words actually name
-        //    later holder `40` (`pos_near`). `30` must NOT steal `41`.
+        // 3. Cross-root stale slot: earlier holder `30` (`pos_far`) has a real
+        //    occupant `31` in slot 0 (so `30` enters `holds_person` and IS
+        //    visited by the moving pass) plus a stale slot 1 for person `41`,
+        //    whose link words actually name later holder `40` (`pos_near`).
+        //    `30` must NOT steal `41`.
         let mut holder_a = object(30, GUID_HOLDER, pos_far, &[]);
         holder_a.slots = vec![
             Slot {
@@ -9539,10 +9572,21 @@ mod tests {
             },
             Slot {
                 unknown: 0,
+                object: 31,
+            }, // real occupant so `holder_a` is visited
+            Slot {
+                unknown: 0,
                 object: 41,
             }, // stale slot entry
         ];
         world.objects.insert(30, holder_a);
+
+        let mut p_holder_a = person_object(31, pos_far);
+        p_holder_a.data[CONTAINER] = 30;
+        p_holder_a.data[CONTAINER_SLOT] = 0;
+        p_holder_a.data[LINK_SLOT] = 1;
+        p_holder_a.data[BEFORE] = 30;
+        world.objects.insert(31, p_holder_a);
 
         let mut holder_b = object(40, GUID_HOLDER, pos_near, &[]);
         holder_b.slots = vec![
@@ -9564,6 +9608,53 @@ mod tests {
         p_claimed.data[BEFORE] = 40;
         world.objects.insert(41, p_claimed);
 
+        // 4. Same-root stale slot: bench `50` (`pos_near`) holds hidden person
+        //    `51` in slot 0 and visible person `52` in slot 1. Hidden `51` has
+        //    a stale slot 0 pointing to `52` (same root `50`, different
+        //    immediate holder `50 != 51`). `51`'s skip pass must NOT suppress
+        //    `52`'s real branch.
+        let mut bench_same_root = object(50, GUID_HOLDER, pos_near, &[]);
+        bench_same_root.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 51,
+            },
+            Slot {
+                unknown: 0,
+                object: 52,
+            },
+        ];
+        world.objects.insert(50, bench_same_root);
+
+        let mut hidden_sibling = person_object(51, pos_near);
+        hidden_sibling.data[HIDDEN] = 1;
+        hidden_sibling.data[CONTAINER] = 50;
+        hidden_sibling.data[CONTAINER_SLOT] = 0;
+        hidden_sibling.data[LINK_SLOT] = 1;
+        hidden_sibling.data[BEFORE] = 50;
+        hidden_sibling.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 52,
+            }, // stale slot pointing to sibling `52`
+        ];
+        world.objects.insert(51, hidden_sibling);
+
+        let mut visible_sibling = person_object(52, pos_near);
+        visible_sibling.data[CONTAINER] = 50;
+        visible_sibling.data[CONTAINER_SLOT] = 1;
+        visible_sibling.data[LINK_SLOT] = 2;
+        visible_sibling.data[BEFORE] = 50;
+        world.objects.insert(52, visible_sibling);
+
         let base_cam = Camera {
             zoom: Zoom::Near,
             rotation: 0,
@@ -9582,8 +9673,24 @@ mod tests {
             head_top: Some([pos_far[0] as f32, pos_far[1] as f32, 8.0]),
             pelvis: None,
         };
-        let person_moving = vec![(10, attach), (12, attach), (20, attach), (41, attach)];
-        let fallback = BTreeMap::from([(10, attach), (12, attach), (20, attach), (41, attach)]);
+        let person_moving = vec![
+            (10, attach),
+            (12, attach),
+            (20, attach),
+            (31, attach),
+            (41, attach),
+            (51, attach),
+            (52, attach),
+        ];
+        let fallback = BTreeMap::from([
+            (10, attach),
+            (12, attach),
+            (20, attach),
+            (31, attach),
+            (41, attach),
+            (51, attach),
+            (52, attach),
+        ]);
 
         let mut assets = Assets::synthetic_for_tests();
         let dir = view_direction(0, &camera);
@@ -9634,16 +9741,221 @@ mod tests {
             |_| {},
         );
 
-        // Nested person `12` inside `10 -> 11 -> 12` draws BEFORE parent `10`'s
-        // headline; hidden `20` never runs; `41` runs under later holder `40`
-        // (after `10`), NOT stolen by earlier stale holder `30`.
-        assert_eq!(headline_order, vec![12, 10, 41]);
+        // Order check:
+        // - `pos_far`: root `10` -> nested `12` BEFORE parent `10`; visited
+        //   root `30` draws occupant `31` and ignores stale slot `41`.
+        // - `pos_mid`: hidden `20` returns early.
+        // - `pos_near`: root `40` draws `41`; root `50` skips hidden `51`
+        //   without suppressing sibling `52`.
+        assert_eq!(headline_order, vec![12, 10, 31, 41, 52]);
+        assert!(
+            canvas.drawn(30).is_some(),
+            "stale holder 30 must be visited"
+        );
         assert!(held_drawn.contains(&11));
         assert!(!held_drawn.contains(&13), "slot 1 must be skipped");
         assert!(canvas.drawn(13).is_none(), "slot 1 item must not draw");
         assert!(
             canvas.drawn(21).is_none(),
             "hidden person's slot 0 item must not draw"
+        );
+    }
+
+    #[test]
+    fn canvas_depth_write_tracking_records_equal_depth_writes_and_ignores_color_only_draws() {
+        let lot = flat_lot(0);
+        let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+        let base_cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let screen0 = object_screen(&base_cam, &lot, pos);
+        let camera = Camera {
+            origin: [48 - screen0[0], 48 - screen0[1]],
+            ..base_cam
+        };
+        let depth = Depth::new(&camera);
+        let (_, anchor) = place_moved(&depth, &camera, &lot, [pos[0], pos[1]], 1, 0.0);
+
+        // 1. Color-only kind-7 headline picture (`0x49b994`) changes color but
+        //    must NOT set any bit in `depth_write_mask`.
+        let pic = crate::canvas::Image {
+            width: 4,
+            height: 4,
+            rgba: [240, 200, 40, 255].repeat(16),
+            depth: None,
+        };
+        let mut pic_canvas = Canvas::new(96, 96, [10, 20, 30]);
+        pic_canvas.begin_depth_write_tracking();
+        let mut drawn_pic = None;
+        blit_headline_picture(
+            &pic,
+            48,
+            48,
+            camera.zoom.level(),
+            96,
+            96,
+            &depth,
+            anchor,
+            &mut pic_canvas,
+            &mut drawn_pic,
+        );
+        assert!(drawn_pic.is_some(), "kind-7 picture must draw");
+        let pic_mask = pic_canvas.take_depth_write_mask().expect("mask");
+        assert!(
+            pic_mask.iter().all(|&b| b == 0),
+            "color-only kind-7 headline picture must not mark depth_write_mask"
+        );
+
+        // 2. Depth-writing SPR2 headline sprite marks `depth_write_mask` even
+        //    when re-drawn at exact equal depth with identical color and ID.
+        let spr = crate::assets::HeadlineSprite {
+            image: crate::canvas::Image {
+                width: 4,
+                height: 4,
+                rgba: [10, 20, 30, 255].repeat(16),
+                depth: Some(vec![10; 16]),
+            },
+            left: 0,
+        };
+        let mut spr_canvas = Canvas::new(96, 96, [10, 20, 30]);
+        let mut d1 = None;
+        blit_headline_sprite(
+            &spr,
+            48,
+            48,
+            96,
+            96,
+            &depth,
+            anchor,
+            &mut spr_canvas,
+            &mut d1,
+        );
+        assert!(d1.is_some());
+        spr_canvas.begin_depth_write_tracking();
+        let mut d2 = None;
+        blit_headline_sprite(
+            &spr,
+            48,
+            48,
+            96,
+            96,
+            &depth,
+            anchor,
+            &mut spr_canvas,
+            &mut d2,
+        );
+        assert!(d2.is_some());
+        let spr_mask = spr_canvas.take_depth_write_mask().expect("mask");
+        assert!(
+            spr_mask.iter().any(|&b| b != 0),
+            "equal-depth identical-color SPR2 headline write must mark depth_write_mask"
+        );
+
+        // 3. Depth-writing object sprite marks `depth_write_mask` on equal-depth
+        //    identical-color re-draw, while a `legacy_no_depth` sprite leaves it 0.
+        const GUID_DEPTH: u32 = 0x3344_0020;
+        const GUID_COLOR_ONLY: u32 = 0x3344_0021;
+        let mut world = World::empty();
+        world.objects.insert(1, object(1, GUID_DEPTH, pos, &[]));
+        world
+            .objects
+            .insert(2, object(2, GUID_COLOR_ONLY, pos, &[]));
+        let mut assets = Assets::synthetic_for_tests();
+        let dir = view_direction(0, &camera);
+        assets.insert_test_object(
+            GUID_DEPTH,
+            100,
+            dir,
+            Zoom::Near,
+            vec![crate::assets::Part {
+                image: crate::canvas::Image {
+                    width: 4,
+                    height: 4,
+                    rgba: [10, 20, 30, 255].repeat(16),
+                    depth: Some(vec![10; 16]),
+                },
+                sprite: 1,
+                offset: [0, 0],
+                flip: false,
+                luminous: true,
+                legacy_no_depth: false,
+                object: [0.0; 3],
+            }],
+        );
+        assets.insert_test_object(
+            GUID_COLOR_ONLY,
+            100,
+            dir,
+            Zoom::Near,
+            vec![crate::assets::Part {
+                image: crate::canvas::Image {
+                    width: 4,
+                    height: 4,
+                    rgba: [220, 220, 40, 255].repeat(16),
+                    depth: None,
+                },
+                sprite: 2,
+                offset: [0, 0],
+                flip: false,
+                luminous: true,
+                legacy_no_depth: true,
+                object: [0.0; 3],
+            }],
+        );
+
+        let mut obj_canvas = Canvas::new(96, 96, [10, 20, 30]);
+        draw_set(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            RenderOptions::default(),
+            &BTreeMap::new(),
+            BTreeSet::from([1]),
+            &NO_HIGHLIGHTS,
+            &mut obj_canvas,
+        );
+        // Re-drawing `1` hits exact equal depth + identical color + identical ID.
+        obj_canvas.begin_depth_write_tracking();
+        draw_set(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            RenderOptions::default(),
+            &BTreeMap::new(),
+            BTreeSet::from([1]),
+            &NO_HIGHLIGHTS,
+            &mut obj_canvas,
+        );
+        let obj_mask = obj_canvas.take_depth_write_mask().expect("mask");
+        assert!(
+            obj_mask.iter().any(|&b| b != 0),
+            "equal-depth identical-color object sprite write must mark depth_write_mask"
+        );
+
+        // Drawing color-only `2` changes color without marking `depth_write_mask`.
+        obj_canvas.begin_depth_write_tracking();
+        draw_set(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            RenderOptions::default(),
+            &BTreeMap::new(),
+            BTreeSet::from([2]),
+            &NO_HIGHLIGHTS,
+            &mut obj_canvas,
+        );
+        let legacy_mask = obj_canvas.take_depth_write_mask().expect("mask");
+        assert!(
+            legacy_mask.iter().all(|&b| b == 0),
+            "legacy_no_depth color-only object sprite must not mark depth_write_mask"
         );
     }
 }

@@ -497,18 +497,14 @@ impl Game {
             // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
             // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
             // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
-            // while moving 2D sprites do (accepting `<=` ties), snapshot the
-            // pre-moving depth/ids/color when a Sim is censored so both
-            // strictly-closer and equal-depth moving sprite writes update
-            // `full_view_censor_depth`.
+            // while depth-writing moving 2D sprites do (accepting `<=` ties,
+            // unlike color-only kind-7 headline pictures and legacy color-only
+            // sprites), record exact moving-pass depth writes on `self.canvas`
+            // only when a Sim is censored.
             let will_censor = !self.open_pack_mode && self.people.has_censored();
-            let pre_moving = will_censor.then(|| {
-                (
-                    self.canvas.depth.clone(),
-                    self.canvas.id_slice().to_vec(),
-                    self.canvas.color.clone(),
-                )
-            });
+            if will_censor {
+                self.canvas.begin_depth_write_tracking();
+            }
             let held_by_people = sims_render::draw_moving_pass_highlighted(
                 world,
                 draw_shape,
@@ -523,16 +519,9 @@ impl Game {
                 |person| self.hud.person_headline_for_draw(person, headline_selected),
                 |rect| headline_rects.push(rect),
             );
-            if let Some((pre_depth, pre_ids, pre_color)) = pre_moving {
-                let full_view_censor_depth = merge_full_view_censor_depth(
-                    lot_depth,
-                    &pre_depth,
-                    &pre_ids,
-                    &pre_color,
-                    &self.canvas.depth,
-                    self.canvas.id_slice(),
-                    &self.canvas.color,
-                );
+            if let Some(depth_writes) = self.canvas.take_depth_write_mask() {
+                let full_view_censor_depth =
+                    merge_full_view_censor_depth(lot_depth, &self.canvas.depth, &depth_writes);
                 self.people.draw_censor(
                     world,
                     draw_shape,
@@ -951,33 +940,20 @@ impl Game {
 /// Builds the depth buffer read by full-view censoring (`0x4a8e6c` -> `0x4ac707`
 /// -> `0x4ac301`): starts from static `lot_depth` (because 1.91's 3D people do
 /// not write `[0x6f0c20]`) and updates each pixel where the moving 2D sprite
-/// pass (`0x4a94ab` -> `0x4aa1d7`) wrote a pixel, including equal-depth `<=`
-/// sprite writes over an already-composited 3D person pixel.
+/// pass (`0x4a94ab` -> `0x4aa1d7`) recorded an actual depth write
+/// (`depth_writes[i] != 0`), preserving equal-depth writes while ignoring
+/// color-only draws such as kind-7 headline pictures and legacy color-only
+/// sprites.
 pub(super) fn merge_full_view_censor_depth(
     lot_depth: &[u16],
-    pre_depth: &[u16],
-    pre_ids: &[u16],
-    pre_color: &[u32],
     post_depth: &[u16],
-    post_ids: &[u16],
-    post_color: &[u32],
+    depth_writes: &[u8],
 ) -> Vec<u16> {
     let mut merged = lot_depth.to_vec();
-    let len = merged
-        .len()
-        .min(pre_depth.len())
-        .min(pre_ids.len())
-        .min(pre_color.len())
-        .min(post_depth.len())
-        .min(post_ids.len())
-        .min(post_color.len());
+    let len = merged.len().min(post_depth.len()).min(depth_writes.len());
     for i in 0..len {
-        let before = pre_depth[i];
-        let after = post_depth[i];
-        let wrote_moving = after < before
-            || (after == before && (post_ids[i] != pre_ids[i] || post_color[i] != pre_color[i]));
-        if wrote_moving {
-            merged[i] = after.min(merged[i]);
+        if depth_writes[i] != 0 {
+            merged[i] = post_depth[i].min(merged[i]);
         }
     }
     merged

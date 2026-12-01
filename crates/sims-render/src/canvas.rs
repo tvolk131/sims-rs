@@ -227,6 +227,7 @@ pub(crate) struct CanvasBand<'a> {
     pub color: &'a mut [u32],
     pub depth: &'a mut [u16],
     pub ids: &'a mut [u16],
+    pub depth_write_mask: Option<&'a mut [u8]>,
 }
 
 /// A decoded sprite frame: straight-alpha RGBA and, if it has one, a depth
@@ -337,6 +338,9 @@ pub struct Canvas {
     /// For each pixel, the ID of what drew it last ([`Canvas::id_at`]), with
     /// [`ID_NONE`] (`u16::MAX`) denoting none.
     ids: Vec<u16>,
+    /// Optional per-pixel depth-write mask (`1` where a depth-writing sprite
+    /// pass wrote `depth`, `None` on normal frames for zero overhead).
+    depth_write_mask: Option<Vec<u8>>,
     /// The ID the pixels drawn now take ([`Canvas::set_id`]), or [`ID_NONE`].
     pen: u16,
     /// For each ID, the screen rectangle its images were drawn into since
@@ -566,6 +570,7 @@ impl Canvas {
             color: vec![pack_rgb(background); width * height],
             depth: vec![EMPTY_DEPTH; width * height],
             ids: vec![ID_NONE; width * height],
+            depth_write_mask: None,
             pen: ID_NONE,
             rects: std::collections::BTreeMap::new(),
         }
@@ -594,6 +599,7 @@ impl Canvas {
         self.color.fill(pack_rgb(background));
         self.depth.fill(EMPTY_DEPTH);
         self.ids.fill(ID_NONE);
+        self.depth_write_mask = None;
         self.pen = ID_NONE;
         self.rects.clear();
     }
@@ -799,6 +805,11 @@ impl Canvas {
         let color = &mut self.color[..pixels];
         let depth = &mut self.depth[..pixels];
         let ids = &mut self.ids[..pixels];
+        let mut mask_chunks = self
+            .depth_write_mask
+            .as_deref_mut()
+            .filter(|m| m.len() >= pixels)
+            .map(|m| m[..pixels].chunks_mut(band_pixels));
         color
             .chunks_mut(band_pixels)
             .zip(depth.chunks_mut(band_pixels))
@@ -807,6 +818,7 @@ impl Canvas {
             .map(|(i, ((c, d), id))| {
                 let y0 = i * band_rows;
                 let rows = c.len() / width;
+                let depth_write_mask = mask_chunks.as_mut().and_then(Iterator::next);
                 CanvasBand {
                     width,
                     height,
@@ -815,6 +827,7 @@ impl Canvas {
                     color: c,
                     depth: d,
                     ids: id,
+                    depth_write_mask,
                 }
             })
             .collect()
@@ -838,6 +851,15 @@ impl Canvas {
         let mut color = vec![0u32; self.width];
         let mut depth = vec![EMPTY_DEPTH; self.width];
         let mut ids = vec![ID_NONE; self.width];
+        let mut mask_row = self
+            .depth_write_mask
+            .as_deref()
+            .filter(|m| m.len() >= min_len)
+            .map(|m| {
+                let mut row = vec![0u8; self.width];
+                row[..partial_cols].copy_from_slice(&m[row_start..min_len]);
+                row
+            });
         color[..partial_cols].copy_from_slice(&self.color[row_start..min_len]);
         depth[..partial_cols].copy_from_slice(&self.depth[row_start..min_len]);
         ids[..partial_cols].copy_from_slice(&self.ids[row_start..min_len]);
@@ -849,11 +871,16 @@ impl Canvas {
             color: &mut color,
             depth: &mut depth,
             ids: &mut ids,
+            depth_write_mask: mask_row.as_deref_mut(),
         };
         f(&mut band);
         self.color[row_start..min_len].copy_from_slice(&color[..partial_cols]);
         self.depth[row_start..min_len].copy_from_slice(&depth[..partial_cols]);
         self.ids[row_start..min_len].copy_from_slice(&ids[..partial_cols]);
+        if let (Some(dst), Some(src)) = (self.depth_write_mask.as_deref_mut(), mask_row.as_deref())
+        {
+            dst[row_start..min_len].copy_from_slice(&src[..partial_cols]);
+        }
     }
 
     /// Mutable row slices for `(color, depth, ids)` on row `y`, columns `x0..x1`.
@@ -890,9 +917,30 @@ impl Canvas {
         self.ids.get(self.index(x, y)?).copied().and_then(decode_id)
     }
 
-    /// Raw per-pixel object/person ID buffer (`ID_NONE` where untouched).
-    pub fn id_slice(&self) -> &[u16] {
-        &self.ids
+    /// Starts recording a per-pixel mask (`1`) for every depth write performed
+    /// by depth-writing sprite blits and headline sprites until
+    /// [`Canvas::take_depth_write_mask`] is called. Color-only draws (such as
+    /// kind-7 headline pictures and legacy color-only sprites) leave the mask
+    /// untouched.
+    pub fn begin_depth_write_tracking(&mut self) {
+        self.depth_write_mask = Some(vec![0; self.depth.len()]);
+    }
+
+    /// Stops recording depth writes and returns the per-pixel mask if tracking
+    /// was active.
+    pub fn take_depth_write_mask(&mut self) -> Option<Vec<u8>> {
+        self.depth_write_mask.take()
+    }
+
+    /// Marks pixel `idx` as having received a depth write when tracking is
+    /// active.
+    #[inline]
+    pub(crate) fn note_depth_write(&mut self, idx: usize) {
+        if let Some(mask) = self.depth_write_mask.as_deref_mut()
+            && let Some(slot) = mask.get_mut(idx)
+        {
+            *slot = 1;
+        }
     }
 
     /// The IDs of every pixel as they are now ([`Ids`]).
@@ -2750,14 +2798,33 @@ impl CanvasBand<'_> {
                     let dc = &mut self.color[dst_off..dst_off + len];
                     let dd = &mut self.depth[dst_off..dst_off + len];
                     let di = &mut self.ids[dst_off..dst_off + len];
+                    let mut dm = self
+                        .depth_write_mask
+                        .as_deref_mut()
+                        .map(|m| &mut m[dst_off..dst_off + len]);
                     if span.all_opaque {
                         match light_rows {
                             None => match sprite_depth {
-                                SpriteDepth::Flat(d) => {
+                                SpriteDepth::Flat(d) if dm.is_none() => {
                                     blit_opaque_flat_depth_unlit(src_px, dc, dd, di, d, slack, pen);
                                 }
+                                SpriteDepth::Flat(d) => {
+                                    let d_clamped = clamp_depth(d);
+                                    for i in 0..len {
+                                        if d > i32::from(dd[i]).saturating_add(slack) {
+                                            continue;
+                                        }
+                                        dd[i] = d_clamped;
+                                        di[i] = pen;
+                                        dc[i] = pack_rgba_le(src_px[i]);
+                                        if let Some(m) = dm.as_deref_mut() {
+                                            m[i] = 1;
+                                        }
+                                    }
+                                }
                                 SpriteDepth::Sprite(anchor) => {
-                                    if let Some(db) = depth_bytes
+                                    if dm.is_none()
+                                        && let Some(db) = depth_bytes
                                         && src_row + e <= db.len()
                                         && let Ok(bytes_arr) = <&[i32; 255]>::try_from(sprite_bytes)
                                         && (0..=1024).contains(&slack)
@@ -2787,6 +2854,9 @@ impl CanvasBand<'_> {
                                             dd[i] = clamp_depth(d);
                                             di[i] = pen;
                                             dc[i] = pack_rgba_le(src_px[i]);
+                                            if let Some(m) = dm.as_deref_mut() {
+                                                m[i] = 1;
+                                            }
                                         }
                                     }
                                 }
@@ -2808,6 +2878,9 @@ impl CanvasBand<'_> {
                                         dd[i] = clamp_depth(d);
                                         di[i] = pen;
                                         dc[i] = pack_rgba_le(src_px[i]);
+                                        if let Some(m) = dm.as_deref_mut() {
+                                            m[i] = 1;
+                                        }
                                     }
                                 }
                             },
@@ -2836,6 +2909,9 @@ impl CanvasBand<'_> {
                                         tg[usize::from(px[1] >> 2)],
                                         tb[usize::from(px[2] >> 3)],
                                     ]);
+                                    if let Some(m) = dm.as_deref_mut() {
+                                        m[i] = 1;
+                                    }
                                 }
                             }
                         }
@@ -2870,6 +2946,9 @@ impl CanvasBand<'_> {
                             };
                             dd[i] = clamp_depth(d);
                             di[i] = pen;
+                            if let Some(m) = dm.as_deref_mut() {
+                                m[i] = 1;
+                            }
                             if a == 255 {
                                 dc[i] = pack_rgb(rgb);
                             } else {
@@ -2891,6 +2970,10 @@ impl CanvasBand<'_> {
                     let dc = &mut self.color[dst_off..dst_off + len];
                     let dd = &mut self.depth[dst_off..dst_off + len];
                     let di = &mut self.ids[dst_off..dst_off + len];
+                    let mut dm = self
+                        .depth_write_mask
+                        .as_deref_mut()
+                        .map(|m| &mut m[dst_off..dst_off + len]);
                     for i in 0..len {
                         let ix = img_w - 1 - (fs + i);
                         let source = src_row + ix;
@@ -2923,6 +3006,9 @@ impl CanvasBand<'_> {
                         };
                         dd[i] = clamp_depth(d);
                         di[i] = pen;
+                        if let Some(m) = dm.as_deref_mut() {
+                            m[i] = 1;
+                        }
                         if span.all_opaque || a == 255 {
                             dc[i] = pack_rgb(rgb);
                         } else {
@@ -3021,6 +3107,10 @@ impl CanvasBand<'_> {
                 let dc = &mut self.color[dst_off..dst_off + len];
                 let dd = &mut self.depth[dst_off..dst_off + len];
                 let di = &mut self.ids[dst_off..dst_off + len];
+                let mut dm = self
+                    .depth_write_mask
+                    .as_deref_mut()
+                    .map(|m| &mut m[dst_off..dst_off + len]);
                 for i in 0..len {
                     let ix = if flip { img_w - 1 - (fs + i) } else { fs + i };
                     let source = src_row + ix;
@@ -3039,6 +3129,9 @@ impl CanvasBand<'_> {
                     let rgb = map([px[0], px[1], px[2]]);
                     dd[i] = clamp_depth(d);
                     di[i] = pen;
+                    if let Some(m) = dm.as_deref_mut() {
+                        m[i] = 1;
+                    }
                     if span.all_opaque || a == 255 {
                         dc[i] = pack_rgb(rgb);
                     } else {

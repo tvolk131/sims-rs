@@ -5568,67 +5568,54 @@ fn full_view_censor_depth_merge_preserves_foreground_and_equal_depth_moving_spri
     let bg_depth = far_lot - 5;
 
     let idx_untouched = cy * w + 32; // untouched 3D person pixel
-    let idx_fg_closer = cy * w + 33; // strictly-closer moving sprite (`after < before`)
-    let idx_fg_equal = cy * w + 34; // equal-depth moving sprite (`after == before`, `id` changed)
-    let idx_bg_sprite = cy * w + 35; // moving sprite behind censor plane
-
-    let mut pre_depth = lot_depth.clone();
-    pre_depth[idx_untouched] = fg_depth;
-    pre_depth[idx_fg_closer] = fg_depth + 50;
-    pre_depth[idx_fg_equal] = fg_depth;
-    pre_depth[idx_bg_sprite] = far_lot;
-
-    let mut pre_ids = vec![sims_render::ID_NONE; n];
-    pre_ids[idx_untouched] = 10; // 3D person ID
-    pre_ids[idx_fg_closer] = 10;
-    pre_ids[idx_fg_equal] = 10;
+    let idx_fg_closer = cy * w + 33; // strictly-closer moving sprite (`depth_writes == 1`)
+    let idx_fg_equal = cy * w + 34; // equal-depth identical-color write (`depth_writes == 1`)
+    let idx_color_only = cy * w + 35; // kind-7 color-only draw over 3D person (`depth_writes == 0`)
+    let idx_bg_sprite = cy * w + 36; // moving sprite behind censor plane (`depth_writes == 1`)
 
     let person_px = pack_rgb([10, 20, 30]);
     let fg_closer_px = pack_rgb([240, 20, 20]);
-    let fg_equal_px = pack_rgb([20, 240, 20]);
+    let color_only_px = pack_rgb([240, 240, 20]);
     let bg_sprite_px = pack_rgb([20, 20, 240]);
 
-    let pre_color = vec![person_px; n];
-
-    let mut post_depth = pre_depth.clone();
+    let mut post_depth = lot_depth.clone();
+    post_depth[idx_untouched] = fg_depth; // 3D person depth
     post_depth[idx_fg_closer] = fg_depth;
-    post_depth[idx_fg_equal] = fg_depth; // equal to `pre_depth`!
+    post_depth[idx_fg_equal] = fg_depth;
+    post_depth[idx_color_only] = fg_depth; // 3D person depth left behind by color-only draw
     post_depth[idx_bg_sprite] = bg_depth;
 
-    let mut post_ids = pre_ids.clone();
-    post_ids[idx_fg_closer] = 200; // moving sprite ID
-    post_ids[idx_fg_equal] = 201; // moving sprite ID overwrote 3D person at equal depth
-    post_ids[idx_bg_sprite] = 202;
-
-    let mut post_color = pre_color.clone();
+    let mut post_color = vec![person_px; n];
     post_color[idx_fg_closer] = fg_closer_px;
-    post_color[idx_fg_equal] = fg_equal_px;
+    post_color[idx_fg_equal] = person_px; // unchanged color & ID, still a genuine depth write
+    post_color[idx_color_only] = color_only_px; // changed color, NO depth write
     post_color[idx_bg_sprite] = bg_sprite_px;
 
-    let merged = merge_full_view_censor_depth(
-        &lot_depth,
-        &pre_depth,
-        &pre_ids,
-        &pre_color,
-        &post_depth,
-        &post_ids,
-        &post_color,
-    );
+    let mut depth_writes = vec![0u8; n];
+    depth_writes[idx_fg_closer] = 1;
+    depth_writes[idx_fg_equal] = 1;
+    depth_writes[idx_bg_sprite] = 1;
+
+    let merged = merge_full_view_censor_depth(&lot_depth, &post_depth, &depth_writes);
     assert_eq!(
         merged[idx_untouched], far_lot,
         "untouched 3D person pixel must stay at static lot depth so censor mosaics it"
     );
     assert_eq!(
+        merged[idx_color_only], far_lot,
+        "color-only draw over a 3D person must not promote 3D person depth into censor depth"
+    );
+    assert_eq!(
         merged[idx_fg_closer], fg_depth,
-        "strictly-closer moving sprite must update censor depth"
+        "strictly-closer moving sprite depth write must update censor depth"
     );
     assert_eq!(
         merged[idx_fg_equal], fg_depth,
-        "equal-depth moving sprite write over 3D person must update censor depth"
+        "equal-depth moving sprite write (even with identical color/ID) must update censor depth"
     );
     assert_eq!(
         merged[idx_bg_sprite], bg_depth,
-        "background moving sprite must record its sprite depth"
+        "background moving sprite depth write must record its sprite depth"
     );
 
     let mut canvas = Canvas::new(w, h, [0, 0, 0]);
@@ -5659,8 +5646,13 @@ fn full_view_censor_depth_merge_preserves_foreground_and_equal_depth_moving_spri
     );
     assert_eq!(
         unpack_rgb(canvas.color[idx_fg_equal]),
-        unpack_rgb(fg_equal_px),
-        "equal-depth foreground moving sprite must remain unmosaicked"
+        unpack_rgb(person_px),
+        "equal-depth identical-color foreground write must remain unmosaicked"
+    );
+    assert_ne!(
+        unpack_rgb(canvas.color[idx_color_only]),
+        unpack_rgb(color_only_px),
+        "color-only draw over a 3D person must be averaged into the mosaic rather than excluded by 3D person depth"
     );
     assert_ne!(
         unpack_rgb(canvas.color[idx_bg_sprite]),
