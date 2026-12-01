@@ -1311,9 +1311,13 @@ impl NeighborhoodShell {
                     normal: to_stored_thumb_surface(&thumb.normal),
                     roofs_off: thumb.roofs_off.as_ref().map(to_stored_thumb_surface),
                 };
-                match self.store.save_lot_thumbnail_checked(
+                // Fenced on the revision the save just committed, so a
+                // commit in between (a bulldoze, say) is never undone by a
+                // picture of the lot as it was.
+                match self.store.save_lot_thumbnail_at_revision_checked(
                     &session.neighborhood_id,
                     session.neighborhood_instance_id,
+                    session.neighborhood_revision,
                     session.house,
                     &stored_thumb,
                 ) {

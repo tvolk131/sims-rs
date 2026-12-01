@@ -1419,9 +1419,10 @@ fn save_characters_and_neighborhood_checked_is_atomic_and_handles_rollover() {
 }
 
 /// A bulldozed lot's thumbnail goes in the commit that clears the lot: a
-/// fenced save that commits removes it (and only it) with the lot and the
-/// neighborhood; one refused by its fence leaves the lot, the
-/// neighborhood and the thumbnail as they were.
+/// fenced save that commits removes it (and only it) with the lot, the
+/// neighborhood and the removed character files; one refused by its fence
+/// leaves all of them as they were. A picture rendered for the lot's
+/// earlier save cannot come back after the bulldoze.
 #[test]
 fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
     use sims_sim::{CheckedCommitError, StoredLotThumbnail, ThumbnailSurface565};
@@ -1431,7 +1432,17 @@ fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
     store
         .save_lot_and_neighborhood("NH1", 5, b"house", &sample_neighborhood("NH1"))
         .unwrap();
+    store
+        .save_character_file("NH1", "User00042.iff", b"tombstone")
+        .unwrap();
+    let has_character = |store: &NeighborhoodStore| {
+        store
+            .load_character_files("NH1")
+            .unwrap()
+            .contains_key("User00042.iff")
+    };
     let nh = store.load_neighborhood("NH1").unwrap().unwrap();
+    let removed = ["User00042.iff".to_owned()];
     let thumb = StoredLotThumbnail {
         normal: ThumbnailSurface565::new(2, 2, vec![0x1234; 4]).unwrap(),
         roofs_off: None,
@@ -1443,7 +1454,8 @@ fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
             .unwrap();
     }
 
-    // A stale fence refuses the whole commit, the thumbnail included.
+    // A stale fence refuses the whole commit, the thumbnail and the
+    // character file included.
     let stale = (nh.instance_id, nh.revision + 1);
     assert_eq!(
         store
@@ -1453,7 +1465,7 @@ fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
                 Some(stale),
                 b"cleared",
                 &nh,
-                &[],
+                &removed,
             )
             .unwrap(),
         Err(CheckedCommitError::RevisionMismatch {
@@ -1470,8 +1482,10 @@ fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
         store.load_lot_thumbnail("NH1", 5).unwrap(),
         Some(thumb.clone())
     );
+    assert!(has_character(&store));
 
-    // The fenced commit clears the lot and drops lot 5's thumbnail alone.
+    // The fenced commit clears the lot, removes the character file and
+    // drops lot 5's thumbnail alone.
     let (_, revision) = store
         .save_lot_and_neighborhood_removing_thumbnail_checked(
             "NH1",
@@ -1479,14 +1493,36 @@ fn bulldoze_commit_removes_the_lot_thumbnail_in_the_same_transaction() {
             Some((nh.instance_id, nh.revision)),
             b"cleared",
             &nh,
-            &[],
+            &removed,
         )
         .unwrap()
         .unwrap();
     assert!(revision > nh.revision);
     assert_eq!(store.load_saved_lot("NH1", 5).unwrap().unwrap(), b"cleared");
     assert!(store.load_lot_thumbnail("NH1", 5).unwrap().is_none());
-    assert_eq!(store.load_lot_thumbnail("NH1", 6).unwrap(), Some(thumb));
+    assert_eq!(
+        store.load_lot_thumbnail("NH1", 6).unwrap(),
+        Some(thumb.clone())
+    );
+    assert!(!has_character(&store));
+
+    // A thumbnail rendered for the lot's save before the bulldoze is
+    // refused by that save's revision; one for the current revision lands.
+    assert_eq!(
+        store
+            .save_lot_thumbnail_at_revision_checked("NH1", nh.instance_id, nh.revision, 5, &thumb)
+            .unwrap(),
+        Err(CheckedCommitError::RevisionMismatch {
+            expected: nh.revision,
+            current: revision,
+        })
+    );
+    assert!(store.load_lot_thumbnail("NH1", 5).unwrap().is_none());
+    store
+        .save_lot_thumbnail_at_revision_checked("NH1", nh.instance_id, revision, 5, &thumb)
+        .unwrap()
+        .unwrap();
+    assert!(store.load_lot_thumbnail("NH1", 5).unwrap().is_some());
 
     // A plain checked save keeps the thumbnails it does not name.
     let nh = store.load_neighborhood("NH1").unwrap().unwrap();

@@ -12,8 +12,11 @@
 //! here, and has to bump `Saved::FORMAT` or `PROTOCOL_VERSION` (with a
 //! migration) before the constants are re-pinned.
 //!
-//! The world is built by hand, not booted, so a behaviour fix that does
-//! not touch the wire leaves these hashes alone.
+//! The world is built by hand here, not booted and not shared with other
+//! tests' fixtures, so a behaviour fix or a fixture edit elsewhere leaves
+//! these hashes alone. If they move, first find which value moved and why:
+//! a change to this file's fixture is re-pinned as is; a change to what a
+//! type serializes needs the version bump.
 
 use super::*;
 use sims_formats::inline_words::InlineWords;
@@ -70,10 +73,110 @@ fn slot(suit: &str, texture: &str, has_head: Option<bool>) -> BoundSlot {
     }
 }
 
-/// [`run_expr_world`]'s three people and one plain object, with every
-/// shape this baseline covers filled in.
+fn idle_interaction() -> Interaction {
+    Interaction {
+        join: 0,
+        uid: 0,
+        caller: 0,
+        target: 0,
+        icon: 0,
+        table_index: -1,
+        args: [0; 4],
+        priority: 0,
+        action: 0,
+        attenuation: 0.0,
+        flags: 0,
+    }
+}
+
+/// An object with `id`'s word in data 11 and nothing else set.
+fn golden_object(id: u16, guid: u32, position: [i32; 3]) -> Object {
+    let mut data = vec![0; 128];
+    data[11] = id as i16;
+    Object {
+        id,
+        guid,
+        footprint: [0; 4],
+        position,
+        unknown_short: 0,
+        attributes: vec![0; 8],
+        temps: [0; 8].into(),
+        data,
+        obsolete_word: 0,
+        stack_capacity_bytes: 0,
+        stack: Vec::new(),
+        relationship_flag: 0,
+        relationships: Vec::new(),
+        slots: Vec::new(),
+        dynamic_sprites: Vec::new(),
+        multipart: None,
+        portal: None,
+        person: None,
+        registry_word: None,
+        last_result: false,
+        removal_skips_resets: false,
+        selected: false,
+    }
+}
+
+/// [`golden_object`] with an idle person record.
+fn golden_person(id: u16, guid: u32, position: [i32; 3]) -> Object {
+    let person = Person {
+        animation_events: 0,
+        engaged: 0,
+        appearance: Default::default(),
+        accessories: Vec::new(),
+        animations: Default::default(),
+        routing_state: 0,
+        floats: [0.0; 9],
+        previous_motives: [0.0; 16],
+        motives: [0.0; 16],
+        data: vec![0; sims_sim::neighbors::PERSON_WORDS],
+        routing_frames: 0,
+        active: idle_interaction(),
+        last: idle_interaction(),
+        queue: Vec::new(),
+        object_uses: Vec::new(),
+        motive_deltas: Vec::new(),
+    };
+    Object {
+        person: Some(Box::new(person)),
+        ..golden_object(id, guid, position)
+    }
+}
+
+/// The envelope a host sends a joining peer: the snapshot plus one stamped
+/// command and one stamped focus acquire.
+fn golden_envelope(session: SessionState, snapshot: Vec<u8>) -> SnapshotEnvelope {
+    SnapshotEnvelope {
+        session,
+        redb_bytes: snapshot,
+        stamped_command_seqs: BTreeMap::from([(PlayerId(1), CommandSeq(4))]),
+        stamped_focus_acquire_seqs: BTreeMap::from([(PlayerId(2), CommandSeq(2))]),
+    }
+}
+
+/// Three people and one plain object of this file's own, with every shape
+/// this baseline covers filled in, and the program and catalog of
+/// [`run_expr_world`] (neither is written to the wire).
 fn golden_world() -> (Program, Catalog, World) {
-    let (program, catalog, mut world) = run_expr_world();
+    let (program, catalog, _) = run_expr_world();
+    let mut world = World::empty();
+    world.size = 64;
+    world.globals = vec![0; 64];
+    world.globals[GLOBAL_SELECTED] = 10;
+    world.types.insert(1, 0x1001);
+    world.types.insert(2, 0x1002);
+    world.types.insert(3, 0x1003);
+    world.types.insert(4, 0x2001);
+    let at = [160, 320, 1];
+    world.objects.insert(10, golden_person(10, 0x1001, at));
+    world.objects.insert(20, golden_person(20, 0x1002, at));
+    world.objects.insert(30, golden_person(30, 0x1003, at));
+    world.objects.insert(40, golden_object(40, 0x2001, at));
+    world.order = vec![10, 20, 30, 40];
+    world.people = vec![10, 20, 30];
+    world.objects.get_mut(&10).expect("person 10").selected = true;
 
     // Person 10: a multipart record and a frame whose words stay inline.
     let sim = world.objects.get_mut(&10).expect("person 10");
@@ -233,12 +336,7 @@ fn saved_format_18_and_coop_protocol_12_match_their_golden_bytes() {
     .expect("attach");
     let snapshot = lot.coop_snapshot_bytes().expect("snapshot");
     let coop_hash = lot.coop_world_hash();
-    let envelope = SnapshotEnvelope {
-        session: session.clone(),
-        redb_bytes: snapshot.clone(),
-        stamped_command_seqs: BTreeMap::from([(PlayerId(1), CommandSeq(4))]),
-        stamped_focus_acquire_seqs: BTreeMap::from([(PlayerId(2), CommandSeq(2))]),
-    };
+    let envelope = golden_envelope(session.clone(), snapshot.clone());
     let envelope_bytes = envelope.encode().expect("envelope");
 
     let actual = [
@@ -273,7 +371,9 @@ fn saved_format_18_and_coop_protocol_12_match_their_golden_bytes() {
         .collect();
     assert!(
         drift.is_empty(),
-        "the wire format moved; bump Saved::FORMAT or PROTOCOL_VERSION before re-pinning:\n{}",
+        "the golden wire bytes moved. Find out why before re-pinning: a change to this \
+         file's fixture is re-pinned as is, a change to what a type serializes needs a \
+         Saved::FORMAT or PROTOCOL_VERSION bump with a migration:\n{}",
         drift.join("\n")
     );
 }
@@ -326,12 +426,7 @@ fn saved_and_coop_snapshot_round_trip_byte_for_byte() {
         "the restored peer saves the host's bytes"
     );
 
-    let envelope = SnapshotEnvelope {
-        session,
-        redb_bytes: snapshot,
-        stamped_command_seqs: BTreeMap::new(),
-        stamped_focus_acquire_seqs: BTreeMap::new(),
-    };
+    let envelope = golden_envelope(session, snapshot);
     let encoded = envelope.encode().expect("envelope");
     let decoded = SnapshotEnvelope::decode(&encoded).expect("decode envelope");
     assert_eq!(decoded, envelope);

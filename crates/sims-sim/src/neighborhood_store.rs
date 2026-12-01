@@ -2777,6 +2777,40 @@ impl NeighborhoodStore {
         lot_id: u32,
         thumbnail: &StoredLotThumbnail,
     ) -> Result<std::result::Result<(), CheckedCommitError>> {
+        self.write_lot_thumbnail(id, expected_instance_id, None, lot_id, thumbnail)
+    }
+
+    /// [`Self::save_lot_thumbnail_checked`] for a picture of the lot as one
+    /// commit left it: written only while the neighborhood is still at
+    /// `expected_revision` too. A thumbnail rendered after a lot save
+    /// therefore cannot bring back a picture that a later commit (a
+    /// bulldoze, say) removed; it gets
+    /// `Ok(Err(CheckedCommitError::RevisionMismatch))` with zero writes.
+    pub fn save_lot_thumbnail_at_revision_checked(
+        &self,
+        id: &str,
+        expected_instance_id: u128,
+        expected_revision: u64,
+        lot_id: u32,
+        thumbnail: &StoredLotThumbnail,
+    ) -> Result<std::result::Result<(), CheckedCommitError>> {
+        self.write_lot_thumbnail(
+            id,
+            expected_instance_id,
+            Some(expected_revision),
+            lot_id,
+            thumbnail,
+        )
+    }
+
+    fn write_lot_thumbnail(
+        &self,
+        id: &str,
+        expected_instance_id: u128,
+        expected_revision: Option<u64>,
+        lot_id: u32,
+        thumbnail: &StoredLotThumbnail,
+    ) -> Result<std::result::Result<(), CheckedCommitError>> {
         if id.is_empty() {
             return Err(Error::Store("neighborhood id must not be empty".into()));
         }
@@ -2795,6 +2829,14 @@ impl NeighborhoodStore {
                 return Ok(Err(CheckedCommitError::InstanceMismatch {
                     expected: expected_instance_id,
                     current: current.instance_id,
+                }));
+            }
+            if let Some(expected) = expected_revision
+                && current.revision != expected
+            {
+                return Ok(Err(CheckedCommitError::RevisionMismatch {
+                    expected,
+                    current: current.revision,
                 }));
             }
             let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;

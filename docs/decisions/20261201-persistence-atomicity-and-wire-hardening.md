@@ -86,6 +86,21 @@ remove.
 `delete_lot_thumbnail_checked` stays for callers that only drop a
 picture.
 
+**A late picture cannot bring the thumbnail back.** A house save commits
+the lot first and captures the map thumbnail after. A thumbnail write
+does not bump the neighborhood revision, so a fence on the instance alone
+let a bulldoze that landed between the two be undone by a picture of the
+old house. The capture now writes through
+`save_lot_thumbnail_at_revision_checked`, fenced on the revision the save
+itself committed (`crates/sims-game/src/neighborhood/lot_saves.rs`,
+`capture_active_lot_thumbnail`). Any commit in between refuses it with
+`RevisionMismatch`, and the store is left as that commit wrote it. The
+store test pins the refusal and a write at the current revision.
+
+The store test also adds a character file and checks that the refused
+commit keeps it and the accepted one removes it with the lot and the
+thumbnail.
+
 ## 3. Emptied lot name or description (residual 13): traced, not fixable at `FORMAT` 18
 
 **What native does.** The Save Card's accept path (`0x50e28f..0x50e431`)
@@ -119,17 +134,22 @@ So in 1.91 an emptied name or description stays empty.
 - `build_lot_meta` cannot tell these apart, so it falls back to the
   description file's text.
 
-**Why it is not fixed here.** Telling the two apart needs a new field or
-an `Option` in `Saved`. That is a `Saved::FORMAT` bump with a migration,
-and this track holds `FORMAT == 18`.
+**Why it is not fixed here.** The clean fix carries "was this text
+loaded" with the text. In `Saved` that is a new field or an `Option`: a
+`Saved::FORMAT` bump with a migration, and this track holds `FORMAT == 18`.
 
-Two cheaper fixes were rejected:
+Three cheaper fixes were weighed and not taken:
 
 - Filling the text at every boot would make every older save's empty
   strings read as "emptied". That would regress existing stores.
 - A sentinel string would leak into save and co-op bytes.
-
-The pinned golden suite (section 5) would also catch either change.
+- A per-lot "text was loaded" row in REDB, committed in the same
+  transaction as the lot, keeps `Saved` as it is. But manual save slots
+  and co-op snapshots carry raw `Saved` bytes without that row. A slot
+  load or a peer restore would then read an emptied text as "never
+  loaded" again, so the same lot would show different text depending on
+  how it arrived. It is viable only if every path that moves `Saved`
+  bytes also moves the row, which is a larger change than this track.
 
 **Lot-2 test (residual 14).** The end-to-end test no longer accepts either
 branch for lot 2. It reads lot 2's built flag from the store the way
@@ -174,25 +194,31 @@ It skips the house save and the orphan cleanup `0x428687`. So a live
 community or destination lot writes back only the visiting family's
 money, never the lot.
 
-**Why it is not ported.** In the port, a lot is in one of these ranges
-with live spending only during a trip.
+**Why it is not ported.** The port reaches the selector in two ways, and
+neither is a safe place to write the family budget.
 
-- Edit-mode entry to a community lot runs with global 32 == 1, which
-  takes the full save in native too.
-- A direct save during a trip is refused: "return home first",
-  `crates/sims-game/src/neighborhood/lot_saves.rs:820`.
-- The trip carries the family's money home on its own path. On the way
-  out it records `funds_at_arrival`; on the way back it fences the
-  family's budget (`crates/sims-vm/src/travel.rs:3880`, `latest_fam.budget
-  != baseline.home_family_budget`).
+- **During a trip.** A destination lot runs with live spending. A direct
+  save there is refused ("return home first", `lot_saves.rs`), and the
+  trip carries the family's money home on its own path: it records
+  `funds_at_arrival` on the way out and fences the family's budget on the
+  way back (`crates/sims-vm/src/travel.rs`, `latest_fam.budget !=
+  baseline.home_family_budget`). Porting the branch here would write the
+  budget behind that fence and break the trip merge.
+- **The `map_edit` cheat on an edit-mode lot.** Edit-mode entry to a
+  community lot runs with global 32 == 1, which takes the full save in
+  native too. But `map_edit off` sets global 32 to 0
+  (`crates/sims-game/src/game/shell_state.rs`, `set_edit_budget`). A
+  manual save after that, with no trip, matches the selector and native
+  would take the funds-only path. On such a lot there is usually no
+  visiting family: the selected Sim `0x4e986d` returns may be none, and
+  what native then writes as "family" has not been traced. The port takes
+  the full save there. This is the one live difference, and it needs a
+  cheat.
 
-Porting `0x4f26cf`'s branch would write the family budget behind that
-fence and break the trip merge. It is unreachable in the port as it
-stands.
-
-**What would reopen it.** A port of mid-trip saving. The branch above is
-then exactly what to port, with the trip merge taught to accept the
-budget it writes.
+**What would reopen it.** A port of mid-trip saving, or a trace of
+`0x4e986d`/`0x425d69` with no selected Sim for the cheat case. The branch
+above is then exactly what to port, with the trip merge taught to accept
+the budget it writes.
 
 ## 5. End-to-end wire golden baseline
 
@@ -218,7 +244,14 @@ It pins SHA-256 digests and byte lengths of:
 - the `SnapshotEnvelope` that carries the snapshot (`PROTOCOL_VERSION` 12).
 
 The test also asserts the three version constants. A drift prints every
-moved value and says to bump the format before re-pinning.
+moved value and says to find out why first: a change to this file's
+fixture is re-pinned as is, and a change to what a type serializes needs a
+version bump with a migration.
+
+The world uses this file's own person and object builders, not a fixture
+shared with other tests, so editing another test's fixture cannot move
+these hashes. The round-trip test uses the same populated envelope (one
+stamped command, one stamped focus acquire) as the hash test.
 
 A second test round-trips each payload byte for byte:
 
@@ -226,6 +259,9 @@ A second test round-trips each payload byte for byte:
 - a second lot that restores the snapshot under its fingerprint writes the
   same snapshot, world hash and save;
 - the envelope decodes and re-encodes to the same bytes.
+
+The suite pins encodings only. Behaviour that changes what a boot puts
+into a world, such as filling empty lot text, does not show up here.
 
 A third test asserts that the world really holds every shape it claims.
 
@@ -243,7 +279,26 @@ so the baseline was not rebuilt at #614's parent.
 
 1. The emptied lot name or description (section 3) needs a `Saved` format
    bump.
-2. The community-lot funds-only save (section 4) is unreachable until
-   mid-trip saving is ported.
+2. The community-lot funds-only save (section 4) is not ported. Without
+   mid-trip saving it is reachable only through `map_edit off`, where
+   native's no-visitor behaviour is untraced.
 3. The failure notice still covers fence conflicts, which native cannot
    have. A stale picker answer now uses it too.
+4. The store test proves the outcome of one transaction (fence refused:
+   nothing changed; accepted: lot, neighborhood, character file and
+   thumbnail all changed). It cannot prove there is only one transaction:
+   the store has no fault injection between writes. The code path is one
+   `begin_write` and one `commit` in `commit_lots_neighborhood_and_characters`.
+
+## 8. Review
+
+Two cross-model review rounds.
+
+- **Round 1** found one P1: a thumbnail captured after a save could
+  recreate a thumbnail that a bulldoze in between had removed. Fixed with
+  the revision-fenced capture (section 2). Its P2 and P3 findings are
+  addressed above: the `map_edit` reach of the funds selector (section 4),
+  the REDB-row alternative for emptied text (section 3), the
+  character-file check and the single-transaction residual (section 2,
+  residual 4), and the golden suite's own fixture, drift message and
+  shared envelope (section 5).
