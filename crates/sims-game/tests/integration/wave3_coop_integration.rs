@@ -110,6 +110,17 @@ fn find_open_ground_tile(game: &Game) -> [i16; 2] {
     [16, 16]
 }
 
+/// The centre of the panel's funds box, which opens the Budget dialog.
+fn funds_box(game: &Game) -> [i32; 2] {
+    let rect = game
+        .panel()
+        .iter()
+        .find(|item| item.command == Some(sims_ui::command::Command::OpenBudget))
+        .expect("the funds box")
+        .rect;
+    [rect.x + rect.width / 2, rect.y + rect.height / 2]
+}
+
 fn pump_memory_pair(mesh: &MemoryMesh, host: &mut Game, peer: &mut Game, schedule_host_tick: bool) {
     let _ = mesh.step_n(4);
     host.coop_pump(schedule_host_tick, true)
@@ -159,6 +170,13 @@ fn memory_mesh_two_games_full_lockstep_convergence_and_hud() {
     let peer_tx = mesh.add_node("mem://peer");
     let manifest = ManifestDigest([0x5A; 32]);
 
+    // The Budget dialog holds the lot, which a shared lot cannot do: one
+    // open in single player closes when hosting starts.
+    let funds = funds_box(&host);
+    host.press(funds);
+    host.release(funds);
+    assert!(host.budget_open());
+
     host.coop_start_host_with_transport(
         CoopTransport::memory(host_tx),
         manifest,
@@ -174,6 +192,7 @@ fn memory_mesh_two_games_full_lockstep_convergence_and_hud() {
     )
     .expect("host start");
     assert!(host.coop_is_host());
+    assert!(!host.budget_open());
     assert!(
         host.lot().ticks() >= 1,
         "prime tick should advance host to tick 1"
@@ -205,6 +224,22 @@ fn memory_mesh_two_games_full_lockstep_convergence_and_hud() {
         peer.lot().coop_world_hash(),
         "host and peer world hashes must match immediately after SCOP v2 snapshot sync"
     );
+
+    // In co-op the funds box opens no Budget dialog on either player, and
+    // the shared lot runs on.
+    for game in [&mut host, &mut peer] {
+        game.render();
+        let funds = funds_box(game);
+        game.press(funds);
+        game.release(funds);
+        assert!(!game.budget_open());
+    }
+    let ticks = host.lot().ticks();
+    for _ in 0..4 {
+        pump_memory_pair(&mesh, &mut host, &mut peer, true);
+    }
+    assert!(host.lot().ticks() > ticks);
+    assert_eq!(host.lot().coop_world_hash(), peer.lot().coop_world_hash());
 
     // 1. Concurrent per-player Sim selection: Host picks sim_host, Peer picks sim_peer.
     host.select(sim_host);

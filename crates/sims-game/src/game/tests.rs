@@ -5914,6 +5914,13 @@ fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_moda
     assert!(game.budget_enabled());
     let hash = game.lot.world().hash();
 
+    // A Buy or Build drag that still holds the pointer keeps it shut:
+    // ending the drag would change the lot.
+    game.buy_dragging = Some([10, 10]);
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert_eq!(game.buy_dragging, Some([10, 10]));
+    game.buy_dragging = None;
+
     // Another modal in front keeps it shut; once that closes, it opens,
     // and a second open while it is up does nothing.
     game.command(Command::OpenHelp, None);
@@ -6025,12 +6032,21 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
             status: 1,
         });
     });
+    // On the frame the dialog shows, not one later.
     game.render();
     assert!(game.hud.shows_anchored_dialog());
     assert_eq!(game.event_icon_rect(), None);
-    game.render();
-    assert_eq!(game.event_icon_rect(), None);
     assert_ne!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
+    assert!(!game.event_icon_takes(icon));
+
+    // Its dialog gone and the owner the same, the icon is back, drawn and
+    // taking presses on the same frame.
+    patch_world(&mut game, |world| world.dialogs.records.clear());
+    game.render();
+    assert!(!game.hud.shows_anchored_dialog());
+    assert_eq!(game.event_icon_rect(), Some(home));
+    assert!(game.event_icon_takes(icon));
+    assert_eq!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
 
     // With no owner the icon is gone and the frame is as before.
     patch_world(&mut game, |world| {

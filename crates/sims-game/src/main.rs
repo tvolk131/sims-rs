@@ -2105,9 +2105,16 @@ impl App {
             }
             (MouseButton::Right, ElementState::Pressed) => {
                 let reconciled = self.reconcile_camera_drag();
+                // The event owner's icon takes every press (0x4ffefa), the
+                // right button's too: no camera drag starts on it.
                 if self.drag.is_none()
                     && self.camera_drag_allowed()
-                    && let Some(pos) = self.live_point_in(window_size).and(self.cursor)
+                    && let Some(point) = self.live_point_in(window_size)
+                    && !self
+                        .session
+                        .game()
+                        .is_some_and(|game| game.event_icon_takes(point))
+                    && let Some(pos) = self.cursor
                 {
                     self.drag = Some(pos);
                     let started = self

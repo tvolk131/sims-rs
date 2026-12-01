@@ -575,15 +575,6 @@ impl Game {
             self.prev_dynamic_rects = cur_dynamic_rects;
             return;
         }
-        // The event owner's icon, a child of the lot view (0x4d0759): over
-        // the lot, under the panel and the dialogs. Its rectangle goes back
-        // to the cached lot on the next frame like a person's.
-        let event_icon = self.draw_event_icon();
-        if let Some(rect) = event_icon {
-            let drawn = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
-            cur_dynamic_rects.push(drawn);
-            cur_restore_full_rects.push(drawn);
-        }
         if self.coop.is_active() {
             self.draw_coop_remote_indicators(viewport);
             self.draw_coop_buy_preview(viewport);
@@ -675,6 +666,19 @@ impl Game {
                 }
             }
         }
+        // The event owner's icon, a child of the lot view (0x4d0759): over
+        // what the view drew (the lot, the pie's shade and head), under the
+        // panel and the dialogs. It is drawn after this frame's dialog is
+        // read, so an anchored one hides it on the frame it shows. Its
+        // rectangle goes back to the cached lot on the next frame like a
+        // person's.
+        let event_icon = self.draw_event_icon();
+        if let Some(rect) = event_icon {
+            let drawn = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+            cur_dynamic_rects.push(drawn);
+            cur_restore_full_rects.push(drawn);
+        }
+        let world = self.lot.world();
         let was_ui_animating = self.ui_animating_prev;
         let blink_changed = self.hud.sync_clock_blink(world, self.clock_us);
         self.hud.sync_character_names(self.lot.character_names());

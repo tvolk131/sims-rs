@@ -75,6 +75,8 @@ const MARGINS: [i32; 2] = [40, 100];
 const BUTTON_CELL: [i32; 2] = [217, 52];
 /// A row's height without its font.
 const FALLBACK_LINE: i32 = 16;
+/// The largest origin or margin coordinate read from the table.
+const MAX_POINT: i32 = 4096;
 /// A column whose value is below 0 draws in `[0x6f2aac]`, RGB(209, 0, 0)
 /// made at `0x4ff419..0x4ff42e`.
 pub const NEGATIVE: [u8; 3] = rgb565(0xd000);
@@ -182,9 +184,13 @@ impl Strings {
         }
     }
 
-    /// A `(x;y)` point (strings 0 and 1), or `default`.
+    /// A `(x;y)` point (strings 0 and 1), or `default`. Coordinates past
+    /// any window ([`MAX_POINT`]) are taken as unreadable, so the layout's
+    /// sums cannot overflow.
     fn point(&self, index: usize, default: [i32; 2]) -> [i32; 2] {
-        parse_point(self.get(index)).unwrap_or(default)
+        parse_point(self.get(index))
+            .filter(|point| point.iter().all(|n| (0..=MAX_POINT).contains(n)))
+            .unwrap_or(default)
     }
 }
 
@@ -674,6 +680,14 @@ mod tests {
         assert_eq!(fill("none", "x"), "none");
         let missing = Strings::default();
         assert_eq!(missing.point(0, ORIGIN), ORIGIN);
+        let wild = Strings::from_entries(vec![
+            "(40;2147483647)".into(),
+            "(-1;5)".into(),
+            "(4096;0)".into(),
+        ]);
+        assert_eq!(wild.point(0, ORIGIN), ORIGIN);
+        assert_eq!(wild.point(1, MARGINS), MARGINS);
+        assert_eq!(wild.point(2, ORIGIN), [4096, 0]);
         assert_eq!(missing.get(99), "");
         assert_eq!(missing.ok(), "OK");
     }

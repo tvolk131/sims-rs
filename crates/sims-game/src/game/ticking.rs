@@ -399,6 +399,7 @@ impl Game {
     ) -> (u32, bool) {
         self.clock_us = self.clock_us.saturating_add(clock_elapsed_us);
         self.hud.set_clock_us(self.clock_us);
+        self.close_budget_for_coop();
         self.sync_do_modal();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)

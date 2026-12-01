@@ -86,7 +86,7 @@ impl Game {
 
     /// Whether the icon takes a press at `point`: both its mouse handlers
     /// return 1 (0x4ffefa, 0x525be1), so it never reaches the lot.
-    pub(super) fn event_icon_takes(&self, point: [i32; 2]) -> bool {
+    pub fn event_icon_takes(&self, point: [i32; 2]) -> bool {
         self.event_icon_rect()
             .is_some_and(|rect| rect.contains(point[0], point[1]))
     }

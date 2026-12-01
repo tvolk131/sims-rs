@@ -38,6 +38,11 @@ The port fires panel buttons on the press, so the dialog opens on the press; the
 - the pause button reads held;
 - presses behind it, the wheel and other keys are swallowed.
 
+Two cases where it stays shut:
+
+- **Co-op.** It never opens in co-op, starting or running. A shared lot runs on for every player, so the dialog would show a held pause button over a running lot and figures going stale. One already open closes when co-op starts, and on a co-op snapshot restore.
+- **A held drag.** It does not open while a Buy or Build drag still holds the pointer, after a missed release, because ending that drag would change the lot.
+
 ## Decision 2: layout and content come from `STR#` 146 and the dialog's row table
 
 **Rows.** The dialog has 20 rows (`dlg+0xdc+4*i`). Each has an indent, `[0,0,0,1,1,0,0,1,1,1,1,2,2,1,0,0,0,0,0,0]`, and a font size, `[16,10,12,10,10,10,12,10,10,10,10,9,9,10,10,12,12,10,10,10]`.
@@ -83,10 +88,10 @@ A missing string falls back to US English, then to empty. A missing caption read
 
 The port:
 
-- draws the icon over the lot and under the panel and dialogs, while `World::event_owner != 0` and no anchored dialog is shown;
+- draws the icon over what the lot view drew (the lot, and the pie menu's shade and head) and under the panel and dialogs, while `World::event_owner != 0` and no anchored dialog is shown. It is drawn after the frame's dialog is read, so the frame an anchored dialog shows on already hides the icon;
 - reloads the bitmap when the owner's ID or type changes, which covers both signals: a new owner, or a new lot;
 - keeps the grid for the game's life;
-- swallows presses on the icon before they reach the lot;
+- swallows presses on the icon before they reach the lot, and starts no right-button camera drag on it;
 - adds its rectangle to the cached-lot restore rectangles, so a hidden icon leaves nothing behind;
 - leaves the icon out of camera photos.
 
@@ -99,6 +104,7 @@ The icon is shown only while an event owner exists. All 28 ratchet scenes run wi
 - **Budget days.** Missing budget days read as 0.
 - **Open-pack strings.** The open pack has no `STR#` 146, so its labels are empty and its caption is "OK".
 - **Budget opening.** The dialog opens on the press, not the click (Decision 1).
+- **Budget in co-op.** The dialog is not available in co-op (Decision 1). Showing it there needs a non-holding variant.
 - **Icon press.** The original runs the owner's tree named for showing its situation (`0x444c73` → `0x452bed`), synchronously on the owner's thread. That needs a synchronous tree run in `sims-vm` that can ask dialogs, and a co-op command, which would change `PROTOCOL_VERSION`. A press is swallowed and does nothing.
 - **Icon zoom.** The outline zoom (states 1–6, linear on the wall clock) is not drawn, and its duration is in a protection trap at `0x4ffabc`. Anchored dialogs appear and close at once, and the icon hides while one is shown.
 - **Icon hover.** Moving the pointer over the icon still updates the lot's hover. The original's icon takes the moves, with cursor-map entry 0.

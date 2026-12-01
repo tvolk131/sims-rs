@@ -19,8 +19,22 @@ impl Game {
     /// Whether the original's panel would open the dialog now
     /// (`0x53a757..0x53a77e`): global 32 (the edit budget) is 0 and the lot
     /// is residential (`0x40745f`).
+    ///
+    /// Never in co-op: the original's dialog holds the lot (`0x4d3d98(1)`),
+    /// and a shared lot runs on for every player, so the dialog would show
+    /// a held pause button over a running lot and stale figures.
     pub(super) fn budget_enabled(&self) -> bool {
-        self.lot.residential() && self.lot.world().globals.get(32).copied().unwrap_or(0) == 0
+        !self.coop.is_active_or_starting()
+            && self.lot.residential()
+            && self.lot.world().globals.get(32).copied().unwrap_or(0) == 0
+    }
+
+    /// Closes the dialog once co-op is starting or running
+    /// ([`Game::budget_enabled`]).
+    pub(super) fn close_budget_for_coop(&mut self) {
+        if self.budget_dialog.is_some() && self.coop.is_active_or_starting() {
+            let _ = self.close_budget();
+        }
     }
 
     /// `0x53a757..0x53a897`: sounds `UI_whoosh`, builds the dialog from the
@@ -29,7 +43,14 @@ impl Game {
     /// the original would not open it ([`Game::budget_enabled`]), or while
     /// another modal is open.
     pub(super) fn open_budget(&mut self) -> Outcome {
-        if self.has_dialog() || self.coop_lobby.is_open() || !self.budget_enabled() {
+        // A Buy or Build drag that still holds the pointer (its release
+        // missed) is left alone: ending it here would change the lot.
+        if self.has_dialog()
+            || self.coop_lobby.is_open()
+            || !self.budget_enabled()
+            || self.buy_dragging.is_some()
+            || self.build_drag.is_some()
+        {
             return Outcome::default();
         }
         self.ensure_budget_assets();
