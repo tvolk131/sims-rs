@@ -49,9 +49,6 @@ use sims_ui::album::{
     AlbumCommand, AlbumEntry, AlbumKey, AlbumSnapshot, AlbumStrings, PhotoAlbumDialog, PhotoId,
 };
 use sims_ui::art::Art;
-use sims_ui::book::{
-    BookCommand, BookEntry, BookPage, BookStrings, ReferenceBookDialog, ReferenceBookSnapshot,
-};
 use sims_ui::command::Command;
 use sims_ui::coop::{CoopCommand, CoopLobbyDialog, CoopSnapshot, LobbyTab};
 use sims_ui::dialog::{self, DialogFadeState, DialogState, FrameStyle, Labels, Message};
@@ -691,10 +688,8 @@ pub struct NeighborhoodShell {
     import_picker_strings: ShopStrings,
     import_caf_ctx: Option<CafContext>,
     import_rng_seed: u32,
-    // Neighborhood Credits/About paginated reference modal (`OpenCredits`).
-    credits_dialog: ReferenceBookDialog,
-    credits_snapshot: Option<ReferenceBookSnapshot>,
-    book_strings: BookStrings,
+    // The Credits screen (`OpenCredits`), while it runs.
+    credits: Option<sims_ui::credits::CreditsRoll>,
     note: Option<String>,
 
     // Pending sound inputs to be drained by the host.

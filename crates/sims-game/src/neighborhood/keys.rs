@@ -59,7 +59,8 @@ impl NeighborhoodShell {
             }
             return ShellOutcome::redraw();
         }
-        if self.credits_dialog.is_open() {
+        if self.credits.is_some() {
+            // Escape and Enter close the Credits screen (`0x50bcbe`).
             self.close_credits_modal();
             return ShellOutcome::redraw();
         }
@@ -207,13 +208,9 @@ impl NeighborhoodShell {
     }
 
     pub fn key_left(&mut self) -> ShellOutcome {
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            return ShellOutcome {
-                redraw: self.credits_dialog.prev_page(snapshot).is_some(),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.travel_dialog_state.is_some() {
             return ShellOutcome {
@@ -244,13 +241,9 @@ impl NeighborhoodShell {
     }
 
     pub fn key_right(&mut self) -> ShellOutcome {
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            return ShellOutcome {
-                redraw: self.credits_dialog.next_page(snapshot).is_some(),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.travel_dialog_state.is_some() {
             return ShellOutcome {
@@ -297,19 +290,9 @@ impl NeighborhoodShell {
                 ..ShellOutcome::default()
             };
         }
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            let frame_size = self.frame_size_u32();
-            return ShellOutcome {
-                redraw: self.credits_dialog.scroll_vertical(
-                    -3,
-                    frame_size,
-                    snapshot,
-                    &self.save_manager_art,
-                ),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.album_dialog.is_open() {
             return self.send_album_key(AlbumKey::Up);
@@ -348,19 +331,9 @@ impl NeighborhoodShell {
                 ..ShellOutcome::default()
             };
         }
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            let frame_size = self.frame_size_u32();
-            return ShellOutcome {
-                redraw: self.credits_dialog.scroll_vertical(
-                    3,
-                    frame_size,
-                    snapshot,
-                    &self.save_manager_art,
-                ),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.album_dialog.is_open() {
             return self.send_album_key(AlbumKey::Down);
@@ -438,13 +411,9 @@ impl NeighborhoodShell {
     }
 
     pub fn key_page_up(&mut self) -> ShellOutcome {
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            return ShellOutcome {
-                redraw: self.credits_dialog.prev_page(snapshot).is_some(),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.album_dialog.is_open() {
             return self.send_album_key(AlbumKey::PageUp);
@@ -461,13 +430,9 @@ impl NeighborhoodShell {
     }
 
     pub fn key_page_down(&mut self) -> ShellOutcome {
-        if self.credits_dialog.is_open()
-            && let Some(snapshot) = &self.credits_snapshot
-        {
-            return ShellOutcome {
-                redraw: self.credits_dialog.next_page(snapshot).is_some(),
-                ..ShellOutcome::default()
-            };
+        if self.credits.is_some() {
+            // The Credits screen reads no other keys (`0x50bcbe`).
+            return ShellOutcome::default();
         }
         if self.album_dialog.is_open() {
             return self.send_album_key(AlbumKey::PageDown);
@@ -511,7 +476,8 @@ impl NeighborhoodShell {
                 None => ShellOutcome::default(),
             };
         }
-        if self.credits_dialog.is_open() {
+        if self.credits.is_some() {
+            // Escape and Enter close the Credits screen (`0x50bcbe`).
             self.close_credits_modal();
             return ShellOutcome::redraw();
         }

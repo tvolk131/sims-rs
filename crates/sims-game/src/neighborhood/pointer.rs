@@ -20,12 +20,8 @@ impl NeighborhoodShell {
             }
             return true;
         }
-        if self.credits_dialog.is_open() {
-            if let Some(snapshot) = &self.credits_snapshot {
-                self.credits_dialog
-                    .pointer_move(frame_size, snapshot, point[0], point[1]);
-            }
-            return true;
+        if let Some(credits) = &mut self.credits {
+            return credits.hover(Some(point));
         }
         if self.coop_lobby.is_open() {
             let snap = self.shell_coop_snapshot();
@@ -119,12 +115,15 @@ impl NeighborhoodShell {
 
     pub fn leave(&mut self) -> bool {
         self.pointer = None;
+        if let Some(credits) = &mut self.credits {
+            credits.hover(None);
+        }
         if self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open()
+            || self.credits.is_some()
         {
             return true;
         }
@@ -188,26 +187,8 @@ impl NeighborhoodShell {
             }
             return false;
         }
-        if self.credits_dialog.is_open() {
-            let delta = if delta_y > 0.0 {
-                -1
-            } else if delta_y < 0.0 {
-                1
-            } else {
-                return false;
-            };
-            let frame_size = self.frame_size_u32();
-            if let Some(snapshot) = &self.credits_snapshot {
-                if self.credits_dialog.scroll_vertical(
-                    delta * 3,
-                    frame_size,
-                    snapshot,
-                    &self.save_manager_art,
-                ) {
-                    return true;
-                }
-                return self.credits_dialog.scroll(delta, snapshot).is_some();
-            }
+        if self.credits.is_some() {
+            // The Credits screen takes the wheel and does nothing with it.
             return false;
         }
         if self.album_notice_open() {
@@ -297,17 +278,23 @@ impl NeighborhoodShell {
             }
             return ShellOutcome::default();
         }
-        if self.credits_dialog.is_open() {
-            if let Some(snapshot) = &self.credits_snapshot {
-                let changed = self
-                    .credits_dialog
-                    .pointer_down(frame_size, snapshot, point[0], point[1]);
-                return ShellOutcome {
-                    redraw: changed,
-                    ..ShellOutcome::default()
-                };
+        if let Some(credits) = &mut self.credits {
+            // Only the OK button takes a press, with the interface click
+            // (`0x5e4855`); the rest of the screen does nothing.
+            let redraw = credits.press(point);
+            if credits.take_click() {
+                self.audio_queue
+                    .push(Input::Events(vec![crate::sound::event(
+                        sims_vm::SoundEvent::Play {
+                            object: crate::hud::INTERFACE,
+                            name: crate::hud::CLICK.into(),
+                        },
+                    )]));
             }
-            return ShellOutcome::default();
+            return ShellOutcome {
+                redraw,
+                ..ShellOutcome::default()
+            };
         }
         if let Some(td_state) = &self.travel_dialog_state {
             let layout = TravelDialogLayout::compute(frame_size[0], frame_size[1]);
@@ -460,7 +447,7 @@ impl NeighborhoodShell {
         self.pointer = Some(point);
         if self.save_manager.is_open()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open()
+            || self.credits.is_some()
             || self.dialog.is_some()
             || !matches!(self.screen, ActiveScreen::FamilyBin)
         {
@@ -519,29 +506,12 @@ impl NeighborhoodShell {
                 None => ShellOutcome::redraw(),
             };
         }
-        if self.credits_dialog.is_open() {
-            let cmd = self.credits_snapshot.as_ref().and_then(|snap| {
-                self.credits_dialog
-                    .pointer_up(frame_size, snap, point[0], point[1])
-            });
-            return match cmd {
-                Some(BookCommand::Close) => {
-                    self.close_credits_modal();
-                    ShellOutcome::redraw()
-                }
-                Some(BookCommand::ScrollLines(delta)) => {
-                    if let Some(snap) = &self.credits_snapshot {
-                        let _ = self.credits_dialog.scroll_vertical(
-                            delta,
-                            frame_size,
-                            snap,
-                            &self.save_manager_art,
-                        );
-                    }
-                    ShellOutcome::redraw()
-                }
-                Some(BookCommand::PageChanged(_)) | None => ShellOutcome::redraw(),
-            };
+        if let Some(credits) = &mut self.credits {
+            // OK closes the screen as its button event does (`0x50bc93`).
+            if credits.release(Some(point)) {
+                self.close_credits_modal();
+            }
+            return ShellOutcome::redraw();
         }
         if let Some(td_state) = self.travel_dialog_state.clone() {
             let layout = TravelDialogLayout::compute(frame_size[0], frame_size[1]);
@@ -668,11 +638,14 @@ impl NeighborhoodShell {
     }
 
     pub fn release_outside(&mut self) -> ShellOutcome {
+        if let Some(credits) = &mut self.credits {
+            credits.release(None);
+        }
         if self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open()
+            || self.credits.is_some()
         {
             return ShellOutcome::redraw();
         }

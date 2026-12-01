@@ -1225,7 +1225,7 @@ fn magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_mus
     shell.render();
     shell.take_audio_inputs();
     shell.handle_travel_command(TravelCommand::OpenCredits);
-    assert!(shell.credits_dialog().is_open());
+    assert!(shell.credits_open());
     assert!(
         shell
             .take_audio_inputs()
@@ -1233,7 +1233,7 @@ fn magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_mus
         "Magic Town credits play music_magictown_credits"
     );
     shell.escape();
-    assert!(!shell.credits_dialog().is_open());
+    assert!(!shell.credits_open());
     assert_eq!(
         shell.take_audio_inputs().last(),
         Some(&Input::MusicMode(MusicMode::MagicTown)),
@@ -1243,7 +1243,7 @@ fn magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_mus
     shell.handle_travel_command(TravelCommand::OpenCredits);
     shell.take_audio_inputs();
     shell.close_credits_modal();
-    assert!(!shell.credits_dialog().is_open());
+    assert!(!shell.credits_open());
     assert_eq!(
         shell.take_audio_inputs(),
         vec![Input::MusicMode(MusicMode::MagicTown)],
@@ -1252,6 +1252,172 @@ fn magic_town_bar_is_native_through_the_shell_with_move_in_latch_and_credits_mus
     // Closing when nothing is open changes no music.
     shell.close_credits_modal();
     assert!(shell.take_audio_inputs().is_empty());
+
+    drop(shell);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// The Credits screen (vtable `0x66af1c`) through the shell, from the
+/// install's own `GameData/Credits.iff`: the lines start 750 ms apart after
+/// a 1 s lead, fade in at the bottom row, rise and fade out at the top row,
+/// and the window closes itself after the last one (`0x50bbfd`). Escape,
+/// Enter (`0x50bcbe`) and the OK button (`0x50bc93`) close it early. Every
+/// close restores the map's music. No credit text is read by the test.
+#[test]
+fn credits_roll_rises_from_the_install_and_closes_by_key_button_and_end() {
+    use sims_ui::credits::{self, Phase};
+    use sims_ui::travel::TravelCommand;
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping credits roll shell test");
+        return;
+    };
+    let (tmp_dir, saves_path) = temp_redb("credits-roll");
+    let mut shell = NeighborhoodShell::open(
+        PathBuf::from(root),
+        saves_path,
+        1,
+        true,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("NeighborhoodShell opens");
+    shell.resize([800, 600]);
+    shell.leave();
+    shell.render();
+    let map = shell.canvas().color.clone();
+    let tick = |shell: &mut NeighborhoodShell, ms: u64| {
+        for _ in 0..ms / credits::FRAME_MS {
+            shell.tick_shell(credits::FRAME_MS * 1_000);
+        }
+    };
+    let open = |shell: &mut NeighborhoodShell| {
+        shell.take_audio_inputs();
+        shell.handle_travel_command(TravelCommand::OpenCredits);
+        assert!(shell.credits_open());
+        assert_eq!(
+            shell.take_audio_inputs().first(),
+            Some(&Input::MusicMode(MusicMode::Credits)),
+            "the credits play their own music"
+        );
+    };
+    let closed_with_map_music = |shell: &mut NeighborhoodShell, how: &str| {
+        assert!(!shell.credits_open(), "{how} closes the credits");
+        assert_eq!(
+            shell.take_audio_inputs().last(),
+            Some(&Input::MusicMode(MusicMode::Neighborhood)),
+            "{how} restores the map's music"
+        );
+    };
+
+    // The lines, read now from the install.
+    open(&mut shell);
+    let roll = shell.credits().expect("credits");
+    let layout = roll.layout();
+    let lines = roll.lines().to_vec();
+    assert!(lines.len() > 20, "Credits.iff gives many lines");
+    let first = lines[0].start;
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(line.phase, Phase::Waiting);
+        assert_eq!(line.start, first + i as u64 * credits::LINE_MS);
+        if line.text.is_empty() {
+            assert_eq!(line.rect.width, 0);
+        } else {
+            assert!(line.rect.width > 0 && line.rect.height > 0);
+            assert_eq!(line.rect.y, layout.bottom.y);
+            assert_eq!(
+                line.rect.x,
+                layout.bottom.x + (layout.bottom.width - line.rect.width) / 2,
+                "lines are centred in the bottom row"
+            );
+        }
+    }
+    assert!(lines.iter().any(|line| !line.text.is_empty()));
+
+    // Nothing shows during the lead, but the window covers the map.
+    tick(&mut shell, 600);
+    assert!(
+        shell
+            .credits()
+            .unwrap()
+            .lines()
+            .iter()
+            .all(|line| line.phase == Phase::Waiting)
+    );
+    shell.render();
+    let empty = shell.canvas().color.clone();
+    let covered = map.iter().zip(&empty).filter(|(a, b)| a != b).count();
+    assert!(covered > 400_000, "the window covers the map ({covered})");
+
+    // The first line fades in, then rises.
+    tick(&mut shell, credits::LEAD_MS - 600 + 60);
+    assert_eq!(shell.credits().unwrap().lines()[0].phase, Phase::FadingIn);
+    tick(&mut shell, credits::FADE_MS + 60);
+    assert_eq!(shell.credits().unwrap().lines()[0].phase, Phase::Rising);
+    tick(&mut shell, 2_000);
+    let roll = shell.credits().unwrap();
+    let line = roll
+        .lines()
+        .iter()
+        .find(|line| !line.text.is_empty() && line.phase == Phase::Rising)
+        .expect("a rising line");
+    assert!(line.rect.y < layout.bottom.y && line.rect.y > layout.top.y);
+    shell.render();
+    let rising = shell.canvas().color.clone();
+    assert_ne!(rising, empty, "rising lines are drawn");
+
+    // Following the window's size.
+    shell.resize([1024, 768]);
+    shell.tick_shell(credits::FRAME_MS * 1_000);
+    let roll = shell.credits().unwrap();
+    assert_eq!(roll.size(), [1024, 768]);
+    assert_eq!(roll.layout().bottom.y, 768 - 200);
+    shell.resize([800, 600]);
+    shell.tick_shell(credits::FRAME_MS * 1_000);
+
+    // Escape and Enter close it.
+    shell.escape();
+    closed_with_map_music(&mut shell, "Escape");
+    open(&mut shell);
+    shell.key_enter();
+    closed_with_map_music(&mut shell, "Enter");
+
+    // The OK button closes it on release over it; a press elsewhere or a
+    // release off it does not.
+    open(&mut shell);
+    let button = shell.credits().unwrap().layout().button;
+    let ok = [button.x + button.width / 2, button.y + button.height / 2];
+    shell.press([20, 20]);
+    shell.release([20, 20]);
+    assert!(shell.credits_open(), "a click off the button is ignored");
+    shell.press(ok);
+    shell.release([20, 20]);
+    assert!(shell.credits_open(), "a release off the button is ignored");
+    shell.hover(ok);
+    shell.press(ok);
+    assert!(shell.credits_open(), "the button acts on release");
+    shell.release(ok);
+    closed_with_map_music(&mut shell, "OK");
+
+    // Left alone, it closes itself once the last line has faded out at the
+    // top row: 400 ms of fade in, the rise from row to row at 0.035 px/ms,
+    // then 400 ms of fade out.
+    open(&mut shell);
+    let roll = shell.credits().unwrap();
+    let start = roll.lines()[0].start - credits::LEAD_MS;
+    let last = roll.lines().last().unwrap().start - start;
+    let rise_ms = (f64::from(layout.bottom.y - layout.top.y) / 0.035) as u64;
+    let expected = last + credits::FADE_MS + rise_ms + credits::FADE_MS;
+    let mut elapsed = 0;
+    while shell.credits_open() {
+        assert!(elapsed < expected + 2_000, "the credits never end");
+        shell.tick_shell(credits::FRAME_MS * 1_000);
+        elapsed += credits::FRAME_MS;
+    }
+    assert!(
+        elapsed.abs_diff(expected) <= 200,
+        "the credits end {elapsed} ms after opening, expected about {expected}"
+    );
+    closed_with_map_music(&mut shell, "the end");
 
     drop(shell);
     let _ = std::fs::remove_dir_all(&tmp_dir);

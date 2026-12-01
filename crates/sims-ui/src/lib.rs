@@ -40,6 +40,7 @@ pub mod camera;
 pub mod cheat_console;
 pub mod command;
 pub mod coop;
+pub mod credits;
 pub mod currency;
 pub mod dialog;
 pub mod dialog_timer;

@@ -714,64 +714,59 @@ impl NeighborhoodShell {
         Ok(created)
     }
 
-    /// Opens the native paginated Credits/About modal loaded from
-    /// `GameData/Credits.iff` (with fallback to `GameData/UIText.iff` `STR# 163`).
+    /// Opens the Credits screen (the map logo's window, vtable
+    /// `0x66af1c`): the credit lines of the install's `GameData/Credits.iff`
+    /// for the installed packs, read now as the original's `Init` reads
+    /// them (`0x50afc0`), over the whole map window.
     pub fn open_credits_modal(&mut self) {
-        let title = self
-            .chrome_strings
-            .bar
-            .get(sims_ui::neighborhood::BarButton::Credits.tooltip_index())
-            .filter(|s| !s.trim().is_empty())
-            .cloned()
-            .unwrap_or_else(|| "Credits".into());
-        let mut pages =
-            sims_ui::book::load_credits_pages(&self.install, US_ENGLISH).unwrap_or_default();
-        if pages.is_empty() {
-            pages.push(BookPage {
-                heading: None,
-                category: None,
-                entries: vec![BookEntry {
-                    title: title.clone(),
-                    subtitle: None,
-                    body: "Credits data is unavailable in this install.".into(),
-                    badges: Vec::new(),
-                    highlight: false,
-                }],
-            });
-        }
+        let lines =
+            sims_ui::credits::load_lines(&self.install, US_ENGLISH, self.install.expansions.0)
+                .unwrap_or_default();
         self.clear_hover_state();
-        self.credits_snapshot = Some(ReferenceBookSnapshot {
-            title,
-            subtitle: None,
-            held_summary: Vec::new(),
-            pages,
-            use_magic_book_chrome: false,
-        });
-        self.credits_dialog.open();
+        let ok = self.dialogs.ok();
+        let font = self.save_manager_art.font(sims_ui::credits::FONT);
+        let mut credits =
+            sims_ui::credits::CreditsRoll::new(lines, self.size, self.now_ms(), font, &ok);
+        credits.hover(self.pointer);
+        self.credits = Some(credits);
     }
 
-    /// Closes the credits book and, when it was open over a map, restores
+    /// One frame of the Credits screen: it closes itself once its last
+    /// line has faded out (`0x50bbfd`).
+    pub(super) fn advance_credits(&mut self) {
+        let now = self.now_ms();
+        let Some(credits) = &mut self.credits else {
+            return;
+        };
+        if credits.size() != self.size {
+            let font = self.save_manager_art.font(sims_ui::credits::FONT);
+            credits.resize(self.size, font);
+        }
+        credits.advance(now);
+        if credits.finished() {
+            self.close_credits_modal();
+        }
+    }
+
+    /// Closes the Credits screen and, when it was open over a map, restores
     /// the map's music, as every native close path does (`station_dtnhood`
     /// `0x54b879`, `station_superstar` `0x565bf8`, `station_vacation`
     /// `0x56a5ad`, `music_magictown` `0x552fc5`, `bkground_nhood1`
     /// `0x5593ff`).
     pub fn close_credits_modal(&mut self) {
-        if !self.credits_dialog.is_open() {
-            self.drop_credits_modal();
+        if self.credits.take().is_none() {
             return;
         }
-        self.drop_credits_modal();
         if matches!(self.screen, ActiveScreen::Neighborhood) {
             self.audio_queue
                 .push(Input::MusicMode(music_mode_for_kind(self.kind)));
         }
     }
 
-    /// Discards the credits book without touching the music, for resets
+    /// Discards the Credits screen without touching the music, for resets
     /// whose caller sets the music itself (entering a map, switching maps).
     pub(super) fn drop_credits_modal(&mut self) {
-        self.credits_dialog.close();
-        self.credits_snapshot = None;
+        self.credits = None;
     }
 
     // =========================================================================

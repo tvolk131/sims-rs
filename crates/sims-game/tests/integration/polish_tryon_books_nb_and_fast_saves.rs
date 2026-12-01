@@ -828,23 +828,16 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
             .any(|e| e.name == "ImportedTest")
     );
 
-    // 3. OpenCredits: opens paginated Credits/About modal from `GameData/Credits.iff`.
+    // 3. OpenCredits: opens the credits roll read from `GameData/Credits.iff`.
     click_top_bar_button(&mut shell, BarButton::Credits);
-    assert!(shell.credits_open(), "Credits button opens paginated modal");
-    let credits_pages = shell
-        .credits_snapshot()
-        .expect("credits snapshot")
-        .pages
-        .len();
     assert!(
-        credits_pages >= 5,
-        "Credits.iff should produce multiple pages"
+        shell.credits_open(),
+        "Credits button opens the credits roll"
     );
-    assert_eq!(shell.credits_dialog().page(), 0);
-    shell.key_right();
-    assert_eq!(shell.credits_dialog().page(), 1);
-    shell.key_left();
-    assert_eq!(shell.credits_dialog().page(), 0);
+    assert!(
+        shell.credits().expect("credits").lines().len() > 20,
+        "Credits.iff should give many credit lines"
+    );
     shell.render();
     shell.escape();
     assert!(!shell.credits_open());
