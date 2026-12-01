@@ -2804,6 +2804,15 @@ impl Hud {
             }
     }
 
+    /// Whether the simulation dialog shown is anchored: its caller owns
+    /// interface events ([`dialog::Presentation::anchored`]), and the
+    /// event owner's icon gives way to it (0x436d71).
+    pub fn shows_anchored_dialog(&self) -> bool {
+        self.message
+            .as_ref()
+            .is_some_and(|(message, _)| message.presentation.anchored)
+    }
+
     /// Whether a modal simulation dialog is currently cached in [`Hud::message`].
     pub(crate) fn has_modal_vm_dialog(&self) -> bool {
         self.message

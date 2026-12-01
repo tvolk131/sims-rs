@@ -575,6 +575,15 @@ impl Game {
             self.prev_dynamic_rects = cur_dynamic_rects;
             return;
         }
+        // The event owner's icon, a child of the lot view (0x4d0759): over
+        // the lot, under the panel and the dialogs. Its rectangle goes back
+        // to the cached lot on the next frame like a person's.
+        let event_icon = self.draw_event_icon();
+        if let Some(rect) = event_icon {
+            let drawn = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+            cur_dynamic_rects.push(drawn);
+            cur_restore_full_rects.push(drawn);
+        }
         if self.coop.is_active() {
             self.draw_coop_remote_indicators(viewport);
             self.draw_coop_buy_preview(viewport);
@@ -763,6 +772,7 @@ impl Game {
                 clock_nonzero: self.clock_us > 0,
                 queue: self.hud.queue().clone(),
                 hud_items: self.hud.items().to_vec(),
+                event_icon,
             })
         } else {
             None

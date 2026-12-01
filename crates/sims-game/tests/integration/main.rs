@@ -12,6 +12,7 @@ mod coop_modals_and_travel;
 mod coop_soak;
 mod dialog_timer;
 mod downtown_arrival;
+mod event_icon;
 mod goth;
 mod help;
 mod install_non_modal_dialog;

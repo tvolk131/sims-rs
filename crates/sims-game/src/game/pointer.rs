@@ -490,6 +490,15 @@ impl Game {
             self.keep_sounds(sounds);
             return outcome;
         }
+        // The event owner's icon takes the press (0x4ffefa returns 1). What
+        // it runs then (0x444c73) is not done here.
+        if self.event_icon_takes(point) {
+            self.pointer = Some(point);
+            return Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            };
+        }
         // 0x51f3c5..0x51f3e5, 0x51d312, 0x51d354: pressing outside the live
         // control panel dismisses any open help balloon with `UI_whoosh`.
         let dismissed = self.hud.dismiss_help();

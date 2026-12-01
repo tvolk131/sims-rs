@@ -377,6 +377,7 @@ struct SteadyFrameKey {
     clock_nonzero: bool,
     queue: sims_ui::queue::Queue,
     hud_items: Vec<sims_ui::hud::Item>,
+    event_icon: Option<sims_ui::frame::Rect>,
 }
 
 enum OutfitSaveLocation {
@@ -518,6 +519,8 @@ pub struct Game {
     budget_dialog: Option<sims_ui::budget::BudgetDialog>,
     budget_art: Option<Art>,
     budget_strings: Option<sims_ui::budget::Strings>,
+    /// The event owner's icon (`cTutorialIcon`): what it last loaded.
+    event_icon: event_icon::EventIcon,
     book_art: Option<Art>,
     book_strings: Option<BookStrings>,
     book_snapshot: Option<ReferenceBookSnapshot>,
@@ -927,6 +930,7 @@ mod commands;
 mod coop_shell;
 mod dialogs;
 mod drawing;
+mod event_icon;
 mod help_dialog;
 mod highlights;
 mod opening;
