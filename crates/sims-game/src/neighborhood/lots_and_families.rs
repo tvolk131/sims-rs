@@ -528,9 +528,10 @@ impl NeighborhoodShell {
         Ok(report)
     }
 
-    /// Executes Bulldoze on `house`, deleting any persisted custom REDB map
-    /// thumbnail and refreshing map occupancy, vacant lot thumbnail, and Family
-    /// Bin immediately.
+    /// Executes Bulldoze on `house` and refreshes map occupancy, vacant lot
+    /// thumbnail, and Family Bin immediately. The lot's persisted custom
+    /// REDB map thumbnail goes in the bulldoze's own transaction
+    /// ([`lifecycle::bulldoze`]); only the cached copy is dropped here.
     pub fn execute_bulldoze(&mut self, house: u32) -> Result<BulldozeReport, String> {
         let report = lifecycle::bulldoze(
             &self.install_root,
@@ -539,22 +540,11 @@ impl NeighborhoodShell {
             house,
         )
         .map_err(|e| e.to_string())?;
-        let thumb_warning = match self.store.delete_lot_thumbnail_checked(
-            &self.neighborhood_id,
-            self.stored.instance_id,
-            house,
-        ) {
-            Ok(_) => None,
-            Err(err) => Some(format!("Lot bulldozed; thumbnail cleanup warning: {err}")),
-        };
         if let Ok(lot_id) = u16::try_from(house) {
             self.custom_thumbs
                 .remove(&(self.neighborhood_id.clone(), lot_id));
         }
         self.refresh_from_store()?;
-        if let Some(warn) = thumb_warning {
-            self.note = Some(warn);
-        }
         Ok(report)
     }
 

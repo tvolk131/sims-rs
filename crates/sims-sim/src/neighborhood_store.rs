@@ -2777,6 +2777,40 @@ impl NeighborhoodStore {
         lot_id: u32,
         thumbnail: &StoredLotThumbnail,
     ) -> Result<std::result::Result<(), CheckedCommitError>> {
+        self.write_lot_thumbnail(id, expected_instance_id, None, lot_id, thumbnail)
+    }
+
+    /// [`Self::save_lot_thumbnail_checked`] for a picture of the lot as one
+    /// commit left it: written only while the neighborhood is still at
+    /// `expected_revision` too. A thumbnail rendered after a lot save
+    /// therefore cannot bring back a picture that a later commit (a
+    /// bulldoze, say) removed; it gets
+    /// `Ok(Err(CheckedCommitError::RevisionMismatch))` with zero writes.
+    pub fn save_lot_thumbnail_at_revision_checked(
+        &self,
+        id: &str,
+        expected_instance_id: u128,
+        expected_revision: u64,
+        lot_id: u32,
+        thumbnail: &StoredLotThumbnail,
+    ) -> Result<std::result::Result<(), CheckedCommitError>> {
+        self.write_lot_thumbnail(
+            id,
+            expected_instance_id,
+            Some(expected_revision),
+            lot_id,
+            thumbnail,
+        )
+    }
+
+    fn write_lot_thumbnail(
+        &self,
+        id: &str,
+        expected_instance_id: u128,
+        expected_revision: Option<u64>,
+        lot_id: u32,
+        thumbnail: &StoredLotThumbnail,
+    ) -> Result<std::result::Result<(), CheckedCommitError>> {
         if id.is_empty() {
             return Err(Error::Store("neighborhood id must not be empty".into()));
         }
@@ -2795,6 +2829,14 @@ impl NeighborhoodStore {
                 return Ok(Err(CheckedCommitError::InstanceMismatch {
                     expected: expected_instance_id,
                     current: current.instance_id,
+                }));
+            }
+            if let Some(expected) = expected_revision
+                && current.revision != expected
+            {
+                return Ok(Err(CheckedCommitError::RevisionMismatch {
+                    expected,
+                    current: current.revision,
                 }));
             }
             let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
@@ -3159,6 +3201,55 @@ impl NeighborhoodStore {
         remove_character_files: &[String],
         character_files: &[(String, Vec<u8>)],
     ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
+        self.commit_lots_neighborhood_and_characters(
+            id,
+            lots,
+            expected,
+            state,
+            remove_character_files,
+            character_files,
+            None,
+        )
+    }
+
+    /// [`Self::save_lot_and_neighborhood_checked`] for a bulldozed lot:
+    /// the lot's stored map thumbnail goes in the same transaction as the
+    /// cleared lot, the neighborhood and the character files, so no commit
+    /// leaves a thumbnail behind for a lot that no longer has a house. On
+    /// a mismatch nothing changes, the thumbnail included.
+    pub fn save_lot_and_neighborhood_removing_thumbnail_checked(
+        &self,
+        id: &str,
+        house: u32,
+        expected: Option<(u128, u64)>,
+        lot_bytes: &[u8],
+        state: &StoredNeighborhood,
+        remove_character_files: &[String],
+    ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
+        self.commit_lots_neighborhood_and_characters(
+            id,
+            &[(house, lot_bytes)],
+            expected,
+            state,
+            remove_character_files,
+            &[],
+            Some(house),
+        )
+    }
+
+    /// The one write transaction behind the checked lot saves; with
+    /// `remove_thumbnail`, that lot's stored map thumbnail is removed in it.
+    #[allow(clippy::too_many_arguments)]
+    fn commit_lots_neighborhood_and_characters(
+        &self,
+        id: &str,
+        lots: &[(u32, &[u8])],
+        expected: Option<(u128, u64)>,
+        state: &StoredNeighborhood,
+        remove_character_files: &[String],
+        character_files: &[(String, Vec<u8>)],
+        remove_thumbnail: Option<u32>,
+    ) -> Result<std::result::Result<(u128, u64), CheckedCommitError>> {
         let mut seen_names: BTreeSet<&str> = BTreeSet::new();
         for (filename, _) in character_files {
             if filename.is_empty() {
@@ -3252,6 +3343,10 @@ impl NeighborhoodStore {
                         .insert((id, filename.as_str()), bytes.as_slice())
                         .map_err(store)?;
                 }
+            }
+            if let Some(lot_id) = remove_thumbnail {
+                let mut thumb_table = txn.open_table(NEIGHBORHOOD_LOT_THUMBNAILS).map_err(store)?;
+                thumb_table.remove((id, lot_id)).map_err(store)?;
             }
         }
         txn.commit().map_err(store)?;

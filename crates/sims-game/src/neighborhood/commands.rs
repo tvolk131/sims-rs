@@ -418,11 +418,11 @@ impl NeighborhoodShell {
                 }
                 ShellOutcome::redraw()
             }
-            ShellDialogKind::ChooseZone { lot_id } => {
+            ShellDialogKind::ChooseZone { lot_id, fence } => {
                 // OK answers with the checked row (`0x5278b0..0x5278dc`):
                 // row 0 is Residential (1), row 1 Community (2).
                 let zone = if dlg.state.choice == 1 { 2 } else { 1 };
-                self.rezone_lot_to(lot_id, zone)
+                self.rezone_lot_to(lot_id, zone, fence)
             }
             ShellDialogKind::ConfirmRezoneEvict {
                 lot_id,

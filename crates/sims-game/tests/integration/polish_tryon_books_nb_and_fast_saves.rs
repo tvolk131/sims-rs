@@ -643,6 +643,43 @@ fn paginated_spellbook_and_cookbook_load_installed_catalog_and_highlight_held_it
     }
 }
 
+/// Commits the stored neighborhood again under the next revision, as
+/// another writer would.
+fn bump_ud1_revision(shell: &NeighborhoodShell) {
+    let mut bumped = load_ud1(shell);
+    let (inst, rev) = (bumped.instance_id, bumped.revision);
+    bumped.revision = rev + 1;
+    shell
+        .store()
+        .save_neighborhood_checked("UserData", inst, rev, &bumped)
+        .expect("bump revision")
+        .expect("revision bump succeeds");
+}
+
+/// Lot `house`'s built flag (global 22) as the store holds it: the saved
+/// lot's world when there is one, else the base house's `SIMI`.
+fn stored_lot_built(shell: &NeighborhoodShell, house: u32) -> bool {
+    let snapshot = shell
+        .store()
+        .load_lot_snapshot("UserData", house)
+        .expect("read the store")
+        .expect("the neighborhood");
+    let built = |globals: &[i16]| globals.get(22).is_some_and(|&g| g != 0);
+    if let Some(bytes) = &snapshot.saved_lot {
+        let saved = sims_vm::boot::save::Saved::decode(bytes).expect("the saved lot decodes");
+        return built(&saved.world().globals);
+    }
+    let base = snapshot.base_house.expect("a base house");
+    let simi = sims_formats::iff::Iff::find_first_physical(&base, b"SIMI")
+        .expect("the base house parses")
+        .expect("a SIMI chunk");
+    built(
+        &sims_formats::lot::Simulator::parse(&simi)
+            .expect("SIMI")
+            .globals,
+    )
+}
+
 #[test]
 fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
     let Some(root) = install() else {
@@ -681,14 +718,16 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         "OK on the lot's own zoning does nothing"
     );
     assert_ne!(load_ud1(&shell).zoning.get(&2), Some(&2));
-    // Check Community, OK, and say Yes to bulldozing a house if asked.
+    // Check Community and OK. Lot 2 has no household, so the bulldoze
+    // question is asked exactly when its stored house is built (global 22).
+    assert!(load_ud1(&shell).family_in(2).is_none(), "lot 2 is vacant");
+    let lot2_built = stored_lot_built(&shell, 2);
+    assert!(lot2_built, "lot 2's install house is built");
     open_zone_picker(&mut shell, lot2_pt);
     check_zone_row(&mut shell, 1);
     shell.key_dialog(DialogKey::Enter);
-    if shell.has_dialog() {
-        assert_question(&shell, "a house on lot 2 is bulldozed first");
-        shell.key_dialog(DialogKey::Enter);
-    }
+    assert_question(&shell, "a built house on vacant lot 2 is bulldozed first");
+    shell.key_dialog(DialogKey::Enter);
     assert!(!shell.has_dialog());
     assert_eq!(load_ud1(&shell).zoning.get(&2), Some(&2));
     assert_eq!(
@@ -714,17 +753,7 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
     check_zone_row(&mut shell, 1);
     shell.key_dialog(DialogKey::Enter);
     assert_question(&shell, "rezoning occupied lot 5 asks to evict");
-    {
-        let mut bumped = load_ud1(&shell);
-        let inst = bumped.instance_id;
-        let rev = bumped.revision;
-        bumped.revision = rev + 1;
-        shell
-            .store()
-            .save_neighborhood_checked("UserData", inst, rev, &bumped)
-            .expect("bump revision")
-            .expect("revision bump succeeds");
-    }
+    bump_ud1_revision(&shell);
     shell.key_dialog(DialogKey::Enter);
     assert_question(&shell, "lot 5's house is bulldozed with the eviction");
     shell.key_dialog(DialogKey::Enter);
@@ -748,6 +777,27 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         after_stale.family_in(5).is_some(),
         "stale confirmation must not evict lot 5"
     );
+
+    // The picker carries a fence too: a store that moves while it is open
+    // gets the failure notice for either row (the lot's own zoning
+    // included, whose no-op comes after the fence) and changes nothing.
+    for row in [0, 1] {
+        open_zone_picker(&mut shell, lot5_pt);
+        check_zone_row(&mut shell, row);
+        bump_ud1_revision(&shell);
+        let revision = load_ud1(&shell).revision;
+        shell.key_dialog(DialogKey::Enter);
+        assert_eq!(
+            shell.shell_dialog_message().map(|m| m.buttons.len()),
+            Some(1),
+            "a stale picker answer (row {row}) gets the failure notice"
+        );
+        shell.key_dialog(DialogKey::Enter);
+        let after = load_ud1(&shell);
+        assert_eq!(after.revision, revision, "row {row}: nothing commits");
+        assert_ne!(after.zoning.get(&5), Some(&2));
+        assert!(after.family_in(5).is_some());
+    }
 
     // Saying No to the bulldoze question leaves the lot and its family alone.
     open_zone_picker(&mut shell, lot5_pt);

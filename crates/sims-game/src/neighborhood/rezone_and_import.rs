@@ -53,7 +53,8 @@ impl NeighborhoodShell {
     /// through `cSimsApp` slot `0x3c`, `0x558bbb`) titled `STR# 250[0]`, saying
     /// `STR# 250[1]` with the lot's current zoning name (`STR# 251[0]` or `[1]`,
     /// `0x558b56..0x558b74`), over one row per zoning (`STR# 251`), the first
-    /// checked, and OK / Cancel. [`Self::rezone_lot_to`] takes the answer.
+    /// checked, and OK / Cancel. [`Self::rezone_lot_to`] takes the answer,
+    /// under the fence of the neighborhood the picker was opened on.
     pub(super) fn prompt_rezone_lot(&mut self, lot_id: u16) -> ShellOutcome {
         if !self.is_lot_rezonable(lot_id) {
             let title = DialogStrings::get(&self.dialogs.rezone, 0, "Rezone").to_owned();
@@ -78,19 +79,16 @@ impl NeighborhoodShell {
             self.zoning_label(2).to_owned(),
         ];
         let (ok, cancel) = self.dialogs.radio_buttons();
+        let fence = rezone_fence(&self.stored, u32::from(lot_id));
         self.open_dialog(
-            ShellDialogKind::ChooseZone { lot_id },
+            ShellDialogKind::ChooseZone { lot_id, fence },
             Message::radio(title, text, choices, ok, cancel),
         );
         ShellOutcome::redraw()
     }
 
     fn current_zone(&self, lot_id: u16) -> i32 {
-        self.stored
-            .zoning
-            .get(&(lot_id as i16))
-            .copied()
-            .unwrap_or(1)
+        zone_of(&self.stored, lot_id)
     }
 
     /// What `0x558b1c` does once a zoning is picked (`0x558bdb..0x558f51`):
@@ -99,22 +97,43 @@ impl NeighborhoodShell {
     /// (`STR# 131[7]` with its name and net worth, titled `[6]`) and then, or
     /// for a vacant house, to bulldoze (`[9]`, titled `[8]`), and rezones. A
     /// lot with neither family nor house is rezoned at once.
-    pub(super) fn rezone_lot_to(&mut self, lot_id: u16, target_zone: i32) -> ShellOutcome {
+    ///
+    /// Everything is read from one store snapshot, which has to match
+    /// `picker`, the fence taken when the picker opened: a neighborhood
+    /// re-imported or saved meanwhile gets the failure notice, before the
+    /// same-zoning check, as a stale answer at commit does.
+    pub(super) fn rezone_lot_to(
+        &mut self,
+        lot_id: u16,
+        target_zone: i32,
+        picker: RezoneFence,
+    ) -> ShellOutcome {
         if !self.is_lot_rezonable(lot_id) || !(1..=2).contains(&target_zone) {
             return ShellOutcome::redraw();
         }
         let _ = self.refresh_from_store();
-        if self.current_zone(lot_id) == target_zone {
+        let house = u32::from(lot_id);
+        let snapshot = match self.store.load_lot_snapshot(&self.neighborhood_id, house) {
+            Ok(Some(snapshot)) => snapshot,
+            Ok(None) => {
+                let reason = format!("neighborhood {:?} not found", self.neighborhood_id);
+                return self.rezone_failed(lot_id, &reason);
+            }
+            Err(e) => return self.rezone_failed(lot_id, &e.to_string()),
+        };
+        let fence = rezone_fence(&snapshot.neighborhood, house);
+        if fence != picker {
+            return self.rezone_failed(lot_id, STALE_REZONE);
+        }
+        if zone_of(&snapshot.neighborhood, lot_id) == target_zone {
             return ShellOutcome::redraw();
         }
-        let house = u32::from(lot_id);
-        let saved_lot = self
-            .store
-            .load_saved_lot(&self.neighborhood_id, house)
-            .ok()
-            .flatten();
         if self
-            .active_trip_blocking_rezone(&self.stored, house, saved_lot.as_deref())
+            .active_trip_blocking_rezone(
+                &snapshot.neighborhood,
+                house,
+                snapshot.saved_lot.as_deref(),
+            )
             .is_some()
         {
             let title = DialogStrings::get(&self.dialogs.bulldoze, 17, "Away").to_owned();
@@ -125,15 +144,15 @@ impl NeighborhoodShell {
             );
             return ShellOutcome::redraw();
         }
-        let occupant = self.stored.family_in(house).map(|(id, f)| (id, f.clone()));
         // The bulldoze question follows the lot record's built flag (house
         // global 22 at `+0x18`, `0x558c64`, `0x558dc1`), not its value.
-        let built = self.lot_meta.get(&lot_id).is_some_and(|m| m.built);
-        let fence = RezoneFence {
-            instance_id: self.stored.instance_id,
-            revision: self.stored.revision,
-            occupant: occupant.as_ref().map(|(id, _)| *id),
-        };
+        let built = lot_built_flag(
+            snapshot.saved_lot.as_deref(),
+            snapshot.base_house.as_deref(),
+        );
+        let occupant = fence
+            .occupant
+            .and_then(|id| Some((id, snapshot.neighborhood.families.get(&id)?.clone())));
         match occupant {
             Some((fam_id, fam)) => {
                 let name = self
@@ -162,6 +181,21 @@ impl NeighborhoodShell {
         }
     }
 
+    /// The original's failure notice for a Rezone that could not commit
+    /// (`STR# 131[11]`, titled `[10]`, `0x558d06`, `0x558e57`), with the
+    /// reason in the shell's note.
+    fn rezone_failed(&mut self, lot_id: u16, reason: &str) -> ShellOutcome {
+        let _ = self.refresh_from_store();
+        self.note = Some(format!("Could not rezone lot {lot_id}: {reason}"));
+        let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error").to_owned();
+        let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Error").to_owned();
+        self.open_dialog(
+            ShellDialogKind::Notice,
+            Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
+        );
+        ShellOutcome::redraw()
+    }
+
     /// The bulldoze question before rezoning a lot with a house
     /// (`0x558c8e..0x558caa`, `0x558dc6..0x558de2`).
     pub(super) fn confirm_rezone_bulldoze(
@@ -186,7 +220,7 @@ impl NeighborhoodShell {
 
     /// Evicts (and, with `bulldoze`, bulldozes) and rezones under `fence`
     /// (`0x4e2991` then `0x42ba13`), or shows the original's failure notice
-    /// (`STR# 131[11]`, titled `[10]`, `0x558d06`, `0x558e57`).
+    /// ([`Self::rezone_failed`]).
     pub(super) fn finish_rezone(
         &mut self,
         lot_id: u16,
@@ -194,34 +228,32 @@ impl NeighborhoodShell {
         fence: RezoneFence,
         bulldoze: bool,
     ) -> ShellOutcome {
-        if let Err(e) = self.execute_rezone_checked(lot_id, target_zone, Some(fence), bulldoze) {
-            let _ = self.refresh_from_store();
-            self.note = Some(format!("Could not rezone lot {lot_id}: {e}"));
-            let title = DialogStrings::get(&self.dialogs.bulldoze, 10, "Error").to_owned();
-            let body = DialogStrings::get(&self.dialogs.bulldoze, 11, "Error").to_owned();
-            self.open_dialog(
-                ShellDialogKind::Notice,
-                Message::notice(title, body, self.dialogs.ok()).with_frame(FrameStyle::Generic),
-            );
+        match self.execute_rezone_checked(lot_id, target_zone, Some(fence), Some(bulldoze)) {
+            Ok(_) => ShellOutcome::redraw(),
+            Err(e) => self.rezone_failed(lot_id, &e),
         }
-        ShellOutcome::redraw()
     }
 
     /// Rezones `lot_id` to `target_zone` in REDB (`1` = Residential, `2` =
     /// Community) as the confirmed Rezone flow does: the household goes back
     /// to the Family Bin and a house is bulldozed (`0x4e2991(lot, 1)`), all
-    /// committed with the new zoning in one fenced transaction.
+    /// committed with the new zoning in one fenced transaction. Whether
+    /// there is a house to bulldoze comes from the same store snapshot that
+    /// fences the commit, not from the shell's cached lot records.
     pub fn execute_rezone(&mut self, lot_id: u16, target_zone: i32) -> Result<i32, String> {
-        let built = self.lot_meta.get(&lot_id).is_some_and(|m| m.built);
-        self.execute_rezone_checked(lot_id, target_zone, None, built)
+        self.execute_rezone_checked(lot_id, target_zone, None, None)
     }
 
+    /// With `expected`, the snapshot has to match the fence before anything
+    /// else is decided (the same-zoning no-op included). `bulldoze` is the
+    /// answered question, or `None` to bulldoze exactly when the snapshot's
+    /// lot is built (global 22).
     pub(super) fn execute_rezone_checked(
         &mut self,
         lot_id: u16,
         target_zone: i32,
         expected: Option<RezoneFence>,
-        bulldoze: bool,
+        bulldoze: Option<bool>,
     ) -> Result<i32, String> {
         if !self.is_lot_rezonable(lot_id) {
             return Err(format!("lot {lot_id} is not eligible for rezoning"));
@@ -235,14 +267,14 @@ impl NeighborhoodShell {
             .load_lot_snapshot(&self.neighborhood_id, house)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("neighborhood {:?} not found", self.neighborhood_id))?;
+        let live = rezone_fence(&snapshot.neighborhood, house);
+        if expected.is_some_and(|fence| fence != live) {
+            return Err(STALE_REZONE.into());
+        }
+        let live_occupant = live.occupant;
+        let (fence_instance_id, fence_revision) = (live.instance_id, live.revision);
         // The lot's own zoning changes nothing (`0x558bdb..0x558c19`).
-        let current_zone = snapshot
-            .neighborhood
-            .zoning
-            .get(&(lot_id as i16))
-            .copied()
-            .unwrap_or(1);
-        if current_zone == target_zone {
+        if zone_of(&snapshot.neighborhood, lot_id) == target_zone {
             return Ok(target_zone);
         }
 
@@ -254,31 +286,12 @@ impl NeighborhoodShell {
             return Err(reason);
         }
 
-        let live_occupant = snapshot
-            .neighborhood
-            .families
-            .iter()
-            .find(|(_, f)| f.house == i32::from(lot_id))
-            .map(|(&id, _)| id);
-
-        let (fence_instance_id, fence_revision) = if let Some(fence) = expected {
-            if snapshot.neighborhood.instance_id != fence.instance_id
-                || snapshot.neighborhood.revision != fence.revision
-                || live_occupant != fence.occupant
-            {
-                return Err(
-                    "neighborhood state or lot occupancy changed since confirmation; please retry"
-                        .into(),
-                );
-            }
-            (fence.instance_id, fence.revision)
-        } else {
-            (
-                snapshot.neighborhood.instance_id,
-                snapshot.neighborhood.revision,
+        let bulldoze = bulldoze.unwrap_or_else(|| {
+            lot_built_flag(
+                snapshot.saved_lot.as_deref(),
+                snapshot.base_house.as_deref(),
             )
-        };
-        let bulldoze = bulldoze && (snapshot.saved_lot.is_some() || snapshot.base_house.is_some());
+        }) && (snapshot.saved_lot.is_some() || snapshot.base_house.is_some());
 
         if live_occupant.is_some() || bulldoze {
             // Stage the eviction or bulldoze in an ephemeral NeighborhoodStore
@@ -348,37 +361,32 @@ impl NeighborhoodShell {
                 .cloned()
                 .collect();
             cleared_nh.zoning.insert(lot_id as i16, target_zone);
-            let (committed_instance, _) = self
-                .store
-                .save_lot_and_neighborhood_checked(
+            // As Bulldoze does: a bulldozed lot's custom map thumbnail goes
+            // in the same transaction as the cleared lot and the zoning.
+            let expected = Some((fence_instance_id, fence_revision));
+            if bulldoze {
+                self.store
+                    .save_lot_and_neighborhood_removing_thumbnail_checked(
+                        &self.neighborhood_id,
+                        house,
+                        expected,
+                        &cleared_lot_bytes,
+                        &cleared_nh,
+                        &removed_characters,
+                    )
+            } else {
+                self.store.save_lot_and_neighborhood_checked(
                     &self.neighborhood_id,
                     house,
-                    Some((fence_instance_id, fence_revision)),
+                    expected,
                     &cleared_lot_bytes,
                     &cleared_nh,
                     &removed_characters,
                 )
-                .map_err(|e| e.to_string())?
-                .map_err(|conflict| format!("neighborhood modified concurrently ({conflict:?})"))?;
+            }
+            .map_err(|e| e.to_string())?
+            .map_err(|conflict| format!("neighborhood modified concurrently ({conflict:?})"))?;
             if bulldoze {
-                // As Bulldoze does: the custom map thumbnail goes too, under
-                // the live instance just committed (the staged neighborhood
-                // carries the staging store's own instance).
-                match self.store.delete_lot_thumbnail_checked(
-                    &self.neighborhood_id,
-                    committed_instance,
-                    house,
-                ) {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(conflict)) => {
-                        self.note = Some(format!(
-                            "Lot rezoned; thumbnail cleanup warning: {conflict:?}"
-                        ));
-                    }
-                    Err(err) => {
-                        self.note = Some(format!("Lot rezoned; thumbnail cleanup warning: {err}"));
-                    }
-                }
                 self.custom_thumbs
                     .remove(&(self.neighborhood_id.clone(), lot_id));
             }
@@ -1020,6 +1028,30 @@ pub(super) fn export_file_name(name: &str, family_id: u16) -> String {
 
 /// The longest file name, in bytes, the export writes.
 const FILE_NAME_MOST: usize = 255;
+
+/// Why a fenced Rezone step refused: the neighborhood it was asked against
+/// is not the one in the store any more.
+const STALE_REZONE: &str =
+    "neighborhood state or lot occupancy changed since confirmation; please retry";
+
+/// A lot's zoning in `stored` (`1` = Residential when it has no entry).
+fn zone_of(stored: &StoredNeighborhood, lot_id: u16) -> i32 {
+    stored.zoning.get(&(lot_id as i16)).copied().unwrap_or(1)
+}
+
+/// The fence a Rezone step carries: `stored`'s version and the household
+/// living on `house` (its home lot, as the eviction takes it).
+fn rezone_fence(stored: &StoredNeighborhood, house: u32) -> RezoneFence {
+    RezoneFence {
+        instance_id: stored.instance_id,
+        revision: stored.revision,
+        occupant: stored
+            .families
+            .iter()
+            .find(|(_, f)| u32::try_from(f.house).ok() == Some(house))
+            .map(|(&id, _)| id),
+    }
+}
 
 #[cfg(test)]
 mod export_name_tests {
