@@ -47,7 +47,9 @@ impl NeighborhoodShell {
                 redraw = true;
             }
             let now_ms = self.now_ms() as u32;
-            let anim = self.clock_us > 0 && self.dialog_fade.is_animating(now_ms);
+            let anim = self.clock_us > 0
+                && self.options_state.graphics.interface_effects
+                && self.dialog_fade.is_animating(now_ms);
             if anim || self.dialog_fade_was_animating {
                 redraw = true;
             }
@@ -165,7 +167,9 @@ impl NeighborhoodShell {
             }
             if let Some(dialog) = &self.dialog {
                 let now_ms = self.now_ms() as u32;
-                if (self.clock_us > 0 && self.dialog_fade.is_animating(now_ms))
+                if (self.clock_us > 0
+                    && self.options_state.graphics.interface_effects
+                    && self.dialog_fade.is_animating(now_ms))
                     || self.dialog_fade_was_animating
                 {
                     consider(anim_interval_us.max(1_000));

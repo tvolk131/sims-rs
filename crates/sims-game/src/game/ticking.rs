@@ -579,10 +579,18 @@ impl Game {
         {
             consider(us.max(1));
         }
-        // A held help scrollbar arrow or track steps on its own.
+        // A held help or edit-bio scrollbar arrow or track steps on its own.
         if let Some(us) = self
             .help_dialog()
             .and_then(|dialog| dialog.next_step_us(self.clock_us, self.view.size))
+        {
+            consider(us.max(1_000));
+        }
+        if let Some(((_, editor), art)) = self
+            .edit_bio_dialog
+            .as_ref()
+            .zip(self.edit_bio_art.as_ref())
+            && let Some(us) = editor.next_step_us(self.clock_us, self.view.size, art)
         {
             consider(us.max(1_000));
         }
@@ -720,6 +728,14 @@ impl Game {
         self.check_travel_splash_fallback();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
+        {
+            self.blink_dirty = true;
+        }
+        if let Some(((_, editor), art)) = self
+            .edit_bio_dialog
+            .as_mut()
+            .zip(self.edit_bio_art.as_ref())
+            && editor.tick(self.clock_us, self.view.size, art)
         {
             self.blink_dirty = true;
         }

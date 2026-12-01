@@ -255,6 +255,7 @@ impl NeighborhoodShell {
             base_catalog,
             install_assets: None,
             saves_path,
+            html_export_root: None,
             store: Arc::new(store),
             autosave_worker,
             migration_report,

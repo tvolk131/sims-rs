@@ -47,7 +47,7 @@ const LIST_SLACK: i32 = 25;
 /// Where the list's scrollbar starts from the pane's right edge: a
 /// `WinScrol` cell's height (0x5f683e is placed at `list.width - bitmap
 /// height`, `0x5f5160..0x5f5176`).
-const BAR_WIDTH: i32 = 20;
+pub(crate) const BAR_WIDTH: i32 = 20;
 /// The scrollbar's own width, which is a `WinScrol` cell's (`0x5f732c`
 /// sets a vertical bar's width to it): what it draws and what takes a
 /// press.
@@ -55,7 +55,7 @@ const BAR_CELL_WIDTH: i32 = 17;
 /// The first of the vertical bar's cells in `WinScrol` ([`SCROLLBAR`]).
 const VERTICAL_CELLS: i32 = 6;
 /// The height of an arrow and of the thumb.
-const BAR_CELL: i32 = 20;
+pub(crate) const BAR_CELL: i32 = 20;
 /// Where a row's title is drawn inside the row (measured).
 const ROW_TEXT: [i32; 2] = [0, 0];
 /// Where the article's first line is drawn inside its pane (measured).
@@ -225,15 +225,15 @@ impl Layout {
 /// A scrollbar's parts: arrows at its ends, a fixed-size thumb travelling
 /// the track between them.
 #[derive(Debug, Clone, Copy)]
-struct Scrollbar {
-    up: Rect,
-    down: Rect,
-    track: Rect,
-    thumb: Rect,
+pub(crate) struct Scrollbar {
+    pub(crate) up: Rect,
+    pub(crate) down: Rect,
+    pub(crate) track: Rect,
+    pub(crate) thumb: Rect,
 }
 
 impl Scrollbar {
-    fn new(pane: Rect, offset: i32, max: i32) -> Option<Self> {
+    pub(crate) fn new(pane: Rect, offset: i32, max: i32) -> Option<Self> {
         if pane.width < BAR_WIDTH || pane.height < BAR_CELL * 3 {
             return None;
         }
@@ -262,7 +262,7 @@ impl Scrollbar {
     /// Draws the bar as `0x5f68d2` does a vertical one: the up arrow, the
     /// track's cell repeated down to the down arrow, the down arrow, then
     /// the thumb, each from the vertical set of cells.
-    fn draw(self, frame: &mut Frame, art: &Art, held: Option<i32>) {
+    pub(crate) fn draw(self, frame: &mut Frame, art: &Art, held: Option<i32>) {
         let width = BAR_CELL_WIDTH as u32;
         let Some(sheet) = art
             .image(SCROLLBAR)
