@@ -126,7 +126,9 @@ impl NeighborhoodShell {
             return ShellOutcome::redraw();
         }
         let occupant = self.stored.family_in(house).map(|(id, f)| (id, f.clone()));
-        let has_house = self.lot_meta.get(&lot_id).is_some_and(|m| m.has_house);
+        // The bulldoze question follows the lot record's built flag (house
+        // global 22 at `+0x18`, `0x558c64`, `0x558dc1`), not its value.
+        let built = self.lot_meta.get(&lot_id).is_some_and(|m| m.built);
         let fence = RezoneFence {
             instance_id: self.stored.instance_id,
             revision: self.stored.revision,
@@ -147,7 +149,7 @@ impl NeighborhoodShell {
                     ShellDialogKind::ConfirmRezoneEvict {
                         lot_id,
                         target_zone,
-                        has_house,
+                        built,
                         fence,
                     },
                     Message::confirm(title, body, vec![self.dialogs.yes(), self.dialogs.no()])
@@ -155,7 +157,7 @@ impl NeighborhoodShell {
                 );
                 ShellOutcome::redraw()
             }
-            None if has_house => self.confirm_rezone_bulldoze(lot_id, target_zone, fence),
+            None if built => self.confirm_rezone_bulldoze(lot_id, target_zone, fence),
             None => self.finish_rezone(lot_id, target_zone, fence, false),
         }
     }
@@ -210,8 +212,8 @@ impl NeighborhoodShell {
     /// to the Family Bin and a house is bulldozed (`0x4e2991(lot, 1)`), all
     /// committed with the new zoning in one fenced transaction.
     pub fn execute_rezone(&mut self, lot_id: u16, target_zone: i32) -> Result<i32, String> {
-        let has_house = self.lot_meta.get(&lot_id).is_some_and(|m| m.has_house);
-        self.execute_rezone_checked(lot_id, target_zone, None, has_house)
+        let built = self.lot_meta.get(&lot_id).is_some_and(|m| m.built);
+        self.execute_rezone_checked(lot_id, target_zone, None, built)
     }
 
     pub(super) fn execute_rezone_checked(
@@ -233,6 +235,16 @@ impl NeighborhoodShell {
             .load_lot_snapshot(&self.neighborhood_id, house)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("neighborhood {:?} not found", self.neighborhood_id))?;
+        // The lot's own zoning changes nothing (`0x558bdb..0x558c19`).
+        let current_zone = snapshot
+            .neighborhood
+            .zoning
+            .get(&(lot_id as i16))
+            .copied()
+            .unwrap_or(1);
+        if current_zone == target_zone {
+            return Ok(target_zone);
+        }
 
         if let Some(reason) = self.active_trip_blocking_rezone(
             &snapshot.neighborhood,
@@ -336,7 +348,8 @@ impl NeighborhoodShell {
                 .cloned()
                 .collect();
             cleared_nh.zoning.insert(lot_id as i16, target_zone);
-            self.store
+            let (committed_instance, _) = self
+                .store
                 .save_lot_and_neighborhood_checked(
                     &self.neighborhood_id,
                     house,
@@ -348,13 +361,23 @@ impl NeighborhoodShell {
                 .map_err(|e| e.to_string())?
                 .map_err(|conflict| format!("neighborhood modified concurrently ({conflict:?})"))?;
             if bulldoze {
-                // As Bulldoze does: the custom map thumbnail goes too.
-                if let Err(err) = self.store.delete_lot_thumbnail_checked(
+                // As Bulldoze does: the custom map thumbnail goes too, under
+                // the live instance just committed (the staged neighborhood
+                // carries the staging store's own instance).
+                match self.store.delete_lot_thumbnail_checked(
                     &self.neighborhood_id,
-                    cleared_nh.instance_id,
+                    committed_instance,
                     house,
                 ) {
-                    self.note = Some(format!("Lot rezoned; thumbnail cleanup warning: {err}"));
+                    Ok(Ok(_)) => {}
+                    Ok(Err(conflict)) => {
+                        self.note = Some(format!(
+                            "Lot rezoned; thumbnail cleanup warning: {conflict:?}"
+                        ));
+                    }
+                    Err(err) => {
+                        self.note = Some(format!("Lot rezoned; thumbnail cleanup warning: {err}"));
+                    }
                 }
                 self.custom_thumbs
                     .remove(&(self.neighborhood_id.clone(), lot_id));

@@ -39,7 +39,9 @@ this document.
    checks are `cost <= what the family has` for both money and coins (`0x556362`). Ported as
    `lot_popup_selector`.
 4. **Tutorial lots.** The tutorial flag is house global 26, read into the lot record's `+0x14`
-   by `0x427ec9`; such a lot gets the tutorial card. Ported as `LotMeta.tutorial`.
+   by `0x427ec9`. Both selectors test it right after Visit mode, whatever the lot's kind
+   (`0x550de5`, `0x550f63`): entry 8 in Move-In, 9 in Bulldoze, else 6. Ported as
+   `LotInfo.tutorial` (from `LotMeta.tutorial`).
 5. **Visit wrap.** In Visit mode an occupied lot's family text is wrapped in `STR# 134[20]`
    (`[28]` for the magic lots) (`0x550458..0x5504a7`, `0x55067b..0x5506bd`).
 6. **Destination lots** (`is_destination_lot`): the expansion destination lots 21–30, 40–48,
@@ -95,12 +97,15 @@ Only reachable from the developer debug console; no code is added.
 1. **Picker:** title `STR# 250[0]`, text `STR# 250[1]` with the lot's current zoning label
    (`0x558b56..0x558b74`), one row per zoning label of `STR# 251`, the first row checked, OK and
    Cancel from `STR# 152[0]`/`[1]`.
-2. Picking the lot's own zoning does nothing.
+2. Picking the lot's own zoning does nothing (`0x558bdb..0x558c19`); `execute_rezone` checks
+   this against the live snapshot too, before staging anything.
 3. A lot whose family is away on a trip shows `STR# 131[16]`, titled `[17]`.
 4. **Occupied lot:** asks to evict (`STR# 131[7]` with the family's name and worth, titled
    `[6]`, `0x558d50`), then, if there is a house, asks to bulldoze it (`STR# 131[9]`, titled
    `[8]`, `0x558c8e`, `0x558dc6`).
-5. **Unoccupied lot with a house:** asks only the bulldoze question.
+5. **Unoccupied lot with a house:** asks only the bulldoze question. "Has a house" here is the
+   lot record's built flag (`+0x18`, house global 22, tested at `0x558c64` and `0x558dc1`), not
+   the lot's object or architecture value; ported as `LotMeta.built`.
 6. Yes to all: `0x4e2991(lot, bulldoze)` then `0x42ba13` set the zoning; failure shows
    `STR# 131[11]`, titled `[10]` (`0x558d06`, `0x558e57`). No to any question cancels.
 
@@ -110,7 +115,9 @@ Ported as `ShellDialogKind::{ChooseZone, ConfirmRezoneEvict, ConfirmRezoneBulldo
 at commit, so a neighborhood that changed in between gets the failure notice, not a stale write.
 `execute_rezone_checked` evicts or bulldozes on a staging store (`lifecycle::evict` /
 `lifecycle::bulldoze`, the latter = native `0x42737e` with bulldoze set), saves lot, neighborhood and
-removed character files in one `save_lot_and_neighborhood_checked`, then drops the lot thumbnail.
+removed character files in one `save_lot_and_neighborhood_checked`, then drops the lot's stored map
+thumbnail under the live instance that commit returns (the staged neighborhood carries the staging
+store's own instance).
 
 ### 4.3 Widget (`0x526dda..0x5278dc`)
 
@@ -123,7 +130,7 @@ removed character files in one `save_lot_and_neighborhood_checked`, then drops t
 - **Art:** unchecked boxes are 4-cell strip 4820 (`0x527257..0x527305`), the checked box strip
   4821 (`0x527400`, `0x527874`); cell 2 while hovered.
 - **Input:** only a box takes a press (`0x52780f`), and the release on the same box checks it,
-  unchecking the others. Enter answers OK with the checked row, Escape answers Cancel, no other
+  unchecking the others; a press let go outside the window is dropped. Enter answers OK with the checked row, Escape answers Cancel, no other
   key (`0x5277ca`). OK returns the checked row, Cancel none (`0x5278b0..0x5278dc`).
 
 Ported as `Message::radio`, `Message.choices`, `Layout.choices`, `DialogState::{choice,
@@ -133,9 +140,12 @@ routing.
 **Tests:** `a_radio_dialog_stacks_its_rows_above_ok_and_cancel` (height formula, row placement,
 box-only hit test, checked/hover cells) and the rewritten Rezone half of
 `neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end` (OK on the current
-zoning is a no-op; Community via a box click; occupied lot evict → bulldoze; No cancels; a revision
-bump between the questions and the last Yes yields the failure notice with no eviction and no
-rezone; the active-trip refusal; the final eviction to the Family Bin).
+zoning is a no-op; a row press released outside the window does not swallow the OK click;
+Community via a box click; occupied lot evict → bulldoze; No cancels; a revision bump between the
+questions and the last Yes yields the failure notice with no eviction and no rezone; the
+active-trip refusal; `execute_rezone` to the lot's own zoning keeps its family; the final eviction
+to the Family Bin, with the lot's stored thumbnail gone). The clean-room procedural art gains
+both radio strips.
 
 ## 5. Invariants
 
@@ -143,15 +153,24 @@ rezone; the active-trip refusal; the final eviction to the Family Bin).
 outside any running lot, and the dialog state is local UI. `crates/sims-game/tests/ratchet.txt` is
 unchanged and `SIMS_RATCHET` stays 28/28.
 
-## 6. Residuals
+## 6. Review
+
+One independent cross-model review round found no P0/P1. Its five P2/P3 findings are fixed: the
+bulldoze-on-rezone thumbnail was deleted under the staging instance (and so never deleted);
+`execute_rezone` to the lot's own zoning could bulldoze; the bulldoze question followed object
+value rather than the built flag; a row press released outside the window swallowed the next
+button click; the tutorial flag was dropped for the magic and community lots. The integration test
+still accepts either path for lot 2, whose built flag depends on the install's house.
+
+## 7. Residuals
 
 Lot card:
 
-1. "Has a house" comes from our lot data, not native global 22.
+1. The card's "has a house" wording still counts object and architecture value as well as global
+   22 (Rezone now uses global 22 alone).
 2. A card with an empty body shows the address only; native behavior for that case is not traced.
-3. A tutorial flag on a community lot is ignored (no shipped lot has one).
-4. The magic selector's move-in family of −1 is not modelled.
-5. The expansion street-address file is absent from the install, so those ranges always use their
+3. The magic selector's move-in family of −1 is not modelled.
+4. The expansion street-address file is absent from the install, so those ranges always use their
    `STR# 134` templates (as native does for them anyway).
 
 Radio dialog:

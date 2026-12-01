@@ -667,6 +667,15 @@ impl Art {
                 [54, 102, 162],
             ),
         );
+        // Radio boxes: four 20x20 cells each, unchecked and checked.
+        art.insert(
+            crate::dialog::RADIO,
+            build_button_strip(20, 20, 4, [54, 102, 162]),
+        );
+        art.insert(
+            crate::dialog::RADIO_SELECTED,
+            build_button_strip(20, 20, 4, [162, 196, 230]),
+        );
         // Scrollbar sheet: twelve 17x20 cells (up, up pressed, thumb, track,
         // down, down pressed), a horizontal set then a vertical one.
         art.insert(

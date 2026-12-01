@@ -444,7 +444,7 @@ fn lot_popup_text_follows_the_native_selectors() {
     // The tutorial flag: entry 8 in Move-In, 9 (the family's evict text) in
     // Bulldoze, 6 otherwise; Visit is checked before it.
     let tutorial = LotInfo {
-        kind: LotKind::Tutorial,
+        tutorial: true,
         ..occupied.clone()
     };
     assert_eq!(text(&tutorial, move_in(0, 0)).0, "4 StreetA\n\nTutNoMove");
@@ -554,6 +554,32 @@ fn lot_popup_text_follows_the_native_selectors() {
     assert_eq!(
         text(&magic, NeighborhoodMode::Visit).0,
         "91 StreetA\n\nTower\nOld\n \nNoVisitMag"
+    );
+    // The tutorial flag goes first after Visit in both selectors, whatever
+    // the lot's kind (`0x550de5`, `0x550f63`).
+    for lot in [
+        LotInfo {
+            tutorial: true,
+            ..magic.clone()
+        },
+        LotInfo {
+            tutorial: true,
+            ..community.clone()
+        },
+    ] {
+        assert!(text(&lot, move_in(99_999, 9_999)).0.ends_with("TutNoMove"));
+        assert!(text(&lot, NeighborhoodMode::Rezone).0.ends_with("\nTut"));
+    }
+    assert!(
+        text(
+            &LotInfo {
+                tutorial: true,
+                ..magic.clone()
+            },
+            NeighborhoodMode::Visit
+        )
+        .0
+        .ends_with("NoVisitMag")
     );
     // `0x556362`: both checks are `cost <= held`.
     assert!(!text(&magic, move_in(10_000, 1_500)).1);

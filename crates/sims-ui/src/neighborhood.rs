@@ -183,9 +183,6 @@ pub enum LotKind {
     Residential,
     /// Zoning 2.
     Community,
-    /// A residential lot whose house sets the tutorial flag (SIMI global
-    /// 26, read into the lot record's `+0x14` by `0x427ec9`).
-    Tutorial,
     /// The magic residential lots 90–92, whose card the magic map's
     /// selector (`0x550efe`) picks.
     MagicResidential,
@@ -219,6 +216,11 @@ pub struct LotInfo {
     pub house_name: String,
     pub house_description: String,
     pub kind: LotKind,
+    /// Whether the lot's house sets the tutorial flag (SIMI global 26, read
+    /// into the lot record's `+0x14` by `0x427ec9`). Both selectors test it
+    /// right after Visit mode, whatever the lot's kind (`0x550de5`,
+    /// `0x550f63`).
+    pub tutorial: bool,
     /// Whether a house structure is currently built on a vacant lot (selects
     /// "house" vs "lot" messaging in Move-In and Bulldoze modes).
     pub has_house: bool,
@@ -1563,11 +1565,19 @@ pub fn is_destination_lot(lot_number: u16) -> bool {
 fn lot_popup_selector(lot: &LotInfo, mode: &NeighborhoodMode) -> usize {
     let community = matches!(lot.kind, LotKind::Community | LotKind::MagicCommunity);
     let occupied = lot.occupant.is_some();
+    // Both selectors: entry 8 in Move-In, 9 in Bulldoze, else 6
+    // (`0x550df1..0x550e10`, `0x550f69..0x550f90`).
+    let tutorial = match mode {
+        NeighborhoodMode::MoveIn { .. } => 8,
+        NeighborhoodMode::Bulldoze => 9,
+        _ => 6,
+    };
     if lot.kind == LotKind::MagicResidential {
         // `0x550efe`.
         return match mode {
             NeighborhoodMode::Visit if occupied => 34,
             NeighborhoodMode::Visit => 28,
+            _ if lot.tutorial => tutorial,
             NeighborhoodMode::MoveIn {
                 family_funds,
                 family_magic_coins,
@@ -1600,9 +1610,7 @@ fn lot_popup_selector(lot: &LotInfo, mode: &NeighborhoodMode) -> usize {
         NeighborhoodMode::Visit if community => 21,
         NeighborhoodMode::Visit if !occupied => 20,
         NeighborhoodMode::Visit => 0,
-        NeighborhoodMode::MoveIn { .. } if lot.kind == LotKind::Tutorial => 8,
-        NeighborhoodMode::Bulldoze if lot.kind == LotKind::Tutorial => 9,
-        _ if lot.kind == LotKind::Tutorial => 6,
+        _ if lot.tutorial => tutorial,
         NeighborhoodMode::MoveIn { .. } if !occupied && community => 18,
         NeighborhoodMode::MoveIn { family_funds, .. } if !occupied => {
             // The neighborhood window's check (`0x55c846`): affordable when

@@ -667,7 +667,15 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
     // first row (Residential) checked, so OK on it leaves the lot as it is.
     let lot2_pt = find_lot_hit_point(&shell, 2).expect("lot 2 hit point");
     open_zone_picker(&mut shell, lot2_pt);
-    shell.key_dialog(DialogKey::Enter);
+    // A row press let go outside the window neither checks the row nor
+    // swallows the next button click.
+    let (row1, _) = shell.dialog_layout().expect("picker layout").choices[1];
+    shell.press([row1.x + 2, row1.y + 2]);
+    shell.release_outside();
+    let ok = shell.dialog_layout().expect("picker layout").buttons[0];
+    let ok_pt = [ok.x + ok.width / 2, ok.y + ok.height / 2];
+    shell.press(ok_pt);
+    shell.release(ok_pt);
     assert!(
         !shell.has_dialog(),
         "OK on the lot's own zoning does nothing"
@@ -801,6 +809,36 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         shell.refresh_from_store().expect("refresh cleared trip");
     }
 
+    // Asking for the lot's own zoning changes nothing, even with a house.
+    assert_eq!(shell.execute_rezone(5, 1), Ok(1));
+    assert!(
+        load_ud1(&shell).family_in(5).is_some(),
+        "the lot's own zoning must not evict or bulldoze"
+    );
+
+    // A custom map thumbnail goes with the bulldozed house.
+    {
+        let inst = load_ud1(&shell).instance_id;
+        let surface = sims_sim::neighborhood_store::ThumbnailSurface565 {
+            width: 2,
+            height: 2,
+            pixels: vec![0x1234; 4],
+        };
+        shell
+            .store()
+            .save_lot_thumbnail_checked(
+                "UserData",
+                inst,
+                5,
+                &sims_sim::neighborhood_store::StoredLotThumbnail {
+                    normal: surface,
+                    roofs_off: None,
+                },
+            )
+            .expect("save thumbnail")
+            .expect("thumbnail commit succeeds");
+    }
+
     // Rezone occupied lot 5: evict, bulldoze and commit
     // Community zoning under the fence taken when the questions were asked!
     open_zone_picker(&mut shell, lot5_pt);
@@ -811,6 +849,14 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
     assert_question(&shell, "then to bulldoze its house");
     shell.key_dialog(DialogKey::Enter);
     assert!(!shell.has_dialog(), "the rezone commits");
+    assert!(
+        shell
+            .store()
+            .load_lot_thumbnail("UserData", 5)
+            .expect("load thumbnail")
+            .is_none(),
+        "bulldozing on rezone removes the lot's stored thumbnail"
+    );
     let after_rezone = load_ud1(&shell);
     assert_eq!(after_rezone.zoning.get(&5), Some(&2));
     assert!(

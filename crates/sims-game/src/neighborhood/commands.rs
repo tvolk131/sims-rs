@@ -425,10 +425,10 @@ impl NeighborhoodShell {
             ShellDialogKind::ConfirmRezoneEvict {
                 lot_id,
                 target_zone,
-                has_house,
+                built,
                 fence,
             } => {
-                if has_house {
+                if built {
                     self.confirm_rezone_bulldoze(lot_id, target_zone, fence)
                 } else {
                     self.finish_rezone(lot_id, target_zone, fence, false)

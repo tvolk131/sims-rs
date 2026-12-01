@@ -675,7 +675,8 @@ impl NeighborhoodShell {
             return self.handle_lot_outcome(out);
         }
         if let Some(dlg) = &mut self.dialog {
-            let had = dlg.state.pressed_button.take().is_some();
+            let row = dlg.state.pressed_choice.take().is_some();
+            let had = dlg.state.pressed_button.take().is_some() || row;
             return ShellOutcome {
                 redraw: had,
                 ..ShellOutcome::default()

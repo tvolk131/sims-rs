@@ -756,6 +756,7 @@ impl DestinationMapPicker {
             house_name,
             house_description,
             kind,
+            tutorial: false,
             has_house: true,
             house_cost: 0,
             magic_cost: 0,
