@@ -229,7 +229,8 @@ impl NeighborhoodShell {
                 dlg.layout = dialog::layout(self.size, &dlg.message, &self.dialog_art);
             }
             if let Some(layout) = &dlg.layout {
-                let alpha = if self.clock_us == 0 {
+                let alpha = if self.clock_us == 0 || !self.options_state.graphics.interface_effects
+                {
                     255
                 } else {
                     self.dialog_fade.alpha((self.clock_us / 1_000) as u32)
@@ -598,7 +599,9 @@ impl NeighborhoodShell {
             ActiveScreen::Neighborhood => {
                 self.dialog.is_some()
                     || self.has_active_fades()
-                    || (self.clock_us > 0 && self.dialog_fade.is_animating(self.now_ms() as u32))
+                    || (self.clock_us > 0
+                        && self.options_state.graphics.interface_effects
+                        && self.dialog_fade.is_animating(self.now_ms() as u32))
                     || !matches!(self.nbhd_state.mode, NeighborhoodMode::Normal)
                     || self.pressed_lot_id.is_some()
             }

@@ -655,6 +655,11 @@ pub struct NeighborhoodShell {
     /// `ContentAssets`, `PeopleLibrary`) reused across lot entries & travel.
     install_assets: Option<Arc<InstallAssets>>,
     saves_path: PathBuf,
+    /// Optional writable root where **Export HTML** (`opt+5`, `0x4e2e4c`)
+    /// writes household and neighborhood web pages after local lot saves.
+    /// Defaults to `None` in headless [`NeighborhoodShell::open`] so tests
+    /// never write stray files unless explicitly configured.
+    html_export_root: Option<PathBuf>,
     store: Arc<NeighborhoodStore>,
     autosave_worker: AutosaveWorker,
     migration_report: Option<StoreMigrationReport>,

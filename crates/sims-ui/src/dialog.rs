@@ -2452,7 +2452,18 @@ pub struct DialogState {
     /// The radio row whose box is held down, checked when the press is
     /// let go over it.
     pub pressed_choice: Option<usize>,
+    /// Optional explicit top visual row for multiline text fields equipped with
+    /// a vertical scrollbar (`cWinEditBio`, `0x50d2b0` -> `0x5f4afa(1)`). When
+    /// `None`, vertical scrolling follows the caret row automatically.
+    pub(crate) scroll_row: Option<usize>,
 }
+
+/// Save Card multiline Lot Description styling (`0x50db67..0x50dc4a`):
+/// font slot 10 (`[0x6f2aec]`), black fill (`0`), white text/caret (`[0x6f2a98]`),
+/// and no focus outline (`0x5f44ef(0)`, `0x5f44fc(0)`).
+const SAVE_CARD_DESC_FONT: u8 = 10;
+const SAVE_CARD_DESC_FILL: [u8; 3] = [0, 0, 0];
+const SAVE_CARD_DESC_INK: [u8; 3] = [255, 255, 255];
 
 impl Default for DialogState {
     fn default() -> Self {
@@ -2473,6 +2484,7 @@ impl Default for DialogState {
             entry_font: BODY_FONT,
             choice: 0,
             pressed_choice: None,
+            scroll_row: None,
         }
     }
 }
@@ -2571,15 +2583,25 @@ impl DialogState {
         self.blink_since = None;
     }
 
+    fn font_for_field(&self, field_idx: u8, save_card: bool) -> u8 {
+        if field_idx == 1 && save_card {
+            SAVE_CARD_DESC_FONT
+        } else {
+            self.entry_font
+        }
+    }
+
     /// Computes wrapped visual `(char_start, char_end)` line ranges for a
     /// multiline entry field using `layout` + `art` when available, or explicit
     /// `'\n'` line boundaries as fallback.
     fn multiline_lines(
         &self,
         text: &str,
+        save_card: bool,
         layout: Option<&Layout>,
         art: Option<&Art>,
     ) -> Vec<(usize, usize)> {
+        let font_size = self.font_for_field(self.active_field, save_card);
         if let (Some(field), Some(font)) = (
             layout.and_then(|l| {
                 if self.active_field == 1 {
@@ -2588,7 +2610,7 @@ impl DialogState {
                     l.entry
                 }
             }),
-            art.and_then(|a| a.font(self.entry_font)),
+            art.and_then(|a| a.font(font_size).or_else(|| a.font(self.entry_font))),
         ) {
             let wrap_w = (field.width - 8).max(16);
             return wrap_multiline_ranges(font, text, wrap_w);
@@ -3048,7 +3070,7 @@ impl DialogState {
             return false;
         };
         self.dragging_entry = None;
-        let lines = self.multiline_lines(text, layout, Some(art));
+        let lines = self.multiline_lines(text, message.save_card, layout, Some(art));
         let cur = self.caret_in(text);
         let row = multiline_caret_line(&lines, cur, self.caret_line);
         let target_row = row.saturating_add_signed(delta).min(lines.len() - 1);
@@ -3078,7 +3100,7 @@ impl DialogState {
         };
         let len = text.chars().count();
         if self.is_multiline(message) {
-            let lines = self.multiline_lines(text, layout, art);
+            let lines = self.multiline_lines(text, message.save_card, layout, art);
             let cur = self.caret_in(text);
             let row = multiline_caret_line(&lines, cur, self.caret_line);
             return self.place_caret(len, lines[row].0, Some(row), extend);
@@ -3107,7 +3129,7 @@ impl DialogState {
         };
         let len = text.chars().count();
         if self.is_multiline(message) {
-            let lines = self.multiline_lines(text, layout, art);
+            let lines = self.multiline_lines(text, message.save_card, layout, art);
             let cur = self.caret_in(text);
             let row = multiline_caret_line(&lines, cur, self.caret_line);
             return self.place_caret(len, lines[row].1, Some(row), extend);
@@ -3134,7 +3156,8 @@ impl DialogState {
         point: [i32; 2],
         switched: bool,
     ) -> (usize, Option<usize>) {
-        let Some(font) = art.font(self.entry_font) else {
+        let font_size = self.font_for_field(field_idx, message.save_card);
+        let Some(font) = art.font(font_size).or_else(|| art.font(self.entry_font)) else {
             return (self.caret_in(text), None);
         };
         let inside_w = (field.width - 2).max(0);
@@ -3155,7 +3178,8 @@ impl DialogState {
                 old_caret,
                 if switched { None } else { self.caret_line },
             );
-            let scroll_y = ((caret_line as i32 + 1) * line_h + 2 - inside_h).max(0);
+            let scroll_y =
+                multiline_scroll_y(lines.len(), caret_line, line_h, inside_h, self.scroll_row);
             let rel_y = point[1] - (field.y + 1 + 2) + scroll_y;
             // `0x5f2825..0x5f2878`: dragging above the first row clamps to
             // index 0; dragging below the last row clamps to the end of text.
@@ -3845,14 +3869,17 @@ pub fn draw_with_state(
                 &unfocused
             };
             if message.save_card {
+                // `0x50db67..0x50dc4a`: font 10, black fill (`0`), white text
+                // (`[0x6f2a98]`), and no focus outline (`0x5f44ef(0)` / `0x5f44fc(0)`).
+                let desc_font = art.font(SAVE_CARD_DESC_FONT).unwrap_or(font);
                 draw_multiline_entry(
                     frame,
-                    font,
+                    desc_font,
                     field,
                     text,
                     field_state,
-                    [ENTRY_FILL, LABEL],
-                    true,
+                    [SAVE_CARD_DESC_FILL, SAVE_CARD_DESC_INK],
+                    false,
                 );
             } else {
                 draw_entry(frame, font, field, text, field_state);
@@ -4165,6 +4192,44 @@ fn multiline_caret_line(lines: &[(usize, usize)], caret: usize, preferred: Optio
     lines.len().saturating_sub(1)
 }
 
+/// Computes the vertical pixel scroll offset for a multiline field given total
+/// wrapped lines, caret row, line height, interior height, and optional
+/// explicit top visual row (`scroll_row`).
+fn multiline_scroll_y(
+    total_lines: usize,
+    caret_line: usize,
+    line_h: i32,
+    inside_h: i32,
+    scroll_row: Option<usize>,
+) -> i32 {
+    if let Some(row) = scroll_row {
+        let visible_rows = ((inside_h - 2) / line_h.max(1)).max(1) as usize;
+        let max_row = total_lines.saturating_sub(visible_rows);
+        (row.min(max_row) as i32).saturating_mul(line_h.max(1))
+    } else {
+        ((caret_line as i32 + 1) * line_h + 2 - inside_h).max(0)
+    }
+}
+
+/// Returns `(caret_line, total_lines, visible_rows)` for a multiline field,
+/// using the exact same interior wrap geometry as [`draw_multiline_entry`].
+pub(crate) fn multiline_caret_metrics(
+    font: &Font,
+    text: &str,
+    field: Rect,
+    state: &DialogState,
+) -> (usize, usize, usize) {
+    let inside_w = (field.width - 2).max(0);
+    let inside_h = (field.height - 2).max(0);
+    let line_h = font.line_height.max(1);
+    let wrap_w = (inside_w - 6).max(16);
+    let lines = wrap_multiline_ranges(font, text, wrap_w);
+    let caret_chars = state.caret_in(text);
+    let caret_line = multiline_caret_line(&lines, caret_chars, state.caret_line);
+    let visible_rows = ((inside_h - 2) / line_h).max(1) as usize;
+    (caret_line, lines.len(), visible_rows)
+}
+
 /// Draws a multiline `cTSWinTextEdit2` field (Lot Description on the edit-mode
 /// Save Card, `0x50db98..0x50dc50`, `0x5f28b6..0x5f28f9`), wrapping lines
 /// vertically inside `field` with vertical scrolling, selection highlighting,
@@ -4219,7 +4284,13 @@ pub(crate) fn draw_multiline_entry(
     let len = text.chars().count();
     let caret_chars = state.caret_in(text);
     let caret_line = multiline_caret_line(&lines, caret_chars, state.caret_line);
-    let scroll_y = ((caret_line as i32 + 1) * line_h + 2 - inside.height).max(0);
+    let scroll_y = multiline_scroll_y(
+        lines.len(),
+        caret_line,
+        line_h,
+        inside.height,
+        state.scroll_row,
+    );
     let [ox, oy] = [inside.x.saturating_sub(left), inside.y.saturating_sub(top)];
     let selection = state.selection_in(len);
     for (idx, &(c0, c1)) in lines.iter().enumerate() {
@@ -5577,6 +5648,49 @@ mod tests {
         assert_eq!(
             replace_token_safe("Hi $Me and $Me!", "$Me", "$Me$"),
             "Hi $Me$ and $Me$!"
+        );
+    }
+
+    #[test]
+    fn save_card_description_uses_black_fill_white_text_and_no_focus_outline() {
+        let msg = Message::save_card(
+            "Maple House",
+            "A bright cottage",
+            None,
+            vec!["OK".into()],
+            None,
+        );
+        let art = Art::clean_room_procedural();
+        let laid = layout([800, 600], &msg, &art).expect("save card layout");
+        let desc_rect = laid.secondary_entry.expect("description field");
+        let mut state = DialogState::for_message(&msg);
+        assert!(state.switch_field(&msg));
+        assert_eq!(state.active_field, 1);
+        state.selection = None;
+        state.focused = true;
+        state.caret_visible = true;
+
+        let mut frame = Frame::new(800, 600, [10, 20, 30]);
+        draw_with_state(&mut frame, &art, &msg, &laid, None, &state);
+
+        // Native `0x50db85` + `0x50dc29` + `0x50dc45`: black fill `[0, 0, 0]`
+        // and no focus outline (`outline = false`), so border pixels stay black.
+        assert_eq!(frame.pixel(desc_rect.x, desc_rect.y), Some([0, 0, 0]));
+        assert_eq!(
+            frame.pixel(
+                desc_rect.x + desc_rect.width - 1,
+                desc_rect.y + desc_rect.height - 1
+            ),
+            Some([0, 0, 0])
+        );
+        // White text/caret pixels `[255, 255, 255]` (`[0x6f2a98]`) drawn inside.
+        let white_pixels = (desc_rect.y..desc_rect.y + desc_rect.height)
+            .flat_map(|y| (desc_rect.x..desc_rect.x + desc_rect.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.pixel(x, y) == Some([255, 255, 255]))
+            .count();
+        assert!(
+            white_pixels > 10,
+            "Save Card description should draw white ink on black fill"
         );
     }
 }

@@ -3610,6 +3610,13 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(game) = self.session.game_mut()
+                    && game.edit_bio_dialog().is_some()
+                {
+                    let redraw = game.edit_bio_wheel(y);
+                    self.changed(redraw, true);
+                    return;
+                }
+                if let Some(game) = self.session.game_mut()
                     && game.help_dialog().is_some()
                 {
                     let redraw = game.help_wheel(y);
@@ -3955,6 +3962,7 @@ fn run() -> Result<(), String> {
             let (shell_res, mixer_res) = std::thread::scope(|scope| {
                 let mixer_handle =
                     scope.spawn(|| sims_game::sound::Mixer::open(&install_for_mixer));
+                let web_pages = user_files::web_pages_dir(&saves_bg);
                 let shell_res = NeighborhoodShell::open(
                     install_bg.clone(),
                     saves_bg.clone(),
@@ -3965,6 +3973,7 @@ fn run() -> Result<(), String> {
                 )
                 .map(|mut shell| {
                     shell.set_debug(debug_bg);
+                    shell.set_html_export_root(Some(web_pages));
                     shell
                 });
                 (
@@ -3976,6 +3985,7 @@ fn run() -> Result<(), String> {
             });
             shell_res.map(|shell| (shell, Some(mixer_res)))
         } else {
+            let web_pages = user_files::web_pages_dir(&saves_bg);
             NeighborhoodShell::open(
                 install_bg,
                 saves_bg,
@@ -3986,12 +3996,14 @@ fn run() -> Result<(), String> {
             )
             .map(|mut shell| {
                 shell.set_debug(debug_bg);
+                shell.set_html_export_root(Some(web_pages));
                 (shell, None)
             })
         };
         #[cfg(not(any(target_os = "macos", feature = "sound")))]
         let result: StartupResult = {
             let _ = mute_bg;
+            let web_pages = user_files::web_pages_dir(&saves_bg);
             NeighborhoodShell::open(
                 install_bg,
                 saves_bg,
@@ -4002,6 +4014,7 @@ fn run() -> Result<(), String> {
             )
             .map(|mut shell| {
                 shell.set_debug(debug_bg);
+                shell.set_html_export_root(Some(web_pages));
                 (shell, None)
             })
         };

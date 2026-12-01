@@ -914,7 +914,206 @@ impl NeighborhoodShell {
                 .set_note(format!("Saved lot; manual slot mirror warning: {err}"));
         }
         self.capture_active_lot_thumbnail();
+        self.export_html_after_save(house);
         Ok(report)
+    }
+
+    /// Configures the writable output root for **Export HTML** (`opt+5`,
+    /// `0x4e2e4c`). Leave `None` in headless tests unless testing HTML export.
+    pub fn set_html_export_root(&mut self, root: Option<PathBuf>) {
+        self.html_export_root = root;
+    }
+
+    /// Currently configured writable root for **Export HTML**, if any.
+    pub fn html_export_root(&self) -> Option<&Path> {
+        self.html_export_root.as_deref()
+    }
+
+    /// Exports household and neighborhood HTML pages after a successful local
+    /// home-lot save when **Export HTML** (`opt+5`, `0x4e6304` -> `0x4f2880`
+    /// -> `0x4e2e4c`) is enabled and [`Self::html_export_root`] is configured.
+    ///
+    /// Strictly fenced off for co-op guests/remote worlds, active travel
+    /// visits, destination edit sessions, unoccupied lots, and system/NPC
+    /// family IDs (`0, 2000, 3000..=3010, 4000, 5000, 5500, 6000`).
+    fn export_html_after_save(&mut self, house: u32) {
+        let Some(export_root) = self.html_export_root.clone() else {
+            return;
+        };
+        let (export_enabled, is_fenced) = match &self.screen {
+            ActiveScreen::Lot(session) => (
+                session.game.options().play.export_html,
+                session.game.coop_blocks_local_save()
+                    || session.active_trip.is_some()
+                    || session.is_destination_edit,
+            ),
+            _ => return,
+        };
+        if !export_enabled || is_fenced {
+            return;
+        }
+        let Some((family_id, stored_family)) = self.stored.family_in(house) else {
+            return;
+        };
+        if !crate::html_export::is_exportable_family_id(family_id) {
+            return;
+        }
+        let nh_id = self.neighborhood_id.clone();
+        let family_name = self
+            .family_names
+            .get(&family_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Family {family_id}"));
+        let lot_id_u16 = u16::try_from(house).ok();
+        let lot_address = lot_id_u16
+            .and_then(|id| self.street_names.address_for(id))
+            .unwrap_or_else(|| format!("{house} Sim Lane"));
+        let meta = lot_id_u16.and_then(|id| self.lot_meta.get(&id));
+        let (lot_name, lot_description, members, funds) = match &self.screen {
+            ActiveScreen::Lot(session) => {
+                let world = session.game.lot().world();
+                let mut members = Vec::with_capacity(stored_family.members.len());
+                for &guid in &stored_family.members {
+                    let name = self
+                        .faces
+                        .name(guid)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("Sim 0x{guid:08X}"));
+                    let bio = session
+                        .game
+                        .portrait_bio(guid)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let pdata =
+                        sims_ui::household::person_data_for_guid(world, guid).unwrap_or_default();
+                    let age = pdata.get(58).copied().unwrap_or(27);
+                    let person_type = pdata.get(3).copied().unwrap_or(0);
+                    let is_pet = matches!(person_type, 1 | 2);
+                    let is_child = !is_pet && age < 18;
+                    const SKILL_NAMES: [&str; 6] = [
+                        "Cooking",
+                        "Mechanical",
+                        "Charisma",
+                        "Body",
+                        "Logic",
+                        "Creativity",
+                    ];
+                    let skills = std::array::from_fn(|i| {
+                        let raw = pdata
+                            .get(sims_ui::household::SKILLS[i])
+                            .copied()
+                            .unwrap_or(0);
+                        let pts = (raw.max(0) / 100).min(10) as u8;
+                        (SKILL_NAMES[i].to_owned(), pts)
+                    });
+                    members.push(crate::html_export::FamilyMemberExport {
+                        name,
+                        bio,
+                        is_child,
+                        is_pet,
+                        skills,
+                    });
+                }
+                let lot_name = if !session.game.lot_name().is_empty() {
+                    session.game.lot_name().to_owned()
+                } else {
+                    meta.map(|m| m.lot_name.clone()).unwrap_or_default()
+                };
+                let lot_desc = if !session.game.lot_description().is_empty() {
+                    session.game.lot_description().to_owned()
+                } else {
+                    meta.map(|m| m.lot_description.clone()).unwrap_or_default()
+                };
+                (lot_name, lot_desc, members, stored_family.budget)
+            }
+            _ => return,
+        };
+        let house_value = if stored_family.architecture_value != 0 {
+            stored_family.architecture_value
+        } else {
+            meta.map_or(0, |m| m.house_cost)
+        };
+        let net_worth = family_net_worth(stored_family);
+        let scrapbook = self
+            .store
+            .albums()
+            .list_summaries(&nh_id, family_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| crate::html_export::ScrapbookEntryExport {
+                title: s.title,
+                caption: s.caption,
+                sim_day: s.sim_day,
+            })
+            .collect();
+
+        let fam_export = crate::html_export::FamilyExport {
+            family_id,
+            family_name,
+            house,
+            lot_address,
+            lot_name,
+            lot_description,
+            funds,
+            house_value,
+            net_worth,
+            members,
+            scrapbook,
+        };
+
+        let mut families = Vec::new();
+        for (&fid, fam) in &self.stored.families {
+            if !crate::html_export::is_exportable_family_id(fid) {
+                continue;
+            }
+            let fname = self
+                .family_names
+                .get(&fid)
+                .cloned()
+                .unwrap_or_else(|| format!("Family {fid}"));
+            let fam_house = u32::try_from(fam.house).unwrap_or(0);
+            let faddr = if fam_house > 0 {
+                u16::try_from(fam_house)
+                    .ok()
+                    .and_then(|id| self.street_names.address_for(id))
+                    .unwrap_or_else(|| format!("{fam_house} Sim Lane"))
+            } else {
+                String::new()
+            };
+            let fworth = family_net_worth(fam);
+            families.push(crate::html_export::NeighborhoodFamilySummary {
+                family_id: fid,
+                family_name: fname,
+                house: fam_house,
+                lot_address: faddr,
+                member_count: fam.members.len(),
+                net_worth: fworth,
+            });
+        }
+        let nbhd_export = crate::html_export::NeighborhoodExport {
+            neighborhood_id: nh_id,
+            slot: self.slot,
+            families,
+        };
+
+        // Optional read-only native templates under `<install>/UserData/Web Templates/English`.
+        let templates_dir = self
+            .install
+            .file("UserData/Web Templates/English")
+            .ok()
+            .filter(|p| p.is_dir());
+
+        if let Err(err) = crate::html_export::export_family_and_neighborhood(
+            &export_root,
+            templates_dir.as_deref(),
+            Some(&fam_export),
+            &nbhd_export,
+        ) && let ActiveScreen::Lot(session) = &mut self.screen
+        {
+            session
+                .game
+                .set_note(format!("Saved lot; HTML export warning: {err}"));
+        }
     }
 
     pub(super) fn capture_active_lot_thumbnail(&mut self) {

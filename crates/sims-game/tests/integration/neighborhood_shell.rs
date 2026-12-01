@@ -1553,3 +1553,94 @@ fn pump_auto_save_persists_home_lot_once_and_respects_fences() {
     drop(shell);
     drop(tmp_dir);
 }
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn export_html_writes_family_and_index_when_enabled_and_skips_when_disabled() {
+    let Some(install) = crate::common::install_root() else {
+        return;
+    };
+    let tmp_dir = crate::common::TempDir::new("sims-game-export-html");
+    let saves = tmp_dir.join("saves.redb");
+    let export_root = tmp_dir.join("web-pages");
+    let mut shell = NeighborhoodShell::open(install, saves, 1, true, vec![], Frames::default())
+        .expect("open NeighborhoodShell");
+    shell.resize([800, 600]);
+    shell.set_html_export_root(Some(export_root.clone()));
+
+    let occupied_lot = shell
+        .stored_neighborhood()
+        .families
+        .values()
+        .find(|f| f.house > 0 && !f.members.is_empty())
+        .map(|f| f.house as u32)
+        .expect("at least one occupied residential lot");
+    shell.enter_lot(occupied_lot).expect("enter occupied lot");
+
+    // 1. With Export HTML enabled (default), saving writes `<export_root>/UserData/index.html`
+    //    and `<family_folder>/familyhome.html`, `house.html`, and `familymember0.html`.
+    assert!(shell.game().expect("active lot").options().play.export_html);
+    shell.save_current_lot().expect("save with export_html on");
+    let nh_dir = export_root.join("UserData");
+    let index_path = nh_dir.join("index.html");
+    assert!(
+        index_path.is_file(),
+        "Export HTML enabled must write UserData/index.html"
+    );
+    let mut family_dirs: Vec<_> = std::fs::read_dir(&nh_dir)
+        .expect("read nh_dir")
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    family_dirs.sort();
+    assert_eq!(family_dirs.len(), 1, "one family folder should be exported");
+    let fam_dir = &family_dirs[0];
+    assert!(fam_dir.join("familyhome.html").is_file());
+    assert!(fam_dir.join("house.html").is_file());
+    assert!(fam_dir.join("familymember0.html").is_file());
+
+    // 2. Disable Export HTML via the Options Play tab checkbox and point at a
+    //    fresh export folder: saving must NOT write any HTML files.
+    let disabled_root = tmp_dir.join("web-pages-disabled");
+    shell.set_html_export_root(Some(disabled_root.clone()));
+    {
+        let game = shell.game_mut().expect("active lot");
+        game.set_mode(sims_ui::command::Mode::Options);
+        let _ = game.render();
+        let play_tab = game
+            .panel()
+            .iter()
+            .find(|i| {
+                i.command
+                    == Some(sims_ui::command::Command::OpenOptionsTab(
+                        sims_ui::command::OptionsTab::Play,
+                    ))
+            })
+            .map(|i| [i.rect.x + i.rect.width / 2, i.rect.y + i.rect.height / 2])
+            .expect("Play options tab");
+        let _ = game.press(play_tab);
+        let _ = game.render();
+        let export_cb = game
+            .panel()
+            .iter()
+            .find(|i| {
+                i.command
+                    == Some(sims_ui::command::Command::ToggleOption(
+                        sims_ui::command::OptionsToggle::ExportHtml,
+                    ))
+            })
+            .map(|i| [i.rect.x + i.rect.width / 2, i.rect.y + i.rect.height / 2])
+            .expect("Export HTML checkbox");
+        let _ = game.press(export_cb);
+        assert!(!game.options().play.export_html);
+    }
+    shell.save_current_lot().expect("save with export_html off");
+    assert!(
+        !disabled_root.exists(),
+        "Export HTML disabled must not create export directory or files"
+    );
+
+    drop(shell);
+    drop(tmp_dir);
+}
