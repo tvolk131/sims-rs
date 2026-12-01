@@ -2229,10 +2229,11 @@ const RECORDINGS: [Recording; 2] = [
         from_tree: false,
         action_serial: None,
         host_clock: 4_946_598,
-        // After the map screen. The game's avatar registry keeps the adult
-        // skeleton across the trip, so lot 96's load does not read its catalog
-        // again (1,392 draws the value before counted in the load).
-        crt_at_departure: 314_505_820,
+        // After the map screen, before the home lot's departure save
+        // (`0x43fb1b -> 0x43fba4`, which draws 64 for the recreated indicator
+        // pair). The game's avatar registry keeps the adult skeleton across the
+        // trip, so lot 96's load does not read its catalog again.
+        crt_at_departure: 1_139_526_684,
         held_lists: &[],
         legs: &[
             Leg {
@@ -2342,7 +2343,9 @@ const RECORDINGS: [Recording; 2] = [
         from_tree: true,
         action_serial: Some(122),
         host_clock: 7_787_115,
-        crt_at_departure: 1_915_592_654,
+        // At seg2k-lot5's last update; the home lot's departure save draws 64
+        // for the recreated indicator pair before lot 21's load starts.
+        crt_at_departure: 3_441_510_286,
         // The portal's list (Set To Next mode 4), which the home leg's
         // night needs in the order the original's game kept it.
         held_lists: &[6],

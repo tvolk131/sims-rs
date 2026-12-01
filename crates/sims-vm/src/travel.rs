@@ -150,7 +150,11 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   `initialized`, attachment `order`, and canonical winning `catalog`) and
 ///   `AvatarCaches::suit_catalogs`. A version 9 trip's resume keeps order 0
 ///   and empty catalog maps, as before.
-const TRAVEL_ENVELOPE_VERSION: u32 = 10;
+/// - Version 11: the outfit metadata is followed by each family's `FAMI`
+///   flags at departure (`PersistedTravelRecord::baseline_family_flags`), in
+///   family-id order, each once. A version 2..=10 trip's resume upgrades the
+///   envelope to version 11 with the current neighborhood's family flags.
+const TRAVEL_ENVELOPE_VERSION: u32 = 11;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -181,6 +185,9 @@ const INSTANCE_LISTS_ENVELOPE_VERSION: u32 = 9;
 /// (`PersonOutfitMeta`) and runtime-loaded `.ndx` suit catalog locations
 /// (`AvatarCaches::suit_catalogs`).
 const OUTFIT_META_ENVELOPE_VERSION: u32 = 10;
+/// The first envelope version that records each family's `FAMI` flags alongside
+/// the leg's merge baseline ([`PersistedTravelRecord::baseline_family_flags`]).
+const FAMILY_FLAGS_ENVELOPE_VERSION: u32 = 11;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1679,6 +1686,19 @@ struct PersistedTravelRecord {
     /// destination now holds.
     #[serde(skip)]
     instance_types: Option<BTreeSet<u32>>,
+    /// Each family's `FAMI` flags at the start of this leg (matching
+    /// [`Self::baseline`]), written after the outfit metadata from
+    /// version 11 on; `None` for an older envelope.
+    #[serde(skip)]
+    baseline_family_flags: Option<BTreeMap<i32, u32>>,
+}
+
+fn stored_family_flags(stored: &StoredNeighborhood) -> BTreeMap<i32, u32> {
+    stored
+        .families
+        .iter()
+        .map(|(&id, fam)| (i32::from(id), fam.flags))
+        .collect()
 }
 
 impl PersistedTravelRecord {
@@ -1831,6 +1851,15 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= FAMILY_FLAGS_ENVELOPE_VERSION {
+        let flags: Option<Vec<(i32, u32)>> = record
+            .baseline_family_flags
+            .as_ref()
+            .map(|flags| flags.iter().map(|(&id, &f)| (id, f)).collect());
+        let tail = postcard::to_allocvec(&flags)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -1951,6 +1980,19 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
                 outfit.next_attachment_order = outfit.next_attachment_order.max(1);
             }
         }
+    }
+    if version >= FAMILY_FLAGS_ENVELOPE_VERSION {
+        let (flags, after) = postcard::take_from_bytes::<Option<Vec<(i32, u32)>>>(rest)
+            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        if let Some(flags) = &flags
+            && !flags.windows(2).all(|pair| pair[0].0 < pair[1].0)
+        {
+            return Err(TravelError::SessionMismatch(
+                "corrupt travel envelope: family flags out of order".into(),
+            ));
+        }
+        record.baseline_family_flags = flags.map(BTreeMap::from_iter);
+        rest = after;
     }
     if !rest.is_empty() {
         return Err(TravelError::SessionMismatch(format!(
@@ -2702,7 +2744,14 @@ fn depart(
         &outfits.staged(&dest_snapshot.character_files),
     )?;
     // What the arrival reads from the running game, kept for a resume.
-    let departure_inputs = ArrivalInputs::of(home_lot);
+    // Saving the home lot (`0x43fb1b` `cObjectModule::Save`) strips the two
+    // indicator objects (`0x445f84`), writes `ObjM`, and immediately recreates
+    // them (`0x445e4a`), drawing 64 numbers from the C runtime's stream
+    // (`0x595d65`, 32 per indicator root).
+    let mut departure_inputs = ArrivalInputs::of(home_lot);
+    for _ in 0..64 {
+        departure_inputs.crt.next_u15();
+    }
     let departure_types = instance_types(&home_lot.world);
     let (mut dest_lot, traveler_records) = boot_destination_lot(
         runtime,
@@ -2760,6 +2809,7 @@ fn depart(
     // frozen home lot while the household is away.
     let frozen_home_bytes = frozen_home.encode();
     let baseline = DepartureBaseline::from_stored(&staged_stored, origin.revision + 1, home_family);
+    let baseline_family_flags = Some(stored_family_flags(&staged_stored));
     let envelope_bytes = encode_travel_envelope(&PersistedTravelRecord {
         trip_id,
         is_date,
@@ -2774,6 +2824,7 @@ fn depart(
         departure_tail,
         departure_inputs: Some(departure_inputs),
         instance_types: Some(departure_types),
+        baseline_family_flags,
     })?;
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -3043,6 +3094,13 @@ fn resume_active_trip_in(
         home_snapshot.neighborhood.revision + 1,
         persisted.session.home_family,
     );
+    persisted.baseline_family_flags = Some(stored_family_flags(&home_snapshot.neighborhood));
+    if persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION
+        && persisted.version < FAMILY_FLAGS_ENVELOPE_VERSION
+    {
+        persisted.arrival.get_or_insert(arrival);
+        persisted.version = FAMILY_FLAGS_ENVELOPE_VERSION;
+    }
     let envelope_bytes = encode_travel_envelope(&persisted)?;
 
     let (committed_instance, committed_revision) = match store.save_lot_and_neighborhood_checked(
@@ -3212,20 +3270,24 @@ fn abort_active_trip_in(
 
     let home_runtime =
         StoreRuntime::load(base, updated_stored.clone(), &home_snapshot.character_files)?;
-    let (mut resumed_home, returning_travelers) = reconcile_frozen_home_lot(
-        home_runtime,
-        store.store_id(),
-        auth_session,
-        &persisted.frozen_home_bytes,
-        auth_session.funds_at_arrival,
-        &persisted.departure_snapshots,
-        None,
-        // Never left, so the frozen lot keeps its own lists.
-        None,
-        answers,
-        frames,
-        None,
-    )?;
+    let (mut resumed_home, returning_travelers, cleared_token_neighbors) =
+        reconcile_frozen_home_lot(
+            home_runtime,
+            store.store_id(),
+            auth_session,
+            &persisted.frozen_home_bytes,
+            auth_session.funds_at_arrival,
+            &persisted.departure_snapshots,
+            None,
+            // Never left, so the frozen lot keeps its own lists.
+            None,
+            answers,
+            frames,
+            None,
+        )?;
+    for neighbor in cleared_token_neighbors {
+        clear_stored_saved_state_tokens(&mut updated_stored, neighbor);
+    }
 
     let mut home_saved_after = resumed_home
         .save()
@@ -3465,6 +3527,16 @@ fn clear_saved_state_tokens(world: &mut World, neighbor_id: i16) {
     }
 }
 
+/// Erases every saved-state token (kind 2) of `neighbor_id` across every
+/// matching inventory row in `stored`.
+fn clear_stored_saved_state_tokens(stored: &mut StoredNeighborhood, neighbor_id: i16) {
+    for inv in stored.inventories.iter_mut().flatten() {
+        if inv.neighbor == neighbor_id {
+            inv.items.retain(|it| it.kind != trip::SAVED_STATE_KIND);
+        }
+    }
+}
+
 fn clear_stored_inventory_token(
     stored: &mut StoredNeighborhood,
     neighbor_id: i16,
@@ -3615,6 +3687,7 @@ fn carry_visit_friend_counts(
 ///   clobbering either side.
 fn merge_destination_into_latest_neighborhood(
     baseline: &DepartureBaseline,
+    baseline_family_flags: Option<&BTreeMap<i32, u32>>,
     latest: &StoredNeighborhood,
     dest_world: &World,
     session: &TravelSession,
@@ -3700,6 +3773,16 @@ fn merge_destination_into_latest_neighborhood(
                 if let Ok(Some(magic)) = dest_fam.magic_history() {
                     let _ = fam.set_magic_history(magic);
                 }
+            }
+        }
+        // Propagate live bit-3 clears (`0x4260bd` / `0x4286a0`) on every
+        // family whose live flags exist in `dest_world` (including
+        // `session.home_family` and any source family a member left via
+        // routine 4/6).
+        for (&id, fam) in &mut merged.families {
+            if let Some(&live_flags) = dest_world.family_flags.get(&i32::from(id)) {
+                fam.flags = (fam.flags & !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3)
+                    | (live_flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3);
             }
         }
         drop_members_who_left(
@@ -3951,6 +4034,26 @@ fn merge_destination_into_latest_neighborhood(
             && let Ok(Some(magic)) = dest_fam.magic_history()
         {
             let _ = fam.set_magic_history(magic);
+        }
+    }
+    // On the concurrent-write path, only propagate a bit-3 clear on a family
+    // (including `session.home_family` and family 0) when `dest_world` carries
+    // a live flag row for that family and the destination visit actually
+    // cleared bit 3 relative to the departure baseline (`1 -> 0`), so neither
+    // a missing destination row nor a concurrent writer's bit-3 update in
+    // `latest` is ever erased.
+    if let Some(base_flags_map) = baseline_family_flags {
+        for (&id, fam) in &mut merged.families {
+            let Some(&dest_flags) = dest_world.family_flags.get(&i32::from(id)) else {
+                continue;
+            };
+            let base_bit3 = base_flags_map
+                .get(&i32::from(id))
+                .is_some_and(|&f| f & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0);
+            let dest_bit3 = dest_flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3 != 0;
+            if base_bit3 && !dest_bit3 {
+                fam.flags &= !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+            }
         }
     }
 
@@ -4864,6 +4967,7 @@ fn return_home(
 
     let mut updated_stored = merge_destination_into_latest_neighborhood(
         &persisted.baseline,
+        persisted.baseline_family_flags.as_ref(),
         &home_snapshot.neighborhood,
         &dest_saved.world,
         auth_session,
@@ -5012,19 +5116,27 @@ fn return_home(
     // The visited lot's rows are newer than the same rows the home lot
     // saved before the trip: those are read from the files. A row of the
     // same person the visited lot did not hold stays the home lot's.
-    let (mut resumed_home, returning_travelers) = reconcile_frozen_home_lot(
-        home_runtime,
-        store.store_id(),
-        auth_session,
-        &without_persisted_rows(frozen_home_bytes, &away)?,
-        funds_at_return,
-        &returning_states,
-        Some(GameThread::of(&destination_lot.world)),
-        Some(&instance_types(&destination_lot.world)),
-        answers,
-        frames,
-        tail_traveler,
-    )?;
+    let (mut resumed_home, returning_travelers, cleared_token_neighbors) =
+        reconcile_frozen_home_lot(
+            home_runtime,
+            store.store_id(),
+            auth_session,
+            &without_persisted_rows(frozen_home_bytes, &away)?,
+            funds_at_return,
+            &returning_states,
+            Some(GameThread::of(&destination_lot.world)),
+            Some(&instance_types(&destination_lot.world)),
+            answers,
+            frames,
+            tail_traveler,
+        )?;
+    // Persist any kind-2 saved-state token cleanups performed during home
+    // reconciliation (post-purge tail invalidation or eager joiner spawning)
+    // across every matching stored inventory row in the same atomic
+    // transaction so reloading does not restore stale tokens.
+    for neighbor in cleared_token_neighbors {
+        clear_stored_saved_state_tokens(&mut updated_stored, neighbor);
+    }
     if let Some(caller_guid) = companion_at_home {
         let caller = returning_travelers
             .iter()
@@ -5803,6 +5915,7 @@ fn travel_on(
         departure_tail: persisted.departure_tail,
         departure_inputs: Some(departure_inputs),
         instance_types: Some(departure_types),
+        baseline_family_flags: Some(stored_family_flags(&stored)),
     })?;
     let visited = visited_lot_without_rows(
         store,
@@ -6196,6 +6309,8 @@ fn boot_destination_for_edit(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        nonzero_low_pointer_checks: BTreeSet::new(),
+        deferred_joiners: None,
     })
 }
 
@@ -6992,13 +7107,17 @@ fn boot_destination_lot(
         .get(&home_family)
         .map(|f| f.members.clone())
         .unwrap_or_default();
-    // The family the load picks (0x428041 → 0x425d95): the traveler's
-    // family on a family arrival, which the port names as it loads, and on a
-    // solo arrival the family numbered 0, which 0x4f1ae9 fills only after
-    // the load ([`hold_family_zero`]).
-    let (loaded_family, loaded_members) = match arrival {
-        ArrivalFamily::Solo => (0, Vec::new()),
-        ArrivalFamily::Family | ArrivalFamily::Group => (home_family, household.clone()),
+    // The family the load picks (0x428041 → 0x425d95): on a native arrival
+    // (`ArrivalFamily::Solo` or `ArrivalFamily::Family`), `0x4f1b36` loads the
+    // unoccupied destination lot first with family 0 and funds 0 (so load-time
+    // global controller scripts see `globals[9] == 0` and `globals[13] == 0`),
+    // clears it (`0x445cd7`), and only then binds the traveling family and
+    // funds (`hold_family_zero` for Solo; `0x4f2211..0x4f223e` for Family).
+    // `ArrivalFamily::Group` has no native `0x4f1ae9` arrival, so it passes the
+    // family directly into the load.
+    let (loaded_family, loaded_funds, loaded_members) = match arrival {
+        ArrivalFamily::Solo | ArrivalFamily::Family => (0, 0, Vec::new()),
+        ArrivalFamily::Group => (home_family, arrival_funds, household.clone()),
     };
 
     let (
@@ -7021,7 +7140,7 @@ fn boot_destination_lot(
         neighborhood_id,
         dest_house,
         loaded_family,
-        arrival_funds,
+        loaded_funds,
         family_magic,
         &loaded_members,
         requested_view_centre,
@@ -7047,7 +7166,20 @@ fn boot_destination_lot(
             hold_family_zero(&mut world, leader_guid, arrival_funds)?;
             vec![leader_guid]
         }
-        ArrivalFamily::Family | ArrivalFamily::Group => household.clone(),
+        ArrivalFamily::Family => {
+            load.family = home_family;
+            world
+                .select_family(
+                    i16::try_from(home_family).map_err(|e| TravelError::Lot(e.to_string()))?,
+                    i16::try_from(dest_house).map_err(|e| TravelError::Lot(e.to_string()))?,
+                    arrival_funds,
+                    family_magic,
+                )
+                .map_err(|e| TravelError::Lot(e.to_string()))?;
+            ensure_today_budget_slot(&mut world);
+            household.clone()
+        }
+        ArrivalFamily::Group => household.clone(),
     };
 
     // Unpause and configure live away-from-home play.
@@ -7146,7 +7278,10 @@ fn boot_destination_lot(
         let interpreter = Interpreter {
             view_rotation,
             view_centre: effective_view_centre,
-            active_family: Some(&family_members),
+            // Solo arrival already installed the traveler in `world.families`
+            // family 0 (`hold_family_zero`), so leave `active_family` as `None`
+            // to read family 0 live across callbacks.
+            active_family: (arrival != ArrivalFamily::Solo).then_some(family_members.as_slice()),
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
         let anchor = find_arrival_anchor(&world, Some(transport));
@@ -7475,6 +7610,8 @@ fn boot_destination_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        nonzero_low_pointer_checks: BTreeSet::new(),
+        deferred_joiners: None,
     };
     Ok((lot, traveler_records))
 }
@@ -7520,6 +7657,487 @@ fn arrive_at_clock(world: &mut World, neighbor: i16) {
     }
 }
 
+/// Maximum addressable instruction index in a Sims 1 BHAV (`0xfa`, i.e. 251
+/// addressable instructions; `0xfb..=0xff` are return/error sentinels).
+const LAST_BHAV_NODE: u8 = 0xfa;
+const MAX_BHAV_NODES: usize = LAST_BHAV_NODE as usize + 1;
+
+/// Whether `world` currently has any person object with `guid` (placed or
+/// off-lot).
+fn has_person(world: &World, guid: u32) -> bool {
+    world.people.iter().any(|id| {
+        world
+            .objects
+            .get(id)
+            .is_some_and(|o| o.guid == guid && o.person.is_some())
+    })
+}
+
+/// Whether `world` currently has a person with `guid` placed on-lot (not off-lot
+/// at negative coordinates such as `[-16, -16]`).
+fn is_placed_on_lot(world: &World, guid: u32) -> bool {
+    world.people.iter().any(|id| {
+        world.objects.get(id).is_some_and(|o| {
+            o.guid == guid
+                && o.person.is_some()
+                && crate::placement::on_lot([o.position[0], o.position[1]])
+        })
+    })
+}
+
+/// Newly joined household members whose eager home-lot placement was deferred
+/// to a resuming post-departure tail (`tail_traveler`, `tail_tree`) expected to
+/// run Generic Sims Call routine 32. If that tail exits or resets without
+/// placing them on-lot, [`reconcile_deferred_joiners`] places them at the curb
+/// (reusing any off-lot instance already created) and clears their kind-2
+/// saved-state tokens so no joiner is stranded.
+///
+/// `pending_reset` tracks members that recovery already placed on-lot whose
+/// post-placement `reset_person_after_purge` failed, so a later retry still
+/// finishes the reset and kind-2 token cleanup rather than treating on-lot
+/// placement alone as complete.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DeferredJoiners {
+    pub(crate) tail_traveler: u32,
+    pub(crate) tail_tree: u16,
+    pub(crate) members: Vec<u32>,
+    #[serde(default)]
+    pub(crate) pending_reset: Vec<u32>,
+}
+
+/// Checks whether a home-lot return's deferred joiners have been placed on-lot
+/// by the resuming departure tail; if the tail has exited or reset without
+/// placing them on-lot, places each missing or still-off-lot member at the
+/// curb (reusing any off-lot instance routine 32 already created) and clears
+/// its kind-2 saved-state tokens on `world`.
+///
+/// Any member whose placement or post-placement reset fails remains in `slot`
+/// (with `pending_reset` set when placement already succeeded) so a later retry
+/// still completes both reset and kind-2 token cleanup.
+pub(crate) fn reconcile_deferred_joiners(
+    interpreter: &Interpreter<'_>,
+    world: &mut World,
+    slot: &mut Option<DeferredJoiners>,
+) -> Result<(), crate::fault::Fault> {
+    let Some(pending) = slot.as_ref() else {
+        return Ok(());
+    };
+    if pending
+        .members
+        .iter()
+        .all(|&g| is_placed_on_lot(world, g) && !pending.pending_reset.contains(&g))
+    {
+        *slot = None;
+        return Ok(());
+    }
+    let tail_still_running = world.people.iter().any(|id| {
+        world.objects.get(id).is_some_and(|o| {
+            o.guid == pending.tail_traveler
+                && o.person.is_some()
+                && o.stack.iter().any(|f| f.tree_id() == pending.tail_tree)
+        })
+    });
+    if tail_still_running {
+        return Ok(());
+    }
+    let active_family_id = world.globals.get(9).copied().map(i32::from).unwrap_or(0);
+    let active_members: Vec<u32> = world
+        .families
+        .iter()
+        .find(|f| f.id == active_family_id)
+        .map(|f| f.members.clone())
+        .unwrap_or_default();
+    let anchor = find_arrival_anchor(world, None);
+    let mut used_tiles = BTreeSet::new();
+    let (members, prev_pending_reset) = {
+        let pending = slot.as_ref().expect("checked Some above");
+        (pending.members.clone(), pending.pending_reset.clone())
+    };
+    let mut remaining = Vec::new();
+    let mut next_pending_reset = Vec::new();
+    let mut first_err: Option<crate::fault::Fault> = None;
+    for guid in members {
+        let needs_reset = prev_pending_reset.contains(&guid);
+        if (is_placed_on_lot(world, guid) && !needs_reset)
+            || !active_members.contains(&guid)
+            || world.neighbors.first_of(guid).is_none()
+        {
+            continue;
+        }
+        let existing_person = world.people.iter().copied().find(|id| {
+            world
+                .objects
+                .get(id)
+                .is_some_and(|o| o.guid == guid && o.person.is_some())
+        });
+        let person_id = if let Some(id) = existing_person {
+            id
+        } else {
+            match interpreter.create_person(world, guid) {
+                Ok(id) => {
+                    if let Err(trap) = interpreter.attach_neighbor(world, id) {
+                        remaining.push(guid);
+                        first_err.get_or_insert(crate::fault::Fault {
+                            object: id,
+                            at: None,
+                            trap,
+                        });
+                        continue;
+                    }
+                    id
+                }
+                Err(fault) => {
+                    remaining.push(guid);
+                    first_err.get_or_insert(fault);
+                    continue;
+                }
+            }
+        };
+        if !is_placed_on_lot(world, guid) {
+            let tile_pos = match find_free_arrival_position(
+                interpreter,
+                world,
+                person_id,
+                anchor,
+                &used_tiles,
+            ) {
+                Ok(pos) => pos,
+                Err(e) => {
+                    remaining.push(guid);
+                    first_err.get_or_insert(crate::fault::Fault {
+                        object: person_id,
+                        at: None,
+                        trap: crate::fault::Trap::invalid(e.to_string()),
+                    });
+                    continue;
+                }
+            };
+            used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
+            if let Err(e) = place_person_on_tile(interpreter, world, person_id, tile_pos) {
+                remaining.push(guid);
+                // `place_person_on_tile` updates coordinates before running the
+                // `PLACED` callback; if the callback faults, record `pending_reset`
+                // so the next retry still finishes the reset and kind-2 cleanup.
+                if is_placed_on_lot(world, guid) {
+                    next_pending_reset.push(guid);
+                }
+                first_err.get_or_insert(crate::fault::Fault {
+                    object: person_id,
+                    at: None,
+                    trap: crate::fault::Trap::invalid(e.to_string()),
+                });
+                continue;
+            }
+        }
+        if let Err(fault) = interpreter.reset_person_after_purge(world, person_id) {
+            remaining.push(guid);
+            next_pending_reset.push(guid);
+            first_err.get_or_insert(fault);
+            continue;
+        }
+        if let Some(neighbor) = world.neighbors.first_of(guid).map(|n| n.id) {
+            clear_saved_state_tokens(world, neighbor);
+        }
+    }
+    if remaining.is_empty() {
+        *slot = None;
+    } else if let Some(pending) = slot.as_mut() {
+        pending.members = remaining;
+        pending.pending_reset = next_pending_reset;
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Resolves the resource ID owning `frame`'s private/semi-global trees.
+fn frame_owner_resource(
+    catalog: &Catalog,
+    world: &World,
+    frame: &sims_formats::saved_objects::Frame,
+) -> Option<usize> {
+    let type_id = u16::try_from(frame.code_owner_type).ok()?;
+    let &owner_guid = world.types.get(&type_id)?;
+    crate::interpreter::object_definition(catalog, world, owner_guid).map(|def| def.resource)
+}
+
+/// Whether `frame` is a valid, non-trapping `primitive_state == 0`
+/// `Sleep`-and-return-true wrapper (such as global `0x0118`, which the
+/// community shuttle's departure tree `0x1004` calls at node 3 immediately
+/// after Generic Sims Call 17 at node 13).
+fn is_sleep_return_true_frame(
+    program: &Program,
+    catalog: &Catalog,
+    world: &World,
+    frame: &sims_formats::saved_objects::Frame,
+) -> bool {
+    const RETURN_TRUE: u8 = 0xfe;
+    if frame.primitive_state != 0 || frame.node > u16::from(LAST_BHAV_NODE) {
+        return false;
+    }
+    let Some(owner) = frame_owner_resource(catalog, world, frame) else {
+        return false;
+    };
+    let crate::program::Tree::Behavior(_, behavior) = program.tree(owner, frame.tree_id()) else {
+        return false;
+    };
+    let Some(ins) = behavior.instructions.get(usize::from(frame.node)) else {
+        return false;
+    };
+    if ins.opcode != 0 || ins.on_true != RETURN_TRUE {
+        return false;
+    }
+    // Match `primitives/sleep.rs`: operand word 0 selects the frame parameter
+    // holding the sleep count, and an out-of-range index traps at execution.
+    let param_index = i16::from_le_bytes([ins.operands[0], ins.operands[1]]);
+    usize::try_from(param_index).is_ok_and(|i| i < frame.parameters.len())
+}
+
+/// Branches a single instruction can take inside a departure tree's local CFG:
+/// - `Sleep` (0) and `Idle For Input` (17) only exit via `on_true`.
+/// - `Expression` (2) stops on literal traps (`operator > 20`, non-writable
+///   literal LHS, literal div/mod by 0, literal flag outside `0..=16`, negative
+///   literal `isqrt`), evaluates constant literal-vs-literal comparisons
+///   identically to `primitives/expression.rs`, and omits impossible `on_false`
+///   edges on pure-mutating operators.
+fn local_instruction_branches(ins: &sims_formats::behavior::Instruction) -> (bool, bool) {
+    match ins.opcode {
+        0 | 17 => (true, false),
+        2 => {
+            let operator = ins.operands[5];
+            if operator > 20 {
+                return (false, false);
+            }
+            let left_scope = ins.operands[6];
+            let right_scope = ins.operands[7];
+            let lhs = i32::from(i16::from_le_bytes([ins.operands[0], ins.operands[1]]));
+            let rhs = i32::from(i16::from_le_bytes([ins.operands[2], ins.operands[3]]));
+            let pure_mut = matches!(operator, 3..=7 | 9 | 10 | 12 | 13 | 18..=20);
+            if left_scope == 7 && (pure_mut || matches!(operator, 11 | 17)) {
+                return (false, false);
+            }
+            if right_scope == 7 {
+                if matches!(operator, 7 | 12) && rhs == 0 {
+                    return (false, false);
+                }
+                if matches!(operator, 8..=10) && !(0..=16).contains(&rhs) {
+                    return (false, false);
+                }
+                if operator == 20 && rhs < 0 {
+                    return (false, false);
+                }
+                if left_scope == 7 {
+                    let constant = match operator {
+                        0 => Some(lhs > rhs),
+                        1 => Some(lhs < rhs),
+                        2 => Some(lhs == rhs),
+                        8 => Some(lhs & 1i32.wrapping_shl((rhs - 1) as u32) != 0),
+                        14 => Some(lhs >= rhs),
+                        15 => Some(lhs <= rhs),
+                        16 => Some(lhs != rhs),
+                        _ => None,
+                    };
+                    if let Some(res) = constant {
+                        return (res, !res);
+                    }
+                }
+            }
+            (true, !pure_mut)
+        }
+        _ => (true, true),
+    }
+}
+
+/// Checks whether the surviving frozen stack of `guid` on `world` holds a
+/// verified post-routine-17 departure continuation whose pre-routine-32 local
+/// CFG leads directly to Generic Sims Call routine 32
+/// (`bring_missing_family_members`, `0x450cf2`), returning the departure
+/// frame's `tree_id` when deferral is safe.
+///
+/// Bounded to the `<= 251` addressable instructions (`0..=0xfa`) of that single
+/// BHAV (optionally unwinding one validated `Sleep`-and-return-true wrapper
+/// such as `0x0118` atop `0x1004` node 3). Rejects any live early-return bypass
+/// (`0xfe`, or `0xff` outside `Set To Next` / `Find Location For`), literal
+/// traps, invalid sentinel nodes, and dead-end loops that cannot reach routine
+/// 32; runtime lookup failures (`Set To Next` / `Find Location For` `0xff`) or
+/// resets are additionally caught by [`DeferredJoiners`].
+fn frozen_tail_calls_routine_32(
+    program: &Program,
+    catalog: &Catalog,
+    world: &World,
+    guid: u32,
+) -> Option<u16> {
+    const RETURN_TRUE: u8 = 0xfe;
+    const RETURN_FALSE: u8 = 0xff;
+    const SET_TO_NEXT: u16 = 0x001f;
+    const FIND_LOCATION_FOR: u16 = 0x0010;
+
+    let object = world.people.iter().find_map(|id| {
+        world
+            .objects
+            .get(id)
+            .filter(|o| o.guid == guid && o.person.is_some())
+    })?;
+    let top = object.stack.last()?;
+
+    // Unwind a single valid `Sleep`-and-return-true wrapper (e.g. global
+    // `0x0118` called by `0x1004` node 3 immediately after routine 17 at node
+    // 13) when present.
+    let (dep_frame, start_node) =
+        if object.stack.len() >= 2 && is_sleep_return_true_frame(program, catalog, world, top) {
+            let caller = &object.stack[object.stack.len() - 2];
+            if caller.primitive_state != 0 || caller.node > u16::from(LAST_BHAV_NODE) {
+                return None;
+            }
+            let owner = frame_owner_resource(catalog, world, caller)?;
+            let crate::program::Tree::Behavior(_, behavior) = program.tree(owner, caller.tree_id())
+            else {
+                return None;
+            };
+            let limit = behavior.instructions.len().min(MAX_BHAV_NODES);
+            let call_ins = behavior.instructions[..limit].get(usize::from(caller.node))?;
+            if call_ins.opcode != top.tree_id()
+                || (top.tree_id() >= 0x1000 && top.code_owner_type != caller.code_owner_type)
+                || call_ins.on_true > LAST_BHAV_NODE
+                || usize::from(call_ins.on_true) >= limit
+            {
+                return None;
+            }
+            (caller, usize::from(call_ins.on_true))
+        } else {
+            if top.node > u16::from(LAST_BHAV_NODE) {
+                return None;
+            }
+            (top, usize::from(top.node))
+        };
+
+    if dep_frame.primitive_state != 0 || dep_frame.node > u16::from(LAST_BHAV_NODE) {
+        return None;
+    }
+    let owner = frame_owner_resource(catalog, world, dep_frame)?;
+    let crate::program::Tree::Behavior(_, behavior) = program.tree(owner, dep_frame.tree_id())
+    else {
+        return None;
+    };
+    let limit = behavior.instructions.len().min(MAX_BHAV_NODES);
+    if usize::from(dep_frame.node) >= limit || start_node >= limit {
+        return None;
+    }
+    let instructions = &behavior.instructions[..limit];
+
+    // Require that `dep_frame` sits directly at the `on_true` continuation of a
+    // Generic Sims Call 17 (departure) instruction in this same BHAV (matching
+    // `0x1004` node 13 -> `on_true = 3`).
+    let at_departure_resume = instructions.iter().any(|ins| {
+        ins.opcode == 1
+            && u16::from_le_bytes([ins.operands[0], ins.operands[1]]) == 17
+            && u16::from(ins.on_true) == dep_frame.node
+    });
+    if !at_departure_resume {
+        return None;
+    }
+
+    // Forward walk over the pre-routine-32 subgraph (at most 251 addressable
+    // nodes), marking `visited` on push so the fixed stack worklist never
+    // overflows.
+    let mut visited = [false; MAX_BHAV_NODES];
+    let mut is_r32 = [false; MAX_BHAV_NODES];
+    let mut edges: [(Option<u8>, Option<u8>); MAX_BHAV_NODES] = [(None, None); MAX_BHAV_NODES];
+    let mut worklist = [0u8; MAX_BHAV_NODES];
+    let mut top_idx = 1usize;
+    visited[start_node] = true;
+    worklist[0] = start_node as u8;
+    let mut saw_routine_32 = false;
+
+    while top_idx > 0 {
+        top_idx -= 1;
+        let node = usize::from(worklist[top_idx]);
+        let ins = &instructions[node];
+        if ins.opcode == 1 && u16::from_le_bytes([ins.operands[0], ins.operands[1]]) == 32 {
+            is_r32[node] = true;
+            saw_routine_32 = true;
+            continue;
+        }
+        let (take_true, take_false) = local_instruction_branches(ins);
+        if !take_true && !take_false {
+            return None;
+        }
+        let mut next_true = None;
+        if take_true {
+            if ins.on_true <= LAST_BHAV_NODE && usize::from(ins.on_true) < limit {
+                next_true = Some(ins.on_true);
+                let idx = usize::from(ins.on_true);
+                if !visited[idx] {
+                    visited[idx] = true;
+                    worklist[top_idx] = ins.on_true;
+                    top_idx += 1;
+                }
+            } else {
+                return None;
+            }
+        }
+        let mut next_false = None;
+        if take_false {
+            if ins.on_false <= LAST_BHAV_NODE && usize::from(ins.on_false) < limit {
+                next_false = Some(ins.on_false);
+                let idx = usize::from(ins.on_false);
+                if !visited[idx] {
+                    visited[idx] = true;
+                    worklist[top_idx] = ins.on_false;
+                    top_idx += 1;
+                }
+            } else if ins.on_false == RETURN_TRUE {
+                return None;
+            } else if ins.on_false == RETURN_FALSE {
+                if !matches!(ins.opcode, SET_TO_NEXT | FIND_LOCATION_FOR) {
+                    return None;
+                }
+            } else if !take_true {
+                // `on_false` is the sole live branch and traps (`0xfd` / OOB).
+                return None;
+            }
+        }
+        edges[node] = (next_true, next_false);
+    }
+
+    if !saw_routine_32 {
+        return None;
+    }
+
+    // Reverse reachability over the <= 251 visited pre-routine-32 nodes:
+    // reject any visited node that cannot reach routine 32 (e.g. a dead-end
+    // loop branch).
+    let mut can_reach_r32 = is_r32;
+    loop {
+        let mut changed = false;
+        for node in 0..limit {
+            if !visited[node] || can_reach_r32[node] {
+                continue;
+            }
+            let (t, f) = edges[node];
+            if t.is_some_and(|n| can_reach_r32[usize::from(n)])
+                || f.is_some_and(|n| can_reach_r32[usize::from(n)])
+            {
+                can_reach_r32[node] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for node in 0..limit {
+        if visited[node] && !can_reach_r32[node] {
+            return None;
+        }
+    }
+
+    Some(dep_frame.tree_id())
+}
+
+type ReconciledHome = (Lot, Vec<(u32, u16)>, Vec<i16>);
+
 /// Restores the frozen home lot snapshot from REDB, reconciles neighborhood
 /// records (`NBRS`, `FAMI`, `NGBH`, `TATT`, `made_characters`, inventories,
 /// MagiCoins, funds), updates returning household travelers where the
@@ -7547,7 +8165,7 @@ fn reconcile_frozen_home_lot(
     answers: &[u8],
     frames: Frames,
     tail_traveler: Option<u32>,
-) -> Result<(Lot, Vec<(u32, u16)>), TravelError> {
+) -> Result<ReconciledHome, TravelError> {
     let saved = Saved::decode(frozen_home_bytes).map_err(|e| {
         TravelError::Lot(format!(
             "decoding frozen home lot {}: {e}",
@@ -7665,7 +8283,7 @@ fn reconcile_frozen_home_lot(
     }
     world.ticks = frozen_world_ticks;
 
-    let (returning_travelers, selected_sim) = {
+    let (returning_travelers, selected_sim, cleared_token_neighbors, deferred_joiners) = {
         let interpreter = Interpreter {
             view_rotation: saved.view_rotation,
             view_centre: saved.view_centre,
@@ -7781,6 +8399,7 @@ fn reconcile_frozen_home_lot(
         // gets the trip's live motives (below), and its saved-state tokens
         // go, as the tail would leave them. The kind-3 token and the
         // companion stay, as for a caller with no tail on the home lot.
+        let mut cleared_token_neighbors = Vec::new();
         let tail_kept = tail_traveler.filter(|&guid| {
             world.people.iter().any(|id| {
                 !home_people_to_reset.contains(id)
@@ -7794,6 +8413,7 @@ fn reconcile_frozen_home_lot(
             && let Some(neighbor) = world.neighbors.first_of(guid).map(|n| n.id)
         {
             clear_saved_state_tokens(&mut world, neighbor);
+            cleared_token_neighbors.push(neighbor);
         }
         let tail_traveler = tail_kept;
         apply_post_purge_resets(
@@ -7938,39 +8558,129 @@ fn reconcile_frozen_home_lot(
             reconciled_pairs.push((snap.guid, person_id));
         }
 
-        // A member the home lot has no person for (one who joined the
-        // family on the trip and did not come home with it) is made from
-        // its record, as the home lot's load makes every member of the
-        // family (0x4f2253), and placed with the travelers.
-        for &guid in &family_members {
-            let on_lot = world.people.iter().any(|id| {
-                world
-                    .objects
-                    .get(id)
-                    .is_some_and(|o| o.guid == guid && o.person.is_some())
-            });
-            if on_lot || world.neighbors.first_of(guid).is_none() {
-                continue;
+        // Unless the surviving resuming departure tail (evaluated after
+        // post-purge resets and duplicate-person cleanup) holds a verified
+        // post-routine-17 continuation leading to Generic Sims Call routine 32
+        // (the community shuttle's departure tree `0x1004`), eagerly create any
+        // family member absent from the home lot from its record (0x4f2253),
+        // place it with the travelers, and clear its kind-2 tokens (persisted
+        // back into the neighborhood store in the same commit) so no joiner is
+        // stranded and no stale tokens survive reload. When deferred, record
+        // `DeferredJoiners` so an early runtime exit (e.g. `Set To Next` /
+        // `Find Location For` returning false or a thread reset) still places
+        // the joiner and clears its kind-2 tokens.
+        let tail_r32_tree = tail_traveler.and_then(|guid| {
+            frozen_tail_calls_routine_32(&program, &catalog, &world, guid).map(|tree| (guid, tree))
+        });
+        let saved_deferred: BTreeSet<u32> = saved
+            .deferred_joiners
+            .as_ref()
+            .map(|d| d.members.iter().copied().collect())
+            .unwrap_or_default();
+        let saved_pending_reset: BTreeSet<u32> = saved
+            .deferred_joiners
+            .as_ref()
+            .map(|d| d.pending_reset.iter().copied().collect())
+            .unwrap_or_default();
+        let missing_members: Vec<u32> = family_members
+            .iter()
+            .copied()
+            .filter(|&guid| {
+                if world.neighbors.first_of(guid).is_none() {
+                    return false;
+                }
+                !has_person(&world, guid)
+                    || (saved_deferred.contains(&guid)
+                        && (!is_placed_on_lot(&world, guid) || saved_pending_reset.contains(&guid)))
+            })
+            .collect();
+        let deferred_joiners = if let Some((tail_guid, tail_tree)) = tail_r32_tree {
+            let pending_reset: Vec<u32> = missing_members
+                .iter()
+                .copied()
+                .filter(|g| is_placed_on_lot(&world, *g) && saved_pending_reset.contains(g))
+                .collect();
+            (!missing_members.is_empty()).then_some(DeferredJoiners {
+                tail_traveler: tail_guid,
+                tail_tree,
+                members: missing_members,
+                pending_reset,
+            })
+        } else {
+            let mut carried_members = Vec::new();
+            let mut carried_pending_reset = Vec::new();
+            for guid in missing_members {
+                let is_saved_deferred = saved_deferred.contains(&guid);
+                let existing = world.people.iter().copied().find(|id| {
+                    world
+                        .objects
+                        .get(id)
+                        .is_some_and(|o| o.guid == guid && o.person.is_some())
+                });
+                let person_id = if let Some(id) = existing {
+                    id
+                } else {
+                    let id = interpreter.create_person(&mut world, guid).map_err(|e| {
+                        TravelError::Lot(format!("making member 0x{guid:08X} on home lot: {e}"))
+                    })?;
+                    interpreter
+                        .attach_neighbor(&mut world, id)
+                        .map_err(|e| TravelError::Lot(format!("attaching member {id}: {e}")))?;
+                    id
+                };
+                if !is_placed_on_lot(&world, guid) {
+                    let tile_pos = match find_free_arrival_position(
+                        &interpreter,
+                        &mut world,
+                        person_id,
+                        anchor,
+                        &used_tiles,
+                    ) {
+                        Ok(pos) => pos,
+                        Err(_) if is_saved_deferred => {
+                            carried_members.push(guid);
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
+                    if let Err(e) =
+                        place_person_on_tile(&interpreter, &mut world, person_id, tile_pos)
+                    {
+                        if is_saved_deferred {
+                            carried_members.push(guid);
+                            if is_placed_on_lot(&world, guid) {
+                                carried_pending_reset.push(guid);
+                            }
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                }
+                if let Err(e) = interpreter.reset_person_after_purge(&mut world, person_id) {
+                    if is_saved_deferred {
+                        carried_members.push(guid);
+                        if is_placed_on_lot(&world, guid) {
+                            carried_pending_reset.push(guid);
+                        }
+                        continue;
+                    }
+                    return Err(TravelError::Lot(format!(
+                        "resetting member {person_id}: {e}"
+                    )));
+                }
+                if let Some(neighbor) = world.neighbors.first_of(guid).map(|n| n.id) {
+                    clear_saved_state_tokens(&mut world, neighbor);
+                    cleared_token_neighbors.push(neighbor);
+                }
             }
-            let person_id = interpreter.create_person(&mut world, guid).map_err(|e| {
-                TravelError::Lot(format!("making member 0x{guid:08X} on home lot: {e}"))
-            })?;
-            interpreter
-                .attach_neighbor(&mut world, person_id)
-                .map_err(|e| TravelError::Lot(format!("attaching member {person_id}: {e}")))?;
-            let tile_pos = find_free_arrival_position(
-                &interpreter,
-                &mut world,
-                person_id,
-                anchor,
-                &used_tiles,
-            )?;
-            used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
-            place_person_on_tile(&interpreter, &mut world, person_id, tile_pos)?;
-            interpreter
-                .reset_person_after_purge(&mut world, person_id)
-                .map_err(|e| TravelError::Lot(format!("resetting member {person_id}: {e}")))?;
-        }
+            (!carried_members.is_empty()).then_some(DeferredJoiners {
+                tail_traveler: 0,
+                tail_tree: 0,
+                members: carried_members,
+                pending_reset: carried_pending_reset,
+            })
+        };
 
         // With no member coming home, a member of the household is
         // selected, never a visitor. A vacant lot selects nobody; its load
@@ -8028,7 +8738,12 @@ fn reconcile_frozen_home_lot(
                 .before_frame(&mut world)
                 .map_err(|e| TravelError::Lot(e.to_string()))?;
         }
-        (reconciled_pairs, target_sim)
+        (
+            reconciled_pairs,
+            target_sim,
+            cleared_token_neighbors,
+            deferred_joiners,
+        )
     };
 
     let mut load = LoadReport {
@@ -8105,9 +8820,11 @@ fn reconcile_frozen_home_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        nonzero_low_pointer_checks: BTreeSet::new(),
+        deferred_joiners,
     };
 
-    Ok((lot, returning_travelers))
+    Ok((lot, returning_travelers, cleared_token_neighbors))
 }
 
 /// Ensures `world.budget.days[0]` is `Some([0; 8])` so native `Alter Budget`
@@ -9215,6 +9932,7 @@ mod tests {
                 action_serial: Some(189),
             }),
             instance_types: Some(BTreeSet::from([0x0000_7001, 0x0000_7002])),
+            baseline_family_flags: Some(BTreeMap::from([(0, 8), (5, 0x15)])),
         };
         let keys = |record: &PersistedTravelRecord| {
             record
@@ -9227,10 +9945,10 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 10u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 11u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 10);
+        assert_eq!(now.version, 11);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
         assert_eq!(now.departure_tail, Some(0x1001));
@@ -9239,21 +9957,57 @@ mod tests {
         assert_eq!(
             now.departure_snapshots[0].outfit.as_ref(),
             Some(&traveler_outfit),
-            "version 10 envelope must preserve traveler attachment order, catalog, and initialized"
+            "version 11 envelope must preserve traveler attachment order, catalog, and initialized"
         );
+        assert_eq!(now.baseline_family_flags, record.baseline_family_flags);
         // A trip resumed after a commit keeps no inputs, and so no avatar
-        // state, but keeps the game's instance list types and traveler outfit meta.
+        // state, but keeps the game's instance list types, traveler outfit
+        // meta, and baseline family flags.
         let without = PersistedTravelRecord {
             departure_inputs: None,
             ..record.clone()
         };
         let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-        assert_eq!((none.version, none.departure_inputs), (10, None));
+        assert_eq!((none.version, none.departure_inputs), (11, None));
         assert_eq!(none.instance_types, record.instance_types);
         assert_eq!(
             none.departure_snapshots[0].outfit.as_ref(),
             Some(&traveler_outfit)
         );
+        assert_eq!(none.baseline_family_flags, record.baseline_family_flags);
+        // Baseline family flags are written in key order, each once; anything
+        // else is corrupt.
+        let flags_vec: Option<Vec<(i32, u32)>> = record
+            .baseline_family_flags
+            .as_ref()
+            .map(|m| m.iter().map(|(&id, &f)| (id, f)).collect());
+        let flags_len = postcard::to_allocvec(&flags_vec).unwrap().len();
+        for unsorted in [vec![(5i32, 0u32), (0, 8)], vec![(0, 8), (0, 0)]] {
+            let mut bad = bytes.clone();
+            bad.truncate(bad.len() - flags_len);
+            bad.extend(postcard::to_allocvec(&Some(unsorted)).unwrap());
+            assert!(decode_travel_envelope(&bad).is_err());
+        }
+
+        // Version 10 has no baseline family flags after the outfit metadata tail.
+        bytes.truncate(bytes.len() - flags_len);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 11 envelope without its baseline family flags is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&10u32.to_le_bytes());
+        let v10 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v10.version, 10);
+        assert_eq!(v10.baseline_family_flags, None);
+        assert_eq!(v10.instance_types, record.instance_types);
+        assert_eq!(
+            v10.departure_snapshots[0].outfit.as_ref(),
+            Some(&traveler_outfit),
+            "version 10 envelope must preserve traveler attachment order, catalog, and initialized"
+        );
+        // A version 10 trip written again stays version 10.
+        assert_eq!(encode_travel_envelope(&v10).unwrap(), bytes);
+        let record = v10;
 
         // Version 9 has no outfit/catalog metadata tail after instance list types.
         let outfit_metas: Vec<Option<sims_sim::PersonOutfitMeta>> = record
@@ -9276,6 +10030,8 @@ mod tests {
         bytes[4..8].copy_from_slice(&9u32.to_le_bytes());
         let v9 = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(v9.version, 9);
+        assert_eq!(v9.baseline_family_flags, None);
+        assert_eq!(v9.instance_types, record.instance_types);
         assert_eq!(
             v9.departure_snapshots[0]
                 .outfit
@@ -10619,9 +11375,28 @@ mod tests {
         latest.inventories[1].as_mut().unwrap().items[0].count = 99;
         latest.type_attributes.as_mut().unwrap().entries[0].values = vec![9, 9];
 
-        // 1. Disjoint concurrent edits merge cleanly with ZERO overwrites!
+        // 1. Disjoint concurrent edits merge cleanly with ZERO overwrites,
+        //    including preserving a concurrent writer's family 0 bit-3 flag
+        //    when the destination visit did not clear it relative to baseline.
+        let mut base_family_flags = BTreeMap::from([(0, 0u32), (5, 0u32)]);
+        dest_world.family_flags.insert(0, 0);
+        latest.families.insert(
+            0,
+            sims_formats::neighborhood::Family {
+                number: 0,
+                version: 9,
+                house: 0,
+                budget: 0,
+                architecture_value: 0,
+                friends: 0,
+                flags: sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+                members: Vec::new(),
+                tail: Vec::new(),
+            },
+        );
         let merged = merge_destination_into_latest_neighborhood(
             &baseline,
+            Some(&base_family_flags),
             &latest,
             &dest_world,
             &session,
@@ -10629,6 +11404,29 @@ mod tests {
             50,
         )
         .unwrap();
+        assert_ne!(
+            merged.families[&0].flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "concurrent family 0 bit-3 set in latest must not be erased when baseline was 0"
+        );
+        // Conversely, when baseline had bit 3 set and the destination visit
+        // cleared it to 0, the clear propagates onto `merged`.
+        base_family_flags.insert(0, sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3);
+        let merged_cleared = merge_destination_into_latest_neighborhood(
+            &baseline,
+            Some(&base_family_flags),
+            &latest,
+            &dest_world,
+            &session,
+            1_850,
+            50,
+        )
+        .unwrap();
+        assert_eq!(
+            merged_cleared.families[&0].flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "destination bit-3 clear relative to baseline must propagate"
+        );
         assert_eq!(merged.neighbors[0].as_ref().unwrap().person_data[9], 700);
         assert_eq!(
             merged.neighbors[3].as_ref().unwrap().person_data[9],
@@ -10662,6 +11460,7 @@ mod tests {
         assert!(matches!(
             merge_destination_into_latest_neighborhood(
                 &baseline,
+                None,
                 &core_conflict,
                 &dest_world,
                 &session,
@@ -10677,6 +11476,7 @@ mod tests {
         assert!(matches!(
             merge_destination_into_latest_neighborhood(
                 &baseline,
+                None,
                 &inv_conflict,
                 &dest_world,
                 &session,
@@ -10710,6 +11510,7 @@ mod tests {
         assert!(matches!(
             merge_destination_into_latest_neighborhood(
                 &baseline,
+                None,
                 &slot_conflict,
                 &slot_dest_world,
                 &session,
@@ -12633,6 +13434,2389 @@ mod tests {
         for &guid in members.iter().chain([&joiner]) {
             assert!(person_with_guid(world, guid).is_some(), "0x{guid:08X}");
         }
+    }
+
+    /// On a native homebound trip (`return_from_request`, `0x4f1b5f` ->
+    /// `0x4f2377`), a newly joined family member (such as an adopted pet) is
+    /// recorded in the household roster but NOT eagerly spawned on the curb at
+    /// home load: the returning shuttle's Generic Sims Call routine 32 creates
+    /// and places them on arrival, and their kind-2 saved-state tokens stay
+    /// intact even when no departure tail resumes (`tail_runs == false`).
+    #[test]
+    fn magic_hole_homebound_return_eagerly_spawns_joiner_and_clears_tokens() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-joined-homebound");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        assert_eq!(members.len(), 3);
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let request = TravelRequest::magic_town(
+            93,
+            TravelParty::WholeFamily {
+                leader_guid: members[0],
+            },
+            TravelTransport::MagicHole,
+        );
+        let departed =
+            depart_to_destination(&root, &store, "UserData", &mut home, &request).unwrap();
+        let first = departed.session;
+        let mut lot = departed.destination_lot;
+        for _ in 0..40 {
+            if members.iter().all(|&guid| {
+                person_with_guid(&lot.world, guid)
+                    .is_some_and(|id| lot.world.objects[&id].position[0] >= 0)
+            }) {
+                break;
+            }
+            lot.step().unwrap();
+        }
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        assert!(person_with_guid(&lot.world, joiner).is_none());
+        let family = i32::from(first.home_family);
+        let nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        // Spawn the newly joined member live on the destination lot so
+        // routine 17 writes kind-2 saved-state tokens for them before return.
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        if let Some(person) = lot
+            .world
+            .objects
+            .get_mut(&joiner_id)
+            .and_then(|o| o.person.as_mut())
+        {
+            person.data[sims_sim::neighbors::FAMILY] = family as i16;
+            person.motives[0] = 42.0;
+        }
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|record| record.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        let leader_nid = lot.world.neighbors.first_of(members[0]).unwrap().id;
+        // Mode 1 = whole-family trip home so routine 17 saves kind-2 tokens for
+        // every live household member on the lot, including the newly joined one.
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(
+            !tokens_of(&lot.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "routine 17 should record kind-2 saved-state tokens for the live joiner"
+        );
+        let returned =
+            return_from_request(&root, &store, &first, &mut lot, &[3], Frames::default()).unwrap();
+        let world = &returned.home_lot.world;
+        for &guid in &members {
+            assert!(person_with_guid(world, guid).is_some(), "0x{guid:08X}");
+        }
+        // MagicHole has no routine-32 home arrival script, so reconciliation
+        // must eagerly spawn the newly joined member and clear its kind-2
+        // tokens rather than stranding it off-lot.
+        assert!(
+            person_with_guid(world, joiner).is_some(),
+            "MagicHole homebound return must eagerly spawn newly joined member"
+        );
+        assert!(
+            tokens_of(world, leader_nid, trip::SAVED_STATE_KIND).is_empty(),
+            "existing household travelers without a resuming tail should have kind-2 tokens cleared"
+        );
+        assert!(
+            tokens_of(world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "eagerly spawned joiner must not retain stale kind-2 tokens"
+        );
+        let stored_family = world
+            .families
+            .iter()
+            .find(|f| f.id == family)
+            .expect("active family present");
+        assert!(stored_family.members.contains(&joiner));
+    }
+
+    /// Pushes a frame onto `person`'s stack whose `code_owner_type` resolves
+    /// to a loaded catalog object with a `0x1004` BHAV that either calls
+    /// Generic Sims Call routine 32 (`calls_routine_32 = true`) or calls
+    /// routine 17 without routine 32 (`calls_routine_32 = false`).
+    fn push_departure_tail_frame(lot: &mut Lot, person: u16, calls_routine_32: bool) {
+        let guid = lot
+            .catalog
+            .objects
+            .iter()
+            .find(|def| {
+                let crate::program::Tree::Behavior(_, b) = lot.program.tree(def.resource, 0x1004)
+                else {
+                    return false;
+                };
+                let has_32 = b.instructions.iter().any(|i| {
+                    i.opcode == 1 && u16::from_le_bytes([i.operands[0], i.operands[1]]) == 32
+                });
+                let has_17 = b.instructions.iter().any(|i| {
+                    i.opcode == 1 && u16::from_le_bytes([i.operands[0], i.operands[1]]) == 17
+                });
+                has_17 && has_32 == calls_routine_32
+            })
+            .expect("loaded departure plugin tree 0x1004")
+            .guid;
+        let type_id = lot
+            .world
+            .types
+            .iter()
+            .find_map(|(&id, &g)| (g == guid).then_some(id))
+            .unwrap_or_else(|| {
+                let next = lot.world.types.keys().copied().max().unwrap_or(0) + 1;
+                lot.world.types.insert(next, guid);
+                next
+            });
+        lot.world.objects.get_mut(&person).unwrap().stack.push(
+            sims_formats::saved_objects::Frame {
+                tree: 0x1004,
+                node: 3,
+                stack_object: 0,
+                parameters: Vec::new(),
+                locals: Vec::new(),
+                primitive_state: 0,
+                code_owner_type: type_id as i16,
+            },
+        );
+        lot.world.frame_storage.remove(&person);
+    }
+
+    #[test]
+    fn community_shuttle_homebound_return_with_resuming_tail_defers_joiner_to_routine_32() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-shuttle-joined-homebound");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+        // Push the real routine-32 departure plugin frame onto `home_leader`'s
+        // stack before requesting the whole-family trip to community lot 70.
+        push_departure_tail_frame(&mut home, home_leader, true);
+        ask_for_trip(&mut home, home_leader, 70, 0, 30, 1);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(departed.session.transport, TravelTransport::OldTownTrolley);
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(session.home_family);
+        let nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        if let Some(person) = lot
+            .world
+            .objects
+            .get_mut(&joiner_id)
+            .and_then(|o| o.person.as_mut())
+        {
+            person.data[sims_sim::neighbors::FAMILY] = family as i16;
+            person.motives[0] = 42.0;
+        }
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|record| record.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        let returned =
+            return_from_request(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        let world = &returned.home_lot.world;
+        assert!(
+            person_with_guid(world, joiner).is_none(),
+            "community shuttle return with resuming tail must defer newly joined member to routine 32"
+        );
+        assert!(
+            !tokens_of(world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "deferred joiner must keep kind-2 saved-state tokens for routine 32"
+        );
+    }
+
+    #[test]
+    fn resumed_trip_captures_per_leg_family_flags_without_erasing_concurrent_update() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-resume-flag-baseline");
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let leader_guid = nh.family_in(5).unwrap().1.members[0];
+        // 1. Set family 0 bit 3 before initial departure so the original
+        //    frozen home lot records bit 3 = 1.
+        nh.families.get_mut(&0).unwrap().flags |= sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &nh).unwrap();
+
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let _departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, leader_guid),
+        )
+        .unwrap();
+
+        // 2. Clear family 0 bit 3 in the store BEFORE resuming the trip.
+        let mut before_resume = store.load_neighborhood("UserData").unwrap().unwrap();
+        before_resume.families.get_mut(&0).unwrap().flags &=
+            !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &before_resume).unwrap();
+
+        // 3. Resume the trip: the resumed leg starts with family 0 bit 3 = 0
+        //    and captures that as the leg's baseline.
+        let mut resumed =
+            resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+        assert_eq!(
+            resumed.destination_lot.world.family_flags[&0]
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0
+        );
+
+        // 4. Another writer sets family 0 bit 3 AFTER resume while the party
+        //    is away; destination never changed family 0's flags (still 0).
+        let mut after_resume = store.load_neighborhood("UserData").unwrap().unwrap();
+        after_resume.families.get_mut(&0).unwrap().flags |=
+            sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &after_resume).unwrap();
+
+        let _returned = return_from_destination(
+            &root,
+            &store,
+            &resumed.session,
+            &mut resumed.destination_lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        let committed = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert_ne!(
+            committed.families[&0].flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "concurrent family 0 bit-3 update after resume must not be erased by stale frozen flags"
+        );
+    }
+
+    #[test]
+    fn onward_hop_to_community_lot_does_not_defer_joiner_to_non_routine_32_tail() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-dt-to-ot-hop-joiner");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+        // Depart to lot 21 with a non-routine-32 departure tail.
+        push_departure_tail_frame(&mut home, home_leader, false);
+        ask_for_trip(&mut home, home_leader, 21, 0, 30, 0);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let mut dt = departed.destination_lot;
+        let dt_leader = person_with_guid(&dt.world, members[0]).unwrap();
+        // Hop onward from lot 21 to community lot 70, switching the current
+        // leg's transport to the community shuttle while keeping the original
+        // non-routine-32 departure tail on the frozen home lot.
+        ask_for_trip(&mut dt, dt_leader, 70, 0, 30, 1);
+        let hopped = travel_on_from_request(
+            &root,
+            &store,
+            &departed.session,
+            &mut dt,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(hopped.session.transport, TravelTransport::OldTownTrolley);
+        let mut lot = hopped.destination_lot;
+
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(hopped.session.home_family);
+        let nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        lot.world
+            .objects
+            .get_mut(&joiner_id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(!tokens_of(&lot.world, nid, trip::SAVED_STATE_KIND).is_empty());
+
+        let returned = return_from_request(
+            &root,
+            &store,
+            &hopped.session,
+            &mut lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        assert!(
+            person_with_guid(&returned.home_lot.world, joiner).is_some(),
+            "hopped return with non-routine-32 departure tail must eagerly spawn joiner"
+        );
+        assert!(
+            tokens_of(&returned.home_lot.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "live home world must clear kind-2 tokens for eagerly spawned joiner"
+        );
+        let stored_after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            stored_tokens(&stored_after, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "committed neighborhood must persist joiner's cleared kind-2 tokens"
+        );
+    }
+
+    #[test]
+    fn post_purge_tail_invalidation_persists_joiner_token_cleanup_across_reload() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-post-purge-token-persist");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        assert!(members.len() >= 2);
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+        let leaving_member = person_with_guid(&home.world, members[1]).unwrap();
+        // Have `home_leader`'s active interaction icon reference `leaving_member`
+        // so stripping `leaving_member` during home return adds `home_leader`
+        // to `home_people_to_reset`, invalidating its routine-32 departure tail.
+        home.world
+            .objects
+            .get_mut(&home_leader)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .active
+            .icon = leaving_member as i16;
+        push_departure_tail_frame(&mut home, home_leader, true);
+        ask_for_trip(&mut home, home_leader, 70, 0, 30, 1);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+
+        // `members[1]` leaves the household while a new `joiner` joins it.
+        leave_family_on(&mut lot, members[1]);
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(session.home_family);
+        let joiner_nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        let leader_nid = lot.world.neighbors.first_of(members[0]).unwrap().id;
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        lot.world
+            .objects
+            .get_mut(&joiner_id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == joiner_nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(!tokens_of(&lot.world, joiner_nid, trip::SAVED_STATE_KIND).is_empty());
+        assert!(!tokens_of(&lot.world, leader_nid, trip::SAVED_STATE_KIND).is_empty());
+
+        let returned =
+            return_from_request(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        // Post-purge invalidation cleared the routine-32 tail, so reconciliation
+        // eagerly spawned the joiner and cleared kind-2 tokens for both.
+        assert!(person_with_guid(&returned.home_lot.world, joiner).is_some());
+        assert!(tokens_of(&returned.home_lot.world, joiner_nid, trip::SAVED_STATE_KIND).is_empty());
+        assert!(tokens_of(&returned.home_lot.world, leader_nid, trip::SAVED_STATE_KIND).is_empty());
+
+        // Verify the cleanup was persisted in the same REDB transaction and
+        // does not come back when reloading the neighborhood or re-entering lot 5.
+        let stored_after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            stored_tokens(&stored_after, joiner_nid, trip::SAVED_STATE_KIND).is_empty(),
+            "stored neighborhood must not retain stale kind-2 tokens for joiner"
+        );
+        assert!(
+            stored_tokens(&stored_after, leader_nid, trip::SAVED_STATE_KIND).is_empty(),
+            "stored neighborhood must not retain stale kind-2 tokens for invalidated tail traveler"
+        );
+        let reloaded =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        assert!(tokens_of(&reloaded.world, joiner_nid, trip::SAVED_STATE_KIND).is_empty());
+        assert!(tokens_of(&reloaded.world, leader_nid, trip::SAVED_STATE_KIND).is_empty());
+    }
+
+    #[test]
+    fn resuming_v10_trip_upgrades_envelope_and_persists_family_flags_baseline() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-v10-resume-flag-merge");
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (home_family_id, home_family_rec) = nh.family_in(5).unwrap();
+        let leader_guid = home_family_rec.members[0];
+        let other_family_id = *nh
+            .families
+            .keys()
+            .find(|&&id| id != 0 && id != home_family_id)
+            .expect("another neighborhood family");
+        // Seed bit 3 on family 0 and `other_family_id`, and clear it on `home_family_id`.
+        nh.families.get_mut(&0).unwrap().flags |= sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        nh.families.get_mut(&other_family_id).unwrap().flags |=
+            sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        nh.families.get_mut(&home_family_id).unwrap().flags &=
+            !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &nh).unwrap();
+
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let _departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, leader_guid),
+        )
+        .unwrap();
+
+        // Downgrade the persisted envelope to v10 (which keeps outfit metadata
+        // but omits `baseline_family_flags`).
+        let snap = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+        let v10_bytes = as_version(snap.saved_lot.as_deref().unwrap(), 10);
+        let v10_record = decode_travel_envelope(&v10_bytes).unwrap();
+        assert!(v10_record.baseline_family_flags.is_none());
+        let v10_outfit = v10_record.departure_snapshots[0].outfit.clone();
+        store
+            .save_lot_and_neighborhood_checked(
+                "UserData",
+                5,
+                None,
+                &v10_bytes,
+                &snap.neighborhood,
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+
+        // Resuming the v10 trip must upgrade the stored envelope to v11 with
+        // the current per-leg `baseline_family_flags` while preserving v10
+        // outfit metadata.
+        let mut resumed =
+            resume_active_trip(&root, &store, "UserData", 5, &[3], Frames::default()).unwrap();
+        let after_resume_snap = store.load_lot_snapshot("UserData", 5).unwrap().unwrap();
+        let upgraded =
+            decode_travel_envelope(after_resume_snap.saved_lot.as_deref().unwrap()).unwrap();
+        assert_eq!(upgraded.version, TRAVEL_ENVELOPE_VERSION);
+        assert!(upgraded.baseline_family_flags.is_some());
+        assert_eq!(upgraded.departure_snapshots[0].outfit, v10_outfit);
+
+        // On the destination lot:
+        // - Explicitly clear family 0's bit 3 (1 -> 0) so the concurrent merge
+        //   must propagate that clear using the upgraded v11 baseline.
+        // - Remove `other_family_id` from `dest_world.family_flags` to verify a
+        //   missing destination row is never treated as an explicit clear.
+        *resumed
+            .destination_lot
+            .world
+            .family_flags
+            .get_mut(&0)
+            .unwrap() &= !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        resumed
+            .destination_lot
+            .world
+            .family_flags
+            .remove(&i32::from(other_family_id));
+
+        // Concurrently set bit 3 on `home_family_id` in `latest` while the
+        // party is away (the destination visit left `home_family_id`'s bit 3
+        // unchanged at 0, so the concurrent update in `latest` must survive).
+        let mut latest = store.load_neighborhood("UserData").unwrap().unwrap();
+        latest.families.get_mut(&home_family_id).unwrap().flags |=
+            sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &latest).unwrap();
+
+        let _returned = return_from_destination(
+            &root,
+            &store,
+            &resumed.session,
+            &mut resumed.destination_lot,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        let committed = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert_eq!(
+            committed.families[&0].flags & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "v10 resume upgraded to v11 must propagate explicit family 0 bit-3 clear on concurrent merge"
+        );
+        assert_ne!(
+            committed.families[&other_family_id].flags
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "a missing destination family_flags row must not clear bit 3 in latest"
+        );
+        assert_ne!(
+            committed.families[&home_family_id].flags
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "concurrent bit-3 update on home_family must not be wiped when destination left it unchanged"
+        );
+    }
+
+    #[test]
+    fn frozen_tail_calls_routine_32_recognizes_direct_post_departure_tail() {
+        use sims_formats::behavior::{Behavior, Instruction};
+        use sims_formats::saved_objects::Frame;
+
+        let make_tree = |instructions: Vec<Instruction>| Behavior {
+            format: 0x8002,
+            kind: 0,
+            args: 0,
+            locals: 0,
+            revision: 0,
+            instructions,
+        };
+        let routine_17 = |on_true: u8| Instruction {
+            opcode: 1,
+            on_true,
+            on_false: 0xfd,
+            operands: [17, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let routine_32 = |on_true: u8| Instruction {
+            opcode: 1,
+            on_true,
+            on_false: 0xfd,
+            operands: [32, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let sleep = |on_true: u8, on_false: u8| Instruction {
+            opcode: 0,
+            on_true,
+            on_false,
+            operands: [0; 8],
+        };
+        let call = |tree: u16, on_true: u8| Instruction {
+            opcode: tree,
+            on_true,
+            on_false: 0xfd,
+            operands: [0; 8],
+        };
+
+        let mut behaviors = BTreeMap::new();
+        // Global-style Sleep-and-return-true wrapper (`0x0118`).
+        behaviors.insert(0x0118, make_tree(vec![sleep(0xfe, 0xfd)]));
+        // 0x1004: node 0 routine 17 -> node 1 calls 0x0118 -> node 2 routine 32 -> node 3 sleep -> return true.
+        behaviors.insert(
+            0x1004,
+            make_tree(vec![
+                routine_17(1),
+                call(0x0118, 2),
+                routine_32(3),
+                sleep(0xfe, 0xfd),
+            ]),
+        );
+        // 0x1005: departure tree without routine 32.
+        behaviors.insert(0x1005, make_tree(vec![routine_17(1), sleep(0xfe, 0xfd)]));
+        // 0x1006: routine 32 only on Sleep's impossible `on_false`.
+        behaviors.insert(
+            0x1006,
+            make_tree(vec![routine_17(1), sleep(0xfe, 2), routine_32(0xfe)]),
+        );
+        // 0x1007: routine 32 only on pure-mutating Expression (`Temp[0] := 0`, op 5) impossible `on_false`.
+        behaviors.insert(
+            0x1007,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 0xfe,
+                    on_false: 2,
+                    operands: [0, 0, 0, 0, 0, 5, 8, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x1008: literal Expression flag-17 trap (`Temp[0] set flag 17`, op 9, rhs 17) before routine 32.
+        behaviors.insert(
+            0x1008,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 2,
+                    on_false: 2,
+                    operands: [0, 0, 17, 0, 0, 9, 8, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x1009: literal Expression div-by-0 trap (op 7, rhs 0) before routine 32.
+        behaviors.insert(
+            0x1009,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 2,
+                    on_false: 2,
+                    operands: [0, 0, 0, 0, 0, 7, 8, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x100a: literal Expression negative `isqrt` trap (op 20, rhs -1) before routine 32.
+        behaviors.insert(
+            0x100a,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 2,
+                    on_false: 2,
+                    operands: [0, 0, 0xff, 0xff, 0, 20, 8, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x100b: non-departure tree (no routine 17) calling routine 32 directly.
+        behaviors.insert(0x100b, make_tree(vec![routine_32(0xfe)]));
+        // 0x100c: custom departure tree delegating routine 32 to a subcall (falls back to eager spawn).
+        behaviors.insert(0x100c, make_tree(vec![routine_17(1), call(0x100b, 0xfe)]));
+        // 0x100d: literal `0 == 0` -> `on_true = 0xfe` (return true), `on_false = routine 32`
+        // (impossible false branch bypassing routine 32).
+        behaviors.insert(
+            0x100d,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 0xfe,
+                    on_false: 2,
+                    operands: [0, 0, 0, 0, 0, 2, 7, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x100e: dynamic `Global[0] == 1` -> `on_true = 0xfe`, `on_false = routine 32`
+        // (optional routine-32 path with early return-true bypass).
+        behaviors.insert(
+            0x100e,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 0xfe,
+                    on_false: 2,
+                    operands: [0, 0, 1, 0, 0, 2, 6, 7],
+                },
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x100f: dynamic `Global[0] == 1` -> `on_true = node 2` (infinite Sleep loop), `on_false = routine 32`.
+        behaviors.insert(
+            0x100f,
+            make_tree(vec![
+                routine_17(1),
+                Instruction {
+                    opcode: 2,
+                    on_true: 2,
+                    on_false: 3,
+                    operands: [0, 0, 1, 0, 0, 2, 6, 7],
+                },
+                sleep(2, 0xfd),
+                routine_32(0xfe),
+            ]),
+        );
+        // 0x1010: 255-instruction BHAV with routine 17 `on_true = 0xfe` (return sentinel!)
+        // and routine 32 at index 254 (`0xfe`), which the VM rejects as invalid node > 0xfa.
+        let mut sentinel_tree = vec![sleep(0xfe, 0xfd); 255];
+        sentinel_tree[0] = routine_17(0xfe);
+        sentinel_tree[254] = routine_32(0xfe);
+        behaviors.insert(0x1010, make_tree(sentinel_tree));
+
+        let mut libraries = BTreeMap::new();
+        libraries.insert(
+            0,
+            crate::Library {
+                behaviors,
+                ..crate::Library::default()
+            },
+        );
+        let program = Program {
+            global: 0,
+            libraries,
+            semi_globals: BTreeMap::new(),
+            careers: None,
+            career_texts_end: false,
+            labels_hold_no_token: false,
+            zoning: BTreeMap::new(),
+            animations: Default::default(),
+            people: Default::default(),
+            icon_frames: None,
+            wardrobe: None,
+            ordered_wardrobe: None,
+            character_files: Default::default(),
+            expansions: 0,
+            characters: Default::default(),
+        };
+        let owner_guid = 0x5555_0001u32;
+        let sim_guid = 0x5555_0002u32;
+        let objects = vec![sims_content::Object {
+            guid: owner_guid,
+            resource: 0,
+            chunk: 1,
+            kind: 4,
+            master: 0,
+        }];
+        let by_guid = objects
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (o.guid, i))
+            .collect();
+        let catalog = Catalog {
+            global: 0,
+            objects,
+            by_guid,
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+
+        let make_world = |stack: Vec<Frame>| {
+            let mut world = World::empty();
+            world.types.insert(7, owner_guid);
+            let mut obj = make_person_obj(1, sim_guid, 1, 27, 0, 0);
+            obj.stack = stack;
+            world.objects.insert(1, obj);
+            world.people.push(1);
+            world
+        };
+        let frame = |tree: u16, node: u16| Frame {
+            tree,
+            node,
+            stack_object: 0,
+            parameters: Vec::new(),
+            locals: Vec::new(),
+            primitive_state: 0,
+            code_owner_type: 7,
+        };
+
+        // Direct post-routine-17 resumption in 0x1004 reaches routine 32 -> defer.
+        assert_eq!(
+            frozen_tail_calls_routine_32(
+                &program,
+                &catalog,
+                &make_world(vec![frame(0x1004, 1)]),
+                sim_guid
+            ),
+            Some(0x1004)
+        );
+
+        // Same departure frame beneath `0x0118` Sleep-and-return-true wrapper WITH
+        // a valid sleep-count parameter (`parameters: vec![100]`) -> defer, and
+        // confirm `Interpreter::step` executes the wrapper without trapping.
+        let mut valid_wrapper = frame(0x0118, 0);
+        valid_wrapper.parameters = vec![100];
+        let mut valid_wrapper_world = make_world(vec![frame(0x1004, 1), valid_wrapper]);
+        assert_eq!(
+            frozen_tail_calls_routine_32(&program, &catalog, &valid_wrapper_world, sim_guid),
+            Some(0x1004)
+        );
+        Interpreter::new(&program, &catalog, Stream::Lot)
+            .step(&mut valid_wrapper_world, 1)
+            .expect("valid Sleep wrapper fixture must step without trapping");
+
+        // Same `0x0118` wrapper with an empty parameter vector traps in `Sleep`
+        // (`invalid Sleep parameter`) -> must NOT defer.
+        assert_eq!(
+            frozen_tail_calls_routine_32(
+                &program,
+                &catalog,
+                &make_world(vec![frame(0x1004, 1), frame(0x0118, 0)]),
+                sim_guid
+            ),
+            None
+        );
+
+        // Already past routine 32 (node 3) -> must NOT defer.
+        assert_eq!(
+            frozen_tail_calls_routine_32(
+                &program,
+                &catalog,
+                &make_world(vec![frame(0x1004, 3)]),
+                sim_guid
+            ),
+            None
+        );
+
+        // Departure tree without routine 32 -> must NOT defer.
+        assert_eq!(
+            frozen_tail_calls_routine_32(
+                &program,
+                &catalog,
+                &make_world(vec![frame(0x1005, 1)]),
+                sim_guid
+            ),
+            None
+        );
+
+        // Impossible Sleep / pure-mutating Expression `on_false` branches -> must NOT defer.
+        for tree in [0x1006, 0x1007] {
+            assert_eq!(
+                frozen_tail_calls_routine_32(
+                    &program,
+                    &catalog,
+                    &make_world(vec![frame(tree, 1)]),
+                    sim_guid
+                ),
+                None,
+                "impossible on_false in 0x{tree:04x} must not defer"
+            );
+        }
+
+        // Literal Expression traps (flag 17, div by 0, negative isqrt) before routine 32 -> must NOT defer.
+        for tree in [0x1008, 0x1009, 0x100a] {
+            assert_eq!(
+                frozen_tail_calls_routine_32(
+                    &program,
+                    &catalog,
+                    &make_world(vec![frame(tree, 1)]),
+                    sim_guid
+                ),
+                None,
+                "literal trap in 0x{tree:04x} must not defer"
+            );
+        }
+
+        // Non-zero `primitive_state` on departure frame or wrapper -> must NOT defer.
+        let mut bad_dep = frame(0x1004, 1);
+        bad_dep.primitive_state = 1;
+        assert_eq!(
+            frozen_tail_calls_routine_32(&program, &catalog, &make_world(vec![bad_dep]), sim_guid),
+            None
+        );
+        let mut bad_wrapper = frame(0x0118, 0);
+        bad_wrapper.primitive_state = 2;
+        bad_wrapper.parameters = vec![100];
+        assert_eq!(
+            frozen_tail_calls_routine_32(
+                &program,
+                &catalog,
+                &make_world(vec![frame(0x1004, 1), bad_wrapper]),
+                sim_guid
+            ),
+            None
+        );
+
+        // Non-departure tree, subcall delegation, literal `0 == 0` early-return
+        // bypass, dynamic optional routine-32 branch, and dead-end loop branch
+        // -> must all fall back to eager spawn.
+        for (tree, node) in [
+            (0x100b, 0),
+            (0x100c, 1),
+            (0x100d, 1),
+            (0x100e, 1),
+            (0x100f, 1),
+            (0x1010, 0xfe),
+        ] {
+            assert_eq!(
+                frozen_tail_calls_routine_32(
+                    &program,
+                    &catalog,
+                    &make_world(vec![frame(tree, node)]),
+                    sim_guid
+                ),
+                None,
+                "tree 0x{tree:04x} at node {node} must not defer"
+            );
+        }
+    }
+
+    #[test]
+    fn homebound_return_recovers_joiner_if_shuttle_tail_exits_early() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-r32-tail-early-exit-recovery");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+
+        // Push the real community-shuttle departure tree (`0x1004`) at node 3
+        // (post-routine-17 resumption point), where home reconciliation defers
+        // spawning the joiner to routine 32 and tracks `DeferredJoiners`.
+        push_departure_tail_frame(&mut home, home_leader, true);
+        assert_eq!(
+            frozen_tail_calls_routine_32(&home.program, &home.catalog, &home.world, members[0]),
+            Some(0x1004)
+        );
+
+        ask_for_trip(&mut home, home_leader, 70, 0, 30, 1);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(session.home_family);
+        let nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        lot.world
+            .objects
+            .get_mut(&joiner_id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(!tokens_of(&lot.world, nid, trip::SAVED_STATE_KIND).is_empty());
+
+        let mut returned =
+            return_from_request(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        // Initially deferred to `0x1004` routine 32.
+        assert!(person_with_guid(&returned.home_lot.world, joiner).is_none());
+        assert!(returned.home_lot.deferred_joiners.is_some());
+
+        // Variant A: reopening the committed home lot from REDB right after
+        // return must reconstruct `deferred_joiners` and recover the joiner
+        // if `0x1004` exits early.
+        let mut reopened =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        assert!(
+            reopened.deferred_joiners.is_some(),
+            "REDB re-entry while 0x1004 is on the stack must preserve deferred joiner recovery"
+        );
+        let reopened_leader = person_with_guid(&reopened.world, members[0]).unwrap();
+        reopened
+            .world
+            .objects
+            .get_mut(&reopened_leader)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        reopened.step_play().unwrap();
+        assert!(
+            is_placed_on_lot(&reopened.world, joiner),
+            "reopened home lot must place deferred joiner when 0x1004 exits early"
+        );
+        assert!(tokens_of(&reopened.world, nid, trip::SAVED_STATE_KIND).is_empty());
+
+        // Variant A2: lockstep co-op must also run deferred joiner recovery
+        // identically across peers (including peers restored from a co-op
+        // snapshot taken while recovery is pending), rather than stranding
+        // the joiner for the entire co-op session.
+        let mut coop_host =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let mut coop_peer =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        assert!(coop_host.deferred_joiners.is_some());
+        let coop_leader = person_with_guid(&coop_host.world, members[0]).unwrap();
+        coop_host
+            .world
+            .objects
+            .get_mut(&coop_leader)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        let mut host_session =
+            sims_net::SessionState::new("Host", None, sims_net::SessionConfig::default());
+        let mut peer_session = host_session.clone();
+        coop_host
+            .attach_coop_context(
+                crate::coop::CoopVmContext::new(host_session.clone()).with_play_mode(true),
+            )
+            .unwrap();
+        let coop_snap = coop_host.coop_snapshot_bytes().unwrap();
+        coop_peer
+            .restore_coop_snapshot(&coop_snap, peer_session.clone())
+            .unwrap();
+        assert!(coop_peer.deferred_joiners.is_some());
+        assert_eq!(
+            coop_host.coop_state_fingerprint(&host_session),
+            coop_peer.coop_state_fingerprint(&peer_session),
+            "host and restored peer must agree on fingerprint with deferred_joiners pending"
+        );
+        let batch = sims_net::TickBatch {
+            epoch: host_session.epoch,
+            tick: sims_net::Tick(1),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: Vec::new(),
+        };
+        let host_applied = host_session.apply_batch(&batch).unwrap();
+        let peer_applied = peer_session.apply_batch(&batch).unwrap();
+        coop_host
+            .apply_coop_batch(&host_applied, &mut host_session)
+            .unwrap();
+        coop_peer
+            .apply_coop_batch(&peer_applied, &mut peer_session)
+            .unwrap();
+        for (label, lot_ref) in [("host", &coop_host), ("peer", &coop_peer)] {
+            assert!(
+                is_placed_on_lot(&lot_ref.world, joiner),
+                "co-op {label} must place deferred joiner when 0x1004 exits early"
+            );
+            assert!(
+                tokens_of(&lot_ref.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+                "co-op {label} must clear kind-2 saved-state tokens after deferred recovery"
+            );
+            assert!(
+                lot_ref.deferred_joiners.is_none(),
+                "co-op {label} must clear deferred_joiners once joiner is placed"
+            );
+        }
+        assert_eq!(
+            coop_host.coop_state_fingerprint(&host_session),
+            coop_peer.coop_state_fingerprint(&peer_session),
+            "host and peer must remain bit-for-bit identical after lockstep deferred recovery"
+        );
+
+        // Variant B: round-tripping `Saved` (`save` -> `restore`) right after
+        // return must reconstruct `deferred_joiners` and recover the joiner.
+        let saved_bytes = returned.home_lot.save().unwrap().encode();
+        let decoded = Saved::decode(&saved_bytes).unwrap();
+        returned.home_lot.restore(decoded).unwrap();
+        assert!(
+            returned.home_lot.deferred_joiners.is_some(),
+            "Saved::restore while 0x1004 is on the stack must preserve deferred joiner recovery"
+        );
+
+        // Variant C: if routine 32 creates the joiner off-lot because every
+        // ground tile carries `0x20`, recovery must NOT clear prematurely;
+        // once flags are restored and `0x1004` exits, it must place that EXACT
+        // off-lot instance on-lot without creating a duplicate person.
+        let flags_id: u16 = 8;
+        let orig_flags = returned.home_lot.world.arrays[&flags_id].clone();
+        for b in returned
+            .home_lot
+            .world
+            .arrays
+            .get_mut(&flags_id)
+            .unwrap()
+            .data
+            .iter_mut()
+        {
+            *b |= 0x20;
+        }
+        let returned_leader = person_with_guid(&returned.home_lot.world, members[0]).unwrap();
+        let r32_node = {
+            let f = returned.home_lot.world.objects[&returned_leader]
+                .stack
+                .iter()
+                .find(|f| f.tree_id() == 0x1004)
+                .unwrap();
+            let owner_res =
+                frame_owner_resource(&returned.home_lot.catalog, &returned.home_lot.world, f)
+                    .unwrap();
+            let crate::program::Tree::Behavior(_, b) =
+                returned.home_lot.program.tree(owner_res, 0x1004)
+            else {
+                panic!("missing 0x1004");
+            };
+            b.instructions
+                .iter()
+                .position(|ins| {
+                    ins.opcode == 1 && u16::from_le_bytes([ins.operands[0], ins.operands[1]]) == 32
+                })
+                .unwrap() as u16
+        };
+        returned
+            .home_lot
+            .world
+            .objects
+            .get_mut(&returned_leader)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = r32_node;
+        Interpreter::new(
+            &returned.home_lot.program,
+            &returned.home_lot.catalog,
+            Stream::Global,
+        )
+        .step(&mut returned.home_lot.world, returned_leader)
+        .unwrap();
+        let created_offlot_id = person_with_guid(&returned.home_lot.world, joiner)
+            .expect("routine 32 must create joiner even when no unmarked tile is free");
+        assert!(
+            !is_placed_on_lot(&returned.home_lot.world, joiner),
+            "joiner must remain off-lot when all ground tiles are marked 0x20"
+        );
+        // Keep `0x1004` alive (at node 3 `Sleep`) and step once: off-lot presence
+        // in `world.people` must NOT clear `deferred_joiners`, even as the off-lot
+        // joiner's stack grows across frames.
+        returned
+            .home_lot
+            .world
+            .objects
+            .get_mut(&returned_leader)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = 3;
+        returned.home_lot.step_play().unwrap();
+        assert!(
+            returned.home_lot.deferred_joiners.is_some(),
+            "off-lot joiner must not clear deferred_joiners while 0x1004 is still running"
+        );
+        // Round-trip via `Saved` AFTER `step_play()` grew the off-lot joiner's
+        // stack: `Saved` format 17 must preserve `deferred_joiners`.
+        let post_step_bytes = returned.home_lot.save().unwrap().encode();
+        let post_step_decoded = Saved::decode(&post_step_bytes).unwrap();
+        assert!(
+            post_step_decoded.deferred_joiners.is_some(),
+            "Saved format 17 must serialize deferred_joiners verbatim"
+        );
+        returned.home_lot.restore(post_step_decoded).unwrap();
+        assert!(
+            returned.home_lot.deferred_joiners.is_some(),
+            "Saved::restore after routine 32 + step_play must preserve deferred_joiners"
+        );
+
+        // Variant D: if every ground tile is occupied (`GRIDS[0]` array 3 = 1)
+        // when `0x1004` exits, `step_play()` must NOT halt the lot and must
+        // retain `deferred_joiners`; once the grid is restored, the next
+        // `step_play()` places the exact off-lot instance on-lot and clears tokens.
+        returned
+            .home_lot
+            .world
+            .objects
+            .get_mut(&returned_leader)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        let grid_id: u16 = 3;
+        let orig_grid = returned.home_lot.world.arrays[&grid_id].clone();
+        for b in returned
+            .home_lot
+            .world
+            .arrays
+            .get_mut(&grid_id)
+            .unwrap()
+            .data
+            .iter_mut()
+        {
+            *b = 1;
+        }
+        returned.home_lot.step_play().expect(
+            "blocked curb in play mode must keep lot running for retry rather than halting",
+        );
+        assert!(
+            returned.home_lot.deferred_joiners.is_some(),
+            "failed curb search in step_play must NOT discard pending deferred_joiners"
+        );
+        assert!(
+            !is_placed_on_lot(&returned.home_lot.world, joiner),
+            "joiner stays off-lot while every ground tile is occupied"
+        );
+        // Restore grid and tile flags, then verify Variant E (post-placement
+        // `PLACED` callback fault AND `Main` reset fault both retain
+        // `pending_reset` and complete reset + kind-2 token cleanup on retry).
+        returned.home_lot.world.arrays.insert(grid_id, orig_grid);
+        returned.home_lot.world.arrays.insert(flags_id, orig_flags);
+        // Re-add a kind-2 saved-state token to the joiner and inject a fault
+        // into `PLACED` (callback 9) while leaving `Main` intact: `place_person_on_tile`
+        // updates coordinates before `PLACED` faults, so recovery must record
+        // `pending_reset` rather than dropping the record on the next tick.
+        let (joiner_owner_res, joiner_chunk) = {
+            let def = crate::interpreter::object_definition(
+                &returned.home_lot.catalog,
+                &returned.home_lot.world,
+                joiner,
+            )
+            .unwrap();
+            (def.resource, def.chunk)
+        };
+        let saved_placed_action = {
+            let lib = returned
+                .home_lot
+                .program
+                .libraries
+                .get_mut(&joiner_owner_res)
+                .unwrap();
+            lib.behaviors.insert(
+                0x1fff,
+                sims_formats::behavior::Behavior {
+                    format: 0x8002,
+                    kind: 0,
+                    args: 0,
+                    locals: 0,
+                    revision: 0,
+                    instructions: vec![sims_formats::behavior::Instruction {
+                        opcode: 2,
+                        on_true: 0xfd,
+                        on_false: 0xfd,
+                        operands: [0, 0, 0, 0, 0, 2, 7, 7],
+                    }],
+                },
+            );
+            let table = lib.callbacks.get_mut(&joiner_chunk).unwrap();
+            let slot = &mut table[9];
+            std::mem::replace(&mut slot.action, 0x1fff)
+        };
+        if let Some(inv) = returned
+            .home_lot
+            .world
+            .neighbors
+            .inventories
+            .iter_mut()
+            .find(|i| i.neighbor == nid)
+        {
+            inv.items.push(Item {
+                kind: trip::SAVED_STATE_KIND,
+                guid: 0x0000_0001,
+                count: 1,
+            });
+        } else {
+            returned
+                .home_lot
+                .world
+                .neighbors
+                .inventories
+                .push(Inventory {
+                    neighbor: nid,
+                    items: vec![Item {
+                        kind: trip::SAVED_STATE_KIND,
+                        guid: 0x0000_0001,
+                        count: 1,
+                    }],
+                });
+        }
+        assert!(!tokens_of(&returned.home_lot.world, nid, trip::SAVED_STATE_KIND).is_empty());
+        // First retry moves the joiner on-lot, then faults in `PLACED` callback.
+        returned
+            .home_lot
+            .step_play()
+            .expect("PLACED callback failure in play mode must not halt lot");
+        assert!(
+            is_placed_on_lot(&returned.home_lot.world, joiner),
+            "coordinates updated on-lot before PLACED faulted"
+        );
+        assert!(
+            returned
+                .home_lot
+                .deferred_joiners
+                .as_ref()
+                .is_some_and(|d| d.pending_reset.contains(&joiner)),
+            "PLACED callback fault after moving on-lot must retain joiner in pending_reset"
+        );
+        assert!(
+            !tokens_of(&returned.home_lot.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "token stays until reset completes"
+        );
+        // Restore `PLACED`, and also clear `Main` for one tick to confirm
+        // `Main` reset failures ALSO preserve `pending_reset`.
+        {
+            let lib = returned
+                .home_lot
+                .program
+                .libraries
+                .get_mut(&joiner_owner_res)
+                .unwrap();
+            lib.callbacks.get_mut(&joiner_chunk).unwrap()[9].action = saved_placed_action;
+            lib.behaviors.remove(&0x1fff);
+        }
+        let saved_main_action = {
+            let slot = &mut returned
+                .home_lot
+                .program
+                .libraries
+                .get_mut(&joiner_owner_res)
+                .unwrap()
+                .callbacks
+                .get_mut(&joiner_chunk)
+                .unwrap()[crate::Callback::Main as usize];
+            std::mem::replace(&mut slot.action, 0)
+        };
+        returned
+            .home_lot
+            .step_play()
+            .expect("reset failure in play mode must not halt lot");
+        assert!(
+            returned
+                .home_lot
+                .deferred_joiners
+                .as_ref()
+                .is_some_and(|d| d.pending_reset.contains(&joiner)),
+            "failed post-placement reset must retain joiner in pending_reset"
+        );
+        // Restore `Main` and step once -> must finish reset, clear kind-2 token, and clear slot.
+        returned
+            .home_lot
+            .program
+            .libraries
+            .get_mut(&joiner_owner_res)
+            .unwrap()
+            .callbacks
+            .get_mut(&joiner_chunk)
+            .unwrap()[crate::Callback::Main as usize]
+            .action = saved_main_action;
+        returned.home_lot.step_play().unwrap();
+
+        let joiner_instances: Vec<u16> = returned
+            .home_lot
+            .world
+            .people
+            .iter()
+            .copied()
+            .filter(|id| {
+                returned
+                    .home_lot
+                    .world
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.guid == joiner && o.person.is_some())
+            })
+            .collect();
+        assert_eq!(
+            joiner_instances,
+            vec![created_offlot_id],
+            "recovery must reuse the off-lot instance routine 32 created without duplicating it"
+        );
+        assert!(
+            is_placed_on_lot(&returned.home_lot.world, joiner),
+            "runtime early-exit fallback must place off-lot joiner on-lot"
+        );
+        assert!(
+            tokens_of(&returned.home_lot.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "runtime early-exit fallback must clear joiner's kind-2 saved-state tokens in live world"
+        );
+        assert!(returned.home_lot.deferred_joiners.is_none());
+
+        // Also verify REDB persistence after `step_play()` grew the off-lot
+        // joiner's stack: save a store-backed lot with `deferred_joiners` set,
+        // reopen via `enter_lot`, and confirm `deferred_joiners` survives REDB.
+        let (store2, _guard2) = live_store(&root, "travel-r32-redb-after-step");
+        let mut home2 =
+            crate::lifecycle::enter_lot(&root, &store2, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let leader2 = person_with_guid(&home2.world, members[0]).unwrap();
+        push_departure_tail_frame(&mut home2, leader2, true);
+        ask_for_trip(&mut home2, leader2, 70, 0, 30, 1);
+        home2.world.trip_request_tail = sims_sim::TripTail::running(&home2.world.objects[&leader2]);
+        let dep2 = depart_from_request_with(
+            &root,
+            &store2,
+            "UserData",
+            &mut home2,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let mut dest2 = dep2.destination_lot;
+        let nid2 = dest2.world.neighbors.first_of(joiner).unwrap().id;
+        let jid2 = Interpreter::new(&dest2.program, &dest2.catalog, Stream::Lot)
+            .create_person(&mut dest2.world, joiner)
+            .unwrap();
+        dest2
+            .world
+            .objects
+            .get_mut(&jid2)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        dest2
+            .world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == nid2)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let hf2 = dest2
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        hf2.members.push(joiner);
+        hf2.stale = true;
+        let dlead2 = person_with_guid(&dest2.world, members[0]).unwrap();
+        ask_for_trip(&mut dest2, dlead2, -1, 0, 30, 1);
+        let mut ret2 = return_from_request(
+            &root,
+            &store2,
+            &dep2.session,
+            &mut dest2,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+        let orig_flags2 = ret2.home_lot.world.arrays[&flags_id].clone();
+        for b in ret2
+            .home_lot
+            .world
+            .arrays
+            .get_mut(&flags_id)
+            .unwrap()
+            .data
+            .iter_mut()
+        {
+            *b |= 0x20;
+        }
+        let rl2 = person_with_guid(&ret2.home_lot.world, members[0]).unwrap();
+        ret2.home_lot
+            .world
+            .objects
+            .get_mut(&rl2)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = r32_node;
+        Interpreter::new(
+            &ret2.home_lot.program,
+            &ret2.home_lot.catalog,
+            Stream::Global,
+        )
+        .step(&mut ret2.home_lot.world, rl2)
+        .unwrap();
+        ret2.home_lot
+            .world
+            .objects
+            .get_mut(&rl2)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = 3;
+        ret2.home_lot.step_play().unwrap();
+        crate::lifecycle::save_and_leave_lot(&root, &store2, "UserData", &mut ret2.home_lot)
+            .unwrap();
+        let mut reopened2 =
+            crate::lifecycle::enter_lot(&root, &store2, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        assert!(
+            reopened2.deferred_joiners.is_some(),
+            "REDB re-entry after routine 32 + step_play must preserve deferred_joiners"
+        );
+        reopened2.world.arrays.insert(flags_id, orig_flags2);
+        let rl2_re = person_with_guid(&reopened2.world, members[0]).unwrap();
+        reopened2
+            .world
+            .objects
+            .get_mut(&rl2_re)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        reopened2.step_play().unwrap();
+        assert!(
+            is_placed_on_lot(&reopened2.world, joiner),
+            "REDB-reopened off-lot joiner must be placed on-lot when 0x1004 exits"
+        );
+
+        // Saving the recovered lot back to REDB persists cleared kind-2 tokens.
+        crate::lifecycle::save_and_leave_lot(&root, &store, "UserData", &mut reopened).unwrap();
+        let stored_after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            stored_tokens(&stored_after, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "cleared kind-2 tokens must persist into REDB on save"
+        );
+    }
+
+    #[test]
+    fn existing_offlot_resident_is_not_pulled_to_curb_on_restore() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-existing-offlot-resident-restore");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        assert!(members.len() >= 2);
+        let mut lot =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        let other = person_with_guid(&lot.world, members[1]).unwrap();
+
+        // Move an existing household resident off-lot with a single Main frame
+        // (sleeping/unscheduled so its own Main does not walk it back on-lot)
+        // and push `0x1004` onto the leader WITHOUT adding any new joiner.
+        {
+            let obj = lot.world.objects.get_mut(&other).unwrap();
+            obj.position = [-16, -16, 1];
+            obj.stack.truncate(1);
+            obj.set_countdown(100);
+        }
+        push_departure_tail_frame(&mut lot, leader, true);
+        assert!(lot.deferred_joiners.is_none());
+
+        // Round-trip through `Saved`: must NOT fabricate `deferred_joiners` or
+        // pull the existing off-lot resident to the curb.
+        let bytes = lot.save().unwrap().encode();
+        let decoded = Saved::decode(&bytes).unwrap();
+        assert!(decoded.deferred_joiners.is_none());
+        lot.restore(decoded).unwrap();
+        assert!(lot.deferred_joiners.is_none());
+        lot.world
+            .objects
+            .get_mut(&leader)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        lot.step_play().unwrap();
+        assert!(
+            !is_placed_on_lot(&lot.world, members[1]),
+            "existing off-lot resident must stay off-lot after restore and tail exit"
+        );
+    }
+
+    #[test]
+    fn second_solo_trip_recovers_saved_offlot_deferred_joiner_on_return() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-second-solo-trip-saved-deferred-joiner");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+        push_departure_tail_frame(&mut home, home_leader, true);
+        ask_for_trip(&mut home, home_leader, 70, 0, 30, 1);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(departed.session.home_family);
+        let nid = dest.world.neighbors.first_of(joiner).unwrap().id;
+        let jid = Interpreter::new(&dest.program, &dest.catalog, Stream::Lot)
+            .create_person(&mut dest.world, joiner)
+            .unwrap();
+        dest.world
+            .objects
+            .get_mut(&jid)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        dest.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let hf = dest
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        hf.members.push(joiner);
+        hf.stale = true;
+        let dlead = person_with_guid(&dest.world, members[0]).unwrap();
+        ask_for_trip(&mut dest, dlead, -1, 0, 30, 1);
+        let mut returned = return_from_request(
+            &root,
+            &store,
+            &departed.session,
+            &mut dest,
+            &[3],
+            Frames::default(),
+        )
+        .unwrap();
+
+        // Mark all tiles with 0x20 so routine 32 creates the joiner off-lot.
+        let flags_id: u16 = 8;
+        let orig_flags = returned.home_lot.world.arrays[&flags_id].clone();
+        for b in returned
+            .home_lot
+            .world
+            .arrays
+            .get_mut(&flags_id)
+            .unwrap()
+            .data
+            .iter_mut()
+        {
+            *b |= 0x20;
+        }
+        let rl = person_with_guid(&returned.home_lot.world, members[0]).unwrap();
+        let r32_node = {
+            let f = returned.home_lot.world.objects[&rl]
+                .stack
+                .iter()
+                .find(|f| f.tree_id() == 0x1004)
+                .unwrap();
+            let owner_res =
+                frame_owner_resource(&returned.home_lot.catalog, &returned.home_lot.world, f)
+                    .unwrap();
+            let crate::program::Tree::Behavior(_, b) =
+                returned.home_lot.program.tree(owner_res, 0x1004)
+            else {
+                panic!("missing 0x1004");
+            };
+            b.instructions
+                .iter()
+                .position(|ins| {
+                    ins.opcode == 1 && u16::from_le_bytes([ins.operands[0], ins.operands[1]]) == 32
+                })
+                .unwrap() as u16
+        };
+        returned
+            .home_lot
+            .world
+            .objects
+            .get_mut(&rl)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = r32_node;
+        Interpreter::new(
+            &returned.home_lot.program,
+            &returned.home_lot.catalog,
+            Stream::Global,
+        )
+        .step(&mut returned.home_lot.world, rl)
+        .unwrap();
+        let offlot_id = person_with_guid(&returned.home_lot.world, joiner).unwrap();
+        assert!(!is_placed_on_lot(&returned.home_lot.world, joiner));
+
+        // Clear the tile marks, remove the departure tail, block the ground
+        // grid (`GRIDS[0] = 1`), confirm `step_play()` succeeds while keeping
+        // the joiner pending, and THEN depart on a solo trip with the grid
+        // still blocked!
+        returned.home_lot.world.arrays.insert(flags_id, orig_flags);
+        returned
+            .home_lot
+            .world
+            .objects
+            .get_mut(&rl)
+            .unwrap()
+            .stack
+            .retain(|f| f.tree_id() != 0x1004);
+        let grid_id: u16 = 3;
+        let orig_grid = returned.home_lot.world.arrays[&grid_id].clone();
+        for b in returned
+            .home_lot
+            .world
+            .arrays
+            .get_mut(&grid_id)
+            .unwrap()
+            .data
+            .iter_mut()
+        {
+            *b = 1;
+        }
+        returned
+            .home_lot
+            .step_play()
+            .expect("blocked grid must keep home lot running before second trip");
+        assert!(returned.home_lot.deferred_joiners.is_some());
+
+        let solo = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut returned.home_lot,
+            &TravelRequest::downtown(21, members[0]),
+        )
+        .unwrap();
+        let mut solo_dest = solo.destination_lot;
+        let mut back = return_from_destination(
+            &root,
+            &store,
+            &solo.session,
+            &mut solo_dest,
+            &[3],
+            Frames::default(),
+        )
+        .expect("still-blocked curb must NOT prevent returning home from a second solo trip");
+        assert!(
+            back.home_lot.deferred_joiners.is_some(),
+            "still-blocked curb must carry deferred_joiners onto the returned home lot"
+        );
+        assert!(!is_placed_on_lot(&back.home_lot.world, joiner));
+
+        // Unblock the grid on the returned home lot and step once -> must place
+        // the exact existing off-lot instance on-lot and clear `deferred_joiners`.
+        back.home_lot.world.arrays.insert(grid_id, orig_grid);
+        back.home_lot.step_play().unwrap();
+
+        let joiner_ids: Vec<u16> = back
+            .home_lot
+            .world
+            .people
+            .iter()
+            .copied()
+            .filter(|id| {
+                back.home_lot
+                    .world
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.guid == joiner && o.person.is_some())
+            })
+            .collect();
+        assert_eq!(joiner_ids, vec![offlot_id]);
+        assert!(
+            is_placed_on_lot(&back.home_lot.world, joiner),
+            "second solo trip return must recover previously saved off-lot deferred joiner once curb clears"
+        );
+        assert!(back.home_lot.deferred_joiners.is_none());
+    }
+
+    #[test]
+    fn homebound_return_spawns_joiner_when_routine_32_tail_exits_without_calling_it() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-r32-tail-exits-without-calling");
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let members = nh.family_in(5).unwrap().1.members.clone();
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let home_leader = person_with_guid(&home.world, members[0]).unwrap();
+
+        // Push the real community-shuttle departure tree (`0x1004`), but place
+        // `frame.node` at the instruction AFTER its routine-32 node so the tail
+        // exits without ever executing routine 32.
+        push_departure_tail_frame(&mut home, home_leader, true);
+        let owner_type = home.world.objects[&home_leader]
+            .stack
+            .last()
+            .unwrap()
+            .code_owner_type as u16;
+        let owner_guid = home.world.types[&owner_type];
+        let owner_res = home
+            .catalog
+            .objects
+            .iter()
+            .find(|def| def.guid == owner_guid)
+            .unwrap()
+            .resource;
+        let post_r32_node = match home.program.tree(owner_res, 0x1004) {
+            crate::program::Tree::Behavior(_, b) => b
+                .instructions
+                .iter()
+                .find(|ins| {
+                    ins.opcode == 1 && u16::from_le_bytes([ins.operands[0], ins.operands[1]]) == 32
+                })
+                .map(|ins| u16::from(ins.on_true))
+                .expect("routine 32 node in community shuttle tree 0x1004"),
+            _ => panic!("missing 0x1004 behavior"),
+        };
+        home.world
+            .objects
+            .get_mut(&home_leader)
+            .unwrap()
+            .stack
+            .last_mut()
+            .unwrap()
+            .node = post_r32_node;
+        assert!(
+            frozen_tail_calls_routine_32(&home.program, &home.catalog, &home.world, members[0])
+                .is_none(),
+            "tail positioned after routine 32 must not report routine 32 reachable"
+        );
+
+        ask_for_trip(&mut home, home_leader, 70, 0, 30, 1);
+        home.world.trip_request_tail =
+            sims_sim::TripTail::running(&home.world.objects[&home_leader]);
+        let departed = depart_from_request_with(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TripDeparture {
+                answers: vec![3],
+                ..TripDeparture::default()
+            },
+        )
+        .unwrap();
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+
+        let joiner = nh
+            .neighbors
+            .iter()
+            .flatten()
+            .find(|n| {
+                !members.contains(&n.guid)
+                    && n.person_data.len() > PERSON_KIND
+                    && n.person_data[61] != 0
+                    && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+            })
+            .unwrap()
+            .guid;
+        let family = i32::from(session.home_family);
+        let nid = lot.world.neighbors.first_of(joiner).unwrap().id;
+        let joiner_id = Interpreter::new(&lot.program, &lot.catalog, Stream::Lot)
+            .create_person(&mut lot.world, joiner)
+            .unwrap();
+        lot.world
+            .objects
+            .get_mut(&joiner_id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = family as i16;
+        let home_family = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == family)
+            .unwrap();
+        home_family.members.push(joiner);
+        home_family.stale = true;
+
+        let leader = person_with_guid(&lot.world, members[0]).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(!tokens_of(&lot.world, nid, trip::SAVED_STATE_KIND).is_empty());
+
+        let mut returned =
+            return_from_request(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        assert!(
+            person_with_guid(&returned.home_lot.world, joiner).is_some(),
+            "joiner must arrive on the home lot when the resuming tail exits without calling routine 32"
+        );
+        assert!(
+            tokens_of(&returned.home_lot.world, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "joiner's kind-2 saved-state tokens must be cleared in live world"
+        );
+        let stored_after = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            stored_tokens(&stored_after, nid, trip::SAVED_STATE_KIND).is_empty(),
+            "joiner's kind-2 saved-state tokens must be cleared in committed store"
+        );
+        // Step the returned lot so the tail exits cleanly with the joiner on-lot.
+        for _ in 0..30 {
+            returned.home_lot.step_play().unwrap();
+        }
+        assert!(person_with_guid(&returned.home_lot.world, joiner).is_some());
+    }
+
+    #[test]
+    fn concurrent_source_family_member_departure_preserves_latest_bit_3_update() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-drop-member-concurrent-bit3");
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (home_family_id, home_family_rec) = nh.family_in(5).unwrap();
+        let leader_guid = home_family_rec.members[0];
+        let (&source_family_id, mover_guid) = nh
+            .families
+            .iter()
+            .find_map(|(id, fam)| {
+                (*id != 0 && *id != home_family_id && fam.members.len() >= 2)
+                    .then(|| (id, fam.members[0]))
+            })
+            .expect("another multi-member family");
+        // Baseline has `source_family_id` bit 3 = 0.
+        nh.families.get_mut(&source_family_id).unwrap().flags &=
+            !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &nh).unwrap();
+
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown(21, leader_guid),
+        )
+        .unwrap();
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+
+        // On the destination lot, `mover_guid` leaves `source_family_id` and
+        // joins `home_family_id`; destination `source_family_id` still has bit 3 = 0.
+        let mover_nid = lot.world.neighbors.first_of(mover_guid).unwrap().id;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == mover_nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = home_family_id as i16;
+        lot.world
+            .families
+            .iter_mut()
+            .find(|f| f.id == i32::from(source_family_id))
+            .unwrap()
+            .members
+            .retain(|&g| g != mover_guid);
+        let home_fam = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == i32::from(home_family_id))
+            .unwrap();
+        home_fam.members.push(mover_guid);
+        home_fam.stale = true;
+
+        // A concurrent writer sets bit 3 = 1 on `source_family_id` in `latest`
+        // while the household is away.
+        let mut latest = store.load_neighborhood("UserData").unwrap().unwrap();
+        latest.families.get_mut(&source_family_id).unwrap().flags |=
+            sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &latest).unwrap();
+
+        let _returned =
+            return_from_destination(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        let committed = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            !committed.families[&source_family_id]
+                .members
+                .contains(&mover_guid),
+            "source family must drop the member who joined the visiting household"
+        );
+        assert_ne!(
+            committed.families[&source_family_id].flags
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "drop_members_who_left must not erase a concurrent writer's bit-3 update when baseline and destination both had bit 3 clear"
+        );
+    }
+
+    #[test]
+    fn duplicate_stored_inventory_rows_all_clear_kind_2_tokens() {
+        let mut stored = StoredNeighborhood {
+            name: "UserData".into(),
+            families: BTreeMap::new(),
+            family_surnames: BTreeMap::new(),
+            neighbors: Vec::new(),
+            inventories: vec![
+                Some(sims_formats::neighborhood::Inventory {
+                    neighbor: 42,
+                    items: vec![
+                        sims_formats::neighborhood::InventoryItem {
+                            kind: trip::SAVED_STATE_KIND,
+                            guid: 1,
+                            count: 5,
+                        },
+                        sims_formats::neighborhood::InventoryItem {
+                            kind: 1,
+                            guid: 99,
+                            count: 1,
+                        },
+                    ],
+                }),
+                Some(sims_formats::neighborhood::Inventory {
+                    neighbor: 42,
+                    items: vec![sims_formats::neighborhood::InventoryItem {
+                        kind: trip::SAVED_STATE_KIND,
+                        guid: 2,
+                        count: 9,
+                    }],
+                }),
+            ],
+            data: [0; 16],
+            options: None,
+            type_attributes: None,
+            zoning: BTreeMap::new(),
+            lot_rows: Vec::new(),
+            made_characters: Default::default(),
+            deleted_characters: BTreeSet::new(),
+            deletion_epoch: 0,
+            deleted_at_epoch: BTreeMap::new(),
+            instance_id: 1,
+            revision: 1,
+        };
+
+        clear_stored_saved_state_tokens(&mut stored, 42);
+        assert!(
+            stored_tokens(&stored, 42, trip::SAVED_STATE_KIND).is_empty(),
+            "kind-2 tokens must be cleared from every duplicate inventory row for the neighbor"
+        );
+        assert_eq!(
+            stored_tokens(&stored, 42, 1),
+            [(99, 1)],
+            "non-kind-2 tokens must be preserved"
+        );
+    }
+
+    #[test]
+    fn homebound_return_clears_tokens_for_companion_who_joins_and_persists_source_bit_3_clear() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-companion-joins-homebound");
+        let mut nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (home_family_id, home_family_rec) = nh.family_in(5).unwrap();
+        let leader_guid = home_family_rec.members[0];
+        // Pick an adult human companion from another multi-member family so
+        // that family survives with remaining members after the companion
+        // leaves it.
+        let (&source_family_id, companion_guid) = nh
+            .families
+            .iter()
+            .find_map(|(id, fam)| {
+                if *id == 0 || *id == home_family_id || fam.members.len() < 2 {
+                    return None;
+                }
+                let adult = fam.members.iter().copied().find(|&guid| {
+                    nh.neighbors.iter().flatten().any(|n| {
+                        n.guid == guid
+                            && n.person_data.len() > PERSON_KIND
+                            && is_adult_human(n.person_data[PERSON_AGE], n.person_data[PERSON_KIND])
+                    })
+                })?;
+                Some((id, adult))
+            })
+            .expect("multi-member neighbor family with an adult");
+        // Set FAMILY_FLAG_BIT_3 on the source family in the store before
+        // departure so we can verify routine 4/6's clear survives travel merge.
+        nh.families.get_mut(&source_family_id).unwrap().flags |=
+            sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        store.save_neighborhood("UserData", &nh).unwrap();
+
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &TravelRequest::downtown_date(21, leader_guid, companion_guid),
+        )
+        .unwrap();
+        let session = departed.session;
+        let mut lot = departed.destination_lot;
+        // Wait for lot 21's ped marker (routine 19) to spawn the date companion.
+        for _ in 0..220 {
+            if person_with_guid(&lot.world, companion_guid).is_some() {
+                break;
+            }
+            lot.step_play().unwrap();
+        }
+        assert!(person_with_guid(&lot.world, companion_guid).is_some());
+        let companion_nid = lot.world.neighbors.first_of(companion_guid).unwrap().id;
+        let source_id_i32 = i32::from(source_family_id);
+        let home_id_i32 = i32::from(home_family_id);
+        assert_ne!(
+            lot.world.family_flags[&source_id_i32]
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0
+        );
+
+        // Simulate routine 4 joining the companion into the home family on the
+        // destination lot: leave source family (clearing its bit 3) and join
+        // home family.
+        let companion_id = person_with_guid(&lot.world, companion_guid).unwrap();
+        lot.world
+            .objects
+            .get_mut(&companion_id)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = home_family_id as i16;
+        lot.world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.id == companion_nid)
+            .unwrap()
+            .data[sims_sim::neighbors::FAMILY] = home_family_id as i16;
+        lot.world
+            .families
+            .iter_mut()
+            .find(|f| f.id == source_id_i32)
+            .unwrap()
+            .members
+            .retain(|&m| m != companion_guid);
+        *lot.world.family_flags.get_mut(&source_id_i32).unwrap() &=
+            !sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3;
+        let home_fam = lot
+            .world
+            .families
+            .iter_mut()
+            .find(|f| f.id == home_id_i32)
+            .unwrap();
+        home_fam.members.push(companion_guid);
+        home_fam.stale = true;
+
+        // Request whole-family return home (mode = 1) with no resuming tail so
+        // routine 17 writes kind-2 saved-state tokens for both leader and the
+        // newly joined companion.
+        lot.world.globals[9] = home_family_id as i16;
+        let leader = person_with_guid(&lot.world, leader_guid).unwrap();
+        ask_for_trip(&mut lot, leader, -1, 0, 30, 1);
+        assert!(
+            !tokens_of(&lot.world, companion_nid, trip::SAVED_STATE_KIND).is_empty(),
+            "routine 17 should write kind-2 tokens for the newly joined companion"
+        );
+
+        let returned =
+            return_from_request(&root, &store, &session, &mut lot, &[3], Frames::default())
+                .unwrap();
+        assert!(
+            person_with_guid(&returned.home_lot.world, companion_guid).is_some(),
+            "traveling companion who joined the household is spawned by home reconciliation"
+        );
+        assert!(
+            tokens_of(
+                &returned.home_lot.world,
+                companion_nid,
+                trip::SAVED_STATE_KIND
+            )
+            .is_empty(),
+            "companion spawned by reconciliation must not retain stale kind-2 tokens"
+        );
+        let reloaded = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert_eq!(
+            reloaded.families[&source_family_id].flags
+                & sims_sim::neighborhood_store::FAMILY_FLAG_BIT_3,
+            0,
+            "source family bit-3 clear must persist across travel merge and reload"
+        );
     }
 
     /// When the only traveler leaves the family on the lot, the trip home

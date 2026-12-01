@@ -210,3 +210,106 @@ fn integer_only_operators_reject_motives() {
         ));
     }
 }
+
+#[test]
+fn pointer_half_local_zero_test_resolves_without_weakening_value_reads() {
+    let run = |args: u8,
+               local: u16,
+               operator: u8,
+               rhs: i16,
+               checks: Option<&std::collections::BTreeSet<(u16, u16, u16)>>| {
+        let mut fx = Fixture::new();
+        let locals = local + 1;
+        fx.add(
+            LAMP_FILE,
+            4096,
+            shaped(
+                0x8002,
+                0,
+                args,
+                locals,
+                vec![expression(
+                    scope::LOCALS,
+                    local as i16,
+                    operator,
+                    LITERAL,
+                    rhs,
+                )],
+            ),
+        );
+        fx.thread(LAMP, 4096, &vec![0; usize::from(args)]);
+        fx.lamp_mut().stack[0].locals = vec![0; usize::from(locals)];
+        fx.world.frame_storage.insert(
+            LAMP,
+            sims_sim::FrameStorage {
+                offsets: vec![0],
+                unknown: [(0, u32::from(local))].into(),
+                ..Default::default()
+            },
+        );
+        let mut world = fx.world.clone();
+        let mut interpreter = fx.interpreter();
+        interpreter.nonzero_low_pointer_checks = checks;
+        interpreter.turn(&mut world, LAMP, 10)
+    };
+    let matching: std::collections::BTreeSet<(u16, u16, u16)> = [(LAMP, 4096, 0)].into();
+    let other_obj: std::collections::BTreeSet<(u16, u16, u16)> = [(SIM, 4096, 0)].into();
+    let other_node: std::collections::BTreeSet<(u16, u16, u16)> = [(LAMP, 4096, 1)].into();
+    // Header word +7 (high half: (0 + 8 + 0 + 3) % 4 == 3) resolves pure
+    // zero-tests unconditionally because 32-bit Windows leaves 0x0000..0xFFFF
+    // unmapped.
+    assert_eq!(run(0, 3, 2, 0, None), Ok(sims_vm::Status::Returned(false)));
+    assert_eq!(run(0, 3, 16, 0, None), Ok(sims_vm::Status::Returned(true)));
+    // Header word +6 (low half: (0 + 8 + 0 + 2) % 4 == 2) MUST trap by default
+    // and when a different `(object, tree, node)` is listed, because WinNT 5+
+    // HeapAlloc can place another object's block on a 64 KiB boundary.
+    for checks in [None, Some(&other_obj), Some(&other_node)] {
+        for operator in [2u8, 16u8] {
+            assert!(matches!(
+                run(0, 2, operator, 0, checks).unwrap_err().trap.kind(),
+                sims_vm::TrapKind::Unsupported(_)
+            ));
+        }
+    }
+    // When the caller explicitly pins `(LAMP, 4096, 0)` as nonzero, header
+    // word +6 resolves pure zero-tests as nonzero at that exact comparison.
+    assert_eq!(
+        run(0, 2, 2, 0, Some(&matching)),
+        Ok(sims_vm::Status::Returned(false))
+    );
+    assert_eq!(
+        run(0, 2, 16, 0, Some(&matching)),
+        Ok(sims_vm::Status::Returned(true))
+    );
+    // Non-zero comparisons and value-reading operations still trap loudly for
+    // both halves even when `(LAMP, 4096, 0)` is pinned.
+    for local in [2u16, 3u16] {
+        assert!(matches!(
+            run(0, local, 2, 1, Some(&matching))
+                .unwrap_err()
+                .trap
+                .kind(),
+            sims_vm::TrapKind::Unsupported(_)
+        ));
+        assert!(matches!(
+            run(0, local, 0, 0, Some(&matching))
+                .unwrap_err()
+                .trap
+                .kind(),
+            sims_vm::TrapKind::Unsupported(_)
+        ));
+        assert!(matches!(
+            run(0, local, 3, 0, Some(&matching))
+                .unwrap_err()
+                .trap
+                .kind(),
+            sims_vm::TrapKind::Unsupported(_)
+        ));
+    }
+    // An unknown mark at a non-pointer-half word ((0 + 8 + 0 + 0) % 4 == 0)
+    // is NOT resolved by the pointer-half rule and still traps loudly.
+    assert!(matches!(
+        run(0, 0, 2, 0, Some(&matching)).unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
+}

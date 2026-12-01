@@ -43,6 +43,9 @@
 //!   63 - y) at 2 and (y, 63 - x) at 3, and stay at 0. The sum is a
 //!   16-bit word. A stack object that is not there throws native error
 //!   0xa. Routine 12 takes the true branch.
+//! - 4 (0x44fbdd): add the neighbor the stack object names to the active
+//!   family (`game +0x10`, global 9), first leaving any current family
+//!   (`0x42601e` then `0x425f66`). See [`Machine::join_family`].
 //! - 6 (0x44fc53): take the neighbor the stack object names out of its
 //!   family (0x42601e). See [`Machine::leave_family`].
 //! - 18 (0x4506fb): write the object ID of the controlled family's first
@@ -105,11 +108,16 @@
 //!   on the stack object, categories 0 to 4. 29 is routine 24 for it; 30
 //!   puts the index the person wears in temp 1, and 31 the length of the
 //!   category's list. See [`outfit_editor`].
+//! - 32 (0x450cf2): create any member of the active family (`game +0x10`,
+//!   global 9) not currently on the lot, restore its kind-2 saved-state
+//!   tokens, and place it near the running object. See
+//!   [`Machine::bring_missing_family_members`].
 
 mod outfit_editor;
 
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};
+use crate::placement::{Place, Rules, on_lot};
 use crate::travel::trip::{self, SavedField};
 use sims_core::F32;
 use sims_sim::World;
@@ -186,6 +194,7 @@ impl Machine<'_, '_> {
                 self.select_portrait_of()?;
                 Ok(true)
             }
+            4 => self.join_family(),
             6 => self.leave_family(),
             18 => {
                 self.controlled_family_head_object()?;
@@ -235,6 +244,10 @@ impl Machine<'_, '_> {
                 self.outfit_count()?;
                 Ok(true)
             }
+            32 => {
+                self.bring_missing_family_members()?;
+                Ok(true)
+            }
             25 => {
                 if self.me()?.person.is_none() {
                     return Err(Trap::native(0x1c, "object is not a person"));
@@ -265,6 +278,114 @@ impl Machine<'_, '_> {
 }
 
 impl Machine<'_, '_> {
+    /// Routine 4 (0x44fbdd): the neighbor the stack object names, by its
+    /// record's place plus one (0x4256f4), joins the active family (`game
+    /// +0x10`, here the family global 9 names, or family 0 when global 9 is 0
+    /// and family 0 is held in `world.families`; missing family 0 context fails
+    /// loudly). No such record throws native error 0x37.
+    ///
+    /// If the record's family word (person data word 61, +0xee) is nonzero,
+    /// the neighbor first leaves its current family (0x42601e,
+    /// [`Self::leave_family`]); failing to leave takes the false branch.
+    ///
+    /// Then 0x425f66 adds the neighbor to the active family:
+    ///
+    /// 1. If the record's GUID is already a member (0x4101f2), fails (-1,
+    ///    false branch).
+    /// 2. Appends the GUID to the family's members (0x410849).
+    /// 3. Works out who is a visitor again (0x42a2b4,
+    ///    [`crate::person_factory::visitor_pass`]).
+    /// 4. Verifies membership (0x4101d0).
+    /// 5. On the first live person in the person vector with that GUID
+    ///    (0x44093d), writes family word 61 (+0x606) = family ID and clears
+    ///    word 67 (+0x612) = 0.
+    /// 6. On the neighbor record, writes word 61 (+0xee) = family ID and
+    ///    clears word 67 (+0xfa) = 0.
+    /// 7. Clears family flag bit 3 (`&= !8`, +0x138) and marks the family's
+    ///    friend count stale (+0x124 = 1).
+    /// 8. Broadcasts signal 0xe8 (control panel redraw, presentation only).
+    fn join_family(&mut self) -> Result<bool, Trap> {
+        use sims_sim::neighbors::FAMILY;
+        const UNSET_ON_JOIN: usize = 67;
+        let id = self.frame()?.stack_object;
+        let (guid, current_family) = {
+            let record = self
+                .world
+                .neighbors
+                .get(id)
+                .ok_or(Trap::native(0x37, "the stack object names no neighbor"))?;
+            (record.guid, record.data[FAMILY])
+        };
+        let active_id = self.world.globals.get(9).copied().unwrap_or(0);
+        let target_id = i32::from(active_id);
+        if active_id == 0 {
+            let fam0 = self.world.families.iter().find(|f| f.id == 0);
+            let holds_family_zero = fam0.is_some_and(|f| {
+                self.active_family
+                    .is_none_or(|active| active == f.members.as_slice())
+            });
+            if !holds_family_zero {
+                return Err(Trap::unsupported(
+                    "Generic Sims Call 4 with global 9 at 0: which family the game holds \
+                     (game +0x10) is not kept"
+                        .into(),
+                ));
+            }
+            // The held family is `world.families` family 0: drop any initial
+            // snapshot slice so subsequent calls and readers in this turn
+            // observe the mutated family 0 roster live.
+            self.active_family = None;
+        }
+        if !self.world.families.iter().any(|f| f.id == target_id) {
+            return Ok(false);
+        }
+        if current_family != 0 && !self.leave_family()? {
+            return Ok(false);
+        }
+        let Some(target_place) = self.world.families.iter().position(|f| f.id == target_id) else {
+            return Ok(false);
+        };
+        if self.world.families[target_place].members.contains(&guid) {
+            return Ok(false);
+        }
+        self.world.families[target_place].members.push(guid);
+        crate::person_factory::visitor_pass(self.program, self.world, self.active_family)?;
+        if !self.world.families[target_place].members.contains(&guid) {
+            return Ok(false);
+        }
+        let live = self.world.people.iter().copied().find(|person| {
+            self.world
+                .objects
+                .get(person)
+                .is_some_and(|o| o.person.is_some() && o.guid == guid)
+        });
+        if let Some(person) = live
+            && let Some(data) = self
+                .world
+                .objects
+                .get_mut(&person)
+                .and_then(|o| o.person.as_mut())
+        {
+            if let Some(word) = data.data.get_mut(FAMILY) {
+                *word = active_id;
+            }
+            if let Some(word) = data.data.get_mut(UNSET_ON_JOIN) {
+                *word = 0;
+            }
+        }
+        if let Some(record) = self.world.neighbors.get_mut(id) {
+            record.data[FAMILY] = active_id;
+            if let Some(word) = record.data.get_mut(UNSET_ON_JOIN) {
+                *word = 0;
+            }
+        }
+        if let Some(flags) = self.world.family_flags.get_mut(&target_id) {
+            *flags &= !8;
+        }
+        self.world.families[target_place].stale = true;
+        Ok(true)
+    }
+
     /// Routine 6 (0x44fc53): the neighbor the stack object names, by its
     /// record's place plus one (0x4256f4), leaves its family (0x42601e).
     /// No such record throws native error 0x37.
@@ -289,9 +410,7 @@ impl Machine<'_, '_> {
     /// 3. The first member with that GUID is taken out (0x410884).
     /// 4. Who is a visitor is worked out again (0x42a2b4,
     ///    [`crate::person_factory::visitor_pass`]).
-    /// 5. The family's flag 8 (+0x138) is cleared. The World does not hold
-    ///    the family's flags; a script that reads them fails loudly
-    ///    (`memory.rs`).
+    /// 5. The family's flag 8 (+0x138) is cleared (`0x4260bd`).
     /// 6. The family's friend count is out of date (+0x124 = 1).
     /// 7. Signal 0xe8 goes to the game's eight subscribers (0x40760d). Of
     ///    their handlers (0x41637f, 0x43c0e4, 0x44302e, 0x46d2c2, 0x47b22a,
@@ -342,9 +461,13 @@ impl Machine<'_, '_> {
         if let Some(record) = self.world.neighbors.get_mut(id) {
             record.data[FAMILY] = 0;
         }
+        let family_id = family;
         let family = &mut self.world.families[place];
         family.members.remove(member);
         crate::person_factory::visitor_pass(self.program, self.world, self.active_family)?;
+        if let Some(flags) = self.world.family_flags.get_mut(&family_id) {
+            *flags &= !8;
+        }
         self.world.families[place].stale = true;
         Ok(true)
     }
@@ -865,6 +988,13 @@ impl Machine<'_, '_> {
     ///   token there, whatever its kind.
     fn restore_saved_state(&mut self) -> Result<(), Trap> {
         let (person, neighbor) = self.temp_0_person()?;
+        self.restore_saved_state_for(person, neighbor)
+    }
+
+    /// Restores and consumes kind-2 saved-state inventory tokens for `person`
+    /// (neighbor ID `neighbor`), shared by routines 21 (`0x45098a`) and 32
+    /// (`0x450d65..0x450ea2`).
+    fn restore_saved_state_for(&mut self, person: u16, neighbor: i16) -> Result<(), Trap> {
         let inventory = self.inventory_slot(neighbor);
         let items = &self.world.neighbors.inventories[inventory].items;
         let passes = items.iter().filter(|item| item.kind == SAVED_STATE).count() as i16;
@@ -902,6 +1032,114 @@ impl Machine<'_, '_> {
             }
             if let Ok(at) = usize::try_from(place) {
                 self.world.neighbors.inventories[inventory].items.remove(at);
+            }
+        }
+        Ok(())
+    }
+
+    /// Routine 32 (`0x450cf2`..`0x450f85`): ensures every member of the active
+    /// family (`game +0x10`, global 9) is on the lot.
+    ///
+    /// For each member GUID in family order:
+    /// 1. If a live person of that GUID is already in `world.people`
+    ///    (`0x4e97dc` -> `0x4e9608`), skip it.
+    /// 2. Otherwise create the person out of world (`0x4e9753` -> `0x4e9719` ->
+    ///    `0x440b2d`), restore and consume its kind-2 saved-state tokens from
+    ///    its neighbor inventory (`0x450d65`..`0x450ea2`), and spiral-search
+    ///    (`0x4347f0`) near the running object's position `[x, y]` and level
+    ///    with `empty = true`, `unmarked = true`, `same_room = true` first and
+    ///    `same_room = false` on retry (`0x450f02`..`0x450f41`).
+    /// 3. If a tile is found and `fits` (`vtable+0x54`, `0x450f50`) passes,
+    ///    place the person (`vtable+0x88`, `0x45e4e9`: `put` + `note_room`)
+    ///    and refresh its animator/word 64 (`vtable+0x74`, `0x45e519`).
+    ///
+    /// Always takes the true branch (`0x44f7f0`).
+    fn bring_missing_family_members(&mut self) -> Result<(), Trap> {
+        let active_id = self.world.globals.get(9).copied().unwrap_or(0);
+        let members = if active_id == 0 {
+            let Some(members) =
+                crate::person_factory::family_zero_members(self.active_family, self.world)
+            else {
+                return Err(Trap::unsupported(
+                    "Generic Sims Call 32 with global 9 at 0: which family the game holds \
+                     (game +0x10) is not kept"
+                        .into(),
+                ));
+            };
+            members
+        } else {
+            let target_id = i32::from(active_id);
+            self.world
+                .families
+                .iter()
+                .find(|f| f.id == target_id)
+                .map(|f| f.members.clone())
+                .unwrap_or_default()
+        };
+        for guid in members {
+            if self.first_on_lot_person(guid).is_some() {
+                continue;
+            }
+            let Some(person) = self.person_of_type(guid)? else {
+                return Err(Trap::unsupported(format!(
+                    "Generic Sims Call 32 (0x450d56): member 0x{guid:08X} could not be created \
+                     (native dereferences null at 0x450d65)"
+                )));
+            };
+            let neighbor = self
+                .world
+                .objects
+                .get(&person)
+                .and_then(|o| o.person.as_ref())
+                .and_then(|p| p.data.get(31).copied())
+                .ok_or_else(|| Trap::invalid(format!("person {person} has no data word 31")))?;
+            self.restore_saved_state_for(person, neighbor)?;
+
+            let me_pos = self.me()?.position;
+            let from = [me_pos[0], me_pos[1]];
+            let level = me_pos[2];
+            let interpreter = self.interpreter();
+            let unsupported = |fault: crate::fault::Fault| {
+                fault.unsupported_in("placing a returning family member in Generic Sims Call 32")
+            };
+            let same_room = Rules {
+                same_room: true,
+                empty: true,
+                unmarked: true,
+            };
+            let mut found = interpreter
+                .search(self.world, person, from, level, same_room)
+                .map_err(unsupported)?;
+            if found.is_none() {
+                let any_room = Rules {
+                    same_room: false,
+                    ..same_room
+                };
+                found = interpreter
+                    .search(self.world, person, from, level, any_room)
+                    .map_err(unsupported)?;
+            }
+            if let Some(position) = found
+                && interpreter
+                    .fits(self.world, person, position, level)
+                    .map_err(unsupported)?
+            {
+                interpreter
+                    .put(
+                        self.world,
+                        person,
+                        Place {
+                            on_lot: on_lot(position),
+                            position,
+                            container: None,
+                            slot: -1,
+                            level,
+                        },
+                        true,
+                    )
+                    .map_err(unsupported)?;
+                interpreter.note_room(self.world, person)?;
+                interpreter.refresh_person(self.world, person)?;
             }
         }
         Ok(())

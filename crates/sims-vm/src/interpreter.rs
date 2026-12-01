@@ -226,11 +226,26 @@ pub struct Interpreter<'a> {
     /// with (0x47b006), from the lot's install
     /// ([`crate::lifecycle::LotPrices`]). None leaves the value as it was.
     pub(crate) architecture_prices: Option<&'a crate::lifecycle::LotPrices>,
+    /// True while draining queued removals at the end of a full update
+    /// (`0x442450`): another person still in [`World::removals`] will be
+    /// deleted before any script or animator tick can observe it, so an
+    /// off-lot reset (`0x45e977`) triggered during an earlier removal's
+    /// `forget` broadcast cannot leave an observable pending refresh.
+    pub(crate) draining_removals: bool,
     /// The floor patterns' categories by key, which a clip's footstep
     /// reads (0x4a1463; [`crate::footsteps`]), when given. None takes
     /// them from [`Interpreter::architecture_prices`], which a booted lot
     /// gives.
     pub floor_categories: Option<&'a std::collections::BTreeMap<u16, u8>>,
+    /// Specific `(object_id, tree_id, node)` comparisons where the caller has
+    /// established from a recording that the overlapped `code_owner`
+    /// (`cObjectModule*`) pointer's low 16-bit half is nonzero (unlike other
+    /// objects on the same lot whose `HeapAlloc` block can land on a 64 KiB
+    /// boundary, `0x63f91b`/`0x634f67`). When `None` (the default) or when
+    /// `(self.me, tree_id, node)` is absent, `Expression` `== 0`/`!= 0` keeps
+    /// a `PointerHalf::Low` uninitialized local unknown and traps;
+    /// `PointerHalf::High` is always nonzero on 32-bit Windows regardless.
+    pub nonzero_low_pointer_checks: Option<&'a std::collections::BTreeSet<(u16, u16, u16)>>,
 }
 
 /// One call of the original's "run this object's function" (0x422d46):
@@ -285,7 +300,9 @@ impl<'a> Interpreter<'a> {
             fast: None,
             move_objects: false,
             architecture_prices: None,
+            draining_removals: false,
             floor_categories: None,
+            nonzero_low_pointer_checks: None,
         }
     }
 
@@ -461,6 +478,11 @@ impl<'a> Interpreter<'a> {
             special_panels: self.special_panels,
             inline_special_panel: self.inline_special_panel,
             in_both_ways: self.in_both_ways,
+            nonzero_low_pointer_checks: self
+                .coop
+                .is_none()
+                .then_some(self.nonzero_low_pointer_checks)
+                .flatten(),
             floor_categories: self.floor_categories(),
             global_lib: self.global_lib,
             fast: self.fast,
@@ -626,6 +648,8 @@ pub(crate) struct Machine<'a, 'w> {
         Option<&'a (dyn crate::primitives::dialog::InlinePanelSink + 'a)>,
     /// See [`Interpreter::in_both_ways`].
     pub(crate) in_both_ways: bool,
+    /// See [`Interpreter::nonzero_low_pointer_checks`].
+    pub(crate) nonzero_low_pointer_checks: Option<&'a std::collections::BTreeSet<(u16, u16, u16)>>,
     /// See [`Interpreter::floor_categories`]: the table the machine's
     /// interpreter had, so a service's nested interpreter hears the same
     /// floors.
@@ -680,8 +704,10 @@ impl<'a> Machine<'a, '_> {
             special_panels: self.special_panels,
             inline_special_panel: self.inline_special_panel,
             in_both_ways: self.in_both_ways,
+            nonzero_low_pointer_checks: self.nonzero_low_pointer_checks,
             move_objects: false,
             architecture_prices: None,
+            draining_removals: false,
             floor_categories: self.floor_categories,
             global_lib: self.global_lib,
             fast: self.fast,
@@ -1320,15 +1346,53 @@ impl<'a> Machine<'a, '_> {
         Ok(())
     }
 
-    /// Fails if a local of the top frame still holds half of a pointer.
-    pub(crate) fn check_local(&self, local: usize) -> Result<(), Trap> {
+    /// Returns whether a local of the top frame still holds half of a pointer.
+    pub(crate) fn is_unknown_local(&self, local: usize) -> Result<bool, Trap> {
         let depth = self.me()?.stack.len().saturating_sub(1) as u32;
-        if self
+        Ok(self
             .world
             .frame_storage
             .get(&self.me)
-            .is_some_and(|s| s.unknown.contains(&(depth, local as u32)))
-        {
+            .is_some_and(|s| s.unknown.contains(&(depth, local as u32))))
+    }
+
+    /// Returns which half of a 32-bit `code_owner` pointer (`+6` low half or
+    /// `+7` high half) `local` of the top frame overlaps, if it still holds
+    /// an unwritten pointer half.
+    ///
+    /// Because every frame offset and `frame_words` size is a multiple of 4
+    /// words (`0x475198`), header word `+6` (`lo16`) always sits at
+    /// `word_index % 4 == 2` and header word `+7` (`hi16`) always sits at
+    /// `word_index % 4 == 3`.
+    pub(crate) fn unknown_local_pointer_half(
+        &self,
+        local: usize,
+    ) -> Result<Option<PointerHalf>, Trap> {
+        let me = self.me()?;
+        let Some(frame) = me.stack.last() else {
+            return Ok(None);
+        };
+        let depth = me.stack.len() - 1;
+        let Some(storage) = self.world.frame_storage.get(&self.me) else {
+            return Ok(None);
+        };
+        if !storage.unknown.contains(&(depth as u32, local as u32)) {
+            return Ok(None);
+        }
+        let Some(&offset) = storage.offsets.get(depth) else {
+            return Ok(None);
+        };
+        let word = offset as usize + 8 + frame.parameters.len() + local;
+        Ok(match word % 4 {
+            2 => Some(PointerHalf::Low),
+            3 => Some(PointerHalf::High),
+            _ => None,
+        })
+    }
+
+    /// Fails if a local of the top frame still holds half of a pointer.
+    pub(crate) fn check_local(&self, local: usize) -> Result<(), Trap> {
+        if self.is_unknown_local(local)? {
             return Err(Trap::unsupported(format!(
                 "reading local {local}, which starts as half of a pointer the original left \
                  in the frame storage"
@@ -1754,6 +1818,16 @@ impl<'a> Machine<'a, '_> {
             }
         }
     }
+}
+
+/// Which 16-bit half of a 32-bit `code_owner` pointer (`cObjectModule*`,
+/// frame header words `+6` and `+7`) an uninitialized local overlaps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PointerHalf {
+    /// Header word `+6` (`word_index % 4 == 2`): low 16 bits of `code_owner`.
+    Low,
+    /// Header word `+7` (`word_index % 4 == 3`): high 16 bits of `code_owner`.
+    High,
 }
 
 /// Writes one frame's header, parameters, and locals into `storage` at
