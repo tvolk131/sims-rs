@@ -531,14 +531,10 @@ impl Game {
             self.keep_sounds(sounds);
             return outcome;
         }
-        // The event owner's icon takes the press (0x4ffefa returns 1). What
-        // it runs then (0x444c73) is not done here.
+        // The event owner's icon takes the press (`0x4ffefa` returns 1) and
+        // triggers `0x444c73` -> `0x452bed` ("show situation info").
         if self.event_icon_takes(point) {
-            self.pointer = Some(point);
-            return Outcome {
-                redraw: cleared,
-                ..Outcome::default()
-            };
+            return self.press_event_icon(point, cleared);
         }
         // The picture-in-picture window takes the press too (0x52547b).
         if self.pip_takes(point) {

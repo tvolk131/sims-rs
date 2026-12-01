@@ -672,7 +672,8 @@ impl SessionState {
             | Command::SimActionCancel { .. }
             | Command::BuyBuild(_)
             | Command::AnswerNonModalDialog { .. }
-            | Command::AnswerNonModalPrompt { .. } => {
+            | Command::AnswerNonModalPrompt { .. }
+            | Command::TriggerEventOwnerIcon => {
                 if !self.players.contains_key(&issuer) {
                     return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
                 }

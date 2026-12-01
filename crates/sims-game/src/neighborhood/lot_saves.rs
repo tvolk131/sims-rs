@@ -9,11 +9,22 @@ impl NeighborhoodShell {
     pub fn handle_lot_outcome(&mut self, outcome: crate::game::Outcome) -> ShellOutcome {
         self.persist_options();
         self.commit_lot_biography();
+        // Avoid double-saving when the player already triggered Save, and never
+        // surprise-save when the player explicitly chose Neighborhood/Quit
+        // without saving.
+        let auto_saved = if outcome.save || outcome.neighborhood || outcome.quit {
+            if let ActiveScreen::Lot(session) = &mut self.screen {
+                let _ = session.game.take_auto_save_requested();
+            }
+            false
+        } else {
+            self.pump_auto_save()
+        };
         // A Camera Mode click's photo goes to the household's album only
         // (`cWinCamera`, `0x4a9144`): the host writes no file for it. The
         // screenshot hotkey keeps its own route.
         let mut out = ShellOutcome {
-            redraw: outcome.redraw,
+            redraw: outcome.redraw || auto_saved,
             quit: false,
             photo: false,
         };
@@ -90,6 +101,35 @@ impl NeighborhoodShell {
             out.quit = true;
         }
         out
+    }
+
+    /// Drains any pending simulator auto-save request (`cSimulator + 0xe0`,
+    /// `0x46daa5..0x46dabf` -> `0x4f26cf`) from the active lot and saves it
+    /// safely when local persistence is allowed.
+    ///
+    /// Always clears the request flag first (`0x46dabf`) so a refused or failed
+    /// save never loops. Read-only co-op guests, remote host worlds, in-progress
+    /// co-op startup, active travel visits, and stopped lots silently drop the
+    /// request without writing to the neighborhood store.
+    pub fn pump_auto_save(&mut self) -> bool {
+        let ActiveScreen::Lot(session) = &mut self.screen else {
+            return false;
+        };
+        if !session.game.take_auto_save_requested() {
+            return false;
+        }
+        if !session.game.can_auto_save() || session.active_trip.is_some() {
+            return false;
+        }
+        match self.save_current_lot() {
+            Ok(_) => true,
+            Err(err) => {
+                if let ActiveScreen::Lot(session) = &mut self.screen {
+                    session.game.set_note(format!("Auto-save failed: {err}"));
+                }
+                true
+            }
+        }
     }
 
     fn commit_lot_biography(&mut self) {

@@ -2184,6 +2184,7 @@ impl Lot {
         self.special_panel_responses = saved.special_panel_responses;
         self.answered = saved.answered;
         self.answered_emergency = false;
+        self.auto_save_requested = false;
         self.buy_undo.clear();
         self.buy_redo.clear();
         self.buy_orphans.clear();

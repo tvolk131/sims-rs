@@ -1019,6 +1019,15 @@ impl Game {
         // Each deletion a command or a mode change made (a sale) is a
         // `0x87` the interface takes as one the step made (`0x4f665a`).
         self.deliver_lot_removals();
+        if report.command_masks_rebuilt != 0 {
+            self.view.masks_rebuilt(report.command_masks_rebuilt);
+        }
+        if !report.command_sounds.is_empty() {
+            self.keep_sounds(report.command_sounds.clone());
+        }
+        if !report.command_ui_effects.is_empty() {
+            self.keep_ui_effects(report.command_ui_effects.clone());
+        }
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
             for line in in_order(at, &update.errors, &update.frame_errors) {
@@ -1130,6 +1139,7 @@ impl Game {
         let _ = self.close_budget();
         self.close_edit_bio();
         self.forget_event_icon();
+        let _ = self.lot.take_auto_save_requested();
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
         if self.coop.is_peer() {
             self.coop_remote_world = true;

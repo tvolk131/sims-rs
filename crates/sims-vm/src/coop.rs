@@ -825,6 +825,14 @@ pub struct CoopBatchReport {
     /// Any player selections altered by scripts (including immediate at-once /
     /// cancel callbacks and end-of-update reselection) during this batch.
     pub script_selection_changes: Vec<(PlayerId, Option<u16>)>,
+    /// Sound requests emitted by synchronous lockstep commands (such as
+    /// [`Command::TriggerEventOwnerIcon`]) before the tick step.
+    pub command_sounds: Vec<crate::SoundEvent>,
+    /// UI Effect requests emitted by synchronous lockstep commands before the
+    /// tick step.
+    pub command_ui_effects: Vec<crate::UiEffectEvent>,
+    /// Cutaway/light mask rebuild bitmask from synchronous lockstep commands.
+    pub command_masks_rebuilt: u8,
     /// Deterministic VM world hash after this batch (pass to
     /// `LockstepNode::report_local_tick`).
     pub world_hash: [u8; 32],
@@ -1212,7 +1220,8 @@ fn apply_session_command(
         | Command::AnswerNonModalPrompt { .. }
         | Command::SimActionPick { .. }
         | Command::SimActionCancel { .. }
-        | Command::BuyBuild(_) => {
+        | Command::BuyBuild(_)
+        | Command::TriggerEventOwnerIcon => {
             if !session.players.contains_key(&issuer) {
                 return Err(CoopCommandStatus::RejectedBySession(
                     CommandRejectReason::UnknownIssuer,
@@ -1656,6 +1665,9 @@ impl Lot {
 
         let mut command_results = Vec::with_capacity(batch.commands.len());
         let mut script_changes: BTreeMap<PlayerId, Option<u16>> = BTreeMap::new();
+        let mut command_sounds = Vec::new();
+        let mut command_ui_effects = Vec::new();
+        let mut command_masks_rebuilt = 0u8;
         ctx.removals.clear();
         for item in &batch.commands {
             let stamped = &item.stamped;
@@ -1667,6 +1679,9 @@ impl Lot {
                 &mut running_session,
                 &mut script_changes,
                 emergency_seen,
+                &mut command_sounds,
+                &mut command_ui_effects,
+                &mut command_masks_rebuilt,
             );
             // A command's deletions (a sale) are kept as it commits, so a
             // step that fails later loses none of them.
@@ -1880,6 +1895,9 @@ impl Lot {
             opened_special_panel,
             command_results,
             script_selection_changes,
+            command_sounds,
+            command_ui_effects,
+            command_masks_rebuilt,
             world_hash,
             state_fingerprint,
         })
@@ -1917,6 +1935,9 @@ impl Lot {
         session: &mut SessionState,
         script_changes: &mut BTreeMap<PlayerId, Option<u16>>,
         emergency_active: bool,
+        command_sounds: &mut Vec<crate::SoundEvent>,
+        command_ui_effects: &mut Vec<crate::UiEffectEvent>,
+        command_masks_rebuilt: &mut u8,
     ) -> CoopCommandStatus {
         let issuer = stamped.issuer;
         match &stamped.command {
@@ -2384,7 +2405,97 @@ impl Lot {
                 *session = ctx.session.clone();
                 status
             }
+            Command::TriggerEventOwnerIcon => {
+                if let Err(status) = apply_session_command(session, stamped) {
+                    return status;
+                }
+                if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
+                    return CoopCommandStatus::IgnoredWhileDialogPending;
+                }
+                ctx.session = session.clone();
+                let before = snapshot_selections(&ctx.session);
+                let status = self.execute_coop_event_owner_icon(
+                    ctx,
+                    command_sounds,
+                    command_ui_effects,
+                    command_masks_rebuilt,
+                );
+                record_selection_deltas(&before, &ctx.session, script_changes);
+                *session = ctx.session.clone();
+                status
+            }
         }
+    }
+
+    fn execute_coop_event_owner_icon(
+        &mut self,
+        ctx: &mut CoopVmContext,
+        command_sounds: &mut Vec<crate::SoundEvent>,
+        command_ui_effects: &mut Vec<crate::UiEffectEvent>,
+        command_masks_rebuilt: &mut u8,
+    ) -> CoopCommandStatus {
+        let owner = self.world.event_owner;
+        if owner == 0 {
+            return CoopCommandStatus::Applied;
+        }
+        let Some(owner_obj) = self.world.objects.get(&owner) else {
+            return CoopCommandStatus::Applied;
+        };
+        let Some(def) =
+            crate::interpreter::object_definition(&self.catalog, &self.world, owner_obj.guid)
+        else {
+            return CoopCommandStatus::Applied;
+        };
+        let tree = match self
+            .program
+            .named_tree(def.resource, crate::boot::SHOW_SITUATION_INFO_TREE)
+        {
+            Ok(Some(tree)) => tree,
+            Ok(None) => return CoopCommandStatus::Applied,
+            Err(message) => {
+                return CoopCommandStatus::Refused(format!(
+                    "event icon named tree lookup failed: {message}"
+                ));
+            }
+        };
+        let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
+        let deleted = RefCell::new(Vec::new());
+        let masks_rebuilt = std::cell::Cell::new(0u8);
+        let character_names = RefCell::new(self.character_names.clone());
+        let dialog_text = RefCell::new(self.last_dialog_text.clone());
+        let special_panels = RefCell::new(self.special_panels.clone());
+        let coop_cell = RefCell::new(ctx.clone());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            ui_effects: Some(&ui_effects),
+            deleted: Some(&deleted),
+            masks_rebuilt: Some(&masks_rebuilt),
+            dialog_text: Some(&dialog_text),
+            special_panels: Some(&special_panels),
+            live_pip: true,
+            ..self.coop_interpreter(&sounds, &character_names, &coop_cell)
+        };
+        let mut world = self.world.clone();
+        if let Err(fault) =
+            interpreter.run_tree(&mut world, owner, tree, 0, &[], crate::TURN_BUDGET)
+        {
+            return CoopCommandStatus::Refused(format!("{fault}"));
+        }
+        self.world = world;
+        self.character_names = character_names.into_inner();
+        self.last_dialog_text = dialog_text.into_inner();
+        self.special_panels = special_panels.into_inner();
+        *ctx = coop_cell.into_inner();
+        for removed_id in deleted.into_inner() {
+            ctx.remove_object(removed_id);
+            ctx.removals.push(removed_id);
+        }
+        command_sounds.extend(sounds.into_inner());
+        command_ui_effects.extend(ui_effects.into_inner());
+        *command_masks_rebuilt |= masks_rebuilt.get();
+        CoopCommandStatus::Applied
     }
 
     /// The controlled family's members for a co-op interpreter when global 9
@@ -4384,6 +4495,7 @@ mod tests {
         Lot {
             program,
             removed: Vec::new(),
+            auto_save_requested: false,
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),
@@ -9153,5 +9265,82 @@ mod tests {
             pq_host.coop_state_fingerprint(&pq_session),
             pq_peer.coop_state_fingerprint(&pq_peer_session)
         );
+    }
+
+    #[test]
+    fn coop_trigger_event_owner_icon_is_lockstep_deterministic() {
+        let show_info = Behavior {
+            format: 0x8002,
+            kind: 0,
+            args: 0,
+            locals: 0,
+            revision: 0,
+            instructions: vec![Instruction {
+                opcode: 2, // My Attribute[0] := 77
+                on_true: 0xfe,
+                on_false: 0xff,
+                operands: [0, 0, 77, 0, 0, 5, 0, 7],
+            }],
+        };
+
+        let make_lot = || {
+            let (mut program, catalog, mut world) = run_expr_world();
+            let lib_data = program.libraries.get_mut(&0).unwrap();
+            lib_data.behaviors.insert(4100, show_info.clone());
+            lib_data
+                .names
+                .insert(4100, "show situation info".to_owned());
+            for chunk in 1..=4 {
+                lib_data
+                    .definitions
+                    .insert(chunk, [0i16; crate::DEFINITION_WORDS]);
+            }
+            world.globals[19] = 2; // Live
+            for obj in world.objects.values_mut() {
+                obj.registry_word = Some(0);
+                obj.set_flags(SCHEDULER_READY, false);
+            }
+            world.objects.get_mut(&40).unwrap().attributes = vec![0; 4];
+            world.event_owner = 40;
+            synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap())
+        };
+
+        let mut host = make_lot();
+        let mut peer = make_lot();
+        let mut host_session = two_player_session(Some(10), Some(20));
+        host_session.time.explicit_pause = true;
+        let mut peer_session = host_session.clone();
+        host.attach_coop(host_session.clone()).expect("host attach");
+        peer.attach_coop(peer_session.clone()).expect("peer attach");
+
+        let batch = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
+            epoch: host_session.epoch,
+            tick: Tick(1),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: vec![StampedCommand {
+                tick: Tick(1),
+                sequence: 0,
+                issuer: PlayerId(2),
+                command: Command::TriggerEventOwnerIcon,
+            }],
+        };
+        let a_host = host_session.apply_batch(&batch).expect("host batch");
+        let a_peer = peer_session.apply_batch(&batch).expect("peer batch");
+        let r_host = host
+            .apply_coop_batch(&a_host, &mut host_session)
+            .expect("host apply");
+        let r_peer = peer
+            .apply_coop_batch(&a_peer, &mut peer_session)
+            .expect("peer apply");
+
+        assert_eq!(r_host.command_results[0].1, CoopCommandStatus::Applied);
+        assert_eq!(r_peer.command_results[0].1, CoopCommandStatus::Applied);
+        assert_eq!(host.world.objects[&40].attributes[0], 77);
+        assert_eq!(peer.world.objects[&40].attributes[0], 77);
+        assert_eq!(r_host.world_hash, r_peer.world_hash);
+        assert_eq!(r_host.state_fingerprint, r_peer.state_fingerprint);
     }
 }

@@ -6338,6 +6338,7 @@ fn boot_destination_for_edit(
     Ok(Lot {
         program,
         removed: Vec::new(),
+        auto_save_requested: false,
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -7650,6 +7651,7 @@ fn boot_destination_lot(
     let lot = Lot {
         program,
         removed: Vec::new(),
+        auto_save_requested: false,
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -8906,6 +8908,7 @@ fn reconcile_frozen_home_lot(
     let mut lot = Lot {
         program,
         removed: Vec::new(),
+        auto_save_requested: false,
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),

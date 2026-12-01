@@ -1720,7 +1720,7 @@ fn round2_host_without_hint_delay_cap_split_brain_and_peer_ack_backpressure() {
 /// both versions.
 #[test]
 fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
-    assert_eq!(sims_net::PROTOCOL_VERSION, 11);
+    assert_eq!(sims_net::PROTOCOL_VERSION, 12);
     let manifest = sample_manifest(b"protocol-v5");
     /// `WireMessage::Hello` as protocol 2 wrote it.
     #[derive(Serialize)]
@@ -1806,7 +1806,7 @@ fn a_hello_of_an_older_shape_is_rejected_with_a_clear_message() {
         replies,
         [WireMessage::Reject {
             reason: RejectReason::ProtocolVersionMismatch {
-                expected: 11,
+                expected: 12,
                 actual: 2
             }
         }],

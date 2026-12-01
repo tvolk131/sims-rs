@@ -13956,6 +13956,9 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
         opened_dialog: None,
         opened_special_panel: None,
         script_selection_changes: Vec::new(),
+        command_sounds: Vec::new(),
+        command_ui_effects: Vec::new(),
+        command_masks_rebuilt: 0,
         world_hash: game.lot.coop_world_hash(),
         state_fingerprint: game
             .lot
@@ -13992,6 +13995,9 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
         opened_dialog: None,
         opened_special_panel: None,
         script_selection_changes: Vec::new(),
+        command_sounds: Vec::new(),
+        command_ui_effects: Vec::new(),
+        command_masks_rebuilt: 0,
         world_hash: game.lot.coop_world_hash(),
         state_fingerprint: game
             .lot
@@ -15178,4 +15184,131 @@ fn coop_build_mode_sell_succeeds_and_non_deletable_keeps_preview() {
         !game.lot.world().objects.contains_key(&target),
         "authoritative co-op Build Mode SellObject must delete the object"
     );
+}
+
+#[test]
+fn event_icon_press_coop_submission_and_auto_save_fences() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let open = || {
+        let mut g = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open-pack");
+        g.resize([800, 600]);
+        g
+    };
+
+    let mut host = open();
+    let mut peer = open();
+    let person = host.lot.world().people[0];
+    // Assign an event owner so `cTutorialIcon` draws on both host and peer.
+    let saved = host.lot.save().expect("save");
+    let mut world = saved.world().clone();
+    world.event_owner = person;
+    let patched = saved.with_world(world);
+    host.lot.restore(patched.clone()).expect("restore host");
+    peer.lot.restore(patched).expect("restore peer");
+    // Advance host 1 tick so joining peer receives & restores a host snapshot
+    // (setting `coop_remote_world = true` and clearing any stale auto-save flag).
+    assert_eq!(host.run(1), 1);
+    peer.lot.request_auto_save();
+    assert!(peer.auto_save_requested());
+    assert!(host.can_auto_save());
+
+    let mesh = MemoryMesh::new(717);
+    let host_tx = mesh.add_node("mem://event-icon-host");
+    let host_addr = sims_net::PeerAddress("mem://event-icon-host".to_owned());
+    let peer_tx = mesh.add_node("mem://event-icon-peer");
+    let manifest = ManifestDigest([7u8; 32]);
+    let cfg = SessionConfig {
+        tick_delay: 0,
+        min_tick_delay: 0,
+        max_tick_delay: 2,
+        ..SessionConfig::default()
+    };
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: true,
+            session_config: cfg,
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer start");
+
+    for _ in 0..40 {
+        let _ = mesh.step_n(4);
+        let _ = host.advance(10_000);
+        let _ = mesh.step_n(4);
+        let _ = peer.advance(10_000);
+        if host.coop.session().is_some_and(|s| s.players.len() == 2)
+            && peer.coop.session().is_some_and(|s| s.players.len() == 2)
+        {
+            break;
+        }
+    }
+    assert_eq!(host.coop.session().unwrap().players.len(), 2);
+    assert_eq!(peer.coop.session().unwrap().players.len(), 2);
+    assert!(
+        !peer.auto_save_requested(),
+        "co-op snapshot restore must clear stale auto-save request"
+    );
+    assert!(host.can_auto_save(), "co-op host may persist its own lot");
+    assert!(
+        !peer.can_auto_save(),
+        "co-op guest must block local auto-save"
+    );
+
+    // Render so `cTutorialIcon` records its drawn home rect, then press on the
+    // peer: submits `Command::TriggerEventOwnerIcon`, swallows the press, and
+    // converges deterministically on host & peer.
+    peer.render();
+    let home = peer.event_icon_rect().expect("drawn event icon rect");
+    let icon_pt = [home.x + 22, home.y + 22];
+    assert!(peer.event_icon_takes(icon_pt));
+    let outcome = peer.press(icon_pt);
+    assert!(!outcome.photo);
+    let _ = peer.release(icon_pt);
+
+    let target_ticks = host.lot.ticks() + 2;
+    for _ in 0..40 {
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true);
+        let _ = mesh.step_n(4);
+        let _ = host.coop_pump(host.lot.ticks() < target_ticks, true);
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true);
+        if host.lot.ticks() >= target_ticks && peer.lot.ticks() == host.lot.ticks() {
+            break;
+        }
+    }
+    assert_eq!(host.lot.ticks(), peer.lot.ticks());
+    assert_eq!(host.lot.world().hash(), peer.lot.world().hash());
+
+    // After disconnecting, the former guest still holds the host's world and
+    // must remain fenced against local auto-saves (`coop_remote_world`).
+    peer.lot.request_auto_save();
+    assert!(peer.auto_save_requested());
+    peer.leave_coop();
+    assert!(
+        !peer.can_auto_save(),
+        "disconnected guest holding a remote host world must still block auto-save"
+    );
+    assert!(peer.take_auto_save_requested());
+    assert!(!peer.auto_save_requested());
+
+    // A stopped local lot also blocks auto-save.
+    host.leave_coop();
+    assert!(host.can_auto_save());
+    host.stopped = Some("test stop".into());
+    assert!(!host.can_auto_save());
 }

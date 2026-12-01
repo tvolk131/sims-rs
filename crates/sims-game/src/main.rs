@@ -1467,6 +1467,30 @@ impl App {
         }
     }
 
+    /// Drains any pending simulator auto-save request (`cSimulator + 0xe0`,
+    /// `0x46daa5..0x46dabf` -> `0x4f26cf`) from the active session.
+    fn pump_auto_save(&mut self) -> bool {
+        match &mut self.session {
+            Session::Shell(shell) => shell.pump_auto_save(),
+            Session::Standalone { game, slot, .. } => {
+                if !game.take_auto_save_requested() || !game.can_auto_save() {
+                    return false;
+                }
+                match sims_sim::Snapshots::open(&self.saves) {
+                    Ok(store) => {
+                        let _ = game.save_to(&store, slot);
+                    }
+                    Err(e) => {
+                        eprintln!("sims-game: {}: {e}", self.saves.display());
+                        game.set_note(format!("Auto-save failed: {e}"));
+                    }
+                }
+                true
+            }
+            Session::Starting(_) => false,
+        }
+    }
+
     /// Saves the lot (`Ctrl/Cmd+S`) or goes back to its save (`F9`). Returns
     /// `true` when the operation succeeded (`0x4f26cf`, checked by `0x4f29cc`
     /// before quit).
@@ -1550,7 +1574,15 @@ impl App {
 
     fn handle_standalone_outcome_inner(&mut self, outcome: sims_game::game::Outcome) -> bool {
         self.persist_options();
-        self.changed(outcome.redraw, true);
+        let auto_saved = if outcome.save || outcome.neighborhood || outcome.quit {
+            if let Some(game) = self.session.game_mut() {
+                let _ = game.take_auto_save_requested();
+            }
+            false
+        } else {
+            self.pump_auto_save()
+        };
+        self.changed(outcome.redraw || auto_saved, true);
         self.move_pointer();
         if outcome.photo {
             self.photo();
@@ -1879,6 +1911,9 @@ impl App {
             }
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_auto_snapshots();
+            }
+            redraw |= self.pump_auto_save();
+            if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_coop_restage();
             }
             // Reconcile any lot/restore generation change (e.g. a co-op
@@ -1976,6 +2011,9 @@ impl App {
             // The snapshots go to the album of the lot that took them,
             // before a restage or a trip replaces it.
             redraw |= shell.pump_auto_snapshots();
+        }
+        redraw |= self.pump_auto_save();
+        if let Session::Shell(shell) = &mut self.session {
             redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
         } else if let Session::Standalone { game, .. } = &mut self.session

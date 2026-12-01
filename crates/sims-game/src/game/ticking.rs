@@ -72,6 +72,29 @@ impl Game {
         self.stopped.as_deref()
     }
 
+    /// Whether a transient simulator auto-save request (`cSimulator + 0xe0`,
+    /// `0x46dc55`) is currently pending.
+    pub fn auto_save_requested(&self) -> bool {
+        self.lot.auto_save_requested()
+    }
+
+    /// Drains and clears any pending simulator auto-save request
+    /// (`0x46daa5..0x46dabf`), returning `true` if one was queued.
+    pub fn take_auto_save_requested(&mut self) -> bool {
+        self.lot.take_auto_save_requested()
+    }
+
+    /// Whether this lot may execute a simulator-initiated auto-save (`0x4f26cf`):
+    /// blocked on co-op guests, read-only remote host worlds (even after
+    /// disconnect), in-progress co-op startup, active travel visits, and
+    /// stopped lots.
+    pub fn can_auto_save(&self) -> bool {
+        !self.coop_blocks_local_save()
+            && !self.coop.is_starting()
+            && !matches!(self.outfit_store, Some((_, OutfitSaveLocation::Visit(_))))
+            && self.stopped.is_none()
+    }
+
     /// The errors play mode caught and recovered from, one line each, in
     /// order: the first `LOGGED` (256) different ones (an error again at a
     /// later tick is not listed again), then a line saying more were
