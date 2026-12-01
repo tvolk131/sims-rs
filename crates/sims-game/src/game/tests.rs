@@ -6036,9 +6036,36 @@ fn tier2_partial_restore_parity_across_live_pause_and_rotation_refresh() {
         "Tier-2 ids parity on Live Mode pause animator refresh"
     );
 
+    // Zero-delta pause refresh while already paused (`0x4f7655 -> 0x4cee4f -> 0x4b1bda`):
+    // steady camera still uses Tier-2 partial restore and matches full repaint bit-for-bit.
+    assert!(partial.set_paused(true));
+    assert!(reference.set_paused(true));
+    let p_refocus = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "zero-delta Live pause refresh on a steady lot must still use Tier-2 partial restore"
+    );
+    reference.invalidate_lot_cache_surface();
+    let r_refocus = reference.render().clone();
+    assert_eq!(
+        p_refocus.color, r_refocus.color,
+        "Tier-2 color parity on zero-delta Live pause refresh"
+    );
+    assert_eq!(
+        p_refocus.depth, r_refocus.depth,
+        "Tier-2 depth parity on zero-delta Live pause refresh"
+    );
+    assert_eq!(
+        p_refocus.ids(),
+        r_refocus.ids(),
+        "Tier-2 ids parity on zero-delta Live pause refresh"
+    );
+
     // Rotate while paused (`0x4a7f9b -> 0x4b1bda`): zero-delta refresh sets
-    // `previous == current` on active layers, re-enabling `Layer::interpolate()`.
+    // `previous == current` on active layers, re-enabling `Layer::interpolate()`,
+    // and rendered color/depth/ids must match a freshly invalidated full repaint.
     assert!(partial.apply(Move::Rotate(true)));
+    assert!(reference.apply(Move::Rotate(true)));
     let a = &partial.lot.world().animators[&person];
     if let Some(fg) = a.foreground.as_ref() {
         assert_eq!(fg.current, ticks * 50);
@@ -6050,4 +6077,597 @@ fn tier2_partial_restore_parity_across_live_pause_and_rotation_refresh() {
         assert_eq!(base.previous, ticks * 50);
         assert!(base.interpolate());
     }
+    let p_rot = partial.render().clone();
+    reference.invalidate_lot_cache_surface();
+    let r_rot = reference.render().clone();
+    assert_eq!(
+        p_rot.color, r_rot.color,
+        "color parity on paused camera-rotation animator refresh"
+    );
+    assert_eq!(
+        p_rot.depth, r_rot.depth,
+        "depth parity on paused camera-rotation animator refresh"
+    );
+    assert_eq!(
+        p_rot.ids(),
+        r_rot.ids(),
+        "ids parity on paused camera-rotation animator refresh"
+    );
+}
+
+#[test]
+fn focus_cycle_while_live_paused_runs_zero_delta_refresh_and_requests_redraw() {
+    use sims_core::F32;
+    use sims_sim::animator::Layer;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let ticks = game.lot.world().ticks as i32;
+
+    // Install a fast `1.4x` foreground layer with zero event tracks (`2 * frame_ms ~= 47.6 ms < 50 ms`)
+    // so a normal +50 ms Live pause leaves `Layer::interpolate() == false`.
+    let mut fg = Layer::start(
+        "fast_walk_focus",
+        F32::from_f32(1000.0),
+        30,
+        true,
+        0,
+        false,
+        6,
+    );
+    fg.mode = 1;
+    // Zero weight skips clip-channel lookup in `open_pack` (which ships no `.bcf`
+    // clips) while still running the full `Layer::update` clock & interpolation path.
+    fg.weight = F32::ZERO;
+    fg.set_speed(F32::from_f32(1.4));
+    fg.update((ticks - 2) * 50).unwrap();
+    fg.update((ticks - 1) * 50).unwrap();
+    assert!(!fg.interpolate());
+    let mut world = game.lot.world().clone();
+    world
+        .animators
+        .get_mut(&person)
+        .expect("person animator")
+        .foreground = Some(fg);
+    let saved = game.lot.save().expect("save lot").with_world(world);
+    game.lot.restore(saved).expect("restore lot");
+
+    // First Live Mode pause advances +50 ms (`!interpolate`).
+    game.toggle_pause();
+    assert!(game.paused());
+    let phase_after_pause = {
+        let fg = game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .expect("fg layer");
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, (ticks - 1) * 50);
+        assert!(!fg.interpolate());
+        fg.phase
+    };
+
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut game, |_| {});
+    let _ = game.render();
+    game.on_presented();
+    assert!(game.peek_present_damage().is_some());
+
+    // Focus loss while already paused (`0x4f7655 -> SetPaused(1) -> 0x4b1bda`):
+    // runs zero-delta refresh, keeps phase unchanged, flips `interpolate` to `true`,
+    // invalidates present damage, and returns `true` to request a redraw.
+    assert!(feed.set_focused(false, &mut game, |_| {}));
+    assert!(game.paused());
+    assert!(game.peek_present_damage().is_none());
+    {
+        let fg = game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .expect("fg layer");
+        assert_eq!(fg.current, ticks * 50);
+        assert_eq!(fg.previous, ticks * 50);
+        assert_eq!(fg.phase, phase_after_pause);
+        assert!(fg.interpolate());
+    }
+
+    // Reset `previous` so `!interpolate`, then regain focus (`0x4f7666 -> SetPaused(true)`):
+    // must again run zero-delta refresh and request a redraw while staying paused.
+    let reset_previous = |game: &mut Game| {
+        let mut w = game.lot.world().clone();
+        w.animators
+            .get_mut(&person)
+            .unwrap()
+            .foreground
+            .as_mut()
+            .unwrap()
+            .previous = (ticks - 1) * 50;
+        let saved = game.lot.save().expect("save").with_world(w);
+        game.lot.restore(saved).expect("restore");
+    };
+    reset_previous(&mut game);
+    assert!(
+        !game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+    assert!(feed.set_focused(true, &mut game, |_| {}));
+    assert!(game.paused());
+    assert!(
+        game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+
+    // With `Sim In Background` enabled, focus loss must neither pause nor refresh.
+    game.hud.controls.options.play.sim_in_background = true;
+    reset_previous(&mut game);
+    assert!(!feed.set_focused(false, &mut game, |_| {}));
+    assert!(
+        !game.lot.world().animators[&person]
+            .foreground
+            .as_ref()
+            .unwrap()
+            .interpolate()
+    );
+}
+
+#[test]
+fn pause_refresh_sound_events_precede_deferred_sound_pause() {
+    // Gate 1 check (no install needed): any sound queued before deferred
+    // `SoundEvent::Pause` (`0x4cee7f -> 0x4b1bda` before `0x4ce5c5`) must
+    // reach the mixer strictly before `SoundEvent::Pause`.
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.run(10);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut game, |_| {});
+
+    game.toggle_pause();
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_pause_fx".into(),
+    }]);
+    let mut sent = Vec::new();
+    feed.update(&mut game, |input| sent.push(input));
+    let events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let play_pos = events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_pause_fx")
+        })
+        .expect("queued sound event should be sent");
+    let pause_pos = events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("feed update should emit SoundEvent::Pause");
+    assert!(
+        play_pos < pause_pos,
+        "pause-refresh Play must precede deferred SoundEvent::Pause: {events:?}"
+    );
+
+    // Gate 2 check (real install + real `sims_audio` Mixer): arm a real clip
+    // whose timed `"sound"` event crosses during Live Mode `toggle_pause()`
+    // (`0x4cee7f -> 0x4b1bda`) and verify both `Play < Pause` ordering and
+    // that the real mixer holds the non-exempt track silent while paused.
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+    let mut live_game = Game::open(&Options {
+        install: root.clone(),
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("open house");
+    live_game.resize([800, 600]);
+    live_game.set_mode(Mode::Live);
+    let _ = live_game.run(20);
+    let sim_id = live_game.lot.world().selected().expect("selected Sim");
+    let ticks = live_game.lot.world().ticks as i32;
+
+    // Find a real clip in the install with a timed `"sound"` event at `time > 50`
+    // whose duration fits a normal forward step.
+    let (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, sound_name) = live_game
+        .lot
+        .program()
+        .animations
+        .names()
+        .find_map(|name| {
+            let clip = live_game.lot.program().animations.clip(name).ok()?;
+            let dur = f32::from_bits(clip.duration);
+            if !(150.0..=10_000.0).contains(&dur) || clip.frames == 0 || clip.tracks.is_empty() {
+                return None;
+            }
+            for track in &clip.tracks {
+                for ev in &track.events {
+                    if ev.time < 60 || (ev.time as f32) >= dur - 60.0 {
+                        continue;
+                    }
+                    for (k, v) in &ev.properties {
+                        if k == "sound" && !v.is_empty() {
+                            return Some((
+                                clip.name.clone(),
+                                clip.duration,
+                                clip.frames,
+                                clip.tracks.len(),
+                                ev.time,
+                                v.clone(),
+                            ));
+                        }
+                    }
+                }
+            }
+            None
+        })
+        .expect("install has at least one clip with a timed sound event");
+
+    let arm_real_sound_clip = |g: &mut Game, now_prev: i32| {
+        let dur_f = sims_core::F32::from_bits(clip_dur);
+        let mut fg = sims_sim::animator::Layer::start(
+            &clip_name,
+            dur_f,
+            clip_frames,
+            true,
+            clip_tracks,
+            false,
+            now_prev - 100,
+        );
+        fg.mode = 1;
+        fg.set_speed(sims_core::F32::from_f32(1.0));
+        fg.update(now_prev - 50).unwrap();
+        fg.update(now_prev).unwrap();
+        let before_ms = (event_time_ms - 25).max(0);
+        fg.phase = sims_core::F32::from_f32((before_ms as f32) / dur_f.to_f32());
+        fg.event_time = before_ms;
+        fg.previous_event_time = (before_ms - 50).max(0);
+        let mut w = g.lot.world().clone();
+        w.animators
+            .get_mut(&sim_id)
+            .expect("sim animator")
+            .foreground = Some(fg);
+        let saved = g.lot.save().expect("save").with_world(w);
+        g.lot.restore(saved).expect("restore");
+    };
+
+    const RATE: u32 = 22_050;
+    let mut mixer = crate::sound::Mixer::open(&root).expect("open mixer");
+    let mut control_mixer = crate::sound::Mixer::open(&root).expect("open control mixer");
+    let mut live_feed = crate::sound::Feed::default();
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    let _ = mixer.render(RATE as usize);
+    let _ = control_mixer.render(RATE as usize);
+
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    live_game.toggle_pause();
+    let mut live_sent = Vec::new();
+    live_feed.update(&mut live_game, |input| {
+        live_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    });
+    let live_events: Vec<sims_audio::SoundEvent> = live_sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let live_play_pos = live_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+        .expect("Live pause refresh crossing timed sound clip must emit SoundEvent::Play");
+    let live_pause_pos = live_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("Live pause feed update must emit SoundEvent::Pause");
+    assert!(
+        live_play_pos < live_pause_pos,
+        "real timed pause-refresh Play ({sound_name:?}) must precede Pause: {live_events:?}"
+    );
+    // While paused, the mixer with `Play` before `Pause` must match a control
+    // mixer that never received `Play` bit-for-bit (the track is held silent
+    // rather than playing while paused, independent of day/night fadeout).
+    let paused_pcm = mixer.render(2 * RATE as usize);
+    let control_pcm = control_mixer.render(2 * RATE as usize);
+    assert_eq!(
+        paused_pcm, control_pcm,
+        "pause-refresh sound track {sound_name:?} must be held silent while paused"
+    );
+
+    // Focus-loss pause crossing the same timed sound event must emit Play
+    // strictly before `Input::Active(false)` and before deferred `Pause`.
+    live_game.toggle_pause();
+    live_feed.update(&mut live_game, |input| mixer.input(input));
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    let mut blur_sent = Vec::new();
+    assert!(live_feed.set_focused(false, &mut live_game, |input| {
+        blur_sent.push(input.clone());
+        mixer.input(input);
+    }));
+    let blur_play_pos = blur_sent
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                crate::sound::Input::Events(ev)
+                    if ev.iter().any(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+            )
+        })
+        .expect("focus-loss pause refresh must emit Play before Active(false)");
+    let active_false_pos = blur_sent
+        .iter()
+        .position(|i| matches!(i, crate::sound::Input::Active(false)))
+        .expect("focus-loss must emit Active(false)");
+    assert!(
+        blur_play_pos < active_false_pos,
+        "focus-loss pause-refresh Play must precede Active(false): {blur_sent:?}"
+    );
+}
+
+#[test]
+fn refresh_crossing_dress_event_rebuilds_rendered_body_on_first_frame() {
+    use sims_core::F32;
+    use sims_sim::animator::Layer;
+
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+
+    let opts = Options {
+        install: root,
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    };
+    let mut game = Game::open(&opts).expect("open house");
+    let mut control = Game::open(&opts).expect("open control");
+    for g in [&mut game, &mut control] {
+        g.resize([800, 600]);
+        g.set_mode(Mode::Live);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.apply(Move::ZoomIn);
+        let _ = g.run(40);
+    }
+    let person = game.lot.world().selected().expect("selected Sim");
+    let ticks = game.lot.world().ticks as i32;
+
+    let center_on = |g: &mut Game| {
+        g.view.camera.walls = sims_render::Walls::Down;
+        if let Some(pos) = g.lot.world().objects.get(&person).map(|o| o.position) {
+            g.view.camera.origin = [0, 0];
+            let screen = sims_render::object_screen(&g.view.camera, &g.lot_shape, pos);
+            g.view.camera.origin = [400 - screen[0], 300 - screen[1]];
+        }
+    };
+    let base_saved = game.save().expect("save baseline");
+
+    // Discover real clips in the install that carry a timed `"dress"` event
+    // for a known suit (no hardcoded asset names).
+    let mut dress_clips = Vec::new();
+    for name in game.lot.program().animations.names() {
+        let Ok(clip) = game.lot.program().animations.clip(name) else {
+            continue;
+        };
+        let dur = f32::from_bits(clip.duration);
+        if !(50.0..=10_000.0).contains(&dur) || clip.frames == 0 || clip.tracks.is_empty() {
+            continue;
+        }
+        'clip_search: for track in &clip.tracks {
+            for ev in &track.events {
+                if ev.time < 0 || (ev.time as f32) >= dur {
+                    continue;
+                }
+                for (k, v) in &ev.properties {
+                    if k == "dress"
+                        && !v.is_empty()
+                        && game.lot.program().people.suits.contains(v.as_str())
+                    {
+                        dress_clips.push((
+                            clip.name.clone(),
+                            clip.duration,
+                            clip.frames,
+                            clip.tracks.len(),
+                            ev.time,
+                            v.clone(),
+                        ));
+                        break 'clip_search;
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        !dress_clips.is_empty(),
+        "install should contain at least one clip with a resolvable dress event"
+    );
+
+    let arm_clip = |g: &mut Game,
+                    clip_name: &str,
+                    clip_dur: u32,
+                    clip_frames: u32,
+                    clip_tracks: usize,
+                    event_time_ms: i32| {
+        let dur_f = F32::from_bits(clip_dur);
+        let mut fg = Layer::start(
+            clip_name,
+            dur_f,
+            clip_frames,
+            true,
+            clip_tracks,
+            false,
+            (ticks - 3) * 50,
+        );
+        fg.mode = 1;
+        fg.set_speed(F32::from_f32(1.0));
+        fg.update((ticks - 2) * 50).unwrap();
+        fg.update((ticks - 1) * 50).unwrap();
+        let before_ms = (event_time_ms - 25).max(-1);
+        fg.phase = F32::from_f32((before_ms.max(0) as f32) / dur_f.to_f32());
+        fg.event_time = before_ms;
+        fg.previous_event_time = before_ms - 50;
+        let mut w = g.lot.world().clone();
+        w.animators
+            .get_mut(&person)
+            .expect("person animator")
+            .foreground = Some(fg);
+        let saved = g.lot.save().expect("save").with_world(w);
+        g.lot.restore(saved).expect("restore");
+    };
+
+    // Pick the first real dress clip whose accessory visibly alters the Sim
+    // on Buy Mode rotation (comparing against the same clip posed without the
+    // accessory in `World`).
+    let mut chosen = None;
+    for candidate in &dress_clips {
+        let (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, accessory) = candidate;
+        control.restore(base_saved.clone()).expect("restore probe");
+        control.set_mode(Mode::Buy);
+        arm_clip(
+            &mut control,
+            clip_name,
+            *clip_dur,
+            *clip_frames,
+            *clip_tracks,
+            *event_time_ms,
+        );
+        let _ = control.apply(Move::Rotate(true));
+        if !control.lot.world().objects[&person]
+            .person
+            .as_ref()
+            .unwrap()
+            .accessories
+            .iter()
+            .any(|a| a.name == *accessory)
+        {
+            continue;
+        }
+        center_on(&mut control);
+        let dressed = control.render().clone();
+
+        // Strip the accessory while keeping the exact same post-rotation pose.
+        let mut stripped_world = control.lot.world().clone();
+        stripped_world
+            .objects
+            .get_mut(&person)
+            .unwrap()
+            .person
+            .as_mut()
+            .unwrap()
+            .accessories
+            .retain(|a| a.name != *accessory);
+        if let Some(outfit) = stripped_world.person_outfits.get_mut(&person) {
+            outfit.accessories.retain(|slot| slot.suit != *accessory);
+        }
+        // Use `base_saved.with_world(...)` so `hydrate_world_aux()` keeps the
+        // pre-dress `person_outfits` (without the newly dressed accessory).
+        let saved_stripped = base_saved.with_world(stripped_world);
+        control
+            .lot
+            .restore(saved_stripped)
+            .expect("restore stripped");
+        control.people.refresh(control.lot.world());
+        control.invalidate_lot_cache_surface();
+        let plain = control.render().clone();
+        if dressed.color != plain.color {
+            chosen = Some((candidate.clone(), plain));
+            break;
+        }
+    }
+    let (
+        (clip_name, clip_dur, clip_frames, clip_tracks, event_time_ms, accessory),
+        without_accessory,
+    ) = chosen.expect("found a real dress clip whose accessory visibly renders on the Sim");
+
+    // Regression check: start from clean `game` in Buy Mode, arm the clip just
+    // before the `"dress"` event, render once so `People` holds the pre-dress
+    // body, rotate in Buy Mode (`0x4a7f9b -> 0x4b1bda`, no ticks run), and
+    // verify the VERY FIRST rendered frame already reflects the dressed accessory.
+    game.restore(base_saved).expect("restore game");
+    game.set_mode(Mode::Buy);
+    arm_clip(
+        &mut game,
+        &clip_name,
+        clip_dur,
+        clip_frames,
+        clip_tracks,
+        event_time_ms,
+    );
+    center_on(&mut game);
+    let _ = game.render();
+
+    assert!(game.apply(Move::Rotate(true)));
+    assert!(
+        game.lot.world().objects[&person]
+            .person
+            .as_ref()
+            .unwrap()
+            .accessories
+            .iter()
+            .any(|a| a.name == accessory),
+        "Buy Mode rotation refresh must commit the timed dress accessory to World"
+    );
+
+    center_on(&mut game);
+    let first_frame = game.render().clone();
+    assert_ne!(
+        first_frame.color, without_accessory.color,
+        "first rendered frame after Buy Mode rotation refresh must display the dressed accessory"
+    );
+
+    // Explicit `people.refresh` + full repaint must match the first frame bit-for-bit.
+    game.people.refresh(game.lot.world());
+    game.invalidate_lot_cache_surface();
+    let after_explicit_refresh = game.render().clone();
+    assert_eq!(first_frame.color, after_explicit_refresh.color);
+    assert_eq!(first_frame.depth, after_explicit_refresh.depth);
+    assert_eq!(first_frame.ids(), after_explicit_refresh.ids());
 }

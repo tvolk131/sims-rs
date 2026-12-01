@@ -17,6 +17,9 @@
 # - paused_ticks (optional, only with `paused = yes`, default 0): partial
 #   scheduler passes (`0x46d553`) run while paused on an isolated branch at
 #   `tick` before drawing the frame, with the lot's clock standing still;
+# - pre_rotation (optional, unrecorded scenes only, 0..=3, default 0): camera
+#   rotation already active before pausing; any difference from `rotation` is
+#   applied via `Move::Rotate(true)` after pausing;
 # - zoom (far, medium or near), rotation, level, origin (the camera's,
 #   x then y) and walls (up, cutaway or down);
 # - paused and strip: whether the original was paused and its panel's
@@ -61,6 +64,7 @@ floors = frame 99.99 surface 100.00 objects 100.00 people 99.67 panel 99.99
 [near-r2-0805]
 about = 8:05 AM, paused. Mortimer stands by the stairs, Bella sits on the sofa; walls down. Scroll (280, -2004).
 tick = 2855
+pre_rotation = 2
 zoom = near
 rotation = 2
 level = 1
@@ -86,7 +90,7 @@ walls = cutaway
 paused = yes
 strip = no
 original = far-r0-cut-0816.ppm aa699b1e5e05f380dfe92aa7d4d9f9e6b46280a7f35023de67663735e5fd0284
-ours = 8683d61cb6b154ff41f978acdcbe9709177f0918a842e8c9f62057679641ba82
+ours = 24932098c207e9dbd0489b80a4d84396e12bd672343ff9d953d3cc45d453b484
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 414 308 432 345 the plumb bob, which spins (the original's and ours)
@@ -103,7 +107,7 @@ walls = cutaway
 paused = yes
 strip = no
 original = far-r1-cut-0816.ppm 14bab6892f135bae298bb9580fb9d281c4e19e093c9cb3200fe25c8e8cf33ad0
-ours = 8d24262cee6a39eab265511ded73e4ca093731597a41d29dbeacdbb7e1e61540
+ours = 68584f4effe39927802fef8f200dbe9be27bb70d580460ddf20468b4455efe51
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 228 254 246 276 the plumb bob, which spins
@@ -121,12 +125,12 @@ walls = cutaway
 paused = yes
 strip = no
 original = medium-r1-cut-0816.ppm 079e12ab280b58a7f312cb70a7ad4e7a391cd03e76a2576c627991eb3e8029be
-ours = 6707974e94681f95c054d6f90666bc1528bffb008573cee4db1671c12007c618
+ours = aa3b07949a2f5519d4e0dfc2019334d657846f0a206ccccfc529c5f53cd52606
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 64 212 84 248 the plumb bob, which spins
 leave_out = 126 210 146 248 the plumb bob, which spins
-floors = frame 99.57 surface 99.72 objects 99.99 people 9.82 panel 99.88
+floors = frame 99.57 surface 99.72 objects 99.99 people 9.92 panel 99.88
 
 [near-r3-down-0816]
 about = 8:16 AM, paused. Indoors: the kitchen and the bathroom, the patio table and the fountain; walls down. Scroll (1760, -1968).
@@ -175,13 +179,13 @@ walls = cutaway
 paused = yes
 strip = no
 original = night-far-r0-cut-2153.ppm 38a2f43c0e0c41e118ad39e6d5e2ca4becd590d57ef09fce5622f37957b26458
-ours = cd9a61b91e2a7fadc82d2680fe1f75d0c3e43315c31dbdf91bf31247d514678d
+ours = a0f64310e1b2b755071a6b8ba0beb2298598ce1b74663ef295b6227531d635c6
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 442 306 458 332 the plumb bob, which spins
 leave_out = 272 228 662 442 the house: the live run had a kitchen fire that ours does not (the run, not the drawing)
 leave_out = 32 30 80 80 the tab over the lot, which shows what the run's Sim is doing
-floors = frame 99.93 surface 99.99 objects 100.00 panel 99.45
+floors = frame 99.90 surface 99.98 objects 100.00 panel 99.19
 
 [lot96-fair-1016]
 about = 10:16 AM, paused, on lot 96 (the fairground) 530 updates after Bella's arrival through the hole. Scroll (192, -86).

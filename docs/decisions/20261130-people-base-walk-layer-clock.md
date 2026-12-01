@@ -29,27 +29,29 @@ Disassembly of `Sims.exe` 1.91 and cross-checking live memory dumps (`pages.json
 
 ## Decision
 
-1. **Expose `Lot::refresh_visible_people(&mut self, level: i8)` (`sims-vm`):**
-   - Implements `0x4b1bda` -> `0x58da12(0)` over `World::people` (`registry + 0x84`) using `i32::from(z) == i32::from(level) + 1` to avoid `i8` overflow when `level == i8::MAX`.
+1. **Expose `Lot::refresh_visible_people(&mut self, level: i8) -> Result<PeopleRefresh, OrderError>` (`sims-vm`):**
+   - Implements `0x4b1bda` -> `0x58da12(0)` over `World::people` (`registry + 0x84`) using `i32::from(z) == i32::from(level) + 1` to avoid `i8` overflow when `level == i8::MAX`, returning both the refreshed person count and any sound events emitted by clip callbacks.
    - Keeps `Lot::pause()` itself unchanged (matching `cSimulator::Pause`, which does not invoke `0x4b1bda`), preserving all strict VM replay tests (`TICK_43200`, `GOTH_DAY_STREAMS`, `OLD_TOWN_69*`, `IMPORTED_69*`, Scenarios 1–4, `coop_soak`, and `House21.iff`) bit-for-bit.
 
-2. **Invoke `0x4b1bda` from `Game` on Live Mode pause and camera rotation (`sims-game`):**
-   - `Game::toggle_pause()` calls `refresh_visible_people_for_view()` after `Lot::pause()` succeeds in `Mode::Live` (`0x4cee59` -> `0x4cee7f`), skipping non-Live modes (`Buy`, `Build`, `Options`).
+2. **Invoke `0x4b1bda` from `Game` on Live Mode pause, focus pause requests, and camera rotation (`sims-game`):**
+   - `Game::set_paused(paused)` (`0x4cee4f`) calls `refresh_visible_people_for_view()` whenever `paused == true` succeeds in `Mode::Live` (`0x4cee59` -> `0x4cee7f`) — even when the lot was already paused — and returns whether either the pause bit or any visible person changed so callers (including `Feed::set_focused` on `0x4f7655`/`0x4f7666`) request a redraw. Non-Live modes (`Buy`, `Build`, `Options`) skip the pause refresh. `Game::toggle_pause()` delegates to `set_paused`.
    - `Game::move_camera()` calls `refresh_visible_people_for_view()` after `sync_view()` whenever `camera.rotation` changes (`0x4a7f28` -> `0x4a7f9b`).
    - `refresh_visible_people_for_view()` is skipped when `coop.is_active_or_starting()` so local view state (level, mode, rotation) never perturbs the shared lockstep `World`.
-   - Any sounds produced are queued via `keep_sounds` (bumping `world_sound_rev`), and `prev_steady_key` / `present_damage` are invalidated so Tier-2 `LotCache` cleanly repaints the updated poses on the next frame.
+   - When at least one visible person is refreshed, any sounds produced are queued via `keep_sounds` (bumping `world_sound_rev`), `people.refresh(world)` rebuilds any rendered body whose accessories changed via timed `"dress"` / `"undress"` clip events (`clip_events.rs`), and `prev_steady_key` / `present_damage` are invalidated so Tier-2 `LotCache` cleanly repaints the updated poses on the next frame.
+   - `sound::Feed::update` drains queued sounds and voice inputs before dispatching deferred `SoundEvent::Pause`/`Unpause` (`0x4ce5b0..0x4ce5d9`), and `Feed::set_focused(false)` flushes any pause-refresh sounds before `Input::Active(false)` (`0x4f76d5`), matching native callback order so non-exempt tracks started during pause are held instead of playing while paused.
 
 3. **Honor `Layer::interpolate()` by default in `Player::pose` and key `PoseCacheKey` on it (`sims-people`):**
    - `Player::pose` now delegates to `pose_with_layer_interpolation(..., true)`.
    - `Player::pose_with_layer_interpolation` remains available for callers wanting explicit override.
-   - `LayerKey` inside `sims_people::lot::PoseCacheKey` records `layer.interpolate()` so a zero-delta refresh (such as rotating while paused) that leaves `phase` unchanged while flipping `interpolate` from `false` to `true` invalidates the cached pose.
+   - `LayerKey` inside `sims_people::lot::PoseCacheKey` records `layer.interpolate()` so a zero-delta refresh (such as rotating or focus-cycling while paused) that leaves `phase` unchanged while flipping `interpolate` from `false` to `true` invalidates the cached pose.
 
 4. **Update stale `sims-sim` module doc (`crates/sims-sim/src/animator.rs`):**
    - Document that the base layer's playback and clock are kept in `World::base_layers`.
 
-5. **Align ratchet manifest and unrecorded Goth camera rotation (`crates/sims-game/tests/ratchet.rs`, `ratchet.txt`):**
+5. **Isolate unrecorded ratchet scenes and align manifest (`crates/sims-game/tests/ratchet.rs`, `ratchet.txt`):**
    - Pin `pet-groceries` to its frame-watched pre-pause frame (`tick = 13730`, `paused = no`, same `streams`, removing the obsolete pause notice/button `leave_out` boxes).
-   - For unrecorded paused Goth scenes, pause before applying camera rotation via `Game::apply(Move::Rotate(true))` (restoring `view_rotation` / `view_centre` afterward so later unrecorded scenes are unaffected) and align `near-r2-0712-bench` (`1254`), `near-r2-0805` (`2855`), and `far-r0-cut-0816` (`3188`) to their matching ticks.
+   - Render every unrecorded Goth scene (`paused_ticks == 0` and `paused_ticks > 0`) on an isolated branch restored from the clean unpaused lot at `scene.tick` (caching paused-pass worlds by `(tick, paused_ticks, level, pre_rotation)`), establishing pre-pause floor and optional `pre_rotation` (`0..=3`, validated at parse time alongside `rotation`) explicitly before pausing, and applying any remaining rotation via a bounded `0..4` `Move::Rotate(true)` loop.
+   - Align `near-r2-0712-bench` (`1254`), `near-r2-0805` (`2855`, `pre_rotation = 2`), and `far-r0-cut-0816` (`3188`).
 
 ## Consequences
 
@@ -61,8 +63,7 @@ Disassembly of `Sims.exe` 1.91 and cross-checking live memory dumps (`pages.json
 | `near-r2-0805` | 99.51% -> **99.75%** | 99.84% -> **99.99%** | 99.99% | 73.70% -> **83.98%** (+10.28) | 99.99% |
 | `far-r0-cut-0816` | 99.81% | 99.85% -> **99.86%** | 99.91% | 0.77% | 99.88% |
 | `far-r1-cut-0816` | 99.87% | 99.93% | 99.91% | 9.36% -> **10.00%** (+0.64) | 99.88% |
-| `medium-r1-cut-0816` | 99.55% -> **99.57%** | 99.72% | 99.99% | 9.28% -> **9.82%** (+0.54) | 99.88% |
-| `night-far-r0-cut-2153` | 99.90% -> **99.93%** | 99.98% -> **99.99%** | 100.00% | — | 99.19% -> **99.45%** |
+| `medium-r1-cut-0816` | 99.55% -> **99.57%** | 99.72% | 99.99% | 9.28% -> **9.92%** (+0.64) | 99.88% |
 | `lot96-fair-1016` | 99.83% -> **99.89%** | 99.89% | 99.88% | 66.49% -> **94.22%** (+27.73) | 99.93% |
 | `lot96-vendor-1031` | 99.65% -> **99.85%** | 99.88% -> **99.92%** | 99.93% -> **99.95%** | 34.56% -> **76.59%** (+42.03) | 99.95% -> **99.97%** |
 | `lot96-vendor-1046` | 99.53% -> **99.85%** | 99.95% -> **99.99%** | 99.85% -> **99.87%** | 29.35% -> **94.06%** (+64.71) | 99.53% -> **99.59%** |
@@ -79,7 +80,7 @@ Disassembly of `Sims.exe` 1.91 and cross-checking live memory dumps (`pages.json
 | `pet-groceries` | 99.66% -> **99.83%** | 99.94% -> **99.95%** | 99.74% | 78.43% -> **97.46%** (+19.03) | 99.51% -> **99.70%** |
 | `pet-plate` | 99.51% -> **99.86%** | 99.93% -> **99.94%** | 98.91% -> **99.52%** | 63.97% -> **99.67%** (+35.70) | 100.00% |
 
-- Unlisted scenes (`near-r3-down-0816`, `near-r0-up-0816`, `downtown-bella-mortimer-near`, `downtown-bella-mortimer-near-2`, `downtown-home-after-return`, `pie-open-a`, `panel-house`) remain unchanged.
+- Unlisted scenes (`near-r3-down-0816`, `near-r0-up-0816`, `night-far-r0-cut-2153`, `downtown-bella-mortimer-near`, `downtown-bella-mortimer-near-2`, `downtown-home-after-return`, `pie-open-a`, `panel-house`) remain unchanged.
 - All three previously unexplained manual `Input::Refresh` entries in Scenario 3 (`seg5s` `434`/`615`, `seg5w` `28`) are explained by `0x4cee7f` -> `0x4b1bda` on Live Mode pause.
 
 ## What Would Reopen This

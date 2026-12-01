@@ -143,6 +143,15 @@ pub struct Frames {
     pub every: Vec<(u32, u32)>,
 }
 
+/// Result of [`Lot::refresh_visible_people`] (`0x4b1bda` -> `0x58da12(0)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeopleRefresh {
+    /// Number of visible people whose animators were refreshed.
+    pub refreshed: usize,
+    /// Sound events emitted by clip callbacks during the refresh.
+    pub sounds: Vec<crate::SoundEvent>,
+}
+
 impl Default for Frames {
     fn default() -> Self {
         Self {
@@ -2361,10 +2370,7 @@ impl Lot {
     /// Refreshes every visible person's animator at the lot's tick count
     /// (`0x4b1bda` -> `0x58da12(0)`), as the house view does when Live Mode
     /// pauses (`0x4cee7f`) or rotates (`0x4a7f9b`).
-    pub fn refresh_visible_people(
-        &mut self,
-        level: i8,
-    ) -> Result<Vec<crate::SoundEvent>, OrderError> {
+    pub fn refresh_visible_people(&mut self, level: i8) -> Result<PeopleRefresh, OrderError> {
         self.ready()?;
         let size = i32::from(self.world.size);
         let visible = |world: &World, id: u16| -> bool {
@@ -2381,7 +2387,7 @@ impl Lot {
             (z <= level && inside) || (i32::from(z) == i32::from(level) + 1 && upper)
         };
         if !self.world.people.iter().any(|&id| visible(&self.world, id)) {
-            return Ok(Vec::new());
+            return Ok(PeopleRefresh::default());
         }
         let sounds = RefCell::new(Vec::new());
         let interpreter = Interpreter {
@@ -2393,6 +2399,7 @@ impl Lot {
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
+        let mut refreshed = 0usize;
         let mut index = 0;
         while index < world.people.len() {
             let id = world.people[index];
@@ -2409,9 +2416,13 @@ impl Lot {
                         trap,
                     })
                 })?;
+            refreshed += 1;
         }
         self.world = world;
-        Ok(sounds.into_inner())
+        Ok(PeopleRefresh {
+            refreshed,
+            sounds: sounds.into_inner(),
+        })
     }
 
     /// Sets the idle loop's own speed between ticks (`0x46d9d6`,
@@ -5778,7 +5789,9 @@ mod tests {
         let before_phase_2 = lot.world.animators[&2].foreground.as_ref().unwrap().phase;
 
         // First refresh at level 1 (`0x4b1bda` on Live Mode pause): advances +50 ms to clock 550.
-        lot.refresh_visible_people(1).unwrap();
+        let first = lot.refresh_visible_people(1).unwrap();
+        assert_eq!(first.refreshed, 2);
+        assert!(first.sounds.is_empty());
         for refreshed_id in [1u16, 5] {
             let a = &lot.world.animators[&refreshed_id];
             let fg = a.foreground.as_ref().unwrap();
@@ -5801,7 +5814,9 @@ mod tests {
         // elapsed == 0 keeps phase unchanged and sets `previous == current` so
         // `Layer::interpolate()` becomes `true`.
         let phase_after_first = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
-        lot.refresh_visible_people(1).unwrap();
+        let second = lot.refresh_visible_people(1).unwrap();
+        assert_eq!(second.refreshed, 2);
+        assert!(second.sounds.is_empty());
         let fg1 = lot.world.animators[&1].foreground.as_ref().unwrap();
         assert_eq!(fg1.current, 550);
         assert_eq!(fg1.previous, 550);
@@ -5809,6 +5824,7 @@ mod tests {
         assert!(fg1.interpolate());
 
         // `level == i8::MAX` must not overflow `level + 1`.
-        lot.refresh_visible_people(i8::MAX).unwrap();
+        let max_level = lot.refresh_visible_people(i8::MAX).unwrap();
+        assert_eq!(max_level.refreshed, 4);
     }
 }

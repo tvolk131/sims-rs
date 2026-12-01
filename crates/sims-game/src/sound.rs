@@ -657,8 +657,8 @@ impl Feed {
     }
 
     /// Handles a window focus change (`WM_ACTIVATEAPP`, `0x4f7608`..`0x4f76dc`),
-    /// returning whether the lot's pause state changed (so the window should
-    /// redraw).
+    /// returning whether the lot's pause state or any visible person's animator
+    /// changed (so the window should redraw).
     ///
     /// Repeated notifications with the same state are ignored, including an
     /// initial `true` at window creation (`0x4eee14`, `0x4f7610`).
@@ -712,16 +712,22 @@ impl Feed {
             } else {
                 self.paused_for_blur = true;
                 self.saved_paused = self.requested_paused;
-                let before = game.paused();
-                if !before {
-                    game.toggle_pause();
+                // `0x4f7655`: calls `cControlPanel::SetPaused(1)` (`0x4cee4f`),
+                // which runs `0x4b1bda` on visible people even when already
+                // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`).
+                let redraw = game.set_paused(true);
+                let refresh_sounds = game.take_sounds();
+                if !refresh_sounds.is_empty() {
+                    send(Input::Events(
+                        refresh_sounds.into_iter().map(event).collect(),
+                    ));
                 }
                 self.observed_game_paused = game.paused() || !live_mode;
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
                 // pause dirty (`0x800000`) unconditionally.
                 self.requested_paused = true;
                 self.pause_dirty = true;
-                game.paused() != before
+                redraw
             }
         } else {
             let first = self.told.is_none();
@@ -736,10 +742,9 @@ impl Feed {
                 false
             } else {
                 self.paused_for_blur = false;
-                let before = game.paused();
-                if before != self.saved_paused {
-                    game.toggle_pause();
-                }
+                // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
+                // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
+                let redraw = game.set_paused(self.saved_paused);
                 self.observed_game_paused = game.paused() || !live_mode;
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
                 // marks pause dirty (`0x800000`) unconditionally, so a rapid
@@ -747,7 +752,7 @@ impl Feed {
                 // next update (`0x4ce59e` → `0x4ce5b0`).
                 self.requested_paused = self.saved_paused;
                 self.pause_dirty = true;
-                game.paused() != before
+                redraw
             }
         };
         self.focused = focused;
@@ -828,6 +833,17 @@ impl Feed {
             send(Input::AmbienceZone(desired_zone));
             self.ambience_zone = Some(desired_zone);
         }
+        // Drain simulation and `0x4cee7f -> 0x4b1bda` refresh sounds before
+        // dispatching deferred `SoundEvent::Pause`/`Unpause` (`0x4ce5b0..0x4ce5d9`)
+        // so any non-exempt track started during pause is held by `Pause`
+        // instead of playing while paused.
+        let sounds = game.take_sounds();
+        if !sounds.is_empty() {
+            send(Input::Events(sounds.into_iter().map(event).collect()));
+        }
+        for voice_input in game.take_voice_inputs() {
+            send(voice_input);
+        }
         // `0x4ce4c4..0x4ce4d1`: leaving Live mode (e.g. entering Options) pauses
         // live audio; returning to Live unpauses unless the lot is paused.
         let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
@@ -839,13 +855,6 @@ impl Feed {
         if self.pause_dirty {
             send(Input::Events(vec![pause_event(self.requested_paused)]));
             self.pause_dirty = false;
-        }
-        let sounds = game.take_sounds();
-        if !sounds.is_empty() {
-            send(Input::Events(sounds.into_iter().map(event).collect()));
-        }
-        for voice_input in game.take_voice_inputs() {
-            send(voice_input);
         }
         let now = (game.hour(), game.pace.speed, game.ambience_view());
         if self.heard != Some(now) {

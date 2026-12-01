@@ -181,50 +181,83 @@ impl Game {
     /// every visible person's animator at the lot's tick count
     /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
+        let next_paused = if self.coop.is_active() {
+            !self.coop.session().is_some_and(|s| s.time.explicit_pause)
+        } else {
+            !self.paused()
+        };
+        let _ = self.set_paused(next_paused);
+    }
+
+    /// Requests an explicit pause state (`cControlPanel::SetPaused`,
+    /// `0x4cee4f`), returning whether the lot's pause bit or any visible
+    /// person's animator state changed (so the caller should redraw).
+    ///
+    /// In single-player Live Mode, a `paused = true` request runs the native
+    /// visible-person refresh (`0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`) even
+    /// when the lot was already paused (e.g. `WM_ACTIVATEAPP` focus loss or
+    /// regain at `0x4f7655`/`0x4f7666`), unless the lot rejects the pause
+    /// request (such as while a modal dialog waits). In co-op, submits
+    /// [`NetCommand::SetPaused`] only when the requested state differs and
+    /// never runs a local view refresh.
+    pub fn set_paused(&mut self, paused: bool) -> bool {
         if self.coop.is_active() {
-            let next_paused = !self.coop.session().is_some_and(|s| s.time.explicit_pause);
-            if let Err(e) = self.coop.submit_command(NetCommand::SetPaused {
-                paused: next_paused,
-            }) {
+            let current = self.coop.session().is_some_and(|s| s.time.explicit_pause);
+            if paused != current
+                && let Err(e) = self.coop.submit_command(NetCommand::SetPaused { paused })
+            {
                 self.note = Some(format!("The pause was not changed: {e}"));
             }
-            return;
+            return false;
         }
         let live = self.mode() == sims_ui::command::Mode::Live;
-        let mut paused_in_live = false;
-        let result = if self.paused() {
-            self.lot.unpause().map(|_| self.pace.restart())
+        let before = self.paused();
+        let mut refreshed = false;
+        let result = if paused {
+            self.lot.pause().map(|_| ())
         } else {
-            self.lot.pause().map(|paused_now| {
-                paused_in_live = paused_now && live;
+            self.lot.unpause().map(|was_paused| {
+                if was_paused {
+                    self.pace.restart();
+                }
             })
         };
         if let Err(e) = result {
             self.note = Some(format!("The pause was not changed: {e}"));
-        } else if paused_in_live {
-            self.refresh_visible_people_for_view();
+        } else if paused && live {
+            refreshed = self.refresh_visible_people_for_view();
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
         }
+        (self.paused() != before) || refreshed
     }
 
     /// Refreshes every visible person's animator at the lot's tick count for
     /// the current camera level (`0x4b1bda` -> `0x58da12(0)`), skipped in
     /// co-op so local view state never perturbs the shared lockstep world.
-    pub(super) fn refresh_visible_people_for_view(&mut self) {
+    /// Returns whether at least one visible person was refreshed.
+    pub(super) fn refresh_visible_people_for_view(&mut self) -> bool {
         if self.coop.is_active_or_starting() {
-            return;
+            return false;
         }
         let level = self.view.camera.level.clamp(1, i8::MAX as i32) as i8;
-        if let Ok(sounds) = self.lot.refresh_visible_people(level) {
-            if !sounds.is_empty() {
-                self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
-                self.keep_sounds(sounds);
-            }
-            self.prev_steady_key = None;
-            self.present_damage = None;
+        let Ok(outcome) = self.lot.refresh_visible_people(level) else {
+            return false;
+        };
+        if outcome.refreshed == 0 {
+            return false;
         }
+        if !outcome.sounds.is_empty() {
+            self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
+            self.keep_sounds(outcome.sounds);
+        }
+        if !self.open_pack_mode {
+            self.people.refresh(self.lot.world());
+        }
+        self.prev_steady_key = None;
+        self.present_damage = None;
+        true
     }
 
     /// Whether the pointer is currently inside an active edge-scrolling band
