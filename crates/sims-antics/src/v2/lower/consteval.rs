@@ -740,7 +740,7 @@ impl<'a> TreeLowerer<'a> {
                 Some(r) => r?.1.ok_or_else(|| {
                     Error::at(
                         *span,
-                        "expected constant i16, found an 'extern bcon' entry (its value is only known at runtime)",
+                        "expected constant i16, found a '#[bcon] extern mod' entry (its value is only known at runtime)",
                     )
                 }),
                 None => Err(Error::at(*span, "expected constant i16 index")),

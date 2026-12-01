@@ -331,7 +331,7 @@ object "Fable Leap Option Flag" {
     fn follow() {
         if globals::find_companion() {
             stack_obj = temp[0];
-            temp[0] flag_set 1;
+            temp[0].set_bit(1);
             self.attr[0] = temp[0];
         }
     }
@@ -342,7 +342,7 @@ object "Fable Leap Option Flag" {
         &[
             "Some(companion) = globals::find_companion()",
             "stack_obj = companion;",
-            "temp[0] flag_set 1;",
+            "temp[0].set_bit(1);",
             "self.attr_0 = temp[0];",
         ],
     );

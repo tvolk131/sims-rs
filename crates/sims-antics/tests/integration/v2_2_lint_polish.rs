@@ -284,28 +284,28 @@ const OBJECT_FLAGS: &str = "use std::flags::ObjectFlags;\n";
 fn flag_set_and_flag_clear_statements_are_set_and_clear() {
     let source = tree(
         OBJECT_FLAGS,
-        "        self.flags flag_set ObjectFlags::InUse;",
+        "        self.flags.set_bit(ObjectFlags::InUse);",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "self.flags flag_set ObjectFlags::InUse",
+        "self.flags.set_bit(ObjectFlags::InUse)",
         "self.flags.set(ObjectFlags::InUse)",
     );
     let source = tree(
         OBJECT_FLAGS,
-        "        stack_obj.flags flag_clear ObjectFlags::Hidden;",
+        "        stack_obj.flags.clear_bit(ObjectFlags::Hidden);",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "stack_obj.flags flag_clear ObjectFlags::Hidden",
+        "stack_obj.flags.clear_bit(ObjectFlags::Hidden)",
         "stack_obj.flags.clear(ObjectFlags::Hidden)",
     );
     let d = one(&source, "prefer_method_syntax");
     assert_eq!(
         d.message,
-        "`flag_clear` on a typed flag word has a method form"
+        "`.clear_bit(...)` on a typed flag word has a method form"
     );
     assert_eq!(
         d.help.as_deref(),
@@ -317,23 +317,23 @@ fn flag_set_and_flag_clear_statements_are_set_and_clear() {
 fn flag_test_is_contains() {
     let source = tree(
         OBJECT_FLAGS,
-        "        if self.flags flag_test ObjectFlags::InUse {\n            temp[0] = 1;\n        }",
+        "        if self.flags.has_bit(ObjectFlags::InUse) {\n            temp[0] = 1;\n        }",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "self.flags flag_test ObjectFlags::InUse",
+        "self.flags.has_bit(ObjectFlags::InUse)",
         "self.flags.contains(ObjectFlags::InUse)",
     );
     // Negated, and in a Sim's tree on `stack_obj`.
     let source = sim_tree(
         OBJECT_FLAGS,
-        "        if !(stack_obj.flags flag_test ObjectFlags::NoInteractions) {\n            temp[0] = 1;\n        }",
+        "        if !(stack_obj.flags.has_bit(ObjectFlags::NoInteractions)) {\n            temp[0] = 1;\n        }",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "stack_obj.flags flag_test ObjectFlags::NoInteractions",
+        "stack_obj.flags.has_bit(ObjectFlags::NoInteractions)",
         "stack_obj.flags.contains(ObjectFlags::NoInteractions)",
     );
 }
@@ -343,28 +343,28 @@ fn every_typed_object_flag_word_has_the_methods() {
     for (uses, stmt, want) in [
         (
             "use std::flags::ObjectFlags2;\n",
-            "self.flags2 flag_set ObjectFlags2::CatchesFire",
+            "self.flags2.set_bit(ObjectFlags2::CatchesFire)",
             "self.flags2.set(ObjectFlags2::CatchesFire)",
         ),
         (
             "use std::flags::BuyFlags;\n",
-            "self.buy_flags flag_clear BuyFlags::CanSell",
+            "self.buy_flags.clear_bit(BuyFlags::CanSell)",
             "self.buy_flags.clear(BuyFlags::CanSell)",
         ),
         (
             "use std::flags::WallAdjacency;\n",
-            "self.wall_adjacency flag_clear WallAdjacency::WallLeft",
+            "self.wall_adjacency.clear_bit(WallAdjacency::WallLeft)",
             "self.wall_adjacency.clear(WallAdjacency::WallLeft)",
         ),
         // Prelude types need no `use`.
         (
             "",
-            "self.placement flag_set Placement::Water",
+            "self.placement.set_bit(Placement::Water)",
             "self.placement.set(Placement::Water)",
         ),
         (
             "",
-            "self.allowed_heights flag_clear Height::Counter",
+            "self.allowed_heights.clear_bit(Height::Counter)",
             "self.allowed_heights.clear(Height::Counter)",
         ),
     ] {
@@ -377,22 +377,22 @@ fn every_typed_object_flag_word_has_the_methods() {
 fn the_operand_keeps_the_files_spelling_of_the_type() {
     let source = tree(
         "use std::flags::ObjectFlags as Of;\n",
-        "        self.flags flag_set Of::InUse;",
+        "        self.flags.set_bit(Of::InUse);",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "self.flags flag_set Of::InUse",
+        "self.flags.set_bit(Of::InUse)",
         "self.flags.set(Of::InUse)",
     );
     let source = tree(
         "use std::flags::*;\n",
-        "        self.flags flag_set ObjectFlags::InUse;",
+        "        self.flags.set_bit(ObjectFlags::InUse);",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "self.flags flag_set ObjectFlags::InUse",
+        "self.flags.set_bit(ObjectFlags::InUse)",
         "self.flags.set(ObjectFlags::InUse)",
     );
 }
@@ -400,19 +400,19 @@ fn the_operand_keeps_the_files_spelling_of_the_type() {
 #[test]
 fn raw_bits_and_cells_by_number_have_no_flag_method() {
     // A raw bit: `untyped_engine_constant` names it first.
-    let source = tree("", "        self.flags flag_set 6;");
+    let source = tree("", "        self.flags.set_bit(6);");
     none(&source, "prefer_method_syntax");
     one(&source, "untyped_engine_constant");
     // A cell by number: `untyped_engine_field` names it first.
     let source = tree(
         OBJECT_FLAGS,
-        "        self.data[8] flag_set ObjectFlags::InUse;",
+        "        self.data[8].set_bit(ObjectFlags::InUse);",
     );
     none(&source, "prefer_method_syntax");
     one(&source, "untyped_engine_field");
     let source = tree(
         OBJECT_FLAGS,
-        "        if stack_obj.data[8] flag_test ObjectFlags::InUse {\n            temp[0] = 1;\n        }",
+        "        if stack_obj.data[8].has_bit(ObjectFlags::InUse) {\n            temp[0] = 1;\n        }",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -423,31 +423,31 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     // (`world.expansions` and `wall_placement` take methods since v2.2 step 2).
     let source = tree(
         "use std::flags::Expansions;\n",
-        "        if global[20] flag_test Expansions::Pets {\n            temp[0] = 1;\n        }",
+        "        if global[20].has_bit(Expansions::Pets) {\n            temp[0] = 1;\n        }",
     );
     none(&source, "prefer_method_syntax");
     // A state, not the engine word.
     let source = obj(
         "",
-        "    bitflags Mine {\n        A = 1,\n    }\n    state mine: Mine;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mine flag_set Mine::A;\n    }",
+        "    bitflags Mine {\n        A = 1,\n    }\n    state mine: Mine;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mine.set_bit(Mine::A);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // An operand of another type than the word's.
     let source = tree(
         "use std::flags::ObjectFlags2;\n",
-        "        self.flags flag_set ObjectFlags2::CatchesFire;",
+        "        self.flags.set_bit(ObjectFlags2::CatchesFire);",
     );
     none(&source, "prefer_method_syntax");
     // A file type that shadows `std`'s.
     let source = obj(
         "",
-        "    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags flag_set ObjectFlags::Mine;\n    }\n}\nbitflags ObjectFlags {\n    Mine = 6,",
+        "    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags.set_bit(ObjectFlags::Mine);\n    }\n}\nbitflags ObjectFlags {\n    Mine = 6,",
     );
     none(&source, "prefer_method_syntax");
     // A comment the rewrite would drop.
     let source = tree(
         OBJECT_FLAGS,
-        "        self.flags /* busy */ flag_set ObjectFlags::InUse;",
+        "        self.flags /* busy */ .set_bit(ObjectFlags::InUse);",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -455,15 +455,15 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
 #[test]
 fn a_flag_method_and_its_constant_are_one_rewrite_each() {
     // The constant is named first; the method form follows once the operand is typed.
-    let source = tree(OBJECT_FLAGS, "        self.flags flag_set 6;");
+    let source = tree(OBJECT_FLAGS, "        self.flags.set_bit(6);");
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.suggestion.as_deref(), Some("ObjectFlags::InUse"));
-    let typed = source.replacen("flag_set 6", "flag_set ObjectFlags::InUse", 1);
+    let typed = source.replacen(".set_bit(6)", ".set_bit(ObjectFlags::InUse)", 1);
     assert_eq!(iff(&source), iff(&typed));
     rewrites(
         &typed,
         "prefer_method_syntax",
-        "self.flags flag_set ObjectFlags::InUse",
+        "self.flags.set_bit(ObjectFlags::InUse)",
         "self.flags.set(ObjectFlags::InUse)",
     );
 }
@@ -473,11 +473,11 @@ fn a_prelude_alias_keeps_its_spelling() {
     let uses = "use std::flags::{Placement as P, Height as H};\n";
     for (stmt, want) in [
         (
-            "self.placement flag_set P::Water",
+            "self.placement.set_bit(P::Water)",
             "self.placement.set(P::Water)",
         ),
         (
-            "self.allowed_heights flag_clear H::Counter",
+            "self.allowed_heights.clear_bit(H::Counter)",
             "self.allowed_heights.clear(H::Counter)",
         ),
     ] {
@@ -491,7 +491,7 @@ fn an_object_type_that_shadows_the_imported_one_has_no_flag_method() {
     // The object's own `ObjectFlags` hides the imported `std` type inside it.
     let source = obj(
         OBJECT_FLAGS,
-        "    bitflags ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags flag_set ObjectFlags::Custom;\n    }",
+        "    bitflags ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags.set_bit(ObjectFlags::Custom);\n    }",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -520,7 +520,7 @@ fn spaces_inside_a_cell_keep_its_name() {
 #[test]
 fn every_import_of_the_flag_type_is_a_spelling() {
     let stmts =
-        "        self.flags flag_set ObjectFlags::InUse;\n        self.flags flag_set Of::InUse;";
+        "        self.flags.set_bit(ObjectFlags::InUse);\n        self.flags.set_bit(Of::InUse);";
     for uses in [
         "use std::flags::ObjectFlags;\nuse std::flags::ObjectFlags as Of;\n",
         "use std::flags::*;\nuse std::flags::{ObjectFlags as Of};\n",
@@ -538,19 +538,19 @@ fn every_import_of_the_flag_type_is_a_spelling() {
     // A file type named `ObjectFlags` leaves the alias `Of` its meaning.
     let source = tree(
         "use std::flags::{ObjectFlags as Of};\nbitflags ObjectFlags {\n    Custom = 6,\n}\n",
-        "        self.flags flag_set Of::InUse;",
+        "        self.flags.set_bit(Of::InUse);",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "self.flags flag_set Of::InUse",
+        "self.flags.set_bit(Of::InUse)",
         "self.flags.set(Of::InUse)",
     );
 }
 
 #[test]
 fn only_the_objects_own_template_shadows_its_types_and_states() {
-    let stmt = "        self.flags flag_set ObjectFlags::InUse;";
+    let stmt = "        self.flags.set_bit(ObjectFlags::InUse);";
     // Another template's type or state is not this object's.
     for template in [
         "template Other {\n    bitflags ObjectFlags {\n        Custom = 6,\n    }\n}\n",
@@ -560,7 +560,7 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
         rewrites(
             &source,
             "prefer_method_syntax",
-            "self.flags flag_set ObjectFlags::InUse",
+            "self.flags.set_bit(ObjectFlags::InUse)",
             "self.flags.set(ObjectFlags::InUse)",
         );
     }
@@ -574,7 +574,7 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
         "template Base {\n    state flags: ObjectFlags;\n}\n",
     ] {
         let source = format!(
-            "{OBJECT_FLAGS}{template}object \"Synth Probe\" from Base {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        self.flags flag_set ObjectFlags::InUse;\n    }}\n}}\n"
+            "{OBJECT_FLAGS}{template}object \"Synth Probe\" from Base {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        self.flags.set_bit(ObjectFlags::InUse);\n    }}\n}}\n"
         );
         none(&source, "prefer_method_syntax");
     }
@@ -590,18 +590,18 @@ fn an_objects_state_shadows_me_only_where_me_is_the_object() {
     // In a Sim's body `me` is the Sim, whose flags no state of the object hides.
     let source = obj(
         OBJECT_FLAGS,
-        &members("        me.flags flag_set ObjectFlags::InUse;", "sim: Sim"),
+        &members("        me.flags.set_bit(ObjectFlags::InUse);", "sim: Sim"),
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "me.flags flag_set ObjectFlags::InUse",
+        "me.flags.set_bit(ObjectFlags::InUse)",
         "me.flags.set(ObjectFlags::InUse)",
     );
     // In the object's own body `self.flags` is the state.
     let source = obj(
         OBJECT_FLAGS,
-        &members("        self.flags flag_set ObjectFlags::InUse;", ""),
+        &members("        self.flags.set_bit(ObjectFlags::InUse);", ""),
     );
     none(&source, "prefer_method_syntax");
 }
@@ -619,8 +619,8 @@ fn suggestions(source: &str, rule: &str) -> Vec<String> {
 fn flag_methods_do_not_use_up_the_trial_budget_of_a_raw_bit() {
     // 48 flag methods are tried after the raw bit's constant, not before it.
     let params: Vec<_> = (0..49).map(|i| format!("b{i}: bool")).collect();
-    let mut args = vec!["            self.flags flag_test ObjectFlags::InUse"; 48];
-    args.push("            self.flags flag_test 6");
+    let mut args = vec!["            self.flags.has_bit(ObjectFlags::InUse)"; 48];
+    args.push("            self.flags.has_bit(6)");
     let source = obj(
         OBJECT_FLAGS,
         &format!(

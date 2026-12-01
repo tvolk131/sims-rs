@@ -399,9 +399,8 @@ fn a_tree_run_by_name_keeps_its_name_table() {
     // table, and a renamed tree the name finds leaves the caller unproven.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_012E;
-    strings 303 "Tree names" {
-        pump = "Pump",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump() { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
@@ -410,13 +409,12 @@ fn a_tree_run_by_name_keeps_its_name_table() {
     }
 }"#;
     let (lifted, _) = lift(source);
-    has(&lifted, &["strings 303", "= \"Pump\","]);
+    has(&lifted, &["#[strings(id = 303", "\"Pump\","]);
     // `main` labelled `Tick` is rebuilt as `Main`: a name `Tick` no longer finds it.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_012F;
-    strings 303 "Tree names" {
-        tick = "Tick",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Tick"];
     #[id(4200)] main { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
     fn caller() {
@@ -467,12 +465,10 @@ fn a_tree_run_by_name_is_proven_only_with_the_tree_it_runs() {
     // Slot, Reach) finding it.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0130;
-    strings 300 "Lines" {
-        a = "A",
-    }
-    strings 303 "Tree names" {
-        pump = "Pump",
-    }
+    #[strings(id = 300, label = "Lines")]
+    const LINES: &[&str] = &["A"];
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump() {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
@@ -533,9 +529,8 @@ fn a_lookup_tries_exact_names_before_ignoring_case() {
     // exact pass (a global `Main` would win); rebuilt as `Main` it wins at once.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0131;
-    strings 303 "Tree names" {
-        main = "Main",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Main"];
     #[id(4200)] main { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
     fn caller() {
@@ -556,9 +551,8 @@ fn a_deleted_last_chunk_names_its_tree() {
     // 4300 is labelled `Gone`: the caller is proven only if the rebuilt file agrees.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0132;
-    strings 303 "Tree names" {
-        pump = "Pump",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump() { temp[0] = 1; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
@@ -831,9 +825,8 @@ fn a_global_table_name_keeps_this_files_entry() {
     // global file: its own entry must not change.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0138;
-    strings 303 "Tree names" {
-        pump = "Pump",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["Pump"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump() { temp[0] = 7; }
     #[bhav(id = 4301, label = "Caller", locals = 0)]
@@ -1122,9 +1115,8 @@ fn a_global_tree_runs_with_this_object_as_owner() {
     // proven only while every private tree is, in the same environment.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_013F;
-    strings 300 "Lines" {
-        a = "A",
-    }
+    #[strings(id = 300, label = "Lines")]
+    const LINES: &[&str] = &["A"];
     #[bhav(id = 4300, label = "Pump", locals = 0)]
     fn pump() {
         raw { op 0x0015 (0x2c, 0x01, 0, 0, 0, 0, 0, 0); }
@@ -1246,9 +1238,8 @@ fn a_name_this_file_lacks_may_run_another_files_tree() {
     // may read this object's definition, which the rebuilt object gives differently.
     let source = r#"object "Fable Bellows" {
     guid: 0x7E00_0140;
-    strings 303 "Tree names" {
-        a = "GlobalOnly",
-    }
+    #[strings(id = 303, label = "Tree names")]
+    const TREE_NAMES: &[&str] = &["GlobalOnly"];
     #[bhav(id = 4301, label = "Caller", locals = 0)]
     fn caller() {
         raw { run_tree_by_name(table: 303, index: 1, mode: 0); }

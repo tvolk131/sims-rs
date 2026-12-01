@@ -15,7 +15,7 @@ use crate::v2::ast::{
     StateType, StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem,
     V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
 };
-use crate::v2::attrs::{Attr, AttrArg, AttrValue, ItemAttrs};
+use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
 use crate::v2::specialize::{self, Arm, BlockItem, ConstBinding, Selector};
 use std::collections::BTreeSet;
@@ -432,6 +432,30 @@ impl Parser {
             let is_pub = self.eat_ident("pub");
             if self.is_ident("fn") {
                 attrs.only(&["inline"], "a top-level 'fn' (an inline helper)")?;
+            } else if self.is_ident("extern") {
+                attrs.only(&["bcon"], "a top-level 'extern mod'")?;
+                if let Some(bt) = &attrs.bcon_table {
+                    return Err(Error::at(
+                        bt.span,
+                        "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                    ));
+                }
+                if let Some((aspan, _)) = attrs.address {
+                    return Err(Error::at(
+                        aspan,
+                        "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                    ));
+                }
+            } else if self.is_ident("mod") {
+                return Err(Error::at(
+                    self.span(),
+                    "'#[bcon(..)] mod' is only allowed inside an 'object' or 'template' (use '#[bcon] extern mod' at top level)",
+                ));
+            } else if attrs.strings.is_some() {
+                return Err(Error::at(
+                    attrs.strings.as_ref().unwrap().span,
+                    "'#[strings(..)] const' is only allowed inside an 'object' or 'template'",
+                ));
             } else {
                 attrs.only(&[], "a top-level item")?;
             }
@@ -441,26 +465,31 @@ impl Parser {
             match kw.as_str() {
                 "extern" => {
                     let library = self.parse_extern_library()?;
-                    let (what, wspan) = self.expect_ident("'mod' or 'bcon' after 'extern'")?;
+                    let (what, wspan) = self.expect_ident("'mod' after 'extern'")?;
                     match what.as_str() {
+                        "mod" if attrs.bcon_bare.is_some() => {
+                            if library.is_some() {
+                                return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
+                            }
+                            items
+                                .push(V2Item::ExternBcon(self.parse_extern_bcon(kw_span, is_pub)?));
+                        }
                         "mod" => items.push(V2Item::ExternMod(
                             self.parse_extern_mod(kw_span, is_pub, library)?,
                         )),
-                        "bcon" if library.is_some() => {
-                            return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
-                        }
                         "bcon" => {
-                            items
-                                .push(V2Item::ExternBcon(self.parse_extern_bcon(kw_span, is_pub)?));
+                            return Err(Error::at(wspan, REMOVED_EXTERN_BCON));
                         }
                         other => {
                             return Err(Error::at(
                                 wspan,
-                                format!("expected 'mod' or 'bcon' after 'extern', found '{other}'"),
+                                format!("expected 'mod' after 'extern', found '{other}'"),
                             ));
                         }
                     }
                 }
+                "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
+                "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
                 "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub)?)),
                 "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
@@ -1179,41 +1208,76 @@ impl Parser {
         })
     }
 
-    /// Parses `extern bcon name { #[addr(<address>)] entry; #[bcon(<chunk id>, <index>)] entry; ... }`.
+    /// Parses `#[bcon] [pub] extern mod name { #[addr(<address>)] const entry[: i16]; ... }`.
     fn parse_extern_bcon(&mut self, span: Span, is_pub: bool) -> Result<ExternBconDecl> {
-        let (name, name_span) = self.expect_ident("extern bcon name")?;
+        let (name, name_span) = self.expect_ident("extern BCON mod name")?;
         if name == "world" {
             return Err(Error::at(
                 name_span,
-                "'world' names the engine globals ('world.hour') and cannot name a bcon",
+                "'world' names the engine globals ('world.hour') and cannot name a BCON mod",
             ));
         }
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut entries: Vec<ExternBconEntry> = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
-            attrs.only(&["addr", "bcon"], "an extern bcon entry")?;
-            let (ename, espan) = self.expect_ident("extern bcon entry name")?;
+            attrs.only(&["addr", "bcon"], "a '#[bcon] extern mod' entry")?;
+            if let Some(bspan) = attrs.bcon_bare {
+                return Err(Error::at(
+                    bspan,
+                    "expected '#[bcon(<chunk id>, <entry>)]' or '#[addr(<address>)]' on a '#[bcon] extern mod' entry",
+                ));
+            }
+            if let Some(bt) = &attrs.bcon_table {
+                return Err(Error::at(
+                    bt.span,
+                    "expected '#[bcon(<chunk id>, <entry>)]' or '#[addr(<address>)]' on a '#[bcon] extern mod' entry",
+                ));
+            }
+            let kw_span = self.span();
+            if !self.eat_ident("const") {
+                return Err(Error::at(
+                    kw_span,
+                    "only 'const <name>: i16;' entries are allowed inside '#[bcon] extern mod'",
+                ));
+            }
+            let (ename, espan) = self.expect_ident("extern BCON const name")?;
             if entries.iter().any(|e| e.name == ename) {
                 return Err(Error::at(
                     espan,
-                    format!("duplicate entry '{ename}' in 'extern bcon {name}'"),
+                    format!("duplicate entry '{ename}' in '#[bcon] extern mod {name}'"),
+                ));
+            }
+            if self.eat(&TokenKind::Colon) {
+                let tspan = self.span();
+                let ty = self.parse_type()?;
+                if ty != V2Type::I16 {
+                    return Err(Error::at(
+                        tspan,
+                        "'#[bcon] extern mod' constants must have type 'i16'",
+                    ));
+                }
+            }
+            if self.peek().kind == TokenKind::Assign {
+                return Err(Error::at(
+                    self.span(),
+                    "'#[bcon] extern mod' constants cannot have an initializer value (use '#[bcon(id = N)] mod' for a local table)",
                 ));
             }
             let Some((_, address)) = attrs.address else {
                 return Err(Error::at(
                     espan,
                     format!(
-                        "extern bcon entry '{ename}' needs its constant: '#[bcon(<chunk id>, <entry>)] {ename};' or '#[addr(<address>)] {ename};'"
+                        "extern BCON const '{ename}' needs its constant address: '#[bcon(<chunk id>, <entry>)] const {ename}: i16;' or '#[addr(<address>)] const {ename}: i16;'"
                     ),
                 ));
             };
+            self.expect(&TokenKind::Semicolon, "';'")?;
             entries.push(ExternBconEntry {
                 span: espan,
                 name: ename,
                 address,
             });
-            let _ = self.eat(&TokenKind::Semicolon) || self.eat(&TokenKind::Comma);
         }
         Ok(ExternBconDecl {
             span,
@@ -1223,43 +1287,52 @@ impl Parser {
         })
     }
 
-    /// Parses a private `bcon <id> "Label" { name = value, ... }` table member.
-    fn parse_bcon_table(&mut self, span: Span) -> Result<BconTableDecl> {
-        let id = self.expect_u16("BCON chunk id")?;
-        let label = match &self.peek().kind {
-            TokenKind::Str(s) | TokenKind::Ident(s) => {
-                let s = s.clone();
-                self.bump();
-                s
-            }
-            other => {
-                return Err(Error::at(
-                    self.span(),
-                    format!("expected BCON table name (e.g. \"LampTuning\"), found {other:?}"),
-                ));
-            }
-        };
-        if label == "world" || snake_case_ident(&label) == "world" {
+    /// Parses a private `#[bcon(id = <id>[, label = "<Label>"])] mod Name { const entry[: i16] = value; ... }` table member.
+    fn parse_bcon_table(&mut self, span: Span, attr: &BconTableAttr) -> Result<BconTableDecl> {
+        let (name, name_span) = self.expect_ident("BCON mod name")?;
+        if name == "world" || snake_case_ident(&name) == "world" {
             return Err(Error::at(
-                span,
-                "'world' names the engine globals ('world.hour') and cannot name a bcon table",
+                name_span,
+                "'world' names the engine globals ('world.hour') and cannot name a BCON mod",
             ));
         }
+        let label = attr.label.clone().unwrap_or_else(|| name.clone());
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut entries: Vec<(Span, String, i16)> = Vec::new();
         while !self.eat(&TokenKind::RBrace) {
-            let (ename, espan) = self.expect_ident("BCON entry name")?;
+            let item_span = self.span();
+            if self.peek().kind == TokenKind::HashBracket {
+                return Err(Error::at(
+                    item_span,
+                    "entries inside '#[bcon(..)] mod' take no attributes (only 'const <name>: i16 = <value>;' is allowed)",
+                ));
+            }
+            if !self.eat_ident("const") {
+                return Err(Error::at(
+                    item_span,
+                    "only 'const <name>: i16 = <value>;' items are allowed inside '#[bcon(..)] mod'",
+                ));
+            }
+            let (ename, espan) = self.expect_ident("BCON const name")?;
+            if self.eat(&TokenKind::Colon) {
+                let tspan = self.span();
+                let ty = self.parse_type()?;
+                if ty != V2Type::I16 {
+                    return Err(Error::at(
+                        tspan,
+                        "'#[bcon(..)] mod' constants must have type 'i16'",
+                    ));
+                }
+            }
             self.expect(&TokenKind::Assign, "'='")?;
             let val = self.expect_i16("BCON constant value")?;
+            self.expect(&TokenKind::Semicolon, "';'")?;
             entries.push((espan, ename, val));
-            if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
-                self.expect(&TokenKind::RBrace, "'}'")?;
-                break;
-            }
         }
         Ok(BconTableDecl {
             span,
-            id,
+            id: attr.id,
+            name,
             label,
             entries,
         })
@@ -1358,6 +1431,8 @@ impl Parser {
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
             let span = self.span();
+            let pub_span = self.span();
+            let is_pub = self.eat_ident("pub");
             let (kw, kw_span) = self.expect_ident("object or template member")?;
             let pinned_id = attrs.id.map(|(_, id)| id);
             let pinned_guard_id = attrs.guard_id.map(|(_, id)| id);
@@ -1403,9 +1478,48 @@ impl Parser {
                         attrs.only(&["inline"], "an inline 'fn'")?;
                     }
                 }
-                "pub" => attrs.only(&["inline"], "a 'pub fn' (an inline helper)")?,
                 "state" => attrs.only(&["slot"], "a 'state' field")?,
-                "strings" => attrs.only(&["mac_resource"], "a 'strings' table")?,
+                "const" => {
+                    if attrs.strings.is_some() {
+                        attrs.only(&["strings", "mac_resource"], "a '#[strings]' const")?;
+                    } else if let Some(mspan) = attrs.mac_resource {
+                        return Err(Error::at(
+                            mspan,
+                            "'#[mac_resource]' is only allowed on a '#[strings(..)] const' declaration",
+                        ));
+                    } else {
+                        attrs.only(&[], "'const'")?;
+                    }
+                }
+                "mod" => {
+                    attrs.only(&["bcon"], "a local BCON 'mod'")?;
+                    if attrs.bcon_table.is_none() {
+                        return Err(Error::at(
+                            attrs
+                                .bcon_bare
+                                .or(attrs.address.map(|(s, _)| s))
+                                .unwrap_or(kw_span),
+                            "a local BCON 'mod' requires '#[bcon(id = N[, label = \"...\"])]'",
+                        ));
+                    }
+                }
+                "extern" => {
+                    attrs.only(&["bcon"], "an 'extern mod'")?;
+                    if let Some(bt) = &attrs.bcon_table {
+                        return Err(Error::at(
+                            bt.span,
+                            "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                        ));
+                    }
+                    if let Some((aspan, _)) = attrs.address {
+                        return Err(Error::at(
+                            aspan,
+                            "use bare '#[bcon]' (without arguments) on 'extern mod'",
+                        ));
+                    }
+                }
+                "bcon" => return Err(Error::at(kw_span, REMOVED_BCON)),
+                "strings" => return Err(Error::at(kw_span, REMOVED_STRINGS)),
                 "tree" => {
                     return Err(Error::at(
                         kw_span,
@@ -1416,7 +1530,27 @@ impl Parser {
                 _ => attrs.only(&[], &format!("'{kw}'"))?,
             }
 
+            if is_pub {
+                let allowed_pub = matches!(kw.as_str(), "fn" if attrs.bhav.is_none())
+                    || (kw == "mod" && attrs.bcon_table.is_some())
+                    || (kw == "extern" && attrs.bcon_bare.is_some())
+                    || (kw == "const" && attrs.strings.is_some());
+                if !allowed_pub {
+                    return Err(Error::at(
+                        pub_span,
+                        "only 'fn', '#[bcon(..)] mod', '#[bcon] extern mod', or '#[strings(..)] const' inside objects/templates can follow 'pub'",
+                    ));
+                }
+            }
+
             match kw.as_str() {
+                "const" if let Some(sattr) = &attrs.strings => {
+                    members.push(ObjectMember::Strings(self.parse_strings_decl(
+                        kw_span,
+                        sattr,
+                        attrs.mac_resource,
+                    )?));
+                }
                 "const" => {
                     members.push(ObjectMember::Const(self.parse_const(kw_span, false)?));
                 }
@@ -1440,11 +1574,6 @@ impl Parser {
                 }
                 "slot" => {
                     members.push(ObjectMember::Slot(self.parse_slot_decl(kw_span)?));
-                }
-                "strings" => {
-                    members.push(ObjectMember::Strings(
-                        self.parse_strings_decl(kw_span, attrs.mac_resource)?,
-                    ));
                 }
                 "enum" => {
                     members.push(ObjectMember::Enum(self.parse_enum(kw_span, false)?));
@@ -1525,41 +1654,35 @@ impl Parser {
                     members.push(ObjectMember::Tree(tree));
                 }
                 "fn" => {
-                    members.push(ObjectMember::Fn(self.parse_fn(kw_span, false)?));
+                    members.push(ObjectMember::Fn(self.parse_fn(kw_span, is_pub)?));
                 }
-                "bcon" => {
-                    members.push(ObjectMember::Bcon(self.parse_bcon_table(kw_span)?));
+                "mod" => {
+                    let battr = attrs.bcon_table.as_ref().expect("checked above");
+                    members.push(ObjectMember::Bcon(self.parse_bcon_table(kw_span, battr)?));
                 }
                 "extern" => {
                     let library = self.parse_extern_library()?;
-                    let (what, wspan) = self.expect_ident("'mod' or 'bcon' after 'extern'")?;
+                    let (what, wspan) = self.expect_ident("'mod' after 'extern'")?;
                     match what.as_str() {
+                        "mod" if attrs.bcon_bare.is_some() => {
+                            if library.is_some() {
+                                return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
+                            }
+                            members.push(ObjectMember::ExternBcon(
+                                self.parse_extern_bcon(kw_span, is_pub)?,
+                            ));
+                        }
                         "mod" => members.push(ObjectMember::ExternMod(
                             self.parse_extern_mod(kw_span, false, library)?,
                         )),
-                        "bcon" if library.is_some() => {
-                            return Err(Error::at(wspan, EXTERN_LIBRARY_ON_BCON));
-                        }
-                        "bcon" => members.push(ObjectMember::ExternBcon(
-                            self.parse_extern_bcon(kw_span, false)?,
-                        )),
+                        "bcon" => return Err(Error::at(wspan, REMOVED_EXTERN_BCON)),
                         other => {
                             return Err(Error::at(
                                 wspan,
-                                format!("expected 'mod' or 'bcon' after 'extern', found '{other}'"),
+                                format!("expected 'mod' after 'extern', found '{other}'"),
                             ));
                         }
                     }
-                }
-                "pub" => {
-                    let (next, nspan) = self.expect_ident("'fn'")?;
-                    if next != "fn" {
-                        return Err(Error::at(
-                            nspan,
-                            "only 'fn' inside objects/templates can follow 'pub'",
-                        ));
-                    }
-                    members.push(ObjectMember::Fn(self.parse_fn(nspan, true)?));
                 }
                 "multi_tile" => {
                     self.parse_multi_tile_block(kw_span, &mut members)?;
@@ -2120,40 +2243,55 @@ impl Parser {
     fn parse_strings_decl(
         &mut self,
         span: Span,
+        attr: &StringsAttr,
         mac_resource: Option<Span>,
     ) -> Result<StringsDecl> {
-        let id = if matches!(self.peek().kind, TokenKind::Int(_)) {
-            self.expect_u16("STR# chunk id")?
-        } else {
-            301
-        };
-        let label = if matches!(self.peek().kind, TokenKind::Str(_)) {
-            Some(self.expect_string("STR# label")?.0)
-        } else {
-            None
-        };
-        self.expect(&TokenKind::LBrace, "'{'")?;
-        let mut entries = Vec::new();
-        while !self.eat(&TokenKind::RBrace) {
-            let (name, nspan) = self.expect_ident("string entry name")?;
-            if !self.eat(&TokenKind::Assign) && !self.eat(&TokenKind::Colon) {
+        let (name, nspan) = self.expect_ident("strings const name")?;
+        if name == "self" {
+            return Err(Error::at(
+                nspan,
+                "'self' always names the running object and cannot name a constant",
+            ));
+        }
+        if self.eat(&TokenKind::Colon) {
+            let tspan = self.span();
+            let ok = self.eat(&TokenKind::Amp)
+                && self.eat(&TokenKind::LBracket)
+                && self.eat(&TokenKind::Amp)
+                && self.eat_ident("str")
+                && self.eat(&TokenKind::RBracket);
+            if !ok {
                 return Err(Error::at(
-                    self.span(),
-                    "expected '=' or ':' after string entry name",
+                    tspan,
+                    "'#[strings(..)] const' must have type '&[&str]'",
                 ));
             }
-            let (text, _) = self.expect_string("string text")?;
-            entries.push((nspan, name, text));
-            if !self.eat(&TokenKind::Comma) && !self.eat(&TokenKind::Semicolon) {
-                self.expect(&TokenKind::RBrace, "'}'")?;
+        }
+        self.expect(&TokenKind::Assign, "'='")?;
+        let vspan = self.span();
+        if !(self.eat(&TokenKind::Amp) && self.eat(&TokenKind::LBracket)) {
+            return Err(Error::at(
+                vspan,
+                "expected '&[...]' string slice for '#[strings(..)] const'",
+            ));
+        }
+        let mut entries = Vec::new();
+        while !self.eat(&TokenKind::RBracket) {
+            let (text, espan) =
+                self.expect_string("string literal in '#[strings(..)] const' slice")?;
+            let air_name = format!("s{}_{}", attr.id, entries.len());
+            entries.push((espan, air_name, text));
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RBracket, "']'")?;
                 break;
             }
         }
-        self.eat(&TokenKind::Semicolon);
+        self.expect(&TokenKind::Semicolon, "';'")?;
         Ok(StringsDecl {
             span,
-            id,
-            label,
+            name,
+            id: attr.id,
+            label: attr.label.clone(),
             mac_resource,
             entries,
         })
@@ -3267,6 +3405,19 @@ impl Parser {
 
         // Parse expression or assignment statement.
         let lhs = self.parse_expr()?;
+        if let TokenKind::Ident(op) = &self.peek().kind
+            && matches!(op.as_str(), "flag_set" | "flag_clear")
+        {
+            let replacement = if op == "flag_set" {
+                "lhs.set_bit(rhs);"
+            } else {
+                "lhs.clear_bit(rhs);"
+            };
+            return Err(Error::at(
+                self.span(),
+                format!("the infix '{op}' operator was removed: use '{replacement}' instead"),
+            ));
+        }
         if let Some(op) = self.try_eat_assign_op() {
             let value = self.parse_expr()?;
             self.expect(&TokenKind::Semicolon, "';'")?;
@@ -3277,6 +3428,10 @@ impl Parser {
                 value,
                 pad4: None,
             });
+        }
+        if let Some(stmt) = Self::try_bit_assign_stmt(span, &lhs)? {
+            self.expect(&TokenKind::Semicolon, "';'")?;
+            return Ok(stmt);
         }
         if self.peek().kind == TokenKind::RBrace || self.at_dead_nodes_footer() {
             // A tail expression if it ends a value-returning function body (else an error at
@@ -3327,6 +3482,54 @@ impl Parser {
         })
     }
 
+    /// Converts `target.set_bit(bit)` / `target.clear_bit(bit)` in statement position into
+    /// `V2Stmt::Assign { op: FlagSet | FlagClear }`.
+    fn try_bit_assign_stmt(span: Span, expr: &V2Expr) -> Result<Option<V2Stmt>> {
+        let V2Expr::MethodCall {
+            span: mspan,
+            receiver,
+            method,
+            type_args,
+            args,
+        } = expr
+        else {
+            return Ok(None);
+        };
+        if !matches!(method.as_str(), "set_bit" | "clear_bit") {
+            return Ok(None);
+        }
+        if !type_args.is_empty() {
+            return Err(Error::at(
+                *mspan,
+                format!("'.{method}(bit)' does not take type arguments"),
+            ));
+        }
+        let [arg] = args.as_slice() else {
+            return Err(Error::at(
+                *mspan,
+                format!("'.{method}(bit)' takes exactly 1 positional argument"),
+            ));
+        };
+        if arg.name.is_some() {
+            return Err(Error::at(
+                arg.span,
+                format!("'.{method}(bit)' takes a positional bit argument, not a named argument"),
+            ));
+        }
+        let op = if method == "set_bit" {
+            V2AssignOp::FlagSet
+        } else {
+            V2AssignOp::FlagClear
+        };
+        Ok(Some(V2Stmt::Assign {
+            span,
+            target: (**receiver).clone(),
+            op,
+            value: arg.value.clone(),
+            pad4: None,
+        }))
+    }
+
     fn try_eat_assign_op(&mut self) -> Option<V2AssignOp> {
         let op = match &self.peek().kind {
             TokenKind::Assign => V2AssignOp::Set,
@@ -3338,8 +3541,6 @@ impl Parser {
             TokenKind::AmpEq => V2AssignOp::BitAnd,
             TokenKind::PipeEq => V2AssignOp::BitOr,
             TokenKind::CaretEq => V2AssignOp::BitXor,
-            TokenKind::Ident(s) if s == "flag_set" => V2AssignOp::FlagSet,
-            TokenKind::Ident(s) if s == "flag_clear" => V2AssignOp::FlagClear,
             _ => return None,
         };
         self.bump();
@@ -3985,6 +4186,19 @@ impl Parser {
             restore(self);
         }
         let lhs = self.parse_expr()?;
+        if let TokenKind::Ident(op) = &self.peek().kind
+            && matches!(op.as_str(), "flag_set" | "flag_clear")
+        {
+            let replacement = if op == "flag_set" {
+                "lhs.set_bit(rhs);"
+            } else {
+                "lhs.clear_bit(rhs);"
+            };
+            return Err(Error::at(
+                self.span(),
+                format!("the infix '{op}' operator was removed: use '{replacement}' instead"),
+            ));
+        }
         let stmt = if let Some(op) = self.try_eat_assign_op() {
             let value = self.parse_expr()?;
             V2Stmt::Assign {
@@ -3994,6 +4208,8 @@ impl Parser {
                 value,
                 pad4: None,
             }
+        } else if let Some(bit_stmt) = Self::try_bit_assign_stmt(span, &lhs)? {
+            bit_stmt
         } else {
             self.arm_tails.push(span);
             V2Stmt::Expr { span, expr: lhs }
@@ -4384,6 +4600,12 @@ impl Parser {
             // Comparison operators (precedence 3) are non-associative.
             max_prec = if prec == 3 { 2 } else { prec };
         }
+        if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "flag_test") {
+            return Err(Error::at(
+                self.span(),
+                "the infix 'flag_test' operator was removed: use 'lhs.has_bit(rhs)' instead",
+            ));
+        }
         Ok(lhs)
     }
 
@@ -4397,7 +4619,6 @@ impl Parser {
             TokenKind::LtEq => Some((V2BinOp::Le, 3)),
             TokenKind::Gt => Some((V2BinOp::Gt, 3)),
             TokenKind::GtEq => Some((V2BinOp::Ge, 3)),
-            TokenKind::Ident(s) if s == "flag_test" => Some((V2BinOp::FlagTest, 3)),
             TokenKind::Pipe => Some((V2BinOp::BitOr, 4)),
             TokenKind::Caret => Some((V2BinOp::BitXor, 5)),
             TokenKind::Amp => Some((V2BinOp::BitAnd, 6)),
@@ -4544,6 +4765,12 @@ impl Parser {
                     if self.peek().kind == TokenKind::ColonColon
                         && self.peek_at(1).kind == TokenKind::Lt
                     {
+                        if field == "has_bit" {
+                            return Err(Error::at(
+                                span,
+                                "'.has_bit(bit)' does not take type arguments",
+                            ));
+                        }
                         let type_args = self.parse_turbofish_type_args()?;
                         let args = if FLAG_LIST_METHODS.contains(&field.as_str()) {
                             self.parse_flag_list_args(&field)?
@@ -4563,13 +4790,34 @@ impl Parser {
                         } else {
                             self.parse_call_args()?
                         };
-                        expr = V2Expr::MethodCall {
-                            span,
-                            receiver: Box::new(expr),
-                            method: field,
-                            type_args: Vec::new(),
-                            args,
-                        };
+                        if field == "has_bit" {
+                            let [arg] = args.as_slice() else {
+                                return Err(Error::at(
+                                    span,
+                                    "'.has_bit(bit)' takes exactly 1 positional argument",
+                                ));
+                            };
+                            if arg.name.is_some() {
+                                return Err(Error::at(
+                                    arg.span,
+                                    "'.has_bit(bit)' takes a positional bit argument, not a named argument",
+                                ));
+                            }
+                            expr = V2Expr::Binary {
+                                span,
+                                lhs: Box::new(expr),
+                                op: V2BinOp::FlagTest,
+                                rhs: Box::new(arg.value.clone()),
+                            };
+                        } else {
+                            expr = V2Expr::MethodCall {
+                                span,
+                                receiver: Box::new(expr),
+                                method: field,
+                                type_args: Vec::new(),
+                                args,
+                            };
+                        }
                     } else if matches!(&expr, V2Expr::Ident(_, w) if w == "world") {
                         // `world.hour` is the engine global it names: `global[0]`.
                         let Some(index) = world_global(&field) else {
@@ -4944,7 +5192,10 @@ fn default_container_slot(span: Span, name: String) -> SlotDecl {
     }
 }
 
-const EXTERN_LIBRARY_ON_BCON: &str = "only 'extern mod' takes a semi-global library ('extern \"Lib\" mod name { .. }'), not 'extern bcon'";
+const EXTERN_LIBRARY_ON_BCON: &str = "only 'extern mod' takes a semi-global library ('extern \"Lib\" mod name { .. }'), not '#[bcon] extern mod'";
+const REMOVED_BCON: &str = "the 'bcon' keyword was removed: use '#[bcon(id = N, label = \"Label\")] mod Name { const entry: i16 = value; }' instead";
+const REMOVED_EXTERN_BCON: &str = "the 'extern bcon' syntax was removed: use '#[bcon] extern mod name { #[addr(N)] const entry: i16; }' instead";
+const REMOVED_STRINGS: &str = "the 'strings' keyword was removed: use '#[strings(id = N, label = \"Label\")] const NAME: &[&str] = &[...];' instead";
 
 fn is_meta_field_name(name: &str) -> bool {
     matches!(

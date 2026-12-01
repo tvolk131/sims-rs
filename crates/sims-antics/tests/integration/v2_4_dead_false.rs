@@ -399,7 +399,7 @@ mod staging_text_guard {
         // The object's strings name `$Local:0`, but no tree formats text: nothing reads it, so
         // the call still stages in place, as on main.
         let unused = staging_object(&format!(
-            "    strings 301 \"Unused\" {{ text = \"$Local:0\" }}\n{PRODUCE}"
+            "    #[strings(id = 301, label = \"Unused\")]\n    const UNUSED: &[&str] = &[\"$Local:0\"];\n{PRODUCE}"
         ));
         let c = compile(&unused);
         assert_eq!(

@@ -3419,9 +3419,13 @@ impl BranchSymbols {
                         declared_consts.insert(s.name.clone());
                     }
                     ObjectMember::Strings(s) => {
+                        declared_consts.insert(s.name.clone());
                         if let Some(l) = &s.label {
                             declared_consts.insert(l.clone());
                         }
+                    }
+                    ObjectMember::Bcon(b) => {
+                        declared_consts.insert(b.name.clone());
                     }
                     ObjectMember::ExternBcon(b) => {
                         declared_consts.insert(b.name.clone());
@@ -4890,9 +4894,9 @@ fn raw_local_line(stmt: &str, guids: &BTreeMap<u32, String>) -> Option<String> {
     }
     match op {
         ":=" => Some(format!("{dst} = {src};")),
-        "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear" => {
-            Some(format!("{dst} {op} {src};"))
-        }
+        "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" => Some(format!("{dst} {op} {src};")),
+        "flag_set" => Some(format!("{dst}.set_bit({src});")),
+        "flag_clear" => Some(format!("{dst}.clear_bit({src});")),
         _ => None,
     }
 }
@@ -5234,9 +5238,8 @@ fn if_let_spellings(text: &str) -> Vec<Vec<Rewrite>> {
                         | K::PipeEq
                         | K::CaretEq
                 )
-            ) || ident(k + 4, "flag_set")
-                || ident(k + 4, "flag_clear")
-                // A method (`temp[0].set(F)`) may write the cell.
+            )
+                // A method (`temp[0].set(F)`, `temp[0].set_bit(3)`) may write the cell.
                 || kind(k + 4) == Some(&K::Dot)
                 || (k > 0 && (kind(k - 1) == Some(&K::Amp) || ident(k - 1, "mut")));
             if written {
@@ -5342,8 +5345,8 @@ fn if_let_spellings(text: &str) -> Vec<Vec<Rewrite>> {
 /// - `h.motive[Motive::Hunger]` as `h.motive.hunger`;
 /// - `h.person[10]` (a skill word) as `h.skill.cooking`;
 /// - `h.data[51]` as `h.light`;
-/// - `place flag_set Type::Flag;` as `place.set(Type::Flag);` (`flag_clear` as `.clear`);
-/// - `place flag_test Type::Flag` as `place.contains(Type::Flag)`, and `!(..)` around it as
+/// - `place.set_bit(Type::Flag);` as `place.set(Type::Flag);` (`.clear_bit` as `.clear`);
+/// - `place.has_bit(Type::Flag)` as `place.contains(Type::Flag)`, and `!(..)` around it as
 ///   `!place.contains(..)`.
 ///
 /// `h` and `place` are a path of names (`self.flags`, `sim.wall_placement`), not an indexed
@@ -5448,28 +5451,36 @@ fn cell_spellings(text: &str, tables: &BTreeSet<&str>) -> Vec<(Option<String>, R
             ));
             continue;
         }
-        let Some(K::Ident(op)) = kind(p) else {
+        // `place.set_bit(Type::Flag);` / `.clear_bit(Type::Flag);` / `.has_bit(Type::Flag)`
+        // (`place(i)` already consumed `.set_bit`/`.clear_bit`/`.has_bit` as its final segment).
+        if p < i + 3 || kind(p - 2) != Some(&K::Dot) || kind(p) != Some(&K::LParen) {
+            continue;
+        }
+        let Some(K::Ident(op)) = kind(p - 1) else {
             continue;
         };
         let Some(q) = flag(p + 1) else {
             continue;
         };
-        let (Some(place_at), Some(flag_at)) = (span(i, p - 1), span(p + 1, q - 1)) else {
+        if kind(q) != Some(&K::RParen) {
+            continue;
+        }
+        let (Some(place_at), Some(flag_at)) = (span(i, p - 3), span(p + 1, q - 1)) else {
             continue;
         };
         let (place_text, flag_text) = (&text[place_at], &text[flag_at]);
         match op.as_str() {
             // A statement of its own: after `{`, `}`, `;` or a `raw { }` block.
-            "flag_set" | "flag_clear"
+            "set_bit" | "clear_bit"
                 if i > 0
                     && matches!(
                         tokens[i - 1].kind,
                         K::LBrace | K::RBrace | K::Semicolon | K::RawBlock(_)
                     )
-                    && kind(q) == Some(&K::Semicolon) =>
+                    && kind(q + 1) == Some(&K::Semicolon) =>
             {
-                let method = if op == "flag_set" { "set" } else { "clear" };
-                if let Some(range) = span(i, q) {
+                let method = if op == "set_bit" { "set" } else { "clear" };
+                if let Some(range) = span(i, q + 1) {
                     out.push((
                         Some(place_text.to_owned()),
                         Rewrite {
@@ -5479,9 +5490,9 @@ fn cell_spellings(text: &str, tables: &BTreeSet<&str>) -> Vec<(Option<String>, R
                     ));
                 }
             }
-            "flag_test"
+            "has_bit"
                 if matches!(
-                    kind(q),
+                    kind(q + 1),
                     Some(K::RParen | K::LBrace | K::AndAnd | K::OrOr | K::Semicolon | K::Comma)
                 ) =>
             {
@@ -5489,9 +5500,9 @@ fn cell_spellings(text: &str, tables: &BTreeSet<&str>) -> Vec<(Option<String>, R
                 let negated = i >= 2
                     && tokens[i - 1].kind == K::LParen
                     && tokens[i - 2].kind == K::Bang
-                    && kind(q) == Some(&K::RParen);
+                    && kind(q + 1) == Some(&K::RParen);
                 if negated {
-                    if let Some(range) = span(i - 2, q) {
+                    if let Some(range) = span(i - 2, q + 1) {
                         out.push((
                             Some(place_text.to_owned()),
                             Rewrite {
@@ -5502,11 +5513,11 @@ fn cell_spellings(text: &str, tables: &BTreeSet<&str>) -> Vec<(Option<String>, R
                     }
                     continue;
                 }
-                // Where a comparison may stand: not after `!` (which would take the place
-                // alone) or another operator.
+                // Where a boolean expression may stand (including `!place.has_bit(F)`).
                 let operand = i > 0
                     && match &tokens[i - 1].kind {
                         K::LParen
+                        | K::Bang
                         | K::AndAnd
                         | K::OrOr
                         | K::Assign
@@ -5518,7 +5529,7 @@ fn cell_spellings(text: &str, tables: &BTreeSet<&str>) -> Vec<(Option<String>, R
                         K::Ident(w) => matches!(w.as_str(), "if" | "while" | "return"),
                         _ => false,
                     };
-                if operand && let Some(range) = span(i, q - 1) {
+                if operand && let Some(range) = span(i, q) {
                     out.push((Some(place_text.to_owned()), Rewrite { range, text: call }));
                 }
             }
@@ -6367,6 +6378,8 @@ impl Model {
             }
             let mut label = object_type_ident(&c.label);
             if label == "Object"
+                || label.eq_ignore_ascii_case("world")
+                || crate::v2::parser::snake_case_ident(&label) == "world"
                 || label.starts_with(|ch: char| ch.is_ascii_digit())
                 || is_reserved_type_name(&label)
             {
@@ -9775,9 +9788,62 @@ fn std_global_table() -> &'static BTreeMap<u16, StdGlobal> {
     })
 }
 
-/// Whether `text` is one comparison of two operands (`a op b`, nothing else at the top level),
-/// the form `expr(.., pad4:)` takes.
+/// Splits `<lhs>.<method>(<rhs>)` at top-level bracket depth 0, requiring no top-level spaces in
+/// `<lhs>` or `<rhs>`.
+fn split_bit_call<'a>(text: &'a str, method: &str) -> Option<(&'a str, &'a str)> {
+    let body = text.strip_suffix(')')?;
+    let suffix_pat = format!(".{method}(");
+    let mut depth = 0i32;
+    let mut split_at: Option<usize> = None;
+    let mut call_open = false;
+    for (i, c) in body.char_indices() {
+        match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                if let Some(idx) = split_at
+                    && i == idx + suffix_pat.len() - 1
+                {
+                    call_open = true;
+                }
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth < 0 || (call_open && depth == 0) {
+                    return None;
+                }
+            }
+            '.' if depth == 0 && body[i..].starts_with(&suffix_pat) => {
+                if split_at.is_some() {
+                    return None;
+                }
+                split_at = Some(i);
+            }
+            _ => {}
+        }
+    }
+    if !call_open || depth != 1 {
+        return None;
+    }
+    let idx = split_at?;
+    let lhs = &body[..idx];
+    let rhs = &body[idx + suffix_pat.len()..];
+    if lhs.is_empty()
+        || rhs.is_empty()
+        || (lhs.ends_with(')') && !lhs.starts_with('('))
+        || has_top_level_space(lhs)
+        || has_top_level_space(rhs)
+    {
+        return None;
+    }
+    Some((lhs, rhs))
+}
+
+/// Whether `text` is one comparison of two operands (`a op b` or `a.has_bit(b)`, nothing else at
+/// the top level), the form `expr(.., pad4:)` takes.
 fn is_plain_compare(text: &str) -> bool {
+    if let Some((lhs, _)) = split_bit_call(text, "has_bit") {
+        return !lhs.starts_with('!');
+    }
     let mut parts = Vec::new();
     let (mut depth, mut start) = (0i32, 0);
     for (i, c) in text.char_indices() {
@@ -9797,7 +9863,7 @@ fn is_plain_compare(text: &str) -> bool {
         [a, op, b] if !a.is_empty()
             && !b.is_empty()
             && !a.starts_with('!')
-            && matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=" | "flag_test")
+            && matches!(*op, "==" | "!=" | "<" | "<=" | ">" | ">=")
     )
 }
 
@@ -9814,17 +9880,25 @@ fn expression_pad_byte(pad: &crate::ast::OperandPad) -> Option<u8> {
     .filter(|&v| v != 0)
 }
 
-/// Whether `text` is one assignment `#[pad4]` takes (`target op value;` with a cell target):
-/// not a method call, and not a bare name, which is a local or `stack_obj` (`#[pad4]` refuses
-/// both).
+/// Whether `text` is one assignment `#[pad4]` takes (`target op value;`, `target.set_bit(v);`, or
+/// `target.clear_bit(v);` with a cell target): not a bitflags method call, and not a bare name,
+/// which is a local or `stack_obj` (`#[pad4]` refuses both).
 fn pads_as_cell_assignment(text: &str) -> bool {
+    if let Some(body) = text.strip_suffix(';')
+        && let Some((target, _)) =
+            split_bit_call(body, "set_bit").or_else(|| split_bit_call(body, "clear_bit"))
+    {
+        return !target
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
     let mut parts = text.splitn(3, ' ');
     let (Some(target), Some(op), Some(_)) = (parts.next(), parts.next(), parts.next()) else {
         return false;
     };
     matches!(
         op,
-        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear"
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
     ) && !target
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -11213,10 +11287,11 @@ impl Model {
             out.line("");
         }
         if !self.extern_bcons.is_empty() {
-            out.line("extern bcon library_consts {");
+            out.line("#[bcon]");
+            out.line("extern mod library_consts {");
             out.indent += 1;
             for (addr, name) in &self.extern_bcons {
-                out.line(format!("#[addr({addr})] {name};"));
+                out.line(format!("#[addr({addr})] const {name}: i16;"));
             }
             out.indent -= 1;
             out.line("}");
@@ -11249,10 +11324,15 @@ impl Model {
             out.line("");
         }
         for b in &self.bcons {
-            out.line(format!("bcon {} \"{}\" {{", b.id, b.label));
+            out.line(format!(
+                "#[bcon(id = {}, label = \"{}\")]",
+                b.id,
+                v2_string_literal(&b.label)
+            ));
+            out.line(format!("mod {} {{", b.label));
             out.indent += 1;
             for (name, value) in &b.entries {
-                out.line(format!("{name} = {value},"));
+                out.line(format!("const {name}: i16 = {value};"));
             }
             out.indent -= 1;
             out.line("}");
@@ -11276,16 +11356,21 @@ impl Model {
                     out.line("#[mac_resource]");
                 }
                 out.line(format!(
-                    "strings {} \"{}\" {{",
+                    "#[strings(id = {}, label = \"{}\")]",
                     st.id,
                     v2_string_literal(&st.label)
                 ));
-                out.indent += 1;
-                for (name, text) in &st.entries {
-                    out.line(format!("{name} = \"{}\",", v2_string_literal(text)));
+                if st.entries.is_empty() {
+                    out.line(format!("const STR_{}: &[&str] = &[];", st.id));
+                } else {
+                    out.line(format!("const STR_{}: &[&str] = &[", st.id));
+                    out.indent += 1;
+                    for (_, text) in &st.entries {
+                        out.line(format!("\"{}\",", v2_string_literal(text)));
+                    }
+                    out.indent -= 1;
+                    out.line("];");
                 }
-                out.indent -= 1;
-                out.line("}");
                 out.line("");
             }
         }
@@ -13544,18 +13629,16 @@ impl Translator<'_> {
                 {
                     return Some(format!("{lhs} {} {rhs};", assign_operator(op)?));
                 }
-                let op = match op {
-                    // On a bitflags place or any other `i16` cell (whose bit number v2
-                    // passes through).
-                    AssignOp::FlagSet | AssignOp::FlagClear if self.extra() => {
-                        if *op == AssignOp::FlagSet {
-                            "flag_set"
-                        } else {
-                            "flag_clear"
-                        }
-                    }
-                    _ => assign_operator(op)?,
-                };
+                if matches!(op, AssignOp::FlagSet | AssignOp::FlagClear) && self.extra() {
+                    let method = if *op == AssignOp::FlagSet {
+                        "set_bit"
+                    } else {
+                        "clear_bit"
+                    };
+                    let (lhs, rhs) = (self.lvalue(lhs)?, self.rvalue(rhs)?);
+                    return Some(format!("{lhs}.{method}({rhs});"));
+                }
+                let op = assign_operator(op)?;
                 let (lhs, mut rhs) = (self.lvalue(lhs)?, self.rvalue(rhs)?);
                 // `stack_obj` takes a handle: an object's data word 11 is its id.
                 if lhs == "stack_obj"
@@ -13780,7 +13863,16 @@ impl Translator<'_> {
                     }
                     // Bitflags places, and any other `i16` cell (v2 types both sides as
                     // `i16` there).
-                    CompareOp::FlagTest if self.extra() => "flag_test",
+                    CompareOp::FlagTest if self.extra() => {
+                        let lhs = self.rvalue(lhs)?;
+                        let rhs = self.rvalue(rhs)?;
+                        let receiver = if lhs.starts_with('-') || has_top_level_space(&lhs) {
+                            format!("({lhs})")
+                        } else {
+                            lhs
+                        };
+                        return Some(format!("{receiver}.has_bit({rhs})"));
+                    }
                     CompareOp::FlagTest => return None,
                 };
                 Some(format!("{} {op} {}", self.rvalue(lhs)?, self.rvalue(rhs)?))
@@ -15160,7 +15252,7 @@ mod tests {
 
     #[test]
     fn cells_and_typed_flags_are_written_by_name() {
-        let text = "fn f() {\n    temp[0] = sim.motive[Motive::Hunger];\n    temp[1] = p.person[10] + sim.person[13] + x.neighbor.person[10];\n    temp[2] = sim.motive[1] + sim.motive[temp[0]];\n    self.flags flag_set ObjectFlags::InUse;\n    self.flags flag_clear 3;\n    self.data[8] flag_set ObjectFlags::InUse;\n    self.flags flag_set Tuning::e1;\n    if !(stack_obj.flags flag_test ObjectFlags::InUse) && w flag_test Expansions::Pets {\n    }\n    if !w flag_test Expansions::Pets {\n    }\n    raw {\n        my.data[8] flag_set 3;\n    }\n    sim.wall_placement flag_clear WallPlacement::NoWallLeft;\n}\n";
+        let text = "fn f() {\n    temp[0] = sim.motive[Motive::Hunger];\n    temp[1] = p.person[10] + sim.person[13] + x.neighbor.person[10];\n    temp[2] = sim.motive[1] + sim.motive[temp[0]];\n    self.flags.set_bit(ObjectFlags::InUse);\n    self.flags.clear_bit(3);\n    self.data[8].set_bit(ObjectFlags::InUse);\n    self.flags.set_bit(Tuning::e1);\n    if !(stack_obj.flags.has_bit(ObjectFlags::InUse)) && w.has_bit(Expansions::Pets) {\n    }\n    if !w.has_bit(Expansions::Pets) {\n    }\n    raw {\n        my.data[8] flag_set 3;\n    }\n    sim.wall_placement.clear_bit(WallPlacement::NoWallLeft);\n}\n";
         let tables = BTreeSet::from(["Tuning"]);
         let found: Vec<String> = cell_spellings(text, &tables)
             .into_iter()
@@ -15171,10 +15263,11 @@ mod tests {
             [
                 "None: [Motive::Hunger] => .hunger",
                 "None: person[10] => skill.cooking",
-                "Some(\"self.flags\"): self.flags flag_set ObjectFlags::InUse; => self.flags.set(ObjectFlags::InUse);",
-                "Some(\"stack_obj.flags\"): !(stack_obj.flags flag_test ObjectFlags::InUse) => !stack_obj.flags.contains(ObjectFlags::InUse)",
-                "Some(\"w\"): w flag_test Expansions::Pets => w.contains(Expansions::Pets)",
-                "Some(\"sim.wall_placement\"): sim.wall_placement flag_clear WallPlacement::NoWallLeft; => sim.wall_placement.clear(WallPlacement::NoWallLeft);",
+                "Some(\"self.flags\"): self.flags.set_bit(ObjectFlags::InUse); => self.flags.set(ObjectFlags::InUse);",
+                "Some(\"stack_obj.flags\"): !(stack_obj.flags.has_bit(ObjectFlags::InUse)) => !stack_obj.flags.contains(ObjectFlags::InUse)",
+                "Some(\"w\"): w.has_bit(Expansions::Pets) => w.contains(Expansions::Pets)",
+                "Some(\"w\"): w.has_bit(Expansions::Pets) => w.contains(Expansions::Pets)",
+                "Some(\"sim.wall_placement\"): sim.wall_placement.clear_bit(WallPlacement::NoWallLeft); => sim.wall_placement.clear(WallPlacement::NoWallLeft);",
             ]
         );
     }
@@ -15519,7 +15612,7 @@ object "Fable Lamp" {
     }
     #[bhav(id = 4303, label = "Lit", locals = 0)]
     fn lit() -> bool {
-        return !(self.data[8] flag_test 6);
+        return !self.data[8].has_bit(6);
     }
     #[bhav(id = 4304, label = "Either", locals = 0)]
     fn either() -> bool {
@@ -15799,7 +15892,7 @@ object "Fable Lamp" {
             &lifted,
             &[
                 "sim.wall_adjacency.set(WallAdjacency::WallFront);",
-                "if temp[0] flag_test 2 {",
+                "if temp[0].has_bit(2) {",
                 "self.allowed_heights.clear(Height::Floor);",
                 "if !(sim.hand == 0) {",
             ],
@@ -15818,7 +15911,7 @@ object "Fable Lamp" {
             ("local[1] += param[0]", Some("local[1] += param[0];")),
             ("stack_obj := local[255]", Some("stack_obj = local[255];")),
             ("local[0] := -0x8000", Some("local[0] = -0x8000;")),
-            ("local[0] flag_set 3", Some("local[0] flag_set 3;")),
+            ("local[0] flag_set 3", Some("local[0].set_bit(3);")),
             // As the lifter writes the step: the mode by name, the GUID by its constant.
             (
                 "set_to_next(4, guid: 0x7e0001ea, dest: local[8])",
@@ -16351,9 +16444,10 @@ object \"V2.10 Callee Wait Verify\" {
         let lifted = lift_source(
             r#"object "Fable Gauge" {
     guid: 0x7E00_0142;
-    bcon 4096 "Tuning" {
-        speed = 5,
-        size = 7,
+    #[bcon(id = 4096, label = "Tuning")]
+    mod Tuning {
+        const speed: i16 = 5;
+        const size: i16 = 7;
     }
     #[bhav(id = 4300, label = "Read", locals = 0)]
     fn read() {
@@ -17221,5 +17315,32 @@ object \"V2.10 Callee Wait Verify\" {
         let orig = compile_source(src);
         let rewritten = compile_source(&out);
         assert_eq!(orig.bytes, rewritten.bytes);
+    }
+
+    #[test]
+    fn split_bit_call_and_plain_compare_reject_compound_and_chained_forms() {
+        assert_eq!(
+            split_bit_call("self.n.has_bit(3)", "has_bit"),
+            Some(("self.n", "3"))
+        );
+        assert_eq!(
+            split_bit_call("(-1).has_bit(3)", "has_bit"),
+            Some(("(-1)", "3"))
+        );
+        assert!(is_plain_compare("self.n.has_bit(3)"));
+        assert!(is_plain_compare("(-1).has_bit(3)"));
+        assert!(!is_plain_compare("!self.n.has_bit(3)"));
+        assert_eq!(
+            split_bit_call("a.has_bit(1) || (b.has_bit(2))", "has_bit"),
+            None
+        );
+        assert_eq!(
+            split_bit_call("a.has_bit(1) && (b.contains(F))", "has_bit"),
+            None
+        );
+        assert_eq!(split_bit_call("a.has_bit(1) && (x)", "has_bit"), None);
+        assert_eq!(split_bit_call("a.has_bit(1).has_bit(2)", "has_bit"), None);
+        assert!(!is_plain_compare("a.has_bit(1) || (b.has_bit(2))"));
+        assert!(!is_plain_compare("a.has_bit(1) && (x)"));
     }
 }

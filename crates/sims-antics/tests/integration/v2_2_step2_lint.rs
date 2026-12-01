@@ -164,17 +164,17 @@ fn a_flag_operator_on_the_cell_is_named_then_takes_the_method() {
     // The cell is named first; the method form follows on the named receiver.
     for (stmt, cell, named, op, method) in [
         (
-            "self.data[13] flag_set WallPlacement::NoCorner;",
+            "self.data[13].set_bit(WallPlacement::NoCorner);",
             "self.data[13]",
             "self.wall_placement",
-            "self.wall_placement flag_set WallPlacement::NoCorner",
+            "self.wall_placement.set_bit(WallPlacement::NoCorner)",
             "self.wall_placement.set(WallPlacement::NoCorner)",
         ),
         (
-            "if global[20] flag_test Expansions::Pets {\n            temp[0] = 1;\n        }",
+            "if global[20].has_bit(Expansions::Pets) {\n            temp[0] = 1;\n        }",
             "global[20]",
             "world.expansions",
-            "world.expansions flag_test Expansions::Pets",
+            "world.expansions.has_bit(Expansions::Pets)",
             "world.expansions.contains(Expansions::Pets)",
         ),
     ] {
@@ -197,8 +197,8 @@ fn a_cell_is_reported_only_as_text_the_lift_can_replace() {
         "        temp[0] = self.data[/* ] */13];",
         "        temp[0] = global[\n            20\n        ];",
         // The name would run into the word after the `]`.
-        "        global[20]flag_set Expansions::Pets;",
-        "        self.data[13]flag_set WallPlacement::NoCorner;",
+        "        temp[0] = global[20]as i16;",
+        "        temp[0] = self.data[13]as i16;",
     ] {
         let source = tree(FLAGS, "", body);
         // Every form builds: only the rewrite would not.
@@ -222,8 +222,8 @@ fn a_wide_string_before_a_flag_operator_has_no_method_finding() {
     // The lift places the fix by a byte column; after `"ééé"` the column is not one.
     let wide = "        dialog(kind: ok, title: \"ééé\", message: \"M\"); ";
     for stmt in [
-        "self.wall_placement flag_set WallPlacement::NoCorner;",
-        "world.expansions flag_set Expansions::Pets;",
+        "self.wall_placement.set_bit(WallPlacement::NoCorner);",
+        "world.expansions.set_bit(Expansions::Pets);",
         "temp[0] = global[20];",
     ] {
         let source = tree(FLAGS, "", &format!("{wide}{stmt}"));
@@ -248,32 +248,32 @@ fn flag_methods_point_at_the_receiver_for_every_root() {
     for (params, stmt, want) in [
         (
             "",
-            "self.wall_placement flag_set WallPlacement::NoCorner",
+            "self.wall_placement.set_bit(WallPlacement::NoCorner)",
             "self.wall_placement.set(WallPlacement::NoCorner)",
         ),
         (
             "",
-            "stack_obj.wall_placement flag_clear WallPlacement::NoWallLeft",
+            "stack_obj.wall_placement.clear_bit(WallPlacement::NoWallLeft)",
             "stack_obj.wall_placement.clear(WallPlacement::NoWallLeft)",
         ),
         (
             "sim: Sim",
-            "sim.wall_placement flag_set WallPlacement::NoCorner",
+            "sim.wall_placement.set_bit(WallPlacement::NoCorner)",
             "sim.wall_placement.set(WallPlacement::NoCorner)",
         ),
         (
             "sim: Sim",
-            "me.wall_placement flag_clear WallPlacement::NoCorner",
+            "me.wall_placement.clear_bit(WallPlacement::NoCorner)",
             "me.wall_placement.clear(WallPlacement::NoCorner)",
         ),
         (
             "",
-            "world.expansions flag_set Expansions::Pets",
+            "world.expansions.set_bit(Expansions::Pets)",
             "world.expansions.set(Expansions::Pets)",
         ),
         (
             "sim: Sim",
-            "world.expansions flag_clear Expansions::Magic",
+            "world.expansions.clear_bit(Expansions::Magic)",
             "world.expansions.clear(Expansions::Magic)",
         ),
     ] {
@@ -284,12 +284,12 @@ fn flag_methods_point_at_the_receiver_for_every_root() {
     let source = tree(
         FLAGS,
         "",
-        "        if !(world.expansions flag_test Expansions::Pets) {\n            temp[0] = 1;\n        }",
+        "        if !(world.expansions.has_bit(Expansions::Pets)) {\n            temp[0] = 1;\n        }",
     );
     rewrites(
         &source,
         "prefer_method_syntax",
-        "world.expansions flag_test Expansions::Pets",
+        "world.expansions.has_bit(Expansions::Pets)",
         "world.expansions.contains(Expansions::Pets)",
     );
 }
@@ -299,26 +299,26 @@ fn a_shadowing_type_or_an_unknown_scope_has_no_flag_method() {
     // The object's own `Expansions` hides `std`'s.
     let source = obj(
         FLAGS,
-        "    bitflags Expansions {\n        Mine = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        world.expansions flag_set Expansions::Mine;\n    }",
+        "    bitflags Expansions {\n        Mine = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        world.expansions.set_bit(Expansions::Mine);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // A file type `WallPlacement` hides it everywhere.
     let source = tree(
         "bitflags WallPlacement {\n    Mine = 5,\n}\n",
         "",
-        "        self.wall_placement flag_set WallPlacement::Mine;",
+        "        self.wall_placement.set_bit(WallPlacement::Mine);",
     );
     none(&source, "prefer_method_syntax");
     // A template's body: its objects may be in other files.
     let source = format!(
-        "{FLAGS}template Base {{\n    #[bhav(label = \"Probe\")] fn probe() {{\n        world.expansions flag_set Expansions::Pets;\n        self.wall_placement flag_set WallPlacement::NoCorner;\n    }}\n}}\n"
+        "{FLAGS}template Base {{\n    #[bhav(label = \"Probe\")] fn probe() {{\n        world.expansions.set_bit(Expansions::Pets);\n        self.wall_placement.set_bit(WallPlacement::NoCorner);\n    }}\n}}\n"
     );
     none(&source, "prefer_method_syntax");
     // `world . expansions` is other text than the rewrite's receiver.
     let source = tree(
         FLAGS,
         "",
-        "        world . expansions flag_set Expansions::Pets;",
+        "        world . expansions.set_bit(Expansions::Pets);",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -532,18 +532,18 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
 fn a_lot_objects_handle_takes_flag_methods() {
     for (stmt, original, want) in [
         (
-            "o.wall_placement flag_set WallPlacement::NoCorner;",
-            "o.wall_placement flag_set WallPlacement::NoCorner",
+            "o.wall_placement.set_bit(WallPlacement::NoCorner);",
+            "o.wall_placement.set_bit(WallPlacement::NoCorner)",
             "o.wall_placement.set(WallPlacement::NoCorner)",
         ),
         (
-            "o.flags flag_clear ObjectFlags::InUse;",
-            "o.flags flag_clear ObjectFlags::InUse",
+            "o.flags.clear_bit(ObjectFlags::InUse);",
+            "o.flags.clear_bit(ObjectFlags::InUse)",
             "o.flags.clear(ObjectFlags::InUse)",
         ),
         (
-            "if o.flags2 flag_test ObjectFlags2::CatchesFire { self.level = 1; }",
-            "o.flags2 flag_test ObjectFlags2::CatchesFire",
+            "if o.flags2.has_bit(ObjectFlags2::CatchesFire) { self.level = 1; }",
+            "o.flags2.has_bit(ObjectFlags2::CatchesFire)",
             "o.flags2.contains(ObjectFlags2::CatchesFire)",
         ),
     ] {
@@ -561,7 +561,7 @@ fn a_lot_objects_handle_takes_flag_names() {
     let source = tree(
         FLAGS,
         "",
-        "        for o in lot.objects() {\n            o.wall_placement flag_set 1;\n        }",
+        "        for o in lot.objects() {\n            o.wall_placement.set_bit(1);\n        }",
     );
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(
@@ -569,13 +569,13 @@ fn a_lot_objects_handle_takes_flag_names() {
         Some("WallPlacement::NeedsWallFront"),
         "{d:#?}"
     );
-    let (line, column) = position(&source, "flag_set 1;");
+    let (line, column) = position(&source, ".set_bit(1);");
     assert_eq!(
         (d.line, d.column),
-        (line, column + "flag_set ".len()),
+        (line, column + ".set_bit(".len()),
         "{d:#?}"
     );
-    let fixed = source.replace("flag_set 1;", "flag_set WallPlacement::NeedsWallFront;");
+    let fixed = source.replace(".set_bit(1);", ".set_bit(WallPlacement::NeedsWallFront);");
     assert_eq!(iff(&source), iff(&fixed));
 }
 
@@ -583,11 +583,11 @@ fn a_lot_objects_handle_takes_flag_names() {
 fn other_handles_take_no_flag_method() {
     for body in [
         // A local of the handle's name hides it.
-        "        for o in lot.objects() {\n            let o: ObjectId = stack_obj;\n            o.wall_placement flag_set WallPlacement::NoCorner;\n        }",
+        "        for o in lot.objects() {\n            let o: ObjectId = stack_obj;\n            o.wall_placement.set_bit(WallPlacement::NoCorner);\n        }",
         // So does an `if let` binding.
-        "        for o in lot.objects() {\n            if let Some(o) = pick() {\n                o.wall_placement flag_set WallPlacement::NoCorner;\n            }\n        }",
+        "        for o in lot.objects() {\n            if let Some(o) = pick() {\n                o.wall_placement.set_bit(WallPlacement::NoCorner);\n            }\n        }",
         // A plain object handle, which may be a typed object's.
-        "        let o: ObjectId = stack_obj;\n        o.wall_placement flag_set WallPlacement::NoCorner;",
+        "        let o: ObjectId = stack_obj;\n        o.wall_placement.set_bit(WallPlacement::NoCorner);",
     ] {
         let source = if_let_tree("", body);
         iff(&source);
@@ -596,17 +596,17 @@ fn other_handles_take_no_flag_method() {
     // After the loop the name is not the handle.
     let source = if_let_tree(
         "",
-        "        let o: ObjectId = stack_obj;\n        for o in lot.objects() {\n            self.level += 1;\n        }\n        o.wall_placement flag_set WallPlacement::NoCorner;",
+        "        let o: ObjectId = stack_obj;\n        for o in lot.objects() {\n            self.level += 1;\n        }\n        o.wall_placement.set_bit(WallPlacement::NoCorner);",
     );
     iff(&source);
     none(&source, "prefer_method_syntax");
     // A BCON table of the handle's name is what `o.wall_placement` reads.
     let source = format!(
-        "extern bcon o {{\n    #[addr(16896)] wall_placement;\n}}\n{}",
+        "#[bcon]\nextern mod o {{\n    #[addr(16896)] const wall_placement: i16;\n}}\n{}",
         tree(
             FLAGS,
             "",
-            "        for o in lot.objects() {\n            if o.wall_placement flag_test 1 { self.level = 1; }\n        }"
+            "        for o in lot.objects() {\n            if o.wall_placement.has_bit(1) { self.level = 1; }\n        }"
         )
     );
     none(&source, "prefer_method_syntax");
@@ -619,14 +619,14 @@ fn unused_extern(source: &str) -> Vec<String> {
     of(source, "unused_decl")
         .into_iter()
         .map(|d| d.message)
-        .filter(|m| m.contains("extern bcon"))
+        .filter(|m| m.contains("#[bcon] extern mod"))
         .collect()
 }
 
 #[test]
 fn an_extern_bcon_entry_nothing_reads_is_unused() {
     let source = format!(
-        "extern bcon library_consts {{\n    #[addr(16896)] g260_0;\n    #[addr(16901)] g260_5;\n}}\n{}",
+        "#[bcon]\nextern mod library_consts {{\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16901)] const g260_5: i16;\n}}\n{}",
         tree("", "", "        self.level = library_consts::g260_5;")
     );
     iff(&source);
@@ -634,33 +634,33 @@ fn an_extern_bcon_entry_nothing_reads_is_unused() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(
         found[0].message,
-        "`extern bcon` entry `g260_0` of `library_consts` is never read"
+        "`#[bcon] extern mod` entry `g260_0` of `library_consts` is never read"
     );
     assert_eq!(
         (found[0].line, found[0].column),
-        position(&source, "g260_0;"),
+        position(&source, "g260_0:"),
         "{:#?}",
         found[0]
     );
     // Removing it builds the same bytes.
-    let removed = source.replace("    #[addr(16896)] g260_0;\n", "");
+    let removed = source.replace("    #[addr(16896)] const g260_0: i16;\n", "");
     assert_eq!(iff(&source), iff(&removed));
     // On the object too.
     let source = tree(
         "",
         "",
-        "        self.level = library_consts.g260_5;\n    }\n    extern bcon library_consts {\n        #[addr(16896)] g260_0;\n        #[addr(16901)] g260_5;",
+        "        self.level = library_consts.g260_5;\n    }\n    #[bcon]\nextern mod library_consts {\n        #[addr(16896)] const g260_0: i16;\n        #[addr(16901)] const g260_5: i16;",
     );
     iff(&source);
     assert_eq!(
         unused_extern(&source),
-        ["`extern bcon` entry `g260_0` of `library_consts` is never read"]
+        ["`#[bcon] extern mod` entry `g260_0` of `library_consts` is never read"]
     );
 }
 
 #[test]
 fn extern_bcon_entries_read_by_name_or_number_are_used() {
-    let decl = "extern bcon library_consts {\n    #[addr(16896)] g260_0;\n    #[addr(16901)] g260_5;\n    #[addr(0x4202)] g260_2;\n    #[addr(16903)] _g260_7;\n}\n";
+    let decl = "#[bcon]\nextern mod library_consts {\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16901)] const g260_5: i16;\n    #[addr(0x4202)] const g260_2: i16;\n    #[addr(16903)] const _g260_7: i16;\n}\n";
     for body in [
         // Paths and member reads.
         "        self.level = library_consts::g260_0 + library_consts.g260_5 + library_consts::g260_2;",
@@ -675,8 +675,9 @@ fn extern_bcon_entries_read_by_name_or_number_are_used() {
         assert!(unused_extern(&source).is_empty(), "{source}");
     }
     // A `pub` block may be read outside the file set.
+    let pub_decl = decl.replacen("extern mod", "pub extern mod", 1);
     let source = format!(
-        "pub {decl}{}",
+        "{pub_decl}{}",
         tree("", "", "        self.level = library_consts::g260_5;")
     );
     iff(&source);
@@ -686,8 +687,7 @@ fn extern_bcon_entries_read_by_name_or_number_are_used() {
 #[test]
 fn raw_bcon_reads_by_table_and_entry_or_scope_26_count() {
     // 16896 = table 132, entry 0; 16897 = table 132, entry 1.
-    let decl =
-        "extern bcon library_consts {\n    #[addr(16896)] g260_0;\n    #[addr(16897)] g260_1;\n}\n";
+    let decl = "#[bcon]\nextern mod library_consts {\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16897)] const g260_1: i16;\n}\n";
     for (read, unread) in [
         ("my.attr[2] := bcon[132:0];", "g260_1"),
         ("my.attr[2] := const[132,1];", "g260_0"),
@@ -709,7 +709,7 @@ fn raw_bcon_reads_by_table_and_entry_or_scope_26_count() {
         assert_eq!(
             unused_extern(&source),
             [format!(
-                "`extern bcon` entry `{unread}` of `library_consts` is never read"
+                "`#[bcon] extern mod` entry `{unread}` of `library_consts` is never read"
             )],
             "{source}"
         );
@@ -719,7 +719,7 @@ fn raw_bcon_reads_by_table_and_entry_or_scope_26_count() {
 #[test]
 fn a_tree_label_in_quotes_reads_no_bcon() {
     let source = format!(
-        "extern bcon library_consts {{\n    #[addr(16896)] g260_0;\n    #[addr(16897)] g260_1;\n}}\n{}",
+        "#[bcon]\nextern mod library_consts {{\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16897)] const g260_1: i16;\n}}\n{}",
         tree(
             "",
             "",
@@ -729,15 +729,14 @@ fn a_tree_label_in_quotes_reads_no_bcon() {
     iff(&source);
     assert_eq!(
         unused_extern(&source),
-        ["`extern bcon` entry `g260_1` of `library_consts` is never read"]
+        ["`#[bcon] extern mod` entry `g260_1` of `library_consts` is never read"]
     );
 }
 
 #[test]
 fn a_raw_bcon_index_named_by_a_constant_may_read_any_entry() {
     // `_16896` is a name, not the literal 16896; `_25` may be 26.
-    let decl =
-        "extern bcon library_consts {\n    #[addr(16896)] g260_0;\n    #[addr(16897)] g260_1;\n}\n";
+    let decl = "#[bcon]\nextern mod library_consts {\n    #[addr(16896)] const g260_0: i16;\n    #[addr(16897)] const g260_1: i16;\n}\n";
     for read in [
         "const _16896 = 16897;\n            my.attr[2] := bcon[_16896];",
         "const _25 = 26;\n            my.attr[2] := scope(_25, 16897);",
@@ -762,14 +761,14 @@ fn an_object_from_a_template_of_its_own_file_is_judged() {
         tree(
             "",
             "",
-            "        self.level = 1;\n    }\n    extern bcon library_consts {\n        #[addr(16896)] g260_0;"
+            "        self.level = 1;\n    }\n    #[bcon]\nextern mod library_consts {\n        #[addr(16896)] const g260_0: i16;"
         )
         .replace("object \"Synth Probe\" {", "object \"Synth Probe\" from Base {")
     );
     iff(&source);
     assert_eq!(
         unused_extern(&source),
-        ["`extern bcon` entry `g260_0` of `library_consts` is never read"]
+        ["`#[bcon] extern mod` entry `g260_0` of `library_consts` is never read"]
     );
 }
 

@@ -254,7 +254,7 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(
                     rhs.span(),
                     format!(
-                        "'flag_test' on '{}' requires a single flag constant (use '.contains(...)' for masks)",
+                        "'.has_bit(...)' on '{}' requires a single flag constant (use '.contains(...)' for masks)",
                         self.env.display_value_type(&l_ty)
                     ),
                 ));
@@ -314,7 +314,7 @@ impl<'a> TreeLowerer<'a> {
                 return Err(Error::at(
                     span,
                     format!(
-                        "'flag_test' requires matching bitflags or i16 operands, found '{}' and '{}'",
+                        "'.has_bit(...)' requires matching bitflags or i16 operands, found '{}' and '{}'",
                         self.env.display_value_type(&l_ty),
                         self.env.display_value_type(&r_ty)
                     ),
@@ -453,7 +453,7 @@ impl<'a> TreeLowerer<'a> {
         negate: bool,
     ) -> Result<String> {
         const USAGE: &str = "expr(<a> <op> <b>, pad4: 0xNN) takes one comparison of two plain \
-                             operands ('==', '!=', '<', '<=', '>', '>=' or 'flag_test') and its \
+                             operands ('==', '!=', '<', '<=', '>', '>=' or '.has_bit(...)') and its \
                              operand byte 4";
         // Bytes 0-3 and 5-7 hold the operands and the operator: only byte 4 is free.
         let (rest, pad) = self.split_pad_args("expr", args, &[0, 1, 2, 3, 5, 6, 7])?;

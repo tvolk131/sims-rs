@@ -425,7 +425,7 @@ fn lint_v2_sources_inner(
             object: None,
             object_template: None,
             foreign_template: false,
-            strings: BTreeMap::new(),
+            string_tables_by_name: BTreeMap::new(),
             dialog_strings: Vec::new(),
             tables: BTreeMap::new(),
             tree: None,
@@ -1132,9 +1132,13 @@ struct Symbols {
     /// names a block declares as its own `.air` constants: lowering resolves every other
     /// v2 `const` a raw block names.
     raw_words: BTreeSet<String>,
-    /// How often each identifier is written outside a `const` declaration's name (the
-    /// uses a constant can have; a `raw` block's are in `raw_words`).
+    /// How often each identifier is written outside a `const` declaration's name and not as an
+    /// index base (`ident[...]`). A `raw` block's uses are in `raw_words`.
     const_uses: BTreeMap<String, usize>,
+    /// How often each identifier is written outside a `const` declaration's name immediately
+    /// before `[` (can be a use of a block `const` bound to `local`/`temp`/`global`/`param`,
+    /// never a scalar file/object `const`).
+    indexed_const_uses: BTreeMap<String, usize>,
     /// Whether code outside the file set's names may read BCON entries by number: a `raw`
     /// `bcon[N]`, or an `extern` tree (globals and semi-globals can read an object's
     /// private tables).
@@ -1159,15 +1163,34 @@ impl Symbols {
                 }
             }
         }
-        let declared: BTreeSet<usize> = const_bindings(tokens)
+        let mut declared: BTreeSet<usize> = const_bindings(tokens)
             .into_iter()
             .flat_map(|b| b.names.into_iter().map(|(i, _)| i))
             .collect();
+        // Also exclude declaration-site identifiers of `#[strings] const` and `mod { const ... }`
+        // items (which `const_bindings` skips) so they do not count as uses of an outer `const`.
+        for (i, t) in tokens.iter().enumerate() {
+            if matches!(&t.kind, TokenKind::Ident(k) if k == "const")
+                && matches!(
+                    tokens.get(i + 1).map(|n| &n.kind),
+                    Some(TokenKind::Ident(_))
+                )
+            {
+                declared.insert(i + 1);
+            }
+        }
         for (i, t) in tokens.iter().enumerate() {
             if let TokenKind::Ident(name) = &t.kind
                 && !declared.contains(&i)
             {
-                *self.const_uses.entry(name.clone()).or_default() += 1;
+                if matches!(
+                    tokens.get(i + 1).map(|n| &n.kind),
+                    Some(TokenKind::LBracket)
+                ) {
+                    *self.indexed_const_uses.entry(name.clone()).or_default() += 1;
+                } else {
+                    *self.const_uses.entry(name.clone()).or_default() += 1;
+                }
             }
             match &t.kind {
                 TokenKind::Ident(name) => {
@@ -1216,7 +1239,7 @@ impl Symbols {
             for m in members {
                 match m {
                     ObjectMember::Bcon(b) => {
-                        this.bcon_names.extend(bcon_names(&b.label));
+                        this.bcon_names.extend(bcon_names(&b.name));
                     }
                     ObjectMember::ExternBcon(b) => {
                         this.bcon_names.insert(b.name.clone());
@@ -1676,8 +1699,23 @@ fn print_expr(e: &V2Expr) -> Option<String> {
             };
             format!("{op}{}", child(inner)?)
         }
+        V2Expr::Binary {
+            lhs,
+            op: V2BinOp::FlagTest,
+            rhs,
+            ..
+        } => {
+            let receiver = match lhs.as_ref() {
+                V2Expr::Unary { .. } | V2Expr::Deref { .. } | V2Expr::MutRef { .. } => {
+                    format!("({})", print_expr(lhs)?)
+                }
+                V2Expr::Int(_, v) if *v < 0 => format!("({})", print_expr(lhs)?),
+                _ => child(lhs)?,
+            };
+            format!("{receiver}.has_bit({})", print_expr(rhs)?)
+        }
         V2Expr::Binary { lhs, op, rhs, .. } => {
-            format!("{} {} {}", child(lhs)?, binop_str(*op), child(rhs)?)
+            format!("{} {} {}", child(lhs)?, binop_str(*op)?, child(rhs)?)
         }
         V2Expr::Call {
             callee,
@@ -1715,8 +1753,8 @@ fn print_expr(e: &V2Expr) -> Option<String> {
     })
 }
 
-fn binop_str(op: V2BinOp) -> &'static str {
-    match op {
+fn binop_str(op: V2BinOp) -> Option<&'static str> {
+    Some(match op {
         V2BinOp::Or => "||",
         V2BinOp::And => "&&",
         V2BinOp::Eq => "==",
@@ -1725,7 +1763,7 @@ fn binop_str(op: V2BinOp) -> &'static str {
         V2BinOp::Le => "<=",
         V2BinOp::Gt => ">",
         V2BinOp::Ge => ">=",
-        V2BinOp::FlagTest => "flag_test",
+        V2BinOp::FlagTest => return None,
         V2BinOp::Add => "+",
         V2BinOp::Sub => "-",
         V2BinOp::Mul => "*",
@@ -1734,7 +1772,7 @@ fn binop_str(op: V2BinOp) -> &'static str {
         V2BinOp::BitAnd => "&",
         V2BinOp::BitOr => "|",
         V2BinOp::BitXor => "^",
-    }
+    })
 }
 
 /// The comparison that `!(a op b)` equals.
@@ -1886,8 +1924,8 @@ struct FileLinter<'a> {
     object_template: Option<String>,
     /// Whether that template is declared outside the object's file ([`foreign_template`]).
     foreign_template: bool,
-    /// The linted object's `strings` entries: name -> text.
-    strings: BTreeMap<String, String>,
+    /// The linted object's `#[strings]` tables by const name: name -> (table_id, entries).
+    string_tables_by_name: BTreeMap<String, (u16, Vec<String>)>,
     /// Its dialog strings (`STR#` 301), in order: a dialog's numeric string is 1-based.
     dialog_strings: Vec<String>,
     /// Its `strings` tables by ID, each entry's text in order.
@@ -2868,37 +2906,29 @@ impl FileLinter<'_> {
                         .from_template
                         .as_ref()
                         .is_some_and(|(t, _)| !self.symbols.template_names.contains(t));
-                    self.strings = o
-                        .members
-                        .iter()
-                        .filter_map(|m| match m {
-                            ObjectMember::Strings(s) => Some(&s.entries),
-                            _ => None,
-                        })
-                        .flatten()
-                        .map(|(_, name, text)| (name.clone(), text.clone()))
-                        .collect();
-                    self.dialog_strings = o
-                        .members
-                        .iter()
-                        .find_map(|m| match m {
-                            ObjectMember::Strings(s) if s.id == 301 => {
-                                Some(s.entries.iter().map(|(_, _, t)| t.clone()).collect())
+                    let load_strings = |members: &[ObjectMember], this: &mut Self| {
+                        for m in members {
+                            if let ObjectMember::Strings(s) = m {
+                                let entries: Vec<String> =
+                                    s.entries.iter().map(|(_, _, t)| t.clone()).collect();
+                                if s.id == 301 {
+                                    this.dialog_strings = entries.clone();
+                                }
+                                this.tables.insert(i64::from(s.id), entries.clone());
+                                this.string_tables_by_name
+                                    .insert(s.name.clone(), (s.id, entries));
                             }
+                        }
+                    };
+                    if let Some((t, _)) = &o.from_template
+                        && let Some(tpl) = file.items.iter().find_map(|i| match i {
+                            V2Item::Template(d) if d.name == *t => Some(d),
                             _ => None,
                         })
-                        .unwrap_or_default();
-                    self.tables = o
-                        .members
-                        .iter()
-                        .filter_map(|m| match m {
-                            ObjectMember::Strings(s) => Some((
-                                i64::from(s.id),
-                                s.entries.iter().map(|(_, _, t)| t.clone()).collect(),
-                            )),
-                            _ => None,
-                        })
-                        .collect();
+                    {
+                        load_strings(&tpl.members, self);
+                    }
+                    load_strings(&o.members, self);
                     self.air_consts = air_consts(file, &o.members);
                     self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
@@ -2907,13 +2937,28 @@ impl FileLinter<'_> {
                     self.object_template = None;
                     self.foreign_template = false;
                     self.body_scope = None;
-                    self.strings.clear();
+                    self.string_tables_by_name.clear();
                     self.dialog_strings.clear();
                     self.tables.clear();
                 }
                 V2Item::Template(t) => {
+                    for m in &t.members {
+                        if let ObjectMember::Strings(s) = m {
+                            let entries: Vec<String> =
+                                s.entries.iter().map(|(_, _, text)| text.clone()).collect();
+                            if s.id == 301 {
+                                self.dialog_strings = entries.clone();
+                            }
+                            self.tables.insert(i64::from(s.id), entries.clone());
+                            self.string_tables_by_name
+                                .insert(s.name.clone(), (s.id, entries));
+                        }
+                    }
                     self.air_consts = air_consts(file, &t.members);
                     self.lint_members(&t.members, true);
+                    self.string_tables_by_name.clear();
+                    self.dialog_strings.clear();
+                    self.tables.clear();
                 }
                 _ => {}
             }
@@ -3094,8 +3139,9 @@ impl FileLinter<'_> {
                     self.leave_context();
                 }
                 ObjectMember::Const(c) if !template && !c.is_pub => self.unused_const(c),
-                // A template from another file may read the entry.
-                ObjectMember::ExternBcon(b) if !template && !b.is_pub && !self.foreign_template => {
+                // A template from another file may read the entry; an object-local
+                // `#[bcon] extern mod` cannot be imported even if marked `pub`.
+                ObjectMember::ExternBcon(b) if !template && !self.foreign_template => {
                     self.unused_extern_bcon(b);
                 }
                 ObjectMember::State(s) if !template => {
@@ -3127,7 +3173,7 @@ impl FileLinter<'_> {
                     // `Table::entry` reads the table too (see `bcon_path_reads`): in this
                     // object's body, or in its template's unless this object declares a type
                     // of the table's name, which wins the path in the merged scope.
-                    let tables = bcon_names(&b.label);
+                    let tables = bcon_names(&b.name);
                     let own_types = member_type_names(members);
                     let mut bodies = vec![("module".to_owned(), false)];
                     if let Some(o) = &self.object {
@@ -3202,7 +3248,7 @@ impl FileLinter<'_> {
                     UNUSED_DECL,
                     e.span,
                     format!(
-                        "`extern bcon` entry `{}` of `{}` is never read",
+                        "`#[bcon] extern mod` entry `{}` of `{}` is never read",
                         e.name, b.name
                     ),
                     Some("remove it".to_owned()),
@@ -3214,7 +3260,7 @@ impl FileLinter<'_> {
     }
 
     fn unused_const(&mut self, c: &crate::v2::ast::ConstDecl) {
-        if self.const_used(&c.name) {
+        if self.const_used(&c.name, false) {
             return;
         }
         self.emit(
@@ -3231,9 +3277,18 @@ impl FileLinter<'_> {
     /// file set other than as a `const` name (a `guid:`, an index, a BCON value, an
     /// attribute), or one a `raw` block names (lowering declares it for the block as an
     /// `.air` constant). A `raw` block that writes the value as a number does not use it.
-    fn const_used(&self, name: &str) -> bool {
+    /// `allow_indexed` is true for block `const`s (which may bind `local`/`temp`/etc. and appear
+    /// as `bank[0]`), and false for scalar file/object `const`s (which cannot be indexed, so
+    /// `DIALOG[0]` on a `#[strings]` table does not mark an outer `const DIALOG = 5;` as used).
+    fn const_used(&self, name: &str, allow_indexed: bool) -> bool {
         name.starts_with('_')
             || self.symbols.const_uses.get(name).is_some_and(|&n| n > 0)
+            || (allow_indexed
+                && self
+                    .symbols
+                    .indexed_const_uses
+                    .get(name)
+                    .is_some_and(|&n| n > 0))
             || self.symbols.raw_words.contains(name)
     }
 
@@ -3598,6 +3653,7 @@ impl FileLinter<'_> {
                 .iter()
                 .filter_map(|m| match m {
                     ObjectMember::Const(c) => Some((c.name.clone(), c.span)),
+                    ObjectMember::Strings(s) => Some((s.name.clone(), s.span)),
                     _ => None,
                 })
                 .collect()
@@ -3653,7 +3709,7 @@ impl FileLinter<'_> {
                     };
                     self.shadowed(at, name, what, outer);
                 }
-                if !b.param && !b.diverges && !self.const_used(name) {
+                if !b.param && !b.diverges && !self.const_used(name, true) {
                     self.emit(
                         UNUSED_DECL,
                         at,
@@ -3815,7 +3871,7 @@ impl FileLinter<'_> {
         let mut tokens: BTreeMap<usize, Vec<(Span, String, String)>> = BTreeMap::new();
         let mut lets = BTreeSet::new();
         let mut unknown_strings = false;
-        let strings = &self.strings;
+        let string_tables_by_name = &self.string_tables_by_name;
         let dialog_strings = &self.dialog_strings;
         let tables = &self.tables;
         let mut note = |span: Span, text: &str, from: String| {
@@ -3913,14 +3969,21 @@ impl FileLinter<'_> {
             for (callee, value) in args {
                 match value {
                     V2Expr::Str(span, text) => note(*span, text, "this string".to_owned()),
-                    V2Expr::Ident(span, name) if strings.contains_key(name) => {
-                        note(*span, &strings[name], format!("string `{name}`"));
-                    }
-                    V2Expr::Path(span, segments) => {
-                        if let Some(name) = segments.last()
-                            && let Some(text) = strings.get(name)
-                        {
-                            note(*span, text, format!("string `{name}`"));
+                    V2Expr::Index { span, base, index } => {
+                        if let V2Expr::Ident(_, tname) = base.as_ref() {
+                            if let Some((_, entries)) = string_tables_by_name.get(tname) {
+                                if let V2Expr::Int(_, idx) = index.as_ref()
+                                    && let Some(text) =
+                                        usize::try_from(*idx).ok().and_then(|i| entries.get(i))
+                                {
+                                    note(*span, text, format!("string `{tname}[{idx}]`"));
+                                } else {
+                                    unknown_strings = true;
+                                }
+                            } else if callee == "dialog" {
+                                // A `#[strings]` const from a foreign template: its text is unknown here.
+                                unknown_strings = true;
+                            }
                         }
                     }
                     V2Expr::Int(span, n) if callee == "dialog" && *n > 0 => {
@@ -4233,9 +4296,9 @@ impl FileLinter<'_> {
         {
             self.flag_constant(target, value);
             let (op, method) = if *op == V2AssignOp::FlagSet {
-                ("flag_set", "set")
+                ("set_bit", "set")
             } else {
-                ("flag_clear", "clear")
+                ("clear_bit", "clear")
             };
             self.flag_method(target, value, op, method);
         }
@@ -4334,7 +4397,7 @@ impl FileLinter<'_> {
                     ..
                 } => {
                     self.flag_constant(lhs, rhs);
-                    self.flag_method(lhs, rhs, "flag_test", "contains");
+                    self.flag_method(lhs, rhs, "has_bit", "contains");
                 }
                 V2Expr::Binary {
                     lhs,
@@ -5201,18 +5264,17 @@ impl FileLinter<'_> {
                 }
             })
         };
+        let (Some(op_s), Some(flip_s)) = (binop_str(*op), binop_str(flip)) else {
+            return;
+        };
         let suggestion = operand(lhs)
             .zip(operand(rhs))
-            .map(|(l, r)| format!("{l} {} {r}", binop_str(flip)));
+            .map(|(l, r)| format!("{l} {flip_s} {r}"));
         self.emit(
             NEGATED_COMPARISON,
             *span,
-            format!(
-                "`!(a {} b)` is `a {} b`",
-                binop_str(*op),
-                binop_str(flip)
-            ),
-            Some(format!("write the comparison with `{}`", binop_str(flip))),
+            format!("`!(a {op_s} b)` is `a {flip_s} b`"),
+            Some(format!("write the comparison with `{flip_s}`")),
             suggestion,
             Some("v2 keeps `!(a op b)` as the negated compare node with its branches swapped (the opposite last-result polarity); this one is only reported because both branches go on to a plain store that cannot fault, so the node's own result is never the tree's last result. Before a call, a primitive, `sleep` or the tree's end the result is observable, and that is not reported. If you mirror an original tree's node bytes on purpose, allow this lint".to_owned()),
         );
@@ -5653,9 +5715,11 @@ impl FileLinter<'_> {
         };
         let stmt = match op {
             ":=" => format!("{written} = {read};"),
-            "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "flag_set" | "flag_clear" => {
+            "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" => {
                 format!("{written} {op} {read};")
             }
+            "flag_set" => format!("{written}.set_bit({read});"),
+            "flag_clear" => format!("{written}.clear_bit({read});"),
             _ => return None,
         };
         Some((format!("`{}`", &stmt[..stmt.len() - 1]), Some(stmt)))
@@ -8376,8 +8440,8 @@ impl FileLinter<'_> {
         }
     }
 
-    /// `untyped_engine_constant` on a flag operation: `place flag_set N` / `flag_clear N` /
-    /// `flag_test N`.
+    /// `untyped_engine_constant` on a flag operation: `place.set_bit(N)` / `.clear_bit(N)` /
+    /// `.has_bit(N)`.
     fn flag_constant(&mut self, place: &V2Expr, bit: &V2Expr) {
         if let Some(ty) = self.flag_word_type(place) {
             self.engine_constant(bit, "flags", ty);
@@ -8419,16 +8483,16 @@ impl FileLinter<'_> {
         imported || (glob && name == ty && !foreign_glob)
     }
 
-    /// `prefer_method_syntax` on a flag operation: `place flag_set T::F` is
-    /// `place.set(T::F)`, `flag_clear` is `.clear(..)`, `flag_test` is `.contains(..)`.
+    /// `prefer_method_syntax` on a flag operation: `place.set_bit(T::F)` is
+    /// `place.set(T::F)`, `.clear_bit(..)` is `.clear(..)`, `.has_bit(..)` is `.contains(..)`.
     ///
     /// Only in an object's body, for a named object flag word (`self.flags`,
     /// `stack_obj.wall_placement`, `o.flags` on a `for o in lot.objects()` handle; not
     /// `self.data[8]`, which lowering types `i16`) or
     /// `world.expansions` (not `global[20]` written out), whose `std::flags` type `T` the
     /// operand names: a raw bit
-    /// (`flag_set 8`) or another constant has no method form. `op` is the operator's
-    /// spelling, `method` the method's.
+    /// (`.set_bit(8)`) or another constant has no method form. `op` is the bit method's
+    /// spelling, `method` the typed method's.
     fn flag_method(&mut self, place: &V2Expr, bit: &V2Expr, op: &str, method: &str) {
         // In an object's body, whose members (and its template's) are known: a template's
         // objects, or a module helper's callers, may declare a state or type of the name.
@@ -8518,24 +8582,41 @@ impl FileLinter<'_> {
                 .next()
                 .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
         };
-        // The receiver, the operator and the operand, as written, with nothing else.
+        // The receiver, `.op(`, the operand, and `)`, as written, with nothing else.
         let receiver_end = start + receiver.len();
-        let end = bit_start + path.len();
+        let path_end = bit_start + path.len();
         if bit_start < receiver_end
             || src.get(start..receiver_end) != Some(receiver.as_str())
-            || src.get(bit_start..end) != Some(path.as_str())
+            || src.get(bit_start..path_end) != Some(path.as_str())
             || !word_ends(receiver_end)
-            || !word_ends(end)
-            || src[receiver_end..bit_start].trim() != op
+            || !word_ends(path_end)
         {
             return;
         }
+        let Some(after_dot) = src[receiver_end..bit_start].trim_start().strip_prefix('.') else {
+            return;
+        };
+        let Some(after_op) = after_dot.trim_start().strip_prefix(op) else {
+            return;
+        };
+        let Some(after_lparen) = after_op.trim_start().strip_prefix('(') else {
+            return;
+        };
+        if !after_lparen.trim().is_empty() {
+            return;
+        }
+        let tail = &src[path_end..];
+        let ws_len = tail.len() - tail.trim_start().len();
+        if !tail[ws_len..].starts_with(')') {
+            return;
+        }
+        let end = path_end + ws_len + 1;
         let text = format!("{receiver}.{method}({path})");
         self.secondary = true;
         self.propose(
             PREFER_METHOD_SYNTAX,
             at,
-            format!("`{op}` on a typed flag word has a method form"),
+            format!("`.{op}(...)` on a typed flag word has a method form"),
             format!("write `{text}`; it builds the same nodes"),
             text.clone(),
             vec![Fix { start, end, text }],
@@ -9655,11 +9736,13 @@ fn item_name(item: &V2Item) -> Option<&str> {
     }
 }
 
-fn bcon_names(label: &str) -> Vec<String> {
+fn bcon_names(ident: &str) -> Vec<String> {
     let mut names = vec![
-        crate::v2::ast::object_type_ident(label),
-        crate::v2::parser::snake_case_ident(label),
+        ident.to_owned(),
+        crate::v2::ast::object_type_ident(ident),
+        crate::v2::parser::snake_case_ident(ident),
     ];
+    names.sort();
     names.dedup();
     names
 }
@@ -9739,7 +9822,7 @@ fn air_consts(file: &V2File, members: &[ObjectMember]) -> BTreeMap<String, Strin
                 };
                 for (i, (_, entry, _)) in b.entries.iter().enumerate() {
                     let at = (u32::from(table) << 7) | i as u32;
-                    for name in bcon_names(&b.label) {
+                    for name in bcon_names(&b.name) {
                         out.insert(format!("{name}.{entry}"), format!("bcon[{at}]"));
                     }
                 }
@@ -9830,14 +9913,39 @@ fn block_const_names(tokens: &[crate::v2::lexer::Token]) -> BTreeSet<String> {
 fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBinding> {
     let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
     let mut out = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
+    let mut i = 0;
+    while i < tokens.len() {
+        // Skip `mod Name { ... }` blocks (`#[bcon(...)] mod` and `[#[bcon]] extern mod`):
+        // their `const` items are BCON table entries, not block constants or `const` parameters.
+        if matches!(&tokens[i].kind, TokenKind::Ident(k) if k == "mod")
+            && matches!(kind(i + 1), Some(TokenKind::Ident(_)))
+            && matches!(kind(i + 2), Some(TokenKind::LBrace))
+        {
+            let mut depth = 1usize;
+            i += 3;
+            while i < tokens.len() && depth > 0 {
+                match tokens[i].kind {
+                    TokenKind::LBrace => depth += 1,
+                    TokenKind::RBrace => depth -= 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+            continue;
+        }
+        let t = &tokens[i];
         if !matches!(&t.kind, TokenKind::Ident(k) if k == "const") {
+            i += 1;
             continue;
         }
         match kind(i + 1) {
             Some(TokenKind::Ident(name)) => {
-                let param = matches!(kind(i + 2), Some(TokenKind::Colon));
-                if param || matches!(kind(i + 2), Some(TokenKind::Assign)) {
+                let param = matches!(kind(i + 2), Some(TokenKind::Colon))
+                    && i > 0
+                    && matches!(kind(i - 1), Some(TokenKind::LParen | TokenKind::Comma));
+                let is_strings_const = matches!(kind(i + 2), Some(TokenKind::Assign))
+                    && matches!(kind(i + 3), Some(TokenKind::Amp));
+                if param || (matches!(kind(i + 2), Some(TokenKind::Assign)) && !is_strings_const) {
                     out.push(ConstBinding {
                         at: t.span,
                         names: vec![(i + 1, name.clone())],
@@ -9872,6 +9980,7 @@ fn const_bindings(tokens: &[crate::v2::lexer::Token]) -> Vec<ConstBinding> {
             }
             _ => {}
         }
+        i += 1;
     }
     out
 }

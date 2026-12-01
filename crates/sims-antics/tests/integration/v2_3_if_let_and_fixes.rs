@@ -283,19 +283,19 @@ mod loop_handle_flag_methods {
         let cases = [
             (
                 format!("o.flags2.set({f});"),
-                format!("o.flags2 flag_set {f};"),
+                format!("o.flags2.set_bit({f});"),
             ),
             (
                 format!("o.flags2.clear({f});"),
-                format!("o.flags2 flag_clear {f};"),
+                format!("o.flags2.clear_bit({f});"),
             ),
             (
                 format!("if o.flags2.contains({f}) {{ o.data[1] = 1; }}"),
-                format!("if o.flags2 flag_test {f} {{ o.data[1] = 1; }}"),
+                format!("if o.flags2.has_bit({f}) {{ o.data[1] = 1; }}"),
             ),
             (
                 format!("if !o.flags2.contains({f}) {{ break; }}"),
-                format!("if !(o.flags2 flag_test {f}) {{ break; }}"),
+                format!("if !o.flags2.has_bit({f}) {{ break; }}"),
             ),
             (
                 format!("o.flags2.set_all([{f}, {h}]);"),

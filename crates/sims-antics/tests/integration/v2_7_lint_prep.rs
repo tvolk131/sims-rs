@@ -235,7 +235,7 @@ const OBJECT_CELLS: &[(&str, &str)] = &[
     ("stack.data[3] := local[1]", "stack_obj.data[3] = local[1];"),
     (
         "local[0] flag_set stack.data[5]",
-        "local[0] flag_set stack_obj.data[5];",
+        "local[0].set_bit(stack_obj.data[5]);",
     ),
 ];
 
@@ -350,7 +350,7 @@ fn names_lowering_does_not_resolve_do_not_block_a_spelling() {
     // A BCON table `me` leaves `self.` the object in its own tree.
     let raw = "raw { local[0] := my.attr[1]; }";
     let source = format!(
-        "extern bcon me {{ #[addr(16521)] unused; }}\n{}",
+        "#[bcon]\nextern mod me {{ #[addr(16521)] const unused: i16; }}\n{}",
         tree(&format!("        {raw}\n        self.n = local[0];"))
     );
     stands(&source, raw, "local[0] = self.attr[1];");

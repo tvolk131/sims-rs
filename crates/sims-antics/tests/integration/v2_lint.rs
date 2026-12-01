@@ -511,7 +511,7 @@ fn restored_or_object_context_self_is_fine() {
 fn unused_locals_states_consts_and_bcon_entries_are_flagged() {
     let source = obj(
         "    const SPARE = 4;\n    const USED = 2;\n    state spare_state: i16;\n    \
-         bcon 4097 \"Tuning\" { low = 1, high = 9 }\n    \
+         #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe() {\n        self.level = Tuning.low + USED;\n        self.mode = Mode::Off;\n        \
          let unused = random(5);\n        let used = random(5);\n        self.level += used;\n    }",
@@ -560,7 +560,7 @@ fn locals_are_not_judged_when_raw_code_addresses_locals_by_number() {
 
 #[test]
 fn bcon_entries_are_not_judged_when_something_reads_them_by_number() {
-    let members = "    bcon 4097 \"Tuning\" { low = 1, high = 9 }\n    \
+    let members = "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n";
     let flagged = obj(&format!("{members}    }}"));
@@ -699,7 +699,7 @@ fn relationship_reads_into_its_value_local() {
 /// A Sim tree whose dialog shows the string `hi`.
 fn dialog_tree(text: &str, body: &str) -> String {
     obj(&format!(
-        "    strings 301 \"Dialog prim string set\" {{ hi = \"{text}\" }}\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        dialog(kind: 0, message: hi, title: hi)?;\n    }}"
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
     ))
 }
 
@@ -712,8 +712,8 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
     for (members, call) in [
         ("", "dialog(kind: 0, message: 3, title: 3)?;"),
         (
-            "    strings 301 \"Dialog prim string set\" { hi = \"Hi\" }\n",
-            "dialog(kind: 0, message: 2, title: hi)?;",
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Hi\"];\n",
+            "dialog(kind: 0, message: 2, title: DLG[0])?;",
         ),
         ("", "action_label(table: 431, index: 2);"),
     ] {
@@ -730,13 +730,13 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
 #[test]
 fn a_local_read_by_an_action_label_token_is_used() {
     let source = obj(
-        "    strings 431 \"Labels\" { a = \"$Local:1\" }\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(table: 431, index: 1);\n    }",
     );
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
     // Show String formats no token: its text reads nothing.
     let source = obj(
-        "    strings 431 \"Labels\" { a = \"$Local:1\" }\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(table: 431, index: 1);\n    }",
     );
     one(&source, "unused_decl");
 }
@@ -768,7 +768,7 @@ fn a_string_token_past_the_frame_is_flagged() {
     assert_eq!(d.line, line_of(&source, "dialog("));
     assert!(
         d.message
-            .contains("`$Local:4` in string `hi` reads local slot 4"),
+            .contains("`$Local:4` in string `DLG[0]` reads local slot 4"),
         "{d:?}"
     );
     assert!(d.note.as_deref().unwrap().contains("1 `shown`"), "{d:?}");
@@ -801,28 +801,28 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A dialog's numeric string is 1-based into `STR#` 301.
     let numeric = obj(
-        "    strings 301 \"Dialog prim string set\" { hi = \"you got $Local:4\" }\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        dialog(kind: 0, message: 1, title: 1)?;\n    }",
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        dialog(kind: 0, message: 1, title: 1)?;\n    }",
     );
     let d = one(&numeric, "dialog_local_slot_mismatch");
     assert!(d.message.contains("dialog string 1"), "{d:?}");
     // `kind: 2` is a number, not dialog string 2; a `buttons` tuple names strings.
     let two = |call: &str| {
         obj(&format!(
-            "    strings 301 \"Dialog prim string set\" {{ msg = \"Go on?\", a = \"$Local:4\", b = \"No\" }}\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Go on?\", \"$Local:4\", \"No\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
         ))
     };
     none(
-        &two("dialog(kind: 2, message: msg, title: msg)?;"),
+        &two("dialog(kind: 2, message: DLG[0], title: DLG[0])?;"),
         "dialog_local_slot_mismatch",
     );
     one(
-        &two("dialog(kind: yes_no, message: msg, buttons: (a, b))?;"),
+        &two("dialog(kind: yes_no, message: DLG[0], buttons: (DLG[1], DLG[2]))?;"),
         "dialog_local_slot_mismatch",
     );
     // A state with a string's name is not the string.
     none(
         &obj(
-            "    strings 301 \"Dialog prim string set\" { hi = \"you got $Local:4\" }\n    state hi: i16;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    state hi: i16;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
         ),
         "dialog_local_slot_mismatch",
     );
@@ -1075,7 +1075,7 @@ fn negated_comparisons_storing_a_local_are_fine() {
 #[test]
 fn a_raw_action_string_may_read_any_local() {
     let source = obj(
-        "    strings 431 \"Labels\" { a = \"$Local:0\" }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = 7;\n        raw { action_string(table: 431, index: 1); }\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:0\"];\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = 7;\n        raw { action_string(table: 431, index: 1); }\n    }",
     );
     none(&source, "unused_decl");
 }
@@ -1180,7 +1180,7 @@ fn odd_raw_text_does_not_crash_the_linter() {
 #[test]
 fn used_underscored_raw_and_shared_declarations_are_fine() {
     let source = obj("    #[slot(6)] state slot_state: i16;\n    \
-         bcon 4097 \"Tuning\" { low = 1, high = 9 }\n    \
+         #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
          fn probe() {\n        self.mode = Mode::Off;\n        \
          let _ignored = random(5);\n        let in_raw = random(5);\n        \
@@ -1573,7 +1573,7 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
         // `temp[8]` is past the temps: the store faults.
         "        if !(temp[0] > 0) { temp[8] = 1; } else { temp[1] = 2; }\n        temp[3] = 1;",
         // A flag operation faults on a bit out of range.
-        "        if !(temp[0] > 0) { temp[1] = 1; } else { temp[1] flag_set temp[2]; }\n        temp[3] = 1;",
+        "        if !(temp[0] > 0) { temp[1] = 1; } else { temp[1].set_bit(temp[2]); }\n        temp[3] = 1;",
         // A test may fold away (`-1 < 0`), and then the tree ends on the compare.
         "        if !(temp[0] > 0) {\n            if -1 < 0 {}\n        } else {\n            temp[1] = 2;\n        }\n        return true;",
         // A test of places is not counted either.
@@ -2222,7 +2222,7 @@ fn raw_code_naming_v2_consts_and_bcon_entries_parses() {
     let source = format!(
         "const SLOT = 2;\nconst OTHER_GUID = 0x7E00_0200;\n{}",
         obj(
-            "    bcon 4097 \"Tuning\" { low = 1, high = 9 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+            "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
              self.level = Tuning.high;\n        \
              raw {\n            my.attr[SLOT] := Tuning.low;\n            temp[0] := SLOT;\n            create_object(OTHER_GUID, 0, 0);\n        }\n    }"
         )
@@ -2289,7 +2289,7 @@ fn a_bcon_table_named_me_is_not_the_object() {
     // Declared on the object, or by a template the object uses: `me.entry` is the table.
     none(
         &obj(
-            "    extern bcon me { #[addr(16521)] probe; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = me.probe;\n    }",
+            "    #[bcon]\nextern mod me { #[addr(16521)] const probe: i16; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = me.probe;\n    }",
         ),
         "object_tree_me_field",
     );
@@ -2308,7 +2308,7 @@ fn a_const_parameter_index_is_not_flagged() {
 #[test]
 fn raw_code_naming_extern_bcon_entries_and_its_own_entries_parses() {
     let source = format!(
-        "extern bcon Tuning {{ #[addr(16521)] hour; }}\n{}",
+        "#[bcon]\nextern mod Tuning {{ #[addr(16521)] const hour: i16; }}\n{}",
         tree(
             "        raw {\n            temp[0] := Tuning.hour;\n            const Local.low = 3;\n            temp[1] := Local.low;\n        }"
         )
@@ -2470,10 +2470,10 @@ fn raw_syntax_reports_what_check_rejects() {
     for source in [
         // BCON entries are `bcon[..]` operands, which `sleep` does not take.
         format!(
-            "extern bcon Tune {{ #[addr(16521)] value; }}\n{}",
+            "#[bcon]\nextern mod Tune {{ #[addr(16521)] const value: i16; }}\n{}",
             init("raw { sleep(Tune.value); }")
         ),
-        "object \"Probe\" { guid: 1; bcon 4096 \"Tune\" { value = 1 } init { raw { sleep(Tune.value); } } }\n"
+        "object \"Probe\" { guid: 1; #[bcon(id = 4096, label = \"Tune\")] mod Tune { const value: i16 = 1; } init { raw { sleep(Tune.value); } } }\n"
             .to_owned(),
         // A forward reference to the block's own constant.
         init("raw { temp[VALUE] := 1; const VALUE = 1; }"),
@@ -2489,7 +2489,7 @@ fn raw_syntax_reports_what_check_rejects() {
 #[test]
 fn an_entry_named_like_a_keyword_is_no_control_flow() {
     let source = format!(
-        "extern bcon Tune {{ #[addr(16521)] break; }}\n{}",
+        "#[bcon]\nextern mod Tune {{ #[addr(16521)] const break: i16; }}\n{}",
         init("const UNUSED = if temp[0] == 1 { Tune.break } else { 1 }; temp[1] = 2;")
     );
     one(&source, "unused_decl");

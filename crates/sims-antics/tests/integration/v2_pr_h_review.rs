@@ -47,7 +47,8 @@ fn obj(members: &str) -> String {
         r#"object "Review" {{
     guid: 0x7F40_0800;
     state value: i16;
-    strings 301 "Notes" {{ title = "T", msg = "Was $Local:0" }}
+    #[strings(id = 301, label = "Notes")]
+    const NOTES: &[&str] = &["T", "Was $Local:0"];
 {members}
 }}
 "#
@@ -194,7 +195,7 @@ fn inline_helpers_do_not_publish_into_pinned_words_early() {
     let air = expand(
         "slot_inline.antics",
         &obj(r#"    fn f() -> i16 {
-        defer { dialog(kind: ok, title: title, message: msg); }
+        defer { dialog(kind: ok, title: NOTES[0], message: NOTES[1]); }
         return 9;
     }
     #[bhav]
@@ -269,7 +270,7 @@ fn entry_save_stays_when_locals_can_be_unwritten_or_observed() {
         let a = 1;
         stack_obj = sim.container;
         raw { temp[0] := __v_a_0; }
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#),
     );
     for name in ["a", "b", "c"] {
@@ -354,7 +355,7 @@ fn const_regions_reject_layout_sensitive_code() {
         const X = if temp[1] == 1 { 10 } else { 20 };
         let y = X;
         temp[2] = y;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#),
         "'y' is declared in a const binding's region",
     );
@@ -1036,7 +1037,8 @@ fn subroutine_targets_keep_slot_names() {
 /// constant.
 #[test]
 fn air_constants_index_strings_and_stay_read_only() {
-    let strings = r#"    strings 302 "More" { other = "Message" }
+    let strings = r#"    #[strings(id = 302, label = "More")]
+    const MORE: &[&str] = &["Message"];
 "#;
     assert_eq!(
         nodes(&obj(&format!(
@@ -1153,7 +1155,8 @@ fn raw_own_constants_are_owned_by_full_name() {
     assert_eq!(locals, 4);
     let air = expand(
         "own_tuning.antics",
-        &obj(r#"    bcon 4097 "Tuning" { dear = 25 }
+        &obj(r#"    #[bcon(id = 4097, label = "Tuning")]
+    mod Tuning { const dear: i16 = 25; }
     #[bhav]
     fn a() { raw { const Tuning = 9; temp[0] := Tuning.dear; } }"#),
     );
@@ -1220,7 +1223,8 @@ fn raw_constants_belong_to_one_block() {
     ));
     expect_err(
         "dotted_shared.antics",
-        &obj(r#"    bcon 4097 "Tuning" { valid = 25 }
+        &obj(r#"    #[bcon(id = 4097, label = "Tuning")]
+    mod Tuning { const valid: i16 = 25; }
     #[bhav]
     fn a() {
         raw { const Tuning.extra = 2; }

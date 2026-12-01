@@ -274,7 +274,8 @@ expect = { attrs = { n = 99 } }
 mod bcon_named_handles {
     use super::*;
 
-    const TABLE: &str = "    bcon 4097 \"Tuning\" { x = 1 }\n";
+    const TABLE: &str =
+        "    #[bcon(id = 4097, label = \"Tuning\")]\n    mod Tuning { const x: i16 = 1; }\n";
 
     /// A Sim tree's `tuning.person[3]`, where `tuning` is a parameter or a local named like the
     /// table, reads the handle's object: the scan saves and restores the cursor around it.

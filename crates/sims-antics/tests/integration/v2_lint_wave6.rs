@@ -361,11 +361,11 @@ fn engine_words_inside_a_discard_get_their_names() {
         "self.data[41]",
         "self.value",
     );
-    let source = tree("", "        let _ = self.flags2 flag_test 6;");
+    let source = tree("", "        let _ = self.flags2.has_bit(6);");
     rewrites_in(
         &source,
         "untyped_engine_constant",
-        "flag_test 6",
+        ".has_bit(6)",
         "6",
         "ObjectFlags2::CatchesFire",
     );
@@ -373,7 +373,7 @@ fn engine_words_inside_a_discard_get_their_names() {
 
 // --- Table::entry BCON reads ----------------------------------------------------------------
 
-const TUNING: &str = "    bcon 4097 \"Tuning\" { low = 1, high = 9 }\n";
+const TUNING: &str = "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n";
 
 /// An object with the `Tuning` table and `members`, before which `uses` stand. No `extern
 /// mod`: one may read any BCON by number, which turns the entry check off.
@@ -464,7 +464,7 @@ fn a_called_path_does_not_count() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    bcon 4098 \"Globals\" { set_up_object = 1, spare = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        globals::set_up_object()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        globals::set_up_object()?;\n    }",
         )
     );
     assert_eq!(
@@ -484,7 +484,7 @@ fn an_imported_name_wins_the_path() {
         "use std::flags::ObjectFlags2;\n{}",
         bcon_obj(
             "",
-            "    bcon 4098 \"ObjectFlags2\" { CatchesFire = 1, spare = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2 flag_set ObjectFlags2::CatchesFire;\n    }",
+            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
         )
     );
     assert_eq!(
@@ -499,7 +499,7 @@ fn a_grouped_callee_is_a_call_too() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    bcon 4098 \"Globals\" { set_up_object = 1, spare = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        (globals::set_up_object)()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        (globals::set_up_object)()?;\n    }",
         )
     );
     assert_eq!(
@@ -518,7 +518,7 @@ fn glob_imported_and_prelude_types_win_the_path() {
         "use std::flags::*;\n{}",
         bcon_obj(
             "",
-            "    bcon 4098 \"ObjectFlags2\" { CatchesFire = 1, spare = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2 flag_set ObjectFlags2::CatchesFire;\n    }",
+            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
         )
     );
     assert_eq!(
@@ -528,7 +528,7 @@ fn glob_imported_and_prelude_types_win_the_path() {
     // `Height` is a prelude type, named with no `use`.
     let source = bcon_obj(
         "",
-        "    bcon 4098 \"Height\" { Floor = 41, spare = 42 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Height.spare;\n        self.allowed_heights flag_set Height::Floor;\n    }",
+        "    #[bcon(id = 4098, label = \"Height\")] mod Height { const Floor: i16 = 41; const spare: i16 = 42; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Height.spare;\n        self.allowed_heights.set_bit(Height::Floor);\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -605,7 +605,7 @@ fn a_nested_grouped_callee_is_a_call_too() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    bcon 4098 \"Globals\" { set_up_object = 1, spare = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        ((globals::set_up_object))()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        ((globals::set_up_object))()?;\n    }",
         )
     );
     assert_eq!(
@@ -654,9 +654,9 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
 fn a_path_reads_only_its_own_objects_table() {
     // Two objects with a "Tuning" table: one reads `Tuning::high` of its own table, which
     // says nothing of the other's.
-    let reader = "object \"Reader\" {\n    guid: 0x7E00_0602;\n    #[slot(2)] state level: i16;\n    bcon 4097 \"Tuning\" { high = 27 }\n    init { self.level = Tuning::high; }\n}\n";
-    let other = "object \"Other\" {\n    guid: 0x7E00_0603;\n    #[slot(2)] state level: i16;\n    bcon 4097 \"Tuning\" { base = 15, high = 72 }\n    init { self.level = Tuning::base; }\n}\n";
-    let untouched = "object \"Untouched\" {\n    guid: 0x7E00_0604;\n    #[slot(2)] state level: i16;\n    enum Tuning { high }\n    bcon 4097 \"Tuning\" { high = 41, spare = 42 }\n    init { self.level = Tuning::high as i16; }\n}\n";
+    let reader = "object \"Reader\" {\n    guid: 0x7E00_0602;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 27; }\n    init { self.level = Tuning::high; }\n}\n";
+    let other = "object \"Other\" {\n    guid: 0x7E00_0603;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 15; const high: i16 = 72; }\n    init { self.level = Tuning::base; }\n}\n";
+    let untouched = "object \"Untouched\" {\n    guid: 0x7E00_0604;\n    #[slot(2)] state level: i16;\n    enum Tuning { high }\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 41; const spare: i16 = 42; }\n    init { self.level = Tuning::high as i16; }\n}\n";
     let input = |name: &str, source: &str| sims_antics::v2::lint::LintInput {
         name: name.to_owned(),
         source: source.to_owned(),
@@ -701,7 +701,7 @@ fn a_dropped_is_type_on_a_field_names_the_field() {
 fn same_named_objects_in_two_files_keep_their_own_reads() {
     let object = |guid: &str, body: &str| {
         format!(
-            "object \"Shared Name\" {{\n    guid: {guid};\n    #[slot(2)] state level: i16;\n    bcon 4097 \"Tuning\" {{ base = 15, high = 72 }}\n    init {{ {body} }}\n}}\n"
+            "object \"Shared Name\" {{\n    guid: {guid};\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const base: i16 = 15; const high: i16 = 72; }}\n    init {{ {body} }}\n}}\n"
         )
     };
     let input = |name: &str, source: String| sims_antics::v2::lint::LintInput {
@@ -737,7 +737,7 @@ fn same_named_objects_in_two_files_keep_their_own_reads() {
 
 #[test]
 fn a_module_level_helper_read_counts_for_the_objects() {
-    let source = "extern bcon Tuning {\n    #[addr(129)] high;\n}\nfn read_high() -> i16 { return Tuning::high; }\nobject \"Extern Probe\" {\n    guid: 0x7E00_0607;\n    #[slot(2)] state level: i16;\n    bcon 4097 \"Tuning\" { base = 41, high = 42, spare = 43 }\n    init { self.level = Tuning::base + read_high(); }\n}\n";
+    let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const high: i16;\n}\nfn read_high() -> i16 { return Tuning::high; }\nobject \"Extern Probe\" {\n    guid: 0x7E00_0607;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 41; const high: i16 = 42; const spare: i16 = 43; }\n    init { self.level = Tuning::base + read_high(); }\n}\n";
     iff(source);
     assert_eq!(
         unused_bcon(source),

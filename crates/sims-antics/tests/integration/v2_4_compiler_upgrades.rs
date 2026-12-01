@@ -546,7 +546,7 @@ extern mod loose { #[id(8203)] fn n(a: i16) -> Result; }"#;
         );
         expect_err(
             &format!(
-                "extern \"ProbeGlobals\" bcon probe {{ }}\n{}",
+                "#[bcon]\nextern \"ProbeGlobals\" mod probe {{ }}\n{}",
                 obj("", "", "", "")
             ),
             "only 'extern mod' takes a semi-global library",

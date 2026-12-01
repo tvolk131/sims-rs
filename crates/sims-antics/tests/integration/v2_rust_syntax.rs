@@ -339,7 +339,7 @@ fn world_cannot_name_an_import() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "crate::library".to_owned(),
-        "pub extern bcon Tuning {\n    #[addr(16521)] hour;\n}\n".to_owned(),
+        "#[bcon]\npub extern mod Tuning {\n    #[addr(16521)] const hour: i16;\n}\n".to_owned(),
     );
     let src = "use crate::library::Tuning as world;\n\nobject \"Syntax Probe\" {\n    guid: 0x7F50_0001;\n    state n: i16;\n    main { self.n = world.hour; loop { sleep(1); } }\n}\n";
     let err = v2::expand_v2_source_to_objects("case.antics", src, &cfg)
@@ -385,9 +385,10 @@ object \"Syntax Probe\" {
 fn bcon_paths_read_like_fields() {
     let src = |sep: &str| {
         obj(&format!(
-            "    bcon 4097 \"Prices\" {{
-        snack = 10,
-        meal = 25,
+            "    #[bcon(id = 4097, label = \"Prices\")]
+    mod Prices {{
+        const snack: i16 = 10;
+        const meal: i16 = 25;
     }}
     main {{
         self.n = Prices{sep}snack + Prices{sep}meal;
@@ -969,7 +970,8 @@ fn air_with_message(message: &str, members: &str) -> String {
     let src = format!(
         r#"object "Text Words" {{
     guid: 0x7F40_0A20;
-    strings 301 "Notes" {{ title = "T", msg = "{message}" }}
+    #[strings(id = 301, label = "Notes")]
+    const NOTES: &[&str] = &["T", "{message}"];
 {members}
 }}
 "#
@@ -995,7 +997,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
             return false;
         }
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     for message in ["Hello $Me", "$Me rolled $Local:0"] {
         let air = air_with_message(message, pinned);
@@ -1019,7 +1021,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         }
         let n = sim.person[3];
         stack_obj.attr[0] = n;
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = air_with_message("Hello $Me", moving);
     assert!(saves(&air), "{air}");
@@ -1032,7 +1034,7 @@ fn me_text_drops_an_entry_save_that_moves_no_named_local() {
         }
         stack_obj.attr[0] = param[0];
         sleep(1);
-        dialog(kind: ok, title: title, message: msg);
+        dialog(kind: ok, title: NOTES[0], message: NOTES[1]);
     }"#;
     let air = air_with_message("Hello $Me", scratch);
     assert!(saves(&air), "{air}");
@@ -1138,7 +1140,7 @@ fn review_round_1_name_regressions() {
     );
     // A `bcon me` table keeps its name there.
     let air = build(
-        "extern bcon me { #[addr(16521)] probe; }\nobject \"Init Probe\" {\n    guid: 0x7F40_0A41;\n    init { temp[0] = me.probe; }\n}\n",
+        "#[bcon]\nextern mod me { #[addr(16521)] const probe: i16; }\nobject \"Init Probe\" {\n    guid: 0x7F40_0A41;\n    init { temp[0] = me.probe; }\n}\n",
     )
     .0;
     assert!(air.contains("temp[0] := bcon[16521];"), "{air}");
@@ -1730,7 +1732,8 @@ object "Global Probe" {{
         random_into(n, Limits.draw)?;
         temp[3] = n;
     }}
-    bcon 4097 "Limits" {{ draw = 6 }}
+    #[bcon(id = 4097, label = "Limits")]
+    mod Limits {{ const draw: i16 = 6; }}
 }}
 "#
         )
@@ -1971,7 +1974,8 @@ object \"Probe\" {
         (
             "object \"Probe\" {
     guid: 0x7F500001;
-    bcon 4097 \"Config\" { object_type = 2 }
+    #[bcon(id = 4097, label = \"Config\")]
+    mod Config { const object_type: i16 = 2; }
     #[frame(locals = 0)]
     #[bhav] fn a() {
         while temp[0] < Config.object_type { temp[0] += 1; }

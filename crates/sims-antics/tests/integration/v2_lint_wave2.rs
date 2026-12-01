@@ -216,7 +216,7 @@ fn an_animate_statement_local_is_only_written() {
 #[test]
 fn bcon_entries_read_by_name_inside_raw_are_used() {
     let source = obj(
-        "    bcon 4097 \"Tuning\" { low = 1, high = 9, mid = 5, spare = 7 }\n    \
+        "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; const mid: i16 = 5; const spare: i16 = 7; }\n    \
          #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
          raw { temp[0] := Tuning.high; }\n        raw { temp[1] := Tuning::mid; }\n    }",
     );
@@ -228,9 +228,11 @@ fn bcon_entries_read_by_name_inside_raw_are_used() {
         "{found:#?}"
     );
     // In a comment or a string of the raw code, a path is no read.
-    let source = obj("    bcon 4097 \"Tuning\" { low = 1, high = 9 }\n    \
+    let source = obj(
+        "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n        \
-         raw {\n            # Tuning.high\n            temp[0] := 1; // Tuning::high\n        }\n    }");
+         raw {\n            # Tuning.high\n            temp[0] := 1; // Tuning::high\n        }\n    }",
+    );
     one(&source, "unused_decl");
 }
 

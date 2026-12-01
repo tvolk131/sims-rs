@@ -384,7 +384,7 @@ struct ObjectEnv<'a> {
     /// Slot declarations paired with their routing-only ordinal (`Some(idx)` for `kind == 3`).
     slots: BTreeMap<String, (Option<u16>, SlotDecl)>,
     strings: BTreeMap<u16, StringsDecl>,
-    string_names: BTreeMap<String, u16>,
+    string_const_tables: BTreeMap<String, u16>,
     dialog_strings: RefCell<DialogStringTable>,
     /// Calls among the object's trees that decide which `#[context(inherit)]` trees an
     /// object-context tree may not call ([`InheritCallFacts`]).

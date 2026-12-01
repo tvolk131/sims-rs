@@ -218,10 +218,10 @@ const LOCAL_FORMS: &[(&str, &str)] = &[
     ("local[0] &= 6", "local[0] &= 6;"),
     ("local[0] |= 1", "local[0] |= 1;"),
     ("local[0] ^= 4", "local[0] ^= 4;"),
-    ("local[0] flag_set 2", "local[0] flag_set 2;"),
+    ("local[0] flag_set 2", "local[0].set_bit(2);"),
     (
         "local[0] flag_clear temp[1]",
-        "local[0] flag_clear temp[1];",
+        "local[0].clear_bit(temp[1]);",
     ),
     (
         "set_to_next(person, dest: local[0])",
