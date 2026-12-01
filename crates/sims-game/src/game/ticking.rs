@@ -124,16 +124,21 @@ impl Game {
         if matches!(queue.back(), Some(PrePauseAudio::Pause(last)) if *last == paused) {
             return;
         }
-        // Preserve distinct consecutive edges (`Pause -> Unpause` and
-        // `Unpause -> Pause`) so mixer side effects (clearing ducking and
-        // stopping/restarting day-night loops) are never dropped, while
-        // bounding zero-sound alternating runs to at most two edges.
+        // Preserve 1-, 2-, and 3-edge alternating sequences (`Pause -> Unpause`,
+        // `Unpause -> Pause`, `Pause -> Unpause -> Pause`,
+        // `Unpause -> Pause -> Unpause`) so every distinct leading/trailing
+        // mixer side effect (clearing ducking, stopping/restarting day-night
+        // loops, releasing held tracks) stays intact. Only collapse an exact
+        // 4-edge zero-sound cycle (`[a, b, a]` + `b` -> `[a, b]`) so the queue
+        // remains strictly bounded.
         let len = queue.len();
-        if len >= 2
-            && matches!(queue[len - 1], PrePauseAudio::Pause(prev) if prev != paused)
+        if len >= 3
+            && matches!(queue[len - 1], PrePauseAudio::Pause(prev1) if prev1 != paused)
             && matches!(queue[len - 2], PrePauseAudio::Pause(prev2) if prev2 == paused)
+            && matches!(queue[len - 3], PrePauseAudio::Pause(prev3) if prev3 != paused)
         {
-            queue.remove(len - 2);
+            queue.pop_back();
+            return;
         }
         queue.push_back(PrePauseAudio::Pause(paused));
     }

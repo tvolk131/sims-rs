@@ -11866,7 +11866,9 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         // buffer threshold (`tick_delay == 4`, `flush_peer == false` as in the
         // live peer loop): P3 flushes `AcquireFocusPause { max_explicit_pause_epoch: Some(2) }`
         // onto the wire before playing back P2's manual resume, and P2 must
-        // authoritatively ignore it (`StaleFocusPause`).
+        // stamp it and authoritatively return `IgnoredBySession(StaleFocusPause)`.
+        let p3_id = p3.coop.local_player_id().expect("p3 id");
+        let p2_epoch = p2.coop.session().expect("p2 session").epoch;
         let _ = mesh.step_n(6);
         let live_stats = p3.coop_pump(false, false).expect("p3 live peer pass");
         assert_eq!(
@@ -11877,13 +11879,39 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             p3.coop.has_pending_local_pause(),
             "P3 must transmit guarded AcquireFocusPause onto the wire before buffered resume plays back"
         );
+        let mut saw_stale_focus_ignore = false;
         for _ in 0..25 {
             let _ = mesh.step_n(6);
-            let _ = p2.coop_pump(true, true).expect("p2");
+            let _ = p2.coop_poll();
+            let _ = p2.coop.advance_host_tick().expect("p2 host tick");
+            while let Some(report) = p2.coop.step_next_batch(&mut p2.lot, true).expect("p2 step") {
+                for (stamped, status) in &report.command_results {
+                    if stamped.issuer == p3_id
+                        && matches!(
+                            (&stamped.command, status),
+                            (
+                                NetCommand::AcquireFocusPause {
+                                    max_explicit_pause_epoch: Some(epoch),
+                                },
+                                sims_vm::coop::CoopCommandStatus::IgnoredBySession(
+                                    sims_net::CommandIgnoreReason::StaleFocusPause,
+                                ),
+                            ) if *epoch == p2_epoch
+                        )
+                    {
+                        saw_stale_focus_ignore = true;
+                    }
+                }
+                p2.apply_coop_batch_side_effects(&report, false);
+            }
             let _ = mesh.step_n(6);
             let _ = p3.coop_pump(false, false).expect("p3");
         }
         let _ = p3.coop_pump(false, true).expect("p3 drain");
+        assert!(
+            saw_stale_focus_ignore,
+            "new host P2 must stamp P3's guarded AcquireFocusPause and return IgnoredBySession(StaleFocusPause)"
+        );
         assert!(
             !p2.paused() && !p3.paused(),
             "guarded AcquireFocusPause must be ignored at execution after new host's epoch-2 manual resume"
@@ -12258,6 +12286,138 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         p3.leave_coop();
         p2.leave_coop();
         peer.leave_coop();
+        host.leave_coop();
+    }
+
+    // 5. Soundless 3-edge `Pause -> Unpause -> Pause` preserves all three
+    //    committed edges in order (never dropping the leading `Pause`), while
+    //    a 4-edge zero-sound cycle collapses cleanly to `[Pause, Unpause]`.
+    {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        game.set_paused(true);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+
+        let mut events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let pause_events: Vec<bool> = events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pause_events,
+            vec![true, false, true],
+            "soundless Pause -> Unpause -> Pause must preserve all three edges"
+        );
+
+        // 4-edge zero-sound cycle collapses to [Pause, Unpause].
+        game.set_paused(false);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        let mut cycle_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                cycle_events.extend(batch);
+            }
+        });
+        let cycle_pauses: Vec<bool> = cycle_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cycle_pauses,
+            vec![true, false],
+            "4-edge zero-sound cycle must compact cleanly to [Pause, Unpause]"
+        );
+    }
+
+    // 6. Blurring the window when a committed co-op `Pause` is queued ahead of
+    //    a later deferred Options boundary must NOT discard the Options
+    //    boundary: blur flushes the earlier `Pause` + intervening sound, and
+    //    the next `Feed::update` still emits the Options `Pause` boundary.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        let mesh = MemoryMesh::new(234);
+        let host_tx = mesh.add_node("mem://r25-c6-host");
+        let manifest = ManifestDigest([0xCE; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        let _ = host.coop_pump(true, true).expect("host init");
+        assert!(!host.audio_paused());
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        // Queue a committed co-op `Pause`, an intervening sound, and then enter
+        // Options (recording a later deferred `pending_audio_pause` boundary).
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("host pause");
+        let _ = host.coop_pump(true, true).expect("host pause batch");
+        assert!(host.audio_paused());
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "between_coop_pause_and_options_sfx".into(),
+        }]);
+        host.set_mode(Mode::Options);
+        assert_eq!(host.mode(), Mode::Options);
+
+        let mut blur_events = Vec::new();
+        feed.set_focused(false, &mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        let blur_pause_pos = blur_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("blur must flush earlier committed co-op Pause");
+        let blur_sfx_pos = blur_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "between_coop_pause_and_options_sfx")
+            })
+            .expect("blur must flush intervening sound after earlier co-op Pause");
+        assert!(blur_pause_pos < blur_sfx_pos);
+
+        let mut post_blur_events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                post_blur_events.extend(batch);
+            }
+        });
+        assert!(
+            post_blur_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "later Options deferred audio boundary must still fire on next Feed::update after blur: {post_blur_events:?}"
+        );
         host.leave_coop();
     }
 }

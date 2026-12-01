@@ -687,23 +687,26 @@ impl Feed {
         if self.focused == focused {
             return false;
         }
-        // Pick up any manual pause toggle or mode transition (`0x4ce4c4..0x4ce4d1`)
-        // that happened since the last update so `0x4f7645 -> 0x4939c0` saves
-        // the latest requested pause state, reconciled against the latest
-        // committed effective pause state.
         let live_mode = game.mode() == sims_ui::command::Mode::Live;
-        let current_audio_paused = game.audio_paused();
-        if game.take_pending_audio_pause() || current_audio_paused != self.observed_game_paused {
-            self.observed_game_paused = current_audio_paused;
-            self.requested_paused = current_audio_paused;
-            self.pause_dirty = true;
-        }
         let pause_changed = if !focused {
-            // Flush prior clicks, sounds, and camera moves before focus loss
-            // so kind 25 off cannot drop or overtake earlier events, without
-            // prematurely emitting a pending focus-regain `Unpause` when a
-            // rapid refocus-then-blur occurs before the next `update`.
+            // Flush prior clicks, sounds, ordered `pre_pause_audio` transitions,
+            // and camera moves before focus loss so kind 25 off cannot drop or
+            // overtake earlier events — BEFORE consuming any later deferred
+            // `pending_audio_pause` boundary (e.g. entering Options after a
+            // queued co-op `Pause`), so flushing an earlier `PrePauseAudio::Pause`
+            // never clears the later boundary's `pause_dirty` flag.
             self.flush_before_blur(game, &mut send);
+            // Pick up any manual pause toggle or mode transition (`0x4ce4c4..0x4ce4d1`)
+            // that happened since the last update so `0x4f7645 -> 0x4939c0` saves
+            // the latest requested pause state, reconciled against the latest
+            // committed effective pause state.
+            let current_audio_paused = game.audio_paused();
+            if game.take_pending_audio_pause() || current_audio_paused != self.observed_game_paused
+            {
+                self.observed_game_paused = current_audio_paused;
+                self.requested_paused = current_audio_paused;
+                self.pause_dirty = true;
+            }
             // `0x4f762b..0x4f763c`: auto-pause only in Live mode (`mode == 2`)
             // and when `Sim In Background` is off (`byte [0x6c9fa1] == 1`,
             // toggled at `0x4e628d`).
