@@ -1786,7 +1786,12 @@ fn blend565_with(table: &[u8; 32 * 32 * 32], src: [u8; 3], dst: [u8; 3], a: u8) 
 }
 
 #[inline(always)]
-fn blend565_packed(table: &[u8; 32 * 32 * 32], src: [u8; 3], dst_packed: u32, a: u8) -> u32 {
+pub(crate) fn blend565_packed(
+    table: &[u8; 32 * 32 * 32],
+    src: [u8; 3],
+    dst_packed: u32,
+    a: u8,
+) -> u32 {
     let row = usize::from(a >> 3) << 10;
     let dr = ((dst_packed >> 19) & 31) as usize;
     let dg = ((dst_packed >> 11) & 31) as usize;
@@ -1823,6 +1828,50 @@ impl CanvasBand<'_> {
         };
         if px < self.width && py >= self.y0 && py < self.y1 {
             self.color[(py - self.y0) * self.width + px] = pack_rgb(rgb);
+        }
+    }
+
+    /// Legacy `SPR#` color-only blitter (`0x4c27c6`) for DGRP parts backed by
+    /// `SPR#` without a depth companion: writes shaded/palette-mapped color and
+    /// `pen` pick ID while neither testing nor modifying `self.depth`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn blit_legacy_color_sprite(
+        &mut self,
+        image: &Image,
+        at: [i32; 2],
+        flip: bool,
+        pen: Option<u16>,
+        map_rgb: impl Fn([u8; 3]) -> [u8; 3],
+    ) {
+        let Some((x0, x1, ax, left_skip, _, _)) = clip_x(at[0], image.width, self.width, None)
+        else {
+            return;
+        };
+        let (mut y0, mut y1, ay) = clip_span(at[1], image.height, self.height);
+        y0 = y0.max(self.y0);
+        y1 = y1.min(self.y1);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let img_w = image.width;
+        let rgba = image.rgba.as_chunks::<4>().0;
+        let pen = encode_id(pen);
+        let ix_base = (x0 as i64 - ax) as usize + left_skip;
+        for py in y0..y1 {
+            let sy = (py as i64 - ay) as usize;
+            let src_row = sy * img_w;
+            let dst_row = (py - self.y0) * self.width;
+            for x in x0..x1 {
+                let col = ix_base + (x - x0);
+                let sx = if flip { img_w - 1 - col } else { col };
+                let px = rgba[src_row + sx];
+                if px[3] == 0 {
+                    continue;
+                }
+                let idx = dst_row + x;
+                self.color[idx] = pack_rgb(map_rgb([px[0], px[1], px[2]]));
+                self.ids[idx] = pen;
+            }
         }
     }
 

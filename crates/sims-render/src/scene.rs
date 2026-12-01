@@ -690,7 +690,10 @@ fn blit_headline_sprite(
         ];
     };
     if let Some(z_bytes) = img.depth.as_deref() {
-        // 0x4c724b..0x4c726e -> 0x4c1a0c: SPR2 frames use per-pixel sprite depth.
+        // 0x4c724b..0x4c726e -> 0x4c1a0c -> 0x4bbbe4..0x4bbc7d: SPR2 frames use
+        // per-pixel sprite depth, skip 5-bit alpha 0..=7 (`< FAINT`), blend via
+        // the 5-6-5 blend table, and write depth for every passing pixel.
+        let table = crate::canvas::blend_table();
         for py in y_start..y_end {
             let cy = at_y + py;
             let dst_row = cy as usize * canvas.width;
@@ -699,7 +702,7 @@ fn blit_headline_sprite(
                 let src_idx = src_row + px as usize;
                 let off = src_idx * 4;
                 let alpha = img.rgba[off + 3];
-                if alpha == 0 {
+                if alpha < crate::canvas::FAINT {
                     continue;
                 }
                 let Some(&z_byte) = z_bytes.get(src_idx) else {
@@ -713,20 +716,12 @@ fn blit_headline_sprite(
                 let idx = dst_row + cx as usize;
                 if pixel_depth <= canvas.depth[idx] {
                     let src_rgb = [img.rgba[off], img.rgba[off + 1], img.rgba[off + 2]];
-                    if alpha == 255 {
-                        canvas.color[idx] = crate::canvas::pack_rgb(src_rgb);
-                        canvas.depth[idx] = pixel_depth;
+                    canvas.color[idx] = if alpha == 255 {
+                        crate::canvas::pack_rgb(src_rgb)
                     } else {
-                        let dst_rgb = crate::canvas::unpack_rgb(canvas.color[idx]);
-                        let a = u16::from(alpha);
-                        let inv = 255 - a;
-                        let blended = [
-                            ((u16::from(src_rgb[0]) * a + u16::from(dst_rgb[0]) * inv) / 255) as u8,
-                            ((u16::from(src_rgb[1]) * a + u16::from(dst_rgb[1]) * inv) / 255) as u8,
-                            ((u16::from(src_rgb[2]) * a + u16::from(dst_rgb[2]) * inv) / 255) as u8,
-                        ];
-                        canvas.color[idx] = crate::canvas::pack_rgb(blended);
-                    }
+                        crate::canvas::blend565_packed(table, src_rgb, canvas.color[idx], alpha)
+                    };
+                    canvas.depth[idx] = pixel_depth;
                     record(cx, cy);
                 }
             }
@@ -802,8 +797,11 @@ fn blit_headline_picture(
             let cx = at_x + px;
             let idx = dst_row + cx as usize;
             if row_depth <= canvas.depth[idx] {
-                canvas.color[idx] =
-                    crate::canvas::pack_rgb([img.rgba[off], img.rgba[off + 1], img.rgba[off + 2]]);
+                canvas.color[idx] = crate::canvas::pack_rgb(crate::canvas::quantize565([
+                    img.rgba[off],
+                    img.rgba[off + 1],
+                    img.rgba[off + 2],
+                ]));
                 let r = drawn.get_or_insert([cx, cy, cx + 1, cy + 1]);
                 *r = [
                     r[0].min(cx),
@@ -2066,6 +2064,15 @@ enum DrawCmdKind {
         shading: SpriteShading,
         depth: PixelDepthMode,
     },
+    /// Legacy `SPR#` DGRP part without depth companion (`0x4c7213` -> `0x4c27c6`):
+    /// writes shaded color and `pen` ID without depth testing or writing depth.
+    LegacyColorSprite {
+        sprite: SpriteRef,
+        at: [i32; 2],
+        flip: bool,
+        pen: Option<u16>,
+        shading: SpriteShading,
+    },
 }
 
 struct DrawCmd {
@@ -2147,6 +2154,13 @@ enum ResolvedCmdKind<'a> {
         pen: Option<u16>,
         shading: SpriteShading,
         depth: PixelDepthMode,
+    },
+    LegacyColorSprite {
+        image: &'a CanvasImage,
+        at: [i32; 2],
+        flip: bool,
+        pen: Option<u16>,
+        shading: SpriteShading,
     },
 }
 
@@ -2552,6 +2566,35 @@ fn rasterize_band(
                     );
                 }
             },
+            ResolvedCmdKind::LegacyColorSprite {
+                image,
+                at,
+                flip,
+                pen,
+                shading,
+            } => match *shading {
+                SpriteShading::Flat(light) => {
+                    band.blit_legacy_color_sprite(image, *at, *flip, *pen, |rgb| light.apply(rgb));
+                }
+                SpriteShading::Blocked => {
+                    band.blit_legacy_color_sprite(
+                        image,
+                        *at,
+                        *flip,
+                        *pen,
+                        crate::canvas::tint_blocked,
+                    );
+                }
+                SpriteShading::Pointed => {
+                    band.blit_legacy_color_sprite(
+                        image,
+                        *at,
+                        *flip,
+                        *pen,
+                        crate::canvas::tint_pointed,
+                    );
+                }
+            },
         }
     }
 }
@@ -2826,6 +2869,24 @@ impl<'a> Painter<'a> {
                         pen,
                         shading,
                         depth,
+                    }
+                }
+                DrawCmdKind::LegacyColorSprite {
+                    sprite,
+                    at,
+                    flip,
+                    pen,
+                    shading,
+                } => {
+                    let Some((image, _)) = sprite.resolve(assets) else {
+                        continue;
+                    };
+                    ResolvedCmdKind::LegacyColorSprite {
+                        image,
+                        at,
+                        flip,
+                        pen,
+                        shading,
                     }
                 }
             };
@@ -4573,11 +4634,6 @@ impl<'a> Painter<'a> {
                 if x0 >= x1 || y0 >= y1 {
                     continue;
                 }
-                let depth_mode = if part.image.depth.is_none() {
-                    PixelDepthMode::Flat(anchor.depth)
-                } else {
-                    PixelDepthMode::Sprite(anchor)
-                };
                 // DGRP sprite flag bit 2 (`0x04`, `0x4c1b30` / `0x4c72c9`):
                 // forces full light (`1.0f`, `0x4b4499`) unless overridden by
                 // the blocked (`+0x38`) or pointed (`+0x35`) palette (`0x4c1b4e`).
@@ -4585,20 +4641,43 @@ impl<'a> Painter<'a> {
                     SpriteShading::Flat(_) if part.luminous => SpriteShading::Flat(Light::FULL),
                     other => other,
                 };
-                self.commands.push(DrawCmd {
-                    y0,
-                    y1,
-                    kind: DrawCmdKind::DepthSprite {
-                        sprite: SpriteRef::GroupPart(resource, group, direction, zoom, part_idx),
-                        at,
-                        flip: part.flip,
-                        slack: 0,
-                        columns: None,
-                        pen: Some(id),
-                        shading: part_shading,
-                        depth: depth_mode,
-                    },
-                });
+                if part.legacy_no_depth {
+                    self.commands.push(DrawCmd {
+                        y0,
+                        y1,
+                        kind: DrawCmdKind::LegacyColorSprite {
+                            sprite: SpriteRef::GroupPart(
+                                resource, group, direction, zoom, part_idx,
+                            ),
+                            at,
+                            flip: part.flip,
+                            pen: Some(id),
+                            shading: part_shading,
+                        },
+                    });
+                } else {
+                    let depth_mode = if part.image.depth.is_none() {
+                        PixelDepthMode::Flat(anchor.depth)
+                    } else {
+                        PixelDepthMode::Sprite(anchor)
+                    };
+                    self.commands.push(DrawCmd {
+                        y0,
+                        y1,
+                        kind: DrawCmdKind::DepthSprite {
+                            sprite: SpriteRef::GroupPart(
+                                resource, group, direction, zoom, part_idx,
+                            ),
+                            at,
+                            flip: part.flip,
+                            slack: 0,
+                            columns: None,
+                            pen: Some(id),
+                            shading: part_shading,
+                            depth: depth_mode,
+                        },
+                    });
+                }
             }
             self.canvas.set_id(None);
             self.stats.objects += 1;
@@ -7964,6 +8043,7 @@ mod tests {
             offset,
             flip: false,
             luminous,
+            legacy_no_depth: false,
             object: [0.0; 3],
         };
 
@@ -8432,7 +8512,7 @@ mod tests {
         let pic_idx = r_pic[1] as usize * c_pic.width + r_pic[0] as usize;
         assert_eq!(
             crate::canvas::unpack_rgb(c_pic.color[pic_idx]),
-            [180, 90, 220]
+            crate::canvas::quantize565([180, 90, 220])
         );
         assert_eq!(
             c_pic.depth[pic_idx],
@@ -8464,7 +8544,7 @@ mod tests {
         );
         assert_eq!(
             crate::canvas::unpack_rgb(c_pic_occ.color[pic_idx + 1]),
-            [180, 90, 220]
+            crate::canvas::quantize565([180, 90, 220])
         );
 
         // 4. Upstairs visible Sim (`level = 2` while `camera.level = 1`, `0x4ab611..0x4ab62b`)
@@ -8504,7 +8584,198 @@ mod tests {
         let up_idx = r_up[1] as usize * c_up.width + r_up[0] as usize;
         assert_eq!(
             crate::canvas::unpack_rgb(c_up.color[up_idx]),
-            [90, 180, 220]
+            crate::canvas::quantize565([90, 180, 220])
         );
+    }
+
+    #[test]
+    fn translucent_spr2_headline_uses_faint_cutoff_blend565_and_writes_depth() {
+        let cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let depth = Depth::new(&cam);
+        let anchor = Anchor {
+            depth: 10_000,
+            row: 30,
+        };
+        // Pixel 0: alpha = 57 (< FAINT = 65, 5-bit alpha 7) -> must be skipped.
+        // Pixel 1: alpha = 131 (>= FAINT, 5-bit alpha 16) -> must blend via blend565 AND write depth.
+        let sprite = crate::assets::HeadlineSprite {
+            image: crate::canvas::Image {
+                width: 2,
+                height: 1,
+                rgba: vec![
+                    240, 20, 20, 57, // faint: skipped
+                    240, 20, 20, 131, // translucent: blend565 + depth write
+                ],
+                depth: Some(vec![10, 10]),
+            },
+            left: 0,
+        };
+        let bg = [20, 80, 200];
+        let mut canvas = Canvas::new(32, 32, bg);
+        let mut drawn = None;
+        blit_headline_sprite(
+            &sprite,
+            10,
+            15,
+            32,
+            32,
+            &depth,
+            anchor,
+            &mut canvas,
+            &mut drawn,
+        );
+        // Only pixel 1 (x=11, y=14) drew.
+        assert_eq!(drawn, Some([11, 14, 12, 15]));
+        let idx_faint = 14 * canvas.width + 10;
+        let idx_trans = 14 * canvas.width + 11;
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas.color[idx_faint]),
+            bg,
+            "alpha < FAINT must leave color untouched"
+        );
+        assert_eq!(
+            canvas.depth[idx_faint],
+            crate::depth::EMPTY as u16,
+            "alpha < FAINT must leave depth untouched"
+        );
+        let expected_rgb = crate::canvas::blend565([240, 20, 20], bg, 131);
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas.color[idx_trans]),
+            expected_rgb,
+            "translucent SPR2 headline must blend via 5-6-5 blend table"
+        );
+        let expected_depth = depth.sprite(anchor, 10).unwrap() as u16;
+        assert_eq!(
+            canvas.depth[idx_trans], expected_depth,
+            "passing translucent SPR2 pixel must write depth (`0x4bbc7d`)"
+        );
+
+        // A later farther SPR2 pixel (z=180) must be rejected by the translucent pixel's depth.
+        let farther = crate::assets::HeadlineSprite {
+            image: crate::canvas::Image {
+                width: 2,
+                height: 1,
+                rgba: vec![0, 255, 0, 255, 0, 255, 0, 255],
+                depth: Some(vec![180, 180]),
+            },
+            left: 0,
+        };
+        let mut drawn2 = None;
+        blit_headline_sprite(
+            &farther,
+            10,
+            15,
+            32,
+            32,
+            &depth,
+            anchor,
+            &mut canvas,
+            &mut drawn2,
+        );
+        assert_eq!(
+            drawn2,
+            Some([10, 14, 11, 15]),
+            "farther pixel must draw over skipped faint slot but be blocked by translucent pixel depth"
+        );
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas.color[idx_trans]),
+            expected_rgb
+        );
+    }
+
+    #[test]
+    fn legacy_spr_dgrp_part_draws_color_only_at_left_origin_without_modifying_depth() {
+        let mut lot = flat_lot(0);
+        lot.time_of_day = 2;
+        lot.levels[0].rooms = Some(vec![1; lot::FULL * lot::FULL]);
+        lot.room_lights.insert(1, 0);
+        let camera = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+        let screen = object_screen(&camera, &lot, pos);
+        let camera = Camera {
+            origin: [40 - screen[0], 40 - screen[1]],
+            ..camera
+        };
+        let screen = object_screen(&camera, &lot, pos);
+
+        let mut world = World::empty();
+        world
+            .objects
+            .insert(27, object(27, 0x2233_4455, [pos[0], pos[1], 1], &[]));
+
+        let mut assets = Assets::synthetic_for_tests();
+        let direction = view_direction(0, &camera);
+        // Legacy SPR# part with left origin baked into offset (+5), luminous = true, legacy_no_depth = true.
+        assets.insert_test_object(
+            0x2233_4455,
+            100,
+            direction,
+            Zoom::Near,
+            vec![crate::assets::Part {
+                image: crate::canvas::Image {
+                    width: 2,
+                    height: 2,
+                    rgba: [220, 160, 40, 255].repeat(4),
+                    depth: None,
+                },
+                sprite: 11,
+                offset: [5, 0],
+                flip: false,
+                luminous: true,
+                legacy_no_depth: true,
+                object: [0.0; 3],
+            }],
+        );
+
+        let mut canvas = Canvas::new(96, 96, [12, 13, 14]);
+        // Pre-fill depth with 0 (nearest possible): a legacy color-only SPR# must still draw
+        // and leave depth untouched at 0 (`0x4c27c6`).
+        canvas.depth.fill(0);
+        let viewport = (96, 96);
+        let mut painter = Painter::new(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            viewport,
+            None,
+            RenderOptions::default(),
+            &mut canvas,
+            Pass::All,
+            None,
+            BTreeSet::new(),
+            Some(1),
+        );
+        let cut = cut(&lot, &camera, 1, 1, None);
+        painter.objects(1, &cut);
+        painter.flush_commands();
+
+        let x = (screen[0] + 5) as usize;
+        let y = (screen[1] - 1) as usize;
+        let idx = y * canvas.width + x;
+        assert_eq!(
+            crate::canvas::unpack_rgb(canvas.color[idx]),
+            [220, 160, 40],
+            "legacy SPR# luminous part must draw full-light color even over depth 0"
+        );
+        assert_eq!(
+            canvas.depth[idx], 0,
+            "legacy SPR# color-only draw must not overwrite existing depth"
+        );
+        assert_eq!(canvas.id_at(x as i32, y as i32), Some(27));
     }
 }

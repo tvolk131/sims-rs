@@ -5689,10 +5689,88 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity (headline alone)"
     );
 
-    // 3. Add a floating expense box (-10) while the skill bar is already shown:
-    // must draw additional visible pixels on its own while taking Tier-2 partial restore.
+    // 2b. Verify steady-frame present_damage includes the old headline bounds when
+    // the headline is cleared on a steady lot, and Tier-2 partial restore cleans every pixel.
+    let mut hx0 = i32::MAX;
+    let mut hy0 = i32::MAX;
+    let mut hx1 = i32::MIN;
+    let mut hy1 = i32::MIN;
+    for y in 0..p_headline.height {
+        for x in 0..p_headline.width {
+            let idx = y * p_headline.width + x;
+            if p_headline.color[idx] != baseline.color[idx] {
+                hx0 = hx0.min(x as i32);
+                hy0 = hy0.min(y as i32);
+                hx1 = hx1.max(x as i32 + 1);
+                hy1 = hy1.max(y as i32 + 1);
+            }
+        }
+    }
+    assert!(
+        hx0 < hx1 && hy0 < hy1,
+        "headline must produce a non-empty changed region"
+    );
+    // Render one steady frame with the headline visible so `prev_steady_key` matches,
+    // then clear the headline and check `peek_present_damage()`.
+    let _ = partial.render();
+    partial.on_presented();
+    partial.hud.clear_overheads();
+    let p_steady_clear = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "steady headline removal must use Tier-2 partial restore"
+    );
+    let damage = partial
+        .peek_present_damage()
+        .expect("steady headline removal must emit bounded present_damage");
+    for y in hy0..hy1 {
+        for x in hx0..hx1 {
+            let idx = y as usize * p_headline.width + x as usize;
+            if p_headline.color[idx] != baseline.color[idx] {
+                let covered = damage
+                    .iter()
+                    .any(|&[x0, y0, x1, y1]| x >= x0 && x < x1 && y >= y0 && y < y1);
+                assert!(
+                    covered,
+                    "old headline pixel ({x}, {y}) missing from present_damage {damage:?}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        p_steady_clear.color, baseline.color,
+        "steady Tier-2 restore after headline removal must restore baseline color"
+    );
+    assert_eq!(
+        p_steady_clear.depth, baseline.depth,
+        "steady Tier-2 restore after headline removal must restore baseline depth"
+    );
+
+    // 3. Re-install a short-lived (1-tick) skill bar alongside a floating expense box (-10):
+    // overhead money box must draw additional visible pixels while taking Tier-2 partial restore.
     for g in [&mut partial, &mut reference] {
-        g.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: -10 }]);
+        patch_world(g, |w| {
+            w.headlines.insert(
+                person,
+                sims_sim::Headline {
+                    priority: 1,
+                    duration: 1,
+                },
+            );
+        });
+        g.keep_ui_effects(vec![
+            UiEffectEvent::Headline {
+                target: person,
+                backdrop: 0,
+                icon: HeadlineIcon::Sprite(805),
+                overlay: 0,
+                always_visible: true,
+                frames: 1,
+                frame: 0,
+                step: 1,
+            },
+            UiEffectEvent::Overhead { person, value: -10 },
+        ]);
     }
     let p_both = partial.render().clone();
     assert!(
@@ -5719,47 +5797,46 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity (headline + overhead)"
     );
 
-    // 4. Advance ticks via the VM until the 10-tick headline expires naturally through
-    // `count_headline` -> `world.headlines.remove` -> `Hud::prune_headlines`.
+    // 4. Advance 1 tick via the VM so the 1-tick headline expires naturally through
+    // `count_headline` on this exact frame; verify Tier-2 partial restore AND parity.
     let ticks_before = partial.lot.ticks();
-    let mut saw_partial_during_ticks = false;
-    for step in 0..4 {
-        for g in [&mut partial, &mut reference] {
-            let _ = g.run(4);
-            let _ = g.advance(40_000);
-        }
-        let p_step = partial.render().clone();
-        if partial.lot_cache.last_restore_was_partial() {
-            saw_partial_during_ticks = true;
-        }
-        reference.invalidate_lot_cache_surface();
-        let r_step = reference.render().clone();
-        assert_eq!(
-            p_step.color, r_step.color,
-            "color parity at tick step {step}"
-        );
-        assert_eq!(
-            p_step.depth, r_step.depth,
-            "depth parity at tick step {step}"
-        );
-        assert_eq!(p_step.ids(), r_step.ids(), "ids parity at tick step {step}");
+    for g in [&mut partial, &mut reference] {
+        let _ = g.run(1);
+        let _ = g.advance(40_000);
     }
+    let p_expired = partial.render().clone();
+    reference.invalidate_lot_cache_surface();
+    let r_expired = reference.render().clone();
     assert!(
         partial.lot.ticks() > ticks_before,
-        "movement/expiry loop must actually advance simulation ticks"
+        "expiry step must advance simulation ticks"
     );
     assert!(
         !partial.lot.world().headlines.contains_key(&person),
-        "10-tick headline must have expired naturally through VM count_headline"
+        "1-tick headline must expire naturally through VM count_headline"
     );
     assert_eq!(
         partial.hud.person_headline_for_draw(person, Some(person)),
         None,
-        "expired headline must be pruned from HUD on draw"
+        "expired headline must be pruned from HUD on the expiry frame"
     );
     assert!(
-        saw_partial_during_ticks,
-        "steady frames across movement/expiry must exercise Tier-2 partial restore"
+        partial.lot_cache.last_restore_was_partial(),
+        "the exact frame the headline expires must exercise Tier-2 partial restore (last_hit={:?})",
+        partial.lot_cache.last_hit()
+    );
+    assert_eq!(
+        p_expired.color, r_expired.color,
+        "color parity on the exact headline expiry frame"
+    );
+    assert_eq!(
+        p_expired.depth, r_expired.depth,
+        "depth parity on the exact headline expiry frame"
+    );
+    assert_eq!(
+        p_expired.ids(),
+        r_expired.ids(),
+        "ids parity on the exact headline expiry frame"
     );
 
     // 5. Clear the remaining overhead box on a steady frame: Tier-2 partial restore must
