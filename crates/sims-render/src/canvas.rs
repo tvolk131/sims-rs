@@ -890,6 +890,11 @@ impl Canvas {
         self.ids.get(self.index(x, y)?).copied().and_then(decode_id)
     }
 
+    /// Raw per-pixel object/person ID buffer (`ID_NONE` where untouched).
+    pub fn id_slice(&self) -> &[u16] {
+        &self.ids
+    }
+
     /// The IDs of every pixel as they are now ([`Ids`]).
     pub fn ids(&self) -> Ids {
         let mut ids = Ids::default();

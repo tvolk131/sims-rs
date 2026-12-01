@@ -7316,6 +7316,31 @@ mod tests {
         assert_eq!(fg1.phase, phase_after_first);
         assert!(fg1.interpolate());
 
+        // `rotate_view_at_level` respects the active camera floor (`[house_view + 0x18]`):
+        // rotating at level 1 leaves floor-2 person 4 (and floor-3 person 6) untouched at
+        // clock 500, while rotating at level 2 refreshes both to clock 550 (leaving
+        // off-lot border person 3 untouched).
+        assert_eq!(lot.rotate_view_at_level(1, 1), Ok(true));
+        assert_eq!(lot.view_rotation(), 1);
+        assert_eq!(
+            lot.world.animators[&4].clock, 500,
+            "level-1 rotate_view_at_level must not refresh floor-2 person 4"
+        );
+        assert_eq!(lot.rotate_view_at_level(2, 2), Ok(true));
+        assert_eq!(lot.view_rotation(), 2);
+        assert_eq!(
+            lot.world.animators[&4].clock, 550,
+            "level-2 rotate_view_at_level must refresh floor-2 person 4"
+        );
+        assert_eq!(
+            lot.world.animators[&6].clock, 550,
+            "level-2 rotate_view_at_level must refresh z=3 data[40]=1 person 6"
+        );
+        assert_eq!(
+            lot.world.animators[&3].clock, 500,
+            "off-lot border person 3 must stay unrefreshed at level 2"
+        );
+
         // `level == i8::MAX` must not overflow `level + 1`.
         let max_level = lot.refresh_visible_people_at_level(i8::MAX).unwrap();
         assert_eq!(max_level.refreshed, 4);

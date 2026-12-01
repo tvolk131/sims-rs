@@ -625,14 +625,90 @@ pub fn draw_held_by_highlighted(
 }
 
 /// View-tile sort key for a moving root object (`0x440397` -> `0x440489` ->
-/// `0x44054c`): `(vx + vy, vx - vy)` ascending with no floor-level comparison,
-/// breaking ties deterministically by root ID.
+/// `0x44054c`): `(vx + vy, vx - vy)` ascending with no floor-level comparison.
+/// Native `0x44054c` treats equal `(vx + vy, vx - vy)` keys as ties (leaving
+/// same-tile order to the registry walk and sort); the port breaks equal-tile
+/// ties deterministically by ascending `root` ID.
 fn moving_root_key(camera: &Camera, objects: &CowMap<u16, Object>, root: u16) -> (i32, i32, u16) {
     let Some(o) = objects.get(&root) else {
         return (i32::MAX, i32::MAX, root);
     };
     let [vx, vy] = camera.rotate_tile([o.position[0] >> 4, o.position[1] >> 4]);
     (vx + vy, vx - vy, root)
+}
+
+/// Resolves the owning moving-pass root of `id`: follows `0x4325b5`'s link
+/// words ([`outermost_holder`]) first, and only when a non-person object has
+/// no link-word holder falls back to a `CONTAINER` holder whose own `slots`
+/// list `id` (supporting synthetic fixtures that omit link words).
+fn moving_owner_root(objects: &CowMap<u16, Object>, id: u16) -> u16 {
+    let mut at = outermost_holder(objects, id);
+    let mut seen = BTreeSet::from([at]);
+    while let Some(o) = objects.get(&at) {
+        if o.person.is_some() {
+            break;
+        }
+        let Some(holder) = o
+            .data
+            .get(CONTAINER)
+            .copied()
+            .and_then(|w| u16::try_from(w).ok())
+            .filter(|&h| h != 0 && h != at && objects.contains_key(&h))
+        else {
+            break;
+        };
+        let listed = objects.get(&holder).is_some_and(|h| {
+            h.slots
+                .iter()
+                .skip(1)
+                .any(|s| u16::try_from(s.object).ok() == Some(at))
+        });
+        if !listed {
+            break;
+        }
+        let next = outermost_holder(objects, holder);
+        if !seen.insert(next) {
+            break;
+        }
+        at = next;
+    }
+    at
+}
+
+/// Marks `start` and its owned slot descendants (`moving_owner_root == root`)
+/// in `drawn_all` (non-person objects) and `visited` (people) so skipped slots
+/// (slot 1, unbound attach points, or hidden people) are not resurrected by
+/// the post-walk safety net.
+fn mark_skipped_subtree(
+    objects: &CowMap<u16, Object>,
+    start: u16,
+    root: u16,
+    drawn_all: &mut BTreeSet<u16>,
+    visited: &mut BTreeSet<u16>,
+) {
+    let mut stack = vec![start];
+    let mut seen = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) || moving_owner_root(objects, id) != root {
+            continue;
+        }
+        let Some(o) = objects.get(&id) else {
+            continue;
+        };
+        if o.person.is_some() {
+            visited.insert(id);
+        } else {
+            drawn_all.insert(id);
+        }
+        for entry in o.slots.iter().skip(1) {
+            if let Ok(child) = u16::try_from(entry.object)
+                && child != 0
+                && child != id
+            {
+                stack.push(child);
+            }
+        }
+    }
 }
 
 /// Draws the moving 2D sprite pass (`0x4a94ab` / `0x4b3532` -> `0x4aa1d7`) in
@@ -642,13 +718,15 @@ fn moving_root_key(camera: &Camera, objects: &CowMap<u16, Object>, root: u16) ->
 /// Unheld visible people (`person_moving`) and non-person root holders
 /// (benches/chairs in [`holds_person`]) share one root list sorted by rotated
 /// view tile `(vx + vy, vx - vy, root_id)` ascending (with no level
-/// comparison, matching `0x44054c`). Walking each root draws non-person
-/// containers before their slot children (`0x437c56`) and invokes each
-/// visible person's `cXPerson::Draw2D` (`0x459da3`) at that person's root or
-/// slot position: first their held slot objects (`0x459e45`..`0x45a027`), then
-/// their active headline (`0x45a07b`..`0x45a100`).
+/// comparison, matching `0x44054c`; equal-tile ties break deterministically by
+/// ascending `root_id`). Walking each root draws non-person containers before
+/// their slot children (`0x437c56`) and invokes each person's
+/// `cXPerson::Draw2D` (`0x459da3`) at that person's root or slot position:
+/// hidden people return early (`0x459dbb`), slots `0, 2, 3, 4` draw in native
+/// order (`0x459e25`..`0x45a047`, recursing into nested people and objects),
+/// and the active headline draws last (`0x45a07b`..`0x45a100`).
 ///
-/// Returns the set of person-held object IDs drawn by `person_moving` entries.
+/// Returns the set of person-held object IDs drawn under `person_moving`.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_moving_pass_highlighted(
     world: &World,
@@ -672,6 +750,10 @@ pub fn draw_moving_pass_highlighted(
     let mut person_attach = BTreeMap::new();
     for &(person, attach) in person_moving {
         person_attach.entry(person).or_insert(attach);
+    }
+    let mut effective_attach = fallback_attach.clone();
+    for (&person, &attach) in &person_attach {
+        effective_attach.insert(person, attach);
     }
 
     // Also index container-word children so synthetic/inconsistent slot graphs
@@ -698,10 +780,10 @@ pub fn draw_moving_pass_highlighted(
 
     let mut root_set = BTreeSet::new();
     for &(person, _) in person_moving {
-        root_set.insert(outermost_holder(&world.objects, person));
+        root_set.insert(moving_owner_root(&world.objects, person));
     }
     for &id in &all_held {
-        root_set.insert(outermost_holder(&world.objects, id));
+        root_set.insert(moving_owner_root(&world.objects, id));
     }
     let mut roots: Vec<u16> = root_set.into_iter().collect();
     roots.sort_by_key(|&root| moving_root_key(camera, &world.objects, root));
@@ -713,6 +795,8 @@ pub fn draw_moving_pass_highlighted(
     #[allow(clippy::too_many_arguments)]
     fn visit_node(
         node: u16,
+        root: u16,
+        under_visible_person: bool,
         world: &World,
         lot: &Lot,
         assets: &mut Assets,
@@ -721,7 +805,7 @@ pub fn draw_moving_pass_highlighted(
         options: RenderOptions,
         all_held: &BTreeSet<u16>,
         person_attach: &BTreeMap<u16, PersonAttach>,
-        fallback_attach: &BTreeMap<u16, PersonAttach>,
+        effective_attach: &BTreeMap<u16, PersonAttach>,
         container_children: &BTreeMap<u16, Vec<(i16, u16)>>,
         highlights: &Highlights,
         canvas: &mut Canvas,
@@ -738,82 +822,123 @@ pub fn draw_moving_pass_highlighted(
             return;
         };
         if obj.person.is_some() {
-            if let Some(&attach) = person_attach.get(&node) {
-                let drawn = draw_held_by_highlighted(
-                    world, lot, assets, camera, options, node, attach, drawn_all, highlights,
-                    canvas,
-                );
-                held_by_people.extend(&drawn);
-                drawn_all.extend(drawn);
-                if let Some(headline) = headline_for(node)
-                    && let Some(rect) = draw_person_headline(
-                        world, lot, assets, camera, viewport, node, attach, &headline, canvas,
-                    )
-                {
-                    on_headline_rect(rect);
+            // Native `cXPerson::Draw2D` (`0x459dbb`, `0x459dc2`): a hidden
+            // person returns immediately without drawing slots or headlines.
+            if obj.data.get(HIDDEN).is_some_and(|&w| w != 0) {
+                for entry in obj.slots.iter().skip(1) {
+                    if let Ok(child) = u16::try_from(entry.object)
+                        && child != 0
+                        && child != node
+                    {
+                        mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
+                    }
                 }
-            } else {
-                let mut person_held = held_by(world, node);
-                person_held.retain(|id| all_held.contains(id) && !drawn_all.contains(id));
-                if !person_held.is_empty() {
-                    drawn_all.extend(&person_held);
-                    draw_set(
-                        world,
-                        lot,
-                        assets,
-                        camera,
-                        options,
-                        fallback_attach,
-                        person_held,
-                        highlights,
-                        canvas,
-                    );
-                }
+                return;
             }
-            // If a person carries another person in a slot, still recurse so
-            // the carried person's Draw2D runs in slot order.
-            for entry in obj.slots.iter().skip(1) {
-                if let Ok(child) = u16::try_from(entry.object)
+
+            let is_visible = person_attach.contains_key(&node);
+            let active_attach = effective_attach.get(&node).copied();
+            let claimed_elsewhere = |child: u16| {
+                let other = world
+                    .objects
+                    .get(&child)
+                    .and_then(|o| u16::try_from(o.data.get(CONTAINER).copied()?).ok());
+                other.is_some_and(|c| {
+                    c != node
+                        && world.objects.get(&c).is_some_and(|co| {
+                            co.person.is_some()
+                                && co
+                                    .slots
+                                    .iter()
+                                    .skip(1)
+                                    .any(|s| u16::try_from(s.object).ok() == Some(child))
+                        })
+                })
+            };
+
+            // Mark non-drawn slots (slot 1 and slots > 4) so the fallback pass
+            // never redraws objects skipped by `0x459dc0`..`0x45a047`.
+            for (slot, entry) in obj.slots.iter().skip(1).enumerate() {
+                if !draws_slot(slot)
+                    && let Ok(child) = u16::try_from(entry.object)
                     && child != 0
                     && child != node
-                    && world
-                        .objects
-                        .get(&child)
-                        .is_some_and(|c| c.person.is_some())
+                    && !claimed_elsewhere(child)
                 {
-                    visit_node(
-                        child,
-                        world,
-                        lot,
-                        assets,
-                        camera,
-                        viewport,
-                        options,
-                        all_held,
-                        person_attach,
-                        fallback_attach,
-                        container_children,
-                        highlights,
-                        canvas,
-                        headline_for,
-                        on_headline_rect,
-                        held_by_people,
-                        drawn_all,
-                        visited,
-                    );
+                    mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
                 }
+            }
+
+            // Native `cXPerson::Draw2D` slot order (`0x459e25`..`0x45a047`):
+            // slots 0, 2, 3, and 4 draw BEFORE the person's headline.
+            for slot in [0usize, 2, 3, 4] {
+                let Some(entry) = obj.slots.get(slot + 1) else {
+                    continue;
+                };
+                let Ok(child) = u16::try_from(entry.object) else {
+                    continue;
+                };
+                if child == 0
+                    || child == node
+                    || !world.objects.contains_key(&child)
+                    || claimed_elsewhere(child)
+                    || moving_owner_root(&world.objects, child) != root
+                {
+                    continue;
+                }
+                // Unbound attach point skips the slot and its subtree
+                // (`0x459e2c`, `0x591874`).
+                if active_attach.is_some_and(|a| a.for_slot(slot).is_none()) {
+                    mark_skipped_subtree(&world.objects, child, root, drawn_all, visited);
+                    continue;
+                }
+                visit_node(
+                    child,
+                    root,
+                    under_visible_person || is_visible,
+                    world,
+                    lot,
+                    assets,
+                    camera,
+                    viewport,
+                    options,
+                    all_held,
+                    person_attach,
+                    effective_attach,
+                    container_children,
+                    highlights,
+                    canvas,
+                    headline_for,
+                    on_headline_rect,
+                    held_by_people,
+                    drawn_all,
+                    visited,
+                );
+            }
+
+            // Headline draws after slots 0, 2, 3, 4 (`0x45a07b`..`0x45a100`).
+            if let Some(&attach) = person_attach.get(&node)
+                && let Some(headline) = headline_for(node)
+                && let Some(rect) = draw_person_headline(
+                    world, lot, assets, camera, viewport, node, attach, &headline, canvas,
+                )
+            {
+                on_headline_rect(rect);
             }
             return;
         }
 
         if all_held.contains(&node) && drawn_all.insert(node) {
+            if under_visible_person {
+                held_by_people.insert(node);
+            }
             draw_set(
                 world,
                 lot,
                 assets,
                 camera,
                 options,
-                fallback_attach,
+                effective_attach,
                 BTreeSet::from([node]),
                 highlights,
                 canvas,
@@ -821,13 +946,16 @@ pub fn draw_moving_pass_highlighted(
         }
 
         // Walk the non-person holder's slots in native 0x437c56 slot order,
-        // followed by any container-linked children absent from `slots`.
+        // followed by any container-linked children absent from `slots`. Only
+        // descend into children owned by `root` so stale slot entries on an
+        // earlier holder cannot claim a person or object belonging elsewhere.
         let mut children = Vec::new();
         for entry in obj.slots.iter().skip(1) {
             if let Ok(child) = u16::try_from(entry.object)
                 && child != 0
                 && child != node
                 && world.objects.contains_key(&child)
+                && moving_owner_root(&world.objects, child) == root
                 && !children.contains(&child)
             {
                 children.push(child);
@@ -835,7 +963,7 @@ pub fn draw_moving_pass_highlighted(
         }
         if let Some(extra) = container_children.get(&node) {
             for &(_, child) in extra {
-                if !children.contains(&child) {
+                if moving_owner_root(&world.objects, child) == root && !children.contains(&child) {
                     children.push(child);
                 }
             }
@@ -843,6 +971,8 @@ pub fn draw_moving_pass_highlighted(
         for child in children {
             visit_node(
                 child,
+                root,
+                under_visible_person,
                 world,
                 lot,
                 assets,
@@ -851,7 +981,7 @@ pub fn draw_moving_pass_highlighted(
                 options,
                 all_held,
                 person_attach,
-                fallback_attach,
+                effective_attach,
                 container_children,
                 highlights,
                 canvas,
@@ -867,6 +997,8 @@ pub fn draw_moving_pass_highlighted(
     for root in roots {
         visit_node(
             root,
+            root,
+            false,
             world,
             lot,
             assets,
@@ -875,7 +1007,7 @@ pub fn draw_moving_pass_highlighted(
             options,
             &all_held,
             &person_attach,
-            fallback_attach,
+            &effective_attach,
             &container_children,
             highlights,
             canvas,
@@ -888,21 +1020,31 @@ pub fn draw_moving_pass_highlighted(
     }
 
     // Safety net for any visible person or held object whose container/slot
-    // links were inconsistent and unreachable from its outermost holder.
-    for &(person, attach) in person_moving {
-        if visited.insert(person) {
-            let drawn = draw_held_by_highlighted(
-                world, lot, assets, camera, options, person, attach, &drawn_all, highlights, canvas,
+    // links were inconsistent and unreachable from its owning root.
+    for &(person, _) in person_moving {
+        if !visited.contains(&person) {
+            visit_node(
+                person,
+                moving_owner_root(&world.objects, person),
+                false,
+                world,
+                lot,
+                assets,
+                camera,
+                viewport,
+                options,
+                &all_held,
+                &person_attach,
+                &effective_attach,
+                &container_children,
+                highlights,
+                canvas,
+                &mut headline_for,
+                &mut on_headline_rect,
+                &mut held_by_people,
+                &mut drawn_all,
+                &mut visited,
             );
-            held_by_people.extend(&drawn);
-            drawn_all.extend(drawn);
-            if let Some(headline) = headline_for(person)
-                && let Some(rect) = draw_person_headline(
-                    world, lot, assets, camera, viewport, person, attach, &headline, canvas,
-                )
-            {
-                on_headline_rect(rect);
-            }
         }
     }
     let remaining: BTreeSet<u16> = all_held.difference(&drawn_all).copied().collect();
@@ -913,7 +1055,7 @@ pub fn draw_moving_pass_highlighted(
             assets,
             camera,
             options,
-            fallback_attach,
+            &effective_attach,
             remaining,
             highlights,
             canvas,
@@ -9193,10 +9335,14 @@ mod tests {
 
             let mut assets = Assets::synthetic_for_tests();
             let dir = view_direction(0, &camera);
-            for (guid, sprite_id, rgb) in [
-                (GUID_CARRIED, 1, [220, 40, 40]),
-                (GUID_BENCH, 2, [40, 220, 40]),
-                (GUID_SEATED_CARRIED, 3, [40, 40, 220]),
+            // Offset `22` by `+2` px horizontally so `px` tests `11` vs `20`
+            // directly (proving the bench sprite actually draws and interleaves
+            // with `11`), while `px + 2` tests `20` vs `22` (proving `bench`
+            // draws before its seated person's carried sprite `22`).
+            for (guid, sprite_id, rgb, offset_x) in [
+                (GUID_CARRIED, 1, [220, 40, 40], 0),
+                (GUID_BENCH, 2, [40, 220, 40], 0),
+                (GUID_SEATED_CARRIED, 3, [40, 40, 220], 2),
             ] {
                 assets.insert_test_object(
                     guid,
@@ -9211,7 +9357,7 @@ mod tests {
                             depth: None,
                         },
                         sprite: sprite_id,
-                        offset: [0, 0],
+                        offset: [offset_x, 0],
                         flip: false,
                         luminous: true,
                         legacy_no_depth: true,
@@ -9242,23 +9388,262 @@ mod tests {
             assert_eq!(held_drawn, BTreeSet::from([11, 22]));
             let px = (target[0] + OBJECT_COLUMN) as usize;
             let py = (target[1] - 1) as usize;
-            let rgb = crate::canvas::unpack_rgb(canvas.color[py * canvas.width + px]);
-            let top_id = canvas.id_at(px as i32, py as i32);
-            (headline_order, rgb, top_id)
+            let pair_rgb = crate::canvas::unpack_rgb(canvas.color[py * canvas.width + px]);
+            let pair_id = canvas.id_at(px as i32, py as i32);
+            let triple_rgb = crate::canvas::unpack_rgb(canvas.color[py * canvas.width + px + 2]);
+            let triple_id = canvas.id_at((px + 2) as i32, py as i32);
+            (headline_order, pair_rgb, pair_id, triple_rgb, triple_id)
         };
 
         // Rotation 0: person 10 `(10, 10)` is farther than bench 20 `(11, 10)`,
-        // so order is `10(11)` -> `20` -> `21(22)`. Topmost sprite is `22` (blue).
-        let (order0, rgb0, top0) = run_rotation(0);
+        // so order is `10(11)` -> `20` -> `21(22)`.
+        // At `px` (`11` vs `20`), bench `20` (green) wins; at `px + 2`, `22` (blue) wins.
+        let (order0, pair_rgb0, pair_id0, triple_rgb0, triple_id0) = run_rotation(0);
         assert_eq!(order0, vec![10, 21]);
-        assert_eq!(rgb0, [40, 40, 220]);
-        assert_eq!(top0, Some(22));
+        assert_eq!(pair_rgb0, [40, 220, 40]);
+        assert_eq!(pair_id0, Some(20));
+        assert_eq!(triple_rgb0, [40, 40, 220]);
+        assert_eq!(triple_id0, Some(22));
 
         // Rotation 2: bench 20 `(11, 10)` is farther than person 10 `(10, 10)`,
-        // so order reverses to `20` -> `21(22)` -> `10(11)`. Topmost sprite is `11` (red).
-        let (order2, rgb2, top2) = run_rotation(2);
+        // so order reverses to `20` -> `21(22)` -> `10(11)`.
+        // At both `px` and `px + 2`, `11` (red) wins.
+        let (order2, pair_rgb2, pair_id2, triple_rgb2, triple_id2) = run_rotation(2);
         assert_eq!(order2, vec![21, 10]);
-        assert_eq!(rgb2, [220, 40, 40]);
-        assert_eq!(top2, Some(11));
+        assert_eq!(pair_rgb2, [220, 40, 40]);
+        assert_eq!(pair_id2, Some(11));
+        assert_eq!(triple_rgb2, [220, 40, 40]);
+        assert_eq!(triple_id2, Some(11));
+    }
+
+    #[test]
+    fn draw_moving_pass_respects_person_slot_order_nested_people_hidden_parent_and_stale_slots() {
+        use sims_formats::saved_objects::Slot;
+
+        const GUID_CARRIER: u32 = 0x3344_0010;
+        const GUID_HIDDEN_ITEM: u32 = 0x3344_0011;
+        const GUID_HOLDER: u32 = 0x3344_0012;
+
+        let lot = flat_lot(0);
+        let pos_far = [10 * 16 + 8, 10 * 16 + 8, 1];
+        let pos_mid = [11 * 16 + 8, 10 * 16 + 8, 1];
+        let pos_near = [12 * 16 + 8, 10 * 16 + 8, 1];
+
+        let mut world = World::empty();
+
+        // 1. Nested `parent(10) -> slot 0 carrier(11) -> slot 0 nested_person(12)`
+        //    plus a skipped slot-1 person(13) that must not run under parent(10)'s
+        //    slot walk (`0x459dc0..0x45a047` skips slot 1).
+        let mut parent = person_object(10, pos_far);
+        parent.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 11,
+            }, // script slot 0
+            Slot {
+                unknown: 0,
+                object: 13,
+            }, // script slot 1 (skipped by 0x459dc0)
+        ];
+        world.objects.insert(10, parent);
+
+        let mut carrier = object(
+            11,
+            GUID_CARRIER,
+            pos_far,
+            &[
+                (CONTAINER, 10),
+                (CONTAINER_SLOT, 0),
+                (LINK_SLOT, 1),
+                (BEFORE, 10),
+            ],
+        );
+        carrier.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 12,
+            },
+        ];
+        world.objects.insert(11, carrier);
+
+        let mut nested = person_object(12, pos_far);
+        nested.data[CONTAINER] = 11;
+        nested.data[CONTAINER_SLOT] = 0;
+        nested.data[LINK_SLOT] = 1;
+        nested.data[BEFORE] = 11;
+        world.objects.insert(12, nested);
+
+        let mut slot1_item = object(
+            13,
+            GUID_HIDDEN_ITEM,
+            pos_far,
+            &[
+                (CONTAINER, 10),
+                (CONTAINER_SLOT, 1),
+                (LINK_SLOT, 2),
+                (BEFORE, 10),
+            ],
+        );
+        slot1_item.slots = vec![Slot {
+            unknown: 0,
+            object: 0,
+        }];
+        world.objects.insert(13, slot1_item);
+
+        // 2. Hidden person `20` holding `21` in slot 0: must return early
+        //    (`0x459dbb`) without drawing `21` or calling `headline_for(20)`.
+        let mut hidden_p = person_object(20, pos_mid);
+        hidden_p.data[HIDDEN] = 1;
+        hidden_p.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 21,
+            },
+        ];
+        world.objects.insert(20, hidden_p);
+        world.objects.insert(
+            21,
+            object(
+                21,
+                GUID_HIDDEN_ITEM,
+                pos_mid,
+                &[
+                    (CONTAINER, 20),
+                    (CONTAINER_SLOT, 0),
+                    (LINK_SLOT, 1),
+                    (BEFORE, 20),
+                ],
+            ),
+        );
+
+        // 3. Conflicting stale slot: earlier holder `30` (`pos_far`) has a
+        //    stale slot entry for person `41`, whose link words actually name
+        //    later holder `40` (`pos_near`). `30` must NOT steal `41`.
+        let mut holder_a = object(30, GUID_HOLDER, pos_far, &[]);
+        holder_a.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 41,
+            }, // stale slot entry
+        ];
+        world.objects.insert(30, holder_a);
+
+        let mut holder_b = object(40, GUID_HOLDER, pos_near, &[]);
+        holder_b.slots = vec![
+            Slot {
+                unknown: 0,
+                object: 0,
+            },
+            Slot {
+                unknown: 0,
+                object: 41,
+            },
+        ];
+        world.objects.insert(40, holder_b);
+
+        let mut p_claimed = person_object(41, pos_near);
+        p_claimed.data[CONTAINER] = 40;
+        p_claimed.data[CONTAINER_SLOT] = 0;
+        p_claimed.data[LINK_SLOT] = 1;
+        p_claimed.data[BEFORE] = 40;
+        world.objects.insert(41, p_claimed);
+
+        let base_cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::Focus::default(),
+        };
+        let screen0 = object_screen(&base_cam, &lot, pos_far);
+        let camera = Camera {
+            origin: [48 - screen0[0], 48 - screen0[1]],
+            ..base_cam
+        };
+        let attach = PersonAttach {
+            palm: Some([pos_far[0] as f32, pos_far[1] as f32, 0.0]),
+            head_top: Some([pos_far[0] as f32, pos_far[1] as f32, 8.0]),
+            pelvis: None,
+        };
+        let person_moving = vec![(10, attach), (12, attach), (20, attach), (41, attach)];
+        let fallback = BTreeMap::from([(10, attach), (12, attach), (20, attach), (41, attach)]);
+
+        let mut assets = Assets::synthetic_for_tests();
+        let dir = view_direction(0, &camera);
+        for (guid, sprite_id, rgb) in [
+            (GUID_CARRIER, 10, [200, 120, 40]),
+            (GUID_HIDDEN_ITEM, 11, [240, 20, 240]),
+            (GUID_HOLDER, 12, [40, 200, 120]),
+        ] {
+            assets.insert_test_object(
+                guid,
+                100,
+                dir,
+                Zoom::Near,
+                vec![crate::assets::Part {
+                    image: crate::canvas::Image {
+                        width: 4,
+                        height: 4,
+                        rgba: [rgb[0], rgb[1], rgb[2], 255].repeat(16),
+                        depth: None,
+                    },
+                    sprite: sprite_id,
+                    offset: [0, 0],
+                    flip: false,
+                    luminous: true,
+                    legacy_no_depth: true,
+                    object: [0.0; 3],
+                }],
+            );
+        }
+
+        let mut canvas = Canvas::new(96, 96, [0, 0, 0]);
+        let mut headline_order = Vec::new();
+        let held_drawn = draw_moving_pass_highlighted(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (96, 96),
+            RenderOptions::default(),
+            &person_moving,
+            &fallback,
+            &NO_HIGHLIGHTS,
+            &mut canvas,
+            |person| {
+                headline_order.push(person);
+                None
+            },
+            |_| {},
+        );
+
+        // Nested person `12` inside `10 -> 11 -> 12` draws BEFORE parent `10`'s
+        // headline; hidden `20` never runs; `41` runs under later holder `40`
+        // (after `10`), NOT stolen by earlier stale holder `30`.
+        assert_eq!(headline_order, vec![12, 10, 41]);
+        assert!(held_drawn.contains(&11));
+        assert!(!held_drawn.contains(&13), "slot 1 must be skipped");
+        assert!(canvas.drawn(13).is_none(), "slot 1 item must not draw");
+        assert!(
+            canvas.drawn(21).is_none(),
+            "hidden person's slot 0 item must not draw"
+        );
     }
 }

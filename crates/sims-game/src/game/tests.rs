@@ -5522,11 +5522,150 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
     );
     // In full-view redraws (`0x4a8de6`), censor averages and writes over the
     // canvas after moving 2D sprites (`0x4a94ab` -> `0x4a8e6c`), producing
-    // distinct mosaic pixels wherever the held sprite sits behind/at the censor
-    // plane or borders translucent pixels.
+    // distinct mosaic pixels inside the held-sprite overlap region.
     assert!(
-        full_vs_dirty_diffs > 0 || censored_and_held_full.color != censored_and_held_dirty.color,
-        "full-view (`0x4a8de6`) and dirty-rect (`0x4b3489`) censor orders must produce distinct pixels where a held sprite overlaps a censored Sim"
+        full_vs_dirty_diffs > 0,
+        "full-view (`0x4a8de6`) and dirty-rect (`0x4b3489`) censor orders must produce distinct pixels inside the held-sprite overlap region"
+    );
+}
+
+#[test]
+fn full_view_censor_depth_merge_preserves_foreground_and_equal_depth_moving_sprites() {
+    use super::drawing::merge_full_view_censor_depth;
+    use sims_render::{Camera, Canvas, Censored, Walls, Zoom, pack_rgb, unpack_rgb};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    let lot = &game.lot_shape;
+    let pos = [10 * 16 + 8, 10 * 16 + 8, 1];
+    let base_cam = Camera {
+        zoom: Zoom::Near,
+        rotation: 0,
+        level: 1,
+        origin: [0, 0],
+        walls: Walls::Up,
+        focus: sims_render::Focus::default(),
+    };
+    let screen0 = sims_render::object_screen(&base_cam, lot, pos);
+    let camera = Camera {
+        origin: [32 - screen0[0], 32 - screen0[1]],
+        ..base_cam
+    };
+    let w = 64usize;
+    let h = 64usize;
+    let n = w * h;
+
+    // Static lot sits far behind the Sim (`EMPTY_DEPTH - 10`).
+    let far_lot = sims_render::EMPTY_DEPTH - 10;
+    let lot_depth = vec![far_lot; n];
+
+    // At tile (10, 10) near zoom, the Sim's censor plane depth sits well inside
+    // `(100, far_lot - 20)`, so `fg_depth = 10` is guaranteed in front of the
+    // censor plane (`<= plane_depth`) and `bg_depth = far_lot - 5` is strictly
+    // behind (`> plane_depth`).
+    let cy = 32usize;
+    let fg_depth = 10u16;
+    let bg_depth = far_lot - 5;
+
+    let idx_untouched = cy * w + 32; // untouched 3D person pixel
+    let idx_fg_closer = cy * w + 33; // strictly-closer moving sprite (`after < before`)
+    let idx_fg_equal = cy * w + 34; // equal-depth moving sprite (`after == before`, `id` changed)
+    let idx_bg_sprite = cy * w + 35; // moving sprite behind censor plane
+
+    let mut pre_depth = lot_depth.clone();
+    pre_depth[idx_untouched] = fg_depth;
+    pre_depth[idx_fg_closer] = fg_depth + 50;
+    pre_depth[idx_fg_equal] = fg_depth;
+    pre_depth[idx_bg_sprite] = far_lot;
+
+    let mut pre_ids = vec![sims_render::ID_NONE; n];
+    pre_ids[idx_untouched] = 10; // 3D person ID
+    pre_ids[idx_fg_closer] = 10;
+    pre_ids[idx_fg_equal] = 10;
+
+    let person_px = pack_rgb([10, 20, 30]);
+    let fg_closer_px = pack_rgb([240, 20, 20]);
+    let fg_equal_px = pack_rgb([20, 240, 20]);
+    let bg_sprite_px = pack_rgb([20, 20, 240]);
+
+    let pre_color = vec![person_px; n];
+
+    let mut post_depth = pre_depth.clone();
+    post_depth[idx_fg_closer] = fg_depth;
+    post_depth[idx_fg_equal] = fg_depth; // equal to `pre_depth`!
+    post_depth[idx_bg_sprite] = bg_depth;
+
+    let mut post_ids = pre_ids.clone();
+    post_ids[idx_fg_closer] = 200; // moving sprite ID
+    post_ids[idx_fg_equal] = 201; // moving sprite ID overwrote 3D person at equal depth
+    post_ids[idx_bg_sprite] = 202;
+
+    let mut post_color = pre_color.clone();
+    post_color[idx_fg_closer] = fg_closer_px;
+    post_color[idx_fg_equal] = fg_equal_px;
+    post_color[idx_bg_sprite] = bg_sprite_px;
+
+    let merged = merge_full_view_censor_depth(
+        &lot_depth,
+        &pre_depth,
+        &pre_ids,
+        &pre_color,
+        &post_depth,
+        &post_ids,
+        &post_color,
+    );
+    assert_eq!(
+        merged[idx_untouched], far_lot,
+        "untouched 3D person pixel must stay at static lot depth so censor mosaics it"
+    );
+    assert_eq!(
+        merged[idx_fg_closer], fg_depth,
+        "strictly-closer moving sprite must update censor depth"
+    );
+    assert_eq!(
+        merged[idx_fg_equal], fg_depth,
+        "equal-depth moving sprite write over 3D person must update censor depth"
+    );
+    assert_eq!(
+        merged[idx_bg_sprite], bg_depth,
+        "background moving sprite must record its sprite depth"
+    );
+
+    let mut canvas = Canvas::new(w, h, [0, 0, 0]);
+    canvas.color.clone_from(&post_color);
+    canvas.depth.clone_from(&post_depth);
+    let censored = [Censored {
+        id: 10,
+        bounds: Some([28.0, 28.0, 40.0, 40.0]),
+        position: [pos[0] as f32, pos[1] as f32, 0.0],
+        level: 1,
+    }];
+    let mut rects = Vec::new();
+    sims_render::draw_censor(
+        lot,
+        &camera,
+        (w as u32, h as u32),
+        &censored,
+        &merged,
+        || 8, // zero noise (`(8 & 15) - 8 == 0`)
+        &mut canvas,
+        &mut rects,
+    );
+
+    assert_eq!(
+        unpack_rgb(canvas.color[idx_fg_closer]),
+        unpack_rgb(fg_closer_px),
+        "strictly-closer foreground moving sprite must remain unmosaicked"
+    );
+    assert_eq!(
+        unpack_rgb(canvas.color[idx_fg_equal]),
+        unpack_rgb(fg_equal_px),
+        "equal-depth foreground moving sprite must remain unmosaicked"
+    );
+    assert_ne!(
+        unpack_rgb(canvas.color[idx_bg_sprite]),
+        unpack_rgb(bg_sprite_px),
+        "moving sprite strictly behind the censor plane must be averaged into the mosaic"
     );
 }
 

@@ -428,7 +428,7 @@ impl Game {
             // (`0x4a9458` -> `0x4ab56d`), recording each visible Sim's attach
             // points so the moving 2D sprite pass (`0x4aa1d7`) can walk one
             // unified view-tile-sorted root list (`0x440397` -> `0x440489` ->
-            // `0x44054c`) for person-held slot objects (`0x459e45`..`0x45a027`),
+            // `0x44054c`) for person-held slot objects (`0x459e25`..`0x45a047`),
             // active headlines (`0x45a07b`..`0x45a100`), and non-person holders
             // (benches/chairs). Censor ordering follows the active 1.91 path:
             // dirty-rect redraws (`0x4b3489`) censor before `0x4aa1d7`
@@ -497,10 +497,18 @@ impl Game {
             // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
             // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
             // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
-            // while moving 2D sprites do, build the censor depth buffer from
-            // `lot_depth` updated wherever the moving 2D pass wrote closer Z.
+            // while moving 2D sprites do (accepting `<=` ties), snapshot the
+            // pre-moving depth/ids/color when a Sim is censored so both
+            // strictly-closer and equal-depth moving sprite writes update
+            // `full_view_censor_depth`.
             let will_censor = !self.open_pack_mode && self.people.has_censored();
-            let pre_moving_depth = will_censor.then(|| self.canvas.depth.clone());
+            let pre_moving = will_censor.then(|| {
+                (
+                    self.canvas.depth.clone(),
+                    self.canvas.id_slice().to_vec(),
+                    self.canvas.color.clone(),
+                )
+            });
             let held_by_people = sims_render::draw_moving_pass_highlighted(
                 world,
                 draw_shape,
@@ -515,17 +523,16 @@ impl Game {
                 |person| self.hud.person_headline_for_draw(person, headline_selected),
                 |rect| headline_rects.push(rect),
             );
-            if let Some(pre_moving_depth) = pre_moving_depth {
-                let mut full_view_censor_depth = lot_depth.to_vec();
-                for ((dst, &after), &before) in full_view_censor_depth
-                    .iter_mut()
-                    .zip(self.canvas.depth.iter())
-                    .zip(pre_moving_depth.iter())
-                {
-                    if after < before {
-                        *dst = after.min(*dst);
-                    }
-                }
+            if let Some((pre_depth, pre_ids, pre_color)) = pre_moving {
+                let full_view_censor_depth = merge_full_view_censor_depth(
+                    lot_depth,
+                    &pre_depth,
+                    &pre_ids,
+                    &pre_color,
+                    &self.canvas.depth,
+                    self.canvas.id_slice(),
+                    &self.canvas.color,
+                );
                 self.people.draw_censor(
                     world,
                     draw_shape,
@@ -939,6 +946,41 @@ impl Game {
         self.lot.set_view_rotation(self.view.camera.rotation);
         self.sync_view_centre();
     }
+}
+
+/// Builds the depth buffer read by full-view censoring (`0x4a8e6c` -> `0x4ac707`
+/// -> `0x4ac301`): starts from static `lot_depth` (because 1.91's 3D people do
+/// not write `[0x6f0c20]`) and updates each pixel where the moving 2D sprite
+/// pass (`0x4a94ab` -> `0x4aa1d7`) wrote a pixel, including equal-depth `<=`
+/// sprite writes over an already-composited 3D person pixel.
+pub(super) fn merge_full_view_censor_depth(
+    lot_depth: &[u16],
+    pre_depth: &[u16],
+    pre_ids: &[u16],
+    pre_color: &[u32],
+    post_depth: &[u16],
+    post_ids: &[u16],
+    post_color: &[u32],
+) -> Vec<u16> {
+    let mut merged = lot_depth.to_vec();
+    let len = merged
+        .len()
+        .min(pre_depth.len())
+        .min(pre_ids.len())
+        .min(pre_color.len())
+        .min(post_depth.len())
+        .min(post_ids.len())
+        .min(post_color.len());
+    for i in 0..len {
+        let before = pre_depth[i];
+        let after = post_depth[i];
+        let wrote_moving = after < before
+            || (after == before && (post_ids[i] != pre_ids[i] || post_color[i] != pre_color[i]));
+        if wrote_moving {
+            merged[i] = after.min(merged[i]);
+        }
+    }
+    merged
 }
 
 /// The Options panel's Terrain Detail as the grass's ([`sims_render::TerrainDetail`]):

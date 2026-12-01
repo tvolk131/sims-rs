@@ -8295,7 +8295,9 @@ mod tests {
         // Synthetic font mirroring `variablesans_16` (`0x532c08..0x532c4a` +
         // `0x5e3f3c..0x5e4017`): `line_height = 24` while `'A'` and `'B'` have
         // `height = 18`, `bearing_y = 5` (so `text_box_y` shifts the grade up
-        // by 2 px relative to naive `(panel.height - line_height) / 2`).
+        // by 2 px relative to naive `(panel.height - line_height) / 2`), and
+        // `bearing_x = 12` on `'g'` yields `width_extra = 4` (`12 / 3`) so
+        // `box_width("B") != width("B")` shifts horizontal centering by 2 px.
         let glyphs = vec![
             sims_formats::ffn::Glyph {
                 code: u16::from(b'A'),
@@ -8324,7 +8326,7 @@ mod tests {
                 atlas_x: 0,
                 atlas_y: 0,
                 first_bearing: 0,
-                bearing_x: 0,
+                bearing_x: 12,
                 bearing_y: 0,
             },
         ];
@@ -8349,10 +8351,18 @@ mod tests {
         // `'A'`-box centering (`cTSWinButton::Draw`, `0x5e3f3c..0x5e4017`) shifts
         // `expected_draw_y` upward by 2 px (`(24 - 18) / 2 - 5 == -2`).
         assert_eq!(expected_draw_y, button_y - 2);
+        // `box_width` includes `width_extra = 4`, shifting x left by 2 px
+        // relative to `font.width("B")`.
+        assert_eq!(font_ref.box_width("B"), font_ref.width("B") + 4);
         let expected_top = expected_draw_y + 5;
         let expected_x = (rect.width - font_ref.box_width("B")) / 2;
+        let naive_x = (rect.width - font_ref.width("B")) / 2;
+        assert_eq!(expected_x, naive_x - 2);
+        assert_eq!(frame.pixel(expected_x - 1, expected_top), Some([0; 3]));
         assert_eq!(frame.pixel(expected_x, expected_top - 1), Some([0; 3]));
         assert_eq!(frame.pixel(expected_x, expected_top), Some(LABEL));
+        assert_eq!(frame.pixel(expected_x + 9, expected_top), Some(LABEL));
+        assert_eq!(frame.pixel(expected_x + 10, expected_top), Some([0; 3]));
         assert_eq!(frame.pixel(expected_x, expected_top + 17), Some(LABEL));
         assert_eq!(frame.pixel(expected_x, expected_top + 18), Some([0; 3]));
     }
