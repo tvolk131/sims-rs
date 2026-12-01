@@ -1021,10 +1021,18 @@ impl NeighborhoodShell {
                     .map(|n| n.person_data.as_slice())
                     .unwrap_or_default();
                 let age = pdata.get(58).copied().unwrap_or(27);
-                let is_pet =
-                    sims_ui::household::PetKind::from_kind(pdata.get(65).copied().unwrap_or(0))
-                        .is_some();
-                let is_child = !is_pet && age < 18;
+                let species = match sims_ui::household::PetKind::from_kind(
+                    pdata.get(65).copied().unwrap_or(0),
+                ) {
+                    Some(sims_ui::household::PetKind::Dog) => {
+                        crate::html_export::MemberSpecies::Dog
+                    }
+                    Some(sims_ui::household::PetKind::Cat) => {
+                        crate::html_export::MemberSpecies::Cat
+                    }
+                    None => crate::html_export::MemberSpecies::Human,
+                };
+                let is_child = !species.is_pet() && age < 18;
                 const SKILL_NAMES: [&str; 6] = [
                     "Cooking",
                     "Mechanical",
@@ -1053,7 +1061,7 @@ impl NeighborhoodShell {
                     name,
                     bio,
                     is_child,
-                    is_pet,
+                    species,
                     skills,
                     personality,
                 }
@@ -1159,10 +1167,18 @@ impl NeighborhoodShell {
                     let age = pdata.get(58).copied().unwrap_or(27);
                     // Species comes from person word 65 (`0x51d5d3..0x51d5e7`),
                     // bit 1 = dog, bit 2 = cat.
-                    let is_pet =
-                        sims_ui::household::PetKind::from_kind(pdata.get(65).copied().unwrap_or(0))
-                            .is_some();
-                    let is_child = !is_pet && age < 18;
+                    let species = match sims_ui::household::PetKind::from_kind(
+                        pdata.get(65).copied().unwrap_or(0),
+                    ) {
+                        Some(sims_ui::household::PetKind::Dog) => {
+                            crate::html_export::MemberSpecies::Dog
+                        }
+                        Some(sims_ui::household::PetKind::Cat) => {
+                            crate::html_export::MemberSpecies::Cat
+                        }
+                        None => crate::html_export::MemberSpecies::Human,
+                    };
+                    let is_child = !species.is_pet() && age < 18;
                     const SKILL_NAMES: [&str; 6] = [
                         "Cooking",
                         "Mechanical",
@@ -1191,7 +1207,7 @@ impl NeighborhoodShell {
                         name,
                         bio,
                         is_child,
-                        is_pet,
+                        species,
                         skills,
                         personality,
                     });

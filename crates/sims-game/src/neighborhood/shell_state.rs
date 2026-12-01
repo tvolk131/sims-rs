@@ -478,6 +478,13 @@ impl NeighborhoodShell {
         in_action_mode || has_active_filter
     }
 
+    /// Whether a shell-level modal confirmation/notice dialog (`self.dialog`)
+    /// is open directly on `NeighborhoodShell` (distinct from in-lot dialogs
+    /// such as Edit Bio, Help, Book, or Shop).
+    pub fn has_shell_dialog(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub fn has_dialog(&self) -> bool {
         if self.save_manager.is_open()
             || self.album_dialog.is_open()

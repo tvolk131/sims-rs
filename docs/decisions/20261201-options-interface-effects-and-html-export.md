@@ -43,10 +43,10 @@ Crucially, disassembly confirms that **`cWinActionQueueIcon` (`0x4cb190..0x4cb48
 
 `0x4e2e4c` (`ExportFamilyHtml`) and `0x4e30e4` (`ExportNeighborhoodHtml`):
 - Path table `0x415336`: `0x7` = `UserData/`, `0x55` = `Web Pages/`, `0x56` = `Web Templates/`.
-- Skips unoccupied/system/NPC family IDs (`0x4e2efe..0x4e2f48`, `cmp eax, 0xbc2; jl`): `0`, `2000` (`0x7d0`), `3000..=3009` (`0xbb8..0xbc2`), `4000` (`0xfa0`), `5000` (`0x1388`), `5500` (`0x157c`), `6000` (`0x1770`).
-- Occupied families (`house > 0`, `0x4dcaf0`) write `<Family>_<house>_Sim_Lane/` using the corresponding lot template folder (falling back to slot 1) with `familyhome.html`, `house.html`, 1-based `familymember1.html`..`familymemberN.html` (`0x6c848c`), and 1-based `scrapbook1.html` (`0x6c8454`/`0x6c8464`), substituting native `^^^^sims_*^^^^` tokens (`0x6c7e3c..0x6c8bb4`, including `sims_family_cashbalance` at `0x6c8204` and `sims_familymember*` at `0x6c8024`).
-- Houseless families (`house == 0`, `0x4dde45`, `0x4ddf68..0x4ddfe8`) write `<Family>/` from the houseless template folder and omit `house.html`.
-- Neighborhood export (`0x4dd83c`, `0x4db210`) renders `neighborhood.html` and per-family `family{n}.html` from `familyX.html` alongside the self-contained directory `index.html`.
+- Skips unoccupied/system/NPC family IDs (`0x4e2efe..0x4e2f48`, `cmp ecx, 0xbc2; jl`): `0`, `2000` (`0x7d0`), `3000..=3009` (`0xbb8..0xbc2`), `4000` (`0xfa0`), `5000` (`0x1388`), `5500` (`0x157c`), `6000` (`0x1770`).
+- Occupied families (`house > 0`, `0x4dcaf0`) write `<Family>_<house>_Sim_Lane/` using the corresponding lot template folder (falling back to slot 1) with `familyhome.html`, `house.html`, 1-based `familymember1.html`..`familymemberN.html` (generated from input template `familymemberX.html` at `0x6c848c`), and 1-based `scrapbook1.html` (`0x6c8454`/`0x6c8464`), substituting native `^^^^sims_*^^^^` tokens (`0x6c7e3c..0x6c8bb4`, including numeric `sims_house_address`, `sims_family_cashbalance` at `0x6c8204`, lowercase `human`/`dog`/`cat` species, JS-safe scrapbook captions, and `sims_familymember*` at `0x6c8024`).
+- Houseless families (`house == 0`, `0x4dde45`, `0x4ddf68..0x4ddfe8`) write `<Family>/` (disambiguated as `<Family>_<family_id>/` when two houseless households share a sanitized surname) from the houseless template folder and omit `house.html`.
+- Neighborhood export (`0x4dd83c`, `0x4db210`) renders `neighborhood.html`, `addressbook.html`, companion navigation pages, and per-family `family{n}.html` from `familyX.html` (with directory-only `targetURL`) alongside the self-contained directory `index.html`.
 
 ### 3. `Anti-Alias` (`cWinOptions + 0x110`)
 

@@ -3610,7 +3610,7 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Session::Shell(shell) = &self.session
-                    && (shell.travel_dialog_open() || shell.has_dialog())
+                    && (shell.travel_dialog_open() || shell.has_shell_dialog())
                 {
                     return;
                 }
