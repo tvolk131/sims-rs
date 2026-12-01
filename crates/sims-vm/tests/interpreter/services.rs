@@ -3,7 +3,10 @@
 //! career list.
 
 use crate::support::*;
-use sims_sim::{MagicHistory, TypeAttributes};
+use sims_sim::{
+    MagicHistory, NeighborhoodRequest, NeighborhoodRequestKind, NeighborhoodRequestStatus,
+    TypeAttributes, World,
+};
 use std::collections::BTreeMap;
 
 fn generic(fx: &mut Fixture, routine: u8) -> Result<bool, sims_vm::Fault> {
@@ -718,4 +721,112 @@ fn generic_call_12_puts_the_stack_objects_tile_depth_in_temp_0() {
         trap(generic_as_sim(&mut fx, 12, LAMP as i16, 1)),
         sims_vm::TrapKind::Unsupported(m) if m.contains("0x434f58")
     ));
+}
+
+/// The lamp, known to the scheduler, about to run Generic Sims Call
+/// `routine` as its tree 4096 with `subject` in temp 0.
+fn asking(routine: u8, subject: i16) -> Fixture {
+    let mut fx = Fixture::new();
+    fx.add(
+        LAMP_FILE,
+        4096,
+        tree(vec![ins(
+            1,
+            RETURN_TRUE,
+            RETURN_FALSE,
+            [routine, 0, 0, 0, 0, 0, 0, 0],
+        )]),
+    );
+    fx.lamp_mut().registry_word = Some(0x0001_ffff);
+    fx.lamp_mut().temps[0] = subject;
+    fx.lamp_mut().temps[1] = -9;
+    fx.thread(LAMP, 4096, &[]);
+    fx
+}
+
+fn turn(fx: &mut Fixture) -> sims_vm::Status {
+    let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    interpreter
+        .turn(&mut fx.world, LAMP, 100)
+        .unwrap_or_else(|f| panic!("{f}"))
+}
+
+#[test]
+fn generic_call_39_and_40_queue_a_request_and_wait_for_it() {
+    // 0x4512ff: the first run queues (0x451348), marks the frame
+    // (0x45134d) and yields (0x451370); later runs yield until the request
+    // is served.
+    for (routine, kind) in [
+        (39, NeighborhoodRequestKind::Remake),
+        (40, NeighborhoodRequestKind::Promote),
+    ] {
+        let mut fx = asking(routine, 2);
+        assert_eq!(turn(&mut fx), sims_vm::Status::Yielded);
+        assert_eq!(fx.lamp().stack[0].primitive_state, 1);
+        assert_eq!(
+            fx.world.neighborhood_requests,
+            vec![NeighborhoodRequest {
+                object: LAMP,
+                subject: 2,
+                answer: 0,
+                kind,
+                status: NeighborhoodRequestStatus::Pending,
+                age: 0,
+            }]
+        );
+        // Not served: the routine waits and queues nothing more.
+        assert_eq!(turn(&mut fx), sims_vm::Status::Yielded);
+        assert_eq!(fx.world.neighborhood_requests.len(), 1);
+        assert_eq!(fx.lamp().temps[..2], [2, -9]);
+    }
+}
+
+#[test]
+fn generic_call_39_collects_a_done_request_into_temps_0_and_1() {
+    // 0x451378 to 0x451397: temp 0 the subject, temp 1 the answer.
+    let mut fx = asking(39, 2);
+    turn(&mut fx);
+    let request = &mut fx.world.neighborhood_requests[0];
+    (request.status, request.subject, request.answer) = (NeighborhoodRequestStatus::Done, 0, 31);
+    assert_eq!(turn(&mut fx), sims_vm::Status::Returned(true));
+    assert_eq!(fx.lamp().temps[..2], [0, 31]);
+    assert!(fx.world.neighborhood_requests.is_empty());
+}
+
+#[test]
+fn generic_call_40_collects_a_failed_request_with_temp_1_zero() {
+    // 0x45138a to 0x450771: a failed request clears temp 1 and still
+    // takes the true branch. Another object's request is left alone.
+    let mut fx = asking(40, 6);
+    turn(&mut fx);
+    let mut other = fx.world.neighborhood_requests[0].clone();
+    other.object = SIM;
+    other.status = NeighborhoodRequestStatus::Done;
+    fx.world.neighborhood_requests.insert(0, other.clone());
+    let request = &mut fx.world.neighborhood_requests[1];
+    (request.status, request.answer) = (NeighborhoodRequestStatus::Failed, 12);
+    assert_eq!(turn(&mut fx), sims_vm::Status::Returned(true));
+    assert_eq!(fx.lamp().temps[..2], [6, 0]);
+    assert_eq!(fx.world.neighborhood_requests, vec![other]);
+}
+
+#[test]
+fn neighborhood_requests_are_neither_encoded_nor_hashed() {
+    let mut fx = asking(39, 2);
+    let before = fx.world.hash();
+    let mut with_request = fx.world.clone();
+    with_request
+        .neighborhood_requests
+        .push(NeighborhoodRequest {
+            object: LAMP,
+            subject: 2,
+            answer: 0,
+            kind: NeighborhoodRequestKind::Remake,
+            status: NeighborhoodRequestStatus::Pending,
+            age: 0,
+        });
+    assert_eq!(with_request.hash(), before);
+    assert_eq!(with_request.encode(), fx.world.encode());
+    fx.world = World::decode(&with_request.encode()).unwrap();
+    assert!(fx.world.neighborhood_requests.is_empty());
 }

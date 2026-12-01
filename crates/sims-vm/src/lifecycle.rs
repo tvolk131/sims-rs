@@ -3736,6 +3736,106 @@ fn boot_from_base_house(
     })
 }
 
+/// The neighborhood characters a lot save deletes (0x428687,
+/// 0x4287b9..0x428809), as `(record ID, GUID)` in slot order: each record
+/// whose type is a character (registered with kind 1: bits 2 and 3 of the
+/// type's +0xb4 are 1 and 0, 0x4287cf..0x4287de; [`Program::characters`]
+/// or a character made while the game ran) and whose words 61 (the
+/// family, +0xee) and 67 (the home, +0xfa) are both 0.
+///
+/// The deletion (0x426fcd) refuses a character a family lists
+/// (0x42703d..0x427047), and 0x428687 then starts its walk again from the
+/// first record (0x428809), so the original would find the same record
+/// for ever. Such a record is left alone here.
+fn orphan_characters(
+    program: &Program,
+    world: &World,
+    stored: &StoredNeighborhood,
+) -> Vec<(i16, u32)> {
+    let listed: BTreeSet<u32> = stored
+        .families
+        .values()
+        .flat_map(|family| family.members.iter().copied())
+        .collect();
+    orphans_of(&program.characters, world, &listed)
+}
+
+/// [`orphan_characters`] with the stored families' members in `listed`;
+/// the live lot's families count too.
+fn orphans_of(
+    characters: &BTreeSet<u32>,
+    world: &World,
+    listed: &BTreeSet<u32>,
+) -> Vec<(i16, u32)> {
+    let live: BTreeSet<u32> = world
+        .families
+        .iter()
+        .flat_map(|family| family.members.iter().copied())
+        .collect();
+    world
+        .neighbors
+        .slots
+        .iter()
+        .flatten()
+        .filter(|record| {
+            (characters.contains(&record.guid) || world.characters.made.contains_key(&record.guid))
+                && record.data.get(PERSON_FAMILY).copied().unwrap_or(0) == 0
+                && record.data.get(PERSON_HOME).copied().unwrap_or(0) == 0
+                && !listed.contains(&record.guid)
+                && !live.contains(&record.guid)
+        })
+        .map(|record| (record.id, record.guid))
+        .collect()
+}
+
+/// Deletes orphaned character `guid`, record `id`, from `world` as 0x426fcd
+/// does: every person of its type on the lot (0x4408d4, 0x44123f), then
+/// its record (0x4259a2), and the character made while the game ran.
+fn delete_orphan_character(
+    interpreter: &Interpreter<'_>,
+    world: &mut World,
+    id: i16,
+    guid: u32,
+) -> Result<(), LifecycleError> {
+    let people: Vec<u16> = world
+        .objects
+        .iter()
+        .filter(|(_, object)| object.guid == guid && object.person.is_some())
+        .map(|(&object, _)| object)
+        .collect();
+    for person in people {
+        remove_person_cleanly(interpreter, world, person)?;
+    }
+    world.neighbors.remove_record(id);
+    world.characters.made.remove(&guid);
+    Ok(())
+}
+
+/// The loose character files (`Characters/<name>`) whose every definition
+/// is one of `orphans`: the files 0x426fcd deletes (0x46b42a). A file that
+/// also defines another character stays.
+fn orphan_character_files(
+    character_files: &BTreeMap<String, Vec<u8>>,
+    orphans: &[(i16, u32)],
+) -> Vec<String> {
+    let deleted: BTreeSet<u32> = orphans.iter().map(|&(_, guid)| guid).collect();
+    character_files
+        .iter()
+        .filter(|(name, _)| !name.to_ascii_lowercase().ends_with(".far"))
+        .filter_map(|(name, bytes)| {
+            let iff = Iff::parse(bytes.clone()).ok()?;
+            let guids: BTreeSet<u32> = iff
+                .all(b"OBJD")
+                .filter_map(|chunk| {
+                    let raw = iff.data(chunk).get(0x1c..0x20)?;
+                    Some(u32::from_le_bytes(raw.try_into().ok()?))
+                })
+                .collect();
+            (!guids.is_empty() && guids.is_subset(&deleted)).then(|| name.clone())
+        })
+        .collect()
+}
+
 /// Saves `lot` and atomically writes back neighborhood-wide `FAMI`, `NBRS`,
 /// `NGBH`, `TATT`, and runtime-made characters into `store`, following
 /// `Sims.exe` 1.91 `SaveCurrentHouse` (`0x428687`) → `cHouse::Save`
@@ -3965,7 +4065,36 @@ fn save_and_leave_lot_inner(
     let objects_value = saved.world.budget.objects_value;
     let architecture_value = saved.world.budget.architecture_value;
 
-    // 3. Write back neighborhood state (0x428687 → 0x4252cc) and commit atomically
+    // 3. After the house save, 0x428687 deletes each orphaned neighborhood
+    // character (0x4287b9..0x428809, [`orphan_characters`]): its people on
+    // the lot, its record and its character file (0x426fcd).
+    // A community lot's save game may take the funds-only path that skips
+    // 0x428687 (0x4f2728 → 0x4f272a → 0x4252cc), so only a residential lot's
+    // save deletes them here.
+    let lot_number = saved.world.globals.get(10).copied().unwrap_or(0);
+    let residential = lot_number == 0 || lot.program.zoning.get(&lot_number) == Some(&1);
+    let orphans = if residential {
+        orphan_characters(&lot.program, &saved.world, &stored)
+    } else {
+        Vec::new()
+    };
+    let mut removed_character_files = Vec::new();
+    if !orphans.is_empty() {
+        for &(id, guid) in &orphans {
+            delete_orphan_character(&interpreter, &mut saved.world, id, guid)?;
+        }
+        removed_character_files =
+            orphan_character_files(&store.load_character_files(neighborhood_id)?, &orphans);
+        stored.deletion_epoch = stored.deletion_epoch.saturating_add(1);
+        let epoch = stored.deletion_epoch;
+        for &(_, guid) in &orphans {
+            stored.made_characters.made.remove(&guid);
+            stored.deleted_characters.insert(guid);
+            stored.deleted_at_epoch.insert(guid, epoch);
+        }
+    }
+
+    // 4. Write back neighborhood state (0x428687 → 0x4252cc) and commit atomically
     // with an in-transaction revision check.
     // The lot's load deleted a family none of whose members had a record,
     // then made records for those whose definitions are registered. So this
@@ -3982,10 +4111,10 @@ fn save_and_leave_lot_inner(
     stored.remove_families_without_records();
     saved.deletion_epoch = stored.deletion_epoch;
     saved.family_flags = Some(saved.world.family_flags.clone());
-    // 4. The outfit rows the lot wrote go into the people's character
+    // 5. The outfit rows the lot wrote go into the people's character
     // files (0x587bbd), in the same transaction; the revision check covers
     // the files, which change only with the neighborhood.
-    let outfits = outfit_rows::outfit_writes(
+    let mut outfits = outfit_rows::outfit_writes(
         &store.load_character_files(neighborhood_id)?,
         saved.made_outfits(),
         &outfit_rows::Loaded {
@@ -3995,6 +4124,9 @@ fn save_and_leave_lot_inner(
         },
     );
     outfits.strip(&mut saved);
+    outfits
+        .files
+        .retain(|(name, _)| !removed_character_files.contains(name));
     let lot_bytes = saved.encode();
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -4003,7 +4135,7 @@ fn save_and_leave_lot_inner(
             Some((origin.instance_id, origin.revision)),
             &lot_bytes,
             &stored,
-            &[],
+            &removed_character_files,
             &outfits.files,
         )? {
         Ok(version) => version,
@@ -4022,6 +4154,10 @@ fn save_and_leave_lot_inner(
         }
     };
     lot.world.family_flags = saved.world.family_flags;
+    // The live lot loses the orphans too (0x44123f, 0x4259a2).
+    for &(id, guid) in &orphans {
+        delete_orphan_character(&interpreter, &mut lot.world, id, guid)?;
+    }
     // The lot stays live: what the files now hold is what it loaded.
     outfits.rebase(&mut lot.committed_outfits);
     lot.neighborhood_origin = Some(NeighborhoodOrigin {
@@ -4609,6 +4745,58 @@ mod tests {
     use super::*;
     use sims_sim::neighbors::Row;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn a_lot_save_deletes_characters_of_no_family_and_no_home_that_no_family_lists() {
+        // 0x4287cf..0x4287f2: a character's record with words 61 and 67 both
+        // 0; 0x42703d: and no family lists it.
+        let record = |id: i16, guid: u32, family: i16, home: i16| {
+            let mut data = vec![0; 256];
+            data[PERSON_FAMILY] = family;
+            data[PERSON_HOME] = home;
+            sims_sim::neighbors::Neighbor {
+                id,
+                guid,
+                revision: 9,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }
+        };
+        let mut world = World::empty();
+        world.neighbors.slots = vec![
+            Some(record(1, 0x10, 0, 0)),
+            Some(record(2, 0x20, 0, 0)),
+            None,
+            Some(record(4, 0x30, 0, 5)),
+            Some(record(5, 0x40, 3, 0)),
+            Some(record(6, 0x50, 0, 0)),
+            Some(record(7, 0x60, 0, 0)),
+        ];
+        // 0x20 is no character; 0x50 a stored family lists; 0x60 the lot's.
+        let characters = BTreeSet::from([0x10, 0x30, 0x40, 0x50, 0x60]);
+        world.families.push(sims_sim::neighbors::Family {
+            id: 1,
+            house: 0,
+            members: vec![0x60],
+            friends: 0,
+            stale: false,
+        });
+        let listed = BTreeSet::from([0x50]);
+        assert_eq!(orphans_of(&characters, &world, &listed), vec![(1, 0x10)]);
+        // Files: only a loose file all of whose definitions go.
+        assert!(
+            orphan_character_files(
+                &BTreeMap::from([
+                    ("a.far".to_owned(), Vec::new()),
+                    ("b.iff".to_owned(), b"not an iff".to_vec()),
+                ]),
+                &[(1, 0x10)],
+            )
+            .is_empty()
+        );
+    }
 
     /// [`spliced_first_by_file_name`]'s precedence without an install:
     /// base resources 0..10 with 3 files spliced in at 6, so base resources

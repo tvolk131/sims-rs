@@ -58,6 +58,7 @@ pub mod lifecycle;
 mod load;
 mod memory;
 pub mod neighborhood_open;
+mod neighborhood_requests;
 mod object_uses;
 mod objects;
 pub mod orders;

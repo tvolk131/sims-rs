@@ -1545,7 +1545,11 @@ impl<'a> Machine<'a, '_> {
         // Idle For Input keeps whether it started an action (0x45dce4).
         // Special Effect keeps its step (0x44aaa6), and Reach its
         // (0x45c9ba).
-        if state != 0 && !matches!(instruction.opcode, 17 | 22 | 27 | 35 | 45 | 47) {
+        // Generic Sims Call routines 39 and 40 keep whether their
+        // neighborhood request is queued (0x45130b).
+        let resumes = matches!(instruction.opcode, 17 | 22 | 27 | 35 | 45 | 47)
+            || (instruction.opcode == 1 && matches!(word(&instruction.operands, 0), 39 | 40));
+        if state != 0 && !resumes {
             return Err(Trap::unsupported(format!(
                 "resuming primitive {} with saved state {state:#x}",
                 instruction.opcode

@@ -623,6 +623,59 @@ pub struct World {
     /// save/restore.
     #[serde(skip)]
     pub highest_freed: u16,
+    /// The simulator's neighborhood requests ([`NeighborhoodRequest`],
+    /// `cSimulator + 0x1a4`), in the order they were queued. Generic Sims
+    /// Call routines 39 and 40 queue and collect them; the idle loop
+    /// serves and ages them after each lot update. Neither the house file
+    /// nor the simulator's own save holds the list (the `SIMI` reader and
+    /// writer never touch +0x1a4), so it is kept out of [`World::encode`]
+    /// and [`World::hash`], and a lot loaded or restored starts without it.
+    #[serde(skip)]
+    pub neighborhood_requests: Vec<NeighborhoodRequest>,
+}
+
+/// What a [`NeighborhoodRequest`] asks the neighborhood for (record +8):
+/// the kind Generic Sims Call 39 or 40 queues it with (0x451326,
+/// 0x451335).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeighborhoodRequestKind {
+    /// Kind 0, from routine 39: the neighborhood makes a new character
+    /// from the person's record and puts it on the lot in the person's
+    /// place (0x42db51).
+    Remake,
+    /// Kind 1, from routine 40: the neighborhood makes a user character
+    /// file from the person's record (0x42debe, 0x42e116).
+    Promote,
+}
+
+/// Where a [`NeighborhoodRequest`] is (record +0xc): queued with 0
+/// (0x46db3a), then 2 or 3 once served (0x46dc5c, 0x46dc61).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeighborhoodRequestStatus {
+    Pending,
+    Done,
+    Failed,
+}
+
+/// One 20-byte record of the simulator's neighborhood request list
+/// (`cSimulator + 0x1a4`, nodes from 0x46dcff).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NeighborhoodRequest {
+    /// The ID of the object that queued it (+0, 0x451302), which it looks
+    /// the request up by (0x46db69).
+    pub object: u16,
+    /// The object's temp 0 when it queued it (+2, 0x451314): the person
+    /// it asks about. The service may rewrite it; it goes back to temp 0.
+    pub subject: i16,
+    /// The service's answer (+4), 0 when queued (0x451320): it goes to
+    /// temp 1 when the request is done.
+    pub answer: i16,
+    pub kind: NeighborhoodRequestKind,
+    pub status: NeighborhoodRequestStatus,
+    /// The idle passes since it was queued (+0x10): zeroed on queueing
+    /// (0x46db3a), counted after each serving pass, and the request is
+    /// dropped at 100 (0x46dbab).
+    pub age: u16,
 }
 
 /// A house change the game must make between ticks, as Generic Sims Call
@@ -1445,6 +1498,7 @@ impl World {
             indicators: [0; 2],
             indicator_queues: IndicatorQueues::default(),
             highest_freed: 0,
+            neighborhood_requests: Vec::new(),
             changed_types: BTreeSet::new(),
             next_parts: BTreeMap::new().into(),
             skeleton_files: BTreeSet::new(),

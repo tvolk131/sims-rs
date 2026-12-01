@@ -127,7 +127,7 @@ impl Machine<'_, '_> {
         let operands = &instruction.operands;
         Ok(match instruction.opcode {
             0 => self.sleep(operands)?,
-            1 => self.generic_call(operands)?.into(),
+            1 => self.generic_call_flow(operands)?,
             2 => self.expression(operands)?.into(),
             3 => self.find_best_interaction()?,
             4 => self.grab()?.into(),
