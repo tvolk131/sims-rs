@@ -70,6 +70,52 @@ pub(crate) fn world_global(name: &str) -> Option<u8> {
         .map(|&(_, i)| i)
 }
 
+/// Parses one or more object members from a source slice starting at `(start_line, start_col)`,
+/// preserving exact file-relative spans for diagnostics and lowering errors.
+pub(crate) fn parse_v2_object_members_at(
+    source: &str,
+    start_line: usize,
+    start_col: usize,
+) -> Result<Vec<ObjectMember>> {
+    crate::deep_stack::run(|| {
+        let mut inner = crate::v2::lexer::tokenize_at(source, start_line, start_col)?;
+        let eof = inner.pop().unwrap_or(Token {
+            kind: TokenKind::Eof,
+            span: Span::new(start_line, start_col),
+        });
+        let mut tokens = Vec::with_capacity(inner.len() + 3);
+        tokens.push(Token {
+            kind: TokenKind::LBrace,
+            span: Span::new(start_line, start_col),
+        });
+        tokens.extend(inner);
+        tokens.push(Token {
+            kind: TokenKind::RBrace,
+            span: eof.span,
+        });
+        tokens.push(eof);
+        let mut parser = Parser {
+            tokens,
+            pos: 0,
+            depth: 0,
+            bound_vars: std::collections::BTreeSet::new(),
+            tails: Vec::new(),
+            arm_tails: Vec::new(),
+            std_module: false,
+            dead_nodes_depth: None,
+            dead_nodes: None,
+        };
+        let members = parser.parse_object_members()?;
+        if !matches!(parser.peek_at(0).kind, TokenKind::Eof) {
+            return Err(Error::at(
+                parser.span(),
+                "unexpected token after object member",
+            ));
+        }
+        Ok(members)
+    })
+}
+
 /// Parses a `.antics` v2 source file into a [`V2File`] AST.
 pub fn parse_v2_file(source: &str) -> Result<V2File> {
     parse_v2_source(source, false)

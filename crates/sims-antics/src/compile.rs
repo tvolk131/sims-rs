@@ -13,7 +13,9 @@ use crate::ir::{
     BconChunk, FarEntry, FwavChunk, IFF_CONVERTED_FLAG, ObjdSpec, ObjfChunk, SlotChunk,
     StringEntry, StringFormat, StringTableChunk, TtabChunk,
 };
-use crate::lower::{LoweredModule, lower_module};
+use crate::lower::{
+    LoweredModule, ModuleSymbols, SiblingCall, lower_module, lower_module_with_symbols,
+};
 use crate::manifest::{ObjectManifest, PackManifest, SpriteSpec, TreeRef};
 use crate::parser::parse_module;
 use sims_formats::behavior::{Interaction, MotiveAdvertisement};
@@ -125,21 +127,129 @@ pub(crate) fn compile_object_from_manifest(
     manifest: ObjectManifest,
     antics_sources: &[(&str, &str)],
 ) -> Result<CompiledObject> {
+    Ok(compile_object_from_manifest_options(manifest, antics_sources, true)?.0)
+}
+
+/// Compiles an object manifest and `.air` sources into identical `.iff` bytes and `behaviors`,
+/// skipping unused WAV PCM synthesis (`sounds_wav` is empty). Used by lifter and linter
+/// verification compiles that only inspect `.iff` bytes and `BHAV` chunks.
+pub(crate) fn compile_object_from_manifest_for_check(
+    manifest: ObjectManifest,
+    antics_sources: &[(&str, &str)],
+) -> Result<CompiledObject> {
+    Ok(compile_object_from_manifest_options(manifest, antics_sources, false)?.0)
+}
+
+/// Like [`compile_object_from_manifest_for_check`], also returning the `.air` [`ModuleSymbols`],
+/// module tree ID set, and sibling calls for incremental single-tree recompilation.
+pub(crate) fn compile_object_from_manifest_with_symbols(
+    manifest: ObjectManifest,
+    antics_sources: &[(&str, &str)],
+) -> Result<(
+    CompiledObject,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
+    compile_object_from_manifest_options(manifest, antics_sources, false)
+}
+
+/// Thread-local cache of encoded procedural `(PALT, SPR2, DGRP)` chunks keyed by
+/// `(SpriteSpec, palt_id, spr2_id, dgrp_id, label)` so repeated trial compiles of the same object
+/// avoid re-rendering identical isometric sprites.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct SpriteChunkCacheKey {
+    spec: SpriteSpec,
+    palt_id: u16,
+    spr2_id: u16,
+    dgrp_id: u16,
+    label: String,
+}
+
+const MAX_SPRITE_CACHE_ENTRIES: usize = 32;
+
+thread_local! {
+    static SPRITE_CHUNK_CACHE: std::cell::RefCell<BTreeMap<SpriteChunkCacheKey, [ChunkData; 3]>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+pub(crate) fn encoded_sprite_chunks(
+    spec: &SpriteSpec,
+    palt_id: u16,
+    spr2_id: u16,
+    dgrp_id: u16,
+    label: &str,
+) -> Result<[ChunkData; 3]> {
+    let key = SpriteChunkCacheKey {
+        spec: spec.clone(),
+        palt_id,
+        spr2_id,
+        dgrp_id,
+        label: label.to_owned(),
+    };
+    if let Some(hit) = SPRITE_CHUNK_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let sprites = generate_furniture_sprites(spec, palt_id, spr2_id, dgrp_id, label);
+    let triple = [
+        ChunkData {
+            tag: *b"PALT",
+            id: sprites.palt.id,
+            flags: IFF_CONVERTED_FLAG,
+            label: sprites.palt.label.clone(),
+            data: encode_palt(&sprites.palt)?,
+        },
+        ChunkData {
+            tag: *b"SPR2",
+            id: sprites.spr2.id,
+            flags: IFF_CONVERTED_FLAG,
+            label: sprites.spr2.label.clone(),
+            data: encode_spr2(&sprites.spr2)?,
+        },
+        ChunkData {
+            tag: *b"DGRP",
+            id: sprites.dgrp.id,
+            flags: IFF_CONVERTED_FLAG,
+            label: sprites.dgrp.label.clone(),
+            data: encode_dgrp(&sprites.dgrp)?,
+        },
+    ];
+    SPRITE_CHUNK_CACHE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= MAX_SPRITE_CACHE_ENTRIES {
+            map.clear();
+        }
+        map.insert(key, triple.clone());
+    });
+    Ok(triple)
+}
+
+fn compile_object_from_manifest_options(
+    manifest: ObjectManifest,
+    antics_sources: &[(&str, &str)],
+    synthesize_wavs: bool,
+) -> Result<(
+    CompiledObject,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
     let mut combined_items = Vec::new();
     for &(filename, src) in antics_sources {
         let parsed = parse_module(src).map_err(|e| e.with_context(filename))?;
         combined_items.extend(parsed.items);
     }
-    let lowered = lower_module(&crate::ast::Module {
-        items: combined_items,
-    })
-    .map_err(|e| {
-        if antics_sources.len() == 1 {
-            e.with_context(antics_sources[0].0)
-        } else {
-            e.with_context(&manifest.name)
-        }
-    })?;
+    let (lowered, symbols, module_trees, sibling_calls) =
+        lower_module_with_symbols(&crate::ast::Module {
+            items: combined_items,
+        })
+        .map_err(|e| {
+            if antics_sources.len() == 1 {
+                e.with_context(antics_sources[0].0)
+            } else {
+                e.with_context(&manifest.name)
+            }
+        })?;
     let behaviors = lowered.behaviors;
     let tree_ids_by_name = lowered.tree_ids_by_name;
     let mut constants = lowered.constants;
@@ -766,87 +876,26 @@ pub(crate) fn compile_object_from_manifest(
     });
 
     // 8. Procedural isometric sprites: PALT + SPR2 + DGRP (base + any per-tile overrides)
-    let sprites = generate_furniture_sprites(
+    chunks.extend(encoded_sprite_chunks(
         &manifest.sprite,
         manifest.palt_id,
         manifest.spr2_id,
         manifest.dgrp_id,
         &manifest.name,
-    );
-    chunks.push(ChunkData {
-        tag: *b"PALT",
-        id: sprites.palt.id,
-        flags: IFF_CONVERTED_FLAG,
-        label: sprites.palt.label.clone(),
-        data: encode_palt(&sprites.palt)?,
-    });
-    chunks.push(ChunkData {
-        tag: *b"SPR2",
-        id: sprites.spr2.id,
-        flags: IFF_CONVERTED_FLAG,
-        label: sprites.spr2.label.clone(),
-        data: encode_spr2(&sprites.spr2)?,
-    });
-    chunks.push(ChunkData {
-        tag: *b"DGRP",
-        id: sprites.dgrp.id,
-        flags: IFF_CONVERTED_FLAG,
-        label: sprites.dgrp.label.clone(),
-        data: encode_dgrp(&sprites.dgrp)?,
-    });
+    )?);
     for (gpalt, gspr2, gdgrp, glabel, gspec) in &extra_graphic_bundles {
-        let gsprites = generate_furniture_sprites(gspec, *gpalt, *gspr2, *gdgrp, glabel);
-        chunks.push(ChunkData {
-            tag: *b"PALT",
-            id: gsprites.palt.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: gsprites.palt.label.clone(),
-            data: encode_palt(&gsprites.palt)?,
-        });
-        chunks.push(ChunkData {
-            tag: *b"SPR2",
-            id: gsprites.spr2.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: gsprites.spr2.label.clone(),
-            data: encode_spr2(&gsprites.spr2)?,
-        });
-        chunks.push(ChunkData {
-            tag: *b"DGRP",
-            id: gsprites.dgrp.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: gsprites.dgrp.label.clone(),
-            data: encode_dgrp(&gsprites.dgrp)?,
-        });
+        chunks.extend(encoded_sprite_chunks(
+            gspec, *gpalt, *gspr2, *gdgrp, glabel,
+        )?);
     }
     for (tile_sprite_id, tile_label, tile_sprite_spec) in &extra_tile_sprites {
-        let tile_sprites = generate_furniture_sprites(
+        chunks.extend(encoded_sprite_chunks(
             tile_sprite_spec,
             *tile_sprite_id,
             *tile_sprite_id,
             *tile_sprite_id,
             tile_label,
-        );
-        chunks.push(ChunkData {
-            tag: *b"PALT",
-            id: tile_sprites.palt.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: tile_sprites.palt.label.clone(),
-            data: encode_palt(&tile_sprites.palt)?,
-        });
-        chunks.push(ChunkData {
-            tag: *b"SPR2",
-            id: tile_sprites.spr2.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: tile_sprites.spr2.label.clone(),
-            data: encode_spr2(&tile_sprites.spr2)?,
-        });
-        chunks.push(ChunkData {
-            tag: *b"DGRP",
-            id: tile_sprites.dgrp.id,
-            flags: IFF_CONVERTED_FLAG,
-            label: tile_sprites.dgrp.label.clone(),
-            data: encode_dgrp(&tile_sprites.dgrp)?,
-        });
+        )?);
     }
 
     // 9. FWAV + synthesized WAV audio assets (rejecting duplicate IDs or names)
@@ -878,18 +927,25 @@ pub(crate) fn compile_object_from_manifest(
             label: fwav.label.clone(),
             data: encode_fwav(&fwav)?,
         });
-        sounds_wav.insert(sound.name.clone(), synthesize_preset(sound.preset));
+        if synthesize_wavs {
+            sounds_wav.insert(sound.name.clone(), synthesize_preset(sound.preset));
+        }
     }
 
     let iff_bytes = encode_iff_with_rsmp(&chunks)?;
-    Ok(CompiledObject {
-        guid: manifest.guid,
-        tile_guids,
-        name: manifest.name,
-        iff_bytes,
-        sounds_wav,
-        behaviors,
-    })
+    Ok((
+        CompiledObject {
+            guid: manifest.guid,
+            tile_guids,
+            name: manifest.name,
+            iff_bytes,
+            sounds_wav,
+            behaviors,
+        },
+        symbols,
+        module_trees,
+        sibling_calls,
+    ))
 }
 
 /// Verifies that `child` inside `root` has no symlink along the relative path and

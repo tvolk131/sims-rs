@@ -55,7 +55,8 @@ pub use lower::{ExpandedV2Object, VariantSpec, lower_resolved_module};
 pub use parser::parse_v2_file;
 
 use crate::compile::{
-    CompiledObject, CompiledPack, CompiledPackObject, compile_object_from_manifest, package_far,
+    CompiledObject, CompiledPack, CompiledPackObject, compile_object_from_manifest,
+    compile_object_from_manifest_for_check, compile_object_from_manifest_with_symbols, package_far,
 };
 use crate::error::{Error, Result};
 use crate::manifest::PackManifest;
@@ -301,11 +302,63 @@ pub(crate) fn take_trial_build() -> bool {
 
 /// Compiles an already-expanded [`ExpandedV2Object`] through the `.air` compiler and IFF encoder.
 pub fn compile_expanded_v2_object(expanded: ExpandedV2Object) -> Result<CompiledObject> {
+    compile_expanded_v2_object_inner(expanded, true)
+}
+
+/// Like [`compile_expanded_v2_object`], skipping WAV PCM synthesis for internal trial/lint checks.
+pub(crate) fn compile_expanded_v2_object_for_check(
+    expanded: ExpandedV2Object,
+) -> Result<CompiledObject> {
+    compile_expanded_v2_object_inner(expanded, false)
+}
+
+/// Like [`compile_expanded_v2_object_for_check`], also returning `.air` symbols, module tree IDs,
+/// and sibling calls for incremental single-tree recompilation.
+pub(crate) fn compile_expanded_v2_object_with_symbols(
+    expanded: ExpandedV2Object,
+) -> Result<(
+    CompiledObject,
+    crate::lower::ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<crate::lower::SiblingCall>,
+)> {
     let air_label = format!("{}.air", expanded.slug);
     let objd_id = expanded.manifest.objd_id;
     let ctss_id = expanded.manifest.ctss_id;
-    let mut compiled =
-        compile_object_from_manifest(expanded.manifest, &[(&air_label, &expanded.air_source)])?;
+    let (mut compiled, symbols, module_trees, sibling_calls) =
+        compile_object_from_manifest_with_symbols(
+            expanded.manifest,
+            &[(&air_label, &expanded.air_source)],
+        )?;
+    if !expanded.variants.is_empty() {
+        compiled.iff_bytes =
+            append_variants(&compiled.iff_bytes, objd_id, ctss_id, &expanded.variants)?;
+    }
+    if !expanded.shared_sound_names.is_empty() {
+        compiled.iff_bytes =
+            rename_shared_sounds(&compiled.iff_bytes, &expanded.shared_sound_names)?;
+        for (_, placeholder, _) in &expanded.shared_sound_names {
+            compiled.sounds_wav.remove(placeholder);
+        }
+    }
+    Ok((compiled, symbols, module_trees, sibling_calls))
+}
+
+fn compile_expanded_v2_object_inner(
+    expanded: ExpandedV2Object,
+    synthesize_wavs: bool,
+) -> Result<CompiledObject> {
+    let air_label = format!("{}.air", expanded.slug);
+    let objd_id = expanded.manifest.objd_id;
+    let ctss_id = expanded.manifest.ctss_id;
+    let mut compiled = if synthesize_wavs {
+        compile_object_from_manifest(expanded.manifest, &[(&air_label, &expanded.air_source)])?
+    } else {
+        compile_object_from_manifest_for_check(
+            expanded.manifest,
+            &[(&air_label, &expanded.air_source)],
+        )?
+    };
     if !expanded.variants.is_empty() {
         compiled.iff_bytes =
             append_variants(&compiled.iff_bytes, objd_id, ctss_id, &expanded.variants)?;

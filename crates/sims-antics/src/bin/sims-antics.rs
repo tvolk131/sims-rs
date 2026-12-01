@@ -26,6 +26,8 @@
 //! - `sims-antics lint [--deny-warnings] [--json] <path...>` (`.antics` v2 lints)
 //! - `sims-antics lift --v2 <file.iff|archive.far> [--entry <name.iff>] [--install <dir>] [--behavioral]` (decompile to `.antics` v2;
 //!   `--behavioral` checks trees without node numbers and frame storage, like `verify-equiv --behavioral`)
+//! - `sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]`
+//!   (batch-decompile multiple entries in one process sharing the install catalog, library analysis, and FAR directories)
 
 use sims_antics::arity_catalog::{
     AritySource, FileArities, FileIdentity, GLOBAL_TREES, KeptBhavs, ResolvedArities,
@@ -52,11 +54,13 @@ use sims_antics::{
 };
 use sims_formats::far;
 use sims_formats::iff::Iff;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -200,6 +204,7 @@ fn print_usage() {
               printed as an ASSUME line; an INCONCLUSIVE run names the trees it is EQUIVALENT modulo)\n  \
          sims-antics lift <file.iff|archive.far> [--entry <name.iff>] [--tree <id>] [--list] [--filter <substr>] [--raw] [--relax-padding] [--no-comments] [--verify-equiv] [--globals <Global.iff|archive.far[!member.iff]>] [--semiglobal <file.iff|archive.far!member.iff>] [--no-catalog]   (lifts to .air Antics IR)\n  \
          sims-antics lift --v2 <file.iff|archive.far> [--entry <name.iff>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]   (decompiles an object to checked .antics v2;\n              --behavioral checks each tree like verify-equiv --behavioral: node numbers and frame storage are not compared,\n              so proofs hold only for runs that start and end under one build; the source header says so)\n  \
+         sims-antics lift --v2 --batch <manifest.tsv|-> [--out-dir <dir>] [--jobs <N>] [--install <dir>] [--globals ...] [--semiglobal ...] [--no-catalog] [--behavioral]   (batch-decompiles TSV manifest lines `<src>\\t<out>` or `<src>\\t<entry>\\t<out>` in one process,\n              sharing one install catalog, library analysis cache, and FAR directory cache across worker threads)\n  \
          sims-antics build <pack_dir> --out <dir>\n  \
          sims-antics fmt [--check] [--stdout] <file.antics|dir...>   (canonical .antics v2 layout; --check exits 1 if any file would change)\n  \
          sims-antics lint [--deny-warnings] [--json] <file.antics|dir...>   (.antics v2 lints; exits 1 on an error, or on any finding with --deny-warnings)\n  \
@@ -457,11 +462,27 @@ fn resolve_lift_arities(
     input_identity: Result<&FileIdentity, &str>,
     member: Option<(&str, u64)>,
     opts: &ArityOptions,
+    #[cfg(feature = "install-catalog")] cached_catalog: &mut Option<
+        sims_antics::arity_catalog::InstallArityCatalog,
+    >,
 ) -> Result<FileArities, CliError> {
     let mut resolved = if opts.no_catalog {
         FileArities::private_only(iff, "--no-catalog")
     } else {
-        catalog_arities(input_path, input_identity, member, opts.install.as_deref())
+        #[cfg(feature = "install-catalog")]
+        {
+            catalog_arities(
+                input_path,
+                input_identity,
+                member,
+                opts.install.as_deref(),
+                cached_catalog,
+            )
+        }
+        #[cfg(not(feature = "install-catalog"))]
+        {
+            catalog_arities(input_path, input_identity, member, opts.install.as_deref())
+        }
     };
     if let Some(spec) = &opts.globals {
         let (globals_iff, label) = read_override_iff(spec, Some("Global.iff"), "--globals")?;
@@ -487,6 +508,7 @@ fn catalog_arities(
     input_identity: Result<&FileIdentity, &str>,
     member: Option<(&str, u64)>,
     install: Option<&Path>,
+    cached_catalog: &mut Option<sims_antics::arity_catalog::InstallArityCatalog>,
 ) -> FileArities {
     use sims_antics::arity_catalog::InstallArityCatalog;
     let root = match install {
@@ -495,16 +517,20 @@ fn catalog_arities(
     };
     match root {
         Some(root) => match InstallArityCatalog::load(&root) {
-            Ok(mut catalog) => match input_identity {
-                Ok(identity) => {
-                    let resource = catalog.resource_for(input_path, identity, member);
-                    catalog.resolve(resource)
-                }
-                Err(why) => FileArities::no_role(&format!(
-                    "could not identify the opened file: {}",
-                    sanitize_single_line(why)
-                )),
-            },
+            Ok(mut catalog) => {
+                let resolved = match input_identity {
+                    Ok(identity) => {
+                        let resource = catalog.resource_for(input_path, identity, member);
+                        catalog.resolve(resource)
+                    }
+                    Err(why) => FileArities::no_role(&format!(
+                        "could not identify the opened file: {}",
+                        sanitize_single_line(why)
+                    )),
+                };
+                *cached_catalog = Some(catalog);
+                resolved
+            }
             Err(err) => FileArities::no_role(&format!(
                 "install catalog failed to load: {}",
                 sanitize_single_line(&err)
@@ -619,12 +645,13 @@ fn resolve_far_entry_exact<'a>(
 }
 
 /// Reads a FAR archive's directory: the manifest offset and its entries.
-fn read_far_directory(
+/// Reads the raw FAR directory bytes and validated manifest offset from `file`.
+fn read_far_directory_raw(
     file: &mut std::fs::File,
     file_len: u64,
     header: &[u8],
     path: &Path,
-) -> Result<(u32, Vec<far::Entry>), CliError> {
+) -> Result<(u32, Vec<u8>), CliError> {
     let safe_path = sanitize_path_display(path);
     if header.len() < 16 {
         return Err(
@@ -640,6 +667,17 @@ fn read_far_directory(
     let mut dir_buf = vec![0u8; dir_len];
     file.read_exact(&mut dir_buf)
         .map_err(|e| format!("failed to read FAR directory in {safe_path}: {e}"))?;
+    Ok((manifest_off, dir_buf))
+}
+
+fn read_far_directory(
+    file: &mut std::fs::File,
+    file_len: u64,
+    header: &[u8],
+    path: &Path,
+) -> Result<(u32, Vec<far::Entry>), CliError> {
+    let safe_path = sanitize_path_display(path);
+    let (manifest_off, dir_buf) = read_far_directory_raw(file, file_len, header, path)?;
     let entries = far::directory(&dir_buf, file_len)
         .map_err(|e| format!("failed to parse FAR directory in {safe_path}: {e}"))?;
     Ok((manifest_off, entries))
@@ -1018,6 +1056,9 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
     let mut verify_equiv = false;
     let mut v2 = false;
     let mut behavioral = false;
+    let mut batch_manifest: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut jobs: Option<usize> = None;
     let mut arity_opts = ArityOptions::default();
     let mut end_of_flags = false;
 
@@ -1109,6 +1150,46 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
                         i += 1;
                         continue;
                     }
+                    "--batch" => {
+                        if batch_manifest.is_some() {
+                            return Err("duplicate --batch flag".to_owned().into());
+                        }
+                        let val = args
+                            .get(i + 1)
+                            .ok_or_else(|| "missing manifest path after --batch".to_owned())?;
+                        batch_manifest = Some(PathBuf::from(val));
+                        i += 2;
+                        continue;
+                    }
+                    "--out-dir" | "-o" => {
+                        if out_dir.is_some() {
+                            return Err("duplicate --out-dir flag".to_owned().into());
+                        }
+                        let val = args
+                            .get(i + 1)
+                            .ok_or_else(|| "missing directory after --out-dir".to_owned())?;
+                        out_dir = Some(PathBuf::from(val));
+                        i += 2;
+                        continue;
+                    }
+                    "--jobs" | "-j" => {
+                        if jobs.is_some() {
+                            return Err("duplicate --jobs flag".to_owned().into());
+                        }
+                        let val = args
+                            .get(i + 1)
+                            .ok_or_else(|| "missing thread count after --jobs".to_owned())?;
+                        let s = os_arg_to_str(val, "--jobs value")?;
+                        let n: usize = s
+                            .parse()
+                            .map_err(|_| format!("invalid --jobs value '{s}' (expected >= 1)"))?;
+                        if n == 0 {
+                            return Err("--jobs must be at least 1".to_owned().into());
+                        }
+                        jobs = Some(n);
+                        i += 2;
+                        continue;
+                    }
                     "--install" => {
                         if arity_opts.install.is_some() {
                             return Err("duplicate --install flag".to_owned().into());
@@ -1156,10 +1237,19 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
         i += 1;
     }
 
-    let input_path = input_path.ok_or_else(|| {
-        print_usage();
-        "lift requires <file.iff|archive.far>".to_owned()
-    })?;
+    if batch_manifest.is_none() && (out_dir.is_some() || jobs.is_some()) {
+        return Err("--out-dir and --jobs require --batch".to_owned().into());
+    }
+    if batch_manifest.is_some() && !v2 {
+        return Err("--batch requires --v2".to_owned().into());
+    }
+    if batch_manifest.is_some() && (input_path.is_some() || entry_name.is_some()) {
+        return Err(
+            "--batch cannot be combined with a positional input path or --entry"
+                .to_owned()
+                .into(),
+        );
+    }
 
     if v2
         && (list
@@ -1188,6 +1278,20 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
             .to_owned()
             .into());
     }
+    if let Some(manifest_path) = batch_manifest {
+        return cmd_lift_v2_batch(
+            &manifest_path,
+            out_dir.as_deref(),
+            jobs,
+            &arity_opts,
+            behavioral,
+        );
+    }
+
+    let input_path = input_path.ok_or_else(|| {
+        print_usage();
+        "lift requires <file.iff|archive.far>".to_owned()
+    })?;
     if list && (tree_id.is_some() || raw || verify_equiv) {
         return Err(
             "--list cannot be combined with --tree, --raw, or --verify-equiv"
@@ -1308,7 +1412,10 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
     // no explicit override to validate.
     let has_overrides = arity_opts.globals.is_some() || arity_opts.semi_global.is_some();
     let nothing_to_lift = bhav_chunks.is_empty();
-    let resolve_arities = || -> Result<Option<FileArities>, CliError> {
+    #[cfg(feature = "install-catalog")]
+    let mut cached_catalog: Option<sims_antics::arity_catalog::InstallArityCatalog> = None;
+    #[allow(unused_mut)]
+    let mut resolve_arities = || -> Result<Option<FileArities>, CliError> {
         if raw || (nothing_to_lift && !has_overrides) {
             return Ok(None);
         }
@@ -1320,6 +1427,8 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
                 .as_ref()
                 .map(|(name, offset)| (name.as_str(), *offset)),
             &arity_opts,
+            #[cfg(feature = "install-catalog")]
+            &mut cached_catalog,
         )
         .map(Some)
     };
@@ -1330,6 +1439,8 @@ fn cmd_lift(args: &[OsString]) -> Result<(), CliError> {
             &iff,
             resolved.as_ref(),
             &arity_opts,
+            #[cfg(feature = "install-catalog")]
+            cached_catalog.as_ref().map(|c| &c.index),
             behavioral,
             &source_label,
             &mut out,
@@ -1577,6 +1688,19 @@ fn ensure_real_dir(path: &Path, expected_parent_canon: Option<&Path>) -> Result<
 /// followed by atomic rename, refusing to create or overwrite any symlink or non-regular file and
 /// verifying parent directory identity `(dev, ino)` before commit.
 fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> {
+    write_contained_file_verified(parent_canon, None, None, filename, bytes)
+}
+
+/// Like [`write_contained_file`], also re-verifying every ancestor directory component against
+/// `expected_root` and confirming both `expected_root` and `parent_canon` still match their
+/// preflight [`FileIdentity`] immediately before creating the temp file and before atomic rename.
+fn write_contained_file_verified(
+    parent_canon: &Path,
+    expected_root: Option<(&Path, &FileIdentity)>,
+    expected_parent_id: Option<&FileIdentity>,
+    filename: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
     let mut comps = Path::new(filename).components();
     match (comps.next(), comps.next()) {
         (Some(Component::Normal(_)), None) => {}
@@ -1584,6 +1708,40 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
             return Err(format!("invalid output filename '{filename}'"));
         }
     }
+
+    let verify_ancestors_and_identity = || -> Result<(), String> {
+        if let Some((root_canon, root_id)) = expected_root {
+            let re_root = ensure_real_dir(root_canon, None)?;
+            if re_root != root_canon {
+                return Err(format!(
+                    "output root {} moved during batch execution",
+                    root_canon.display()
+                ));
+            }
+            let cur_root_id = FileIdentity::of_path(root_canon).map_err(|e| {
+                format!(
+                    "failed to re-inspect output root {}: {e}",
+                    root_canon.display()
+                )
+            })?;
+            if &cur_root_id != root_id {
+                return Err(format!(
+                    "output root {} was replaced during batch execution",
+                    root_canon.display()
+                ));
+            }
+        }
+        let re_parent = ensure_real_dir(parent_canon, expected_root.map(|(r, _)| r))?;
+        if re_parent != parent_canon {
+            return Err(format!(
+                "output directory {} moved or was replaced by a symlink",
+                parent_canon.display()
+            ));
+        }
+        Ok(())
+    };
+
+    verify_ancestors_and_identity()?;
 
     let parent_pin = std::fs::File::open(parent_canon).map_err(|e| {
         format!(
@@ -1603,8 +1761,23 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
             parent_canon.display()
         ));
     }
+    if let Some(expected_id) = expected_parent_id {
+        let opened_id = FileIdentity::of_open(&parent_pin, parent_canon).map_err(|e| {
+            format!(
+                "failed to identify output directory {}: {e}",
+                parent_canon.display()
+            )
+        })?;
+        if &opened_id != expected_id {
+            return Err(format!(
+                "output directory {} was replaced after preflight",
+                parent_canon.display()
+            ));
+        }
+    }
 
     let verify_parent_unchanged = || -> Result<(), String> {
+        verify_ancestors_and_identity()?;
         let cur_meta = std::fs::symlink_metadata(parent_canon).map_err(|e| {
             format!(
                 "failed to re-inspect output directory {}: {e}",
@@ -1621,6 +1794,20 @@ fn write_contained_file(parent_canon: &Path, filename: &str, bytes: &[u8]) -> Re
         {
             use std::os::unix::fs::MetadataExt;
             if cur_meta.dev() != parent_meta.dev() || cur_meta.ino() != parent_meta.ino() {
+                return Err(format!(
+                    "output directory {} changed during write",
+                    parent_canon.display()
+                ));
+            }
+        }
+        if let Some(expected_id) = expected_parent_id {
+            let cur_id = FileIdentity::from_metadata(&cur_meta, parent_canon).map_err(|e| {
+                format!(
+                    "failed to re-identify output directory {}: {e}",
+                    parent_canon.display()
+                )
+            })?;
+            if &cur_id != expected_id {
                 return Err(format!(
                     "output directory {} changed during write",
                     parent_canon.display()
@@ -2254,12 +2441,13 @@ fn lift_v2(
     iff: &Iff,
     resolved: Option<&FileArities>,
     arity_opts: &ArityOptions,
+    #[cfg(feature = "install-catalog")] cached_index: Option<&sims_content::Index>,
     behavioral: bool,
     source_label: &str,
     out: &mut OutWriter<impl Write>,
 ) -> Result<(), CliError> {
     // Library arities are the same for every private caller; private ones come from the file.
-    let library_arities: std::collections::BTreeMap<u16, usize> = resolved
+    let library_arities: BTreeMap<u16, usize> = resolved
         .map(|r| {
             r.for_tree(4096)
                 .arities
@@ -2269,7 +2457,16 @@ fn lift_v2(
                 .collect()
         })
         .unwrap_or_default();
-    let lib_info = lift_v2_library_info(arity_opts, resolved, &library_arities, behavioral);
+    let lib_info = lift_v2_library_info(
+        arity_opts,
+        resolved,
+        &library_arities,
+        #[cfg(feature = "install-catalog")]
+        cached_index,
+        None,
+        None,
+        behavioral,
+    );
     let options = DecompileV2Options {
         library_arities,
         library_names: lib_info.names,
@@ -2282,6 +2479,14 @@ fn lift_v2(
         .map_err(|e| format!("failed to decompile {source_label}: {e}"))?;
     out.write_str(&report.source)?;
     out.flush()?;
+    print_lift_v2_report_summary(&report, source_label, behavioral);
+    if report.counterexamples() > 0 {
+        return Err(CliError::Exit(1));
+    }
+    Ok(())
+}
+
+fn summarize_v2_report(report: &sims_antics::v2::DecompileV2Report) -> ([usize; 5], usize, usize) {
     let mut counts: [usize; 5] = [0; 5];
     let (mut idiomatic, mut raw_statements) = (0usize, 0usize);
     for t in &report.trees {
@@ -2298,6 +2503,15 @@ fn lift_v2(
             raw_statements += t.raw_statements;
         }
     }
+    (counts, idiomatic, raw_statements)
+}
+
+fn print_lift_v2_report_summary(
+    report: &sims_antics::v2::DecompileV2Report,
+    source_label: &str,
+    behavioral: bool,
+) {
+    let (counts, idiomatic, raw_statements) = summarize_v2_report(report);
     eprintln!(
         "decompiled {} tree(s) from {source_label}{}: {} identical, {} equivalent, {} inconclusive, {} omitted, {} different; {idiomatic} idiomatic ({raw_statements} raw statement(s)), {} raw; {} init/main tree(s) written as plain trees",
         report.trees.len(),
@@ -2334,27 +2548,28 @@ fn lift_v2(
             report.resources_not_reproduced.join(", ")
         );
     }
-    if report.counterexamples() > 0 {
-        return Err(CliError::Exit(1));
-    }
-    Ok(())
 }
 
+#[derive(Clone)]
 struct LiftV2LibraryInfo {
-    names: std::collections::BTreeMap<u16, String>,
-    temp_effects: std::collections::BTreeMap<u16, (u8, u8)>,
+    names: BTreeMap<u16, String>,
+    temp_effects: BTreeMap<u16, (u8, u8)>,
     private_callers: LibraryPrivateCallers,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lift_v2_library_info(
     opts: &ArityOptions,
     resolved: Option<&FileArities>,
-    library_arities: &std::collections::BTreeMap<u16, usize>,
+    library_arities: &BTreeMap<u16, usize>,
+    #[cfg(feature = "install-catalog")] cached_index: Option<&sims_content::Index>,
+    preloaded_global: Option<&Iff>,
+    preloaded_semi: Option<&Iff>,
     behavioral: bool,
 ) -> LiftV2LibraryInfo {
-    let mut names = std::collections::BTreeMap::new();
-    let mut global_iff: Option<Iff> = None;
-    let mut semi_iff: Option<Iff> = None;
+    let mut names = BTreeMap::new();
+    let mut owned_global: Option<Iff> = None;
+    let mut owned_semi: Option<Iff> = None;
     let mut add_names = |iff: &Iff, range: std::ops::RangeInclusive<u16>| {
         names.extend(
             vm_kept_bhavs(iff)
@@ -2364,73 +2579,91 @@ fn lift_v2_library_info(
                 .map(|c| (c.id, c.label.clone())),
         );
     };
-    if let Some(spec) = &opts.globals
+    if let Some(iff) = preloaded_global {
+        add_names(iff, GLOBAL_TREES);
+    } else if let Some(spec) = &opts.globals
         && let Ok((iff, _)) = read_override_iff(spec, Some("Global.iff"), "--globals")
     {
         add_names(&iff, GLOBAL_TREES);
-        global_iff = Some(iff);
+        owned_global = Some(iff);
     }
-    if let Some(spec) = &opts.semi_global
+    if let Some(iff) = preloaded_semi {
+        add_names(iff, SEMI_GLOBAL_TREES);
+    } else if let Some(spec) = &opts.semi_global
         && let Ok((iff, _)) = read_override_iff(spec, None, "--semiglobal")
     {
         add_names(&iff, SEMI_GLOBAL_TREES);
-        semi_iff = Some(iff);
+        owned_semi = Some(iff);
     }
 
     #[cfg(feature = "install-catalog")]
-    if !opts.no_catalog
-        && (global_iff.is_none() || semi_iff.is_none())
-        && let Some(root) = opts.install.as_deref()
-        && let Ok(install) = sims_content::Install::detect(root)
-        && let Ok(index) = sims_content::Index::build(&install)
     {
-        let global = global_iff
-            .is_none()
-            .then(|| {
-                index
-                    .named("Global.iff")
-                    .find(|(_, r)| r.mount == 0 && r.name().eq_ignore_ascii_case("Global.iff"))
-                    .map(|(_, r)| r)
-            })
-            .flatten();
-        let semi_global = semi_iff
-            .is_none()
-            .then(|| {
-                resolved
-                    .map(|r| &r.for_tree(4096).semi_global.source)
-                    .and_then(|source| match source {
-                        AritySource::Catalog(location) => index
-                            .resources
-                            .iter()
-                            .find(|r| r.location(&index.root) == *location),
-                        _ => None,
+        let need_global = preloaded_global.is_none() && owned_global.is_none();
+        let need_semi = preloaded_semi.is_none() && owned_semi.is_none();
+        if !opts.no_catalog
+            && (need_global || need_semi)
+            && let Some(root) = opts.install.as_deref()
+        {
+            let fallback_index = if cached_index.is_none() {
+                sims_content::Install::detect(root)
+                    .ok()
+                    .and_then(|install| sims_content::Index::build(&install).ok())
+            } else {
+                None
+            };
+            if let Some(index) = cached_index.or(fallback_index.as_ref()) {
+                let global = need_global
+                    .then(|| {
+                        index
+                            .named("Global.iff")
+                            .find(|(_, r)| {
+                                r.mount == 0 && r.name().eq_ignore_ascii_case("Global.iff")
+                            })
+                            .map(|(_, r)| r)
                     })
-            })
-            .flatten();
-        if let Some(resource) = global
-            && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
-            && let Ok(bytes) = resource.read()
-            && let Ok(iff) = Iff::parse(bytes)
-        {
-            add_names(&iff, GLOBAL_TREES);
-            global_iff = Some(iff);
-        }
-        if let Some(resource) = semi_global
-            && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
-            && let Ok(bytes) = resource.read()
-            && let Ok(iff) = Iff::parse(bytes)
-        {
-            add_names(&iff, SEMI_GLOBAL_TREES);
-            semi_iff = Some(iff);
+                    .flatten();
+                let semi_global = need_semi
+                    .then(|| {
+                        resolved
+                            .map(|r| &r.for_tree(4096).semi_global.source)
+                            .and_then(|source| match source {
+                                AritySource::Catalog(location) => index
+                                    .resources
+                                    .iter()
+                                    .find(|r| r.location(&index.root) == *location),
+                                _ => None,
+                            })
+                    })
+                    .flatten();
+                if let Some(resource) = global
+                    && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
+                    && let Ok(bytes) = resource.read()
+                    && let Ok(iff) = Iff::parse(bytes)
+                {
+                    add_names(&iff, GLOBAL_TREES);
+                    owned_global = Some(iff);
+                }
+                if let Some(resource) = semi_global
+                    && std::fs::metadata(&resource.path).is_ok_and(|m| m.is_file())
+                    && let Ok(bytes) = resource.read()
+                    && let Ok(iff) = Iff::parse(bytes)
+                {
+                    add_names(&iff, SEMI_GLOBAL_TREES);
+                    owned_semi = Some(iff);
+                }
+            }
         }
     }
     #[cfg(not(feature = "install-catalog"))]
     let _ = resolved;
 
-    let mut effects = std::collections::BTreeMap::new();
+    let global_ref = preloaded_global.or(owned_global.as_ref());
+    let semi_ref = preloaded_semi.or(owned_semi.as_ref());
+
+    let mut effects = BTreeMap::new();
     let mut private_callers = LibraryPrivateCallers::default();
     if behavioral {
-        if let Some(g) = &global_iff {
+        if let Some(g) = global_ref {
             if let Ok(ge) = library_temp_effects_from_iff(&g.bytes, library_arities, &effects, true)
             {
                 effects.extend(ge);
@@ -2440,7 +2673,7 @@ fn lift_v2_library_info(
                 Err(_) => private_callers.incomplete = true,
             }
         }
-        if let Some(s) = &semi_iff {
+        if let Some(s) = semi_ref {
             if let Ok(se) =
                 library_temp_effects_from_iff(&s.bytes, library_arities, &effects, false)
             {
@@ -2457,6 +2690,934 @@ fn lift_v2_library_info(
         temp_effects: effects,
         private_callers,
     }
+}
+
+/// Maximum bytes read when loading a `--batch` TSV manifest from stdin.
+const MAX_BATCH_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct BatchSpec {
+    src: PathBuf,
+    entry: Option<String>,
+    out_raw: PathBuf,
+}
+
+struct PreparedBatchItem {
+    src: PathBuf,
+    entry: Option<String>,
+    parent_canon: PathBuf,
+    parent_id: FileIdentity,
+    file_name: String,
+    est_bytes: u64,
+}
+
+struct CachedFarDir {
+    identity: Result<FileIdentity, String>,
+    file_len: u64,
+    header: [u8; 16],
+    manifest_off: u32,
+    dir_bytes: Vec<u8>,
+    entries: Vec<far::Entry>,
+}
+
+struct PreloadedOverride {
+    iff: Iff,
+    label: String,
+    arities: BTreeMap<u16, usize>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LibInfoCacheKey {
+    global_source: Option<(u8, String)>,
+    semi_source: Option<(u8, String)>,
+    behavioral: bool,
+}
+
+fn arity_source_key(src: &AritySource) -> (u8, String) {
+    match src {
+        AritySource::ThisFile => (0, String::new()),
+        AritySource::ThisFileBecause(s) => (1, s.clone()),
+        AritySource::Catalog(s) => (2, s.clone()),
+        AritySource::Explicit(s) => (3, s.clone()),
+        AritySource::Missing(s) => (4, s.clone()),
+    }
+}
+
+#[cfg(feature = "install-catalog")]
+type CachedInstallCatalog =
+    Result<Arc<Mutex<sims_antics::arity_catalog::InstallArityCatalog>>, String>;
+
+struct BatchLiftRuntime<'a> {
+    arity_opts: &'a ArityOptions,
+    behavioral: bool,
+    out_root: Option<(PathBuf, FileIdentity)>,
+    globals_override: Option<PreloadedOverride>,
+    semi_override: Option<PreloadedOverride>,
+    #[cfg(feature = "install-catalog")]
+    explicit_catalog: Option<CachedInstallCatalog>,
+    #[cfg(feature = "install-catalog")]
+    auto_catalogs: Mutex<BTreeMap<PathBuf, CachedInstallCatalog>>,
+    far_dirs: Mutex<BTreeMap<PathBuf, Arc<CachedFarDir>>>,
+    lib_info_cache: Mutex<BTreeMap<LibInfoCacheKey, Arc<LiftV2LibraryInfo>>>,
+}
+
+impl<'a> BatchLiftRuntime<'a> {
+    fn new(
+        arity_opts: &'a ArityOptions,
+        behavioral: bool,
+        out_root: Option<(PathBuf, FileIdentity)>,
+    ) -> Result<Self, CliError> {
+        let globals_override = if let Some(spec) = &arity_opts.globals {
+            let (iff, label) = read_override_iff(spec, Some("Global.iff"), "--globals")?;
+            let arities = bhav_arities_in_range(&iff, GLOBAL_TREES);
+            Some(PreloadedOverride {
+                iff,
+                label,
+                arities,
+            })
+        } else {
+            None
+        };
+        let semi_override = if let Some(spec) = &arity_opts.semi_global {
+            let (iff, label) = read_override_iff(spec, None, "--semiglobal")?;
+            let arities = bhav_arities_in_range(&iff, SEMI_GLOBAL_TREES);
+            Some(PreloadedOverride {
+                iff,
+                label,
+                arities,
+            })
+        } else {
+            None
+        };
+        #[cfg(feature = "install-catalog")]
+        let explicit_catalog = if !arity_opts.no_catalog
+            && let Some(root) = arity_opts.install.as_deref()
+        {
+            Some(
+                sims_antics::arity_catalog::InstallArityCatalog::load(root)
+                    .map(|cat| Arc::new(Mutex::new(cat))),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            arity_opts,
+            behavioral,
+            out_root,
+            globals_override,
+            semi_override,
+            #[cfg(feature = "install-catalog")]
+            explicit_catalog,
+            #[cfg(feature = "install-catalog")]
+            auto_catalogs: Mutex::new(BTreeMap::new()),
+            far_dirs: Mutex::new(BTreeMap::new()),
+            lib_info_cache: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    fn far_directory(
+        &self,
+        path: &Path,
+        file: &mut std::fs::File,
+        file_len: u64,
+        header: &[u8],
+        identity: &Result<FileIdentity, String>,
+    ) -> Result<Arc<CachedFarDir>, CliError> {
+        let (manifest_off, dir_buf) = read_far_directory_raw(file, file_len, header, path)?;
+        let header_16: [u8; 16] = header[..16]
+            .try_into()
+            .expect("read_far_directory_raw checked header.len() >= 16");
+        if let Ok(id) = identity {
+            let guard = self.far_dirs.lock().expect("far_dirs mutex poisoned");
+            if let Some(cached) = guard.get(path)
+                && cached.identity.as_ref().ok() == Some(id)
+                && cached.file_len == file_len
+                && cached.header == header_16
+                && cached.manifest_off == manifest_off
+                && cached.dir_bytes == dir_buf
+            {
+                return Ok(Arc::clone(cached));
+            }
+        }
+        let safe_path = sanitize_path_display(path);
+        let entries = far::directory(&dir_buf, file_len)
+            .map_err(|e| format!("failed to parse FAR directory in {safe_path}: {e}"))?;
+        let cached = Arc::new(CachedFarDir {
+            identity: identity.clone(),
+            file_len,
+            header: header_16,
+            manifest_off,
+            dir_bytes: dir_buf,
+            entries,
+        });
+        let mut guard = self.far_dirs.lock().expect("far_dirs mutex poisoned");
+        guard.insert(path.to_path_buf(), Arc::clone(&cached));
+        Ok(cached)
+    }
+
+    fn resolve_arities(
+        &self,
+        iff: &Iff,
+        input_path: &Path,
+        input_identity: Result<&FileIdentity, &str>,
+        member: Option<(&str, u64)>,
+    ) -> FileArities {
+        let mut resolved = if self.arity_opts.no_catalog {
+            FileArities::private_only(iff, "--no-catalog")
+        } else {
+            self.catalog_arities(input_path, input_identity, member)
+        };
+        if let Some(ov) = &self.globals_override {
+            resolved.set_global(&ov.arities, &AritySource::Explicit(ov.label.clone()));
+        }
+        if let Some(ov) = &self.semi_override {
+            resolved.set_semi_global(&ov.arities, &AritySource::Explicit(ov.label.clone()));
+        }
+        resolved
+    }
+
+    #[cfg(feature = "install-catalog")]
+    fn catalog_arities(
+        &self,
+        input_path: &Path,
+        input_identity: Result<&FileIdentity, &str>,
+        member: Option<(&str, u64)>,
+    ) -> FileArities {
+        use sims_antics::arity_catalog::InstallArityCatalog;
+        let resolve_with = |cat: &Result<Arc<Mutex<InstallArityCatalog>>, String>| match cat {
+            Ok(arc) => match input_identity {
+                Ok(identity) => {
+                    let mut guard = arc.lock().expect("catalog mutex poisoned");
+                    let resource = guard.resource_for(input_path, identity, member);
+                    guard.resolve(resource)
+                }
+                Err(why) => FileArities::no_role(&format!(
+                    "could not identify the opened file: {}",
+                    sanitize_single_line(why)
+                )),
+            },
+            Err(err) => FileArities::no_role(&format!(
+                "install catalog failed to load: {}",
+                sanitize_single_line(err)
+            )),
+        };
+        if let Some(cat) = &self.explicit_catalog {
+            return resolve_with(cat);
+        }
+        let Some(root) = InstallArityCatalog::find_install_root(input_path) else {
+            return FileArities::no_role("no Sims install found above the input");
+        };
+        let cat = {
+            let mut map = self
+                .auto_catalogs
+                .lock()
+                .expect("auto_catalogs mutex poisoned");
+            map.entry(root.clone())
+                .or_insert_with(|| {
+                    InstallArityCatalog::load(&root).map(|c| Arc::new(Mutex::new(c)))
+                })
+                .clone()
+        };
+        resolve_with(&cat)
+    }
+
+    #[cfg(not(feature = "install-catalog"))]
+    fn catalog_arities(
+        &self,
+        _input_path: &Path,
+        _input_identity: Result<&FileIdentity, &str>,
+        _member: Option<(&str, u64)>,
+    ) -> FileArities {
+        FileArities::no_role("built without the install-catalog feature")
+    }
+
+    fn library_info(
+        &self,
+        resolved: Option<&FileArities>,
+        library_arities: &BTreeMap<u16, usize>,
+    ) -> Arc<LiftV2LibraryInfo> {
+        let key = LibInfoCacheKey {
+            global_source: resolved.map(|r| arity_source_key(&r.for_tree(4096).global.source)),
+            semi_source: resolved.map(|r| arity_source_key(&r.for_tree(4096).semi_global.source)),
+            behavioral: self.behavioral,
+        };
+        {
+            let guard = self
+                .lib_info_cache
+                .lock()
+                .expect("lib_info_cache mutex poisoned");
+            if let Some(hit) = guard.get(&key) {
+                return Arc::clone(hit);
+            }
+        }
+        let info = {
+            #[cfg(feature = "install-catalog")]
+            {
+                if let Some(Ok(cat_arc)) = &self.explicit_catalog {
+                    let cat_guard = cat_arc.lock().expect("catalog mutex poisoned");
+                    lift_v2_library_info(
+                        self.arity_opts,
+                        resolved,
+                        library_arities,
+                        Some(&cat_guard.index),
+                        self.globals_override.as_ref().map(|o| &o.iff),
+                        self.semi_override.as_ref().map(|o| &o.iff),
+                        self.behavioral,
+                    )
+                } else {
+                    lift_v2_library_info(
+                        self.arity_opts,
+                        resolved,
+                        library_arities,
+                        None,
+                        self.globals_override.as_ref().map(|o| &o.iff),
+                        self.semi_override.as_ref().map(|o| &o.iff),
+                        self.behavioral,
+                    )
+                }
+            }
+            #[cfg(not(feature = "install-catalog"))]
+            {
+                lift_v2_library_info(
+                    self.arity_opts,
+                    resolved,
+                    library_arities,
+                    self.globals_override.as_ref().map(|o| &o.iff),
+                    self.semi_override.as_ref().map(|o| &o.iff),
+                    self.behavioral,
+                )
+            }
+        };
+        let arc = Arc::new(info);
+        let mut guard = self
+            .lib_info_cache
+            .lock()
+            .expect("lib_info_cache mutex poisoned");
+        Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&arc)))
+    }
+
+    fn lift_one(&self, item: &PreparedBatchItem) -> BatchItemOutcome {
+        let safe_input_path = sanitize_path_display(&item.src);
+        let (mut file, file_len, header) = match read_regular_file_prefix(&item.src) {
+            Ok(v) => v,
+            Err(e) => return BatchItemOutcome::Error(safe_input_path, e),
+        };
+        let input_identity = FileIdentity::of_open(&file, &item.src).map_err(|e| e.to_string());
+        let has_far_ext = item
+            .src
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("far"));
+        let has_far_magic = header.len() >= 8 && &header[..8] == b"FAR!byAZ";
+        let is_far = has_far_ext || has_far_magic;
+
+        let (iff_bytes, source_label, far_member) = if is_far {
+            let Some(query) = item.entry.as_deref() else {
+                return BatchItemOutcome::Error(
+                    safe_input_path.clone(),
+                    format!("{safe_input_path} is a FAR archive; provide an entry column"),
+                );
+            };
+            let dir = match self.far_directory(
+                &item.src,
+                &mut file,
+                file_len,
+                &header,
+                &input_identity,
+            ) {
+                Ok(d) => d,
+                Err(CliError::Message(e)) => return BatchItemOutcome::Error(safe_input_path, e),
+                Err(_) => {
+                    return BatchItemOutcome::Error(
+                        safe_input_path,
+                        "failed reading FAR directory".to_owned(),
+                    );
+                }
+            };
+            let entry = match resolve_far_entry(&dir.entries, query, &item.src) {
+                Ok(e) => e,
+                Err(e) => return BatchItemOutcome::Error(safe_input_path, e),
+            };
+            let member_bytes = match read_far_member(&mut file, entry, dir.manifest_off, &item.src)
+            {
+                Ok(b) => b,
+                Err(CliError::Message(e)) => {
+                    return BatchItemOutcome::Error(safe_input_path, e);
+                }
+                Err(_) => {
+                    return BatchItemOutcome::Error(
+                        safe_input_path,
+                        "failed reading FAR member".to_owned(),
+                    );
+                }
+            };
+            let label = format!("{safe_input_path}!{}", sanitize_single_line(&entry.name));
+            let member = (entry.name.clone(), u64::from(entry.offset));
+            (member_bytes, label, Some(member))
+        } else {
+            if item.entry.is_some() {
+                return BatchItemOutcome::Error(
+                    safe_input_path.clone(),
+                    format!("entry name specified for non-FAR file {safe_input_path}"),
+                );
+            }
+            let bytes = match read_bounded_iff_file(&item.src, &mut file, file_len, header) {
+                Ok(b) => b,
+                Err(e) => return BatchItemOutcome::Error(safe_input_path, e),
+            };
+            (bytes, safe_input_path, None)
+        };
+
+        let iff = match Iff::parse(iff_bytes) {
+            Ok(i) => i,
+            Err(e) => {
+                return BatchItemOutcome::Error(
+                    source_label.clone(),
+                    format!("failed to parse IFF {source_label}: {e}"),
+                );
+            }
+        };
+        let KeptBhavs {
+            chunks: bhav_chunks,
+            ..
+        } = vm_kept_bhavs(&iff);
+        let has_overrides = self.globals_override.is_some() || self.semi_override.is_some();
+        let resolved = if bhav_chunks.is_empty() && !has_overrides {
+            None
+        } else {
+            Some(
+                self.resolve_arities(
+                    &iff,
+                    &item.src,
+                    input_identity.as_ref().map_err(String::as_str),
+                    far_member
+                        .as_ref()
+                        .map(|(name, offset)| (name.as_str(), *offset)),
+                ),
+            )
+        };
+        // Drop the file handle before decompiling (inode identity check is already complete).
+        drop(file);
+
+        let library_arities: BTreeMap<u16, usize> = resolved
+            .as_ref()
+            .map(|r| {
+                r.for_tree(4096)
+                    .arities
+                    .iter()
+                    .filter(|&(id, _)| !(4096..=8191).contains(id))
+                    .map(|(&id, &n)| (id, n))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lib_info = self.library_info(resolved.as_ref(), &library_arities);
+        let options = DecompileV2Options {
+            library_arities,
+            library_names: lib_info.names.clone(),
+            library_temp_effects: lib_info.temp_effects.clone(),
+            library_private_callers: lib_info.private_callers.clone(),
+            behavioral: self.behavioral,
+            ..DecompileV2Options::default()
+        };
+        let mut report = match decompile_iff_to_v2_report(&iff, &options) {
+            Ok(r) => r,
+            Err(e) => {
+                return BatchItemOutcome::Error(
+                    source_label.clone(),
+                    format!("failed to decompile {source_label}: {e}"),
+                );
+            }
+        };
+        let expected_root = self
+            .out_root
+            .as_ref()
+            .map(|(canon, id)| (canon.as_path(), id));
+        if let Err(e) = write_contained_file_verified(
+            &item.parent_canon,
+            expected_root,
+            Some(&item.parent_id),
+            &item.file_name,
+            report.source.as_bytes(),
+        ) {
+            return BatchItemOutcome::Error(source_label, e);
+        }
+        // Release the written `.antics` text immediately so batch RSS stays bounded.
+        report.source = String::new();
+        BatchItemOutcome::Ok {
+            source_label,
+            report,
+        }
+    }
+}
+
+enum BatchItemOutcome {
+    Ok {
+        source_label: String,
+        report: sims_antics::v2::DecompileV2Report,
+    },
+    Error(String, String),
+}
+
+fn parse_batch_manifest(text: &str) -> Result<Vec<BatchSpec>, CliError> {
+    let mut specs = Vec::new();
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cols: Vec<&str> = line.split('\t').collect();
+        let (src, entry, out_raw) = match cols.as_slice() {
+            [src, out] => (*src, None, *out),
+            [src, entry, out] => {
+                let entry = if entry.is_empty() {
+                    None
+                } else {
+                    Some((*entry).to_owned())
+                };
+                (*src, entry, *out)
+            }
+            _ => {
+                return Err(format!(
+                    "batch manifest line {line_no}: expected 2 or 3 tab-separated columns (<src>\\t<out> or <src>\\t<entry>\\t<out>), found {}",
+                    cols.len()
+                )
+                .into());
+            }
+        };
+        if src.is_empty() {
+            return Err(format!("batch manifest line {line_no}: empty source path").into());
+        }
+        if out_raw.is_empty() {
+            return Err(format!("batch manifest line {line_no}: empty output path").into());
+        }
+        specs.push(BatchSpec {
+            src: PathBuf::from(src),
+            entry,
+            out_raw: PathBuf::from(out_raw),
+        });
+    }
+    Ok(specs)
+}
+
+fn resolve_batch_output_target(
+    out_raw: &Path,
+    out_root_canon: Option<&Path>,
+    dir_cache: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<(PathBuf, String), CliError> {
+    if let Some(root) = out_root_canon {
+        if out_raw.is_absolute() {
+            return Err(format!(
+                "batch output path '{}' must be relative when --out-dir is set",
+                sanitize_path_display(out_raw)
+            )
+            .into());
+        }
+        let mut parts: Vec<OsString> = Vec::new();
+        for comp in out_raw.components() {
+            match comp {
+                Component::Normal(p) => parts.push(p.to_os_string()),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!(
+                        "batch output path '{}' cannot escape --out-dir",
+                        sanitize_path_display(out_raw)
+                    )
+                    .into());
+                }
+            }
+        }
+        let Some(file_os) = parts.pop() else {
+            return Err(format!(
+                "batch output path '{}' must name a file",
+                sanitize_path_display(out_raw)
+            )
+            .into());
+        };
+        let file_name = os_arg_to_str(&file_os, "batch output filename")?.to_owned();
+        let mut parent_path = root.to_path_buf();
+        for p in parts {
+            parent_path.push(p);
+        }
+        let parent_canon = if let Some(cached) = dir_cache.get(&parent_path) {
+            cached.clone()
+        } else {
+            let canon = ensure_real_dir(&parent_path, Some(root))?;
+            dir_cache.insert(parent_path, canon.clone());
+            canon
+        };
+        Ok((parent_canon, file_name))
+    } else {
+        let mut comps: Vec<Component<'_>> = out_raw.components().collect();
+        let Some(Component::Normal(file_os)) = comps.pop() else {
+            return Err(format!(
+                "batch output path '{}' must name a file",
+                sanitize_path_display(out_raw)
+            )
+            .into());
+        };
+        let file_name = os_arg_to_str(file_os, "batch output filename")?.to_owned();
+        let parent_path = match out_raw.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let parent_canon = if let Some(cached) = dir_cache.get(&parent_path) {
+            cached.clone()
+        } else {
+            let canon = ensure_real_dir(&parent_path, None)?;
+            dir_cache.insert(parent_path, canon.clone());
+            canon
+        };
+        Ok((parent_canon, file_name))
+    }
+}
+
+fn override_spec_path(spec: &str) -> &Path {
+    if Path::new(spec).is_file() {
+        Path::new(spec)
+    } else {
+        let lower = spec.to_ascii_lowercase();
+        lower
+            .match_indices(".far!")
+            .map(|(at, _)| at)
+            .find(|&at| Path::new(&spec[..at + 4]).is_file())
+            .map_or(Path::new(spec), |at| Path::new(&spec[..at + 4]))
+    }
+}
+
+/// Records an input file path's `(parent_dir_id, lowercase_filename)` key and its existing
+/// [`FileIdentity`] so preflight can refuse any batch output that would overwrite an input.
+fn record_protected_input(
+    path: &Path,
+    keys: &mut BTreeSet<(FileIdentity, String)>,
+    identities: &mut BTreeSet<FileIdentity>,
+) {
+    if let Ok(id) = FileIdentity::of_path(path) {
+        identities.insert(id);
+    }
+    let resolved = std::fs::canonicalize(path).ok().or_else(|| {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir().ok()?.join(path)
+        };
+        let parent = abs.parent()?;
+        let name = abs.file_name()?;
+        Some(std::fs::canonicalize(parent).ok()?.join(name))
+    });
+    if let Some(full) = resolved
+        && let (Some(parent), Some(name)) = (full.parent(), full.file_name())
+        && let Ok(parent_id) = FileIdentity::of_path(parent)
+    {
+        keys.insert((parent_id, name.to_string_lossy().to_lowercase()));
+    }
+}
+
+fn cmd_lift_v2_batch(
+    manifest_path: &Path,
+    out_dir: Option<&Path>,
+    jobs: Option<usize>,
+    arity_opts: &ArityOptions,
+    behavioral: bool,
+) -> Result<(), CliError> {
+    let manifest_text = if manifest_path == Path::new("-") {
+        let mut buf = Vec::new();
+        std::io::stdin()
+            .take(MAX_BATCH_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("failed reading --batch manifest from stdin: {e}"))?;
+        if buf.len() as u64 > MAX_BATCH_MANIFEST_BYTES {
+            return Err(format!(
+                "--batch manifest from stdin exceeds maximum size ({MAX_BATCH_MANIFEST_BYTES} bytes)"
+            )
+            .into());
+        }
+        String::from_utf8(buf)
+            .map_err(|e| format!("--batch manifest from stdin is not valid UTF-8: {e}"))?
+    } else {
+        read_regular_text_file(manifest_path)?
+    };
+    let specs = parse_batch_manifest(&manifest_text)?;
+    // Validate overrides and load shared install catalog before creating any output directories.
+    let mut runtime = BatchLiftRuntime::new(arity_opts, behavioral, None)?;
+    let out_root = match out_dir {
+        Some(dir) => {
+            let canon = ensure_real_dir(dir, None)?;
+            let id = FileIdentity::of_path(&canon)
+                .map_err(|e| format!("failed to identify output root {}: {e}", canon.display()))?;
+            Some((canon, id))
+        }
+        None => None,
+    };
+    let out_root_canon = out_root.as_ref().map(|(c, _)| c.as_path());
+    runtime.out_root = out_root.clone();
+
+    // Collect all input paths (manifest rows, override files, and manifest file itself) so no
+    // batch row can overwrite another row's input before it is read.
+    let mut input_keys: BTreeSet<(FileIdentity, String)> = BTreeSet::new();
+    let mut input_identities: BTreeSet<FileIdentity> = BTreeSet::new();
+    if manifest_path != Path::new("-") {
+        record_protected_input(manifest_path, &mut input_keys, &mut input_identities);
+    }
+    if let Some(spec) = &arity_opts.globals {
+        record_protected_input(
+            override_spec_path(spec),
+            &mut input_keys,
+            &mut input_identities,
+        );
+    }
+    if let Some(spec) = &arity_opts.semi_global {
+        record_protected_input(
+            override_spec_path(spec),
+            &mut input_keys,
+            &mut input_identities,
+        );
+    }
+    for spec in &specs {
+        record_protected_input(&spec.src, &mut input_keys, &mut input_identities);
+    }
+
+    // Prepare output directories and reject duplicate targets (including case aliases and
+    // destination-filesystem normalization aliases such as NFC vs NFD) and output-over-input
+    // collisions before spawning workers.
+    struct PreflightPlaceholders(Vec<PathBuf>);
+    impl Drop for PreflightPlaceholders {
+        fn drop(&mut self) {
+            for path in self.0.drain(..) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let mut dir_cache: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut seen_targets: BTreeSet<(FileIdentity, String)> = BTreeSet::new();
+    let mut seen_file_ids: BTreeSet<FileIdentity> = BTreeSet::new();
+    let mut placeholders = PreflightPlaceholders(Vec::new());
+    let mut items = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let (parent_canon, file_name) =
+            resolve_batch_output_target(&spec.out_raw, out_root_canon, &mut dir_cache)?;
+        let parent_id = FileIdentity::of_path(&parent_canon).map_err(|e| {
+            format!(
+                "failed to identify output directory {}: {e}",
+                parent_canon.display()
+            )
+        })?;
+        let target_key = (parent_id.clone(), file_name.to_lowercase());
+        let dest = parent_canon.join(&file_name);
+        if !seen_targets.insert(target_key.clone()) {
+            return Err(format!(
+                "duplicate batch output path '{}' (including case-insensitive aliases)",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(&dest)
+            && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+        {
+            return Err(format!(
+                "refusing to overwrite symlink or non-regular file {}",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        // Probe the destination directory with `O_CREAT | O_EXCL` so the destination filesystem
+        // itself detects any filename alias under its exact case-folding and Unicode normalization
+        // rules (e.g., APFS NFC vs NFD). Newly created placeholders are removed when `placeholders`
+        // drops at the end of preflight; pre-existing files are never deleted.
+        let dest_id = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)
+        {
+            Ok(file) => {
+                placeholders.0.push(dest.clone());
+                FileIdentity::of_open(&file, &dest).map_err(|e| {
+                    format!(
+                        "failed to identify batch output target {}: {e}",
+                        sanitize_path_display(&dest)
+                    )
+                })?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&dest).map_err(|err| {
+                    format!(
+                        "failed to inspect batch output target {}: {err}",
+                        sanitize_path_display(&dest)
+                    )
+                })?;
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "refusing to overwrite symlink or non-regular file {}",
+                        sanitize_path_display(&dest)
+                    )
+                    .into());
+                }
+                FileIdentity::of_path(&dest).map_err(|err| {
+                    format!(
+                        "failed to identify batch output target {}: {err}",
+                        sanitize_path_display(&dest)
+                    )
+                })?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "failed to prepare batch output target {}: {e}",
+                    sanitize_path_display(&dest)
+                )
+                .into());
+            }
+        };
+        if input_keys.contains(&target_key) || input_identities.contains(&dest_id) {
+            return Err(format!(
+                "batch output path '{}' collides with a batch input file",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        if !seen_file_ids.insert(dest_id) {
+            return Err(format!(
+                "duplicate batch output path '{}' (filesystem alias)",
+                sanitize_path_display(&dest)
+            )
+            .into());
+        }
+        items.push(PreparedBatchItem {
+            src: spec.src,
+            entry: spec.entry,
+            parent_canon,
+            parent_id,
+            file_name,
+            est_bytes: 0,
+        });
+    }
+    // Remove all temporary preflight placeholders before workers run so failed rows never leave
+    // empty output files behind.
+    drop(placeholders);
+
+    // Warm FAR directory cache once per unique archive and estimate payload sizes for LPT
+    // (largest-first) scheduling.
+    let mut warmed_fars: BTreeMap<PathBuf, Option<Arc<CachedFarDir>>> = BTreeMap::new();
+    for item in &mut items {
+        if let Some(query) = item.entry.as_deref() {
+            let dir_opt = warmed_fars
+                .entry(item.src.clone())
+                .or_insert_with(|| {
+                    let (mut file, file_len, header) = read_regular_file_prefix(&item.src).ok()?;
+                    let id = FileIdentity::of_open(&file, &item.src).map_err(|e| e.to_string());
+                    runtime
+                        .far_directory(&item.src, &mut file, file_len, &header, &id)
+                        .ok()
+                })
+                .clone();
+            if let Some(dir) = dir_opt
+                && let Ok(entry) = resolve_far_entry(&dir.entries, query, &item.src)
+            {
+                item.est_bytes = u64::from(entry.stored_size);
+            }
+        } else if let Ok(meta) = std::fs::metadata(&item.src) {
+            item.est_bytes = meta.len();
+        }
+    }
+
+    let mut schedule: Vec<usize> = (0..items.len()).collect();
+    schedule.sort_by(|&a, &b| {
+        items[b]
+            .est_bytes
+            .cmp(&items[a].est_bytes)
+            .then_with(|| a.cmp(&b))
+    });
+
+    let default_jobs = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let workers = jobs.unwrap_or(default_jobs).min(items.len().max(1));
+    let outcomes: Mutex<Vec<Option<BatchItemOutcome>>> =
+        Mutex::new((0..items.len()).map(|_| None).collect());
+
+    if workers <= 1 || items.len() <= 1 {
+        for &idx in &schedule {
+            let outcome = runtime.lift_one(&items[idx]);
+            outcomes.lock().expect("outcomes mutex poisoned")[idx] = Some(outcome);
+        }
+    } else {
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let next_ref = &next;
+                let schedule_ref = &schedule;
+                let items_ref = &items;
+                let runtime_ref = &runtime;
+                let outcomes_ref = &outcomes;
+                s.spawn(move || {
+                    loop {
+                        let slot = next_ref.fetch_add(1, Ordering::Relaxed);
+                        let Some(&idx) = schedule_ref.get(slot) else {
+                            break;
+                        };
+                        let outcome = runtime_ref.lift_one(&items_ref[idx]);
+                        outcomes_ref.lock().expect("outcomes mutex poisoned")[idx] = Some(outcome);
+                    }
+                });
+            }
+        });
+    }
+
+    let finished = outcomes.into_inner().expect("outcomes mutex poisoned");
+    let mut ok_files = 0usize;
+    let mut failed_files = 0usize;
+    let mut counterexample_files = 0usize;
+    let mut total_counts = [0usize; 5];
+
+    for (idx, maybe_outcome) in finished.into_iter().enumerate() {
+        let Some(outcome) = maybe_outcome else {
+            failed_files += 1;
+            eprintln!("error: batch item #{} did not produce a result", idx + 1);
+            continue;
+        };
+        match outcome {
+            BatchItemOutcome::Ok {
+                source_label,
+                report,
+            } => {
+                let (counts, _, _) = summarize_v2_report(&report);
+                for (dst, &n) in total_counts.iter_mut().zip(&counts) {
+                    *dst += n;
+                }
+                if report.counterexamples() > 0 {
+                    counterexample_files += 1;
+                } else {
+                    ok_files += 1;
+                }
+                print_lift_v2_report_summary(&report, &source_label, behavioral);
+            }
+            BatchItemOutcome::Error(source_label, err) => {
+                failed_files += 1;
+                eprintln!(
+                    "error: {}: {}",
+                    sanitize_single_line(&source_label),
+                    sanitize_single_line(&err)
+                );
+            }
+        }
+    }
+
+    eprintln!(
+        "batch lifted {}/{} object(s){} ({failed_files} failed, {counterexample_files} with counterexamples): {} identical, {} equivalent, {} inconclusive, {} omitted, {} different",
+        ok_files,
+        items.len(),
+        if behavioral { " (behavioral)" } else { "" },
+        total_counts[0],
+        total_counts[1],
+        total_counts[2],
+        total_counts[3],
+        total_counts[4],
+    );
+
+    if failed_files > 0 || counterexample_files > 0 {
+        return Err(CliError::Exit(1));
+    }
+    Ok(())
 }
 
 fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {
@@ -3249,5 +4410,471 @@ mod tests {
             res,
             Err(CliError::Message(msg)) if msg.contains("failed to parse 1 BHAV")
         ));
+    }
+
+    #[test]
+    fn parse_batch_manifest_handles_two_and_three_columns_comments_and_errors() {
+        let text = "\n# comment line\r\n/tmp/a.iff\tout/a.antics\r\n/tmp/b.far\tmember.iff\tout/b.antics\n/tmp/c.iff\t\tout/c.antics\n";
+        let specs = parse_batch_manifest(text).expect("valid manifest");
+        assert_eq!(specs.len(), 3);
+        assert_eq!(specs[0].src, PathBuf::from("/tmp/a.iff"));
+        assert_eq!(specs[0].entry, None);
+        assert_eq!(specs[0].out_raw, PathBuf::from("out/a.antics"));
+        assert_eq!(specs[1].src, PathBuf::from("/tmp/b.far"));
+        assert_eq!(specs[1].entry.as_deref(), Some("member.iff"));
+        assert_eq!(specs[2].entry, None);
+
+        assert!(parse_batch_manifest("only_one_col\n").is_err());
+        assert!(parse_batch_manifest("a\tb\tc\td\n").is_err());
+        assert!(parse_batch_manifest("\tout.antics\n").is_err());
+        assert!(parse_batch_manifest("in.iff\t\n").is_err());
+    }
+
+    #[test]
+    fn lift_v2_batch_matches_single_file_for_loose_iff_and_far_member() {
+        let dir = std::env::temp_dir().join(format!(
+            "sims-antics-batch-test-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+
+        let compile_v2 = |name: &str, src: &str| {
+            let mut objs = sims_antics::v2::expand_v2_source_to_objects(
+                name,
+                src,
+                &sims_antics::v2::PackResolverConfig::default(),
+            )
+            .expect("expand");
+            sims_antics::v2::compile_expanded_v2_object(objs.remove(0)).expect("compile")
+        };
+        let obj_a = compile_v2(
+            "a.antics",
+            r#"object "BatchLampA" {
+    guid: 0x0010_0101;
+    #[slot(0)] state lit: i16;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn toggle(&mut self) {
+        self.lit = 1;
+        return;
+    }
+}
+"#,
+        );
+        let obj_b = compile_v2(
+            "b.antics",
+            r#"object "BatchLampB" {
+    guid: 0x0010_0102;
+    #[slot(0)] state lit: i16;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn toggle(&mut self) {
+        self.lit = 2;
+        return;
+    }
+}
+"#,
+        );
+
+        let loose_path = dir.join("a.iff");
+        std::fs::write(&loose_path, &obj_a.iff_bytes).expect("write a.iff");
+
+        let far_path = dir.join("bundle.far");
+        let far_bytes = sims_antics::package_far(&[("nested/b.iff", obj_b.iff_bytes.as_slice())])
+            .expect("write far");
+        std::fs::write(&far_path, &far_bytes).expect("write bundle.far");
+
+        // Compute reference single-file outputs.
+        let mut expected_a = Vec::new();
+        let iff_a = Iff::parse(obj_a.iff_bytes.clone()).expect("parse a");
+        let ar_a = FileArities::private_only(&iff_a, "--no-catalog");
+        let opts = ArityOptions {
+            no_catalog: true,
+            ..Default::default()
+        };
+        {
+            let mut out = OutWriter::from_writer(&mut expected_a);
+            lift_v2(
+                &iff_a,
+                Some(&ar_a),
+                &opts,
+                #[cfg(feature = "install-catalog")]
+                None,
+                false,
+                "a.iff",
+                &mut out,
+            )
+            .expect("single lift a");
+        }
+        let mut expected_b = Vec::new();
+        let iff_b = Iff::parse(obj_b.iff_bytes.clone()).expect("parse b");
+        let ar_b = FileArities::private_only(&iff_b, "--no-catalog");
+        {
+            let mut out = OutWriter::from_writer(&mut expected_b);
+            lift_v2(
+                &iff_b,
+                Some(&ar_b),
+                &opts,
+                #[cfg(feature = "install-catalog")]
+                None,
+                false,
+                "bundle.far!nested/b.iff",
+                &mut out,
+            )
+            .expect("single lift b");
+        }
+
+        let manifest_path = dir.join("manifest.tsv");
+        let manifest_text = format!(
+            "# synthetic batch\n{}\tsub/a.antics\n{}\tnested/b.iff\tsub/b.antics\n",
+            loose_path.display(),
+            far_path.display()
+        );
+        std::fs::write(&manifest_path, &manifest_text).expect("write manifest");
+
+        for jobs in [1usize, 2usize] {
+            let out_dir = dir.join(format!("out-j{jobs}"));
+            let args: Vec<OsString> = vec![
+                "lift".into(),
+                "--v2".into(),
+                "--no-catalog".into(),
+                "--batch".into(),
+                manifest_path.clone().into_os_string(),
+                "--out-dir".into(),
+                out_dir.clone().into_os_string(),
+                "--jobs".into(),
+                jobs.to_string().into(),
+            ];
+            cmd_lift(&args).expect("batch lift succeeds");
+            assert_eq!(
+                std::fs::read(out_dir.join("sub/a.antics")).expect("read a"),
+                expected_a
+            );
+            assert_eq!(
+                std::fs::read(out_dir.join("sub/b.antics")).expect("read b"),
+                expected_b
+            );
+        }
+
+        // Reject path traversal outside --out-dir and duplicate outputs.
+        let bad_escape = dir.join("bad_escape.tsv");
+        std::fs::write(
+            &bad_escape,
+            format!("{}\t../escape.antics\n", loose_path.display()),
+        )
+        .expect("write bad_escape");
+        let escape_args: Vec<OsString> = vec![
+            "lift".into(),
+            "--v2".into(),
+            "--no-catalog".into(),
+            "--batch".into(),
+            bad_escape.into_os_string(),
+            "--out-dir".into(),
+            dir.join("out-bad").into_os_string(),
+        ];
+        assert!(cmd_lift(&escape_args).is_err());
+
+        let bad_dup = dir.join("bad_dup.tsv");
+        std::fs::write(
+            &bad_dup,
+            format!(
+                "{}\tsame.antics\n{}\tnested/b.iff\tsame.antics\n",
+                loose_path.display(),
+                far_path.display()
+            ),
+        )
+        .expect("write bad_dup");
+        let dup_args: Vec<OsString> = vec![
+            "lift".into(),
+            "--v2".into(),
+            "--no-catalog".into(),
+            "--batch".into(),
+            bad_dup.into_os_string(),
+            "--out-dir".into(),
+            dir.join("out-dup").into_os_string(),
+        ];
+        assert!(cmd_lift(&dup_args).is_err());
+
+        // Reject --batch without --v2 and --jobs 0.
+        assert!(
+            cmd_lift(&[
+                "lift".into(),
+                "--batch".into(),
+                manifest_path.clone().into_os_string(),
+            ])
+            .is_err()
+        );
+        assert!(
+            cmd_lift(&[
+                "lift".into(),
+                "--v2".into(),
+                "--batch".into(),
+                manifest_path.into_os_string(),
+                "--jobs".into(),
+                "0".into(),
+            ])
+            .is_err()
+        );
+    }
+
+    struct TestTempDir(PathBuf);
+    impl TestTempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "sims-antics-{label}-{}-{}",
+                std::process::id(),
+                TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+        fn join(&self, rel: &str) -> PathBuf {
+            self.0.join(rel)
+        }
+    }
+    impl Drop for TestTempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_compile_v2(name: &str, src: &str) -> sims_antics::CompiledObject {
+        let mut objs = sims_antics::v2::expand_v2_source_to_objects(
+            name,
+            src,
+            &sims_antics::v2::PackResolverConfig::default(),
+        )
+        .expect("expand");
+        sims_antics::v2::compile_expanded_v2_object(objs.remove(0)).expect("compile")
+    }
+
+    #[test]
+    fn lift_v2_batch_rejects_output_overwriting_input_and_case_alias_duplicates() {
+        let dir = TestTempDir::new("lift-v2-batch-collisions");
+        let obj_a = test_compile_v2(
+            "a.antics",
+            r#"object "BatchCollideA" {
+    guid: 0x0012_4001;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) { return; }
+}
+"#,
+        );
+        let obj_b = test_compile_v2(
+            "b.antics",
+            r#"object "BatchCollideB" {
+    guid: 0x0012_4002;
+    #[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 0)]
+    fn act(&mut self) { return; }
+}
+"#,
+        );
+
+        let a_path = dir.join("a.iff");
+        let b_path = dir.join("b.iff");
+        std::fs::write(&a_path, &obj_a.iff_bytes).expect("write a.iff");
+        std::fs::write(&b_path, &obj_b.iff_bytes).expect("write b.iff");
+
+        // 1. Output overwriting another row's input (`a.iff -> b.iff`, `b.iff -> result.antics`)
+        //    must be rejected in preflight without modifying `b.iff`.
+        let overwrite_manifest = dir.join("overwrite.tsv");
+        let result_path = dir.join("result.antics");
+        std::fs::write(
+            &overwrite_manifest,
+            format!(
+                "{}\t{}\n{}\t{}\n",
+                a_path.display(),
+                b_path.display(),
+                b_path.display(),
+                result_path.display()
+            ),
+        )
+        .expect("write overwrite.tsv");
+        let err = cmd_lift(&[
+            "lift".into(),
+            "--v2".into(),
+            "--no-catalog".into(),
+            "--batch".into(),
+            overwrite_manifest.into_os_string(),
+            "--jobs".into(),
+            "1".into(),
+        ])
+        .expect_err("must reject output overwriting input");
+        assert!(matches!(err, CliError::Message(_)));
+        assert_eq!(
+            std::fs::read(&b_path).expect("read b.iff"),
+            obj_b.iff_bytes,
+            "b.iff must remain intact when preflight rejects collision"
+        );
+
+        // 2. Case-alias duplicate outputs (`Result.antics` and `result.antics`) must be rejected
+        //    in preflight even across distinct inputs.
+        let alias_manifest = dir.join("alias.tsv");
+        std::fs::write(
+            &alias_manifest,
+            format!(
+                "{}\tResult.antics\n{}\tresult.antics\n",
+                a_path.display(),
+                b_path.display()
+            ),
+        )
+        .expect("write alias.tsv");
+        let alias_out = dir.join("alias-out");
+        assert!(
+            cmd_lift(&[
+                "lift".into(),
+                "--v2".into(),
+                "--no-catalog".into(),
+                "--batch".into(),
+                alias_manifest.into_os_string(),
+                "--out-dir".into(),
+                alias_out.into_os_string(),
+                "--jobs".into(),
+                "2".into(),
+            ])
+            .is_err()
+        );
+
+        // 3. Unicode normalization aliases (NFC `Caf\u{00e9}.antics` vs NFD `Cafe\u{0301}.antics`)
+        //    must be rejected whenever the destination filesystem treats them as one entry (e.g.
+        //    macOS APFS/HFS+), and must never leave placeholder files behind on rejection.
+        let nfc_name = "Caf\u{00e9}.antics";
+        let nfd_name = "Cafe\u{0301}.antics";
+        let norm_out = dir.join("norm-out");
+        let norm_probe = dir.join("norm-probe");
+        std::fs::create_dir_all(&norm_probe).expect("mkdir norm-probe");
+        let fs_normalizes = {
+            std::fs::write(norm_probe.join(nfc_name), b"x").expect("write probe");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(norm_probe.join(nfd_name))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
+        };
+        if fs_normalizes {
+            let norm_manifest = dir.join("norm.tsv");
+            std::fs::write(
+                &norm_manifest,
+                format!(
+                    "{}\t{nfc_name}\n{}\t{nfd_name}\n",
+                    a_path.display(),
+                    b_path.display()
+                ),
+            )
+            .expect("write norm.tsv");
+            assert!(
+                cmd_lift(&[
+                    "lift".into(),
+                    "--v2".into(),
+                    "--no-catalog".into(),
+                    "--batch".into(),
+                    norm_manifest.into_os_string(),
+                    "--out-dir".into(),
+                    norm_out.clone().into_os_string(),
+                    "--jobs".into(),
+                    "2".into(),
+                ])
+                .is_err(),
+                "must reject NFC/NFD filesystem alias in preflight"
+            );
+            assert!(
+                !norm_out.join(nfc_name).exists() && !norm_out.join(nfd_name).exists(),
+                "failed preflight must remove all temporary placeholders"
+            );
+        }
+    }
+
+    #[test]
+    fn far_directory_cache_invalidates_on_in_place_rewrite() {
+        let dir = TestTempDir::new("far-cache-inplace");
+        let far_path = dir.join("archive.far");
+
+        let far_v1 = sims_antics::package_far(&[
+            ("first.iff", b"AAAA1111".as_slice()),
+            ("second.iff", b"BBBB2222".as_slice()),
+        ])
+        .expect("encode far v1");
+        std::fs::write(&far_path, &far_v1).expect("write far v1");
+
+        let opts = ArityOptions {
+            no_catalog: true,
+            install: None,
+            globals: None,
+            semi_global: None,
+        };
+        let runtime = BatchLiftRuntime::new(&opts, false, None).expect("runtime");
+
+        // Warm cache on v1.
+        let (mut f1, len1, hdr1) = read_regular_file_prefix(&far_path).expect("open v1");
+        let id1 = FileIdentity::of_open(&f1, &far_path).map_err(|e| e.to_string());
+        let cached1 = runtime
+            .far_directory(&far_path, &mut f1, len1, &hdr1, &id1)
+            .expect("dir v1");
+        assert_eq!(cached1.entries[0].name, "first.iff");
+        drop(f1);
+
+        // Rewrite in place (same inode, same length) with swapped member payloads.
+        let far_v2 = sims_antics::package_far(&[
+            ("second.iff", b"CCCC3333".as_slice()),
+            ("first.iff", b"DDDD4444".as_slice()),
+        ])
+        .expect("encode far v2");
+        assert_eq!(far_v1.len(), far_v2.len());
+        {
+            let mut rw = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&far_path)
+                .expect("open in-place");
+            rw.write_all(&far_v2).expect("write far v2");
+        }
+
+        let (mut f2, len2, hdr2) = read_regular_file_prefix(&far_path).expect("open v2");
+        let id2 = FileIdentity::of_open(&f2, &far_path).map_err(|e| e.to_string());
+        assert_eq!(id1, id2, "in-place rewrite must preserve FileIdentity");
+        let cached2 = runtime
+            .far_directory(&far_path, &mut f2, len2, &hdr2, &id2)
+            .expect("dir v2");
+        let entry = resolve_far_entry(&cached2.entries, "first.iff", &far_path).expect("first");
+        let payload =
+            read_far_member(&mut f2, entry, cached2.manifest_off, &far_path).expect("read");
+        assert_eq!(payload, b"DDDD4444");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_contained_file_verified_rejects_replaced_parent_symlink() {
+        let dir = TestTempDir::new("contained-parent-swap");
+        let root = dir.join("out-root");
+        let outside = dir.join("outside");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).expect("mkdir sub");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+
+        let root_canon = ensure_real_dir(&root, None).expect("root canon");
+        let root_id = FileIdentity::of_path(&root_canon).expect("root id");
+        let sub_canon = ensure_real_dir(&sub, Some(&root_canon)).expect("sub canon");
+        let sub_id = FileIdentity::of_path(&sub_canon).expect("sub id");
+
+        // Replace `sub` with a symlink pointing outside `out-root`.
+        std::fs::remove_dir(&sub_canon).expect("remove empty sub");
+        std::os::unix::fs::symlink(&outside, &sub_canon).expect("symlink sub -> outside");
+
+        let err = write_contained_file_verified(
+            &sub_canon,
+            Some((&root_canon, &root_id)),
+            Some(&sub_id),
+            "escaped.antics",
+            b"should-not-write",
+        )
+        .expect_err("must reject symlinked ancestor");
+        assert!(!err.is_empty());
+        assert!(!outside.join("escaped.antics").exists());
     }
 }

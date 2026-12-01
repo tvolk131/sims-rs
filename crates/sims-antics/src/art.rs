@@ -15,7 +15,7 @@ pub const DGRP_DIRECTIONS: [u32; 4] = [1, 4, 16, 64];
 pub const DGRP_ZOOMS: [u32; 3] = [1, 2, 3];
 
 /// Built-in geometric furniture silhouettes for clean-room starter objects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FurnitureShape {
     Bench,
     Cot,
