@@ -27,6 +27,7 @@ use crate::art::Art;
 use crate::dialog::{self, BUTTON_HOVER, BUTTON_SELECTED};
 use crate::font::Font;
 use crate::frame::{Frame, Rect};
+use crate::house::Values;
 use crate::hud::{LABEL, rgb565, text_box_y};
 use crate::{Error, Result};
 use sims_content::Install;
@@ -257,13 +258,16 @@ impl Figures {
     ///
     /// - A day the save marked empty, or one it did not give, counts 0
     ///   (the original reads its words, whatever they are).
-    /// - The net worth is the funds plus the lot's value, the objects'
-    ///   and the architecture's times the multiplier, truncated
-    ///   ([`sims_sim::neighborhood_store::lot_total_value`]), from the
-    ///   values the simulation keeps. The original first stores the lot's
-    ///   statistics again (`0x416558`) when global 19 is not 0, which is
-    ///   not done here: opening the dialog does not change the world.
-    pub fn read(world: &World, architecture: f32) -> Self {
+    /// - The net worth is the funds plus the lot's value: the lot's own,
+    ///   and `values`, the objects' and the architecture's times the
+    ///   multiplier, truncated
+    ///   ([`sims_sim::neighborhood_store::lot_total_value`]). The original
+    ///   reads the values its lot statistics last stored: on going to live
+    ///   mode (0x416534), or here (`0x416558`) when global 19 is not 0.
+    ///   So the caller passes the values as they are now
+    ///   ([`crate::house::Values::read`]), not the ones the simulation
+    ///   keeps, which going to live mode does not store.
+    pub fn read(world: &World, values: Values, architecture: f32) -> Self {
         let day = |index: usize| -> [i32; 8] {
             world
                 .budget
@@ -294,8 +298,8 @@ impl Figures {
                 .funds
                 .wrapping_add(sims_sim::neighborhood_store::lot_total_value(
                     budget.lot_value,
-                    budget.objects_value,
-                    budget.architecture_value,
+                    values.objects,
+                    values.architecture,
                     architecture,
                 )),
             days: i32::from(global(28)),
@@ -351,6 +355,7 @@ pub struct Layout {
 
 #[derive(Debug, Clone, Default)]
 pub struct BudgetDialog {
+    figures: Figures,
     rows: Vec<Row>,
     ok: String,
     origin: [i32; 2],
@@ -395,6 +400,7 @@ impl BudgetDialog {
             rows[index].centred = true;
         }
         let mut dialog = Self {
+            figures,
             rows,
             ok: strings.ok().to_owned(),
             origin: strings.point(0, ORIGIN),
@@ -433,6 +439,11 @@ impl BudgetDialog {
             ]
         });
         metrics
+    }
+
+    /// The figures the dialog shows, as it read them when it opened.
+    pub fn figures(&self) -> &Figures {
+        &self.figures
     }
 
     /// The rows' text: each row's label and two columns. For tests and
@@ -667,6 +678,36 @@ mod tests {
             net_worth: 123_456,
             days: 4,
         }
+    }
+
+    #[test]
+    fn net_worth_weighs_the_values_passed_not_the_ones_the_world_keeps() {
+        let mut world = World::empty();
+        world.budget.funds = 1_000;
+        world.budget.lot_value = 200;
+        // Stale: what the simulation stored before a purchase.
+        world.budget.objects_value = 9_999;
+        world.budget.architecture_value = 9_999;
+        world.budget.days = vec![Some([1; 8]), None, Some([2; 8])];
+        world.globals.resize(33, 0);
+        world.globals[28] = 6;
+        let values = Values {
+            objects: 300,
+            architecture: 1_001,
+        };
+        let figures = Figures::read(&world, values, 0.7);
+        // 1000 + 200 + 300 + trunc(1001 * 0.7) = 1500 + 700.
+        assert_eq!(figures.net_worth, 2_200);
+        assert_eq!(figures.funds, 1_000);
+        assert_eq!(figures.today, [1; 8]);
+        assert_eq!(figures.three_days, [3; 8]);
+        assert_eq!(figures.days, 6);
+        // The edit budget shows its funds; the net worth stays the
+        // household's own.
+        world.globals[32] = 1;
+        let figures = Figures::read(&world, values, 0.7);
+        assert_eq!(figures.funds, EDIT_FUNDS);
+        assert_eq!(figures.net_worth, 2_200);
     }
 
     #[test]

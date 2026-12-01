@@ -685,8 +685,10 @@ impl Values {
     /// [`Kinds`] has not read is passed over.
     ///
     /// The panel does not run this: it reads the stored values
-    /// ([`Values::stored`]). This is the sum for the simulation to store
-    /// when it takes the architecture's value over.
+    /// ([`Values::stored`]). The Budget dialog runs it for the objects'
+    /// value when it opens (see `crate::budget::Figures::read`). This is
+    /// the sum for the simulation to store when it takes the
+    /// architecture's value over.
     pub fn read(world: &World, kinds: &Kinds, prices: &Prices) -> Self {
         let mut values = Self {
             objects: 0,

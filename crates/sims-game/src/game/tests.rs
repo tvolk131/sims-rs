@@ -6048,6 +6048,47 @@ fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_p
     assert!(game.event_icon_takes(icon));
     assert_eq!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
 
+    // A pie menu runs modally (0x4f6b95): a press on the icon is the
+    // menu's, and closes it, as any press outside its entries does.
+    game.hud.menu = Some(Menu::new(
+        person,
+        person,
+        vec![menu::Entry {
+            menu: 0,
+            label: "Made up".into(),
+            action: None,
+        }],
+        [300, 300],
+        &game.hud.art,
+        game.view.size,
+    ));
+    assert!(!game.event_icon_takes(icon));
+    game.press(icon);
+    game.release(icon);
+    assert!(game.hud.menu.is_none());
+    game.render();
+    assert!(game.event_icon_takes(icon));
+    // So does a dialog that holds the lot.
+    game.command(Command::OpenBudget, None);
+    assert!(game.budget_open());
+    assert!(!game.event_icon_takes(icon));
+    assert!(game.close_budget().redraw);
+    game.render();
+    assert!(game.event_icon_takes(icon));
+
+    // Presses go by what is on the screen: the owner gone but no frame
+    // drawn since, the icon there still takes them; the next frame, it
+    // does not.
+    patch_world(&mut game, |world| world.event_owner = 0);
+    assert_eq!(game.event_icon_rect(), None);
+    assert!(game.event_icon_takes(icon));
+    game.render();
+    assert!(!game.event_icon_takes(icon));
+    patch_world(&mut game, |world| world.event_owner = person);
+    assert!(!game.event_icon_takes(icon));
+    game.render();
+    assert!(game.event_icon_takes(icon));
+
     // With no owner the icon is gone and the frame is as before.
     patch_world(&mut game, |world| {
         world.event_owner = 0;

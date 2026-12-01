@@ -822,6 +822,7 @@ impl Game {
 
     pub(super) fn sync_after_coop_snapshot_restore(&mut self) {
         let _ = self.close_budget();
+        self.forget_event_icon();
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
         if self.coop.is_peer() {
             self.coop_remote_world = true;

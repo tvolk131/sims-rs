@@ -111,6 +111,7 @@ impl Game {
             dialog.close();
         }
         self.budget_dialog = None;
+        self.forget_event_icon();
         self.pending_travel_lot = None;
         self.ui_animating_prev = false;
         self.hud.forget();

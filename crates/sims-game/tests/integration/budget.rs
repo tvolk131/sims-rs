@@ -183,3 +183,67 @@ fn budget_shows_the_installs_rows_and_the_worlds_figures() {
     assert!(!game.budget_open());
     assert_eq!(game.lot().world().hash(), world);
 }
+
+/// The net worth counts what was just bought: the original's lot
+/// statistics store the values on going back to live mode (0x416534),
+/// which the simulation does not, so the dialog works them out as it opens.
+#[test]
+fn budget_net_worth_counts_an_object_bought_just_before() {
+    let Some(root) = install_root() else {
+        eprintln!("skipping: set SIMS_INSTALL to verify the Budget after a purchase");
+        return;
+    };
+    let mut game = Game::open(&goth_options(root)).unwrap();
+    game.resize(SIZE);
+    game.render();
+    assert_eq!(game.run(60), 60);
+    let funds_box = button(&game, Command::OpenBudget);
+    let open = |game: &mut Game| {
+        game.press(funds_box);
+        game.release(funds_box);
+        let figures = *game.budget_dialog().expect("the Budget dialog").figures();
+        assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+        figures
+    };
+    let before = open(&mut game);
+    let funds = game.lot().world().budget.funds;
+    let stored = game.lot().world().budget.objects_value;
+    assert_eq!(before.funds, funds);
+
+    // Buy the first seat of the catalog's seating and place it on the
+    // lawn, then go back to live mode.
+    let ids: std::collections::BTreeSet<u16> = game.lot().world().objects.keys().copied().collect();
+    for point in [[93, 458], [258, 524], [437, 523]] {
+        game.press(point);
+        game.release(point);
+    }
+    assert_eq!(game.mode(), Mode::Buy);
+    let spot = [480 + 97, 380 + 46];
+    game.hover(spot);
+    game.press(spot);
+    game.release(spot);
+    let live = button(&game, Command::SetMode(Mode::Live));
+    game.press(live);
+    game.release(live);
+    assert_eq!(game.mode(), Mode::Live);
+    let world = game.lot().world();
+    let price = funds - world.budget.funds;
+    assert!(price > 0, "the seat was bought");
+    let value: i32 = world
+        .objects
+        .iter()
+        .filter(|(id, _)| !ids.contains(id))
+        .map(|(_, object)| i32::from(object.data[41]))
+        .sum();
+    assert!(value > 0, "the new seat is worth something");
+    // The simulation's stored value is what it was.
+    assert_eq!(world.budget.objects_value, stored);
+    let hash = world.hash();
+
+    let after = open(&mut game);
+    assert_eq!(after.funds, funds - price);
+    assert_eq!(after.net_worth, before.net_worth - price + value);
+    // Opening it stored nothing.
+    assert_eq!(game.lot().world().budget.objects_value, stored);
+    assert_eq!(game.lot().world().hash(), hash);
+}

@@ -11,12 +11,12 @@
 
 Public API changes:
 
-- `sims_ui::budget` (new): `Strings`, `Figures`, `BudgetDialog`, `Layout`, `load_art`, `clean_room_art`;
+- `sims_ui::budget` (new): `Strings`, `Figures`, `BudgetDialog` (with `figures`), `Layout`, `load_art`, `clean_room_art`;
 - `sims_ui::tutorial_icon` (new): `home`, `Grid`, `Picture`, `load`, `draw`;
 - `sims_ui::command::Command::OpenBudget`;
 - `sims_ui::house::Tuning::architecture`;
 - `sims_game::Game::{budget_dialog, budget_open, event_icon_rect, event_icon_picture}`;
-- `sims_game::hud::Hud::{house_tuning, shows_anchored_dialog}`.
+- `sims_game::hud::Hud::{house_tuning, lot_values, shows_anchored_dialog}`.
 
 Nothing in `sims-vm` or `sims-sim` changes. `Saved::FORMAT`, `PROTOCOL_VERSION`, the snapshot formats and `crates/sims-game/tests/ratchet.txt` are unchanged. Neither window writes to the world.
 
@@ -64,6 +64,7 @@ A missing string falls back to US English, then to empty. A missing caption read
 - **Funds.** The funds line reads `0x46d8c9`: 999999 when global 32 is 1, otherwise `budget.funds`.
 - **Days.** The days line shows global 28.
 - **Net worth.** The net worth line is the funds plus the lot's total value, using the `architecture value multiplier` constant (default 0.7), which is now in `Tuning::architecture`.
+- **Lot values.** The original reads the values its lot statistics last stored. They are stored on going back to live mode (`0x416534`), and by Init itself (`0x416558`) when global 19 is not 0, so they always count what was just bought or sold. The simulation does not store them on going to live mode, so the dialog works the objects' value out from the lot when it opens (`Hud::lot_values`, `house::Values::read`) and stores nothing.
 
 **Measure and draw.**
 - **Row width.** A row's width is its widest label plus 12 for each indent step, plus its widest columns, plus 120. Centred rows count 0.
@@ -92,6 +93,8 @@ The port:
 - reloads the bitmap when the owner's ID or type changes, which covers both signals: a new owner, or a new lot;
 - keeps the grid for the game's life;
 - swallows presses on the icon before they reach the lot, and starts no right-button camera drag on it;
+- tests presses against where the last frame drew it, so a press goes by what is on the screen. The rectangle is forgotten when the lot is replaced or a co-op snapshot is restored;
+- gives a press to an open pie menu or a dialog that holds the lot first. The original runs those in `DoModal` (`0x4f6b95`), so the icon gets nothing while one is up, and a press on it closes a pie menu as any press outside its entries does;
 - adds its rectangle to the cached-lot restore rectangles, so a hidden icon leaves nothing behind;
 - leaves the icon out of camera photos.
 
@@ -99,7 +102,10 @@ The icon is shown only while an event owner exists. All 28 ratchet scenes run wi
 
 ## Residuals
 
-- **Budget lot statistics.** Init's `0x416558` stores the lot statistics when global 19 is not 0. The dialog writes nothing to the world, so this is not done.
+- **Budget lot statistics.** Init's `0x416558` stores the lot statistics when global 19 is not 0. The dialog writes nothing to the world, so this is not done (Decision 2 works the values out instead).
+- **Budget architecture value.** The architecture's value is the one the simulation keeps: its wall, floor and pool prices are not loaded for the dialog. A wall or floor built since the simulation last stored it is not counted.
+- **Budget values in live mode.** In live mode the original shows the values stored on the last return to live mode or day's turn. The port works the objects' value out on opening, so an object that broke since then counts at half at once.
+- **Timed prompts behind the Budget.** A non-modal prompt's wall-clock timer runs on while the dialog is open, as it does behind Help Topics, so it can answer itself.
 - **Budget tooltips.** The rows' tooltips are not shown.
 - **Budget days.** Missing budget days read as 0.
 - **Open-pack strings.** The open pack has no `STR#` 146, so its labels are empty and its caption is "OK".

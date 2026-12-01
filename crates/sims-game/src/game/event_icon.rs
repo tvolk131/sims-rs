@@ -12,6 +12,9 @@ pub(super) struct EventIcon {
     owner: Option<(u16, u32)>,
     picture: Option<Picture>,
     grid: Grid,
+    /// Where the last frame drew it; None when it drew none. Presses are
+    /// tested against what is on the screen.
+    drawn: Option<Rect>,
 }
 
 impl Game {
@@ -69,7 +72,8 @@ impl Game {
     /// returns where it drew.
     pub(super) fn draw_event_icon(&mut self) -> Option<Rect> {
         self.sync_event_icon();
-        let rect = self.event_icon_rect()?;
+        self.event_icon.drawn = self.event_icon_rect();
+        let rect = self.event_icon.drawn?;
         let width = self.canvas.width as u32;
         let height = self.canvas.height as u32;
         let picture = self.event_icon.picture.as_ref();
@@ -86,8 +90,24 @@ impl Game {
 
     /// Whether the icon takes a press at `point`: both its mouse handlers
     /// return 1 (0x4ffefa, 0x525be1), so it never reaches the lot.
+    ///
+    /// - It is tested where the last frame drew it, so a press goes by what
+    ///   is on the screen.
+    /// - A pie menu or a dialog that holds the lot gets the press first:
+    ///   the original runs those modally (`DoModal`, 0x4f6b95), so the
+    ///   icon gets nothing while one is up.
     pub fn event_icon_takes(&self, point: [i32; 2]) -> bool {
-        self.event_icon_rect()
-            .is_some_and(|rect| rect.contains(point[0], point[1]))
+        self.hud.menu.is_none()
+            && !self.modal_reader_open()
+            && self
+                .event_icon
+                .drawn
+                .is_some_and(|rect| rect.contains(point[0], point[1]))
+    }
+
+    /// Forgets where the icon was drawn, when the lot it was drawn over is
+    /// replaced: the next frame draws it again if it is shown.
+    pub(super) fn forget_event_icon(&mut self) {
+        self.event_icon.drawn = None;
     }
 }

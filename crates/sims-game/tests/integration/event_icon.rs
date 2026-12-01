@@ -57,6 +57,8 @@ fn the_event_owners_icon_draws_its_own_bitmap_from_the_install() {
         }
     }
     assert!(frames > 0, "most objects have no icon bitmap");
+    // The house's lot has types with one, so the loader is exercised.
+    assert!(pictures > 0, "some types on the lot have an icon bitmap");
     eprintln!("event icon: {pictures} types with BMP_ 300, {frames} without");
     set_event_owner(&mut game, 0);
     assert_eq!(game.render().color, before);

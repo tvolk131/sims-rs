@@ -55,7 +55,10 @@ impl Game {
         }
         self.ensure_budget_assets();
         let architecture = self.hud.house_tuning().architecture.to_f32();
-        let figures = Figures::read(self.lot.world(), architecture);
+        // The values as the original's statistics would have stored them,
+        // on going to live mode or here (0x416558), without storing them.
+        let values = self.hud.lot_values(self.lot.world(), &self.assets);
+        let figures = Figures::read(self.lot.world(), values, architecture);
         let strings = self.budget_strings.clone().unwrap_or_default();
         let art = self.budget_art.as_ref().unwrap_or(&self.hud.art);
         self.budget_dialog = Some(BudgetDialog::new(&strings, figures, art));
