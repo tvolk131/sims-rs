@@ -82,6 +82,8 @@ impl Game {
         self.clear_lot_cache();
         self.stopped = None;
         self.errors = Errors::default();
+        self.pre_pause_audio.clear();
+        self.pending_audio_pause = false;
         self.sounds.clear();
         self.ui_effects.clear();
         self.highlighted_buttons.clear();

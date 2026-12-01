@@ -748,6 +748,77 @@ fn self_check() -> Result<(), String> {
             ));
         }
     }
+    let bad_rot_fields = [
+        (0, "tick", "1"),
+        (1, "zoom", "far"),
+        (2, "rotation", "4"),
+        (3, "level", "1"),
+        (4, "origin", "0 0"),
+        (5, "walls", "up"),
+        (6, "paused", "yes"),
+        (7, "strip", "no"),
+        (8, "original", original.as_str()),
+        (9, "ours", hash.as_str()),
+        (10, "floors", "frame 1.00"),
+    ];
+    match scene("a", &bad_rot_fields) {
+        Err(e) if e.contains("out of range") => {}
+        other => {
+            return Err(format!(
+                "scene with rotation 4 gives {:?}, want `out of range`",
+                other.map(|s| s.camera.rotation)
+            ));
+        }
+    }
+    let bad_pre_rot_fields = [
+        (0, "tick", "1"),
+        (1, "zoom", "far"),
+        (2, "rotation", "2"),
+        (3, "pre_rotation", "4"),
+        (4, "level", "1"),
+        (5, "origin", "0 0"),
+        (6, "walls", "up"),
+        (7, "paused", "yes"),
+        (8, "strip", "no"),
+        (9, "original", original.as_str()),
+        (10, "ours", hash.as_str()),
+        (11, "floors", "frame 1.00"),
+    ];
+    match scene("a", &bad_pre_rot_fields) {
+        Err(e) if e.contains("out of range") => {}
+        other => {
+            return Err(format!(
+                "scene with pre_rotation 4 gives {:?}, want `out of range`",
+                other.map(|s| s.pre_rotation)
+            ));
+        }
+    }
+    let first_recording = format!("{} {}", RECORDINGS[0].name, RECORDINGS[0].legs[0].house);
+    let replay_pre_rot_fields = [
+        (0, "recording", first_recording.as_str()),
+        (1, "streams", "1 2 3 4"),
+        (2, "tick", "1"),
+        (3, "zoom", "far"),
+        (4, "rotation", "2"),
+        (5, "pre_rotation", "2"),
+        (6, "level", "1"),
+        (7, "origin", "0 0"),
+        (8, "walls", "up"),
+        (9, "paused", "yes"),
+        (10, "strip", "no"),
+        (11, "original", original.as_str()),
+        (12, "ours", hash.as_str()),
+        (13, "floors", "frame 1.00"),
+    ];
+    match scene("a", &replay_pre_rot_fields) {
+        Err(e) if e.contains("not used on a replay") => {}
+        other => {
+            return Err(format!(
+                "replay scene with pre_rotation gives {:?}, want `not used on a replay`",
+                other.map(|s| s.pre_rotation)
+            ));
+        }
+    }
     let portal = Some((0, 0));
     let at = Some([1, 2, 3, 4]);
     for (recording, streams, paused_ticks, want, want_err) in [
@@ -1080,6 +1151,11 @@ struct Scene {
     streams: Option<[u32; 4]>,
     tick: u32,
     paused_ticks: u32,
+    /// Camera rotation already active before pausing an unrecorded scene
+    /// (`0..=3`, default `0`). Any difference from `camera.rotation` is
+    /// applied via `Move::Rotate(true)` after pausing so the native
+    /// `0x4a7f9b -> 0x4b1bda` refresh runs in exact order.
+    pre_rotation: u8,
     camera: Camera,
     paused: bool,
     strip: bool,
@@ -1199,12 +1275,13 @@ fn hundredths(word: &str) -> Option<u32> {
 }
 
 fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
-    const KEYS: [&str; 20] = [
+    const KEYS: [&str; 21] = [
         "about",
         "recording",
         "streams",
         "tick",
         "paused_ticks",
+        "pre_rotation",
         "zoom",
         "rotation",
         "level",
@@ -1262,8 +1339,16 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
             "near" => Zoom::Near,
             other => return Err(format!("{name}: zoom {other:?}")),
         },
-        rotation: u8::try_from(number("rotation", get("rotation")?.1)?)
-            .map_err(|e| format!("{name}: {e}"))?,
+        rotation: {
+            let rot = u8::try_from(number("rotation", get("rotation")?.1)?)
+                .map_err(|e| format!("{name}: {e}"))?;
+            if rot > 3 {
+                return Err(format!(
+                    "{name}: rotation {rot} out of range (expected 0..=3)"
+                ));
+            }
+            rot
+        },
         level: i32::try_from(number("level", get("level")?.1)?)
             .map_err(|e| format!("{name}: {e}"))?,
         origin: [
@@ -1374,6 +1459,22 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
     if recording.is_some() && paused_ticks != 0 {
         return Err(format!("{name}: `paused_ticks` is not run on a replay"));
     }
+    let pre_rotation = match fields.iter().find(|f| f.1 == "pre_rotation") {
+        Some((_, _, value)) => {
+            if recording.is_some() {
+                return Err(format!("{name}: `pre_rotation` is not used on a replay"));
+            }
+            let rot = u8::try_from(number("pre_rotation", value)?)
+                .map_err(|e| format!("{name}: `pre_rotation`: {e}"))?;
+            if rot > 3 {
+                return Err(format!(
+                    "{name}: pre_rotation {rot} out of range (expected 0..=3)"
+                ));
+            }
+            rot
+        }
+        None => 0,
+    };
     let strip = yes("strip")?;
     let panel = match fields.iter().find(|f| f.1 == "panel") {
         Some((_, _, value)) => {
@@ -1468,6 +1569,7 @@ fn scene(name: &str, fields: &[(usize, &str, &str)]) -> Result<Scene, String> {
         streams,
         tick,
         paused_ticks,
+        pre_rotation,
         camera,
         paused,
         strip,
@@ -1560,15 +1662,6 @@ fn move_pointer(game: &mut Game, points: &[[i32; 2]]) -> Result<(), String> {
         listed(game, &format!("the move to {point:?}"))?;
         game.render();
         listed(game, &format!("the frame after the move to {point:?}"))?;
-    }
-    Ok(())
-}
-
-/// Shows `panel` again after a scene's frame, if one was shown before
-/// it, so a later scene does not depend on which scenes came before it.
-fn restore_panel(game: &mut Game, panel: Option<LivePanel>) -> Result<(), String> {
-    if panel.is_some() {
-        set_panel(game, panel)?;
     }
     Ok(())
 }
@@ -1734,6 +1827,19 @@ fn open_goth(install: &Path) -> Result<Game, String> {
         frames: Frames::default(),
     })
     .map_err(|e| format!("the Goth house does not open: {e}"))?;
+    game.resize([WIDTH as i32, HEIGHT as i32]);
+    Ok(game)
+}
+
+fn open_unrecorded_house(install: &Path, house: i16) -> Result<Game, String> {
+    let mut game = Game::open(&Options {
+        house: install.join(format!("UserData/Houses/House{house:02}.iff")),
+        install: install.to_path_buf(),
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .map_err(|e| format!("house {house} does not open: {e}"))?;
     game.resize([WIDTH as i32, HEIGHT as i32]);
     Ok(game)
 }
@@ -4262,11 +4368,15 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
 
     let install = &config.install;
     let mut game = open_goth(install).map_err(fail)?;
-    // Each distinct `(tick, paused_ticks)` with `paused_ticks > 0` runs all
-    // its full and paused passes on a fresh isolated `Game` before any scene
-    // changes camera or strip state, so neither paused-object wakeups nor
-    // earlier scene UI interactions can leak into later simulation passes.
-    let mut paused_branch: Option<(u32, u32, Game)> = None;
+    let initial_camera = game.view.camera;
+    let initial_panel = game.live_panel();
+    // Every unrecorded scene renders on an isolated branch restored from the
+    // clean unpaused `game` at `scene.tick`, so neither pause/rotation
+    // animator refreshes nor earlier scene camera/UI changes can leak into
+    // later scenes. Distinct `(tick, paused_ticks, level)` snapshots cache
+    // their paused-pass world to avoid re-running thousands of paused passes.
+    let mut unrecorded_branch: Option<Game> = None;
+    let mut paused_saved: Option<(u32, u32, i32, u8, sims_vm::boot::save::Saved)> = None;
 
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let mut order: Vec<usize> = (0..scenes.len()).collect();
@@ -4465,49 +4575,95 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
                 )));
             }
             (&*game, canvas)
-        } else if scene.paused_ticks == 0 {
-            if matches!(paused_branch, Some((tick, _, _)) if tick != scene.tick) {
-                paused_branch = None;
-            }
-            run_to(&mut game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
-            game.view.camera = scene.camera;
-            set_strip(&mut game, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            let panel = game.live_panel();
-            set_panel(&mut game, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
-            // The original was paused for its screenshot. Paused, the lot's
-            // clock stands, so the game runs on unpaused after the frame.
-            if scene.paused {
-                game.toggle_pause();
-            }
-            game.render();
-            let canvas = game.canvas().clone();
-            if scene.paused {
-                game.toggle_pause();
-            }
-            restore_panel(&mut game, panel).map_err(|e| fail(format!("{name}: {e}")))?;
-            (&game, canvas)
         } else {
-            let needs_new = !matches!(
-                paused_branch,
-                Some((tick, paused_ticks, _))
-                    if tick == scene.tick && paused_ticks == scene.paused_ticks
-            );
-            if needs_new {
-                let mut branch = open_goth(install).map_err(fail)?;
-                run_to(&mut branch, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
-                branch.toggle_pause();
-                run_paused(&mut branch, scene.paused_ticks)
+            run_to(&mut game, scene.tick).map_err(|e| fail(format!("{name}: {e}")))?;
+            let branch = match unrecorded_branch.as_mut() {
+                Some(branch) => branch,
+                None => unrecorded_branch
+                    .insert(open_unrecorded_house(install, game.lot().lot_id()).map_err(fail)?),
+            };
+            if scene.paused_ticks == 0 {
+                let saved = game.save().map_err(|e| fail(format!("{name}: {e}")))?;
+                branch
+                    .restore(saved)
                     .map_err(|e| fail(format!("{name}: {e}")))?;
-                paused_branch = Some((scene.tick, scene.paused_ticks, branch));
+                branch.view.camera = initial_camera;
+                branch.view.camera.level = scene.camera.level;
+                branch.view.camera.rotation = scene.pre_rotation;
+                branch.lot_mut().set_view_rotation(scene.pre_rotation);
+                if scene.paused {
+                    branch.toggle_pause();
+                }
+            } else {
+                let saved = match &paused_saved {
+                    Some((tick, paused_ticks, level, pre_rotation, saved))
+                        if *tick == scene.tick
+                            && *paused_ticks == scene.paused_ticks
+                            && *level == scene.camera.level
+                            && *pre_rotation == scene.pre_rotation =>
+                    {
+                        saved.clone()
+                    }
+                    _ => {
+                        let base = game.save().map_err(|e| fail(format!("{name}: {e}")))?;
+                        branch
+                            .restore(base)
+                            .map_err(|e| fail(format!("{name}: {e}")))?;
+                        branch.view.camera = initial_camera;
+                        branch.view.camera.level = scene.camera.level;
+                        branch.view.camera.rotation = scene.pre_rotation;
+                        branch.lot_mut().set_view_rotation(scene.pre_rotation);
+                        branch.toggle_pause();
+                        run_paused(branch, scene.paused_ticks)
+                            .map_err(|e| fail(format!("{name}: {e}")))?;
+                        let after = branch.save().map_err(|e| fail(format!("{name}: {e}")))?;
+                        paused_saved = Some((
+                            scene.tick,
+                            scene.paused_ticks,
+                            scene.camera.level,
+                            scene.pre_rotation,
+                            after.clone(),
+                        ));
+                        after
+                    }
+                };
+                branch
+                    .restore(saved)
+                    .map_err(|e| fail(format!("{name}: {e}")))?;
+                branch.view.camera = initial_camera;
+                branch.view.camera.level = scene.camera.level;
+                branch.view.camera.rotation = scene.pre_rotation;
+                branch.lot_mut().set_view_rotation(scene.pre_rotation);
             }
-            let (_, _, branch) = paused_branch.as_mut().expect("paused branch");
+            for step in 0..4 {
+                if branch.view.camera.rotation == scene.camera.rotation {
+                    break;
+                }
+                let before = branch.view.camera.rotation;
+                branch.apply(sims_game::view::Move::Rotate(true));
+                if branch.view.camera.rotation == before {
+                    return Err(fail(format!(
+                        "{name}: Move::Rotate(true) did not advance camera rotation from \
+                         {before} (target {}, step {step})",
+                        scene.camera.rotation
+                    )));
+                }
+            }
+            if branch.view.camera.rotation != scene.camera.rotation {
+                return Err(fail(format!(
+                    "{name}: camera rotation {} did not reach target {}",
+                    branch.view.camera.rotation, scene.camera.rotation
+                )));
+            }
             branch.view.camera = scene.camera;
+            // Restore the baseline panel tab while `restore()`'s strip is
+            // expanded so an earlier unrecorded scene's `panel` cannot leak
+            // into a later scene whose manifest omits `panel`.
+            set_panel(branch, initial_panel).map_err(|e| fail(format!("{name}: {e}")))?;
             set_strip(branch, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
-            let panel = branch.live_panel();
             set_panel(branch, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             branch.render();
             let canvas = branch.canvas().clone();
-            restore_panel(branch, panel).map_err(|e| fail(format!("{name}: {e}")))?;
             (&*branch, canvas)
         };
         let mut image = diff.as_ref().map(|_| Canvas::new(WIDTH, HEIGHT, [0, 0, 0]));

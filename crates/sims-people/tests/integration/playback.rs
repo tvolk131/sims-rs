@@ -223,13 +223,22 @@ fn the_base_layer_is_the_one_the_simulation_keeps() {
             .unwrap()
     };
     let without = pose(None);
-    let seated = pose(Some(&sit(0.25)));
+    let sit_quarter = sit(0.25);
+    let seated = pose(Some(&sit_quarter));
     assert_ne!(seated, without);
     // The clip and the phase are the layer's.
     assert_ne!(pose(Some(&sit(0.75))), seated);
     let mut want = sims_people::rig::Pose::rest(&body.skeleton);
     let clip = player.clip("a2o-sit-loop").unwrap();
-    clip.apply(&body.skeleton, &mut want, 0.25, true, 1.0);
+    clip.apply_with_interpolation(
+        &body.skeleton,
+        &mut want,
+        0.25,
+        true,
+        sit_quarter.interpolate(),
+        Some(sit_quarter.frames),
+        1.0,
+    );
     assert_eq!(seated, want);
     // The seated pelvis is lower than the standing one.
     let pelvis = body

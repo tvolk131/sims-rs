@@ -589,6 +589,11 @@ impl Animations {
         self.clips.is_empty()
     }
 
+    /// Names of all loaded clips, in sorted order.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.clips.keys().map(String::as_str)
+    }
+
     /// The definition the original's library keeps of a clip several
     /// files define (None for no definition), or two files it cannot
     /// choose between.

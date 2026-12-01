@@ -49,6 +49,20 @@ pub struct TimeControlState {
     pub explicit_pause: bool,
     /// Who last changed explicit pause (for UI attribution).
     pub explicit_pause_by: Option<PlayerId>,
+    /// Monotonic generation incremented on every applied explicit pause or
+    /// unpause command, carried in [`SessionState`] across host promotion and
+    /// snapshot restore so [`Command::ReleaseFocusPause`] only clears the
+    /// exact focus pause that created it.
+    pub explicit_pause_gen: u64,
+    /// Session epoch in which the most recent explicit pause or unpause
+    /// applied, so focus rollback recovery after host failover never overrides
+    /// a new host's manual pause or resume even if its generation is lower.
+    pub explicit_pause_epoch: Epoch,
+    /// Whether the active `explicit_pause` was acquired by
+    /// [`Command::AcquireFocusPause`] rather than a manual [`Command::SetPaused`].
+    /// Carried in [`SessionState`] so focus-pause ownership survives snapshot
+    /// restore, host failover, and same-batch ordering authoritatively.
+    pub explicit_pause_is_focus: bool,
     /// Who last changed speed (for UI attribution).
     pub last_speed_change_by: Option<PlayerId>,
     /// Optional host lock preventing peers from changing speed or pause.
@@ -62,6 +76,9 @@ impl TimeControlState {
             speed: SimSpeed::NORMAL,
             explicit_pause: false,
             explicit_pause_by: None,
+            explicit_pause_gen: 0,
+            explicit_pause_epoch: Epoch(0),
+            explicit_pause_is_focus: false,
             last_speed_change_by: None,
             host_speed_lock: config.host_speed_lock,
         }
@@ -116,6 +133,8 @@ pub enum CommandIgnoreReason {
     DialogAlreadyAnswered,
     /// Player ID was already present or already absent.
     RedundantMembershipChange,
+    /// Focus-pause release no longer matches the active explicit pause identity.
+    StaleFocusPause,
 }
 
 /// Outcome of applying one [`StampedCommand`] to [`SessionState`].
@@ -503,6 +522,7 @@ impl SessionState {
                 if self.players.remove(player_id).is_none() {
                     return CommandOutcome::Ignored(CommandIgnoreReason::RedundantMembershipChange);
                 }
+                self.clear_focus_pause_owned_by(*player_id);
                 CommandOutcome::Applied
             }
             Command::HostChanged { new_host, epoch } => {
@@ -553,7 +573,58 @@ impl SessionState {
                 }
                 self.time.explicit_pause = *paused;
                 self.time.explicit_pause_by = Some(issuer);
+                self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                self.time.explicit_pause_epoch = self.epoch;
+                self.time.explicit_pause_is_focus = false;
                 CommandOutcome::Applied
+            }
+            Command::AcquireFocusPause {
+                max_explicit_pause_epoch,
+            } => {
+                if !self.players.contains_key(&issuer) {
+                    return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
+                }
+                if self.time.host_speed_lock && issuer != self.host_id {
+                    return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
+                }
+                if max_explicit_pause_epoch
+                    .is_some_and(|epoch| self.time.explicit_pause_epoch >= epoch)
+                {
+                    return CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause);
+                }
+                if !self.is_paused() {
+                    self.time.explicit_pause = true;
+                    self.time.explicit_pause_by = Some(issuer);
+                    self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_epoch = self.epoch;
+                    self.time.explicit_pause_is_focus = true;
+                    CommandOutcome::Applied
+                } else {
+                    CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause)
+                }
+            }
+            Command::ReleaseFocusPause { expected_gen } => {
+                if !self.players.contains_key(&issuer) {
+                    return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
+                }
+                // Always allow a player to release their own already-owned
+                // focus pause even if `host_speed_lock` was enabled after they
+                // blurred; `explicit_pause_is_focus && explicit_pause_by == Some(issuer)`
+                // prevents releasing any manual pause or another player's pause.
+                if self.time.explicit_pause
+                    && self.time.explicit_pause_is_focus
+                    && self.time.explicit_pause_by == Some(issuer)
+                    && self.time.explicit_pause_gen == *expected_gen
+                {
+                    self.time.explicit_pause = false;
+                    self.time.explicit_pause_by = Some(issuer);
+                    self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_epoch = self.epoch;
+                    self.time.explicit_pause_is_focus = false;
+                    CommandOutcome::Applied
+                } else {
+                    CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause)
+                }
             }
             Command::SetFreeWill { enabled } => {
                 if !self.players.contains_key(&issuer) {
@@ -610,6 +681,21 @@ impl SessionState {
         }
     }
 
+    /// Clears any automatic focus pause currently owned by a departed player,
+    /// leaving manual pauses and other players' pauses untouched.
+    pub fn clear_focus_pause_owned_by(&mut self, departed: PlayerId) {
+        if self.time.explicit_pause
+            && self.time.explicit_pause_is_focus
+            && self.time.explicit_pause_by == Some(departed)
+        {
+            self.time.explicit_pause = false;
+            self.time.explicit_pause_by = None;
+            self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+            self.time.explicit_pause_epoch = self.epoch;
+            self.time.explicit_pause_is_focus = false;
+        }
+    }
+
     /// Removes the departed host and promotes `new_host` in-place during
     /// deterministic host failover (called by the promoted host before
     /// broadcasting [`crate::WireMessage::HostTakeover`]).
@@ -620,6 +706,7 @@ impl SessionState {
         let old_host = self.host_id;
         if old_host != new_host {
             self.players.remove(&old_host);
+            self.clear_focus_pause_owned_by(old_host);
         }
         self.epoch = self.epoch.next();
         self.host_id = new_host;
@@ -651,6 +738,7 @@ impl SessionState {
             && departed != new_host
         {
             self.players.remove(&departed);
+            self.clear_focus_pause_owned_by(departed);
         }
         if !self.players.contains_key(&new_host) {
             return Err(SessionError::UnknownPlayer(new_host));

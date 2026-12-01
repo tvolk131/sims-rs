@@ -7,6 +7,7 @@ use crate::error::ProtocolError;
 use crate::session::SessionState;
 use crate::snapshot::{SnapshotChunk, SnapshotHeader};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Wire protocol version negotiated during `Hello` / `Welcome`.
@@ -41,8 +42,10 @@ use std::fmt;
 /// winning catalog identity) and its fingerprint; 9 for `Saved` format 16
 /// (stored animator placement offsets `+0x8c..+0x94`) and its fingerprint;
 /// 10 for `Saved` format 17 (deferred home-lot return joiner recovery) and
-/// its fingerprint.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// its fingerprint; 11 for [`WireMessage::CommandDropped`],
+/// [`Command::AcquireFocusPause`], [`Command::ReleaseFocusPause`],
+/// `TimeControlState` focus-pause identity, and `stamped_*_seqs` cutoffs.
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.
@@ -645,6 +648,24 @@ pub enum Command {
         operands: [u8; 8],
         answer: DialogAnswer,
     },
+    /// Acquires a focus-loss auto-pause only if the lot is currently unpaused
+    /// (`!session.is_paused()`). If any pause reason already holds at execution
+    /// time (including a peer's manual pause earlier in the same tick batch),
+    /// or if `max_explicit_pause_epoch` is `Some(epoch)` and the session has
+    /// already recorded an explicit pause/resume in `>= epoch`, this command is
+    /// ignored ([`CommandIgnoreReason::StaleFocusPause`]) so it never steals
+    /// ownership from a manual or Buy/Build pause or overrides a new host's
+    /// manual resume after failover.
+    AcquireFocusPause {
+        max_explicit_pause_epoch: Option<Epoch>,
+    },
+    /// Releases a focus-loss auto-pause only if `explicit_pause` is active,
+    /// focus-owned (`explicit_pause_is_focus`), and still carries the exact
+    /// `(issuer, expected_gen)` identity recorded when [`Self::AcquireFocusPause`]
+    /// committed. Any intervening pause/unpause (even earlier in the same tick
+    /// batch) bumps `explicit_pause_gen`, causing this release to be ignored so
+    /// a peer's or local manual pause is never cleared.
+    ReleaseFocusPause { expected_gen: u64 },
 }
 
 impl Command {
@@ -686,6 +707,14 @@ pub struct TickBatch {
     /// Optional host state fingerprint from a previously executed tick
     /// (`fp_tick < tick`) for peer-side drift detection.
     pub host_fingerprint: Option<(Tick, StateFingerprint)>,
+    /// Per-peer highest [`CommandSeq`] stamped into `commands` for this tick
+    /// so every peer (including future failover hosts) tracks applied peer
+    /// submission sequences identically across host promotion and snapshots.
+    pub stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest [`CommandSeq`] of a stamped [`Command::AcquireFocusPause`]
+    /// in this tick, distinguishing a stamped focus acquire from a later
+    /// non-focus command accepted after an ingress drop of the acquire.
+    pub stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
 }
 
 /// Summary of a connected participant shared during join and host failover.
@@ -840,6 +869,10 @@ pub enum WireMessage {
     },
     /// Graceful departure notice.
     Goodbye { epoch: Epoch, reason: LeaveReason },
+    /// Host -> Peer notice that a submitted command was dropped at host ingress
+    /// (e.g. per-peer ingress queue full or peer not ready) without being
+    /// stamped into any [`TickBatch`].
+    CommandDropped { epoch: Epoch, seq: CommandSeq },
 }
 
 /// Encodes a [`WireMessage`] as raw `postcard` bytes, enforcing

@@ -1255,7 +1255,12 @@ fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
         assert_eq!(
             bytes.pop(),
             Some(0),
-            "Saved format 17 encodes trailing deferred_joiners: None as 0x00"
+            "Saved format 18 encodes trailing deferred_offline_sync: None as 0x00"
+        );
+        assert_eq!(
+            bytes.pop(),
+            Some(0),
+            "Saved format 18 encodes preceding deferred_joiners: None as 0x00"
         );
         // Postcard encoding of `Some(DeferredJoiners { tail_traveler, tail_tree, members, pending_reset })`:
         bytes.push(1); // Some
@@ -1264,8 +1269,10 @@ fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
         push_varint(&mut bytes, 1); // members.len() = 1
         push_varint(&mut bytes, u64::from(off_lot_guid));
         push_varint(&mut bytes, 0); // pending_reset.len() = 0
+        // Postcard encoding of trailing `deferred_offline_sync: None`:
+        bytes.push(0);
         let with_pending = sims_vm::boot::save::Saved::decode_strict(&bytes)
-            .expect("valid format-17 Saved with deferred_joiners");
+            .expect("valid format-18 Saved with deferred_joiners");
         assert!(with_pending.has_deferred_joiners());
         game.lot_mut()
             .restore(with_pending)

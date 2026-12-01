@@ -184,16 +184,15 @@ impl<'a> Player<'a> {
     /// (0x5991fd); that blending is not modeled further. Last, the head
     /// turns as the simulation's head fields say ([`Pose::turn_head`]).
     ///
-    /// By default this interpolates fractional keyframes across all layers:
-    /// although `cAnimLayer::Update` (`0x597f1b`–`0x597f38`) clears its
-    /// per-layer `interpolate` flag when `delta_clock >= 2 * (duration / frames)`
-    /// (modeled by [`Layer::interpolate`]), `Sims.exe` also runs forced
-    /// zero-delta `cAnimSkin::Update` passes (`0x5934a8`, triggered on
-    /// wall/cutaway detail invalidation at `0x590ed1`–`0x590f2b`) that reset
-    /// `delta_clock = 0` and re-enable interpolation at the unchanged phase
-    /// (as seen on Cassandra's `C2O-sit-front` in `near-r2-0712-bench`).
-    /// Callers that want strict per-tick `cAnimLayer::Update` snapping can
-    /// use [`Player::pose_with_layer_interpolation`].
+    /// Honors [`Layer::interpolate`] (`cAnimLayer::Update`,
+    /// `0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`): layers whose clock step
+    /// meets or exceeds `2 * (duration / frames)` snap to the layer-wide
+    /// keyframe `floor(phase * frames)` instead of blending toward the next
+    /// frame, while layers updated with a zero-delta forced pass (such as a
+    /// paused camera-rotation refresh, `0x4a7f9b` → `0x4b1bda` → `0x58da12(0)`)
+    /// have `current == previous` and therefore interpolate. Callers that want
+    /// unconditional fractional interpolation can use
+    /// [`Player::pose_with_layer_interpolation`] with `false`.
     pub fn pose(
         &mut self,
         skeleton: &Skeleton,
@@ -201,7 +200,7 @@ impl<'a> Player<'a> {
         layer: Option<&Layer>,
         base: &str,
     ) -> Result<Pose, String> {
-        self.pose_with_layer_interpolation(skeleton, animator, layer, base, false)
+        self.pose_with_layer_interpolation(skeleton, animator, layer, base, true)
     }
 
     /// Like [`Player::pose`], optionally honoring [`Layer::interpolate`]
@@ -508,14 +507,29 @@ pub(crate) mod tests {
         assert!(!layer.interpolate());
 
         let mut animator = Animator::new(50);
-        animator.foreground = Some(layer);
+        animator.foreground = Some(layer.clone());
 
+        // `Player::pose` honors `Layer::interpolate()` (`false` here -> snaps).
         let default_pose = player.pose(&skeleton, &animator, None, "unused").unwrap();
-        assert_eq!(default_pose.local[1].translation, Vec3::new(0.0, 2.0, 0.0));
+        assert_eq!(default_pose.local[1].translation, Vec3::new(0.0, 1.0, 0.0));
 
-        let snapped_pose = player
-            .pose_with_layer_interpolation(&skeleton, &animator, None, "unused", true)
+        // Explicit `false` forces fractional interpolation regardless of step.
+        let forced_interp = player
+            .pose_with_layer_interpolation(&skeleton, &animator, None, "unused", false)
             .unwrap();
-        assert_eq!(snapped_pose.local[1].translation, Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(forced_interp.local[1].translation, Vec3::new(0.0, 2.0, 0.0));
+
+        // A zero-delta forced refresh (e.g. rotating while paused, `0x4a7f9b`)
+        // sets `previous == current` at unchanged phase, re-enabling interpolation.
+        let mut refreshed = layer;
+        refreshed.update(50).unwrap();
+        refreshed.phase = F32::from_f32(0.25);
+        assert!(refreshed.interpolate());
+        animator.foreground = Some(refreshed);
+        let refreshed_pose = player.pose(&skeleton, &animator, None, "unused").unwrap();
+        assert_eq!(
+            refreshed_pose.local[1].translation,
+            Vec3::new(0.0, 2.0, 0.0)
+        );
     }
 }

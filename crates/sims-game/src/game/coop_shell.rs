@@ -144,6 +144,9 @@ impl Game {
         if mark_remote {
             self.coop_remote_world = true;
         }
+        if !self.coop.is_active_or_starting() {
+            self.reconcile_offline_blur_fallback();
+        }
     }
 
     /// Attempts to complete a parked host-lot snapshot restore onto this
@@ -152,9 +155,22 @@ impl Game {
     pub fn try_complete_pending_coop_restage(
         &mut self,
     ) -> Result<(), crate::coop::RestageAttemptError> {
-        let note = self.coop.try_complete_pending_restage(&mut self.lot)?;
+        let audio_paused_before = self.audio_paused();
+        let (res, detached_lot) = self
+            .coop
+            .try_complete_pending_restage_tracking_detach(&mut self.lot);
+        let note = match res {
+            Ok(note) => note,
+            Err(err) => {
+                if detached_lot {
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
+                self.reconcile_offline_blur_fallback();
+                return Err(err);
+            }
+        };
         self.coop_remote_world = true;
-        self.sync_after_coop_snapshot_restore();
+        self.sync_after_coop_snapshot_restore(audio_paused_before);
         self.note = Some(note);
         Ok(())
     }
@@ -163,17 +179,35 @@ impl Game {
     /// `Game`, verifying the snapshot transactionally BEFORE sending the
     /// completion ACK to the host.
     pub fn complete_pending_coop_restage(&mut self) -> Result<(), String> {
-        let note = self.coop.complete_pending_restage(&mut self.lot)?;
+        let audio_paused_before = self.audio_paused();
+        let (res, detached_lot) = self
+            .coop
+            .complete_pending_restage_tracking_detach(&mut self.lot);
+        let note = match res {
+            Ok(note) => note,
+            Err(err) => {
+                if detached_lot {
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
+                self.reconcile_offline_blur_fallback();
+                return Err(err);
+            }
+        };
         self.coop_remote_world = true;
-        self.sync_after_coop_snapshot_restore();
+        self.sync_after_coop_snapshot_restore(audio_paused_before);
         self.note = Some(note);
         Ok(())
     }
 
     /// Fails and cleans up a parked host-lot restage with an actionable message.
     pub fn fail_pending_coop_restage(&mut self, reason: String) {
-        self.coop
-            .fail_pending_restage(&mut self.lot, reason.clone());
+        if self
+            .coop
+            .fail_pending_restage(&mut self.lot, reason.clone())
+        {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(reason);
     }
 
@@ -268,6 +302,7 @@ impl Game {
             return Err(err);
         }
         self.close_edit_bio_for_coop();
+        self.offline_blur_saved_paused = None;
         self.note = Some("Starting co-op host over iroh...".into());
         Ok(())
     }
@@ -297,6 +332,7 @@ impl Game {
             return Err(err);
         }
         self.close_edit_bio_for_coop();
+        self.offline_blur_saved_paused = None;
         self.note = Some("Connecting to co-op host...".into());
         Ok(())
     }
@@ -320,6 +356,7 @@ impl Game {
         self.close_edit_bio();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
+        let audio_paused_before = self.audio_paused();
         self.coop.start_host_with_transport(
             &mut self.lot,
             &install,
@@ -329,12 +366,13 @@ impl Game {
             manifest,
             options,
         )?;
+        self.offline_blur_saved_paused = None;
         self.coop_last_submitted_mode = self.coop.local_player_id().and_then(|pid| {
             self.coop
                 .session()
                 .and_then(|s| s.players.get(&pid).map(|p| (p.mode, s.current_tick)))
         });
-        self.apply_coop_prime_report();
+        self.apply_coop_prime_report(audio_paused_before);
         self.sync_coop_hud_mode();
         self.refresh_world();
         Ok(())
@@ -343,9 +381,9 @@ impl Game {
     /// Applies the side effects of the prime tick a starting host ran
     /// ([`crate::coop::CoopController::take_prime_report`]), as for any
     /// batch: a non-modal dialog it showed is read from that tick.
-    fn apply_coop_prime_report(&mut self) {
+    fn apply_coop_prime_report(&mut self, audio_paused_before: bool) {
         if let Some(report) = self.coop.take_prime_report() {
-            self.apply_coop_batch_side_effects(&report);
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
         }
     }
 
@@ -369,6 +407,7 @@ impl Game {
         self.close_edit_bio();
         self.coop
             .start_join_with_transport(transport, host_addr, manifest, player_name)?;
+        self.offline_blur_saved_paused = None;
         self.coop_last_submitted_mode = None;
         Ok(())
     }
@@ -399,6 +438,10 @@ impl Game {
 
     /// Polls pending async co-op startup and network/snapshot events.
     pub fn coop_poll(&mut self) -> CoopPollOutput {
+        self.coop_poll_with_replay(true)
+    }
+
+    fn coop_poll_with_replay(&mut self, allow_disconnect_replay: bool) -> CoopPollOutput {
         // Ensure no lingering VM Buy/Build cursors (e.g. Wall Cursor) survive
         // into the moment async startup finishes and attaches co-op to `Lot`.
         if self.coop.is_starting() && (self.wall_cursor.is_some() || self.buy_cursor.is_some()) {
@@ -408,6 +451,7 @@ impl Game {
         self.close_edit_bio_for_coop();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
+        let audio_paused_before = self.audio_paused();
         let was_active = self.coop.is_active();
         let out = self
             .coop
@@ -423,12 +467,21 @@ impl Game {
             });
         }
         // An `iroh` host that finished starting ran its prime tick here.
-        self.apply_coop_prime_report();
+        self.apply_coop_prime_report(audio_paused_before);
         if out.snapshot_restored {
-            self.sync_after_coop_snapshot_restore();
+            self.sync_after_coop_snapshot_restore(audio_paused_before);
         } else if self.coop.is_active() {
-            self.sync_coop_hud_mode();
+            let prev_mode = self.hud.controls.mode;
+            if self.sync_coop_hud_mode()
+                && (prev_mode == Mode::Live) != (self.hud.controls.mode == Mode::Live)
+            {
+                self.mark_audio_pause_boundary();
+            }
         }
+        if out.detached_lot {
+            self.sync_hud_mode_after_coop_disconnect_with_replay(allow_disconnect_replay);
+        }
+        self.reconcile_offline_blur_fallback();
         out
     }
 
@@ -448,6 +501,26 @@ impl Game {
         }
         stats.drift_events += poll.drift_events as u32;
 
+        let flush = self.coop.is_host() || flush_peer;
+        loop {
+            let audio_paused_before = self.audio_paused();
+            let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
+                break;
+            };
+            stats.batches_applied += 1;
+            if report.stepped {
+                stats.sim_ticks_stepped += 1;
+            }
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
+        }
+
+        // For peers, flush any coalesced focus pause/release onto the wire now
+        // that all ready batches have updated pause ownership; for hosts, keep
+        // it cancellable until `advance_host_tick()` actually schedules a batch.
+        if !self.coop.is_host() {
+            self.coop.flush_staged_focus_pause()?;
+        }
+
         if schedule_host_tick
             && self.coop.is_host()
             && let Some(sims_net::HostStepResult::Scheduled(_)) = self.coop.advance_host_tick()?
@@ -455,13 +528,16 @@ impl Game {
             stats.host_scheduled = true;
         }
 
-        let flush = self.coop.is_host() || flush_peer;
-        while let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? {
+        loop {
+            let audio_paused_before = self.audio_paused();
+            let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
+                break;
+            };
             stats.batches_applied += 1;
             if report.stepped {
                 stats.sim_ticks_stepped += 1;
             }
-            self.apply_coop_batch_side_effects(&report);
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
         }
 
         let poll2 = self.coop_poll();
@@ -508,7 +584,10 @@ impl Game {
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
-        self.coop.leave_and_shutdown(&mut self.lot);
+        if self.coop.leave_and_shutdown(&mut self.lot) {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -525,13 +604,142 @@ impl Game {
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop_last_submitted_mode = None;
-        self.coop.leave_nonblocking(&mut self.lot);
+        if self.coop.leave_nonblocking(&mut self.lot) {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
         } else {
             "Disconnected from co-op session.".into()
         });
+    }
+
+    /// Applies an offline focus pause if an unfocused co-op startup failed/was
+    /// cancelled or an unfocused co-op session exited back to offline Live mode
+    /// with **Sim In Background** off, saving the prior offline pause state so
+    /// [`crate::sound::Feed::set_focused`] restores it on refocus.
+    pub(crate) fn reconcile_offline_blur_fallback(&mut self) {
+        if !self.coop.take_pending_offline_focus_pause() {
+            return;
+        }
+        if self.coop.is_active_or_starting()
+            || self.mode() != Mode::Live
+            || self.options().play.sim_in_background
+        {
+            return;
+        }
+        if self.offline_blur_saved_paused.is_some() {
+            return;
+        }
+        let saved_paused = self.paused();
+        if self.lot.pause().is_ok() {
+            // The window is already unfocused (`Input::Active(false)` was sent
+            // on blur), so discard refresh sounds instead of queuing them past
+            // a later refocus (`Active(true)`).
+            let _ = self.refresh_visible_people_for_view_returning_sounds();
+            self.mark_audio_pause_boundary();
+            if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+                self.blink_dirty = true;
+            }
+            self.offline_blur_saved_paused = Some(saved_paused);
+        } else if self.lot.has_answered_dialog()
+            || self.lot.asking().is_some()
+            || self.lot.asking_special_panel().is_some()
+        {
+            self.coop.arm_pending_offline_focus_pause();
+        }
+    }
+
+    /// Takes any saved prior pause state recorded by
+    /// [`Self::reconcile_offline_blur_fallback`] for [`crate::sound::Feed`].
+    pub(crate) fn take_offline_blur_saved_paused(&mut self) -> Option<bool> {
+        self.offline_blur_saved_paused.take()
+    }
+
+    /// Clears any pending or saved offline blur fallback state (e.g. on a new
+    /// focus transition).
+    pub(crate) fn clear_offline_blur_fallback(&mut self) {
+        let _ = self.coop.take_pending_offline_focus_pause();
+        self.offline_blur_saved_paused = None;
+    }
+
+    /// Realigns the offline HUD mode with the detached VM's actual panel mode
+    /// after co-op teardown (for example, when a locally clicked Buy/Build
+    /// switch had not yet committed before `SessionClosed` or `leave_coop`).
+    /// Also replays any already-answered co-op blocking dialog tick that was
+    /// held behind a pause (once no modal reader covers it) so disconnecting
+    /// in Options never strands the lot with `Lot::ready() == Err(Asking)`.
+    pub(super) fn sync_hud_mode_after_coop_disconnect(&mut self) {
+        self.sync_hud_mode_after_coop_disconnect_with_replay(true);
+    }
+
+    fn sync_hud_mode_after_coop_disconnect_with_replay(&mut self, allow_replay: bool) {
+        if allow_replay
+            && self.lot.has_answered_dialog()
+            && !self.hud.has_ui_dialog()
+            && !self.modal_reader_open()
+            && !self.shell_modal
+        {
+            let _ = self.run(1);
+        }
+        let vm_mode = match self.lot.effective_offline_mode() {
+            sims_vm::PanelMode::Live | sims_vm::PanelMode::Camera => Mode::Live,
+            sims_vm::PanelMode::Buy => Mode::Buy,
+            sims_vm::PanelMode::Build => Mode::Build,
+            sims_vm::PanelMode::Options => Mode::Options,
+        };
+        let prev_mode = self.hud.controls.mode;
+        if prev_mode == vm_mode || (prev_mode == Mode::Options && vm_mode == Mode::Live) {
+            return;
+        }
+        self.buy_cursor = None;
+        self.buy_dragging = None;
+        self.buy_grab_offset = [0, 0];
+        self.buy_commit_on_release = false;
+        self.buy_in_house = false;
+        self.buy_selected = None;
+        self.wall_cursor = None;
+        self.build_drag = None;
+        self.build_preview_shape = None;
+        self.terrain_hover_overlay = None;
+        self.water_hover_overlay = None;
+        self.hud.buy_state.reset();
+        self.hud.build_state.reset();
+        self.hud.controls.mode = vm_mode;
+        let was_expanded = self.hud.controls.expanded;
+        let next_expanded = if vm_mode == Mode::Live {
+            self.live_panel_expanded
+        } else {
+            true
+        };
+        self.hud.controls.expanded = next_expanded;
+        if was_expanded != next_expanded {
+            self.sync_view_centre();
+        }
+        if (prev_mode == Mode::Live) != (vm_mode == Mode::Live) {
+            self.mark_audio_pause_boundary();
+        }
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        self.refresh_world();
+        self.hud.relayout_panel(
+            self.view.size,
+            self.lot.world(),
+            self.lot.residential(),
+            self.lot.lot_zoning(),
+            self.lot_visibility(),
+            &self.assets,
+            None,
+        );
+        if vm_mode == Mode::Buy {
+            self.layout_buy();
+        } else if vm_mode == Mode::Build {
+            self.sync_build_roof_ui();
+            self.layout_build();
+        }
     }
 
     /// Builds a read-only [`CoopSnapshot`] for the Co-op Lobby & HUD Overlay.
@@ -622,11 +830,30 @@ impl Game {
         if toast_expired {
             self.blink_dirty = true;
         }
-        let poll = self.coop_poll();
+        let poll = self.coop_poll_with_replay(false);
         if poll.redraw {
             self.blink_dirty = true;
         }
         if !self.coop.is_active() {
+            if poll.detached_lot
+                && self.lot.has_answered_dialog()
+                && !self.hud.has_ui_dialog()
+                && !self.modal_reader_open()
+                && !self.shell_modal
+                && self.trip_request().is_none()
+            {
+                if !keep_going(0) {
+                    self.pace.restart();
+                    return (0, true);
+                }
+                let ran = self.run(1);
+                self.pace.restart();
+                if ran > 0 {
+                    self.sync_hud_mode_after_coop_disconnect_with_replay(false);
+                    self.reconcile_offline_blur_fallback();
+                }
+                return (ran, false);
+            }
             return (0, false);
         }
 
@@ -650,6 +877,7 @@ impl Game {
                 break;
             }
             self.sync_do_modal();
+            let audio_paused_before = self.audio_paused();
             let hud = &mut self.hud;
             match self
                 .coop
@@ -667,7 +895,7 @@ impl Game {
                     if report.stepped {
                         ran += 1;
                     }
-                    self.apply_coop_batch_side_effects(&report);
+                    self.apply_coop_batch_side_effects(&report, audio_paused_before);
                     continue;
                 }
                 Ok(None) => {}
@@ -677,8 +905,12 @@ impl Game {
                 }
             }
             if is_host {
+                // `schedule_one_host_tick_if_due` flushes any staged focus
+                // pause/release only once a host batch is actually due and can
+                // stamp it, keeping rapid toggles cancellable across wakeups.
                 match self.coop.schedule_one_host_tick_if_due() {
                     Ok(true) => {
+                        let audio_paused_before = self.audio_paused();
                         let hud = &mut self.hud;
                         match self.coop.step_next_batch_with(&mut self.lot, true, |lot| {
                             if clock_us > 0 {
@@ -694,7 +926,7 @@ impl Game {
                                 if report.stepped {
                                     ran += 1;
                                 }
-                                self.apply_coop_batch_side_effects(&report);
+                                self.apply_coop_batch_side_effects(&report, audio_paused_before);
                                 continue;
                             }
                             Ok(None) => break,
@@ -711,6 +943,11 @@ impl Game {
                     }
                 }
             } else {
+                // All received batches are applied: flush any staged peer focus
+                // pause/release onto the wire.
+                if let Err(err) = self.coop.flush_staged_focus_pause() {
+                    self.note = Some(err);
+                }
                 break;
             }
         }
@@ -731,6 +968,7 @@ impl Game {
     pub(super) fn apply_coop_batch_side_effects(
         &mut self,
         report: &sims_vm::coop::CoopBatchReport,
+        audio_paused_before: bool,
     ) {
         // A non-modal answer applied closes its widget on every peer, as
         // `0x4370be` destroys it: the text read for it goes, so the
@@ -764,6 +1002,20 @@ impl Game {
             // whole 40 s, as after a press (`0x523825`).
             self.hud.clear_vm_dialog();
         }
+        // Compute the post-batch audio pause state using the authoritative
+        // post-batch HUD mode so a `Buy/Build -> Live` commit that unpauses the
+        // session records `Unpause` BEFORE this batch's running-tick sounds,
+        // and a `Live -> Buy/Build` commit records `Pause` AFTER them.
+        let audio_paused_after = self.paused()
+            || self.coop_target_hud_mode() != Mode::Live
+            || self.coop.session().is_some_and(|s| s.is_paused());
+        // If this batch resumed from a paused state, emit the `Unpause`
+        // transition BEFORE keeping this batch's running-tick sounds so a later
+        // pause in the same catch-up pass delivers `Unpause -> sounds -> Pause`
+        // rather than sending running sounds to a still-paused mixer.
+        if audio_paused_before && !audio_paused_after {
+            self.record_coop_audio_pause_transition(false);
+        }
         // Each deletion a command or a mode change made (a sale) is a
         // `0x87` the interface takes as one the step made (`0x4f665a`).
         self.deliver_lot_removals();
@@ -784,6 +1036,14 @@ impl Game {
                     &update.non_modal_shown,
                 );
             }
+        }
+        // If this batch transitioned the session into a paused state (focus
+        // pause, manual pause, remote Buy/Build, or blocking dialog), record
+        // the ordered `Pause(true)` edge after any sounds already queued so a
+        // subsequent resume in the same catch-up pass preserves both `Pause`
+        // (clearing ducking and stopping day/night loops) and `Unpause`.
+        if audio_paused_after && !audio_paused_before {
+            self.record_coop_audio_pause_transition(true);
         }
         if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
         {
@@ -846,7 +1106,14 @@ impl Game {
                 self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
             }
         }
+        let prev_mode = self.hud.controls.mode;
         let mode_changed = self.sync_coop_hud_mode();
+        if mode_changed
+            && (prev_mode == Mode::Live) != (self.hud.controls.mode == Mode::Live)
+            && audio_paused_before == audio_paused_after
+        {
+            self.mark_audio_pause_boundary();
+        }
         if visual_changed && !mode_changed {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
@@ -859,7 +1126,7 @@ impl Game {
         }
     }
 
-    pub(super) fn sync_after_coop_snapshot_restore(&mut self) {
+    pub(super) fn sync_after_coop_snapshot_restore(&mut self, audio_paused_before: bool) {
         let _ = self.close_budget();
         self.close_edit_bio();
         self.forget_event_icon();
@@ -927,6 +1194,13 @@ impl Game {
                 self.layout_build();
             }
         }
+        if audio_paused_before && !self.audio_paused() {
+            self.record_coop_audio_pause_transition(false);
+        } else if !audio_paused_before && self.audio_paused() {
+            self.record_coop_audio_pause_transition(true);
+        } else if self.audio_paused() && !self.sounds.is_empty() {
+            self.mark_audio_pause_boundary();
+        }
         self.restore_generation = self.restore_generation.wrapping_add(1);
         self.blink_dirty = true;
     }
@@ -979,6 +1253,20 @@ impl Game {
         }
     }
 
+    fn coop_target_hud_mode(&self) -> Mode {
+        if !self.coop.is_active() {
+            return self.hud.controls.mode;
+        }
+        if self.hud.controls.mode != Mode::Options {
+            self.coop_authoritative_hud_mode()
+                .unwrap_or(self.hud.controls.mode)
+        } else if !self.mode_enabled(self.hud.controls.mode) && self.mode_enabled(Mode::Live) {
+            Mode::Live
+        } else {
+            Mode::Options
+        }
+    }
+
     /// Reconciles the local HUD mode with the authoritative co-op session mode
     /// whenever the local player is not viewing the local-only Options strip
     /// (`Mode::Options`).
@@ -986,14 +1274,8 @@ impl Game {
         if !self.coop.is_active() {
             return false;
         }
-        let target_mode = if self.hud.controls.mode != Mode::Options {
-            self.coop_authoritative_hud_mode()
-        } else if !self.mode_enabled(self.hud.controls.mode) && self.mode_enabled(Mode::Live) {
-            Some(Mode::Live)
-        } else {
-            None
-        };
-        target_mode.is_some_and(|next_mode| self.set_coop_resynced_hud_mode(next_mode))
+        let next_mode = self.coop_target_hud_mode();
+        self.set_coop_resynced_hud_mode(next_mode)
     }
 
     /// Switches the local HUD mode to match the authoritative co-op session

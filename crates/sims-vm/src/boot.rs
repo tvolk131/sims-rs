@@ -143,6 +143,15 @@ pub struct Frames {
     pub every: Vec<(u32, u32)>,
 }
 
+/// Result of [`Lot::refresh_visible_people`] (`0x4b1bda` -> `0x58da12(0)`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeopleRefresh {
+    /// Number of visible people whose animators were refreshed.
+    pub refreshed: usize,
+    /// Sound events emitted by clip callbacks during the refresh.
+    pub sounds: Vec<crate::SoundEvent>,
+}
+
 impl Default for Frames {
     fn default() -> Self {
         Self {
@@ -319,6 +328,14 @@ pub struct PreloadedBoot<'a> {
     pub view_centre: Option<[i8; 2]>,
 }
 
+/// Co-op state deferred across [`Lot::detach_coop_with_local_mode`] while a
+/// blocking dialog holds the pre-tick world for replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DeferredOfflineSync {
+    pub(crate) manual_pause: bool,
+    pub(crate) mode: Option<PanelMode>,
+}
+
 /// A booted house: its linked code, its catalog and its lot.
 pub struct Lot {
     pub(crate) program: Program,
@@ -458,6 +475,11 @@ pub struct Lot {
     /// Optional co-op multiplayer VM context (`crate::coop`). `None` in
     /// single-player, preserving 100% bit-for-bit identical behavior.
     pub(crate) coop: Option<crate::coop::CoopVmContext>,
+    /// Co-op manual pause and local panel mode deferred across
+    /// [`Lot::detach_coop_with_local_mode`] when a blocking dialog had frozen
+    /// `self.world`, applied as soon as the interrupted dialog tick finishes
+    /// replaying offline.
+    pub(crate) deferred_offline_sync: Option<DeferredOfflineSync>,
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
@@ -1935,6 +1957,7 @@ impl Lot {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_sync: None,
             move_objects: false,
             live_pip: true,
             nonzero_low_pointer_checks: BTreeSet::new(),
@@ -1997,6 +2020,8 @@ impl Lot {
             self.replay_view = None;
             if result.is_err() {
                 self.halted = true;
+            } else {
+                self.apply_deferred_offline_sync();
             }
             self.sync_active_buy_cursor();
             return result;
@@ -2074,6 +2099,8 @@ impl Lot {
                 let result = result.map_err(Stop::into_step);
                 if result.is_err() {
                     self.halted = true;
+                } else {
+                    self.apply_deferred_offline_sync();
                 }
                 self.sync_active_buy_cursor();
                 result
@@ -2574,6 +2601,70 @@ impl Lot {
         Ok(sounds.into_inner())
     }
 
+    /// Refreshes every visible person's animator at the lot's tick count for
+    /// `level` (`0x4b1bda` -> `0x58da12(0)`), as the house view does when Live
+    /// Mode pauses (`0x4cee7f`) or rotates (`0x4a7f9b`).
+    pub fn refresh_visible_people_at_level(
+        &mut self,
+        level: i8,
+    ) -> Result<PeopleRefresh, OrderError> {
+        self.ready()?;
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(
+                    "cannot invoke local refresh_visible_people while co-op session is attached"
+                        .into(),
+                ),
+            }));
+        }
+        let size = i32::from(self.world.size);
+        let has_visible = self.world.people.iter().any(|&id| {
+            let Some(object) = self.world.objects.get(&id) else {
+                return false;
+            };
+            let Some(person) = object.person.as_ref() else {
+                return false;
+            };
+            let [x, y, z] = World::tile(object.position);
+            let inside =
+                (1..size - 1).contains(&i32::from(x)) && (1..size - 1).contains(&i32::from(y));
+            let upper = person.data.get(40).copied().unwrap_or(0) != 0;
+            (z <= level && inside) || (i32::from(z) == i32::from(level) + 1 && upper)
+        });
+        if !has_visible {
+            return Ok(PeopleRefresh::default());
+        }
+        let sounds = RefCell::new(Vec::new());
+        let interpreter = Interpreter {
+            floor_categories: Some(self.architecture_prices.floor_categories()),
+            fast: Some(&self.fast),
+            sounds: Some(&sounds),
+            view_rotation: self.view_rotation,
+            view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (!self.nonzero_low_pointer_checks.is_empty())
+                .then_some(&self.nonzero_low_pointer_checks),
+            live_pip: self.coop.is_some() || self.live_pip,
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let mut world = self.world.clone();
+        let refreshed = interpreter
+            .refresh_visible_people(&mut world, level)
+            .map_err(|(object, trap)| {
+                OrderError::Refused(crate::Fault {
+                    object,
+                    at: None,
+                    trap,
+                })
+            })?;
+        self.world = world;
+        Ok(PeopleRefresh {
+            refreshed,
+            sounds: sounds.into_inner(),
+        })
+    }
+
     /// Sets the idle loop's own speed between ticks (`0x46d9d6`,
     /// [`World::idle_speed`]), as the original's idle loop does on each
     /// pass, whether an update is due or not and paused or not. Each step
@@ -2597,43 +2688,12 @@ impl Lot {
         Ok(self.world.set_speed(speed))
     }
 
-    /// Refreshes every visible person's animator at the lot's current tick
-    /// (`0x4b1bda`, `HouseView::RefreshAllPeople`), as `HouseView::SetRotation`
-    /// (`0x4a7dfe` -> `0x4a7f9b`) and Live-mode `cSimUI::SetPaused(true)`
-    /// (`0x4cee4a` -> `0x4cee7f`) do in `Sims.exe` 1.91.
+    /// Refreshes every visible person's animator at the lot's current tick on
+    /// the default view level (`0x4b1bda`, `HouseView::RefreshAllPeople`), as
+    /// `HouseView::SetRotation` (`0x4a7dfe` -> `0x4a7f9b`) and Live-mode
+    /// `cSimUI::SetPaused(true)` (`0x4cee4a` -> `0x4cee7f`) do in `Sims.exe` 1.91.
     pub fn refresh_visible_people(&mut self) -> Result<(), OrderError> {
-        self.ready()?;
-        if self.coop.is_some() {
-            return Err(OrderError::Refused(crate::Fault {
-                object: 0,
-                at: None,
-                trap: crate::Trap::invalid(
-                    "cannot invoke local refresh_visible_people while co-op session is attached"
-                        .into(),
-                ),
-            }));
-        }
-        let mut world = self.world.clone();
-        let interpreter = Interpreter {
-            view_rotation: self.view_rotation,
-            view_centre: self.view_centre,
-            nonzero_low_pointer_checks: (self.coop.is_none()
-                && !self.nonzero_low_pointer_checks.is_empty())
-            .then_some(&self.nonzero_low_pointer_checks),
-            live_pip: self.coop.is_some() || self.live_pip,
-            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
-        };
-        interpreter
-            .refresh_visible_people(&mut world, VIEW_LEVEL)
-            .map_err(|(object, trap)| {
-                OrderError::Refused(crate::Fault {
-                    object,
-                    at: None,
-                    trap,
-                })
-            })?;
-        self.world = world;
-        Ok(())
+        self.refresh_visible_people_at_level(VIEW_LEVEL).map(|_| ())
     }
 
     /// Pauses the game between ticks (`0x46d813`): global 17 is set, and
@@ -4736,6 +4796,37 @@ impl Lot {
         Ok(())
     }
 
+    /// Whether a blocking dialog or special panel has already been answered and
+    /// its interrupted tick is ready to replay on the next step.
+    pub fn has_answered_dialog(&self) -> bool {
+        self.answered && self.asking.is_none() && self.asking_special_panel.is_none()
+    }
+
+    /// Panel mode that will be active offline once any deferred post-co-op
+    /// dialog replay completes, or [`Self::mode`] otherwise.
+    pub fn effective_offline_mode(&self) -> PanelMode {
+        self.deferred_offline_sync
+            .and_then(|sync| sync.mode)
+            .unwrap_or_else(|| self.mode())
+    }
+
+    fn apply_deferred_offline_sync(&mut self) {
+        let Some(sync) = self.deferred_offline_sync.take() else {
+            return;
+        };
+        if let Some(mode) = sync.mode
+            && self.mode() != mode
+            && self.set_mode(mode).is_err()
+        {
+            crate::buy::write_mode_global(&mut self.world, mode);
+        }
+        if sync.manual_pause {
+            self.world.pause();
+        } else {
+            self.world.unpause();
+        }
+    }
+
     /// Whether the lot takes a player's input.
     pub(crate) fn ready(&self) -> Result<(), OrderError> {
         if self.halted {
@@ -5024,7 +5115,7 @@ impl Lot {
             live_pip: self.coop.is_some() || self.live_pip,
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
-        interpreter
+        let _ = interpreter
             .refresh_visible_people(&mut world, VIEW_LEVEL)
             .map_err(|(object, trap)| {
                 OrderError::Refused(crate::Fault {
@@ -5189,6 +5280,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_sync: None,
             move_objects: false,
             live_pip: true,
             nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
@@ -6911,6 +7003,173 @@ mod tests {
         assert!(!lot.save_sign_for_guid(202, 2));
         assert_eq!(lot.world.neighbors.first_of(202).unwrap().data[70], -2);
         assert!(!lot.save_sign_for_guid(999, 2));
+    }
+
+    #[test]
+    fn refresh_visible_people_matches_house_view_visibility_and_zero_delta() {
+        use sims_content::Clip;
+        use sims_core::F32;
+        use sims_formats::saved_objects::{Interaction, Person, Slot};
+        use sims_sim::Object;
+        use sims_sim::animator::{Animator, Base, Layer};
+
+        let make_person = |id: u16, tile: [i32; 3], upper_flag: i16| {
+            let mut data = vec![0; 88];
+            data[40] = upper_flag;
+            let interaction = Interaction {
+                join: 0,
+                uid: 0,
+                caller: 0,
+                target: 0,
+                icon: 0,
+                table_index: 0,
+                args: [0; 4],
+                priority: 0,
+                action: 0,
+                attenuation: 0.0,
+                flags: 0,
+            };
+            Object {
+                id,
+                guid: u32::from(id),
+                footprint: [0; 4],
+                position: [tile[0] * 16 + 8, tile[1] * 16 + 8, tile[2]],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![Slot {
+                    unknown: 0,
+                    object: 0,
+                }],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: Some(Person {
+                    animation_events: 0,
+                    engaged: 0,
+                    appearance: Default::default(),
+                    accessories: Vec::new(),
+                    animations: Default::default(),
+                    routing_state: 0,
+                    floats: [0.0; 9],
+                    previous_motives: [0.0; 16],
+                    motives: [0.0; 16],
+                    data,
+                    routing_frames: 0,
+                    active: interaction.clone(),
+                    last: interaction,
+                    queue: Vec::new(),
+                    object_uses: Vec::new(),
+                    motive_deltas: Vec::new(),
+                }),
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            }
+        };
+
+        let mut world = World::empty();
+        world.size = 64;
+        // Tick 11 has finished (`ticks == 11`, animators left at tick 10 -> clock 500).
+        world.ticks = 11;
+
+        // 1: visible on level 1 inside (1..63, 1..63)
+        // 2: off-lot border tile x=0 on level 1 (must be skipped)
+        // 3: off-lot border tile y=63 on level 1 (must be skipped)
+        // 4: upper floor z=2 with data[40]=0 (must be skipped at level 1)
+        // 5: upper floor z=2 with data[40]=1 (must be refreshed at level 1)
+        // 6: higher floor z=3 with data[40]=1 (must be skipped at level 1)
+        let specs = [
+            (1u16, [10, 10, 1], 0i16),
+            (2u16, [0, 10, 1], 0i16),
+            (3u16, [10, 63, 1], 0i16),
+            (4u16, [10, 10, 2], 0i16),
+            (5u16, [10, 10, 2], 1i16),
+            (6u16, [10, 10, 3], 1i16),
+        ];
+        for (id, tile, upper) in specs {
+            world.objects.insert(id, make_person(id, tile, upper));
+            world.order.push(id);
+            world.people.push(id);
+            let mut fg = Layer::start("walk_loop", F32::from_f32(1000.0), 30, true, 0, false, 6);
+            fg.mode = 1;
+            fg.set_speed(F32::from_f32(1.4));
+            fg.update(450).unwrap();
+            fg.update(500).unwrap();
+            assert!(!fg.interpolate());
+            let mut anim = Animator::new(500);
+            anim.base = Base::Empty;
+            anim.skin_clock = 500;
+            anim.foreground = Some(fg);
+            world.animators.insert(id, anim);
+        }
+
+        let mut lot = lot(world, true, Frames::parse("none").unwrap());
+        lot.program.animations.insert(
+            "synthetic.bcf",
+            Clip {
+                name: "walk_loop".into(),
+                skill: "walk_loop".into(),
+                duration: 1000.0f32.to_bits(),
+                distance: 0.0f32.to_bits(),
+                moving: true,
+                frames: 30,
+                motions: 1,
+                tracks: Vec::new(),
+                channels: Vec::new(),
+                samples: [0, 0],
+            },
+        );
+        lot.program.animations.insert_samples("walk_loop");
+
+        let before_phase_1 = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
+        let before_phase_2 = lot.world.animators[&2].foreground.as_ref().unwrap().phase;
+
+        // First refresh at level 1 (`0x4b1bda` on Live Mode pause): advances +50 ms to clock 550.
+        let first = lot.refresh_visible_people_at_level(1).unwrap();
+        assert_eq!(first.refreshed, 2);
+        assert!(first.sounds.is_empty());
+        for refreshed_id in [1u16, 5] {
+            let a = &lot.world.animators[&refreshed_id];
+            let fg = a.foreground.as_ref().unwrap();
+            assert_eq!(a.clock, 550, "person {refreshed_id} should refresh to 550");
+            assert_eq!(fg.current, 550);
+            assert_eq!(fg.previous, 500);
+            assert!(fg.phase.to_f32() > before_phase_1.to_f32());
+            assert!(!fg.interpolate());
+        }
+        for skipped_id in [2u16, 3, 4, 6] {
+            let a = &lot.world.animators[&skipped_id];
+            let fg = a.foreground.as_ref().unwrap();
+            assert_eq!(a.clock, 500, "person {skipped_id} should stay at 500");
+            assert_eq!(fg.current, 500);
+            assert_eq!(fg.previous, 450);
+            assert_eq!(fg.phase, before_phase_2);
+        }
+
+        // Second refresh at the same tick (e.g. rotating while paused, `0x4a7f9b`):
+        // elapsed == 0 keeps phase unchanged and sets `previous == current` so
+        // `Layer::interpolate()` becomes `true`.
+        let phase_after_first = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
+        let second = lot.refresh_visible_people_at_level(1).unwrap();
+        assert_eq!(second.refreshed, 2);
+        assert!(second.sounds.is_empty());
+        let fg1 = lot.world.animators[&1].foreground.as_ref().unwrap();
+        assert_eq!(fg1.current, 550);
+        assert_eq!(fg1.previous, 550);
+        assert_eq!(fg1.phase, phase_after_first);
+        assert!(fg1.interpolate());
+
+        // `level == i8::MAX` must not overflow `level + 1`.
+        let max_level = lot.refresh_visible_people_at_level(i8::MAX).unwrap();
+        assert_eq!(max_level.refreshed, 4);
     }
 
     #[test]
