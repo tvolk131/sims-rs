@@ -700,6 +700,8 @@ impl NeighborhoodShell {
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
         game.delegate_bio_to_shell();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: self.neighborhood_id.clone(),

@@ -4,11 +4,13 @@
 
 - **Status:** Accepted
 - **Scope:**
-  - `crates/sims-ui/src/{credits.rs, book.rs, lib.rs}`
-  - `crates/sims-game/src/neighborhood/{drawing.rs, keys.rs, mod.rs, opening.rs, pointer.rs, rezone_and_import.rs, shell_state.rs}`
-  - `crates/sims-game/tests/integration/{neighborhood_shell.rs, polish_tryon_books_nb_and_fast_saves.rs}`
+  - `crates/sims-ui/src/{credits.rs, book.rs, edit_bio.rs, dialog.rs, lib.rs}`
+  - `crates/sims-game/src/neighborhood/{drawing.rs, keys.rs, lot_saves.rs, lots_and_families.rs, mod.rs, opening.rs, pointer.rs, rezone_and_import.rs, shell_state.rs, travel_shell.rs}`
+  - `crates/sims-game/src/game/{edit_bio_dialog.rs, budget_dialog.rs, commands.rs, coop_shell.rs, dialogs.rs, drawing.rs, mod.rs, opening.rs, pointer.rs, ticking.rs}`
+  - `crates/sims-game/src/{hud.rs, main.rs}`
+  - `crates/sims-formats/src/{iff_write.rs, strings.rs}`, `crates/sims-vm/src/boot.rs`, `crates/sims-sim/src/neighborhood_store.rs`
+  - `crates/sims-game/tests/integration/{edit_bio.rs, main.rs, neighborhood_shell.rs, polish_tryon_books_nb_and_fast_saves.rs}`
   - `crates/sims-ui/tests/integration/book.rs`
-  - EDIT_BIO_SCOPE
 - **Track:** 1.91 VM→UI parity audit, P2 windows.
 
 Public API changes:
@@ -16,7 +18,11 @@ Public API changes:
 - `sims_ui::credits` (new): `FONT`, `LEAD_MS`, `LINE_MS`, `FADE_MS`, `RISE_AFTER_MS`, `CATCH_UP_MS`, `FRAME_MS`, `load_lines`, `Phase`, `Line`, `Layout`, `CreditsRoll`, `Key`, `closes`;
 - `sims_ui::book`: `load_credits_pages`, `CREDITS_TABLES` and `UITEXT_CREDITS_STR` are removed (the paginated credits book was not the original's window);
 - `sims_game::neighborhood::NeighborhoodShell::credits` (new); `credits_dialog` and `credits_snapshot` are removed;
-- EDIT_BIO_API
+- `sims_ui::edit_bio` (new): `INSET`, `RESOURCES`, `FONT`, `LIMIT`, `load_art`, `Layout`, `Action`, `Key`, `Editor`;
+- `sims_ui::dialog`: `DialogState` keeps the entry's font, and the multiline entry's drawing takes its fill and ink colours and whether it is outlined (the Save Card passes its old colours and an outline);
+- `sims_formats::iff_write::write_chunk_removing` and `sims_formats::strings::encode_western` (new);
+- `sims_vm::Lot::{neighborhood_version_in, follow_character_file_commit}` (new); `NeighborhoodStore` is `Clone`;
+- `sims_game::Game::{edit_bio_dialog, portrait_bio, edit_bio_page, dialog_select_all}` (new);
 
 `Saved::FORMAT`, `PROTOCOL_VERSION`, the snapshot formats and `crates/sims-game/tests/ratchet.txt` are unchanged.
 
@@ -50,7 +56,7 @@ It has no other mouse handling. In the port, every close restores the map's musi
 ### Init (`0x50afc0`)
 
 - The background is the 3008 nine-slice over the whole window.
-- The OK button is made by the control manager (vtable `+0x24`) with standard label 3 (`0x5e5214(3)`: UIText `STR# 142` index 1). It is centred, 20 above the window's bottom (`0x50b04a..0x50b07d`).
+- The OK button is made by the control manager (vtable `+0x24`) with standard label 3 (`0x5e5214(3)`). The standard labels are set at start-up (`0x4f35c2`) from UIText `STR# 152` entries 1–4 (OK, Cancel, Yes, No → standard labels 3, 1, 4, 2); those four entries equal `STR# 142`'s first four in every language, so the port's `STR# 142` labels are the same text. It is centred, 20 above the window's bottom (`0x50b04a..0x50b07d`).
 - The two rows (`0x50b082..0x50b0e5`):
   - the top row, where lines fade out: {16, 100, w − 16, 140};
   - the bottom row, where they fade in: {16, h − 200, w − 16, h − 160}.
@@ -69,9 +75,9 @@ The lines come from `GameData/Credits.iff` (`0x4fff1b`). The installed packs' ed
 | 0x08 | 167 |
 | 0x04 | 166 |
 | 0x02 | 165 |
-| 0x10 | 168, then bit 0x01 is skipped (`0x50b2ef`) |
+| 0x10 | 168, and the list ends: Init jumps to its cleanup (`0x50b2ef` → `0x50b34a`), so neither 164 nor 163 is read |
 | 0x01 | 164 |
-| always | 163 |
+| — | 163, last, unless bit 0x10's table ended the list |
 
 A table's strings are read in the game's language, or US English when the table has none in it.
 
@@ -88,7 +94,7 @@ The port drops two things the old paginated book did, because the original does 
 
 ### Each frame (`0x50b7fd`, vtable `+0x164`)
 
-**The roll's clock** (`0x50ac4b`) is the interface clock, but it moves on by at most 50 ms a frame when it lags behind.
+**The roll's clock** (`0x50ac4b`) is the interface clock, but it moves on by at most 50 ms a frame when it lags behind. A clock of 0 means unset: every frame that finds it 0 takes the interface clock (`0x50ac4b..0x50ac59`).
 
 **The rise.** On the first frame the lines do not move. After that, the risen distance is −trunc((u32)(clock − start) × 0.035 + 0.5) (`[0x6cc714]`, `[0x666578]`), and every rising line moves by the change since the last frame.
 
@@ -112,7 +118,9 @@ The port drops two things the old paginated book did, because the original does 
 - `sims_ui::credits::CreditsRoll` holds the lines, the rows, the roll's clock and the OK button. `advance`, `draw`, `press`/`hover`/`release`, `resize` and `finished` drive it.
 - `NeighborhoodShell` keeps one in `credits`:
   - `tick_shell` advances it every frame and closes it when it has finished;
-  - `next_wake_us_with_window` wakes the shell every 30 ms while it is up;
+  - `next_wake_us_with_window` wakes the shell every frame (33 ms) while it is up;
+  - its close drains the shell's audio the same frame, so the map's music comes back at once;
+  - a second open while it is up does nothing, and leaving the map (the Family Bin, Create a Family, a lot or loading) drops it;
   - the frame draws it over the whole window.
 - The roll follows a resize of the window. The original's window cannot change size while it is up.
 
@@ -129,16 +137,47 @@ It is the sell strip shown while the hand tool holds a lot object in Buy or Buil
 
 The port already has the Buy-mode prompt and the sale. The remaining differences are the strip's own art and its exact prompt choice, about five behaviours in all. They are kept for a later Buy/Build polish pass, so this PR stays small.
 
-EDIT_BIO_DECISION
+## Decision 3: the editable biography is the original's window
+
+Control-click on a roster portrait opens the biography editor (window vtable `0x66b3fc`, ctor `0x50d057`, `new 0xf4`). The opener (`0x51bc08`) tests Ctrl, builds the window, centres it on the root window (halved, truncated), pauses the game (`0x4d3d98(1)`), runs it modally (`DoModal` `0x5dab4b`), unpauses and deletes it. The text comes from `0x4e9a81` (via `0x4e97dc`).
+
+### Init (`0x50d0f7`)
+
+- The frame is the 3008 nine-slice (+0xe0); the inset is art 4991 (+0xdc).
+- The window is the inset plus 16 on each side, and the button height plus 16 more below: width = inset width + 32, height = inset height + button height + 48. With the install's art that is 369×245.
+- OK (+0xe4, id 3, standard label 3) and Cancel (+0xe8, id 1, standard label 1) come from the control manager (vtable `+0x24`). With gap = (width − both button widths) / 3, OK is at (gap, height − button height − 16) and Cancel at (2 × gap + OK's width, the same y).
+- The text field (ctor `0x5f19f5`) is the inset less 4 on each side:
+  - font slot 10 (`[0x6f2aec]`);
+  - white text (`0x5f4591`, `[0x6f2a98]`), a black fill with a white caret (`0x5f44b1(0, white, white)`) and no outline (`0x5f44ef(0)`, `0x5f44fc(0)`);
+  - no line limit (`0x5f4511(-1)`), so Enter types a line break (`0x5f28c4`);
+  - at most 2048 characters (`0x5f45ba(0x800)`);
+  - it opens with the text selected (`0x5f45c7`).
+
+### Drawing, keys and events
+
+- Draw (`0x50d4d4`, vtable `+0x164`): the nine-slice over the window, then the inset at (16, 16).
+- Keys (`0x50d651`): Escape is Cancel.
+- Events (`0x50d5aa`): OK's event 1 writes the text (`0x4e9a1a`) and closes (`0x5dad37(0x10)`); Cancel's event 1 and event 0x18 close.
+
+### The write
+
+`0x4e9a1a` writes only for a character whose file sits in the neighborhood's Characters mount (`0x43ba52` kind 1: registration bits 2–3 of `definition[+0xb4]` equal 4). It rewrites the character's catalog strings (`CTSS`, by the definition's catalog id, OBJD word 41) and removes a `CATS` of the same id (`0x40636e`, `0x470696`).
+
+In the port:
+
+- `sims_ui::edit_bio::Editor` is the window: the layout above, the multiline field, OK/Cancel presses and releases, Escape and Enter.
+- `Game` opens it from a Ctrl-click on a portrait, holds the simulation as `DoModal` does (the pause light is on and no tick runs), and on OK writes the new text into the character file in the neighborhood store, without saving the lot. The write is checked against the neighborhood's revision. A lot opened by the shell stages the edit and the shell commits it, and a later lot save replays it into the character file.
+- **Co-op:** `PROTOCOL_VERSION` and `Saved::FORMAT` are unchanged because the biography never enters the simulation. While co-op is starting or active, Ctrl-click on a portrait is a plain selection, and starting co-op or restoring a co-op snapshot closes an open editor without writing, as the Budget dialog does.
+
 
 ## Tests
 
 - **`sims-ui` `credits.rs` unit tests:**
-  - the table order and the bit 0x10 skip;
+  - the table order, bit 0x10 ending the list, and the tables read from a built `Credits.iff`;
   - the CR/LF splitting;
   - the rows and the button at 800×600;
   - the line starts and the centring;
-  - the clock's 50 ms catch-up;
+  - the clock's 50 ms catch-up and its 0 = unset sentinel;
   - a line's phases and timing;
   - the rise and the spacing;
   - the colours through the blend table;
@@ -150,9 +189,15 @@ EDIT_BIO_DECISION
   - the roll follows a resize;
   - Escape, Enter and the OK button close it, but a press elsewhere or a release off the button does not;
   - left alone, it closes itself within 200 ms of fade in + climb + fade out after the last line;
-  - every close restores the map's music.
+  - every close restores the map's music, the self-close included;
+  - a second open does nothing, and opening the Family Bin drops it.
 - **`polish_tryon_books_nb_and_fast_saves.rs`:** the Credits bar button now opens the roll.
-- EDIT_BIO_TESTS
+- **`sims-game` `edit_bio_dialog.rs` unit test:** the rewrite replaces the US English biography, keeps the name, the other languages and the other resources, removes `CATS`, and is idempotent.
+- **`sims-ui` `edit_bio.rs` unit tests:** the layout at 800×600 from the inset size; the text opens selected and only the line break types among the control keys; inserts and pastes are capped at 2048 Windows-1252 bytes; navigation by wrapped rows and pages; buttons act on a release over the button pressed; a draw over procedural art.
+- **`sims-game` `edit_bio.rs` (`SIMS_INSTALL`):**
+  - Ctrl-click opens the editor with the current text and keeps the selection; the game is paused and does not tick;
+  - Escape and Cancel discard; OK writes the character file without saving the lot, the portrait's tip shows the new text, and the text survives a lot save and re-entry;
+  - starting co-op closes the editor without writing, and neither host nor peer can open it in co-op.
 
 ## Residuals
 
@@ -165,6 +210,11 @@ EDIT_BIO_DECISION
     - the window's vtable `+0x94` sets it to 30 (`0x50bc5d`);
     - `+0x98` and cleanup set it to 0 (`0x50bc79`, `0x50b7c6`).
 
-    The port reads it as the idle interval in milliseconds and wakes the shell every 30 ms while the roll is up.
+    It is a frame rate: the pacing code (`0x5c8caa`) waits floor(1000 / rate) ms between frames. While the roll is up the port runs a frame every 1000 / 30 = 33 ms (`FRAME_MS`). The brief 100/s rate between Init and vtable `+0x94` is not modelled.
+  - When `Credits.iff` has no string in a table, the original falls back to the string set's CST file (`\0CST`, `0x47028b`, `0x4702ce`). The port reads only the IFF tables.
+- **Save Card:** its description field has the same setup as the biography's (`0x50db67..0x50dba0`: black fill, white text). The port still draws it in its old entry colours; that is unchanged here.
 - **Dispose popup:** see Decision 2.
-- EDIT_BIO_RESIDUALS
+- **Biography:**
+  - The field's scroll bar is not drawn.
+  - The write needs a lot opened from the neighborhood store. A lot opened without one leaves the text unchanged and shows a note; the original writes the character file directly.
+  - The buttons' labels come from `STR# 142` (equal to `STR# 152`'s first four, see Decision 1).

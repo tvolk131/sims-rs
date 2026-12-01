@@ -28,6 +28,10 @@ impl NeighborhoodShell {
     /// Downtown (`0x54b811`), Studio Town (`0x565b90`) and Vacation Island
     /// (`0x56a545`); `music_magictown_credits` on Magic Town (`0x552f5d`).
     pub(super) fn open_credits_with_music(&mut self) {
+        // `0x552eff`: one Credits screen at a time.
+        if self.credits.is_some() {
+            return;
+        }
         let mode = match self.kind {
             NeighborhoodKind::MagicTown => MusicMode::MagicTownCredits,
             _ => MusicMode::Credits,
@@ -180,6 +184,8 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: self.neighborhood_id.clone(),
@@ -765,6 +771,8 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = next_stored;
         self.sync_neighborhood_iff();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: nh_id,
@@ -929,6 +937,8 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = next_stored;
         self.sync_neighborhood_iff();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: nh_id,
@@ -1061,6 +1071,8 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: self.neighborhood_id.clone(),

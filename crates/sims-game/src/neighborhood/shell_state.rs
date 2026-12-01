@@ -72,6 +72,8 @@ impl NeighborhoodShell {
         progress: f32,
     ) {
         self.start_load_audio();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Loading(LoadingState {
             kind,
             progress,

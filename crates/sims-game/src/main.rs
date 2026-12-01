@@ -1886,6 +1886,9 @@ impl App {
                 }
                 Session::Standalone { .. } | Session::Starting(_) => (false, false),
             };
+            // The tick can queue music (the Credits screen closing itself
+            // restores the map's), which must not wait for another event.
+            self.drain_shell_audio();
             let reconciled = self.reconcile_camera_drag();
             self.changed(redraw || reconciled, interactive);
             return;

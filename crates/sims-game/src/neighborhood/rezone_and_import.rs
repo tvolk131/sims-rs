@@ -719,6 +719,9 @@ impl NeighborhoodShell {
     /// for the installed packs, read now as the original's `Init` reads
     /// them (`0x50afc0`), over the whole map window.
     pub fn open_credits_modal(&mut self) {
+        if self.credits.is_some() {
+            return;
+        }
         let lines =
             sims_ui::credits::load_lines(&self.install, US_ENGLISH, self.install.expansions.0)
                 .unwrap_or_default();

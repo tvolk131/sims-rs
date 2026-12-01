@@ -1365,14 +1365,20 @@ fn credits_roll_rises_from_the_install_and_closes_by_key_button_and_end() {
     let rising = shell.canvas().color.clone();
     assert_ne!(rising, empty, "rising lines are drawn");
 
-    // Following the window's size.
+    // A second open while it runs changes nothing (`0x552eff`).
+    let before = shell.credits().unwrap().lines().to_vec();
+    shell.take_audio_inputs();
+    shell.handle_travel_command(TravelCommand::OpenCredits);
+    assert_eq!(shell.credits().unwrap().lines(), before.as_slice());
+    assert!(shell.take_audio_inputs().is_empty());
+
+    // Following the window's size at once, before any tick.
     shell.resize([1024, 768]);
-    shell.tick_shell(credits::FRAME_MS * 1_000);
     let roll = shell.credits().unwrap();
     assert_eq!(roll.size(), [1024, 768]);
     assert_eq!(roll.layout().bottom.y, 768 - 200);
     shell.resize([800, 600]);
-    shell.tick_shell(credits::FRAME_MS * 1_000);
+    assert_eq!(shell.credits().unwrap().layout(), layout);
 
     // Escape and Enter close it.
     shell.escape();
@@ -1418,6 +1424,14 @@ fn credits_roll_rises_from_the_install_and_closes_by_key_button_and_end() {
         "the credits end {elapsed} ms after opening, expected about {expected}"
     );
     closed_with_map_music(&mut shell, "the end");
+
+    // Leaving the map takes it down.
+    open(&mut shell);
+    shell.open_family_bin();
+    assert!(
+        !shell.credits_open(),
+        "the Family Bin takes the credits down"
+    );
 
     drop(shell);
     let _ = std::fs::remove_dir_all(&tmp_dir);

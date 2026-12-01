@@ -26,8 +26,8 @@ pub const FONT: u8 = 14;
 /// The credits file's string tables, each read when its edition bit of
 /// the installed packs (`[0x6e48bc] + 0x66`) is set, in the order `Init`
 /// reads them (`0x50b11d..0x50b3f4`): bit, then `STR#` id. Bit 0x10's
-/// table stands in for bit 0x01's (`0x50b2ef` jumps past it); the last
-/// table is always read.
+/// table ends the list: `Init` jumps from it to its cleanup (`0x50b34a`),
+/// past bit 0x01's table and the last one.
 const TABLES: [(u8, u16); 8] = [
     (0x80, 171),
     (0x40, 170),
@@ -38,10 +38,10 @@ const TABLES: [(u8, u16); 8] = [
     (0x10, 168),
     (0x01, 164),
 ];
-/// The table read whatever is installed (`0x50b3c4`).
+/// The table read last, unless bit 0x10's table was (`0x50b3c4`).
 const LAST_TABLE: u16 = 163;
-/// Bit 0x10 skips bit 0x01's table (`0x50b2ef`).
-const SKIPS_FIRST_PACK: u8 = 0x10;
+/// The bit whose table ends the list (`0x50b304`, `0x50b34a`).
+const ENDS_LIST: u8 = 0x10;
 
 /// The first line starts this long after the window opens (`0x50b104`).
 pub const LEAD_MS: u64 = 1000;
@@ -57,10 +57,11 @@ pub const RISE_AFTER_MS: u64 = 400;
 /// The roll's own clock catches up with the interface clock by at most
 /// this much a frame (`0x50ac4b`: `0x32`).
 pub const CATCH_UP_MS: u64 = 50;
-/// How often the original's idle loop runs the window while it is up
-/// (`[[0x6e48bc] + 0x2c] + 0x60 = 0x1e` at `0x50bc5d`, read as the idle
-/// interval in milliseconds).
-pub const FRAME_MS: u64 = 30;
+/// The frame interval while the window is up: it sets the app's frame
+/// rate (`[[0x6e48bc] + 0x2c] + 0x60`) to 30 a second (`0x50bc5d`), which
+/// the pacing code turns into whole milliseconds a frame
+/// (`0x5c8caa..0x5c8cc0`: 1000 / 30).
+pub const FRAME_MS: u64 = 1000 / 30;
 /// Pixels a millisecond the lines rise (`[0x6cc714]`).
 const SPEED: f32 = f32::from_bits(0x3d0f_5c29);
 
@@ -117,8 +118,8 @@ fn tables(editions: u8) -> Vec<u16> {
             continue;
         }
         ids.push(id);
-        if bit == SKIPS_FIRST_PACK {
-            break;
+        if bit == ENDS_LIST {
+            return ids;
         }
     }
     ids.push(LAST_TABLE);
@@ -247,8 +248,9 @@ pub struct CreditsRoll {
     size: [i32; 2],
     /// When the first line starts (`+0x150`).
     start: u64,
-    /// The roll's clock (`[0x6f3654]`), unset until the first frame.
-    clock: Option<u64>,
+    /// The roll's clock (`[0x6f3654]`). 0 is unset, and is taken as
+    /// unset on every frame (`0x50ac4b..0x50ac59`).
+    clock: u64,
     /// The interface clock at the last frame, which the fades read.
     now: u64,
     /// How far the lines have risen in all, negative (`+0x158`).
@@ -300,7 +302,7 @@ impl CreditsRoll {
             layout,
             size,
             start,
-            clock: None,
+            clock: 0,
             now,
             risen: 0,
             first: true,
@@ -363,10 +365,11 @@ impl CreditsRoll {
     /// moves the roll's clock, the lines' rise and their phases on.
     pub fn advance(&mut self, now: u64) {
         let clock = match self.clock {
-            Some(clock) if now.saturating_sub(clock) > CATCH_UP_MS => clock + CATCH_UP_MS,
+            0 => now,
+            clock if now.saturating_sub(clock) > CATCH_UP_MS => clock + CATCH_UP_MS,
             _ => now,
         };
-        self.clock = Some(clock);
+        self.clock = clock;
         self.now = now;
         let rise = if std::mem::take(&mut self.first) {
             0
@@ -562,12 +565,38 @@ mod tests {
     }
 
     #[test]
+    fn the_file_is_read_by_the_edition_bits() {
+        use sims_formats::iff::{ChunkData, write};
+        let table = |id: u16, text: &str| {
+            let mut data = vec![0xfd, 0xff, 1, 0, 1];
+            data.extend(text.as_bytes());
+            data.extend([0, 0]);
+            ChunkData {
+                tag: *b"STR#",
+                id,
+                flags: 0x10,
+                label: String::new(),
+                data,
+            }
+        };
+        let bytes = write(&[table(163, "Last"), table(164, "First"), table(168, "Pack")]).unwrap();
+        let read = |editions| lines_from_iff(bytes.clone(), 1, editions).unwrap();
+        assert_eq!(read(0), ["Last"]);
+        assert_eq!(read(0x01), ["First", "Last"]);
+        // Bit 0x10's table ends the list, past 164 and 163.
+        assert_eq!(read(0x11), ["Pack"]);
+        // A table missing from the file is passed over.
+        assert_eq!(read(0x80 | 0x01), ["First", "Last"]);
+    }
+
+    #[test]
     fn tables_follow_the_edition_bits() {
         assert_eq!(tables(0), vec![163]);
         assert_eq!(tables(0x01), vec![164, 163]);
-        assert_eq!(tables(0xff), vec![171, 170, 169, 167, 166, 165, 168, 163]);
+        assert_eq!(tables(0xff), vec![171, 170, 169, 167, 166, 165, 168]);
         assert_eq!(tables(0x01 | 0x80), vec![171, 164, 163]);
-        assert_eq!(tables(0x10 | 0x01), vec![168, 163]);
+        assert_eq!(tables(0x10 | 0x01), vec![168]);
+        assert_eq!(tables(0x10), vec![168]);
     }
 
     #[test]
@@ -614,13 +643,19 @@ mod tests {
     fn the_clock_catches_up_fifty_milliseconds_a_frame() {
         let mut roll = roll(&["Alpha"], [800, 600], 0);
         roll.advance(1_000);
-        assert_eq!(roll.clock, Some(1_000));
+        assert_eq!(roll.clock, 1_000);
         roll.advance(1_400);
-        assert_eq!(roll.clock, Some(1_050));
+        assert_eq!(roll.clock, 1_050);
         roll.advance(1_420);
-        assert_eq!(roll.clock, Some(1_100));
+        assert_eq!(roll.clock, 1_100);
         roll.advance(1_120);
-        assert_eq!(roll.clock, Some(1_120));
+        assert_eq!(roll.clock, 1_120);
+        // A clock still at 0 is unset: it takes the time whole.
+        let mut roll = super::tests::roll(&["Alpha"], [800, 600], 0);
+        roll.advance(0);
+        assert_eq!(roll.clock, 0);
+        roll.advance(1_000);
+        assert_eq!(roll.clock, 1_000);
     }
 
     /// Runs `roll` frame by frame from `from` to `to` every [`FRAME_MS`].
@@ -677,15 +712,16 @@ mod tests {
         let mut roll = roll(&["Alpha"], [800, 600], 0);
         let background = 0x000a;
         let (scale, offset) = roll.position_scale();
-        run(&mut roll, 0, 1_020);
+        // The first frame past the start (31 frames of 33 ms).
+        run(&mut roll, 0, 1_023);
         let line = roll.lines()[0].clone();
         assert_eq!(line.phase, Phase::FadingIn);
         // The fade began this frame: the fill's colour.
         assert_eq!(
-            color(&line, 1_020, background, scale, offset),
+            color(&line, 1_023, background, scale, offset),
             Some(background)
         );
-        assert_eq!(color(&line, 1_420, background, scale, offset), Some(TEXT));
+        assert_eq!(color(&line, 1_423, background, scale, offset), Some(TEXT));
         let mut rising = line.clone();
         rising.phase = Phase::Rising;
         rising.rect.y = 400;

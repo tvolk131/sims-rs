@@ -11,6 +11,11 @@ impl NeighborhoodShell {
             // The shell's notice (also the one over the Photo Album on a
             // lot) is centred on the window.
             self.relayout_dialog();
+            // The Credits screen fills the map window (`0x552f62..0x552f84`),
+            // so it follows the size at once.
+            if let Some(credits) = &mut self.credits {
+                credits.resize(size, self.save_manager_art.font(sims_ui::credits::FONT));
+            }
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
             return session.game.resize(size) || changed;
