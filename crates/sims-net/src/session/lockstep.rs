@@ -841,7 +841,7 @@ impl LockstepNode {
                 deferred.push_back((player_id, client_seq, cmd));
                 continue;
             }
-            let is_focus_acquire = matches!(cmd, Command::AcquireFocusPause);
+            let is_focus_acquire = matches!(cmd, Command::AcquireFocusPause { .. });
             let candidate = StampedCommand {
                 tick,
                 sequence: seq,
@@ -2932,8 +2932,13 @@ mod tests {
             let _ = n3.step_next_tick(true).unwrap();
             mesh.step();
         }
-        n3.submit_command(&mut t3, Command::AcquireFocusPause)
-            .unwrap();
+        n3.submit_command(
+            &mut t3,
+            Command::AcquireFocusPause {
+                max_explicit_pause_epoch: None,
+            },
+        )
+        .unwrap();
         for _ in 0..4 {
             mesh.step();
             n1.poll(&mut t1);

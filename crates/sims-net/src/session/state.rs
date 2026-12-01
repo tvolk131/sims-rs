@@ -578,12 +578,19 @@ impl SessionState {
                 self.time.explicit_pause_is_focus = false;
                 CommandOutcome::Applied
             }
-            Command::AcquireFocusPause => {
+            Command::AcquireFocusPause {
+                max_explicit_pause_epoch,
+            } => {
                 if !self.players.contains_key(&issuer) {
                     return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
                 }
                 if self.time.host_speed_lock && issuer != self.host_id {
                     return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
+                }
+                if max_explicit_pause_epoch
+                    .is_some_and(|epoch| self.time.explicit_pause_epoch >= epoch)
+                {
+                    return CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause);
                 }
                 if !self.is_paused() {
                     self.time.explicit_pause = true;

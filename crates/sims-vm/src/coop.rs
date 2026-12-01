@@ -1114,7 +1114,9 @@ fn apply_session_command(
             session.time.explicit_pause_is_focus = false;
             Ok(())
         }
-        Command::AcquireFocusPause => {
+        Command::AcquireFocusPause {
+            max_explicit_pause_epoch,
+        } => {
             if !session.players.contains_key(&issuer) {
                 return Err(CoopCommandStatus::RejectedBySession(
                     CommandRejectReason::UnknownIssuer,
@@ -1123,6 +1125,13 @@ fn apply_session_command(
             if session.time.host_speed_lock && issuer != session.host_id {
                 return Err(CoopCommandStatus::RejectedBySession(
                     CommandRejectReason::SpeedLockedByHost,
+                ));
+            }
+            if max_explicit_pause_epoch
+                .is_some_and(|epoch| session.time.explicit_pause_epoch >= epoch)
+            {
+                return Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
                 ));
             }
             if !session.is_paused() {
@@ -2056,7 +2065,7 @@ impl Lot {
                 CoopCommandStatus::Applied
             }
             Command::SetPaused { .. }
-            | Command::AcquireFocusPause
+            | Command::AcquireFocusPause { .. }
             | Command::ReleaseFocusPause { .. } => {
                 if let Err(status) = apply_session_command(session, stamped) {
                     return status;

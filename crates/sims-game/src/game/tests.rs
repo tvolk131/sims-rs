@@ -11525,6 +11525,7 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
                 player_name: "P1".into(),
                 session_config: SessionConfig {
                     fingerprint_interval: 1,
+                    tick_delay: 4,
                     ..SessionConfig::default()
                 },
                 ..CoopStartOptions::default()
@@ -11771,6 +11772,7 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
                 player_name: "P1".into(),
                 session_config: SessionConfig {
                     fingerprint_interval: 1,
+                    tick_delay: 4,
                     ..SessionConfig::default()
                 },
                 ..CoopStartOptions::default()
@@ -11860,18 +11862,31 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         }
         assert!(!p2.paused());
 
-        // Deliver both epoch-2 batches to P3 and pump P3/P2: P3 applies the
-        // buffered manual resume BEFORE `flush_staged_focus_pause`, cancelling
-        // its recovered `WantAcquire { failover_epoch: Some(2) }`.
+        // Deliver both epoch-2 batches to P3 while staying BELOW P3's playback
+        // buffer threshold (`tick_delay == 4`, `flush_peer == false` as in the
+        // live peer loop): P3 flushes `AcquireFocusPause { max_explicit_pause_epoch: Some(2) }`
+        // onto the wire before playing back P2's manual resume, and P2 must
+        // authoritatively ignore it (`StaleFocusPause`).
+        let _ = mesh.step_n(6);
+        let live_stats = p3.coop_pump(false, false).expect("p3 live peer pass");
+        assert_eq!(
+            live_stats.batches_applied, 0,
+            "2 buffered batches must remain below tick_delay=4 playback threshold"
+        );
+        assert!(
+            p3.coop.has_pending_local_pause(),
+            "P3 must transmit guarded AcquireFocusPause onto the wire before buffered resume plays back"
+        );
         for _ in 0..25 {
             let _ = mesh.step_n(6);
-            let _ = p3.coop_pump(false, true).expect("p3");
-            let _ = mesh.step_n(6);
             let _ = p2.coop_pump(true, true).expect("p2");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, false).expect("p3");
         }
+        let _ = p3.coop_pump(false, true).expect("p3 drain");
         assert!(
             !p2.paused() && !p3.paused(),
-            "buffered post-snapshot manual resume must cancel recovered WantAcquire"
+            "guarded AcquireFocusPause must be ignored at execution after new host's epoch-2 manual resume"
         );
         p3.leave_coop();
         p2.leave_coop();
@@ -11901,6 +11916,7 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
                 player_name: "P1".into(),
                 session_config: SessionConfig {
                     fingerprint_interval: 1,
+                    tick_delay: 4,
                     ..SessionConfig::default()
                 },
                 ..CoopStartOptions::default()
@@ -12056,5 +12072,192 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         assert_eq!(plays.len(), 4096, "sound retention cap must stay 4096");
         assert_eq!(plays.first().copied(), Some("cap_sfx_20"));
         assert_eq!(plays.last().copied(), Some("cap_sfx_4115"));
+    }
+
+    // 4. `running -> paused -> running` within a single catch-up pass (both via
+    //    lockstep batches and via a snapshot that enters pause followed by a
+    //    resuming batch) must preserve BOTH `SoundEvent::Pause` and
+    //    `SoundEvent::Unpause` in order even with zero intervening sounds.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(232);
+        let host_tx = mesh.add_node("mem://r24-c4-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r24-c4-peer");
+        let manifest = ManifestDigest([0xCC; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.audio_paused() && !peer.audio_paused());
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Host pauses (batch 1) and resumes (batch 2) before peer catches up.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("host pause");
+        let _ = host.coop_pump(true, true).expect("host pause batch");
+        host.coop_submit_command(NetCommand::SetPaused { paused: false })
+            .expect("host resume");
+        let _ = host.coop_pump(true, true).expect("host resume batch");
+        let _ = mesh.step_n(12);
+        let _ = peer.coop_pump(false, true).expect("peer catch-up");
+        assert!(!peer.audio_paused());
+
+        let mut events = Vec::new();
+        peer_feed.update(&mut peer, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("catch-up running -> paused -> running must preserve SoundEvent::Pause");
+        let unpause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("catch-up running -> paused -> running must preserve SoundEvent::Unpause");
+        assert!(
+            pause_pos < unpause_pos,
+            "expected Pause before Unpause, got pause={pause_pos}, unpause={unpause_pos}, events={events:?}"
+        );
+
+        // Also cover snapshot-enter-pause (`running -> paused`) followed by
+        // batch-resume (`paused -> running`) before the next mixer update.
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh2 = MemoryMesh::new(233);
+        let t1 = mesh2.add_node("mem://r24-c4b-p1");
+        let addr1 = t1.local_address().clone();
+        let t2 = mesh2.add_node("mem://r24-c4b-p2");
+        let t3 = mesh2.add_node("mem://r24-c4b-p3");
+        let manifest2 = ManifestDigest([0xCD; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(t1),
+            manifest2,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(t2),
+            addr1.clone(),
+            manifest2,
+            "P2",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(t3), addr1, manifest2, "P3")
+            .expect("p3 join");
+        for _ in 0..30 {
+            let _ = mesh2.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh2.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2");
+            let _ = p3.coop_pump(false, true).expect("p3");
+        }
+        assert!(!p3.audio_paused());
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Pause P1+P2 while P3 lags unpaused; P1 leaves and paused P2 promotes.
+        p1.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("p1 pause");
+        for _ in 0..4 {
+            let _ = mesh2.step_n(4);
+            let _ = p1.coop_pump(true, true).expect("p1");
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_pump(false, true).expect("p2");
+        }
+        assert!(p2.audio_paused() && !p3.audio_paused());
+        p1.leave_coop();
+        for _ in 0..12 {
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.is_host() {
+                break;
+            }
+        }
+        assert!(p2.coop.is_host() && p2.audio_paused());
+
+        // P3 restores paused snapshot (`running -> paused`), then P2 resumes
+        // and P3 steps that resuming batch (`paused -> running`) before feed update.
+        let mut p3_restored = false;
+        for _ in 0..20 {
+            let _ = mesh2.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh2.step_n(4);
+            if p3.coop_poll().snapshot_restored {
+                p3_restored = true;
+                break;
+            }
+        }
+        assert!(p3_restored && p3.audio_paused());
+        p2.coop_submit_command(NetCommand::SetPaused { paused: false })
+            .expect("p2 resume");
+        let _ = p2.coop_pump(true, true).expect("p2 resume tick");
+        for _ in 0..8 {
+            let _ = mesh2.step_n(4);
+            let _ = p3.coop_pump(false, true).expect("p3");
+            if !p3.audio_paused() {
+                break;
+            }
+        }
+        assert!(!p3.audio_paused());
+
+        let mut snap_events = Vec::new();
+        p3_feed.update(&mut p3, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                snap_events.extend(batch);
+            }
+        });
+        let snap_pause = snap_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("snapshot enter-pause + batch resume must preserve SoundEvent::Pause");
+        let snap_unpause = snap_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+            .expect("snapshot enter-pause + batch resume must preserve SoundEvent::Unpause");
+        assert!(
+            snap_pause < snap_unpause,
+            "expected Pause before Unpause after snapshot-enter-pause + resume, got pause={snap_pause}, unpause={snap_unpause}, events={snap_events:?}"
+        );
+
+        p3.leave_coop();
+        p2.leave_coop();
+        peer.leave_coop();
+        host.leave_coop();
     }
 }

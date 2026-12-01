@@ -420,7 +420,7 @@ pub struct Game {
     pre_pause_audio: VecDeque<PrePauseAudio>,
     /// Whether a Live pause toggle (`0x4cee52`), speed unpause, or Live-mode
     /// transition (`0x4ce4c4..0x4ce4d1`) recorded a deferred audio pause
-    /// boundary paired with `pre_pause_sounds`. `Feed::update` / `set_focused`
+    /// boundary paired with `pre_pause_audio`. `Feed::update` / `set_focused`
     /// reconciles this boundary against the latest committed effective pause
     /// state so it is still emitted even when that state matches the previously
     /// observed bit, without ever dispatching a stale pre-commit pause value.

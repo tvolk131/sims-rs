@@ -651,9 +651,14 @@ pub enum Command {
     /// Acquires a focus-loss auto-pause only if the lot is currently unpaused
     /// (`!session.is_paused()`). If any pause reason already holds at execution
     /// time (including a peer's manual pause earlier in the same tick batch),
-    /// this command is ignored ([`CommandIgnoreReason::StaleFocusPause`]) so it
-    /// never steals ownership from a manual or Buy/Build pause.
-    AcquireFocusPause,
+    /// or if `max_explicit_pause_epoch` is `Some(epoch)` and the session has
+    /// already recorded an explicit pause/resume in `>= epoch`, this command is
+    /// ignored ([`CommandIgnoreReason::StaleFocusPause`]) so it never steals
+    /// ownership from a manual or Buy/Build pause or overrides a new host's
+    /// manual resume after failover.
+    AcquireFocusPause {
+        max_explicit_pause_epoch: Option<Epoch>,
+    },
     /// Releases a focus-loss auto-pause only if `explicit_pause` is active,
     /// focus-owned (`explicit_pause_is_focus`), and still carries the exact
     /// `(issuer, expected_gen)` identity recorded when [`Self::AcquireFocusPause`]

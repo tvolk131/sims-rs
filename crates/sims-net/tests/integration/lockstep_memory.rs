@@ -2040,8 +2040,13 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         mesh.step();
     }
 
-    host.submit_command(&mut host_t, Command::AcquireFocusPause)
-        .unwrap();
+    host.submit_command(
+        &mut host_t,
+        Command::AcquireFocusPause {
+            max_explicit_pause_epoch: None,
+        },
+    )
+    .unwrap();
     host.advance_host_tick(&mut host_t).unwrap();
     let applied = host.step_next_tick(true).unwrap().expect("pause batch");
     host.report_local_tick(&mut host_t, applied.tick, 0, None)
@@ -2104,7 +2109,12 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
     mesh.step();
     host.poll(&mut host_t);
     let (_, acq_stamped) = host
-        .advance_host_tick_with_local_command(&mut host_t, Some(Command::AcquireFocusPause))
+        .advance_host_tick_with_local_command(
+            &mut host_t,
+            Some(Command::AcquireFocusPause {
+                max_explicit_pause_epoch: None,
+            }),
+        )
         .unwrap();
     assert!(acq_stamped);
     let acq_batch = host.step_next_tick(true).unwrap().expect("acq batch");
@@ -2112,7 +2122,7 @@ fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_ge
         acq_batch.commands.iter().any(|c| matches!(
             (&c.stamped.command, &c.outcome),
             (
-                Command::AcquireFocusPause,
+                Command::AcquireFocusPause { .. },
                 CommandOutcome::Ignored(sims_net::CommandIgnoreReason::StaleFocusPause)
             )
         )),

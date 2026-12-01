@@ -120,6 +120,24 @@ impl Game {
         self.coop.request_focus_pause(paused);
     }
 
+    fn push_pre_pause_transition(queue: &mut VecDeque<PrePauseAudio>, paused: bool) {
+        if matches!(queue.back(), Some(PrePauseAudio::Pause(last)) if *last == paused) {
+            return;
+        }
+        // Preserve distinct consecutive edges (`Pause -> Unpause` and
+        // `Unpause -> Pause`) so mixer side effects (clearing ducking and
+        // stopping/restarting day-night loops) are never dropped, while
+        // bounding zero-sound alternating runs to at most two edges.
+        let len = queue.len();
+        if len >= 2
+            && matches!(queue[len - 1], PrePauseAudio::Pause(prev) if prev != paused)
+            && matches!(queue[len - 2], PrePauseAudio::Pause(prev2) if prev2 == paused)
+        {
+            queue.remove(len - 2);
+        }
+        queue.push_back(PrePauseAudio::Pause(paused));
+    }
+
     fn trim_pre_pause_audio(&mut self) {
         let sound_count = self
             .pre_pause_audio
@@ -128,28 +146,16 @@ impl Game {
             .count();
         let mut drop_sounds = sound_count.saturating_sub(SOUNDS_KEPT);
         if drop_sounds == 0 {
-            let has_adjacent_pause = self
-                .pre_pause_audio
-                .iter()
-                .zip(self.pre_pause_audio.iter().skip(1))
-                .any(|(a, b)| {
-                    matches!(a, PrePauseAudio::Pause(_)) && matches!(b, PrePauseAudio::Pause(_))
-                });
-            if !has_adjacent_pause {
-                return;
-            }
+            return;
         }
-        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(SOUNDS_KEPT + 8));
+        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(SOUNDS_KEPT + 16));
         for item in self.pre_pause_audio.drain(..) {
             match item {
                 PrePauseAudio::Sound(_) if drop_sounds > 0 => {
                     drop_sounds -= 1;
                 }
                 PrePauseAudio::Pause(paused) => {
-                    if matches!(trimmed.back(), Some(PrePauseAudio::Pause(_))) {
-                        trimmed.pop_back();
-                    }
-                    trimmed.push_back(PrePauseAudio::Pause(paused));
+                    Self::push_pre_pause_transition(&mut trimmed, paused);
                 }
                 sound => trimmed.push_back(sound),
             }
@@ -175,18 +181,16 @@ impl Game {
         self.pending_audio_pause = true;
     }
 
-    /// Records an intermediate co-op audio pause/unpause transition in exact
+    /// Records a committed co-op audio pause/unpause transition in exact
     /// chronological order inside [`Game::pre_pause_audio`] so multi-batch
-    /// catch-up (e.g. `paused -> Unpause + running sounds -> Pause`) never
-    /// delivers running-tick sounds to a still-paused mixer, while superseding
-    /// any stale pre-commit `pending_audio_pause` boundary.
+    /// catch-up (both `paused -> Unpause + running sounds -> Pause` and
+    /// `running -> Pause -> Unpause`) preserves every distinct committed mixer
+    /// edge in order while superseding any stale pre-commit
+    /// `pending_audio_pause` boundary.
     pub(super) fn record_coop_audio_pause_transition(&mut self, paused: bool) {
         self.flush_sounds_to_pre_pause();
         self.pending_audio_pause = false;
-        if matches!(self.pre_pause_audio.back(), Some(PrePauseAudio::Pause(_))) {
-            self.pre_pause_audio.pop_back();
-        }
-        self.pre_pause_audio.push_back(PrePauseAudio::Pause(paused));
+        Self::push_pre_pause_transition(&mut self.pre_pause_audio, paused);
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)

@@ -1254,7 +1254,9 @@ impl CoopController {
                     None
                 } else {
                     Some((
-                        Command::AcquireFocusPause,
+                        Command::AcquireFocusPause {
+                            max_explicit_pause_epoch: failover_epoch,
+                        },
                         LocalPauseKind::FocusAcquire { failover_epoch },
                     ))
                 }
@@ -1625,8 +1627,10 @@ impl CoopController {
         let pause_kind = match command {
             Command::SetPaused { paused: true } => Some(LocalPauseKind::ManualPause),
             Command::SetPaused { paused: false } => Some(LocalPauseKind::ManualUnpause),
-            Command::AcquireFocusPause => Some(LocalPauseKind::FocusAcquire {
-                failover_epoch: None,
+            Command::AcquireFocusPause {
+                max_explicit_pause_epoch,
+            } => Some(LocalPauseKind::FocusAcquire {
+                failover_epoch: max_explicit_pause_epoch,
             }),
             Command::ReleaseFocusPause { expected_gen } => {
                 Some(LocalPauseKind::FocusRelease(expected_gen))
@@ -2466,7 +2470,7 @@ impl CoopController {
                         .pending_local_pauses
                         .iter()
                         .position(|pending| matches!(pending.kind, LocalPauseKind::ManualUnpause)),
-                    Command::AcquireFocusPause => {
+                    Command::AcquireFocusPause { .. } => {
                         active.pending_local_pauses.iter().position(|pending| {
                             matches!(pending.kind, LocalPauseKind::FocusAcquire { .. })
                         })
@@ -2503,7 +2507,7 @@ impl CoopController {
             }
             let player_name = active.player_name(stamped.issuer);
             let action = match stamped.command {
-                Command::SetPaused { paused: true } | Command::AcquireFocusPause => {
+                Command::SetPaused { paused: true } | Command::AcquireFocusPause { .. } => {
                     Some(TimeAction::Paused)
                 }
                 Command::SetPaused { paused: false } | Command::ReleaseFocusPause { .. } => {

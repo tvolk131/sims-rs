@@ -894,11 +894,12 @@ impl Game {
             }
         }
         // If this batch transitioned the session into a paused state (focus
-        // pause, manual pause, remote Buy/Build, or blocking dialog), move any
-        // sounds already queued in this catch-up pass into `pre_pause_sounds`
-        // so `Feed::update` delivers them before `SoundEvent::Pause`.
+        // pause, manual pause, remote Buy/Build, or blocking dialog), record
+        // the ordered `Pause(true)` edge after any sounds already queued so a
+        // subsequent resume in the same catch-up pass preserves both `Pause`
+        // (clearing ducking and stopping day/night loops) and `Unpause`.
         if self.audio_paused() && !audio_paused_before {
-            self.mark_audio_pause_boundary();
+            self.record_coop_audio_pause_transition(true);
         }
         if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
         {
@@ -1030,7 +1031,9 @@ impl Game {
         }
         if audio_paused_before && !self.audio_paused() {
             self.record_coop_audio_pause_transition(false);
-        } else if self.audio_paused() && (!audio_paused_before || !self.sounds.is_empty()) {
+        } else if !audio_paused_before && self.audio_paused() {
+            self.record_coop_audio_pause_transition(true);
+        } else if self.audio_paused() && !self.sounds.is_empty() {
             self.mark_audio_pause_boundary();
         }
         self.clear_lot_cache();
