@@ -1282,4 +1282,63 @@ fn round2_review_regressions() {
         beh.trees
     );
     check_fmt_and_lint("liveness_edges_lifted.antics", &beh.source);
+
+    // ObjectSelf `stack_obj = self.id` / `set_to_next` + `stack_obj` mutation / inherit call
+    // must lift with `&mut self` and zero `raw { }` fallback.
+    let obj_stack_src = r#"object "ObjectSelf Stack Lift" {
+    guid: 0x7FA0_0093;
+    price: 50;
+    state a: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            stack_obj = self.id;
+            stack_obj.attr[0] = 1;
+        }
+
+        #[id(4097)]
+        fn run(&mut self) {
+            stack_obj = 0;
+            while set_to_next(all, dest: stack_obj) {
+                stack_obj.refresh(0);
+            }
+        }
+
+        #[id(4098)]
+        fn reset(&mut self) {
+            stack_obj = self.id;
+            helper_mut_stack();
+        }
+    }
+
+    #[bhav(id = 4300, label = "Mut Stack", context = inherit)]
+    fn helper_mut_stack() {
+        stack_obj.attr[0] = 2;
+    }
+}
+"#;
+    let obj_stack_compiled = compile_ok("obj_stack_lift.antics", obj_stack_src);
+    let obj_stack_iff = Iff::parse(obj_stack_compiled.iff_bytes.clone()).expect("parse iff");
+    let obj_stack_lifted = decompile_iff_to_v2_report(
+        &obj_stack_iff,
+        &DecompileV2Options {
+            behavioral: true,
+            ..DecompileV2Options::default()
+        },
+    )
+    .expect("object-self stack lift succeeds");
+    assert!(
+        !obj_stack_lifted.source.contains("raw {"),
+        "expected zero raw fallback for ObjectSelf stack_obj mutations:\n{}",
+        obj_stack_lifted.source
+    );
+    assert!(
+        obj_stack_lifted.source.contains("fn init(&mut self)")
+            && obj_stack_lifted.source.contains("fn run(&mut self)")
+            && obj_stack_lifted.source.contains("fn reset(&mut self)"),
+        "expected &mut self on all three hooks:\n{}",
+        obj_stack_lifted.source
+    );
+    check_fmt_and_lint("obj_stack_lifted.antics", &obj_stack_lifted.source);
 }

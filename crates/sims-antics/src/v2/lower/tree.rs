@@ -671,6 +671,15 @@ impl<'a> TreeLowerer<'a> {
                 false
             }
             V2Expr::Field { base, field, .. } if field == "id" => self.expr_may_alias_self(base),
+            V2Expr::Index { base, index, .. }
+                if matches!(base.as_ref(), V2Expr::Field { field, .. } if field == "data")
+                    && self.eval_const_i16(index).is_ok_and(|k| k == 11) =>
+            {
+                let V2Expr::Field { base: obj, .. } = base.as_ref() else {
+                    unreachable!()
+                };
+                self.expr_may_alias_self(obj)
+            }
             V2Expr::Index { base, index, .. } if matches!(base.as_ref(), V2Expr::Ident(_, b) if (b == "temp" || b == "local") && self.lookup_var(b).is_none()) =>
             {
                 let V2Expr::Ident(_, b) = base.as_ref() else {

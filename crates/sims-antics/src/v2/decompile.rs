@@ -12305,6 +12305,9 @@ impl Model {
                         obj_to_inherit_edges.push((t.id, callee_id));
                     }
                 }
+                for callee_id in effects.inherit_stack_calls {
+                    sim_to_inherit_edges.push((t.id, callee_id));
+                }
             }
             emitted_trees.push(TreeRecord {
                 id: t.id,
@@ -12571,6 +12574,7 @@ struct EmittedTreeEffects {
     states: BTreeSet<i16>,
     self_calls: Vec<u16>,
     inherit_calls: Vec<u16>,
+    inherit_stack_calls: Vec<u16>,
     inherit_sim_calls: Vec<u16>,
 }
 
@@ -12598,6 +12602,7 @@ fn analyze_emitted_tree(
             states: BTreeSet::new(),
             self_calls: Vec::new(),
             inherit_calls: Vec::new(),
+            inherit_stack_calls: Vec::new(),
             inherit_sim_calls: Vec::new(),
         };
     };
@@ -12607,6 +12612,7 @@ fn analyze_emitted_tree(
     let mut states = BTreeSet::new();
     let mut self_calls = Vec::new();
     let mut inherit_calls = Vec::new();
+    let mut inherit_stack_calls = Vec::new();
     let mut inherit_sim_calls = Vec::new();
     // Tracks whether `stack_obj` has been overwritten with a non-self value along the linear
     // body (conservatively true at entry in Sim/inherit trees, cleared only on direct
@@ -12664,7 +12670,7 @@ fn analyze_emitted_tree(
                                 raw_temps: &BTreeSet<i64>| {
                 is_ident(idx, "self")
                     || (!sim && !inherits && is_ident(idx, "me"))
-                    || (sim && stack_may_self && is_ident(idx, "stack_obj"))
+                    || (!inherits && stack_may_self && is_ident(idx, "stack_obj"))
                     || matches!(kind(idx), Some(K::Ident(n)) if aliases.contains(n.as_str()))
                     || (is_ident(idx, "local")
                         && matches!(kind(idx + 1), Some(K::LBracket))
@@ -12799,7 +12805,7 @@ fn analyze_emitted_tree(
                             PrimSelfEffect::MutatesStackObj => {
                                 if stack_obj_may_be_self {
                                     mutates_stack_obj = true;
-                                    if sim {
+                                    if !inherits {
                                         mutates_self = true;
                                     }
                                 }
@@ -12838,7 +12844,7 @@ fn analyze_emitted_tree(
                                         &self_alias_raw_locals,
                                         &self_alias_raw_temps,
                                     ) || (!sim && matches!(kind(t), Some(K::Int(0))))
-                                        || (sim
+                                        || (!inherits
                                             && stack_obj_may_be_self
                                             && matches!(kind(t), Some(K::Int(1))))
                                     {
@@ -12871,7 +12877,7 @@ fn analyze_emitted_tree(
                             if targets_stack {
                                 if stack_obj_may_be_self {
                                     mutates_stack_obj = true;
-                                    if sim {
+                                    if !inherits {
                                         mutates_self = true;
                                     }
                                 }
@@ -12886,6 +12892,9 @@ fn analyze_emitted_tree(
                         if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
                             if !sim || stack_obj_may_be_self || inherits {
                                 inherit_calls.push(callee_id);
+                            }
+                            if !sim && !inherits && stack_obj_may_be_self {
+                                inherit_stack_calls.push(callee_id);
                             }
                         } else if inherits
                             && let Some(&callee_id) = sim_callees.get(w.as_str())
@@ -12903,6 +12912,9 @@ fn analyze_emitted_tree(
                         if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
                             if !sim || stack_obj_may_be_self || inherits {
                                 inherit_calls.push(callee_id);
+                            }
+                            if !sim && !inherits && stack_obj_may_be_self {
+                                inherit_stack_calls.push(callee_id);
                             }
                         } else if inherits
                             && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
@@ -13015,7 +13027,7 @@ fn analyze_emitted_tree(
                         }
                         if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
                             mutates_stack_obj = true;
-                            if sim {
+                            if !inherits {
                                 mutates_self = true;
                             }
                         }
@@ -13107,6 +13119,7 @@ fn analyze_emitted_tree(
         states,
         self_calls,
         inherit_calls,
+        inherit_stack_calls,
         inherit_sim_calls,
     }
 }
