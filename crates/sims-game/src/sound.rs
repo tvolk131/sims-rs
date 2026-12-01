@@ -692,7 +692,7 @@ impl Feed {
         // the latest requested pause state, reconciled against the latest
         // committed effective pause state.
         let live_mode = game.mode() == sims_ui::command::Mode::Live;
-        let current_audio_paused = game.paused() || !live_mode;
+        let current_audio_paused = game.audio_paused();
         if game.take_pending_audio_pause() || current_audio_paused != self.observed_game_paused {
             self.observed_game_paused = current_audio_paused;
             self.requested_paused = current_audio_paused;
@@ -731,7 +731,7 @@ impl Feed {
                     ));
                 }
                 let _ = game.take_pending_audio_pause();
-                self.observed_game_paused = game.paused() || !live_mode;
+                self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
                 // pause dirty (`0x800000`) unconditionally.
                 self.requested_paused = true;
@@ -774,7 +774,7 @@ impl Feed {
                     ));
                 }
                 let _ = game.take_pending_audio_pause();
-                self.observed_game_paused = game.paused() || !live_mode;
+                self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
                 // marks pause dirty (`0x800000`) unconditionally, so a rapid
                 // blur-then-refocus still dispatches the final pause state on the

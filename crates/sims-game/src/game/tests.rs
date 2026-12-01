@@ -11367,6 +11367,131 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             sfx_pos < pause_pos,
             "sounds before co-op blocking dialog (prime={use_prime_tick}) must arrive BEFORE SoundEvent::Pause (sfx={sfx_pos}, pause={pause_pos})"
         );
+
+        // Blurring and refocusing while the co-op blocking dialog remains open
+        // must NOT resend `SoundEvent::Pause` on subsequent `Feed::update` calls.
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+        let mut after_blur = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                after_blur.extend(batch);
+            }
+        });
+        assert!(
+            !after_blur
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "blurring during an open co-op blocking dialog must not resend Pause: {after_blur:?}"
+        );
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        let mut after_refocus = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                after_refocus.extend(batch);
+            }
+        });
+        assert!(
+            !after_refocus
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "refocusing during an open co-op blocking dialog must not resend Pause: {after_refocus:?}"
+        );
+        host.leave_coop();
+    }
+
+    // 7. Saving while hosting a co-op session must NOT persist temporary co-op
+    //    pauses (such as a guest's focus pause or remote Buy mode), while still
+    //    persisting an explicit manual pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(207);
+        let host_tx = mesh.add_node("mem://r20-c7-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r20-c7-peer");
+        let manifest = ManifestDigest([0xA7; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+        }
+        assert!(!host.paused());
+
+        // Guest acquires focus pause -> live host is paused, but offline save
+        // taken while hosting must strip the temporary focus pause.
+        peer.request_coop_focus_pause(true);
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        assert!(host.paused());
+        assert!(host.coop.session().expect("s").time.explicit_pause_is_focus);
+        let saved_focus = host.save().expect("save while guest focus-paused");
+        assert!(
+            !saved_focus.world().paused(),
+            "offline save while hosting must not persist a temporary co-op focus pause"
+        );
+        assert!(
+            host.paused(),
+            "saving must leave the live co-op host world paused"
+        );
+
+        // Guest switches to Buy while host stays in Live -> offline save must
+        // keep Live mode and unpaused state.
+        peer.request_coop_focus_pause(false);
+        peer.set_mode(sims_ui::command::Mode::Buy);
+        for _ in 0..10 {
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        assert!(host.paused());
+        assert_eq!(host.lot.mode(), sims_vm::PanelMode::Buy);
+        let saved_remote_buy = host.save().expect("save while guest in Buy");
+        assert!(
+            !saved_remote_buy.world().paused(),
+            "offline save while hosting must not persist remote Buy pause"
+        );
+        assert_eq!(
+            saved_remote_buy.world().globals.get(19).copied(),
+            Some(sims_vm::PanelMode::Live as i16),
+            "offline save while hosting must restore host's Live mode"
+        );
+
+        // Explicit manual pause IS preserved in the offline save.
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("manual pause");
+        for _ in 0..6 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+        }
+        let saved_manual = host.save().expect("save while manually paused");
+        assert!(
+            saved_manual.world().paused(),
+            "offline save while hosting must preserve an explicit manual pause"
+        );
+        peer.leave_coop();
         host.leave_coop();
     }
 }

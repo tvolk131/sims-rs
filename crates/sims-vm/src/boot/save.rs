@@ -1976,6 +1976,67 @@ impl Lot {
         {
             crate::travel::cancel_trip_request_in(&mut world);
         }
+        let mut deferred_offline_sync = self.deferred_offline_sync;
+        if !keep_declined_trip && let Some(ctx) = self.coop.as_ref() {
+            // An offline save taken while hosting a co-op session must not
+            // persist temporary co-op pauses (such as a guest's focus pause or
+            // remote Buy/Build pause). Keep only a committed manual pause and
+            // the host's committed panel mode (deferring both across an
+            // interrupted blocking dialog so the frozen pre-tick world replays
+            // identically on reload).
+            let manual_pause =
+                ctx.session.time.explicit_pause && !ctx.session.time.explicit_pause_is_focus;
+            let host_mode = ctx
+                .session
+                .players
+                .get(&ctx.session.host_id)
+                .map(|p| match p.mode {
+                    sims_net::PlayerMode::Live => crate::PanelMode::Live,
+                    sims_net::PlayerMode::Buy => crate::PanelMode::Buy,
+                    sims_net::PlayerMode::Build => crate::PanelMode::Build,
+                });
+            if ctx.frozen_dialog.is_some()
+                || self.asking.is_some()
+                || self.asking_special_panel.is_some()
+                || self.answered
+            {
+                deferred_offline_sync = Some(crate::boot::DeferredOfflineSync {
+                    manual_pause,
+                    mode: host_mode,
+                });
+            } else {
+                let prev_mode = world.globals.get(19).copied().unwrap_or(2);
+                if let Some(mode) = host_mode
+                    && prev_mode != mode as i16
+                {
+                    let sounds = std::cell::RefCell::new(Vec::new());
+                    let interpreter = crate::interpreter::Interpreter {
+                        floor_categories: Some(self.architecture_prices.floor_categories()),
+                        fast: Some(&self.fast),
+                        sounds: Some(&sounds),
+                        view_rotation: self.view_rotation,
+                        view_centre: self.view_centre,
+                        move_objects: self.move_objects,
+                        ..crate::interpreter::Interpreter::new(
+                            &self.program,
+                            &self.catalog,
+                            crate::interpreter::Stream::Global,
+                        )
+                    };
+                    if interpreter.set_mode(&mut world, mode).is_ok()
+                        && prev_mode != crate::PanelMode::Live as i16
+                        && mode == crate::PanelMode::Live
+                    {
+                        let _ = interpreter.update_comeandsee(&mut world);
+                    }
+                }
+                if manual_pause {
+                    world.pause();
+                } else {
+                    world.unpause();
+                }
+            }
+        }
         let generated_portrait_2002 = world.generated_portrait_2002.clone();
         let made_portrait_head = world.made_portrait_head.clone();
         let ambiguous_portraits = world.ambiguous_portraits.clone();
@@ -2056,7 +2117,7 @@ impl Lot {
             person_outfit_meta,
             animator_offsets,
             deferred_joiners: self.deferred_joiners.clone(),
-            deferred_offline_sync: self.deferred_offline_sync,
+            deferred_offline_sync,
         })
     }
 
