@@ -670,6 +670,21 @@ enum FocusPauseGoal {
     WantRelease,
 }
 
+/// Recovery condition carried across host failover into the takeover snapshot
+/// restore so a snapshot from an earlier tick cannot silently undo an
+/// already-applied focus acquire or release while still honoring later manual
+/// overrides via `explicit_pause_gen`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusRollbackRecovery {
+    /// Local client owned committed focus pause generation `gen` before
+    /// failover: re-acquire only if the restored snapshot rolled back before
+    /// `gen` (`session.time.explicit_pause_gen < gen`).
+    ReacquireIfRolledBackBefore(u64),
+    /// Local window was focused before failover: if the restored snapshot
+    /// rolled back into a focus pause owned by this client, release it.
+    ReleaseIfOwned,
+}
+
 struct ActiveCoop {
     node: LockstepNode,
     transport: CoopTransport,
@@ -698,9 +713,14 @@ struct ActiveCoop {
     /// Coalesced focus-driven pause goal, kept cancellable on hosts until the
     /// batch builder actually stamps it into a [`TickBatch`].
     focus_goal: FocusPauseGoal,
-    /// After a peer's `ReleaseFocusPause` is dropped at full host ingress, wait
-    /// for the next applied tick batch (draining at least one ingress slot)
-    /// before retrying `WantRelease`.
+    /// Last known window focus state (`true` = focused, `false` = blurred).
+    window_focused: bool,
+    /// Pending failover rollback recovery checked when the takeover snapshot
+    /// finishes installing.
+    focus_rollback_recovery: Option<FocusRollbackRecovery>,
+    /// After a peer's `ReleaseFocusPause` or `AcquireFocusPause` is dropped at
+    /// host ingress / during sync, wait for the next applied tick batch or
+    /// snapshot restore before retrying.
     wait_batch_before_focus_retry: bool,
 }
 
@@ -733,15 +753,17 @@ impl ActiveCoop {
 
     fn reconcile_focus_pause_after_epoch_change(&mut self) {
         // Old-epoch unsequenced submissions were discarded by the departed host.
-        // If our last pending local pause was an unresolved focus release or
-        // acquire and no newer focus goal is already staged, preserve that
-        // intent for the new epoch (evaluated once ready / post-snapshot).
+        // Preserve any unresolved staged or pending focus intent for the new
+        // epoch; when no focus or manual command was pending and a takeover
+        // snapshot is incoming (which could roll back an already-applied focus
+        // acquire or release), record the generation-guarded rollback check.
         let owned_gen = self.committed_owned_focus_gen();
-        if self.focus_goal == FocusPauseGoal::Idle
-            && let Some(last) = self.pending_local_pauses.back()
-        {
+        if self.focus_goal != FocusPauseGoal::Idle {
+            self.focus_rollback_recovery = None;
+        } else if let Some(last) = self.pending_local_pauses.back() {
+            self.focus_rollback_recovery = None;
             match last.kind {
-                LocalPauseKind::FocusRelease(expected_gen) if owned_gen == Some(expected_gen) => {
+                LocalPauseKind::FocusRelease(_) => {
                     self.focus_goal = FocusPauseGoal::WantRelease;
                 }
                 LocalPauseKind::FocusAcquire => {
@@ -749,6 +771,16 @@ impl ActiveCoop {
                 }
                 _ => {}
             }
+        } else if self.node.is_syncing() {
+            self.focus_rollback_recovery = if let Some(cur_gen) = owned_gen {
+                Some(FocusRollbackRecovery::ReacquireIfRolledBackBefore(cur_gen))
+            } else if self.window_focused {
+                Some(FocusRollbackRecovery::ReleaseIfOwned)
+            } else {
+                None
+            };
+        } else {
+            self.focus_rollback_recovery = None;
         }
         self.pending_local_pauses.clear();
         self.wait_batch_before_focus_retry = false;
@@ -767,6 +799,22 @@ impl ActiveCoop {
                 (Some(_), None) => true,
                 (None, _) => false,
             });
+        if let Some(recovery) = self.focus_rollback_recovery.take()
+            && self.focus_goal == FocusPauseGoal::Idle
+        {
+            match recovery {
+                FocusRollbackRecovery::ReacquireIfRolledBackBefore(prev_gen) => {
+                    if self.node.session().time.explicit_pause_gen < prev_gen {
+                        self.focus_goal = FocusPauseGoal::WantAcquire;
+                    }
+                }
+                FocusRollbackRecovery::ReleaseIfOwned => {
+                    if self.committed_owned_focus_gen().is_some() {
+                        self.focus_goal = FocusPauseGoal::WantRelease;
+                    }
+                }
+            }
+        }
         self.wait_batch_before_focus_retry = false;
     }
 }
@@ -977,6 +1025,8 @@ impl CoopController {
         let CoopPhase::Active(active) = &mut self.phase else {
             return;
         };
+        active.window_focused = !paused;
+        active.focus_rollback_recovery = None;
         active.wait_batch_before_focus_retry = false;
         if !active.node.is_ready_for_commands() {
             // While connecting, awaiting failover, or syncing a snapshot, local
@@ -1297,6 +1347,8 @@ impl CoopController {
             prime_report: None,
             pending_local_pauses: VecDeque::new(),
             focus_goal: FocusPauseGoal::Idle,
+            window_focused: true,
+            focus_rollback_recovery: None,
             wait_batch_before_focus_retry: false,
         };
         active.refresh_known_names();
@@ -1356,6 +1408,8 @@ impl CoopController {
             prime_report: None,
             pending_local_pauses: VecDeque::new(),
             focus_goal: FocusPauseGoal::Idle,
+            window_focused: true,
+            focus_rollback_recovery: None,
             wait_batch_before_focus_retry: false,
         };
         active.refresh_known_names();
@@ -1388,6 +1442,7 @@ impl CoopController {
                 LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
             ) {
                 active.focus_goal = FocusPauseGoal::Idle;
+                active.focus_rollback_recovery = None;
                 active.wait_batch_before_focus_retry = false;
             }
             active

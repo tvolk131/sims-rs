@@ -8736,3 +8736,227 @@ fn coop_focus_pause_r8_failover_refocus_and_sync_dropped_acquire() {
         );
     }
 }
+
+#[test]
+fn coop_focus_pause_r9_failover_rollback_applied_release_acquire_and_manual_override() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let start_three = |seed: u64, tag: u8| {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let p1_tx = mesh.add_node(format!("mem://r9-{tag}-p1"));
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node(format!("mem://r9-{tag}-p2"));
+        let p3_tx = mesh.add_node(format!("mem://r9-{tag}-p3"));
+        let manifest = ManifestDigest([tag; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        (mesh, p1, p2, p3)
+    };
+
+    // 1. Focused guest whose already-applied `ReleaseFocusPause` is rolled back
+    //    by an earlier-tick takeover snapshot must re-release its restored
+    //    focus pause so both surviving players resume.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(91, 0x91);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and all three apply P3's focus pause.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 refocuses; P1 and P3 apply `ReleaseFocusPause`, while P2 does NOT
+        // poll that batch before P1 leaves (P2 stays paused on P3's focus gen).
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 release pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 release pump");
+            if !p3.paused() && !p3.coop.has_pending_local_pause() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && p2.paused() && !p3.paused());
+        assert!(!p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes at the earlier paused tick and sends a
+        // takeover snapshot rolling P3's release back.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(
+            p2.coop.node().expect("p2 node").role(),
+            PlayerRole::Host,
+            "P2 must promote to host"
+        );
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "P3 must install P2's earlier-tick takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "focused guest P3 must re-release its rolled-back focus pause after takeover"
+        );
+    }
+
+    // 2. Unfocused guest whose already-applied `AcquireFocusPause` is rolled
+    //    back by an earlier-tick takeover snapshot must re-acquire so both
+    //    surviving players stay paused.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(92, 0x92);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs; P1 and P3 apply `AcquireFocusPause` (clearing P3's pending
+        // queue), while P2 does NOT poll that batch before P1 leaves.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 acquire pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 acquire pump");
+            if p3.paused() && !p3.coop.has_pending_local_pause() {
+                break;
+            }
+        }
+        assert!(p1.paused() && !p2.paused() && p3.paused());
+        assert!(!p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes at the earlier unpaused tick and sends a
+        // takeover snapshot rolling P3's acquire back.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "P3 must install P2's earlier-tick takeover snapshot"
+        );
+        assert!(
+            p2.paused() && p3.paused(),
+            "unfocused guest P3 must re-acquire its rolled-back focus pause after takeover"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+
+    // 3. Manual override honored across failover: P3 blurs and all three apply
+    //    its focus pause (gen G), then P2 manually unpauses (gen G+1) and P1+P2
+    //    apply it while P3 lags at gen G. When P1 leaves and P2 sends a
+    //    takeover snapshot at gen G+1 (unpaused), P3 sees `gen >= G` and must
+    //    NOT re-acquire over the manual unpause!
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(93, 0x93);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and all three apply its focus pause.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P2 manually unpauses; P1 and P2 apply it while P3 lags behind still
+        // holding its committed focus pause gen G.
+        p2.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p2 manual unpause");
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 unpause pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 unpause pump");
+            if !p2.paused() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && !p2.paused() && p3.paused());
+
+        // P1 leaves; P2 promotes at the manually unpaused tick (gen G+1) and
+        // streams takeover snapshot to lagging P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "lagging P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "takeover snapshot at gen >= G must honor P2's manual unpause instead of re-acquiring"
+        );
+    }
+}
