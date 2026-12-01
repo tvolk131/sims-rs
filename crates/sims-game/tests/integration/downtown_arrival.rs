@@ -106,6 +106,25 @@ fn arrive(
     assert_eq!(shell.active_lot_house(), Some(DOWNTOWN_LOT));
 
     let game = shell.game_mut().expect("the Downtown lot");
+    // Native `0x4415e8` -> `0x4fc40c(0)`: `cWinPictureSplashDialog` stays up
+    // over the arriving destination lot until Generic Sims Call 3 (`0x44fb41`)
+    // dismisses it once the middle ped marker places the traveling family.
+    assert_eq!(
+        game.travel_splash(),
+        Some(sims_ui::loading::TravelSplashKind::TaxiDistrict)
+    );
+    let splash_canvas = game.render();
+    let distinct_non_fallback: std::collections::BTreeSet<u32> = splash_canvas
+        .color
+        .iter()
+        .copied()
+        .filter(|&px| px != 0x000a_102c && px != 0x0012_1e58 && px != 0x004a_76d2)
+        .collect();
+    assert!(
+        distinct_non_fallback.len() > 50,
+        "expected authentic destination splash bitmap pixels from UIGraphics (found {} non-fallback colors)",
+        distinct_non_fallback.len()
+    );
     let (traveler, marker) = {
         let world = game.lot().world();
         let traveler = world
@@ -127,10 +146,24 @@ fn arrive(
     let mut last = game.lot().world().objects[&traveler].position;
     assert!(last[0] < 0, "the traveler arrived on the lot at {last:?}");
     let mut jumps = Vec::new();
+    let mut splash_dismissed_tick = None;
     for _ in 0..ARRIVAL {
         // An unanswered dialog would stop the ticks without stopping the lot.
         assert_eq!(game.run(1), 1, "the lot stopped advancing");
         assert!(game.stopped().is_none(), "lot halted: {:?}", game.stopped());
+        if splash_dismissed_tick.is_none() && game.travel_splash().is_none() {
+            // Confirm no fallback condition was active on the dismissal tick
+            // (clock_us is 0, no dialog/special panel/stop/co-op), proving
+            // Generic Sims Call 3 (`0x44fb41`) dismissed the splash directly.
+            assert!(
+                !game.has_dialog()
+                    && game.asking().is_none()
+                    && game.lot().asking_special_panel().is_none()
+                    && !game.coop_active(),
+                "travel splash dismissed under modal/co-op fallback instead of Call 3"
+            );
+            splash_dismissed_tick = Some(game.lot().ticks());
+        }
         let now = game.lot().world().objects[&traveler].position;
         // A walking Sim moves about a sixteenth of a tile a tick; more than
         // a tile and a half at once is a jump.
@@ -141,6 +174,10 @@ fn arrive(
         }
         last = now;
     }
+    assert!(
+        splash_dismissed_tick.is_some_and(|t| t < 90),
+        "expected Generic Sims Call 3 to dismiss travel splash before fallback tick 90, got {splash_dismissed_tick:?}"
+    );
     let world = game.lot().world();
     assert_eq!(
         world.objects[&marker].attributes[3], 0,
@@ -154,6 +191,11 @@ fn arrive(
         .collect();
     assert!(caught.is_empty(), "caught: {caught:?}");
     assert!(last[0] >= 0, "the marker never placed the traveler");
+    assert_eq!(
+        game.travel_splash(),
+        None,
+        "Generic Sims Call 3 (0x44fb41) must dismiss the travel splash once the traveler is placed"
+    );
     assert_eq!(
         jumps.len(),
         1,

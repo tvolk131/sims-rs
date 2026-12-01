@@ -284,6 +284,27 @@ impl Game {
     /// people and what they hold) without menus, panel or dialogs: what
     /// Camera Mode photographs.
     pub(super) fn draw_frame(&mut self, photo: bool) {
+        self.check_travel_splash_fallback();
+        if !photo && let Some(splash) = self.travel_splash {
+            // Preserve simulation-visible panel sign-save timing (`0x51cd44`)
+            // so `World::hash()` never diverges while the splash covers the lot.
+            self.save_selected_sign();
+            let [w, h] = self.view.size.map(|n| n.max(1) as usize);
+            if (self.canvas.width, self.canvas.height) != (w, h) {
+                self.canvas = Canvas::new(w, h, [0, 0, 0]);
+            }
+            let empty_art = Art::default();
+            let art = self.travel_splash_art.as_ref().unwrap_or(&empty_art);
+            let mut frame = sims_ui::frame::Frame::new(w as u32, h as u32, [0, 0, 0]);
+            sims_ui::loading::draw_travel_splash(&mut frame, splash.kind, art);
+            self.canvas.color = frame.into_packed();
+            self.drawn_us = self.clock_us;
+            self.blink_dirty = false;
+            self.present_damage = None;
+            self.prev_steady_key = None;
+            self.prev_lot_restore_dirty = None;
+            return;
+        }
         // The panel's update runs before the frame is drawn.
         self.save_selected_sign();
         self.drop_to_ground_floor();

@@ -122,6 +122,10 @@ impl NeighborhoodShell {
                 self.drain_caf_voice_previews();
                 self.handle_caf_outcome(outcome)
             }
+            ActiveScreen::Lot(session) if session.game.travel_splash().is_some() => {
+                session.game.dismiss_travel_splash();
+                ShellOutcome::redraw()
+            }
             ActiveScreen::Lot(session) if session.game.destination_picker_open() => {
                 let out = session.game.destination_picker_escape();
                 self.handle_lot_outcome(out)

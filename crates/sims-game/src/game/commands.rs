@@ -118,6 +118,8 @@ impl Game {
         self.pending_bio_edit = None;
         self.forget_event_icon();
         self.pending_travel_lot = None;
+        self.travel_splash = None;
+        self.travel_splash_art = None;
         self.ui_animating_prev = false;
         self.hud.forget();
         // `0x4f2510..0x4f254a`: loading a lot with an active emergency
@@ -817,7 +819,7 @@ impl Game {
     /// A key whose mode is disabled does nothing and plays no sound
     /// ([`Game::mode_enabled`]).
     pub fn hotkey_mode(&mut self, mode: Mode) {
-        if !self.mode_enabled(mode) {
+        if self.travel_splash.is_some() || !self.mode_enabled(mode) {
             return;
         }
         match mode {

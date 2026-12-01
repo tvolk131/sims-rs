@@ -633,6 +633,9 @@ impl Game {
     /// ([`Game::press`]), so a press something in front took follows no
     /// one. True if the frame changes.
     pub fn double_click(&mut self, point: [i32; 2]) -> bool {
+        if self.travel_splash.is_some() {
+            return false;
+        }
         if self.dialog_double_click(point) {
             return true;
         }
@@ -836,6 +839,7 @@ impl Game {
             || self.cheat_console_open()
             || self.coop_lobby.is_open()
             || self.destination_picker.is_some()
+            || self.travel_splash.is_some()
     }
 
     /// Ends the scroll mode while the edge scroll is not run (a drag, or a

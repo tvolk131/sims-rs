@@ -1156,6 +1156,8 @@ impl Game {
         self.coop_last_submitted_mode = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
+        self.travel_splash = None;
+        self.travel_splash_art = None;
         // The snapshot's objects replace ours, so an id may now be someone
         // else: the follow ends, as a load ends it (`0x5880c9`).
         self.set_followed(None);
@@ -1361,6 +1363,11 @@ impl Game {
             self.buy_dragging = Some(point);
             self.buy_commit_on_release = false;
             self.pointer = Some(point);
+            if self.hud.controls.mode == Mode::Build {
+                self.layout_build();
+            } else {
+                self.layout_buy();
+            }
             self.hud.play("UI_object_move");
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);

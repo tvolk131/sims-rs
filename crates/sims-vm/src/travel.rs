@@ -154,7 +154,12 @@ const TRAVEL_ENVELOPE_MAGIC: &[u8; 4] = b"TRVL";
 ///   flags at departure (`PersistedTravelRecord::baseline_family_flags`), in
 ///   family-id order, each once. A version 2..=10 trip's resume upgrades the
 ///   envelope to version 11 with the current neighborhood's family flags.
-const TRAVEL_ENVELOPE_VERSION: u32 = 11;
+/// - Version 12: the family flags are followed by whether this trip leg
+///   departed from a residential lot (`PersistedTravelRecord::origin_is_residential`,
+///   `true` on home departures and `false` on onward destination-to-destination
+///   legs) so resuming an interrupted leg selects the exact native travel splash
+///   variant (`0x441f49` vs `0x441f58`). Versions 1..=11 default to `true`.
+const TRAVEL_ENVELOPE_VERSION: u32 = 12;
 /// The oldest envelope version still read; the payload is the same.
 const OLDEST_TRAVEL_ENVELOPE_VERSION: u32 = 1;
 /// The first version whose date departure wrote the companion's token.
@@ -188,6 +193,9 @@ const OUTFIT_META_ENVELOPE_VERSION: u32 = 10;
 /// The first envelope version that records each family's `FAMI` flags alongside
 /// the leg's merge baseline ([`PersistedTravelRecord::baseline_family_flags`]).
 const FAMILY_FLAGS_ENVELOPE_VERSION: u32 = 11;
+/// The first envelope version that records whether this leg departed from a
+/// residential lot ([`PersistedTravelRecord::origin_is_residential`]).
+const ORIGIN_ENVELOPE_VERSION: u32 = 12;
 
 static NEXT_TRIP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -950,6 +958,10 @@ pub struct DepartureResult {
     pub session: TravelSession,
     /// Committed neighborhood revision after freezing the home lot.
     pub home_revision: u64,
+    /// Whether this trip leg departed from a residential lot (`true`) or an
+    /// onward non-residential destination (`false`), matching `0x441f49` vs
+    /// `0x441f58`.
+    pub origin_is_residential: bool,
 }
 
 impl fmt::Debug for DepartureResult {
@@ -1731,6 +1743,10 @@ struct PersistedTravelRecord {
     /// version 11 on; `None` for an older envelope.
     #[serde(skip)]
     baseline_family_flags: Option<BTreeMap<i32, u32>>,
+    /// Whether this trip leg departed from a residential lot (`true`) or from
+    /// another travel destination (`false`), written from version 12 on.
+    #[serde(skip)]
+    origin_is_residential: bool,
 }
 
 fn stored_family_flags(stored: &StoredNeighborhood) -> BTreeMap<i32, u32> {
@@ -1900,6 +1916,11 @@ fn encode_travel_envelope(record: &PersistedTravelRecord) -> Result<Vec<u8>, Tra
             .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
         out.extend_from_slice(&tail);
     }
+    if record.version >= ORIGIN_ENVELOPE_VERSION {
+        let tail = postcard::to_allocvec(&record.origin_is_residential)
+            .map_err(|e| TravelError::Lot(format!("encoding active travel envelope: {e}")))?;
+        out.extend_from_slice(&tail);
+    }
     Ok(out)
 }
 
@@ -2033,6 +2054,14 @@ fn decode_travel_envelope(bytes: &[u8]) -> Result<PersistedTravelRecord, TravelE
         }
         record.baseline_family_flags = flags.map(BTreeMap::from_iter);
         rest = after;
+    }
+    if version >= ORIGIN_ENVELOPE_VERSION {
+        let (origin_is_residential, after) = postcard::take_from_bytes::<bool>(rest)
+            .map_err(|e| TravelError::SessionMismatch(format!("corrupt travel envelope: {e}")))?;
+        record.origin_is_residential = origin_is_residential;
+        rest = after;
+    } else {
+        record.origin_is_residential = true;
     }
     if !rest.is_empty() {
         return Err(TravelError::SessionMismatch(format!(
@@ -2865,6 +2894,7 @@ fn depart(
         departure_inputs: Some(departure_inputs),
         instance_types: Some(departure_types),
         baseline_family_flags,
+        origin_is_residential: true,
     })?;
     let (committed_instance, committed_revision) = match store
         .save_lot_neighborhood_and_characters_checked(
@@ -2910,6 +2940,7 @@ fn depart(
         destination_lot: dest_lot,
         session,
         home_revision: committed_revision,
+        origin_is_residential: true,
     })
 }
 
@@ -3136,10 +3167,10 @@ fn resume_active_trip_in(
     );
     persisted.baseline_family_flags = Some(stored_family_flags(&home_snapshot.neighborhood));
     if persisted.version >= COMPANION_TOKEN_ENVELOPE_VERSION
-        && persisted.version < FAMILY_FLAGS_ENVELOPE_VERSION
+        && persisted.version < TRAVEL_ENVELOPE_VERSION
     {
         persisted.arrival.get_or_insert(arrival);
-        persisted.version = FAMILY_FLAGS_ENVELOPE_VERSION;
+        persisted.version = TRAVEL_ENVELOPE_VERSION;
     }
     let envelope_bytes = encode_travel_envelope(&persisted)?;
 
@@ -3178,6 +3209,7 @@ fn resume_active_trip_in(
         destination_lot: dest_lot,
         session: persisted.session,
         home_revision: committed_revision,
+        origin_is_residential: persisted.origin_is_residential,
     })
 }
 
@@ -5940,6 +5972,7 @@ fn travel_on(
         travelers,
         ..session.clone()
     };
+    let origin_is_residential = destination_lot.residential();
     let envelope_bytes = encode_travel_envelope(&PersistedTravelRecord {
         trip_id,
         is_date,
@@ -5956,6 +5989,7 @@ fn travel_on(
         departure_inputs: Some(departure_inputs),
         instance_types: Some(departure_types),
         baseline_family_flags: Some(stored_family_flags(&stored)),
+        origin_is_residential,
     })?;
     let visited = visited_lot_without_rows(
         store,
@@ -6005,6 +6039,7 @@ fn travel_on(
         destination_lot: dest_lot,
         session: onward,
         home_revision: committed_revision,
+        origin_is_residential,
     })
 }
 
@@ -10044,6 +10079,7 @@ mod tests {
             }),
             instance_types: Some(BTreeSet::from([0x0000_7001, 0x0000_7002])),
             baseline_family_flags: Some(BTreeMap::from([(0, 8), (5, 0x15)])),
+            origin_is_residential: false,
         };
         let keys = |record: &PersistedTravelRecord| {
             record
@@ -10056,10 +10092,11 @@ mod tests {
         };
 
         let mut bytes = encode_travel_envelope(&record).unwrap();
-        assert_eq!(bytes[4..8], 11u32.to_le_bytes());
+        assert_eq!(bytes[4..8], 12u32.to_le_bytes());
         let now = decode_travel_envelope(&bytes).unwrap();
         assert_eq!(keys(&now), [0x0005_7000, 0x0005_1000]);
-        assert_eq!(now.version, 11);
+        assert_eq!(now.version, 12);
+        assert!(!now.origin_is_residential);
         assert_eq!(now.arrival, Some(ArrivalFamily::Solo));
         assert_eq!(now.departure_tokens, [7, -3]);
         assert_eq!(now.departure_tail, Some(0x1001));
@@ -10068,24 +10105,39 @@ mod tests {
         assert_eq!(
             now.departure_snapshots[0].outfit.as_ref(),
             Some(&traveler_outfit),
-            "version 11 envelope must preserve traveler attachment order, catalog, and initialized"
+            "version 12 envelope must preserve traveler attachment order, catalog, and initialized"
         );
         assert_eq!(now.baseline_family_flags, record.baseline_family_flags);
         // A trip resumed after a commit keeps no inputs, and so no avatar
         // state, but keeps the game's instance list types, traveler outfit
-        // meta, and baseline family flags.
+        // meta, baseline family flags, and origin_is_residential.
         let without = PersistedTravelRecord {
             departure_inputs: None,
             ..record.clone()
         };
         let none = decode_travel_envelope(&encode_travel_envelope(&without).unwrap()).unwrap();
-        assert_eq!((none.version, none.departure_inputs), (11, None));
+        assert_eq!((none.version, none.departure_inputs), (12, None));
+        assert!(!none.origin_is_residential);
         assert_eq!(none.instance_types, record.instance_types);
         assert_eq!(
             none.departure_snapshots[0].outfit.as_ref(),
             Some(&traveler_outfit)
         );
         assert_eq!(none.baseline_family_flags, record.baseline_family_flags);
+        // Version 11 has no origin_is_residential tail; stripping it defaults to true.
+        let origin_len = postcard::to_allocvec(&record.origin_is_residential)
+            .unwrap()
+            .len();
+        bytes.truncate(bytes.len() - origin_len);
+        assert!(
+            decode_travel_envelope(&bytes).is_err(),
+            "a version 12 envelope without its origin_is_residential byte is corrupt"
+        );
+        bytes[4..8].copy_from_slice(&11u32.to_le_bytes());
+        let v11 = decode_travel_envelope(&bytes).unwrap();
+        assert_eq!(v11.version, 11);
+        assert!(v11.origin_is_residential);
+        assert_eq!(v11.baseline_family_flags, record.baseline_family_flags);
         // Baseline family flags are written in key order, each once; anything
         // else is corrupt.
         let flags_vec: Option<Vec<(i32, u32)>> = record

@@ -527,6 +527,13 @@ impl Game {
         if ticks_active {
             consider(self.pace.remaining_us(self.lot.world().speed()));
         }
+        // Safe fallback timer for `cWinPictureSplashDialog` (`0x66d074`) so a
+        // paused or scriptless lot never stalls behind the travel splash.
+        if let Some(splash) = self.travel_splash {
+            let elapsed = self.clock_us.saturating_sub(splash.opened_clock_us);
+            let remaining = TRAVEL_SPLASH_FALLBACK_US.saturating_sub(elapsed);
+            consider(remaining.max(1_000));
+        }
         if let Some((_, editor)) = &self.edit_bio_dialog
             && let Some(us) = editor.next_blink_us(self.clock_us)
         {
@@ -678,6 +685,7 @@ impl Game {
         self.close_budget_for_coop();
         self.close_edit_bio_for_coop();
         self.sync_do_modal();
+        self.check_travel_splash_fallback();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
         {
@@ -721,6 +729,7 @@ impl Game {
             self.blink_dirty = true;
         }
         if self.coop.is_active_or_starting() {
+            self.dismiss_travel_splash();
             // In co-op only the host's timer runs, for a blocking dialog
             // or a non-modal one: when it runs out it sends the answer as
             // a command, as a press would, and the first answer in tick
@@ -802,7 +811,77 @@ impl Game {
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;
         }
+        self.check_travel_splash_fallback();
         (ran, capped)
+    }
+
+    /// Shows the native full-screen `cWinPictureSplashDialog` (`0x66d074`,
+    /// `0x4fc416`) over the active lot, dynamically loading its `UIGraphics`
+    /// bitmaps from the active install archive. Dismissed automatically when
+    /// Generic Sims Call 3 (`0x44fb41` → `0x4fc3ca`) emits
+    /// [`UiEffectEvent::DismissTravelSplash`], or via safe fallback guards if
+    /// the lot lacks an arrival script.
+    pub fn show_travel_splash(&mut self, kind: sims_ui::loading::TravelSplashKind) {
+        let art = self.hud.load_travel_splash_art(kind);
+        self.show_travel_splash_with_art(kind, art);
+    }
+
+    /// Like [`Game::show_travel_splash`], using pre-loaded `UIGraphics` splash
+    /// artwork (e.g. from [`crate::neighborhood::NeighborhoodShell`]).
+    pub fn show_travel_splash_with_art(
+        &mut self,
+        kind: sims_ui::loading::TravelSplashKind,
+        art: Art,
+    ) {
+        self.travel_splash = Some(TravelSplashState {
+            kind,
+            opened_sim_ticks: self.lot.ticks(),
+            opened_clock_us: self.clock_us,
+        });
+        self.travel_splash_art = Some(art);
+        self.prev_steady_key = None;
+        self.prev_lot_restore_dirty = None;
+        self.blink_dirty = true;
+    }
+
+    /// The currently active `cWinPictureSplashDialog` travel splash kind, if
+    /// any.
+    pub fn travel_splash(&self) -> Option<sims_ui::loading::TravelSplashKind> {
+        self.travel_splash.map(|s| s.kind)
+    }
+
+    /// Dismisses the active travel splash (`0x4fc3ca`). Returns `true` if a
+    /// splash was open.
+    pub fn dismiss_travel_splash(&mut self) -> bool {
+        if self.travel_splash.take().is_some() {
+            self.travel_splash_art = None;
+            self.prev_steady_key = None;
+            self.prev_lot_restore_dirty = None;
+            self.blink_dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Safe fallback dismissal for `cWinPictureSplashDialog` so a lot without
+    /// a Generic Sims Call 3 arrival script, a paused/halted lot, or a lot
+    /// that opens a modal dialog can never stay stuck behind the splash.
+    pub(super) fn check_travel_splash_fallback(&mut self) {
+        let Some(splash) = self.travel_splash else {
+            return;
+        };
+        let modal_or_stopped = self.stopped.is_some()
+            || self.hud.has_ui_dialog()
+            || self.coop.is_active_or_starting()
+            || self.external_modal_active();
+        let ticks_expired = self.lot.ticks().saturating_sub(splash.opened_sim_ticks)
+            >= TRAVEL_SPLASH_FALLBACK_TICKS;
+        let clock_expired = self.clock_us > splash.opened_clock_us
+            && self.clock_us.saturating_sub(splash.opened_clock_us) >= TRAVEL_SPLASH_FALLBACK_US;
+        if modal_or_stopped || ticks_expired || clock_expired {
+            self.dismiss_travel_splash();
+        }
     }
 
     /// Sets the idle loop's own speed between ticks ([`Lot::idle_speed`]).
@@ -1046,6 +1125,7 @@ impl Game {
                 }
             }
         }
+        self.check_travel_splash_fallback();
         (ran, capped)
     }
 
@@ -1189,6 +1269,9 @@ impl Game {
                     self.special_effect(effect);
                 }
                 UiEffectEvent::Removed { object } => self.object_removed(object),
+                UiEffectEvent::DismissTravelSplash => {
+                    self.dismiss_travel_splash();
+                }
             }
         }
         let retained: Vec<_> = effects
@@ -1196,7 +1279,9 @@ impl Game {
             .filter(|e| {
                 !matches!(
                     e,
-                    UiEffectEvent::HeadlineStep { .. } | UiEffectEvent::Removed { .. }
+                    UiEffectEvent::HeadlineStep { .. }
+                        | UiEffectEvent::Removed { .. }
+                        | UiEffectEvent::DismissTravelSplash
                 )
             })
             .collect();

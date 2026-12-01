@@ -8133,3 +8133,32 @@ fn a_portraits_temporary_person_is_put_one_creation_deeper() {
         assert!(fault.contains("nested creations"), "{fault}");
     }
 }
+
+#[test]
+fn generic_sims_call_3_emits_dismiss_travel_splash_without_mutating_world() {
+    let mut fx = Fixture::new();
+    fx.add_object(LAMP);
+    // Opcode 1 (Generic Sims Call), routine 3 (`0x44fb41` -> `0x4fc3ca`).
+    let call3 = ins(1, RETURN_TRUE, RETURN_FALSE, [3, 0, 0, 0, 0, 0, 0, 0]);
+    fx.add(LAMP_FILE, 4096, tree(vec![call3]));
+
+    let mut world_no_sink = fx.world.clone();
+    let events = std::cell::RefCell::new(Vec::new());
+    let mut interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    interpreter.ui_effects = Some(&events);
+    assert_eq!(
+        interpreter.run_tree(&mut fx.world, LAMP, 4096, 0, &[], 1000),
+        Ok(true)
+    );
+    assert_eq!(
+        *events.borrow(),
+        vec![sims_vm::UiEffectEvent::DismissTravelSplash]
+    );
+
+    let interpreter_plain = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    assert_eq!(
+        interpreter_plain.run_tree(&mut world_no_sink, LAMP, 4096, 0, &[], 1000),
+        Ok(true)
+    );
+    assert_eq!(fx.world.hash(), world_no_sink.hash());
+}

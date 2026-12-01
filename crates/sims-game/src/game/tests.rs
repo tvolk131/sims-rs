@@ -14605,7 +14605,7 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
     host_q.leave_coop();
 }
 
-/// The cost of a live picture-in-picture per frame on Goth House 5 (or
+/// The cost of a live picture-in-picture per frame on the lot-5 house (or
 /// the open pack without `SIMS_INSTALL`): the median render time without
 /// a window, with a live window, and of the window's picture alone.
 #[test]
@@ -14658,5 +14658,343 @@ fn bench_live_pip_frame_time() {
         "BENCH_PIP render median: without={without:.2} ms, with live PiP={with:.2} ms, \
          PiP picture alone={picture:.2} ms (window {:?})",
         game.pip_window().map(|(r, _)| (r.width, r.height))
+    );
+}
+
+#[test]
+fn travel_splash_renders_blocks_input_dismisses_on_call3_and_has_safe_fallbacks() {
+    use sims_ui::loading::{TravelSplashKind, art_id};
+
+    // Open two identical unrendered open-pack lots whose selected Sim has
+    // unwritten sign word `data[70] == 0`. Verify first-frame `render()`
+    // writes the exact same sign and `World::hash()` whether a travel splash
+    // covers the frame or not (`0x51cd44`).
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let sign = |g: &Game, id: u16| -> i16 {
+        g.lot
+            .world()
+            .objects
+            .get(&id)
+            .and_then(|o| o.person.as_ref())
+            .and_then(|p| p.data.get(70).copied())
+            .unwrap_or(0)
+    };
+    let mut baseline = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    baseline.resize([800, 600]);
+    let selected = baseline.lot.world().selected().expect("selected Sim");
+    assert_eq!(
+        sign(&baseline, selected),
+        0,
+        "pack starts with unwritten sign"
+    );
+    let _ = baseline.render();
+    let expected_sign = sign(&baseline, selected);
+    assert!(
+        expected_sign >= 1,
+        "first live render must write a non-zero sign (got {expected_sign})"
+    );
+    let expected_hash_after_first_render = baseline.lot.world().hash();
+
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    assert_eq!(
+        sign(&game, selected),
+        0,
+        "fresh lot starts with unwritten sign"
+    );
+
+    // Create a synthetic splash bitmap for the 800x600 viewport (`0x1530`).
+    let mut splash_art = Art::default();
+    let mut solid = vec![0u8; 800 * 600 * 4];
+    for px in solid.as_chunks_mut::<4>().0 {
+        *px = [34, 155, 222, 255];
+    }
+    splash_art.insert(
+        art_id::DOWNTOWN_800,
+        sims_formats::bitmap::Image {
+            width: 800,
+            height: 600,
+            rgba: solid,
+        },
+    );
+
+    // 1. Showing the travel splash draws full-screen splash pixels, blocks
+    //    lot/HUD/camera input (`cWinPictureSplashDialog`, `0x525bd2..0x525be3`),
+    //    and preserves identical sign-save & `World::hash()` timing across `render()`.
+    game.show_travel_splash_with_art(TravelSplashKind::TaxiDistrict, splash_art.clone());
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::TaxiDistrict));
+    let canvas = game.render();
+    assert_eq!(canvas.pixel_rgb(400, 300), [34, 155, 222]);
+    assert_eq!(canvas.pixel_rgb(10, 10), [34, 155, 222]);
+    assert_eq!(
+        sign(&game, selected),
+        expected_sign,
+        "travel splash first render must write the exact same selected sign"
+    );
+    assert_eq!(
+        game.lot.world().hash(),
+        expected_hash_after_first_render,
+        "travel splash render must not alter simulation sign-save timing"
+    );
+    assert!(!game.hover([400, 300]));
+    assert!(!game.press([400, 300]).redraw);
+    assert!(
+        !game.apply(Move::ZoomIn),
+        "camera/wheel commands must be blocked under travel splash"
+    );
+    game.hotkey_mode(Mode::Buy);
+    assert_eq!(
+        game.mode(),
+        Mode::Live,
+        "hotkeys must be blocked under travel splash"
+    );
+    assert_eq!(game.lot.world().hash(), expected_hash_after_first_render);
+
+    // 2. Generic Sims Call 3 (`UiEffectEvent::DismissTravelSplash`, `0x44fb41`)
+    //    dismisses the splash immediately and restores normal lot rendering.
+    game.keep_ui_effects(vec![sims_vm::UiEffectEvent::DismissTravelSplash]);
+    assert_eq!(game.travel_splash(), None);
+    let revealed = game.render();
+    assert_ne!(revealed.pixel_rgb(400, 300), [34, 155, 222]);
+
+    // 3. Safe fallback #1: presentation clock timeout (`TRAVEL_SPLASH_FALLBACK_US`)
+    //    dismisses the splash even if the lot is paused and runs 0 ticks.
+    game.show_travel_splash_with_art(TravelSplashKind::CommunityBus, splash_art.clone());
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::CommunityBus));
+    game.toggle_pause();
+    assert!(game.paused());
+    game.advance(TRAVEL_SPLASH_FALLBACK_US - 1);
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::CommunityBus));
+    game.advance(1);
+    assert_eq!(
+        game.travel_splash(),
+        None,
+        "paused lot must auto-dismiss travel splash after fallback clock budget"
+    );
+
+    // 4. Safe fallback #2: simulation tick budget (`TRAVEL_SPLASH_FALLBACK_TICKS`)
+    //    dismisses the splash on lots lacking a Generic Sims Call 3 arrival script.
+    game.toggle_pause();
+    assert!(!game.paused());
+    game.show_travel_splash_with_art(TravelSplashKind::FameShuttle, splash_art.clone());
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::FameShuttle));
+    let ran = game.run(TRAVEL_SPLASH_FALLBACK_TICKS);
+    assert!(ran >= TRAVEL_SPLASH_FALLBACK_TICKS);
+    assert_eq!(
+        game.travel_splash(),
+        None,
+        "lot without Generic Sims Call 3 must auto-dismiss after fallback tick budget"
+    );
+
+    // 5. Safe fallback #3: UI-owned modal dialog (`hud.has_ui_dialog()`)
+    //    auto-dismisses the splash so notices/prompts are never hidden behind it.
+    game.show_travel_splash_with_art(TravelSplashKind::ResortInterLot, splash_art.clone());
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::ResortInterLot));
+    game.hud
+        .open_notice_dialog("Notice", "Body", game.view.size);
+    assert!(game.hud.has_ui_dialog());
+    let _ = game.render();
+    assert_eq!(
+        game.travel_splash(),
+        None,
+        "UI-owned modal dialog must dismiss travel splash"
+    );
+    let _ = game.dialog_confirm_key(crate::hud::DialogKey::Enter);
+
+    // 6. Safe fallback #4: restoring a snapshot clears any active splash.
+    game.show_travel_splash_with_art(TravelSplashKind::ArcanePortal, splash_art);
+    assert_eq!(game.travel_splash(), Some(TravelSplashKind::ArcanePortal));
+    let saved = game.save().expect("save");
+    game.restore(saved).expect("restore");
+    assert_eq!(game.travel_splash(), None);
+}
+
+#[test]
+fn dispose_popup_works_in_build_mode_and_respects_interface_effects() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+
+    // Pick a real placed lot object visible on the open-pack lot and ensure it
+    // is deletable (`move_objects` covers open-pack objects whose init script
+    // leaves `data[43] & 0x08 == 0`).
+    let ((target, _), _) = find_two_pickable_objects(&mut game);
+    game.lot.set_move_objects(true);
+
+    // Enter Build Mode with Interface Effects on and a non-zero presentation
+    // clock so the slide-up animation begins from offset=100 (0 visible rows).
+    game.hud.controls.options.graphics.interface_effects = true;
+    game.clock_us = 1_000_000;
+    game.hud.set_clock_us(game.clock_us);
+    game.set_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Build);
+    let cursor = game
+        .lot
+        .buy_pick_up(target)
+        .expect("buy_pick_up")
+        .expect("picked up object in Build Mode");
+    game.buy_cursor = Some(cursor);
+    game.layout_build();
+
+    // Native `cWinDisposePopup` (`0x66b25c`) is laid out in Build Mode at x=220, y=500.
+    let prompt = game
+        .dispose_popup()
+        .expect("dispose popup must be active in Build Mode while holding existing object")
+        .clone();
+    assert_eq!(
+        prompt.rect,
+        sims_ui::frame::Rect::new(sims_ui::buy::DISPOSE_POPUP_X, 500, 580, sims_ui::hud::STRIP)
+    );
+    let _ = game.render();
+    assert!(
+        game.hud.is_ui_animating(game.clock_us),
+        "dispose popup slide should animate when Interface Effects is enabled"
+    );
+    // On the first animated frame (offset == 100, 0 visible rows), clicking the
+    // visibly empty strip must NOT hit or sell the object.
+    assert!(
+        !game.hud.over_dispose_popup([800, 600], [225, 550]),
+        "popup with 0 visible rows must not accept clicks"
+    );
+    // Halfway through the slide (~50 px visible at y=550..600), upper rows stay
+    // non-interactive while visible lower rows accept clicks.
+    game.clock_us = 1_000_000 + sims_ui::buy::DISPOSE_SLIDE_DURATION_US / 2;
+    game.hud.set_clock_us(game.clock_us);
+    let _ = game.render();
+    assert!(!game.hud.over_dispose_popup([800, 600], [225, 510]));
+    assert!(game.hud.over_dispose_popup([800, 600], [225, 580]));
+
+    // Disabling Interface Effects (`0x50a7b2`) snaps immediately to offset=0.
+    game.hud.controls.options.graphics.interface_effects = false;
+    let _ = game.render();
+    assert!(
+        !game.hud.is_ui_animating(game.clock_us),
+        "dispose popup slide must snap when Interface Effects is disabled"
+    );
+    assert!(game.hud.over_dispose_popup([800, 600], [225, 550]));
+    assert!(!game.hud.over_dispose_popup([800, 600], [215, 550]));
+
+    // Clicking inside `cWinDisposePopup` at (225, 550) in Build Mode sells/disposes
+    // the held object (`0x50d047` -> `0x4cf97a` -> `0x487e18`) and hides the popup.
+    let out = game.press([225, 550]);
+    assert!(out.redraw);
+    assert!(
+        game.buy_cursor().is_none(),
+        "clicking dispose popup in Build Mode must sell held object"
+    );
+    assert!(
+        game.dispose_popup().is_none(),
+        "dispose popup must clear after sale"
+    );
+}
+
+#[test]
+fn coop_build_mode_sell_succeeds_and_non_deletable_keeps_preview() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+    let candidate_ids: Vec<u16> = game
+        .lot
+        .world()
+        .objects
+        .values()
+        .filter(|o| {
+            o.person.is_none()
+                && o.multipart.is_none()
+                && o.position[0] >= 0
+                && o.slots.iter().skip(1).all(|s| s.object == 0)
+        })
+        .map(|o| o.id)
+        .collect();
+    game.lot.set_move_objects(true);
+    let target = candidate_ids
+        .into_iter()
+        .find(|&id| game.lot.can_delete(id).unwrap_or(false))
+        .expect("single-tile unreserved lot object in open-pack");
+    game.lot.set_move_objects(false);
+    let target_guid = game.lot.world().objects[&target].guid;
+    let target_pos = game.lot.world().objects[&target].position;
+
+    let mesh = sims_net::MemoryMesh::new(4299);
+    let host_tx = mesh.add_node("mem://coop-build-sell-host");
+    game.coop_start_host_with_transport(
+        crate::coop::CoopTransport::memory(host_tx),
+        sims_net::ManifestDigest([0x22; 32]),
+        crate::coop::CoopStartOptions {
+            player_name: "Host".into(),
+            prime_tick_on_start: false,
+            ..crate::coop::CoopStartOptions::default()
+        },
+    )
+    .expect("start co-op host");
+
+    game.hotkey_mode(Mode::Build);
+    game.coop_pump(true, true).expect("enter Build mode");
+    assert_eq!(game.mode(), Mode::Build);
+
+    // 1. Attempting to sell a non-deletable object in co-op must keep
+    //    `coop_buy_preview` intact and NOT submit `SellObject` or play refund.
+    {
+        let session = game.coop.session().expect("active co-op session").clone();
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        if let Some(o) = world.objects.get_mut(&target) {
+            if o.data.len() <= 43 {
+                o.data.resize(44, 0);
+            }
+            o.data[43] &= !0x08;
+        }
+        let bytes = saved.with_world(world).encode();
+        game.lot
+            .restore_coop_snapshot(&bytes, session)
+            .expect("restore co-op world");
+    }
+    assert!(!game.lot.can_delete(target).unwrap_or(true));
+    game.coop_buy_preview = Some(CoopBuyPreview {
+        guid: target_guid,
+        existing_object_id: Some(target),
+        position: target_pos,
+        facing: 0,
+    });
+    game.layout_build();
+    assert!(game.sell_held());
+    assert!(
+        game.coop_buy_preview.is_some(),
+        "non-deletable object must remain held in co-op"
+    );
+    assert!(game.lot.world().objects.contains_key(&target));
+
+    // 2. When the object is pickable & deletable (`data[43] & 0x0a == 0x0a`,
+    //    not in use, and placement lock clear), selling from Build Mode in
+    //    co-op submits `SellObject`, clears the local preview, and removes the
+    //    object on the authoritative batch (`PlayerMode::Build` allowed for
+    //    `SellObject`).
+    {
+        let session = game.coop.session().expect("active co-op session").clone();
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        if let Some(o) = world.objects.get_mut(&target) {
+            if o.data.len() <= 62 {
+                o.data.resize(63, 0);
+            }
+            o.data[8] &= !0x20;
+            o.data[43] |= 0x0a;
+            o.data[62] = 0;
+        }
+        let bytes = saved.with_world(world).encode();
+        game.lot
+            .restore_coop_snapshot(&bytes, session)
+            .expect("restore co-op world");
+    }
+    assert!(game.lot.can_delete(target).unwrap_or(false));
+    assert!(game.sell_held());
+    assert!(game.coop_buy_preview.is_none());
+    game.coop_pump(true, true)
+        .expect("pump Build-mode SellObject batch");
+    assert!(
+        !game.lot.world().objects.contains_key(&target),
+        "authoritative co-op Build Mode SellObject must delete the object"
     );
 }
