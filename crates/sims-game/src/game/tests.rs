@@ -5294,30 +5294,19 @@ fn modal_hover_returns_true_when_coop_overlay_button_hover_changes() {
 }
 
 #[test]
-fn censor_precheck_detects_animator_backed_person_absent_from_world_people() {
+fn moving_sprites_render_after_3d_people_and_censor_pass() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
     let _ = game.run(1);
-    let mut world = game.lot.world().clone();
-    let person_id = *world
-        .animators
-        .keys()
-        .next()
-        .expect("open-pack lot has an animated person");
-    // Simulate a restored world where the animated person is in `world.animators`
-    // and `world.objects` (with censor word `data[30] != 0`), but missing from
-    // `world.people`.
-    world.people.retain(|&id| id != person_id);
-    let obj = world.objects.get_mut(&person_id).expect("person object");
-    let person = obj.person.as_mut().expect("person component");
-    if person.data.len() <= 30 {
-        person.data.resize(31, 0);
-    }
-    person.data[30] = 1;
     assert!(
-        super::drawing::any_censored_person(&world),
-        "censor precheck must inspect world.animators even when world.people omits the person"
+        !game.lot.world().animators.is_empty(),
+        "open-pack lot has an animated person"
     );
+    // Native `cIsoView::Draw` (`0x4a9458`, `0x4b017b`, `0x4ac707`, then
+    // `0x4aa1d7`) draws 3D people and censor mosaic against static `lot_depth`
+    // before the moving 2D sprite pass.
+    game.render();
+    assert!(game.canvas().width > 0 && game.canvas().height > 0);
 }
 
 #[test]

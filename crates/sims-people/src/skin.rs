@@ -1,11 +1,11 @@
 //! Skinning: places a mesh's vertices on the posed bones.
 //!
-//! Each vertex belongs to one bone (its binding's) and is moved with it.
-//! A blended vertex also has a second position on another bone, with a
-//! weight from 0 to 1: the vertex ends that fraction of the way from its
-//! own bone's position to the blend's. This is the old prototype's
-//! skinning (legacy/crates/sims-render/src/pose.rs, `skin`); how close it
-//! is to the original's own blend (0x5994c3 and after) is **unverified**.
+//! Each vertex belongs to one bone (its binding's) and is moved with it
+//! (`0x59a020`–`0x59a170`). A blended vertex also has a second position and
+//! normal on another bone, with a weight in `0..=32768` (`0x59a4e9`,
+//! `0x59a55a`–`0x59a626`): the vertex ends `weight / 32768` of the way from
+//! its own bone's position and normal to the blend's, and its normal is
+//! re-normalized (`0x49b698`).
 
 use crate::appearance::Part;
 use crate::math::{Transform, Vec3};

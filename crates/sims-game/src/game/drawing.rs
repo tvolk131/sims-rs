@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// Whether any animated or roster person currently carries a non-zero censor
-/// word (`person.data[30] != 0`), matching the roster `People::refresh_poses`
-/// can render and censor (`world.animators`) plus `world.people`.
-pub(super) fn any_censored_person(world: &sims_sim::World) -> bool {
-    world.animators.keys().chain(world.people.iter()).any(|id| {
-        world.objects.get(id).is_some_and(|o| {
-            o.person
-                .as_ref()
-                .is_some_and(|p| p.data.get(30).is_some_and(|&w| w != 0))
-        })
-    })
-}
-
 impl Game {
     /// Draws the tutorial marker over its control. A modal dialog hides it
     /// while it is up (`0x5dab61..0x5dab8e`); shown again after, it starts
@@ -401,14 +388,8 @@ impl Game {
             .last_lot_depth()
             .filter(|d| self.lot_depth_from_cache && d.len() == pixels)
             .unwrap_or(&self.lot_depth);
-        // The censor's test also sees the Sims' held objects: the
-        // original's software renderer draws them into the depth it
-        // reads, and the Sims' meshes (Direct3D) not. So while someone is
-        // censored, each Sim's held objects are drawn again into a canvas
-        // holding only the lot's depth.
-        let censoring = any_censored_person(world);
-        let mut censor_canvas: Option<sims_render::Canvas> = None;
         let mut headline_rects = Vec::new();
+        let mut person_moving: Vec<(u16, sims_render::PersonAttach)> = Vec::new();
         self.hud.prune_headlines(world);
         let headline_selected = if self.coop.is_active() {
             self.local_selected_sim()
@@ -444,76 +425,27 @@ impl Game {
                     }
                 }
             }
-            // What each Sim holds is drawn just before the Sim, at their
-            // attach points (a carried plate in the right palm), followed by
-            // their active headline at HEAD "Top" (`0x45a07b..0x45a100`), as
-            // the person's own draw does (0x459e45..0x45a027, then the Sim at
-            // 0x45a131); depth-tested both ways.
-            let assets = &mut self.assets;
-            let hud = &self.hud;
+            // In Sims.exe (`cIsoView::Draw` / `0x4b3489`), all 3D people and
+            // plumb bobs draw and composite first (`0x4a9458` -> `0x4ab56d`,
+            // `0x4a9489` / `0x4b34fd` -> `0x4b017b`), then the censor mosaic
+            // (`0x4b3510` -> `0x4ac707`), then the moving 2D sprite pass
+            // (`0x4a94ab` / `0x4b3532` -> `0x4aa1d7`), which invokes
+            // `cXPerson::Draw2D` (`0x459da3`) for held slot objects
+            // (`0x459e45`..`0x45a027`) and person headlines (`0x45a07b`..`0x45a100`)
+            // as well as objects holding people (benches, chairs). Recording
+            // each visible Sim's attach points here and drawing their held
+            // sprites and headlines after the 3D pass lets semi-transparent
+            // sprite edges alpha-blend over the Sim's already-drawn 3D body
+            // rather than the background behind them, while remaining
+            // depth-tested both ways.
             self.people.draw_in_viewport_tracked_holding(
                 world,
                 &camera,
                 viewport,
                 &mut self.canvas,
                 &mut self.people_rects,
-                |person, attach, canvas| {
-                    if censoring
-                        && lot_depth.len() == pixels
-                        && !sims_render::held_by(world, person).is_empty()
-                    {
-                        let scratch = censor_canvas.get_or_insert_with(|| {
-                            let mut c =
-                                sims_render::Canvas::new(canvas.width, canvas.height, [0; 3]);
-                            c.depth.copy_from_slice(lot_depth);
-                            c
-                        });
-                        sims_render::draw_held_by(
-                            world,
-                            draw_shape,
-                            assets,
-                            &camera,
-                            render_options,
-                            person,
-                            attach,
-                            &held_by_people,
-                            scratch,
-                        );
-                    }
-                    let drawn = sims_render::draw_held_by_highlighted(
-                        world,
-                        draw_shape,
-                        assets,
-                        &camera,
-                        render_options,
-                        person,
-                        attach,
-                        &held_by_people,
-                        &highlights,
-                        canvas,
-                    );
-                    held_by_people.extend(drawn);
-                    if let Some(headline) = hud.person_headline_for_draw(person, headline_selected)
-                    {
-                        if censoring && lot_depth.len() == pixels {
-                            let scratch = censor_canvas.get_or_insert_with(|| {
-                                let mut c =
-                                    sims_render::Canvas::new(canvas.width, canvas.height, [0; 3]);
-                                c.depth.copy_from_slice(lot_depth);
-                                c
-                            });
-                            sims_render::draw_person_headline(
-                                world, draw_shape, assets, &camera, viewport, person, attach,
-                                &headline, scratch,
-                            );
-                        }
-                        if let Some(rect) = sims_render::draw_person_headline(
-                            world, draw_shape, assets, &camera, viewport, person, attach,
-                            &headline, canvas,
-                        ) {
-                            headline_rects.push(rect);
-                        }
-                    }
+                |person, attach, _canvas| {
+                    person_moving.push((person, attach));
                 },
             );
         }
@@ -525,32 +457,64 @@ impl Game {
                 self.people_rects.push(rect);
             }
         }
-        // Who the pick notes: the people as drawn, before a bench they sit
-        // on draws over them, captured only within their tight drawn rects.
+        // Who the pick notes: the people as drawn, before moving 2D sprites
+        // (held objects, headlines, benches) draw over them, captured only
+        // within their tight drawn rects (`0x590ebd`..`0x590f84`).
         self.people_ids.take_rects(&self.canvas, &self.people_rects);
         // The censor mosaic over the people whose censor word is set,
-        // after the people and before the objects that hold someone, as
-        // the original's frame does (0x4b3510: 0x4b017b, 0x4ac707, then
-        // 0x4aa1d7). Open-pack Sims have no censor boxes.
-        // Its depth test reads the lot's depth from before the people,
-        // with the Sims' held objects.
+        // after the 3D people and before the moving 2D sprite pass, as
+        // the original's frame does (`0x4b34fd` -> `0x4b017b`, `0x4b3510` ->
+        // `0x4ac707`, then `0x4b3532` / `0x4a94ab` -> `0x4aa1d7`). Open-pack
+        // Sims have no censor boxes. Its depth test reads `lot_depth` (the
+        // static lot depth prior to 3D people and moving sprites).
         let mut censor_rects = Vec::new();
         if !self.open_pack_mode {
-            let censor_depth = censor_canvas.as_ref().map_or(lot_depth, |c| &c.depth[..]);
             self.people.draw_censor(
                 world,
                 draw_shape,
                 &self.view.camera,
                 viewport,
-                censor_depth,
+                lot_depth,
                 self.restore_generation,
                 &mut self.canvas,
                 &mut censor_rects,
             );
         }
-        // Then the objects that hold someone (a bench a Sim sits on), and
-        // what the people's draws left: what a Sim without attach points
-        // holds stays at its own position.
+        // Moving 2D sprite pass (`0x4a94ab` -> `0x4aa1d7`): each Sim's held
+        // objects (`0x459e45`..`0x45a027`) and active headline (`0x45a07b`),
+        // followed by objects that hold someone (benches/chairs) and anything
+        // held by a Sim without attach points.
+        let camera = self.view.camera;
+        for &(person, attach) in &person_moving {
+            let drawn = sims_render::draw_held_by_highlighted(
+                world,
+                draw_shape,
+                &mut self.assets,
+                &camera,
+                render_options,
+                person,
+                attach,
+                &held_by_people,
+                &highlights,
+                &mut self.canvas,
+            );
+            held_by_people.extend(drawn);
+            if let Some(headline) = self.hud.person_headline_for_draw(person, headline_selected)
+                && let Some(rect) = sims_render::draw_person_headline(
+                    world,
+                    draw_shape,
+                    &mut self.assets,
+                    &camera,
+                    viewport,
+                    person,
+                    attach,
+                    &headline,
+                    &mut self.canvas,
+                )
+            {
+                headline_rects.push(rect);
+            }
+        }
         let attach = self.held_attach();
         sims_render::draw_held_except_highlighted(
             world,

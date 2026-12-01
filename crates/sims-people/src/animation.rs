@@ -168,14 +168,22 @@ impl Clip {
     }
 
     /// Like [`Clip::apply`], honoring `cAnimLayer::Update`'s per-layer
-    /// `interpolate` flag (`0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`):
-    /// when `interpolate` is `false`, each motion snaps directly to the
-    /// layer-wide frame index `floor(phase * layer_frames)` (`0x597ebb`–`0x597f18`,
-    /// reused across translation and rotation at `0x59846e` / `0x59852c`,
-    /// falling back to `motion.frames` when `layer_frames` is `None` and
-    /// clamped to `motion.frames - 1`) without blending toward the next
-    /// keyframe (still blending by `weight` over the existing pose when
-    /// `weight < 1`).
+    /// `interpolate` flag (`0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`) and
+    /// quaternion blend thresholds (`0x598370`–`0x5983a8`, `0x593989`–`0x593aef`):
+    ///
+    /// - Frame indices and blend factor are derived once from `layer_frames`
+    ///   (`0x597ebb`–`0x597fa6`, falling back to each motion's `frames` when
+    ///   `layer_frames` is `None` and clamping indices to `motion.frames - 1`).
+    /// - When `interpolate` is `false`, each motion snaps directly to
+    ///   `floor(phase * frames)` without blending toward the next keyframe.
+    /// - When `interpolate` is `true`, translation interpolates linearly by
+    ///   `blend`, while rotation follows `0x59837c` (`inv_blend = 1.0 - blend > 0.01f`)
+    ///   and `0x59398e` (`inv_blend < 0.99f`), leaving `rot[first]` when
+    ///   `inv_blend <= 0.01f` (`blend >= 0.99f`) or `inv_blend >= 0.99f`
+    ///   (`blend <= 0.01f`).
+    /// - When `weight < 1`, translation blends linearly by `weight`, while
+    ///   rotation honors `0x5983cf` (`weight <= 0.01f` keeps the pose below)
+    ///   and `0x59398e` (`weight >= 0.99f` replaces with the sampled rotation).
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_interpolation(
         &self,
@@ -195,19 +203,30 @@ impl Clip {
         if weight == 0.0 {
             return;
         }
-        let shared_snapped = (!interpolate)
-            .then(|| {
-                layer_frames.filter(|&f| f > 0).map(|lf| {
-                    let lf_usize = lf as usize;
-                    let pos = if phase.is_finite() {
-                        phase.clamp(0.0, 1.0) * lf as f32
-                    } else {
-                        0.0
-                    };
-                    (pos.floor() as usize).min(lf_usize - 1)
-                })
-            })
-            .flatten();
+        let sample_timing = |total_frames: usize| -> (usize, usize, f32) {
+            let position = if phase.is_finite() {
+                phase.clamp(0.0, 1.0) * total_frames as f32
+            } else {
+                0.0
+            };
+            let first = (position.floor() as usize).min(total_frames - 1);
+            if interpolate {
+                let second = if first + 1 < total_frames {
+                    first + 1
+                } else if repeat {
+                    0
+                } else {
+                    first
+                };
+                let blend = (position - first as f32).clamp(0.0, 1.0);
+                (first, second, blend)
+            } else {
+                (first, first, 0.0)
+            }
+        };
+        let shared = layer_frames
+            .filter(|&f| f > 0)
+            .map(|lf| sample_timing(lf as usize));
         for motion in &self.animation.motions {
             let Some(bone) = rig::bone(skeleton, &motion.bone) else {
                 continue;
@@ -216,27 +235,9 @@ impl Clip {
                 continue;
             }
             let frames = motion.frames as usize;
-            let position = if phase.is_finite() {
-                phase.clamp(0.0, 1.0) * frames as f32
-            } else {
-                0.0
-            };
-            let first = match shared_snapped {
-                Some(idx) => idx.min(frames - 1),
-                None => (position.floor() as usize).min(frames - 1),
-            };
-            let (second, blend) = if interpolate {
-                let second = if first + 1 < frames {
-                    first + 1
-                } else if repeat {
-                    0
-                } else {
-                    first
-                };
-                let blend = (position - first as f32).clamp(0.0, 1.0);
-                (second, blend)
-            } else {
-                (first, 0.0)
+            let (first, second, blend) = match shared {
+                Some((f, s, b)) => (f.min(frames - 1), s.min(frames - 1), b),
+                None => sample_timing(frames),
             };
             let local = &mut pose.local[bone];
             if let Some(start) = motion.translation {
@@ -258,12 +259,31 @@ impl Clip {
                 let at = |f: usize| self.samples.rotations.get(start as usize + f).copied();
                 if let (Some(a), Some(b)) = (at(first), at(second)) {
                     let r = if interpolate {
-                        rig::rotation(a).nlerp(rig::rotation(b), blend)
+                        // `cAnimLayer::Update` (`0x598370`–`0x5983a8`) seeds the
+                        // sampled rotation with `rot[first]` and calls
+                        // `0x593989(inv_blend, rot[first], rot[second])` only
+                        // when `inv_blend = 1.0 - blend > 0.01f` (`[0x666a4c]`);
+                        // `0x593989` also snaps `inv_blend >= 0.99f` (`[0x6720e0]`)
+                        // back to `rot[first]`. Thus both ends of the interval
+                        // (`blend <= 0.01` and `blend >= 0.99`) resolve to
+                        // `rot[first]`.
+                        let inv_blend = (1.0 - f64::from(blend)) as f32;
+                        if inv_blend > 0.01f32 && inv_blend < 0.99f32 {
+                            rig::rotation(a).nlerp(rig::rotation(b), blend)
+                        } else {
+                            rig::rotation(a)
+                        }
                     } else {
                         rig::rotation(a)
                     };
                     local.rotation = if weight < 1.0 {
-                        local.rotation.nlerp(r, weight)
+                        if weight <= 0.01f32 {
+                            local.rotation
+                        } else if weight >= 0.99f32 {
+                            r
+                        } else {
+                            local.rotation.nlerp(r, weight)
+                        }
                     } else {
                         r
                     };
@@ -440,5 +460,81 @@ mod tests {
             1.0,
         );
         assert_eq!(clamped_pose.local[1].translation, Vec3::new(0.0, 3.0, 0.0));
+    }
+
+    #[test]
+    fn rotation_interpolation_honors_native_boundary_thresholds() {
+        let skeleton = rig::tests::skeleton();
+        let mut clip = clip();
+        clip.animation.rotation_count = 2;
+        clip.animation.motions[0].rotation = Some(0);
+        let q0 = [0.0, 0.0, 0.0, 1.0];
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let q1 = [0.0, half, 0.0, half];
+        clip.samples.rotations = vec![q0, q1];
+
+        // 0x59837c (`inv_blend <= 0.01f`, i.e., `blend >= 0.99f`): translation
+        // still interpolates toward frame 1, while rotation skips `0x593989`
+        // and stays at `rot[first]` (frame 0).
+        let mut near_end = Pose::rest(&skeleton);
+        // phase = 0.4996 * 2 frames -> position = 0.9992 -> first = 0, blend = 0.9992.
+        clip.apply_with_interpolation(&skeleton, &mut near_end, 0.4996, false, true, Some(2), 1.0);
+        assert!(
+            (near_end.local[1].translation.y - 2.9984).abs() < 1e-4,
+            "translation interpolates linearly: {:?}",
+            near_end.local[1].translation
+        );
+        assert_eq!(near_end.local[1].rotation, rig::rotation(q0));
+
+        // 0x59398e (`inv_blend >= 0.99f`, i.e., `blend <= 0.01f`): rotation
+        // snaps to `rot[first]` (frame 0).
+        let mut near_start = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut near_start, 0.003, false, true, Some(2), 1.0);
+        assert_eq!(near_start.local[1].rotation, rig::rotation(q0));
+
+        // Interior `0.01 < blend < 0.99`: rotation NLERPs between frame 0 and frame 1.
+        let mut mid = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut mid, 0.25, false, true, Some(2), 1.0);
+        assert_ne!(mid.local[1].rotation, rig::rotation(q0));
+        assert_ne!(mid.local[1].rotation, rig::rotation(q1));
+
+        // Layer weight thresholds (`0x5983cf` <= 0.01 keeps pose below; `0x59398e` >= 0.99 replaces).
+        let mut low_w = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut low_w, 0.5, false, true, Some(2), 0.01);
+        assert_eq!(
+            low_w.local[1].rotation,
+            Pose::rest(&skeleton).local[1].rotation
+        );
+
+        let mut high_w = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut high_w, 0.5, false, true, Some(2), 0.99);
+        assert_eq!(high_w.local[1].rotation, rig::rotation(q1));
+
+        // Mixed-length clip with `interpolate = true` computes `(first, second, blend)`
+        // from `layer_frames` (`0x597ebb`–`0x597fa6`) and clamps to `motion.frames - 1`.
+        let mut mixed = clip.clone();
+        mixed.animation.frames = 2;
+        mixed.animation.motions[0].frames = 4;
+        mixed.animation.translation_count = 4;
+        mixed.animation.rotation_count = 4;
+        mixed.samples.translations = vec![
+            [0.0, 10.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0, 30.0, 0.0],
+            [0.0, 40.0, 0.0],
+        ];
+        mixed.samples.rotations = vec![q0, q1, q0, q1];
+        let mut mixed_interp = Pose::rest(&skeleton);
+        // phase = 0.25 with layer_frames = 2 -> position = 0.5 -> halfway between frame 0 and 1 (15.0).
+        mixed.apply_with_interpolation(
+            &skeleton,
+            &mut mixed_interp,
+            0.25,
+            false,
+            true,
+            Some(2),
+            1.0,
+        );
+        assert!((mixed_interp.local[1].translation.y - 15.0).abs() < 1e-4);
     }
 }

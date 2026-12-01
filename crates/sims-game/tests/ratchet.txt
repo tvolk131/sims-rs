@@ -179,7 +179,7 @@ walls = cutaway
 paused = yes
 strip = no
 original = night-far-r0-cut-2153.ppm 38a2f43c0e0c41e118ad39e6d5e2ca4becd590d57ef09fce5622f37957b26458
-ours = a0f64310e1b2b755071a6b8ba0beb2298598ce1b74663ef295b6227531d635c6
+ours = 4d4b6ee113bbd2a8dc4e4e101b62b982a5d5ce11f260e866344ea14f23a28d35
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 leave_out = 442 306 458 332 the plumb bob, which spins
@@ -219,10 +219,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-paused.ppm 02cad155de1609993b80738c7d9f9e513509159fbc7efe1bcf7f3ef78c1608e9
-ours = 667bf93abbf2f98df576fea536ac4a452e9ba7a488e3dc430b65dfb9378fdadc
+ours = a14a4fcba23d6b4f817c6c3d6908d215c3eec556ec22fe04a4d0af5fc5bc16ad
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.85 surface 99.92 objects 99.95 people 76.59 panel 99.97
+floors = frame 99.92 surface 99.93 objects 99.95 people 93.81 panel 99.97
 
 [lot96-vendor-1046]
 about = 10:46 AM, paused, on lot 96 1617 updates after the arrival; Bella has bought at the food cart. Scroll (192, -86).
@@ -237,10 +237,10 @@ walls = cutaway
 paused = yes
 strip = yes
 original = lot96-vendor-after-paused.ppm 17e15917126c8670878b3e442d33e4c10bd55b597bf7228ea6c93c6be16a3f2d
-ours = ff943cf6edf6203ecbc6780a997a60b1ae34d34d4894dffdd8449f708b88f7c8
+ours = ab7bbbe84a85edde77c163f8a172aabd8cd5551108e9777206d1757b2c2462c1
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
-floors = frame 99.85 surface 99.99 objects 99.87 people 94.06 panel 99.59
+floors = frame 99.85 surface 99.99 objects 99.87 people 94.51 panel 99.59
 
 [home-1002-after-portal]
 about = 10:02 AM, paused, back at the Goth house 408 updates after Bella came home from lot 96; the hole stands by the porch. Scroll (368, -130). The replay answers the Help System's question at update 3 and the notices after it as the player did, and holds the recording through the shot.
@@ -434,7 +434,7 @@ walls = cutaway
 paused = yes
 strip = no
 original = pet-overview.ppm 3b33a973753790ea08032b66f6732b1440c6d44e58a106bcb0e7aaf2c82022bd
-ours = 73ea0fa122d10fa33f057119150eb0e689cb4737bef9ce291544e652d41ba560
+ours = 40c5cbc5fbaa56086ee0f896010616f877211786bbc55f3913965ce8588baa04
 leave_out = 302 19 501 79 the original's pause notice, drawn for the screenshot; ours draws none
 leave_out = 86 554 98 565 the panel's pause button, which blinks while paused
 floors = frame 99.92 surface 99.92 objects 99.88 people 99.61 panel 99.99
@@ -529,8 +529,8 @@ paused = no
 strip = yes
 panel = needs
 original = pet-groceries.ppm f2beae2fce2e2e1481f7e2afd8ed60073c63261e1e7e1536e019d0e312f49339
-ours = 9c79b1e6326083643753a69611cc98d9ad30e7db17c6a4f5ffc18bf99862a824
-floors = frame 99.83 surface 99.95 objects 99.74 people 97.46 panel 99.70
+ours = 7007f52eafcc0eab1866ac9e35ff554c83a8934225c4f995bf9fa27a771bd796
+floors = frame 99.85 surface 99.95 objects 99.82 people 97.46 panel 99.70
 
 [pet-plate]
 about = Paused (seg6h, update 543): the person eats the meal at the table; the needs panel.
