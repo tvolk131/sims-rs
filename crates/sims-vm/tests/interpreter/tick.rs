@@ -10,7 +10,7 @@ use sims_vm::play::{Play, Recovery};
 use sims_vm::{
     Answer, Answers, CALL_NEIGHBOR_CANCELLED, Interpreter, Player, ScriptedPlayer, Shown,
     ShownSpecialPanel, SoundEvent, SpecialPanelRequest, SpecialPanelResponse, SpecialPanels,
-    TickError, Update,
+    TickError, UiEffectEvent, Update,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -880,6 +880,8 @@ fn queued_removals_go_after_a_full_pass_only() {
     let tick = update(&mut fx, &mut answers(&[])).unwrap();
     // An ID that names no object is dropped.
     assert_eq!(tick.removed, vec![3]);
+    // The interface hears of it (0x441009, 0x87).
+    assert_eq!(tick.ui_effects, vec![UiEffectEvent::Removed { object: 3 }]);
     assert!(fx.world.removals.is_empty());
     assert!(!fx.world.objects.contains_key(&3));
 }
@@ -1349,6 +1351,94 @@ fn play_mode_forgets_a_reset_object_once_it_is_deleted() {
     fx2.world.ticks = fx.world.ticks;
     let third = play_update(&mut fx2, &mut play);
     assert_eq!(third.errors[0].recovery, Recovery::Reset);
+}
+
+/// Deleting the object the scheduler's cursor is on moves the cursor to
+/// the next ID (signal 0x87 from 0x441009 to the simulator, 0x46d329),
+/// and the interface is told of every deletion
+/// ([`UiEffectEvent::Removed`]). A play-mode stop leaves the cursor on
+/// the object that faulted; a new object given its ID before the next
+/// pass waits for the pass after, as the next pass starts past it.
+#[test]
+fn deleting_the_object_under_the_scheduler_cursor_moves_the_cursor_on() {
+    let mut fx = returning_lamp();
+    let mut play = Play::default();
+    let first = play_update(&mut fx, &mut play);
+    assert_eq!(first.errors[0].recovery, Recovery::Reset);
+    assert_eq!(fx.world.scheduler_cursor, LAMP as i16);
+    // Objects off the lot that hold nothing, which the deletion ported so
+    // far can take.
+    for id in [LAMP, 3] {
+        let object = match id {
+            LAMP => fx.lamp_mut(),
+            _ => fx.add_object(id),
+        };
+        object.data[2] = 0;
+        object.slots.truncate(1);
+        object.position = [-16, -16, 1];
+    }
+    let effects = RefCell::new(Vec::new());
+    let mut vm = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.ui_effects = Some(&effects);
+    // Another object's deletion leaves the cursor where it is.
+    vm.delete(&mut fx.world, 3).unwrap();
+    assert_eq!(fx.world.scheduler_cursor, LAMP as i16);
+    vm.delete(&mut fx.world, LAMP).unwrap();
+    assert_eq!(fx.world.scheduler_cursor, SIM as i16);
+    assert_eq!(
+        effects.take(),
+        vec![
+            UiEffectEvent::Removed { object: 3 },
+            UiEffectEvent::Removed { object: LAMP },
+        ]
+    );
+    // A new object takes the lamp's ID before the next pass, ready to
+    // run: that pass starts at the Sim, so it does not run.
+    fx.add_object(LAMP).registry_word = Some(0x0001_ffff);
+    fx.thread(LAMP, 4096, &[0]);
+    let second = play_update(&mut fx, &mut play);
+    assert_eq!(second.ticked, vec![SIM]);
+    assert!(second.errors.is_empty());
+    assert_eq!(fx.world.scheduler_cursor, 0);
+    // The pass after runs it.
+    let third = play_update(&mut fx, &mut play);
+    assert_eq!(third.ticked.first(), Some(&LAMP));
+}
+
+/// The original's cursor is a dword: deleting the last possible ID under
+/// it makes it 32768, past every ID, so the next pass ends at once, even
+/// when a new object has taken the ID meanwhile.
+#[test]
+fn deleting_the_last_id_under_the_scheduler_cursor_ends_the_next_pass() {
+    const LAST: u16 = i16::MAX as u16;
+    let mut fx = returning_lamp();
+    let mut play = Play::default();
+    play_update(&mut fx, &mut play);
+    // The lamp, whose tick faults, goes, and an object with the last ID
+    // comes.
+    for id in [LAMP, LAST] {
+        let object = match id {
+            LAMP => fx.lamp_mut(),
+            _ => fx.add_object(id),
+        };
+        object.data[2] = 0;
+        object.slots.truncate(1);
+        object.position = [-16, -16, 1];
+    }
+    let vm = Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.delete(&mut fx.world, LAMP).unwrap();
+    // As a play-mode stop on it would leave the cursor.
+    fx.world.scheduler_cursor = LAST as i16;
+    vm.delete(&mut fx.world, LAST).unwrap();
+    assert_eq!(fx.world.scheduler_cursor, i16::MIN);
+    fx.add_object(LAST).registry_word = Some(0x0001_ffff);
+    fx.thread(LAST, 4096, &[0]);
+    let next = play_update(&mut fx, &mut play);
+    assert!(next.ticked.is_empty(), "{:?}", next.ticked);
+    assert!(next.errors.is_empty(), "{:?}", next.errors);
+    assert_eq!(fx.world.scheduler_cursor, 0);
+    let after = play_update(&mut fx, &mut play);
+    assert_eq!(after.ticked, vec![SIM, LAST]);
 }
 
 /// A fault in the rest of a person's tick after one caught in its thread
@@ -2563,6 +2653,12 @@ fn play_mode_force_removes_faulting_multipart_group_and_preserves_indicators() {
     assert!(fx.world.objects.contains_key(&383));
     assert_eq!(fx.world.indicators[0], 383);
     assert_eq!(fx.world.objects[&383].data[2], 0);
+    // Each object the recovery deleted is a deletion the interface hears
+    // of (0x87), once, and the indicator it kept is not.
+    assert_eq!(
+        u1.ui_effects,
+        [LAMP, 90, 91].map(|object| UiEffectEvent::Removed { object })
+    );
     // Next tick runs cleanly.
     let u2 = play_update(&mut fx, &mut play);
     assert!(u2.full && u2.errors.is_empty());

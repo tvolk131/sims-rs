@@ -448,8 +448,13 @@ impl Interpreter<'_> {
     /// keeps its mark that a person is in it until the next person to
     /// leave it clears the mark.
     ///
-    /// Not modeled, being presentation: the signals to the interface
-    /// (0x87, 0x88), the object's redraw (0x434101), the registry's
+    /// The 0x87 signal moves the scheduler's cursor (see
+    /// [`Interpreter::delete_one`]); the interface's handling of it (the
+    /// pie menu's close, 0x48e19f) is the shell's, from
+    /// [`crate::UiEffectEvent::Removed`].
+    ///
+    /// Not modeled, being presentation: the 0x88 signal to the interface,
+    /// the house view's redraw list (0x4a837c), the object's redraw (0x434101), the registry's
     /// interface hooks (0x4481eb, which changes nothing for a person or
     /// any object but an indicator or a star marker), the interface object
     /// of GUID 0x3EEC206C (registry +0x80), and the release of its indicator.
@@ -529,6 +534,20 @@ impl Interpreter<'_> {
             .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
         let person = object.person.is_some();
         let selected = object.selected;
+        // 0x441009 sends 0x87 with the ID before anything else goes. The
+        // simulator's handler (0x46d329) moves its scheduler cursor off the
+        // object when the cursor is on it, to the next ID; the pass then
+        // increments the cursor as it stands (0x46d666), so the object
+        // after a running object that is deleted in its own tick waits for
+        // the next pass ([`Interpreter::scheduler_pass`]).
+        if world.scheduler_cursor == id as i16 {
+            world.scheduler_cursor = world.scheduler_cursor.wrapping_add(1);
+        }
+        // The interface's part of 0x87 (0x4f665a) is the shell's. It is
+        // told here, ahead of whatever the deletion's callbacks tell it,
+        // but only once the object has gone: a deletion that faults first
+        // tells it nothing.
+        let announce_at = self.ui_effects.map(|effects| effects.borrow().len());
         // Native `0x440fff` never refuses deletion when another person holds a
         // route context targeting `id`: `0x441096` (`drop_references` ->
         // `0x45e791`) resets any person using `id` or displaying its icon
@@ -591,6 +610,11 @@ impl Interpreter<'_> {
         // The object's destructor stops its sounds (0x4323c9).
         self.sound(SoundEvent::Stop { object: id as i16 });
         world.objects.remove(&id);
+        if let (Some(effects), Some(at)) = (self.ui_effects, announce_at) {
+            let mut effects = effects.borrow_mut();
+            let at = at.min(effects.len());
+            effects.insert(at, crate::UiEffectEvent::Removed { object: id });
+        }
         world.free_slot(id);
         world.indicator_queues.forget(id);
         world.forget_trip_tail_below(id, 0);
@@ -878,6 +902,14 @@ impl Interpreter<'_> {
         let mut people_to_recover = BTreeSet::new();
         for &victim in &to_remove {
             let victim_i16 = victim as i16;
+            // Each victim still here is a deletion the interface hears of,
+            // as from `delete_one` (0x87); a `delete_one` that faulted
+            // before the object went told it nothing. The scheduler's
+            // cursor needs no move: the end of an update follows a whole
+            // pass, which leaves it at 0 (0x46d678).
+            if world.objects.contains_key(&victim) {
+                self.emit_ui_effect(crate::UiEffectEvent::Removed { object: victim });
+            }
             let (old_tile, was_selected, is_portal) = match world.objects.get(&victim) {
                 Some(obj) => (
                     World::tile(obj.position),

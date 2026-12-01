@@ -52,6 +52,9 @@ impl Game {
     /// the view did), its pie menu is listed, as when the pointer moves
     /// onto it, and the frame drawn again if the listing changed the lot.
     pub fn render(&mut self) -> &Canvas {
+        // An edit's deletions (a sale, leaving Buy Mode) reach the
+        // interface before the frame that no longer shows them.
+        self.deliver_lot_removals();
         let pointed_before = self.pointed();
         self.draw();
         if self.follow() || self.pointed() != pointed_before {

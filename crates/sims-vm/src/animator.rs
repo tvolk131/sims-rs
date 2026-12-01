@@ -2562,7 +2562,9 @@ impl Interpreter<'_> {
             .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let [a, b, _] = World::tile(position);
-        let pool = on_lot([position[0], position[1]]) && pool_tile(world, [a, b], position[2])?;
+        // 0x422632 against the lot's own size (+0x10), not the arrays'.
+        let pool = !crate::placement::off_lot(world, [position[0], position[1]])
+            && pool_tile(world, [a, b], position[2])?;
         let word = world
             .objects
             .get_mut(&id)

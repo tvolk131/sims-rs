@@ -729,6 +729,34 @@ fn coop_mode_global_19_multi_reason_pause_fixed_globals_and_catalog_build_prices
     assert_eq!(host.lot.world().ticks, ticks_before_pause);
     assert_eq!(r3[0].state_fingerprint, r3[1].state_fingerprint);
 
+    // A sale's deletion (0x87) reaches every peer's interface through
+    // `Lot::take_removed`; a refused sale deletes nothing.
+    let candidates: Vec<u16> = host
+        .lot
+        .world()
+        .objects
+        .iter()
+        .filter(|(_, o)| o.person.is_none() && o.position[0] >= 0)
+        .map(|(&id, _)| id)
+        .collect();
+    let mut sold = None;
+    for object_id in candidates {
+        bob.submit(Command::BuyBuild(BuyBuildEdit::SellObject { object_id }));
+        pump_mesh(&mesh, &mut [&mut host, &mut bob], 4);
+        let reports = step_lockstep_tick(&mesh, &mut host, &mut [&mut bob], true);
+        let removed = host.lot.take_removed();
+        assert_eq!(removed, bob.lot.take_removed());
+        assert_eq!(reports[0].state_fingerprint, reports[1].state_fingerprint);
+        if reports[0].command_results[0].1 == CoopCommandStatus::BuyBuildApplied {
+            assert!(removed.contains(&object_id), "{removed:?}");
+            assert!(!host.lot.world().objects.contains_key(&object_id));
+            sold = Some(object_id);
+            break;
+        }
+        assert!(removed.is_empty());
+    }
+    assert!(sold.is_some(), "an object on the reference house sells");
+
     // 2. Alice enters Build mode while Bob is in Buy -> Global 19 = 1 (Build)!
     //    Also test Build edit fidelity in the SAME batch:
     //    - Unknown wall style (999) is refused cleanly without changing funds/world.

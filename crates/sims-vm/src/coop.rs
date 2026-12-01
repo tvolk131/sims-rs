@@ -464,6 +464,13 @@ pub struct CoopVmContext {
     /// The identity of each dialog that does not stop the game shown now
     /// ([`NonModalPrompts`]).
     pub non_modal_prompts: NonModalPrompts,
+    /// Every object deleted since [`Lot::apply_coop_batch`] last took them,
+    /// in deletion order ([`CoopVmContext::remove_object`]). The batch
+    /// moves the ones its commands and its mode change deleted to the
+    /// lot's [`Lot::take_removed`], before it steps, and drops the step's,
+    /// whose `0x87` reaches the UI through [`Update::ui_effects`]. It is not
+    /// hashed.
+    pub(crate) removals: Vec<u16>,
 }
 
 /// The identity of each dialog that does not stop the game shown in co-op,
@@ -541,6 +548,7 @@ impl CoopVmContext {
             play_mode: false,
             active_player_override: None,
             non_modal_prompts: NonModalPrompts::default(),
+            removals: Vec::new(),
         }
     }
 
@@ -579,6 +587,7 @@ impl CoopVmContext {
     /// Removes a deleted object/Sim from `activity_owners` and clears any
     /// player selection pointing to it.
     pub fn remove_object(&mut self, id: u16) {
+        self.removals.push(id);
         self.activity_owners.remove(&id);
         self.session.apply_script_selection_change(id, None);
     }
@@ -1545,7 +1554,7 @@ impl Lot {
 
         let mut command_results = Vec::with_capacity(batch.commands.len());
         let mut script_changes: BTreeMap<PlayerId, Option<u16>> = BTreeMap::new();
-
+        ctx.removals.clear();
         for item in &batch.commands {
             let stamped = &item.stamped;
             let status = self.execute_single_coop_command(
@@ -1555,6 +1564,9 @@ impl Lot {
                 &mut running_session,
                 &mut script_changes,
             );
+            // A command's deletions (a sale) are kept as it commits, so a
+            // step that fails later loses none of them.
+            self.removed.append(&mut ctx.removals);
             command_results.push((stamped.clone(), status));
         }
 
@@ -1573,6 +1585,8 @@ impl Lot {
             running_session = ctx.session.clone();
             ctx.pending_speed_sync = false;
         }
+        // So are a mode change's (leaving Buy Mode purges what was sold).
+        self.removed.append(&mut ctx.removals);
 
         let mut stepped = false;
         let mut update = None;
@@ -1738,6 +1752,9 @@ impl Lot {
 
         let script_selection_changes: Vec<(PlayerId, Option<u16>)> =
             script_changes.into_iter().collect();
+
+        // The step's deletions reach the UI through `update.ui_effects`.
+        ctx.removals.clear();
 
         // Install `ctx` briefly so `coop_world_hash` includes all `ctx` metadata.
         self.coop = Some(ctx.clone());
@@ -4186,6 +4203,7 @@ mod tests {
         let fast = crate::program::ProgramFast::build(&program, &catalog);
         Lot {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),

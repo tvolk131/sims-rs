@@ -122,6 +122,19 @@ fn time_of_day(hours: i16) -> i16 {
     }
 }
 
+/// The scheduler's cursor (`cSimulator+0x1a8`) as a position in the pass.
+/// The original's is a dword, so deleting object 32767 under it (0x87,
+/// 0x46d329) makes it 32768, past every ID, and the pass then ends at
+/// once (0x46d5a1 `jge 0x46d678`). The port keeps the cursor as a word,
+/// where that 32768 is `i16::MIN`.
+fn scheduler_cursor(world: &World) -> Result<u16, TickError> {
+    match world.scheduler_cursor {
+        i16::MIN => Ok(0x8000),
+        cursor => u16::try_from(cursor)
+            .map_err(|_| TickError::Unsupported(format!("a scheduler cursor of {cursor}"))),
+    }
+}
+
 /// Scheduler flags (the registry word's high half).
 const READY: u16 = 1;
 const IN_PARTIAL: u16 = 2;
@@ -710,9 +723,7 @@ impl Interpreter<'_> {
         if world.scheduler_cursor == 0 {
             world.scheduler_cursor = 1;
         }
-        let start = u16::try_from(world.scheduler_cursor).map_err(|_| {
-            TickError::Unsupported(format!("a scheduler cursor of {}", world.scheduler_cursor))
-        })?;
+        let start = scheduler_cursor(world)?;
         let taken_off = RefCell::new(BTreeMap::new());
         let inline_tick = world.ticks.wrapping_add(u32::from(!partial));
         let inline_panel = player.map(|p| InlineSpecialPanel::new(inline_tick, p));
@@ -839,9 +850,14 @@ impl Interpreter<'_> {
                      the cursor kept; carrying on in the next update is not ported"
                 )));
             }
-            if id == u16::MAX {
+            // 0x46d666 increments the cursor as the tick left it: an
+            // object deleted under the cursor moved it on by one already
+            // (0x87, 0x46d329), so the next ID waits for the next pass.
+            let after = scheduler_cursor(world)?;
+            if after == u16::MAX {
                 break;
             }
+            cursor = after + 1;
         }
         world.scheduler_cursor = 0;
         Ok(!partial)

@@ -7752,6 +7752,8 @@ fn round_29_ui_effect_events_catalog_bones_and_three_passes() {
             interpreter.run_tree(&mut fx.world, LAMP, 4096, 0, &[], 1000),
             Ok(true)
         );
+        // The portrait is drawn from a temporary person, deleted as any
+        // object is (0x4e8fdb), so the interface hears of it (0x87).
         assert_eq!(
             *events.borrow(),
             vec![
@@ -7759,6 +7761,7 @@ fn round_29_ui_effect_events_catalog_bones_and_three_passes() {
                     id: record,
                     highlight: true
                 },
+                UiEffectEvent::Removed { object: 3 },
                 UiEffectEvent::Portrait {
                     guid: WIDGET,
                     highlight: true
@@ -7837,12 +7840,16 @@ fn round_29_ui_effect_events_catalog_bones_and_three_passes() {
             interp2.run_tree(&mut fx2.world, LAMP, 4096, 0, &[], 1000),
             Ok(true)
         );
+        // The temporary person is still made and deleted (0x4e8fdb).
         assert_eq!(
             *events2.borrow(),
-            vec![UiEffectEvent::Button {
-                id: rec2,
-                highlight: true
-            }]
+            vec![
+                UiEffectEvent::Button {
+                    id: rec2,
+                    highlight: true
+                },
+                UiEffectEvent::Removed { object: 3 },
+            ]
         );
     }
 

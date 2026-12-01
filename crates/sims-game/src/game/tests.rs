@@ -28,6 +28,7 @@ fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
             entries: entries.clone(),
             sounds: Vec::new(),
             unchecked: None,
+            target: None,
         }),
     ));
     assert_eq!(game.pointed_person(), Some(target));
@@ -44,6 +45,187 @@ fn pointed_sim_follows_the_pointer_and_stays_lit_for_its_open_menu() {
     assert_eq!(game.pointed_person(), Some(target));
     assert!(game.close_menu());
     assert_eq!(game.pointed_person(), None);
+}
+
+/// Signal 0x87 at the interface (0x4f665a → 0x48e19f): the deletion of an
+/// object or person that an entry of the picker's listing names, as its
+/// caller or target (+4, +8), closes the pie menu, forgets the entry
+/// reached and the listing, and makes the object under the pointer none
+/// (0x48c834 with 0), so the next frame lists anew. A deletion that no
+/// entry names, or a listing with no entries, leaves them.
+#[test]
+fn a_deletion_that_the_pie_menu_names_closes_it() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    let target = game
+        .lot
+        .world()
+        .people
+        .iter()
+        .copied()
+        .find(|&id| id != person)
+        .expect("other starter Sim");
+    let unrelated = u16::MAX;
+    let fallback = vec![menu::Entry {
+        menu: 0,
+        label: "Talk".into(),
+        action: None,
+    }];
+    let removed = |object| vec![UiEffectEvent::Removed { object }];
+
+    // The open menu: its fallback entry is its person's on its object.
+    for gone in [target, person] {
+        game.hud.menu = Some(Menu::new(
+            person,
+            target,
+            fallback.clone(),
+            [400, 200],
+            &game.hud.art,
+            game.view.size,
+        ));
+        game.highlighted = Some(0);
+        game.reached = Some(target);
+        game.keep_ui_effects(removed(unrelated));
+        assert!(game.hud.menu.is_some());
+        assert_eq!((game.highlighted, game.reached), (Some(0), Some(target)));
+        game.keep_ui_effects(removed(gone));
+        assert!(game.hud.menu.is_none(), "{gone}");
+        assert_eq!((game.highlighted, game.reached), (None, None));
+    }
+    assert!(game.take_ui_effects().is_empty());
+
+    // The listing, before a press opens it: an entry's action names its
+    // caller and target, whatever the object listed.
+    let third = 0x7ffe;
+    let action = sims_formats::saved_objects::Interaction {
+        join: 0,
+        uid: 0,
+        caller: person as i16,
+        target: third as i16,
+        icon: 0,
+        table_index: 0,
+        args: [0; 4],
+        priority: 0,
+        action: 0,
+        attenuation: 0.0,
+        flags: 0,
+    };
+    let listing = |entries: Vec<menu::Entry>, fallback_target: Option<u16>| {
+        Some((
+            person,
+            target,
+            Ok(Listing {
+                entries,
+                sounds: Vec::new(),
+                unchecked: None,
+                target: fallback_target,
+            }),
+        ))
+    };
+    let named = vec![menu::Entry {
+        menu: 0,
+        label: "Talk".into(),
+        action: Some(action),
+    }];
+    game.listed = listing(named.clone(), None);
+    game.reached = Some(target);
+    game.keep_ui_effects(removed(target));
+    assert!(
+        game.listed.is_some(),
+        "no entry's action names the object listed"
+    );
+    game.keep_ui_effects(removed(third));
+    assert!(game.listed.is_none());
+    assert_eq!(game.reached, None);
+
+    // The fallback's entries go to the object its orders are queued on
+    // (`menu::target`), which need not be the one listed: the listing, and
+    // the menu it opens, name that one.
+    game.listed = listing(fallback.clone(), Some(third));
+    game.reached = Some(target);
+    game.keep_ui_effects(removed(target));
+    assert!(game.listed.is_some());
+    game.keep_ui_effects(removed(third));
+    assert!(game.listed.is_none());
+    let mut menu = Menu::new(
+        person,
+        target,
+        fallback.clone(),
+        [400, 200],
+        &game.hud.art,
+        game.view.size,
+    );
+    menu.target = third;
+    game.hud.menu = Some(menu);
+    game.keep_ui_effects(removed(target));
+    assert!(game.hud.menu.is_some());
+    game.keep_ui_effects(removed(third));
+    assert!(game.hud.menu.is_none());
+
+    // A listing with nothing to offer names nothing (0x48e1b8).
+    game.listed = listing(Vec::new(), None);
+    game.reached = Some(target);
+    game.keep_ui_effects(removed(target));
+    assert!(game.listed.is_some());
+    assert_eq!(game.reached, Some(target));
+}
+
+/// A deletion outside a lot update (an edit's: here a Buy Mode preview
+/// let go) is a 0x87 too: the lot keeps it (`Lot::take_removed`) and the
+/// next frame hands it to the interface, which closes a pie menu that
+/// names the object. A co-op batch's command deletions go the same way
+/// (`integration::coop` in sims-vm).
+#[test]
+fn a_deletion_by_an_edit_closes_the_pie_menu_that_names_it() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let person = game.lot.world().selected().expect("selected starter Sim");
+    game.set_mode(Mode::Buy);
+    let funds = sims_vm::available_funds(game.lot.world());
+    let guid = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        game.lot
+            .world()
+            .objects
+            .values()
+            .find(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price <= 0 || item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .expect("an affordable single-tile catalog object on the open-pack lot")
+    };
+    let cursor = game
+        .lot
+        .buy_start(guid, 1, 0)
+        .expect("buy start")
+        .expect("a preview");
+    assert!(game.lot.take_removed().is_empty());
+    game.hud.menu = Some(Menu::new(
+        person,
+        cursor.held,
+        vec![menu::Entry {
+            menu: 0,
+            label: "Talk".into(),
+            action: None,
+        }],
+        [400, 200],
+        &game.hud.art,
+        game.view.size,
+    ));
+    game.render();
+    assert!(game.hud.menu.is_some());
+    game.lot.buy_cancel(&cursor).expect("buy cancel");
+    assert!(!game.lot.world().objects.contains_key(&cursor.held));
+    game.render();
+    assert!(game.hud.menu.is_none());
+    assert!(game.lot.take_removed().is_empty(), "the frame took them");
 }
 
 #[test]
@@ -1869,6 +2051,7 @@ fn render_internal_redraw_reuses_pre_tick_meters_without_resampling() {
                     }],
                     sounds: Vec::new(),
                     unchecked: None,
+                    target: None,
                 }),
             ));
             assert_eq!(game.pointed(), Some(other));
