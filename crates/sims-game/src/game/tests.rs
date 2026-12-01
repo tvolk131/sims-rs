@@ -15329,3 +15329,76 @@ fn event_icon_press_coop_submission_and_auto_save_fences() {
     host.stopped = Some("test stop".into());
     assert!(!host.can_auto_save());
 }
+
+#[test]
+fn interface_effects_controls_modal_dialog_fade_and_snaps_in_flight() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    game.clock_us = 100_000;
+    game.hud.set_clock_us(game.clock_us);
+    let _ = game.render();
+
+    // Default (`interface_effects = true`): opening a modal notice fades in
+    // over 250 ms (`0x439f5a`, `0x4f6a09`, `0x4f6b2a`).
+    assert!(game.options().graphics.interface_effects);
+    game.show_notice("Fade Test", "Fading in.");
+    assert_eq!(game.dialog_fade().alpha(100), 0);
+    assert!(game.dialog_fade().is_animating(100));
+    assert!(game.ui_animating());
+
+    // Toggling Interface Effects off mid-fade snaps the open modal opaque.
+    game.hud.controls.options.graphics.interface_effects = false;
+    game.hud.snap_interface_effects();
+    assert_eq!(game.dialog_fade().alpha(100), 255);
+    assert!(!game.dialog_fade().is_animating(100));
+    assert!(!game.ui_animating());
+
+    // Dismiss and open a fresh modal with Interface Effects off: starts opaque
+    // immediately without running a 250 ms ramp.
+    let _ = game.dialog_submit();
+    game.clock_us = 500_000;
+    game.hud.set_clock_us(game.clock_us);
+    game.show_notice("Instant Test", "No fade.");
+    assert_eq!(game.dialog_fade().alpha(500), 255);
+    assert!(!game.dialog_fade().is_animating(500));
+    assert!(!game.ui_animating());
+}
+
+#[test]
+fn edit_bio_wheel_scrolls_long_biography_without_closing() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
+    game.resize([800, 600]);
+    let _ = game.render();
+    let sim = game
+        .lot
+        .world()
+        .objects
+        .values()
+        .find(|o| o.person.is_some())
+        .expect("a person on the open-pack lot")
+        .id;
+    let _ = game.open_edit_bio(sim);
+    assert!(game.edit_bio_dialog().is_some());
+    let long_bio: String = (1..=45)
+        .map(|i| format!("Row {i:02} life story\n"))
+        .collect();
+    assert!(game.dialog_paste(Some(&long_bio)));
+    let before = {
+        let (_, editor) = game.edit_bio_dialog().expect("edit bio open");
+        let art = game.edit_bio_art.as_ref().expect("edit bio art");
+        assert!(editor.has_scrollbar(game.view.size, art));
+        editor.scroll_row(game.view.size, art)
+    };
+    assert!(before > 0);
+    assert!(game.edit_bio_wheel(1.0), "wheel up should scroll up");
+    let after_up = {
+        let (_, editor) = game.edit_bio_dialog().expect("edit bio still open");
+        let art = game.edit_bio_art.as_ref().expect("edit bio art");
+        editor.scroll_row(game.view.size, art)
+    };
+    assert!(after_up < before);
+    assert!(game.edit_bio_wheel(-1.0), "wheel down should scroll down");
+    assert!(game.edit_bio_dialog().is_some());
+}

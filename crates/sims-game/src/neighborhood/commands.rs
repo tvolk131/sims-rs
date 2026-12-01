@@ -332,7 +332,9 @@ impl NeighborhoodShell {
             state,
             layout,
         });
-        if self.clock_us > 0 {
+        // `0x439f5a`, `0x4f6a09`, `0x4f6b2a`: `GetInterfaceEffects()` off
+        // skips the 250 ms modal fade-in and displays immediately opaque.
+        if self.clock_us > 0 && self.options_state.graphics.interface_effects {
             let now_ms = (self.clock_us / 1_000) as u32;
             self.dialog_fade = DialogFadeState::hidden();
             self.dialog_fade

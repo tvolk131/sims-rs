@@ -21,6 +21,12 @@ pub fn options_path(saves: &Path) -> PathBuf {
     userdata_dir(saves).join("Options.iff")
 }
 
+/// Where exported HTML household and neighborhood web pages are written when
+/// **Export HTML** (`opt+5`) is enabled: `<saves file name>.userdata/Web Pages`.
+pub fn web_pages_dir(saves: &Path) -> PathBuf {
+    userdata_dir(saves).join("Web Pages")
+}
+
 /// The Options file to load: [`options_path`] once it exists, else the
 /// `<saves stem>.options.iff` an older build saved, else None. Saving
 /// always writes [`options_path`], so the old file is only ever read, and
@@ -70,6 +76,14 @@ mod tests {
         let backup = options_path(&dir.join("slot.backup"));
         assert_eq!(redb, dir.join("slot.redb.userdata/Options.iff"));
         assert_eq!(backup, dir.join("slot.backup.userdata/Options.iff"));
+        assert_eq!(
+            web_pages_dir(&dir.join("slot.redb")),
+            dir.join("slot.redb.userdata/Web Pages")
+        );
+        assert_eq!(
+            web_pages_dir(&dir.join("slot.backup")),
+            dir.join("slot.backup.userdata/Web Pages")
+        );
         assert_eq!(
             legacy_sibling(&dir.join("slot.redb"), "options.iff"),
             legacy_sibling(&dir.join("slot.backup"), "options.iff"),

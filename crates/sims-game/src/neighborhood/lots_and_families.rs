@@ -519,6 +519,7 @@ impl NeighborhoodShell {
         )
         .map_err(|e| e.to_string())?;
         self.refresh_from_store()?;
+        self.export_html_after_evict(report.family);
         Ok(report)
     }
 
