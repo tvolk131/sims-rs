@@ -38,6 +38,14 @@ const MAX_CACHED_FILES: usize = 96;
 
 static NEXT_ASSETS_ID: AtomicU64 = AtomicU64::new(1);
 
+/// One decoded headline sprite frame from `GameData/Sprites.iff` (`0x4c8e0d`).
+#[derive(Debug, Clone)]
+pub struct HeadlineSprite {
+    pub image: Image,
+    /// Legacy `SPR#` frame horizontal origin (`left` from `0x4c19b1`); `0` for `SPR2`.
+    pub left: i32,
+}
+
 /// One sprite of an object's draw group, ready to place.
 #[derive(Debug, Clone)]
 pub struct Part {
@@ -47,6 +55,14 @@ pub struct Part {
     /// The sprite's left edge and bottom, relative to the object's anchor.
     pub offset: [i32; 2],
     pub flip: bool,
+    /// DGRP sprite flag bit 2 (`0x04`): drawn at full light (`0x4b44d7(1)` in
+    /// `0x4c1b30` / `0x4c72c9` -> `0x4b4499` returns `1.0f`), bypassing room
+    /// shading and the night cap unless overridden by pointer/blocked palettes.
+    pub luminous: bool,
+    /// True when decoded from a legacy `SPR#` fallback without a depth
+    /// companion (`0x4c7213` -> `0x4c27c6`): drawn color-only without testing
+    /// or modifying the canvas depth buffer.
+    pub legacy_no_depth: bool,
     /// The sprite's place in the world relative to the object: x and y
     /// in sixteenths of a tile in the object's own frame (before its
     /// facing turns it), and z up in height units (2 << zoom pixels). z
@@ -112,12 +128,14 @@ impl Definition {
     }
 }
 
-/// Install-level static lot art (`floors.iff`, `walls.iff`, `lightMap.dat`)
-/// that depends only on [`Install`] and can be loaded in parallel with
-/// [`Index`]/[`Catalog`] construction before assembling [`Assets`].
+/// Install-level static lot art (`floors.iff`, `walls.iff`, `Sprites.iff`,
+/// `lightMap.dat`) that depends only on [`Install`] and can be loaded in
+/// parallel with [`Index`]/[`Catalog`] construction before assembling
+/// [`Assets`].
 pub struct BaseAssets {
     floors: Iff,
     walls: Iff,
+    sprites: Option<Iff>,
     pools: Option<Pools>,
 }
 
@@ -129,9 +147,15 @@ impl BaseAssets {
                 std::fs::read(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
             Ok(Iff::parse(bytes)?)
         };
+        let sprites = install
+            .file("GameData/Sprites.iff")
+            .ok()
+            .and_then(|path| std::fs::read(&path).ok())
+            .and_then(|bytes| Iff::parse(bytes).ok());
         Ok(Self {
             floors: read("GameData/floors.iff")?,
             walls: read("GameData/walls.iff")?,
+            sprites,
             pools: read_pools(install),
         })
     }
@@ -195,12 +219,16 @@ pub struct Assets {
     pool: Arc<ArchivePool>,
     floors: Iff,
     walls: Iff,
+    sprites: Option<Iff>,
     floor_plugins: BTreeMap<u16, SurfacePlugin>,
     wall_plugins: BTreeMap<u16, SurfacePlugin>,
     files: BTreeMap<usize, CachedFile>,
     file_use_clock: u64,
     floor_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
     wall_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
+    sprite_palettes: BTreeMap<u16, Option<Arc<Palette>>>,
+    headline_sprites: BTreeMap<(u16, usize), Option<HeadlineSprite>>,
+    headline_pictures: BTreeMap<(u32, Zoom), Image>,
     gray_palette: Palette,
     definitions: BTreeMap<u32, Option<Definition>>,
     floor_images: BTreeMap<(u16, usize), Option<CachedImage>>,
@@ -268,6 +296,7 @@ impl Assets {
             id: NEXT_ASSETS_ID.fetch_add(1, Ordering::Relaxed),
             floors: base.floors,
             walls: base.walls,
+            sprites: base.sprites,
             floor_plugins,
             wall_plugins,
             index,
@@ -277,6 +306,9 @@ impl Assets {
             file_use_clock: 0,
             floor_palettes: BTreeMap::new(),
             wall_palettes: BTreeMap::new(),
+            sprite_palettes: BTreeMap::new(),
+            headline_sprites: BTreeMap::new(),
+            headline_pictures: BTreeMap::new(),
             gray_palette: Palette(vec![[255, 255, 255]; 256]),
             definitions: BTreeMap::new(),
             floor_images: BTreeMap::new(),
@@ -324,6 +356,167 @@ impl Assets {
     /// Plug-in wall patterns (`.wll`) indexed by catalog key.
     pub fn wall_plugins(&self) -> &BTreeMap<u16, SurfacePlugin> {
         &self.wall_plugins
+    }
+
+    /// Replaces the loaded headline sprite archive and clears decoded headline
+    /// sprites, for synthetic tests.
+    #[doc(hidden)]
+    pub fn set_headline_sprites(&mut self, iff: Iff) {
+        self.sprites = Some(iff);
+        self.sprite_palettes.clear();
+        self.headline_sprites.clear();
+    }
+
+    /// Inserts a synthetic kind-7 headline picture for `(guid, zoom)`, for tests.
+    #[doc(hidden)]
+    pub fn set_headline_picture(&mut self, guid: u32, zoom: Zoom, image: Image) {
+        self.headline_pictures.insert((guid, zoom), image);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_for_tests() -> Self {
+        let mut empty = vec![0u8; 64];
+        empty[..13].copy_from_slice(b"IFF FILE 2.5:");
+        let floors = Iff::parse(empty.clone()).expect("empty iff");
+        let walls = Iff::parse(empty).expect("empty iff");
+        let index = Index {
+            root: std::path::PathBuf::new(),
+            mounts: Vec::new(),
+            resources: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let catalog = Catalog {
+            global: 0,
+            objects: Vec::new(),
+            by_guid: BTreeMap::new(),
+            semi_globals: BTreeMap::new(),
+            diagnostics: Vec::new(),
+        };
+        let base = BaseAssets {
+            floors,
+            walls,
+            sprites: None,
+            pools: None,
+        };
+        Self::from_base(
+            base,
+            BTreeMap::new(),
+            BTreeMap::new(),
+            Arc::new(index),
+            Arc::new(catalog),
+            Arc::new(ArchivePool::new()),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_test_object(
+        &mut self,
+        guid: u32,
+        group: u16,
+        direction: u32,
+        zoom: Zoom,
+        parts: Vec<Part>,
+    ) {
+        let resource = self.definitions.len() + 1;
+        self.definitions.insert(
+            guid,
+            Some(Definition {
+                resource,
+                graphic: group,
+                graphics: 1,
+                kind: 4,
+                dynamic_base: 0,
+                wall_style: 0,
+                wall_shape: 0,
+                slots: Vec::new(),
+                shadow: None,
+                shadow_strength: 0,
+                master_word_69: 0,
+                animated: false,
+            }),
+        );
+        let spans = parts
+            .iter()
+            .map(|p| RowSpans::for_sprite(&p.image))
+            .collect();
+        self.groups.insert(
+            (resource, group, direction, zoom.index()),
+            CachedGroup { parts, spans },
+        );
+    }
+
+    /// One frame of a headline sprite from the headline sprite archive
+    /// (`[0x6f0c08]`, `0x4c8e0d`: `SPR#` first, then `SPR2`), decoded on first
+    /// use and cached. Preserves legacy `SPR#` `left` origin and `SPR2` depth.
+    pub fn headline_sprite(&mut self, id: u16, frame: usize) -> Option<&HeadlineSprite> {
+        let key = (id, frame);
+        if !self.headline_sprites.contains_key(&key) {
+            let decoded = self.sprites.as_ref().and_then(|iff| {
+                let (decoded, left) = if let Some(chunk) = iff.get(b"SPR#", id) {
+                    let data = iff.data(chunk);
+                    let set = LegacySpriteSet::parse(data).ok()?;
+                    let left = legacy_spr_frame_left(data, &set, frame)?;
+                    let palt_id = set.palette_id()?;
+                    let palette = cached_iff_palette(iff, palt_id, &mut self.sprite_palettes)?;
+                    let decoded = set.decode_with_palette(data, frame, &palette).ok()?;
+                    (decoded, left)
+                } else {
+                    let chunk = iff.get(b"SPR2", id)?;
+                    let decoded = decode_spr2_with_cache(
+                        iff.data(chunk),
+                        frame,
+                        iff,
+                        &mut self.sprite_palettes,
+                    )?;
+                    (decoded, 0)
+                };
+                if decoded.width == 0 || decoded.height == 0 {
+                    return None;
+                }
+                Some(HeadlineSprite {
+                    image: Image::from(decoded),
+                    left,
+                })
+            });
+            self.headline_sprites.insert(key, decoded);
+        }
+        self.headline_sprites.get(&key).and_then(Option::as_ref)
+    }
+
+    /// Kind-7 headline picture (`0x4381ff..0x438397`) for catalog `guid` at
+    /// `zoom`: person portrait `BMP_` `2005`/`2006` (`0x4e915d`, with fallback
+    /// resizing from other character portrait bitmaps) or object headline bitmap
+    /// `BMP_` `(catalog_id + 2000)` / `(catalog_id + 4000)` (`0x4cc3b9`, with
+    /// fallback from the catalog thumbnail `BMP_` or lead `DGRP` preserving
+    /// color-key transparency). Caches resolved pictures only so transient
+    /// misses can recover once assets appear.
+    pub fn headline_picture(&mut self, guid: u32, zoom: Zoom) -> Option<&Image> {
+        if zoom == Zoom::Far {
+            return None;
+        }
+        let key = (guid, zoom);
+        if !self.headline_pictures.contains_key(&key) {
+            let decoded = self
+                .catalog
+                .object(guid)
+                .map(|e| (e.resource, e.chunk, e.kind))
+                .and_then(|(resource, chunk, kind)| {
+                    if let Some(iff) = self.file(resource)
+                        && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom)
+                    {
+                        return Some(img);
+                    }
+                    // Evict the cached IFF once and re-read from disk so a newly
+                    // written BMP_ chunk recovers immediately.
+                    self.files.remove(&resource);
+                    let iff = self.file(resource)?;
+                    headline_picture_from_iff(iff, chunk, kind, zoom)
+                });
+            if let Some(img) = decoded {
+                self.headline_pictures.insert(key, img);
+            }
+        }
+        self.headline_pictures.get(&key)
     }
 
     /// Built-in floor pattern IDs present in `GameData/floors.iff` (`1..=29`).
@@ -1197,6 +1390,259 @@ fn decode_spr2_with_cache(
     SpriteFrame::decode(frame, &palette).ok()
 }
 
+/// OBJD word indices used for kind-7 headline picture resolution and fallback
+/// (`0x4cc3b9..0x4cc509`).
+const BASE_GRAPHIC: usize = 3;
+const GRAPHICS_COUNT: usize = 4;
+const CATALOG_STRINGS: usize = 0x52 / 2;
+const DEFAULT_DIRECTION: usize = 0x7a / 2;
+
+/// Reads a legacy `SPR#` frame's signed horizontal `left` origin (`0x4c19b1`).
+fn legacy_spr_frame_left(data: &[u8], set: &LegacySpriteSet, frame: usize) -> Option<i32> {
+    let raw_version = u32::from_le_bytes(data.get(0..4)?.try_into().ok()?);
+    let big_endian = !matches!(raw_version, 502..=505);
+    let range = set.frames.get(frame)?;
+    let left_bytes: [u8; 2] = data
+        .get(range.start + 2..range.start + 4)?
+        .try_into()
+        .ok()?;
+    Some(i32::from(if big_endian {
+        i16::from_be_bytes(left_bytes)
+    } else {
+        i16::from_le_bytes(left_bytes)
+    }))
+}
+
+/// Decodes a `BMP_` chunk and quantizes every pixel through 1.91's 16-bit
+/// RGB565 surface format (`0x4ded4a` -> `0x4df072..0x4df109`).
+fn decode_bmp_565(iff: &Iff, bmp_id: u16) -> Option<Image> {
+    let chunk = iff.get(b"BMP_", bmp_id)?;
+    let mut bmp = sims_formats::bitmap::bmp(iff.data(chunk)).ok()?;
+    if bmp.width == 0 || bmp.height == 0 {
+        return None;
+    }
+    for px in bmp.rgba.as_chunks_mut::<4>().0 {
+        let q = crate::canvas::quantize565([px[0], px[1], px[2]]);
+        px[0] = q[0];
+        px[1] = q[1];
+        px[2] = q[2];
+    }
+    Some(Image {
+        width: bmp.width as usize,
+        height: bmp.height as usize,
+        rgba: bmp.rgba,
+        depth: None,
+    })
+}
+
+/// Nearest-neighbor resizes a square or rectangular RGBA source region
+/// `(src_w, src_h)` into `target x target`, preserving alpha and RGB565 values.
+fn resize_rgba_square(
+    src: &[u8],
+    src_stride: usize,
+    src_w: usize,
+    src_h: usize,
+    target: usize,
+) -> Image {
+    let mut rgba = vec![0u8; target * target * 4];
+    for y in 0..target {
+        let sy = (y * src_h) / target;
+        for x in 0..target {
+            let sx = (x * src_w) / target;
+            let s = (sy * src_stride + sx) * 4;
+            let d = (y * target + x) * 4;
+            let a = src[s + 3];
+            if a != 0 {
+                let q = crate::canvas::quantize565([src[s], src[s + 1], src[s + 2]]);
+                rgba[d..d + 4].copy_from_slice(&[q[0], q[1], q[2], a]);
+            }
+        }
+    }
+    Image {
+        width: target,
+        height: target,
+        rgba,
+        depth: None,
+    }
+}
+
+/// Renders an object's lead `DGRP` into a square `target x target` RGBA image
+/// with transparent background (`alpha = 0`) for kind-7 headline fallback when
+/// pre-baked `BMP_` chunks are absent (`0x4cc478..0x4cc509`).
+fn render_dgrp_headline_fallback(
+    iff: &Iff,
+    group: u16,
+    default_dir: i16,
+    zoom: Zoom,
+    target: usize,
+) -> Option<Image> {
+    let chunk = iff.get(b"DGRP", group)?;
+    let dgrp = DrawGroup::parse(iff.data(chunk)).ok()?;
+    // Matches `scene::view_direction` at camera rotation 0: facing 0->1, 2->4, 4->16, 6->64.
+    let preferred_dir = 1u32 << (default_dir.rem_euclid(8) as u32);
+    let zoom_level = zoom.level();
+    let view = dgrp
+        .views
+        .iter()
+        .find(|v| v.direction == preferred_dir && v.zoom == zoom_level)
+        .or_else(|| dgrp.views.iter().find(|v| v.zoom == zoom_level))
+        .or_else(|| dgrp.views.first())?;
+    let mut palettes = BTreeMap::new();
+    let parts = load_group_cached(iff, group, view.direction, view.zoom, &mut palettes);
+    if parts.is_empty() {
+        return None;
+    }
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for part in &parts {
+        let (Ok(w), Ok(h)) = (
+            i32::try_from(part.image.width),
+            i32::try_from(part.image.height),
+        ) else {
+            continue;
+        };
+        let x0 = part.offset[0];
+        let y0 = part.offset[1].saturating_sub(h);
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x0.saturating_add(w));
+        max_y = max_y.max(y0.saturating_add(h));
+    }
+    let bw = usize::try_from(max_x.saturating_sub(min_x)).ok()?;
+    let bh = usize::try_from(max_y.saturating_sub(min_y)).ok()?;
+    if bw == 0 || bh == 0 || bw > 1024 || bh > 1024 {
+        return None;
+    }
+    let side = bw.max(bh);
+    let pad_x = (side - bw) / 2;
+    let pad_y = (side - bh) / 2;
+    let mut canvas = vec![0u8; side * side * 4];
+    let mut any_opaque = false;
+    for part in &parts {
+        let h = i32::try_from(part.image.height).ok()?;
+        let x0 = (part.offset[0] - min_x) as usize + pad_x;
+        let y0 = (part.offset[1] - h - min_y) as usize + pad_y;
+        for py in 0..part.image.height {
+            for px in 0..part.image.width {
+                let sx = if part.flip {
+                    part.image.width - 1 - px
+                } else {
+                    px
+                };
+                let src = (py * part.image.width + sx) * 4;
+                if part.image.rgba[src + 3] < crate::canvas::FAINT {
+                    continue;
+                }
+                let dst = ((y0 + py) * side + (x0 + px)) * 4;
+                let q = crate::canvas::quantize565([
+                    part.image.rgba[src],
+                    part.image.rgba[src + 1],
+                    part.image.rgba[src + 2],
+                ]);
+                canvas[dst..dst + 4].copy_from_slice(&[q[0], q[1], q[2], 255]);
+                any_opaque = true;
+            }
+        }
+    }
+    if !any_opaque {
+        return None;
+    }
+    Some(resize_rgba_square(&canvas, side, side, side, target))
+}
+
+/// Decodes a kind-7 headline picture (`0x4381ff..0x438397`) from `iff`,
+/// quantized to 16-bit RGB565 (`0x4ded4a`):
+/// - Person (`kind == 2`, `0x4e915d`): `BMP_` `2005` (Medium) / `2006` (Near),
+///   falling back to the alternate headline portrait or `BMP_` `2004`/`2002`/`2001`/`2000`
+///   resized to `16×16` / `32×32`.
+/// - Object (`kind != 2`, `0x4cc3b9`): lead definition's `CATALOG_STRINGS` word
+///   plus `2000` (Medium) / `4000` (Near), falling back to the catalog thumbnail
+///   `BMP_ catalog_id` (keying its `(0, 0)` background color transparent, `0x4e5d3b`)
+///   or rendering the lead `DGRP` onto a transparent canvas.
+fn headline_picture_from_iff(iff: &Iff, chunk_id: u16, kind: u16, zoom: Zoom) -> Option<Image> {
+    let target = match zoom {
+        Zoom::Medium => 16usize,
+        Zoom::Near => 32usize,
+        Zoom::Far => return None,
+    };
+    if kind == 2 {
+        let primary = if zoom == Zoom::Medium { 2005 } else { 2006 };
+        if let Some(img) = decode_bmp_565(iff, primary) {
+            return Some(img);
+        }
+        let alternate = if zoom == Zoom::Medium { 2006 } else { 2005 };
+        for fallback_id in [alternate, 2004, 2002, 2001, 2000] {
+            if let Some(img) = decode_bmp_565(iff, fallback_id) {
+                // Multi-cell character portrait strips pack square cells side-by-side.
+                let cell_w = if img.width > img.height && img.width.is_multiple_of(img.height) {
+                    img.height
+                } else {
+                    img.width
+                };
+                return Some(resize_rgba_square(
+                    &img.rgba, img.width, cell_w, img.height, target,
+                ));
+            }
+        }
+        return None;
+    }
+
+    let objd = iff.get(b"OBJD", chunk_id)?;
+    let data = iff.data(objd);
+    let word = |d: &[u8], n: usize| {
+        d.get(n * 2..n * 2 + 2)
+            .map_or(0, |b| i16::from_le_bytes([b[0], b[1]]))
+    };
+    let group = word(data, GROUP);
+    let lead_data = if group == 0 {
+        data
+    } else {
+        let order = iff.resource_order(b"OBJD").ok()?;
+        let lead = order.into_iter().find(|c| {
+            let d = iff.data(c);
+            word(d, GROUP) == group && word(d, GROUP_PLACE) == -1
+        })?;
+        iff.data(lead)
+    };
+    let catalog_id = word(lead_data, CATALOG_STRINGS);
+    let offset = if zoom == Zoom::Medium { 2000 } else { 4000 };
+    if let Ok(bmp_id) = u16::try_from(i32::from(catalog_id) + offset)
+        && let Some(img) = decode_bmp_565(iff, bmp_id)
+    {
+        return Some(img);
+    }
+    // Fallback 1: catalog thumbnail `BMP_ catalog_id` (left half if two-cell strip),
+    // keying out the `(0, 0)` corner color (`0x4e5d3b`) so the balloon backdrop shows.
+    if let Ok(cat_bmp_id) = u16::try_from(catalog_id)
+        && let Some(mut img) = decode_bmp_565(iff, cat_bmp_id)
+    {
+        let key_rgb = [img.rgba[0], img.rgba[1], img.rgba[2]];
+        for px in img.rgba.as_chunks_mut::<4>().0 {
+            if px[0] == key_rgb[0] && px[1] == key_rgb[1] && px[2] == key_rgb[2] {
+                px[3] = 0;
+            }
+        }
+        let cell_w = if img.width == img.height * 2 {
+            img.height
+        } else {
+            img.width
+        };
+        return Some(resize_rgba_square(
+            &img.rgba, img.width, cell_w, img.height, target,
+        ));
+    }
+    // Fallback 2: render the lead definition's base DGRP onto a transparent canvas.
+    let base_graphic = u16::try_from(word(lead_data, BASE_GRAPHIC)).ok()?;
+    let graphics_count = word(lead_data, GRAPHICS_COUNT);
+    if graphics_count > 0 {
+        let default_dir = word(lead_data, DEFAULT_DIRECTION);
+        return render_dgrp_headline_fallback(iff, base_graphic, default_dir, zoom, target);
+    }
+    None
+}
+
 fn load_group_cached(
     iff: &Iff,
     group: u16,
@@ -1222,26 +1668,31 @@ fn load_group_cached(
         let Ok(id) = u16::try_from(s.id) else {
             continue;
         };
-        let Some(chunk) = iff.get(b"SPR2", id) else {
-            continue;
-        };
-        let data = iff.data(chunk);
-        let Ok(set) = SpriteSet::parse(data) else {
-            continue;
-        };
-        let Some(range) = set.frames.get(s.frame as usize) else {
-            continue;
-        };
-        let Some(frame_bytes) = data.get(range.clone()) else {
-            continue;
-        };
-        let Some(palt_id) = spr2_palette_id(&set, frame_bytes) else {
-            continue;
-        };
-        let Some(palette) = cached_iff_palette(iff, palt_id, palettes) else {
-            continue;
-        };
-        let Ok(frame) = SpriteFrame::decode(frame_bytes, &palette) else {
+        let (frame, left, legacy_no_depth) = if let Some(chunk) = iff.get(b"SPR2", id) {
+            let Some(f) = decode_spr2_with_cache(iff.data(chunk), s.frame as usize, iff, palettes)
+            else {
+                continue;
+            };
+            (f, 0, false)
+        } else if let Some(chunk) = iff.get(b"SPR#", id) {
+            let data = iff.data(chunk);
+            let Ok(set) = LegacySpriteSet::parse(data) else {
+                continue;
+            };
+            let Some(left) = legacy_spr_frame_left(data, &set, s.frame as usize) else {
+                continue;
+            };
+            let Some(palt_id) = set.palette_id() else {
+                continue;
+            };
+            let Some(palette) = cached_iff_palette(iff, palt_id, palettes) else {
+                continue;
+            };
+            let Ok(f) = set.decode_with_palette(data, s.frame as usize, &palette) else {
+                continue;
+            };
+            (f, left, true)
+        } else {
             continue;
         };
         if frame.width == 0 || frame.height == 0 {
@@ -1249,8 +1700,10 @@ fn load_group_cached(
         }
         let image = Image::from(frame);
         parts.push(Part {
-            offset: [s.x, s.y],
+            offset: [s.x.saturating_add(left), s.y],
             flip: s.flags & 1 != 0,
+            luminous: s.flags & 4 != 0,
+            legacy_no_depth,
             object: s.object,
             sprite: id,
             image,
@@ -1260,7 +1713,7 @@ fn load_group_cached(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An IFF holding an OBJD per word list, each set at the given words.
@@ -1316,5 +1769,433 @@ mod tests {
         assert_eq!(master_word(&iff, &word(alone), LIT_AT_BRIGHTEST), 7);
         // A tile whose group has no master reads 0.
         assert_eq!(master_word(&iff, &word(orphan), LIT_AT_BRIGHTEST), 0);
+    }
+
+    fn iff_header() -> Vec<u8> {
+        let mut bytes = vec![0u8; 64];
+        bytes[..13].copy_from_slice(b"IFF FILE 2.5:");
+        bytes
+    }
+
+    fn add_iff_chunk(bytes: &mut Vec<u8>, tag: &[u8; 4], id: u16, data: &[u8]) {
+        bytes.extend(tag);
+        bytes.extend(((76 + data.len()) as u32).to_be_bytes());
+        bytes.extend(id.to_be_bytes());
+        bytes.extend(0u16.to_be_bytes());
+        bytes.extend([0; 64]);
+        bytes.extend(data);
+    }
+
+    fn synthetic_palt(colors: &[[u8; 3]]) -> Vec<u8> {
+        let mut data = vec![0u8; 4];
+        data.extend((colors.len() as u32).to_le_bytes());
+        data.extend([0u8; 8]);
+        for rgb in colors {
+            data.extend(rgb);
+        }
+        data
+    }
+
+    fn synthetic_spr2_1x1(color_index: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(1u16.to_le_bytes());
+        frame.extend(7u32.to_le_bytes());
+        frame.extend([0u8; 8]);
+        frame.extend(6u16.to_le_bytes());
+        frame.extend(0x2001u16.to_le_bytes());
+        frame.extend([0u8, color_index]);
+        frame.extend(0xA000u16.to_le_bytes());
+
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// Encodes a big-endian SPR# v502 chunk with one solid 2x2 frame per palette
+    /// index at horizontal offset `left` (`right = left + 2`).
+    pub(crate) fn synthetic_spr_legacy_with_left(
+        palette_id: u32,
+        left: i16,
+        frame_colors: &[u8],
+    ) -> Vec<u8> {
+        let mut frames = Vec::with_capacity(frame_colors.len());
+        let right = left + 2;
+        for &color in frame_colors {
+            let mut f = Vec::new();
+            // top=0, left, bottom=2, right, pad=0
+            for v in [0i16, left, 2, right, 0] {
+                f.extend(v.to_be_bytes());
+            }
+            for _ in 0..2 {
+                // row op 4, length 6 bytes; fill op 2, count 2, color index, pad 0
+                f.extend([4, 6, 2, 2, color, 0]);
+            }
+            f.extend([5, 0]);
+            frames.push(f);
+        }
+        let header_len = 12 + frames.len() * 4;
+        let mut out = Vec::new();
+        out.extend(502u32.to_be_bytes());
+        out.extend((frames.len() as u32).to_be_bytes());
+        out.extend(palette_id.to_be_bytes());
+        let mut offset = header_len as u32;
+        for f in &frames {
+            out.extend(offset.to_be_bytes());
+            offset += f.len() as u32;
+        }
+        for f in frames {
+            out.extend(f);
+        }
+        out
+    }
+
+    /// Encodes a big-endian SPR# v502 chunk with one solid 2x2 frame per palette index.
+    pub(crate) fn synthetic_spr_legacy(palette_id: u32, frame_colors: &[u8]) -> Vec<u8> {
+        synthetic_spr_legacy_with_left(palette_id, 0, frame_colors)
+    }
+
+    /// Encodes an SPR2 v1000 chunk with a single 2x1 frame where pixel 0 has
+    /// `(z0, c0)` and pixel 1 has `(z1, c1)` (allowing per-pixel depth testing
+    /// on the same scanline).
+    pub(crate) fn synthetic_spr2_two_depth_row(z0: u8, c0: u8, z1: u8, c1: u8) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend(2u16.to_le_bytes()); // width = 2
+        frame.extend(1u16.to_le_bytes()); // height = 1
+        frame.extend(7u32.to_le_bytes()); // flags: color + z + alpha
+        frame.extend([0u8; 8]); // palette/transparent/y/x
+        // Row command: opcode 0 (pixel row), byte count 8 (2 header + 2 op + 4 pixel bytes)
+        frame.extend(8u16.to_le_bytes());
+        // Pixel run command: opcode 1 (0x2000 | count=2), 2 bytes/pixel = (z, color)
+        frame.extend(0x2002u16.to_le_bytes());
+        frame.extend([z0, c0, z1, c1]);
+        frame.extend(0xA000u16.to_le_bytes()); // end
+
+        let mut spr2 = Vec::new();
+        for v in [1000u32, 1, 1, 16] {
+            spr2.extend(v.to_le_bytes());
+        }
+        spr2.extend(frame);
+        spr2
+    }
+
+    /// Encodes a minimal valid uncompressed 24-bit bottom-up BMP of `w x h`
+    /// filled with `rgb`.
+    fn synthetic_bmp_24bit(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let row_bytes = (w as usize * 3 + 3) & !3;
+        let pixel_bytes = row_bytes * h as usize;
+        let file_size = 54 + pixel_bytes;
+        let mut out = Vec::with_capacity(file_size);
+        out.extend(b"BM");
+        out.extend((file_size as u32).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend(54u32.to_le_bytes());
+        out.extend(40u32.to_le_bytes());
+        out.extend((w as i32).to_le_bytes());
+        out.extend((h as i32).to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(24u16.to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend((pixel_bytes as u32).to_le_bytes());
+        out.extend([0u8; 16]);
+        for _ in 0..h {
+            for _ in 0..w {
+                out.extend([rgb[2], rgb[1], rgb[0]]);
+            }
+            out.resize(out.len() + (row_bytes - w as usize * 3), 0);
+        }
+        out
+    }
+
+    pub(crate) fn synthetic_sprites_iff(palette: &[[u8; 3]], sprites: &[(u16, &[u8])]) -> Iff {
+        let mut bytes = iff_header();
+        add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(palette));
+        for &(id, colors) in sprites {
+            add_iff_chunk(&mut bytes, b"SPR#", id, &synthetic_spr_legacy(1, colors));
+        }
+        Iff::parse(bytes).expect("synthetic Sprites.iff")
+    }
+
+    pub(crate) fn synthetic_sprites_iff_custom(
+        palette: &[[u8; 3]],
+        chunks: &[(&[u8; 4], u16, Vec<u8>)],
+    ) -> Iff {
+        let mut bytes = iff_header();
+        add_iff_chunk(&mut bytes, b"PALT", 1, &synthetic_palt(palette));
+        for (tag, id, data) in chunks {
+            add_iff_chunk(&mut bytes, tag, *id, data);
+        }
+        Iff::parse(bytes).expect("synthetic custom Sprites.iff")
+    }
+
+    #[test]
+    fn dgrp_luminous_flag_sets_part_luminous_for_both_spr2_and_legacy_spr() {
+        let mut bytes = iff_header();
+        add_iff_chunk(
+            &mut bytes,
+            b"PALT",
+            1,
+            &synthetic_palt(&[[0, 0, 0], [200, 100, 50]]),
+        );
+        add_iff_chunk(&mut bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+        add_iff_chunk(
+            &mut bytes,
+            b"SPR#",
+            11,
+            &synthetic_spr_legacy_with_left(1, 5, &[1]),
+        );
+
+        // DGRP v20003: 1 view (dir=1, zoom=3) with 6 sprites: SPR2 (flags 0,4,5) + SPR# (flags 0,4,5).
+        let mut dgrp = Vec::new();
+        dgrp.extend(20003u16.to_le_bytes());
+        dgrp.extend(1u32.to_le_bytes());
+        dgrp.extend(1u32.to_le_bytes()); // direction
+        dgrp.extend(3u32.to_le_bytes()); // zoom
+        dgrp.extend(6u32.to_le_bytes()); // sprite count
+        for sprite_id in [10u32, 11] {
+            for flags in [0u32, 4, 5] {
+                dgrp.extend(sprite_id.to_le_bytes());
+                dgrp.extend(0u32.to_le_bytes()); // frame
+                dgrp.extend(2i32.to_le_bytes()); // x
+                dgrp.extend(0i32.to_le_bytes()); // y
+                dgrp.extend(0.0f32.to_le_bytes()); // z
+                dgrp.extend(flags.to_le_bytes());
+            }
+        }
+        add_iff_chunk(&mut bytes, b"DGRP", 100, &dgrp);
+
+        let iff = Iff::parse(bytes).expect("synthetic object iff");
+        let mut palettes = BTreeMap::new();
+        let parts = load_group_cached(&iff, 100, 1, 3, &mut palettes);
+        assert_eq!(parts.len(), 6);
+        for base in [0usize, 3] {
+            assert!(!parts[base].flip && !parts[base].luminous);
+            assert!(!parts[base + 1].flip && parts[base + 1].luminous);
+            assert!(parts[base + 2].flip && parts[base + 2].luminous);
+        }
+        assert!(parts[0].image.depth.is_some());
+        assert!(!parts[0].legacy_no_depth);
+        assert_eq!(parts[0].offset[0], 2);
+        assert!(parts[3].image.depth.is_none());
+        assert!(parts[3].legacy_no_depth);
+        assert_eq!(
+            parts[3].offset[0], 7,
+            "legacy SPR# DGRP part must include frame left origin (s.x + 5)"
+        );
+    }
+
+    #[test]
+    fn headline_sprite_preserves_legacy_left_origin_and_spr2_depth_and_handles_missing() {
+        let mut assets = Assets::synthetic_for_tests();
+        assert!(assets.headline_sprite(805, 0).is_none());
+
+        let iff = synthetic_sprites_iff_custom(
+            &[[0, 0, 0], [250, 10, 20], [10, 240, 30], [20, 30, 250]],
+            &[
+                (
+                    b"SPR#",
+                    805,
+                    synthetic_spr_legacy_with_left(1, 5, &[1, 2, 3]),
+                ),
+                (b"SPR2", 806, synthetic_spr2_two_depth_row(10, 1, 120, 2)),
+            ],
+        );
+        assets.set_headline_sprites(iff);
+
+        let near = assets.headline_sprite(805, 0).expect("zoom 3 sub-frame");
+        assert_eq!((near.image.width, near.image.height), (2, 2));
+        assert_eq!(near.left, 5);
+        assert_eq!(&near.image.rgba[0..4], &[250, 10, 20, 255]);
+        assert!(near.image.depth.is_none());
+
+        let mid = assets.headline_sprite(805, 1).expect("zoom 2 sub-frame");
+        assert_eq!(&mid.image.rgba[0..4], &[10, 240, 30, 255]);
+
+        let spr2 = assets.headline_sprite(806, 0).expect("SPR2 headline");
+        assert_eq!((spr2.image.width, spr2.image.height), (2, 1));
+        assert_eq!(spr2.left, 0);
+        assert_eq!(spr2.image.depth.as_deref(), Some(&[10u8, 120][..]));
+
+        assert!(assets.headline_sprite(805, 3).is_none());
+        assert!(assets.headline_sprite(999, 0).is_none());
+    }
+
+    #[test]
+    fn headline_picture_from_iff_quantizes_565_and_resolves_stored_and_fallback_pictures() {
+        // Off-grid 24-bit color is quantized through native RGB565 (`0x4ded4a`).
+        let raw_color = [123u8, 45, 211];
+        let q_color = crate::canvas::quantize565(raw_color);
+        assert_ne!(raw_color, q_color);
+
+        // Person IFF: BMP_ 2005 (Medium) and BMP_ 2006 (Near), quantized to 5-6-5.
+        let mut char_bytes = iff_header();
+        add_iff_chunk(
+            &mut char_bytes,
+            b"BMP_",
+            2005,
+            &synthetic_bmp_24bit(4, 4, raw_color),
+        );
+        add_iff_chunk(
+            &mut char_bytes,
+            b"BMP_",
+            2006,
+            &synthetic_bmp_24bit(8, 8, [40, 50, 60]),
+        );
+        let char_iff = Iff::parse(char_bytes).expect("char iff");
+        assert!(headline_picture_from_iff(&char_iff, 128, 2, Zoom::Far).is_none());
+        let p_mid = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Medium).expect("2005");
+        assert_eq!((p_mid.width, p_mid.height), (4, 4));
+        assert_eq!(
+            &p_mid.rgba[0..4],
+            &[q_color[0], q_color[1], q_color[2], 255]
+        );
+        let p_near = headline_picture_from_iff(&char_iff, 128, 2, Zoom::Near).expect("2006");
+        assert_eq!((p_near.width, p_near.height), (8, 8));
+        assert_eq!(
+            &p_near.rgba[0..4],
+            &[
+                crate::canvas::quantize565([40, 50, 60])[0],
+                crate::canvas::quantize565([40, 50, 60])[1],
+                crate::canvas::quantize565([40, 50, 60])[2],
+                255
+            ]
+        );
+
+        // Person fallback when BMP_ 2005/2006 are absent: resizes BMP_ 2004 to 16x16 / 32x32.
+        let mut char_fb_bytes = iff_header();
+        add_iff_chunk(
+            &mut char_fb_bytes,
+            b"BMP_",
+            2004,
+            &synthetic_bmp_24bit(8, 8, raw_color),
+        );
+        let char_fb = Iff::parse(char_fb_bytes).expect("char fallback iff");
+        let fb_mid = headline_picture_from_iff(&char_fb, 128, 2, Zoom::Medium).expect("fb 16x16");
+        assert_eq!((fb_mid.width, fb_mid.height), (16, 16));
+        assert_eq!(
+            &fb_mid.rgba[0..4],
+            &[q_color[0], q_color[1], q_color[2], 255]
+        );
+        let fb_near = headline_picture_from_iff(&char_fb, 128, 2, Zoom::Near).expect("fb 32x32");
+        assert_eq!((fb_near.width, fb_near.height), (32, 32));
+
+        // Multi-tile object IFF: tile OBJD 129 points to master OBJD 128 (cat=2000),
+        // resolving BMP_ 4000 (Medium) and BMP_ 6000 (Near).
+        let mut obj_bytes = iff_header();
+        let make_objd = |words: &[(usize, i16)]| {
+            let mut data = vec![0u8; 2 * (DEFAULT_DIRECTION + 1)];
+            for &(n, w) in words {
+                data[n * 2..n * 2 + 2].copy_from_slice(&w.to_le_bytes());
+            }
+            data
+        };
+        add_iff_chunk(
+            &mut obj_bytes,
+            b"OBJD",
+            128,
+            &make_objd(&[(GROUP, 7), (GROUP_PLACE, -1), (CATALOG_STRINGS, 2000)]),
+        );
+        add_iff_chunk(
+            &mut obj_bytes,
+            b"OBJD",
+            129,
+            &make_objd(&[(GROUP, 7), (GROUP_PLACE, 1), (CATALOG_STRINGS, 0)]),
+        );
+        add_iff_chunk(
+            &mut obj_bytes,
+            b"BMP_",
+            4000,
+            &synthetic_bmp_24bit(4, 4, raw_color),
+        );
+        add_iff_chunk(
+            &mut obj_bytes,
+            b"BMP_",
+            6000,
+            &synthetic_bmp_24bit(8, 8, [210, 220, 230]),
+        );
+        let obj_iff = Iff::parse(obj_bytes).expect("obj iff");
+        let o_mid = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Medium).expect("4000");
+        assert_eq!((o_mid.width, o_mid.height), (4, 4));
+        assert_eq!(
+            &o_mid.rgba[0..4],
+            &[q_color[0], q_color[1], q_color[2], 255]
+        );
+        let o_near = headline_picture_from_iff(&obj_iff, 129, 4, Zoom::Near).expect("6000");
+        assert_eq!((o_near.width, o_near.height), (8, 8));
+
+        // Object fallback 1: missing 4000/6000 falls back to catalog BMP_ 2000 with (0,0) color key.
+        let mut obj_cat_bytes = iff_header();
+        add_iff_chunk(
+            &mut obj_cat_bytes,
+            b"OBJD",
+            128,
+            &make_objd(&[(CATALOG_STRINGS, 2000)]),
+        );
+        let mut cat_bmp = synthetic_bmp_24bit(4, 4, [255, 0, 255]); // corner key = magenta
+        // Set center pixel (bottom-up row 2, col 2) to a foreground color so it stays opaque.
+        let row_bytes = (4 * 3 + 3) & !3;
+        let center_off = 54 + 2 * row_bytes + 2 * 3;
+        cat_bmp[center_off..center_off + 3].copy_from_slice(&[20, 200, 40]); // BGR
+        add_iff_chunk(&mut obj_cat_bytes, b"BMP_", 2000, &cat_bmp);
+        let obj_cat_iff = Iff::parse(obj_cat_bytes).expect("obj cat fallback");
+        let o_cat = headline_picture_from_iff(&obj_cat_iff, 128, 4, Zoom::Medium).expect("cat fb");
+        assert_eq!((o_cat.width, o_cat.height), (16, 16));
+        assert_eq!(
+            o_cat.rgba[3], 0,
+            "corner color-key pixels must be transparent"
+        );
+        assert!(
+            o_cat.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
+            "foreground object pixels must remain opaque"
+        );
+
+        // Object fallback 2: when all BMP_ chunks are absent, renders the lead DGRP onto transparent
+        // and selects the view matching `DEFAULT_DIRECTION` (`facing = 2 -> direction mask 4`,
+        // not mask 2 or resource-first mask 1).
+        let mut obj_dgrp_bytes = iff_header();
+        add_iff_chunk(
+            &mut obj_dgrp_bytes,
+            b"OBJD",
+            128,
+            &make_objd(&[
+                (BASE_GRAPHIC, 100),
+                (GRAPHICS_COUNT, 1),
+                (DEFAULT_DIRECTION, 2),
+            ]),
+        );
+        add_iff_chunk(
+            &mut obj_dgrp_bytes,
+            b"PALT",
+            1,
+            &synthetic_palt(&[[0, 0, 0], [20, 20, 240], raw_color]),
+        );
+        add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+        add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
+        let mut dgrp = Vec::new();
+        dgrp.extend(20003u16.to_le_bytes());
+        dgrp.extend(2u32.to_le_bytes()); // 2 views: mask 1 first, mask 4 second
+        for (dir_mask, spr_id) in [(1u32, 10u32), (4u32, 11u32)] {
+            dgrp.extend(dir_mask.to_le_bytes()); // direction
+            dgrp.extend(3u32.to_le_bytes()); // zoom
+            dgrp.extend(1u32.to_le_bytes()); // sprite count
+            dgrp.extend(spr_id.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes());
+            dgrp.extend(0i32.to_le_bytes());
+            dgrp.extend(0i32.to_le_bytes());
+            dgrp.extend(0.0f32.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes());
+        }
+        add_iff_chunk(&mut obj_dgrp_bytes, b"DGRP", 100, &dgrp);
+        let obj_dgrp_iff = Iff::parse(obj_dgrp_bytes).expect("obj dgrp fallback");
+        let o_dgrp = headline_picture_from_iff(&obj_dgrp_iff, 128, 4, Zoom::Near).expect("dgrp fb");
+        assert_eq!((o_dgrp.width, o_dgrp.height), (32, 32));
+        assert_eq!(
+            &o_dgrp.rgba[0..4],
+            &[q_color[0], q_color[1], q_color[2], 255],
+            "facing 2 must select DGRP direction mask 4 (SPR2 11), not mask 1"
+        );
     }
 }

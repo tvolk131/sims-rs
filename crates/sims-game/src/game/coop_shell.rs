@@ -848,8 +848,10 @@ impl Game {
         self.hud.cancel_portrait_tip();
         self.hud.clear_vm_dialog();
         self.hud.forget_non_modal_text();
-        // The boxes over the people and the live panel's need histories/bars
-        // belong to the world replaced.
+        // The boxes/headlines over people and the live panel's need histories/bars
+        // are transient HUD presentation state tied to the replaced world (not
+        // persisted in co-op snapshots); a fresh Set Balloon/Headline recreates
+        // any active headline cleanly without affecting simulation determinism.
         self.hud.clear_overheads();
         self.hud.clear_needs_trend();
         self.hud.sync_character_names(self.lot.character_names());

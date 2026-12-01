@@ -75,9 +75,18 @@ use crate::fault::Trap;
 use crate::interpreter::{Machine, word};
 use sims_sim::PortraitFile;
 
+/// The icon shown inside an object's headline (`0x44b724` -> `0x4380f3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlineIcon {
+    /// A sprite ID in `GameData/Sprites.iff` (`[0x6f0c08]`, `0x46dfb5`).
+    Sprite(u16),
+    /// A catalog picture for an object or neighbor GUID (kind 7, `0x44b811`, `0x46dfe9`).
+    Picture(u32),
+}
+
 /// A HUD highlight change requested by UI Effect (opcode 34, `0x44acff`),
 /// or another request from the simulation to the interface
-/// ([`UiEffectEvent::Overhead`]).
+/// ([`UiEffectEvent::Overhead`], [`UiEffectEvent::Headline`]).
 ///
 /// Like [`crate::SoundEvent`], highlight requests are recorded in a sink
 /// ([`crate::Interpreter::ui_effects`], returned in [`crate::Update::ui_effects`])
@@ -104,6 +113,29 @@ pub enum UiEffectEvent {
     /// it over the person ([`Overhead`](UiEffectEvent::Overhead)'s
     /// reader in `sims-game`).
     Overhead { person: u16, value: i16 },
+    /// Not from UI Effect: Set Balloon/Headline (opcode 41, `0x44b724`) set
+    /// an object's first headline (`object +0x148`). Drawn over the object or
+    /// person (`0x4380f3`, `0x45a07b`) while `world.headlines` holds it.
+    Headline {
+        target: u16,
+        /// Backdrop sprite ID in `GameData/Sprites.iff` (`0x416bc5`: 100..=102, or 0 for none).
+        backdrop: u16,
+        /// Icon sprite or catalog picture.
+        icon: HeadlineIcon,
+        /// Overlay sprite ID in `GameData/Sprites.iff` (`103` when option bit 9 is set, else 0).
+        overlay: u16,
+        /// Option bit 8 (`+0x38`): draw over a person even when unselected (`0x45a092`).
+        always_visible: bool,
+        /// Total animation frames (`+0x1c`, at least 1).
+        frames: u16,
+        /// Initial animation frame (`+0x20`).
+        frame: u16,
+        /// Frame step direction (`+0x24`: `+1` or `-1`).
+        step: i8,
+    },
+    /// Not from UI Effect: an object's tick kept its first headline active and
+    /// stepped its 12-tick animation counter (`0x46e004`).
+    HeadlineStep { target: u16 },
 }
 
 /// Scope 6: global words.

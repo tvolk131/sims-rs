@@ -29,7 +29,7 @@ pub mod scene;
 pub mod shadows;
 mod wall_rows;
 
-pub use assets::{Assets, BaseAssets};
+pub use assets::{Assets, BaseAssets, HeadlineSprite};
 pub use cache::{CacheHit, DirtyRestore, LotCache};
 pub use camera::{Camera, Walls, Zoom};
 pub use canvas::{Canvas, EMPTY_DEPTH, ID_NONE, Ids, Image, clamp_depth, pack_rgb, unpack_rgb};
@@ -39,12 +39,12 @@ pub use light::Light;
 pub use lot::Lot;
 pub use open::{Opened, open_house};
 pub use scene::{
-    Highlights, PersonAttach, RenderOptions, Stats, TransientMoving, draw, draw_held, draw_held_by,
-    draw_held_by_highlighted, draw_held_except, draw_held_except_highlighted,
-    draw_held_with_attach, draw_held_with_options, draw_lot, draw_lot_in_viewport,
-    draw_lot_in_viewport_with_options, draw_lot_with_preview, draw_lot_with_preview_and_highlights,
-    draw_lot_with_preview_and_options, draw_with, held_by, holds_person, multi_tile_group,
-    object_screen,
+    HeadlineDraw, HeadlineIconDraw, Highlights, PersonAttach, RenderOptions, Stats,
+    TransientMoving, draw, draw_held, draw_held_by, draw_held_by_highlighted, draw_held_except,
+    draw_held_except_highlighted, draw_held_with_attach, draw_held_with_options, draw_lot,
+    draw_lot_in_viewport, draw_lot_in_viewport_with_options, draw_lot_with_preview,
+    draw_lot_with_preview_and_highlights, draw_lot_with_preview_and_options, draw_person_headline,
+    draw_with, held_by, holds_person, multi_tile_group, object_screen,
 };
 
 /// An error with a message saying what failed.

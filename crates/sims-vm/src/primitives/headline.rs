@@ -72,6 +72,7 @@
 
 use crate::fault::Trap;
 use crate::interpreter::{Machine, word};
+use crate::primitives::ui_effect::{HeadlineIcon, UiEffectEvent};
 use crate::program::ICON_FILE;
 use sims_sim::Headline;
 
@@ -80,6 +81,21 @@ const HEADLINE: u16 = 1;
 
 /// The kind whose icon is a catalog picture (0x44b80b).
 const PICTURE: u8 = 7;
+
+/// The red cross overlay sprite ID in `GameData/Sprites.iff` (`0x44b976..0x44b9a2`:
+/// `icon_sprite(1, 3)`).
+const OVERLAY_CROSS: u16 = 103;
+
+/// Backdrop sprite ID in `GameData/Sprites.iff` for option low byte `code`
+/// (`0x416bc5`: kind 1 base `100` + `0..=2`, or `0` for none).
+fn backdrop_sprite(code: u8) -> u16 {
+    match code {
+        0 => 100,
+        1 => 101,
+        2 => 102,
+        _ => 0,
+    }
+}
 
 /// The first sprite of each kind (the table at 0x6c1f98: kind, then the
 /// sprite ID at +4), or none (0xffff) for kinds 0 and 7.
@@ -142,17 +158,18 @@ impl Machine<'_, '_> {
                 .ok_or_else(|| Trap::invalid("the running object has no temp 0".into()))?;
             index += i32::from(temp);
         }
-        let frames = if kind == PICTURE {
-            if !self.has_picture(operands)? {
+        let (icon, frames) = if kind == PICTURE {
+            let Some(guid) = self.picture_guid(operands)? else {
                 return Ok(true);
-            }
-            1
+            };
+            (HeadlineIcon::Picture(guid), 1)
         } else {
             let sprite = icon_sprite(kind, index);
             if sprite == 0 {
                 return Ok(true);
             }
-            self.sprite_frames(sprite)?
+            let frames = self.sprite_frames(sprite)?;
+            (HeadlineIcon::Sprite(sprite as u16), frames)
         };
         if frames == 0 {
             return Ok(true);
@@ -168,15 +185,36 @@ impl Machine<'_, '_> {
             self.world
                 .headlines
                 .insert(target, Headline { priority, duration });
+            let frame_count = u16::try_from(frames).unwrap_or(u16::MAX).max(1);
+            let reverse = matches!(icon, HeadlineIcon::Sprite(_)) && (options & 0x400) != 0;
+            let (frame, step) = if reverse {
+                (frame_count - 1, -1)
+            } else {
+                (0, 1)
+            };
+            self.emit_ui_effect(UiEffectEvent::Headline {
+                target,
+                backdrop: backdrop_sprite(operands[6]),
+                icon,
+                overlay: if (options & 0x200) != 0 {
+                    OVERLAY_CROSS
+                } else {
+                    0
+                },
+                always_visible: (options & 0x100) != 0,
+                frames: frame_count,
+                frame,
+                step,
+            });
         }
         self.wake(target)?;
         Ok(true)
     }
 
-    /// Whether kind 7 finds a catalog picture to show (0x44b811 to
-    /// 0x44b8d8), by byte 2: the stack object's (0), the neighbor record
-    /// the stack object names (1) or a local's object's (2).
-    fn has_picture(&self, operands: &[u8; 8]) -> Result<bool, Trap> {
+    /// The catalog picture GUID kind 7 shows (0x44b811 to 0x44b8d8), by byte 2:
+    /// the stack object's (0), the neighbor record the stack object names (1),
+    /// or a local's object's (2).
+    fn picture_guid(&self, operands: &[u8; 8]) -> Result<Option<u32>, Trap> {
         let id = match operands[2] {
             0 => i32::from(self.frame()?.stack_object),
             1 => {
@@ -186,9 +224,9 @@ impl Machine<'_, '_> {
                 // or the definition a record made in play was made from
                 // (0x4237a1). Only whether there is one is simulation.
                 let id = self.frame()?.stack_object;
-                return Ok(self.world.neighbors.get(id).is_some_and(|record| {
+                return Ok(self.world.neighbors.get(id).and_then(|record| {
                     crate::interpreter::object_definition(self.catalog, self.world, record.guid)
-                        .is_some()
+                        .map(|_| record.guid)
                 }));
             }
             2 => {
@@ -208,9 +246,13 @@ impl Machine<'_, '_> {
                 self.check_local(local)?;
                 i32::from(self.frame()?.locals[local])
             }
-            _ => return Ok(false),
+            _ => return Ok(None),
         };
-        Ok(u16::try_from(id).is_ok_and(|id| id != 0 && self.world.objects.contains_key(&id)))
+        Ok(u16::try_from(id)
+            .ok()
+            .filter(|&id| id != 0)
+            .and_then(|id| self.world.objects.get(&id))
+            .map(|o| o.guid))
     }
 
     /// The frame count of headline sprite `sprite`: its count in the
@@ -242,13 +284,19 @@ impl Machine<'_, '_> {
     /// stops showing. Its animation moves too, which only decides when
     /// the object is redrawn.
     pub(crate) fn count_headline(&mut self) {
-        if let Some(showing) = self.world.headlines.get_mut(&self.me)
-            && showing.duration > 0
-        {
-            showing.duration -= 1;
-            if showing.duration == 0 {
-                self.world.headlines.remove(&self.me);
+        let mut active = false;
+        if let Some(showing) = self.world.headlines.get_mut(&self.me) {
+            if showing.duration > 0 {
+                showing.duration -= 1;
+                if showing.duration == 0 {
+                    self.world.headlines.remove(&self.me);
+                    return;
+                }
             }
+            active = showing.duration != 0;
+        }
+        if active {
+            self.emit_ui_effect(UiEffectEvent::HeadlineStep { target: self.me });
         }
     }
 
