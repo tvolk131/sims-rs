@@ -2098,6 +2098,48 @@ struct StoreRuntime {
     stored: StoredNeighborhood,
 }
 
+/// What `index.first_by_file_name().get(lower)` gives, without scanning and
+/// sorting every resource of the install again: `index` is the base index
+/// whose [`Index::first_by_file_name`] is `base_first_by_name`, with
+/// `inserted` resources spliced in ([`Index::add_character_files`] adds them
+/// at `inserted.start` and moves every later resource up by
+/// `inserted.len()`), and `inserted_first` is [`inserted_first_by_file_name`]
+/// of them. A name's first resource is the base's first when that comes
+/// before the splice, else the first inserted resource of the name, else the
+/// base's first moved up past the splice. `lower` is ASCII lowercase.
+fn spliced_first_by_file_name(
+    base_first_by_name: &BTreeMap<String, usize>,
+    inserted_first: &BTreeMap<String, usize>,
+    inserted: &std::ops::Range<usize>,
+    lower: &str,
+) -> Option<usize> {
+    let base = base_first_by_name.get(lower).copied();
+    if let Some(found) = base
+        && found < inserted.start
+    {
+        return Some(found);
+    }
+    inserted_first
+        .get(lower)
+        .copied()
+        .or(base.map(|found| found + inserted.len()))
+}
+
+/// The first of the `inserted` resources of `index` with each file name,
+/// by the name in ASCII lowercase.
+fn inserted_first_by_file_name(
+    index: &Index,
+    inserted: &std::ops::Range<usize>,
+) -> BTreeMap<String, usize> {
+    let mut first = BTreeMap::new();
+    for at in inserted.clone() {
+        first
+            .entry(index.resources[at].file_name_cow().to_ascii_lowercase())
+            .or_insert(at);
+    }
+    first
+}
+
 /// Incrementally splices `inserted_range` (neighborhood `Characters` files)
 /// into `base_catalog` when no inserted filename collides with any base file
 /// name, base qualified path, or unresolved base semi-global name; otherwise
@@ -2115,6 +2157,7 @@ fn splice_character_catalog(
 ) -> Result<(Catalog, bool), LifecycleError> {
     let start = inserted_range.start;
     let delta = inserted_range.len();
+    let inserted = inserted_range.clone();
     let mut safe_to_splice = base_catalog.global < start;
     if safe_to_splice {
         for resource in &index.resources[inserted_range.clone()] {
@@ -2243,7 +2286,7 @@ fn splice_character_catalog(
         semi_globals.insert(shift(res_idx), target.map(shift));
     }
     if !inserted_globs.is_empty() {
-        let first_by_name = index.first_by_file_name();
+        let inserted_first = inserted_first_by_file_name(index, &inserted);
         for (res_idx, location, glob) in inserted_globs {
             match glob {
                 None => {
@@ -2254,7 +2297,12 @@ fn splice_character_catalog(
                     let found = if file.contains(['\\', '/']) {
                         index.named(&file).next().map(|(target, _)| target)
                     } else {
-                        first_by_name.get(&file.to_ascii_lowercase()).copied()
+                        spliced_first_by_file_name(
+                            base_first_by_name,
+                            &inserted_first,
+                            &inserted,
+                            &file.to_ascii_lowercase(),
+                        )
                     };
                     match found {
                         Some(target) => {
@@ -2643,6 +2691,60 @@ pub fn enter_lot_with(
     )
 }
 
+/// Like [`enter_lot_with`], loading an unsaved house in a running game with
+/// its [`crate::boot::Handoff`] (`HeldGame`, `indicators_made`) and
+/// `frame_tree_bits` through the store-backed runtime (`snapshot.base_house`,
+/// `snapshot.character_files`, `made_characters`, and deletion metadata),
+/// while binding the resulting [`Lot`] to `store` so it can save back or
+/// depart on a trip without losing store-backed character state.
+#[allow(clippy::too_many_arguments)]
+pub fn enter_lot_in_game(
+    install_root: &Path,
+    store: &NeighborhoodStore,
+    neighborhood_id: &str,
+    house: u32,
+    answers: &[u8],
+    frames: Frames,
+    crt: CrtRng,
+    frame_tree_bits: &BTreeSet<(u16, usize)>,
+    handoff: &crate::boot::Handoff,
+) -> Result<Lot, LifecycleError> {
+    let snapshot = store
+        .load_lot_snapshot(neighborhood_id, house)?
+        .ok_or_else(|| LifecycleError::NeighborhoodNotFound(neighborhood_id.to_owned()))?;
+    if snapshot.saved_lot.is_some() {
+        return Err(LifecycleError::Lot(format!(
+            "{neighborhood_id} house {house} already has a saved lot; enter_lot_in_game only \
+             loads an unsaved base house"
+        )));
+    }
+    let Some(base_house) = snapshot.base_house else {
+        return Err(LifecycleError::HouseNotFound {
+            neighborhood: neighborhood_id.to_owned(),
+            house,
+        });
+    };
+    let runtime = StoreRuntime::from_snapshot(
+        install_root,
+        snapshot.neighborhood,
+        &snapshot.character_files,
+    )?;
+    boot_from_base_house(
+        runtime,
+        store.store_id(),
+        neighborhood_id,
+        house,
+        base_house,
+        answers,
+        frames,
+        crt,
+        None,
+        true,
+        frame_tree_bits,
+        Some(handoff),
+    )
+}
+
 /// Like [`enter_lot`], reusing immutable install-wide assets from `cache` so
 /// warm lot transitions avoid re-reading and re-linking the base install.
 pub fn enter_lot_with_cache(
@@ -2742,6 +2844,8 @@ fn boot_from_snapshot_runtime(
             crt,
             view_centre,
             true,
+            &BTreeSet::new(),
+            None,
         )
     }
 }
@@ -3071,6 +3175,11 @@ fn boot_from_saved_lot(
     };
     let play = Play { fresh: saved.fresh };
     let fast = crate::program::ProgramFast::build(&program, &catalog);
+    let deferred_joiners = if family_id == 0 {
+        None
+    } else {
+        saved.deferred_joiners
+    };
     Ok(Lot {
         program,
         fast,
@@ -3122,6 +3231,8 @@ fn boot_from_saved_lot(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        nonzero_low_pointer_checks: BTreeSet::new(),
+        deferred_joiners,
     })
 }
 
@@ -3139,12 +3250,14 @@ fn boot_from_base_house(
     crt: CrtRng,
     view_centre: Option<[i8; 2]>,
     interactive: bool,
+    frame_tree_bits: &BTreeSet<(u16, usize)>,
+    handoff: Option<&crate::boot::Handoff>,
 ) -> Result<Lot, LifecycleError> {
     let StoreRuntime {
         install,
         index,
         catalog,
-        program,
+        mut program,
         unresolved_people,
         surfaces,
         tuning,
@@ -3172,7 +3285,17 @@ fn boot_from_base_house(
     let mut file = House::parse_bytes_with_deleted(bytes, &virtual_path, &catalog, &stripped_guids)
         .map_err(|e| LifecycleError::Lot(e.to_string()))?;
     let view_rotation = opening_rotation(&file);
-    let context = Context::COMPLETE_COLLECTION;
+    let context = handoff.and_then(|h| h.game.as_ref()).map_or(
+        Context::COMPLETE_COLLECTION,
+        crate::travel::HeldGame::context,
+    );
+    if context.expansions != program.expansions {
+        program.zoning = stored
+            .to_content_neighborhood()
+            .zoning(context.expansions)
+            .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        program.expansions = context.expansions;
+    }
     let mut world = World::empty();
     world.crt_rng = crt;
     let mut load = LoadReport::default();
@@ -3181,11 +3304,19 @@ fn boot_from_base_house(
         let interpreter = Interpreter {
             view_rotation,
             view_centre,
+            active_family: handoff.map(|_| &[][..]),
             ..Interpreter::new(&program, &catalog, Stream::Global)
         };
         world
             .skeleton_files
             .extend(crate::objects::read_before_the_first_load(&program.people));
+        if let Some(game) = handoff.and_then(|h| h.game.as_ref()) {
+            game.carry_into(&mut world);
+        }
+        if let Some(skeletons) = handoff.map(|h| h.skeletons_read.as_slice()) {
+            crate::boot::apply_handoff_skeletons(&program, &mut world, skeletons)
+                .map_err(LifecycleError::Lot)?;
+        }
         let content_nh = stored.to_content_neighborhood();
         let reg = neighborhood_registry(
             &index,
@@ -3205,13 +3336,20 @@ fn boot_from_base_house(
         world.type_attributes = program
             .type_attributes(&catalog)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
-        if let Some(saved_tatt) = &stored.type_attributes {
+        if let Some(game) = handoff.and_then(|h| h.game.as_ref()) {
+            game.give_type_attributes(&mut world.type_attributes)
+                .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        } else if let Some(saved_tatt) = &stored.type_attributes {
             world.read_type_attributes(saved_tatt);
         }
         world.characters = stored.made_characters.clone();
+        let before_indicators = world.crt_rng;
         interpreter
             .create_indicators(&mut world)
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
+        if handoff.is_some_and(|h| h.indicators_made) {
+            world.crt_rng = before_indicators;
+        }
         crate::boot::read_simulator(&mut world, &file.simulator, &program, None);
         world.read_house_model(
             file.model
@@ -3306,7 +3444,7 @@ fn boot_from_base_house(
                 &mut world,
                 &file.objects,
                 &program.people,
-                &BTreeSet::new(),
+                frame_tree_bits,
             )
             .map_err(|e| LifecycleError::Lot(e.to_string()))?;
         load.read = read.objects.len();
@@ -3568,6 +3706,8 @@ fn boot_from_base_house(
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
         move_objects: false,
+        nonzero_low_pointer_checks: BTreeSet::new(),
+        deferred_joiners: None,
     })
 }
 
@@ -4030,6 +4170,8 @@ fn evict_or_bulldoze(
             CrtRng::from_state(1),
             None,
             false,
+            &BTreeSet::new(),
+            None,
         )?
     };
 
@@ -4273,8 +4415,9 @@ fn evict_or_bulldoze(
     let mut saved = lot
         .save()
         .map_err(|e| LifecycleError::Lot(format!("saving cleared lot {house}: {e}")))?;
-    // A vacated lot asks for no trip.
+    // A vacated lot asks for no trip and holds no deferred joiners.
     saved.drop_trip_request();
+    saved.deferred_joiners = None;
     saved.deletion_epoch = stored.deletion_epoch;
     saved.family_flags = Some(saved.world.family_flags.clone());
     let lot_bytes = saved.encode();
@@ -4442,6 +4585,108 @@ mod tests {
     use sims_sim::neighbors::Row;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// [`spliced_first_by_file_name`]'s precedence without an install:
+    /// base resources 0..10 with 3 files spliced in at 6, so base resources
+    /// from 6 on move up by 3.
+    #[test]
+    fn a_spliced_name_lookup_prefers_earlier_base_then_inserted_then_later_base() {
+        let base: BTreeMap<String, usize> = [
+            ("early.iff", 2),
+            ("late.iff", 8),
+            ("early-only.iff", 5),
+            ("late-only.iff", 6),
+        ]
+        .into_iter()
+        .map(|(name, at)| (name.to_owned(), at))
+        .collect();
+        let inserted_first: BTreeMap<String, usize> =
+            [("early.iff", 6), ("late.iff", 7), ("new.iff", 6)]
+                .into_iter()
+                .map(|(name, at)| (name.to_owned(), at))
+                .collect();
+        let inserted = 6..9;
+        let find = |name: &str| spliced_first_by_file_name(&base, &inserted_first, &inserted, name);
+        // The base's first comes before the splice: it stays first.
+        assert_eq!(find("early.iff"), Some(2));
+        assert_eq!(find("early-only.iff"), Some(5));
+        // The base's first comes at or after the splice: an inserted file of
+        // the name comes first, else the base's moved up past the splice.
+        assert_eq!(find("late.iff"), Some(7));
+        assert_eq!(find("late-only.iff"), Some(9));
+        assert_eq!(find("new.iff"), Some(6));
+        assert_eq!(find("missing.iff"), None);
+    }
+
+    /// [`spliced_first_by_file_name`] gives what a fresh
+    /// [`Index::first_by_file_name`] of the spliced index gives, for every
+    /// file name in it, whether the base or the inserted files hold the name
+    /// (and whether the base's first comes before or after the splice), and
+    /// for a name nobody holds.
+    #[test]
+    fn a_spliced_name_lookup_matches_a_fresh_first_by_file_name() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("SIMS_INSTALL not set; skipping");
+            return;
+        };
+        let install = Install::detect(&root).unwrap();
+        let base = Index::build(&install).unwrap();
+        let base_first_by_name = base.first_by_file_name();
+        let char_mount = base.characters_mount();
+        let start = base
+            .resources
+            .iter()
+            .position(|r| r.mount >= char_mount)
+            .unwrap_or(base.resources.len());
+        // Character files whose names collide with a base name whose first
+        // resource comes before the splice and (when the install has one) one
+        // whose first comes after it, and names of their own (one twice, in
+        // two folders).
+        let name_where = |after_splice: bool| {
+            base_first_by_name
+                .iter()
+                .find(|&(_, &first)| (first >= start) == after_splice)
+                .map(|(name, _)| name.clone())
+        };
+        let mut files: BTreeMap<String, Vec<u8>> = [
+            ("User09990.iff".to_owned(), vec![2]),
+            ("Sub/User09991.IFF".to_owned(), vec![3]),
+            ("Sub2/user09991.iff".to_owned(), vec![4]),
+        ]
+        .into_iter()
+        .collect();
+        let before = name_where(false).expect("a base name before the splice");
+        files.insert(format!("A/{before}"), vec![0]);
+        match name_where(true) {
+            Some(after) => {
+                files.insert(format!("B/{after}"), vec![1]);
+            }
+            None => eprintln!("no base name after the splice; that case is not run"),
+        }
+        let mut index = base.clone();
+        let before_len = index.resources.len();
+        index.add_character_files(&files).unwrap();
+        let inserted = start..start + (index.resources.len() - before_len);
+        assert_eq!(inserted.len(), files.len());
+        let fresh = index.first_by_file_name();
+        let inserted_first = inserted_first_by_file_name(&index, &inserted);
+        for (name, &first) in &fresh {
+            assert_eq!(
+                spliced_first_by_file_name(&base_first_by_name, &inserted_first, &inserted, name),
+                Some(first),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            spliced_first_by_file_name(
+                &base_first_by_name,
+                &inserted_first,
+                &inserted,
+                "no-such-file.iff"
+            ),
+            None
+        );
+    }
+
     static TEST_DB_ID: AtomicU64 = AtomicU64::new(0);
 
     struct TempDb(PathBuf);
@@ -4472,10 +4717,10 @@ mod tests {
             global: 0,
             libraries: BTreeMap::from([(
                 0,
-                crate::program::Library {
+                crate::Library::from(crate::LibraryData {
                     definitions: BTreeMap::from([(1, words)]),
                     ..Default::default()
-                },
+                }),
             )]),
             semi_globals: BTreeMap::new(),
             careers: None,
@@ -6567,5 +6812,119 @@ mod tests {
         goth.step().unwrap();
         let _ = bulldoze(&root, &store, "UserData", 5).unwrap();
         let _reopened4 = enter_lot(&root, &store, "UserData", 4, &[3], no_frames).unwrap();
+    }
+
+    #[test]
+    fn enter_lot_in_game_preserves_store_only_character_and_persisted_outfit_across_save() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("enter-lot-in-game-store-roundtrip");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let no_frames = Frames::parse("none").unwrap();
+
+        // Enter house 5, persist a store-only runtime-made character and an
+        // outfit edit on an existing resident, then save & leave house 5.
+        let mut lot5 = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        let resident_guid = lot5
+            .world
+            .people
+            .iter()
+            .filter_map(|id| lot5.world.objects.get(id).map(|o| o.guid))
+            .find(|g| lot5.program.people.profiles.contains_key(g))
+            .expect("house 5 should have a resident with a profile");
+        let made_guid = 0x7777_0001u32;
+        let next_file = lot5
+            .world
+            .characters
+            .made
+            .values()
+            .map(|c| c.file)
+            .max()
+            .unwrap_or(100)
+            + 1;
+        lot5.world.characters.made.insert(
+            made_guid,
+            sims_sim::characters::Character {
+                template: resident_guid,
+                file: next_file,
+                strings: BTreeMap::new(),
+            },
+        );
+        let edited_outfit = "store-persisted-outfit-row31".to_owned();
+        lot5.world
+            .made_outfits
+            .entry(resident_guid)
+            .or_default()
+            .insert(31, edited_outfit.clone());
+        assert_eq!(
+            commit_outfit_edits(&store, "UserData", &mut lot5).unwrap(),
+            1
+        );
+        let handoff = crate::boot::Handoff {
+            game: Some(crate::travel::HeldGame::of(&lot5)),
+            indicators_made: true,
+            ..Default::default()
+        };
+        save_and_leave_lot(&root, &store, "UserData", &mut lot5).unwrap();
+
+        // Enter unsaved base house 7 via `enter_lot_in_game`, verify it loads
+        // both the store-only character metadata and the store-persisted
+        // outfit from `snapshot.character_files`, and save & leave house 7.
+        let mut lot7 = enter_lot_in_game(
+            &root,
+            &store,
+            "UserData",
+            7,
+            &[3],
+            no_frames.clone(),
+            CrtRng::from_state(1),
+            &BTreeSet::new(),
+            &handoff,
+        )
+        .unwrap();
+        assert!(
+            lot7.world.characters.made.contains_key(&made_guid),
+            "enter_lot_in_game must load store-backed made_characters into world.characters"
+        );
+        assert_eq!(
+            lot7.program
+                .people
+                .profiles
+                .get(&resident_guid)
+                .and_then(|profile| profile.suit_rows.get(&31))
+                .map(String::as_str),
+            Some(edited_outfit.as_str()),
+            "enter_lot_in_game must load character definitions from snapshot.character_files"
+        );
+        save_and_leave_lot(&root, &store, "UserData", &mut lot7).unwrap();
+
+        // Neither the store-only character nor the persisted outfit was erased.
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        assert!(
+            nh.made_characters.made.contains_key(&made_guid),
+            "saving a lot opened via enter_lot_in_game must preserve store-only made_characters"
+        );
+        let files = store.load_character_files("UserData").unwrap();
+        assert_eq!(
+            outfit_rows::stored_row(&files, resident_guid, 31).as_deref(),
+            Some(edited_outfit.as_str()),
+            "persisted outfit in store character_files must survive save_and_leave_lot"
+        );
+        let reopened5 = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        assert_eq!(
+            reopened5
+                .program
+                .people
+                .profiles
+                .get(&resident_guid)
+                .and_then(|profile| profile.suit_rows.get(&31))
+                .map(String::as_str),
+            Some(edited_outfit.as_str()),
+            "persisted outfit must still load on subsequent lot entry"
+        );
     }
 }

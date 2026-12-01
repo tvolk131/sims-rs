@@ -483,12 +483,20 @@ pub(super) fn stmts_return_through_loop(stmts: &[V2Stmt]) -> bool {
 pub(super) fn collect_callee_names(stmts: &[V2Stmt], out: &mut Vec<String>) {
     for s in stmts {
         for e in super::specialize::stmt_exprs(s) {
-            super::specialize::visit_expr(e, &mut |x| {
-                if let V2Expr::Call { callee, .. } = x
-                    && let V2Expr::Ident(_, name) = callee.as_ref()
-                {
-                    out.push(name.clone());
+            super::specialize::visit_expr(e, &mut |x| match x {
+                V2Expr::Call { callee, .. } => {
+                    if let V2Expr::Ident(_, name) = callee.as_ref() {
+                        out.push(name.clone());
+                    }
                 }
+                V2Expr::MethodCall {
+                    receiver, method, ..
+                } => {
+                    if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self") {
+                        out.push(method.clone());
+                    }
+                }
+                _ => {}
             });
         }
         for body in super::specialize::stmt_bodies(s) {
@@ -968,15 +976,39 @@ pub(super) fn expr_may_clobber_stack_obj(
             args,
             ..
         } => {
-            method == "run_functional"
-                || expr_may_clobber_stack_obj(
-                    receiver,
-                    env,
-                    owner_mod,
-                    allow_local_fns,
-                    sim_name,
-                    depth,
-                )
+            if method == "run_functional" {
+                return true;
+            }
+            if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
+                && !is_self_builtin_method(method)
+                && let Some((fmod, fdecl, is_local)) =
+                    env.lookup_fn(owner_mod, method, allow_local_fns)
+            {
+                let fn_sim = fdecl
+                    .params
+                    .iter()
+                    .find(|p| p.ty == V2Type::Sim)
+                    .map(|p| p.name.as_str());
+                if stmts_may_clobber_stack_obj(&fdecl.body, env, &fmod, is_local, fn_sim, depth + 1)
+                    || fdecl
+                        .params
+                        .iter()
+                        .filter_map(|p| p.default.as_ref())
+                        .any(|def_expr| {
+                            expr_may_clobber_stack_obj(
+                                def_expr,
+                                env,
+                                &fmod,
+                                is_local,
+                                fn_sim,
+                                depth + 1,
+                            )
+                        })
+                {
+                    return true;
+                }
+            }
+            expr_may_clobber_stack_obj(receiver, env, owner_mod, allow_local_fns, sim_name, depth)
                 || args.iter().any(|a| {
                     expr_may_clobber_stack_obj(
                         &a.value,
@@ -1181,6 +1213,16 @@ impl ExplicitStackOps {
                 && let V2Expr::Ident(_, name) = callee.as_ref()
             {
                 found = self.in_call(name, args, env, owner, local);
+            } else if let V2Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } = expr
+                && matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
+                && !is_self_builtin_method(method)
+            {
+                found = self.in_call(method, args, env, owner, local);
             }
         });
         found

@@ -9,11 +9,12 @@ use crate::v2::ast::{
     AbiParam, AbiParamSlot, AdvertiseDecl, BconTableDecl, BitflagVariant, BitflagsDecl, CallArg,
     ConstDecl, ConstIntExpr, EnumDecl, EnumVariant, ExternBconDecl, ExternBconEntry, ExternFnDecl,
     ExternFrame, ExternModDecl, FLAG_LIST_METHODS, FnDecl, FnParam, ForEachIter, FunctionalDecl,
-    GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleBlock, MatchArm, MatchExprArm,
-    MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamAssignDecl, ParamDecl,
-    ParamType, ParamValue, ReturnAbi, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue,
-    StateType, StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem,
-    V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
+    GuardBody, GuardDecl, GuidValue, ImplObjectDecl, InteractionDecl, LifecycleBlock,
+    LifecycleKind, MatchArm, MatchExprArm, MatchPattern, MetaField, MetaFieldKind, ObjectDecl,
+    ObjectMember, ParamAssignDecl, ParamDecl, ParamType, ParamValue, ReturnAbi, SelfReceiver,
+    SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl,
+    TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, UseDecl, UseItem, V2AssignOp, V2BinOp,
+    V2Expr, V2File, V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl,
 };
 use crate::v2::attrs::{Attr, AttrArg, AttrValue, BconTableAttr, ItemAttrs, StringsAttr};
 use crate::v2::lexer::{Token, TokenKind, tokenize};
@@ -494,7 +495,7 @@ impl Parser {
                 "slot" => return Err(Error::at(kw_span, REMOVED_SLOT)),
                 "param" => return Err(Error::at(kw_span, REMOVED_PARAM)),
                 "const" => items.push(V2Item::Const(self.parse_const(kw_span, is_pub)?)),
-                "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub)?)),
+                "fn" => items.push(V2Item::Fn(self.parse_fn(kw_span, is_pub, false)?)),
                 "template" => items.push(V2Item::Template(self.parse_template(kw_span, is_pub)?)),
                 "enum" => items.push(V2Item::Enum(self.parse_enum(kw_span, is_pub)?)),
                 "bitflags" => items.push(V2Item::Bitflags(self.parse_bitflags(kw_span, is_pub)?)),
@@ -506,6 +507,12 @@ impl Parser {
                         ));
                     }
                     items.push(V2Item::Object(self.parse_object(kw_span)?));
+                }
+                "impl" => {
+                    return Err(Error::at(
+                        kw_span,
+                        "'impl Object { ... }' belongs inside an 'object' or 'template' body, not at file top level",
+                    ));
                 }
                 other => {
                     return Err(Error::at(
@@ -858,12 +865,83 @@ impl Parser {
         }
     }
 
-    fn parse_fn_params(&mut self, allow_defaults: bool) -> Result<Vec<FnParam>> {
+    /// Parses an explicit `&self` or `&mut self` receiver at the start of a parameter list.
+    /// Rejects by-value `self` / `mut self` with a crisp diagnostic.
+    fn parse_self_receiver(&mut self) -> Result<Option<(SelfReceiver, Span)>> {
+        if self.peek().kind == TokenKind::Amp {
+            let amp_span = self.span();
+            let is_mut_self = matches!(&self.peek_at(1).kind, TokenKind::Ident(s) if s == "mut")
+                && matches!(&self.peek_at(2).kind, TokenKind::Ident(s) if s == "self");
+            let is_ref_self = matches!(&self.peek_at(1).kind, TokenKind::Ident(s) if s == "self");
+            if is_mut_self {
+                self.bump(); // '&'
+                self.bump(); // 'mut'
+                self.bump(); // 'self'
+                return Ok(Some((SelfReceiver::MutRef, amp_span)));
+            }
+            if is_ref_self {
+                self.bump(); // '&'
+                self.bump(); // 'self'
+                return Ok(Some((SelfReceiver::Ref, amp_span)));
+            }
+        }
+        if self.is_ident("self")
+            && matches!(self.peek_at(1).kind, TokenKind::Comma | TokenKind::RParen)
+        {
+            return Err(Error::at(
+                self.span(),
+                "by-value 'self' receiver is not supported: write '&self' or '&mut self'",
+            ));
+        }
+        if self.is_ident("mut")
+            && matches!(&self.peek_at(1).kind, TokenKind::Ident(s) if s == "self")
+            && matches!(self.peek_at(2).kind, TokenKind::Comma | TokenKind::RParen)
+        {
+            return Err(Error::at(
+                self.span(),
+                "by-value 'mut self' receiver is not supported: write '&mut self'",
+            ));
+        }
+        Ok(None)
+    }
+
+    fn parse_fn_params(
+        &mut self,
+        allow_defaults: bool,
+        allow_receiver: bool,
+    ) -> Result<(SelfReceiver, Vec<FnParam>)> {
         self.expect(&TokenKind::LParen, "'('")?;
+        let mut receiver = SelfReceiver::None;
         let mut params = Vec::new();
         let mut seen_names = BTreeSet::new();
         let mut seen_default = false;
+        let mut first = true;
         while !self.eat(&TokenKind::RParen) {
+            if let Some((recv, rspan)) = self.parse_self_receiver()? {
+                if !first {
+                    return Err(Error::at(
+                        rspan,
+                        format!("'{}' must be the first parameter", recv.as_str()),
+                    ));
+                }
+                if !allow_receiver {
+                    return Err(Error::at(
+                        rspan,
+                        format!(
+                            "'{}' receiver is only allowed on methods inside an 'object' or 'template'",
+                            recv.as_str()
+                        ),
+                    ));
+                }
+                receiver = recv;
+                first = false;
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    break;
+                }
+                continue;
+            }
+            first = false;
             let const_span = self.span();
             let is_const = self.eat_ident("const");
             if is_const && !allow_defaults {
@@ -927,12 +1005,12 @@ impl Parser {
                 break;
             }
         }
-        Ok(params)
+        Ok((receiver, params))
     }
 
-    fn parse_fn(&mut self, span: Span, is_pub: bool) -> Result<FnDecl> {
+    fn parse_fn(&mut self, span: Span, is_pub: bool, allow_receiver: bool) -> Result<FnDecl> {
         let (name, _) = self.expect_ident("function name")?;
-        let params = self.parse_fn_params(true)?;
+        let (receiver, params) = self.parse_fn_params(true, allow_receiver)?;
         let return_type = if self.eat(&TokenKind::Arrow) {
             Some(self.parse_type()?)
         } else {
@@ -943,26 +1021,53 @@ impl Parser {
             span,
             is_pub,
             name,
+            receiver,
             params,
             return_type,
             body,
         })
     }
 
-    /// Parses a BHAV-call ABI parameter list `(a: i16, #[temp(1)] b: i16, ...)`.
-    /// When `allow_sim` is set, a leading `name: Sim` binds the Sim-on-object context.
+    /// Parses a BHAV-call ABI parameter list `([&self | &mut self,] [sim: Sim,] a: i16, #[temp(1)] b: i16, ...)`.
+    /// When `allow_sim` is set, a leading `name: Sim` (after any `&self` / `&mut self` receiver)
+    /// binds the Sim-on-object context.
     fn parse_abi_params(
         &mut self,
         what: &str,
         allow_sim: bool,
-    ) -> Result<(Option<String>, Vec<AbiParam>)> {
+        allow_receiver: bool,
+    ) -> Result<(SelfReceiver, Option<String>, Vec<AbiParam>)> {
         self.expect(&TokenKind::LParen, "'('")?;
+        let mut receiver = SelfReceiver::None;
         let mut sim_binding = None;
         let mut params: Vec<AbiParam> = Vec::new();
         let mut seen_names = BTreeSet::new();
         let mut seen_temps: BTreeSet<u8> = BTreeSet::new();
-        let mut first = true;
+        let mut at_start = true;
+        let mut first_non_recv = true;
         while !self.eat(&TokenKind::RParen) {
+            if let Some((recv, rspan)) = self.parse_self_receiver()? {
+                if !at_start {
+                    return Err(Error::at(
+                        rspan,
+                        format!("'{}' must be the first parameter of {what}", recv.as_str()),
+                    ));
+                }
+                if !allow_receiver {
+                    return Err(Error::at(
+                        rspan,
+                        format!("{what} cannot take '{}'", recv.as_str()),
+                    ));
+                }
+                receiver = recv;
+                at_start = false;
+                if !self.eat(&TokenKind::Comma) {
+                    self.expect(&TokenKind::RParen, "')'")?;
+                    break;
+                }
+                continue;
+            }
+            at_start = false;
             let attrs = self.parse_item_attrs()?;
             let (name, span) = self.expect_binding_ident("parameter name")?;
             attrs.only(&["temp"], &format!("parameter '{name}'"))?;
@@ -983,11 +1088,11 @@ impl Parser {
                         ),
                     ));
                 }
-                if !(allow_sim && first) {
+                if !(allow_sim && first_non_recv) {
                     return Err(Error::at(
                         span,
                         format!(
-                            "'{name}: Sim' is only allowed as the first parameter of a '#[bhav] fn' (it selects the Sim-on-object context)"
+                            "'{name}: Sim' is only allowed as the first parameter (after '&self' / '&mut self') of a '#[bhav] fn' (it selects the Sim-on-object context)"
                         ),
                     ));
                 }
@@ -1019,13 +1124,13 @@ impl Parser {
                     slot,
                 });
             }
-            first = false;
+            first_non_recv = false;
             if !self.eat(&TokenKind::Comma) {
                 self.expect(&TokenKind::RParen, "')'")?;
                 break;
             }
         }
-        Ok((sim_binding, params))
+        Ok((receiver, sim_binding, params))
     }
 
     /// Parses an optional `-> bool | -> Result | -> T | -> Result<T> | -> Option<T>` ABI. A value
@@ -1176,7 +1281,7 @@ impl Parser {
                 ));
             }
             let what = format!("extern fn '{name}::{fname}'");
-            let (_, params) = self.parse_abi_params(&what, false)?;
+            let (_, _, params) = self.parse_abi_params(&what, false, false)?;
             let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
             self.expect(&TokenKind::Semicolon, "';' after extern fn signature")?;
             if let Some((fspan, ExternFrame::Args(n))) = frame {
@@ -1341,7 +1446,7 @@ impl Parser {
         })
     }
 
-    /// Parses `name(params) [-> Abi] { ... }` after the `fn` of a `#[bhav] fn`.
+    /// Parses `name(&mut self, ...) [-> Abi] { ... }` after the `fn` of a `#[bhav] fn`.
     fn parse_bhav_fn(&mut self, span: Span, attrs: &ItemAttrs) -> Result<TreeMemberDecl> {
         let (ident, _) = self.expect_ident("BHAV function name")?;
         let label = attrs
@@ -1352,10 +1457,20 @@ impl Parser {
         if self.peek().kind != TokenKind::LParen {
             return Err(Error::at(
                 self.span(),
-                format!("expected '(' after {what} (write '()' for no parameters)"),
+                format!("expected '(' after {what} (write '(&mut self)' or '(&self)')"),
             ));
         }
-        let (sim_binding, params) = self.parse_abi_params(&what, true)?;
+        let is_inherit = attrs.inherit.is_some();
+        let params_span = self.span();
+        let (receiver, sim_binding, params) = self.parse_abi_params(&what, true, !is_inherit)?;
+        if !is_inherit && receiver == SelfReceiver::None {
+            return Err(Error::at(
+                params_span,
+                format!(
+                    "{what} requires an explicit '&self' or '&mut self' receiver (write 'fn {ident}(&mut self, ...)' or 'fn {ident}(&self, ...)', or add 'context = inherit' for a context-independent tree)"
+                ),
+            ));
+        }
         let ret = self.parse_return_abi(&what, attrs.ret_temp)?;
         let (body, frame) = self.parse_tree_body(attrs.frame.clone(), |p| {
             p.parse_fn_body(ret != ReturnAbi::Void)
@@ -1365,6 +1480,7 @@ impl Parser {
             pinned_id: attrs.id.map(|(_, id)| id),
             ident,
             label,
+            receiver,
             sim_binding,
             inherit_context: false,
             params,
@@ -1431,6 +1547,7 @@ impl Parser {
     fn parse_object_members(&mut self) -> Result<Vec<ObjectMember>> {
         self.expect(&TokenKind::LBrace, "'{'")?;
         let mut members = Vec::new();
+        let mut seen_impl_object = false;
         while !self.eat(&TokenKind::RBrace) {
             let attrs = self.parse_item_attrs()?;
             let span = self.span();
@@ -1439,23 +1556,21 @@ impl Parser {
             let (kw, kw_span) = self.expect_ident("object or template member")?;
             let pinned_id = attrs.id.map(|(_, id)| id);
             let pinned_guard_id = attrs.guard_id.map(|(_, id)| id);
-            let frame = attrs.frame.clone();
             match kw.as_str() {
                 "init" | "main" | "load" | "reset" | "cleanup" => {
-                    let what = format!("'{kw}'");
-                    attrs.only(&["id", "frame", "bhav"], &what)?;
-                    if let Some(span) = attrs
-                        .label
-                        .as_ref()
-                        .map(|(s, _)| *s)
-                        .or(attrs.inherit)
-                        .or(attrs.ret_temp.map(|(s, _)| s))
-                    {
+                    let target_fn = if kw == "main" { "run" } else { kw.as_str() };
+                    return Err(Error::at(
+                        kw_span,
+                        format!(
+                            "standalone '{kw} {{ ... }}' was removed: move it into 'impl Object {{ fn {target_fn}(&mut self) {{ ... }} }}'"
+                        ),
+                    ));
+                }
+                "impl" => {
+                    if let Some((_, aspan)) = attrs.present.first() {
                         return Err(Error::at(
-                            span,
-                            format!(
-                                "{what} takes only the BHAV id and header fields ('#[bhav(id = N, locals = L, ..)]')"
-                            ),
+                            *aspan,
+                            "attributes go on each 'fn' inside 'impl Object { ... }', not on 'impl Object' itself",
                         ));
                     }
                 }
@@ -1578,50 +1693,17 @@ impl Parser {
                 "bitflags" => {
                     members.push(ObjectMember::Bitflags(self.parse_bitflags(kw_span, false)?));
                 }
-                "init" => {
-                    let (body, frame) = self.parse_tree_body(frame, Self::parse_block)?;
-                    members.push(ObjectMember::Init(LifecycleBlock {
-                        span: kw_span,
-                        pinned_id,
-                        frame,
-                        body,
-                    }));
-                }
-                "main" => {
-                    let (body, frame) = self.parse_tree_body(frame, Self::parse_block)?;
-                    members.push(ObjectMember::Main(LifecycleBlock {
-                        span: kw_span,
-                        pinned_id,
-                        frame,
-                        body,
-                    }));
-                }
-                "load" => {
-                    let (body, frame) = self.parse_tree_body(frame, Self::parse_block)?;
-                    members.push(ObjectMember::Load(LifecycleBlock {
-                        span: kw_span,
-                        pinned_id,
-                        frame,
-                        body,
-                    }));
-                }
-                "reset" => {
-                    let (body, frame) = self.parse_tree_body(frame, Self::parse_block)?;
-                    members.push(ObjectMember::Reset(LifecycleBlock {
-                        span: kw_span,
-                        pinned_id,
-                        frame,
-                        body,
-                    }));
-                }
-                "cleanup" => {
-                    let (body, frame) = self.parse_tree_body(frame, Self::parse_block)?;
-                    members.push(ObjectMember::Cleanup(LifecycleBlock {
-                        span: kw_span,
-                        pinned_id,
-                        frame,
-                        body,
-                    }));
+                "impl" => {
+                    if seen_impl_object {
+                        return Err(Error::at(
+                            kw_span,
+                            "duplicate 'impl Object' block: place all lifecycle hooks ('init', 'run', 'load', 'reset', 'cleanup') inside a single 'impl Object { ... }' block",
+                        ));
+                    }
+                    seen_impl_object = true;
+                    members.push(ObjectMember::ImplObject(
+                        self.parse_impl_object_block(kw_span)?,
+                    ));
                 }
                 "functional" => {
                     members.push(ObjectMember::Functional(self.parse_functional_decl(
@@ -1651,7 +1733,7 @@ impl Parser {
                     members.push(ObjectMember::Tree(tree));
                 }
                 "fn" => {
-                    members.push(ObjectMember::Fn(self.parse_fn(kw_span, is_pub)?));
+                    members.push(ObjectMember::Fn(self.parse_fn(kw_span, is_pub, true)?));
                 }
                 "mod" => {
                     let battr = attrs.bcon_table.as_ref().expect("checked above");
@@ -1709,6 +1791,125 @@ impl Parser {
             }
         }
         Ok(members)
+    }
+
+    /// Parses the built-in `impl Object { fn init(&mut self) { ... } fn run(&mut self) { ... } ... }` block.
+    fn parse_impl_object_block(&mut self, impl_span: Span) -> Result<ImplObjectDecl> {
+        let (target, tspan) = self.expect_ident("'Object' after 'impl'")?;
+        if target != "Object" {
+            return Err(Error::at(
+                tspan,
+                format!(
+                    "only the built-in 'impl Object {{ ... }}' lifecycle block is supported in .antics v2, found 'impl {target}'"
+                ),
+            ));
+        }
+        self.expect(&TokenKind::LBrace, "'{' after 'impl Object'")?;
+        let mut hooks = Vec::new();
+        let mut seen_kinds = BTreeSet::new();
+        while !self.eat(&TokenKind::RBrace) {
+            let attrs = self.parse_item_attrs()?;
+            if self.is_ident("pub") {
+                return Err(Error::at(
+                    self.span(),
+                    "lifecycle hooks inside 'impl Object' cannot be 'pub'",
+                ));
+            }
+            let (kw, kw_span) = self.expect_ident("'fn' inside 'impl Object'")?;
+            if kw != "fn" {
+                return Err(Error::at(
+                    kw_span,
+                    format!(
+                        "expected 'fn' lifecycle hook inside 'impl Object {{ ... }}', found '{kw}'"
+                    ),
+                ));
+            }
+            let (name, nspan) = self
+                .expect_ident("lifecycle hook name ('init', 'run', 'load', 'reset', 'cleanup')")?;
+            if name == "main" {
+                return Err(Error::at(
+                    nspan,
+                    "'fn main' inside 'impl Object' was renamed to 'fn run': write 'fn run(&mut self) { ... }'",
+                ));
+            }
+            let kind = match name.as_str() {
+                "init" => LifecycleKind::Init,
+                "run" => LifecycleKind::Run,
+                "load" => LifecycleKind::Load,
+                "reset" => LifecycleKind::Reset,
+                "cleanup" => LifecycleKind::Cleanup,
+                other => {
+                    return Err(Error::at(
+                        nspan,
+                        format!(
+                            "unknown lifecycle hook '{other}' in 'impl Object' (expected 'init', 'run', 'load', 'reset', or 'cleanup'; define helper methods directly inside the object or template body)"
+                        ),
+                    ));
+                }
+            };
+            if !seen_kinds.insert(kind) {
+                return Err(Error::at(
+                    nspan,
+                    format!("duplicate lifecycle hook '{name}' in 'impl Object'"),
+                ));
+            }
+            let what = format!("'fn {name}' in 'impl Object'");
+            attrs.only(&["id", "frame", "bhav"], &what)?;
+            if let Some(span) = attrs
+                .label
+                .as_ref()
+                .map(|(s, _)| *s)
+                .or(attrs.inherit)
+                .or(attrs.ret_temp.map(|(s, _)| s))
+            {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "{what} takes only the BHAV id and header fields ('#[bhav(id = N, locals = L, ..)]')"
+                    ),
+                ));
+            }
+            let params_span = self.span();
+            self.expect(&TokenKind::LParen, "'('")?;
+            let receiver = match self.parse_self_receiver()? {
+                Some((recv, _)) => recv,
+                None => {
+                    return Err(Error::at(
+                        params_span,
+                        format!(
+                            "lifecycle hook '{name}' inside 'impl Object' requires an explicit receiver: write 'fn {name}(&mut self) {{ ... }}' or 'fn {name}(&self) {{ ... }}'"
+                        ),
+                    ));
+                }
+            };
+            let _ = self.eat(&TokenKind::Comma);
+            if !self.eat(&TokenKind::RParen) {
+                return Err(Error::at(
+                    self.span(),
+                    format!("lifecycle hook '{name}' takes only '&self' or '&mut self'"),
+                ));
+            }
+            if self.peek().kind == TokenKind::Arrow {
+                return Err(Error::at(
+                    self.span(),
+                    format!("lifecycle hook '{name}' cannot declare a return type"),
+                ));
+            }
+            let pinned_id = attrs.id.map(|(_, id)| id);
+            let (body, frame) = self.parse_tree_body(attrs.frame.clone(), Self::parse_block)?;
+            hooks.push(LifecycleBlock {
+                span: kw_span,
+                kind,
+                receiver,
+                pinned_id,
+                frame,
+                body,
+            });
+        }
+        Ok(ImplObjectDecl {
+            span: impl_span,
+            hooks,
+        })
     }
 
     /// `variant "Name" { guid: ..., price: ..., init: name, main: name, description: "..." }`
@@ -2741,7 +2942,23 @@ impl Parser {
     fn parse_guard(&mut self, span: Span, allow_autonomous: bool) -> Result<GuardDecl> {
         let mut sim_binding = "sim".to_owned();
         let mut autonomous_binding: Option<String> = None;
-        if self.eat(&TokenKind::LParen) && !self.eat(&TokenKind::RParen) {
+        if !self.eat(&TokenKind::LParen) {
+            return Err(Error::at(
+                self.span(),
+                "'guard' requires an explicit '&self' or '&mut self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&self) => ...')",
+            ));
+        }
+        let recv_span = self.span();
+        let receiver = match self.parse_self_receiver()? {
+            Some((recv, _)) => recv,
+            None => {
+                return Err(Error::at(
+                    recv_span,
+                    "'guard' requires an explicit '&self' or '&mut self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&mut self, sim) ...')",
+                ));
+            }
+        };
+        if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
             sim_binding = self.expect_binding_ident("guard sim parameter")?.0;
             if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
                 let (auto_name, aspan) =
@@ -2761,8 +2978,8 @@ impl Parser {
                 autonomous_binding = Some(auto_name);
                 let _ = self.eat(&TokenKind::Comma);
             }
-            self.expect(&TokenKind::RParen, "')'")?;
         }
+        self.expect(&TokenKind::RParen, "')'")?;
         let kind = if self.eat(&TokenKind::FatArrow) {
             GuardBody::Expr(self.parse_expr()?)
         } else {
@@ -2770,10 +2987,38 @@ impl Parser {
         };
         Ok(GuardDecl {
             span,
+            receiver,
             sim_binding,
             autonomous_binding,
             kind,
         })
+    }
+
+    /// Parses `(&mut self[, sim])` or `(&self[, sim])` on an `interaction` / `functional` `run` handler.
+    fn parse_run_handler_params(&mut self) -> Result<(SelfReceiver, String)> {
+        if !self.eat(&TokenKind::LParen) {
+            return Err(Error::at(
+                self.span(),
+                "'run' requires an explicit receiver: write 'run(&mut self, sim) { ... }' or 'run(&self, sim) { ... }'",
+            ));
+        }
+        let recv_span = self.span();
+        let receiver = match self.parse_self_receiver()? {
+            Some((recv, _)) => recv,
+            None => {
+                return Err(Error::at(
+                    recv_span,
+                    "'run' requires an explicit receiver: write 'run(&mut self, sim) { ... }' or 'run(&self, sim) { ... }'",
+                ));
+            }
+        };
+        let mut sim_binding = "sim".to_owned();
+        if self.eat(&TokenKind::Comma) && self.peek().kind != TokenKind::RParen {
+            sim_binding = self.expect_binding_ident("sim parameter name")?.0;
+            let _ = self.eat(&TokenKind::Comma);
+        }
+        self.expect(&TokenKind::RParen, "')'")?;
+        Ok((receiver, sim_binding))
     }
 
     fn parse_functional_decl(
@@ -2783,10 +3028,10 @@ impl Parser {
         pinned_guard_id: Option<u16>,
     ) -> Result<FunctionalDecl> {
         let (kind, kind_span) = self.expect_ident("functional kind (e.g. 'prep', 'cook')")?;
-        let params = if self.peek().kind == TokenKind::LParen {
-            self.parse_fn_params(false)?
+        let (shorthand_recv, params) = if self.peek().kind == TokenKind::LParen {
+            self.parse_fn_params(false, true)?
         } else {
-            Vec::new()
+            (SelfReceiver::None, Vec::new())
         };
         let return_type = if self.eat(&TokenKind::Arrow) {
             Some(self.parse_type()?)
@@ -2799,9 +3044,17 @@ impl Parser {
         let is_structured = self.is_ident("score")
             || self.is_ident("guard")
             || self.is_ident("run")
-            || self.peek().kind == TokenKind::RBrace;
+            || (self.peek().kind == TokenKind::RBrace && shorthand_recv == SelfReceiver::None);
 
         if !is_structured {
+            if shorthand_recv == SelfReceiver::None {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "functional '{kind}' requires an explicit '&self' / '&mut self' receiver (write 'functional {kind}(&mut self, ...) {{ ... }}' or use 'run(&mut self, sim) {{ ... }}')"
+                    ),
+                ));
+            }
             let mut body = Vec::new();
             while !self.eat(&TokenKind::RBrace) {
                 body.push(self.parse_stmt()?);
@@ -2816,13 +3069,24 @@ impl Parser {
                 pinned_id,
                 pinned_guard_id,
                 guard: None,
+                run_receiver: shorthand_recv,
                 sim_binding: "sim".to_owned(),
                 body,
             });
         }
+        if shorthand_recv != SelfReceiver::None {
+            return Err(Error::at(
+                span,
+                format!(
+                    "put '{}' on 'guard(...)' / 'run(...)' inside functional '{kind}', not on the 'functional' header",
+                    shorthand_recv.as_str()
+                ),
+            ));
+        }
 
         let mut score = None;
         let mut guard = None;
+        let mut run_receiver = SelfReceiver::MutRef;
         let mut sim_binding = "sim".to_owned();
         let mut body: Option<Vec<V2Stmt>> = None;
 
@@ -2845,10 +3109,9 @@ impl Parser {
                     if body.is_some() {
                         return Err(Error::at(fspan, "duplicate 'run' in functional block"));
                     }
-                    if self.eat(&TokenKind::LParen) && !self.eat(&TokenKind::RParen) {
-                        sim_binding = self.expect_binding_ident("sim parameter name")?.0;
-                        self.expect(&TokenKind::RParen, "')'")?;
-                    }
+                    let (recv, sim_name) = self.parse_run_handler_params()?;
+                    run_receiver = recv;
+                    sim_binding = sim_name;
                     body = Some(self.parse_block()?);
                     self.eat_member_terminator();
                 }
@@ -2865,7 +3128,7 @@ impl Parser {
         let body = body.ok_or_else(|| {
             Error::at(
                 span,
-                format!("functional '{kind}' requires a 'run(sim) {{ ... }}' block"),
+                format!("functional '{kind}' requires a 'run(&mut self, sim) {{ ... }}' block"),
             )
         })?;
         Ok(FunctionalDecl {
@@ -2878,6 +3141,7 @@ impl Parser {
             pinned_id,
             pinned_guard_id,
             guard,
+            run_receiver,
             sim_binding,
             body,
         })
@@ -2900,6 +3164,7 @@ impl Parser {
         let mut advertises = Vec::new();
         let mut lock: Option<(Span, String)> = None;
         let mut guard = None;
+        let mut run_receiver = SelfReceiver::MutRef;
         let mut sim_binding = "sim".to_owned();
         let mut run_body: Option<Vec<V2Stmt>> = None;
 
@@ -2988,10 +3253,9 @@ impl Parser {
                             format!("duplicate 'run' in interaction '{label}'"),
                         ));
                     }
-                    if self.eat(&TokenKind::LParen) && !self.eat(&TokenKind::RParen) {
-                        sim_binding = self.expect_binding_ident("sim parameter name")?.0;
-                        self.expect(&TokenKind::RParen, "')'")?;
-                    }
+                    let (recv, sim_name) = self.parse_run_handler_params()?;
+                    run_receiver = recv;
+                    sim_binding = sim_name;
                     run_body = Some(self.parse_block()?);
                     self.eat_member_terminator();
                 }
@@ -3006,7 +3270,7 @@ impl Parser {
         let run_body = run_body.ok_or_else(|| {
             Error::at(
                 span,
-                format!("interaction '{label}' requires a 'run(sim) {{ ... }}' block"),
+                format!("interaction '{label}' requires a 'run(&mut self, sim) {{ ... }}' block"),
             )
         })?;
         Ok(InteractionDecl {
@@ -3023,6 +3287,7 @@ impl Parser {
             advertises,
             lock,
             guard,
+            run_receiver,
             sim_binding,
             run_body,
         })

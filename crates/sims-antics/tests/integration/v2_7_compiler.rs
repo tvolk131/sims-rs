@@ -67,7 +67,7 @@ fn obj(items: &str, body: &str) -> String {
     state k: i16;
     state busy: bool;
     {items}
-    #[bhav(id = 4200)] fn t() {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ {body} }}
 }}
 "#
     )
@@ -119,7 +119,7 @@ mod labels {
     state k: i16;
     state busy: bool;
 
-    #[bhav(id = 4200)] fn nested() {
+    #[bhav(id = 4200)] fn nested(&mut self) {
         'outer: while self.n < 10 {
             self.n += 1;
             for i in 0..5 {
@@ -134,7 +134,7 @@ mod labels {
         }
     }
 
-    #[bhav(id = 4201)] fn counted() {
+    #[bhav(id = 4201)] fn counted(&mut self) {
         'r: for _ in 0..4 {
             self.n += 1;
             loop {
@@ -147,7 +147,7 @@ mod labels {
         }
     }
 
-    #[bhav(id = 4202)] fn edge() {
+    #[bhav(id = 4202)] fn edge(&mut self) {
         'a: for i in 0..=self.k {
             self.n += 1;
             loop {
@@ -160,7 +160,7 @@ mod labels {
         }
     }
 
-    #[bhav(id = 4203)] fn locked() {
+    #[bhav(id = 4203)] fn locked(&mut self) {
         'b: {
             with lock(self.busy) {
                 if self.n == 0 {
@@ -175,7 +175,7 @@ mod labels {
         }
     }
 
-    #[bhav(id = 4204)] fn locked_return() {
+    #[bhav(id = 4204)] fn locked_return(&mut self) {
         with lock(self.busy) {
             'b: {
                 if self.n == 0 {
@@ -361,8 +361,8 @@ expect = { attrs = { k = 2, busy = 0 } }
         ));
         assert!(!nodes(&c).is_empty());
         compile(&obj(
-            "fn h() -> bool { 'o: loop { if self.n == 1 { self.n = 2; continue 'o; } return true; } }",
-            "if h() { self.m = 1; }",
+            "fn h(&mut self) -> bool { 'o: loop { if self.n == 1 { self.n = 2; continue 'o; } return true; } }",
+            "if self.h() { self.m = 1; }",
         ));
         compile(&obj(
             "",
@@ -371,8 +371,8 @@ expect = { attrs = { k = 2, busy = 0 } }
         // A `break` of the loop's own label still leaves it.
         expect_err(
             &obj(
-                "fn h() -> bool { 'o: loop { if self.n == 1 { break 'o; } return true; } }",
-                "if h() { self.m = 1; }",
+                "fn h(&self) -> bool { 'o: loop { if self.n == 1 { break 'o; } return true; } }",
+                "if self.h() { self.m = 1; }",
             ),
             "does not return on all control-flow paths",
         );
@@ -546,8 +546,8 @@ mod spellings {
     guid: 0x7F40_0701;
     state n: i16;
     state m: i16;
-    #[bhav(id = 4200{attrs})] fn native() {{ {native} }}
-    #[bhav(id = 4201{attrs})] fn raw_form() {{ raw {{ {raw} }} }}
+    #[bhav(id = 4200{attrs})] fn native(&mut self) {{ {native} }}
+    #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
 }}
 "#
             );
@@ -657,8 +657,8 @@ mod spellings {
         // A runtime read: a call argument is copied out first, in source order (it may fault).
         let lines = tree_lines(
             &air(&obj(
-                "#[bhav(id = 4300)] fn g(a: i16, b: i16) {}",
-                "g(self.n, bcon[129]);",
+                "#[bhav(id = 4300)] fn g(&mut self, a: i16, b: i16) {}",
+                "self.g(self.n, bcon[129]);",
             )),
             "t",
         );
@@ -726,7 +726,7 @@ mod spellings {
             r#"object "V2.7 Held" {
     guid: 0x7F40_0703;
     fn bump(x: &mut i16) { *x += 1; }
-    #[bhav(id = 4200, args = 1)] fn t() { bump(&mut stack_obj.attr[param[0]]); }
+    #[bhav(id = 4200, args = 1)] fn t(&mut self) { bump(&mut stack_obj.attr[param[0]]); }
 }
 "#,
             "cannot be held",

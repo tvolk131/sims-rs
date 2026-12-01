@@ -1555,6 +1555,10 @@ impl StoredNeighborhood {
             } else {
                 live_family.friends
             };
+            if let Some(&live_flags) = world.family_flags.get(&live_family.id) {
+                stored.flags =
+                    (stored.flags & !FAMILY_FLAG_BIT_3) | (live_flags & FAMILY_FLAG_BIT_3);
+            }
         }
         let residential = current_house != 0 && self.is_residential(current_house);
         if family_id != 0

@@ -425,6 +425,8 @@ fn lint_v2_sources_inner(
             object: None,
             object_template: None,
             object_template_params: None,
+            object_template_states: None,
+            template_lifecycle_hooks: BTreeMap::new(),
             foreign_template: false,
             string_tables_by_name: BTreeMap::new(),
             dialog_strings: Vec::new(),
@@ -1131,6 +1133,8 @@ struct Symbols {
     template_fns: BTreeMap<String, BTreeSet<String>>,
     /// Template name -> the `const NAME: i16|bool [= ...];` tuning parameters it declares.
     template_params: BTreeMap<String, BTreeSet<String>>,
+    /// Template name -> its `state` declarations `(name, explicit_slot)` in declaration order.
+    template_states: BTreeMap<String, Vec<(String, Option<u16>)>>,
     /// Template name -> the member constants (`Const`, `Param`, `ParamAssign`, `Sound`, `Slot`)
     /// it declares.
     template_consts: BTreeMap<String, BTreeSet<String>>,
@@ -1282,6 +1286,7 @@ impl Symbols {
                     *self.template_counts.entry(t.name.clone()).or_insert(0) += 1;
                     let fns = self.template_fns.entry(t.name.clone()).or_default();
                     let params = self.template_params.entry(t.name.clone()).or_default();
+                    let states = self.template_states.entry(t.name.clone()).or_default();
                     let consts = self.template_consts.entry(t.name.clone()).or_default();
                     for m in &t.members {
                         match m {
@@ -1290,6 +1295,9 @@ impl Symbols {
                             }
                             ObjectMember::Tree(t) => {
                                 fns.insert(t.ident.clone());
+                            }
+                            ObjectMember::State(s) => {
+                                states.push((s.name.clone(), s.slot.map(|(_, n)| n)));
                             }
                             ObjectMember::Param(p) => {
                                 params.insert(p.name.clone());
@@ -1952,6 +1960,12 @@ struct FileLinter<'a> {
     /// The `const NAME: i16|bool [= ...];` parameter names of the template the object extends,
     /// or `None` when the object extends a foreign template not present in this lint run.
     object_template_params: Option<BTreeSet<String>>,
+    /// The inherited template's `state` declarations `(name, explicit_slot)` in declaration order,
+    /// or `None` when the object extends a foreign template not present in this lint run.
+    object_template_states: Option<Vec<(String, Option<u16>)>>,
+    /// Same-file inherited template's `impl Object` hooks, by kind (for composed lifecycle pin sites).
+    template_lifecycle_hooks:
+        BTreeMap<crate::v2::ast::LifecycleKind, (Span, Option<crate::v2::ast::TreeFrame>)>,
     /// Whether that template is declared outside the object's file ([`foreign_template`]).
     foreign_template: bool,
     /// The linted object's `#[strings]` tables by const name: name -> (table_id, entries).
@@ -2973,6 +2987,40 @@ impl FileLinter<'_> {
                             }
                         }
                     };
+                    self.object_template_states = match &o.from_template {
+                        None => Some(Vec::new()),
+                        Some((t, _)) => {
+                            if let Some(tpl) = file.items.iter().find_map(|i| match i {
+                                V2Item::Template(d) if d.name == *t => Some(d),
+                                _ => None,
+                            }) {
+                                Some(
+                                    tpl.members
+                                        .iter()
+                                        .filter_map(|m| match m {
+                                            ObjectMember::State(s) => {
+                                                Some((s.name.clone(), s.slot.map(|(_, n)| n)))
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                )
+                            } else {
+                                let resolved = resolve_imported_template_name(&file.uses, t);
+                                if self.symbols.template_names.contains(resolved) {
+                                    Some(
+                                        self.symbols
+                                            .template_states
+                                            .get(resolved)
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                    )
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                    };
                     self.body_scope = body_scope(file, o);
                     let file_wide = std::mem::replace(
                         &mut self.callables,
@@ -2997,6 +3045,7 @@ impl FileLinter<'_> {
                             }
                         }
                     };
+                    self.template_lifecycle_hooks.clear();
                     if let Some((t, _)) = &o.from_template
                         && let Some(tpl) = file.items.iter().find_map(|i| match i {
                             V2Item::Template(d) if d.name == *t => Some(d),
@@ -3004,15 +3053,25 @@ impl FileLinter<'_> {
                         })
                     {
                         load_strings(&tpl.members, self);
+                        for m in &tpl.members {
+                            if let ObjectMember::ImplObject(imp) = m {
+                                for h in &imp.hooks {
+                                    self.template_lifecycle_hooks
+                                        .insert(h.kind, (h.span, h.frame.clone()));
+                                }
+                            }
+                        }
                     }
                     load_strings(&o.members, self);
                     self.air_consts = air_consts(file, &o.members);
                     self.guid_scope = guid_scope(file, Some(o));
                     self.lint_members(&o.members, false);
+                    self.template_lifecycle_hooks.clear();
                     self.callables = file_wide;
                     self.object = None;
                     self.object_template = None;
                     self.object_template_params = None;
+                    self.object_template_states = None;
                     self.foreign_template = false;
                     self.body_scope = None;
                     self.string_tables_by_name.clear();
@@ -3141,6 +3200,53 @@ impl FileLinter<'_> {
     }
 
     fn lint_members_inner(&mut self, members: &[ObjectMember], template: bool) {
+        // Compute effective attribute slot indices for `state` declarations (matching
+        // `allocate_state_slots` across merged template + object declarations) so unslotted
+        // `state` fields still receive credit for `attr[N]` / `self.attr[N]` reads.
+        let mut state_slots: BTreeMap<&str, i64> = BTreeMap::new();
+        if !template {
+            let mut used_slots = BTreeSet::new();
+            let mut tpl_unslotted = 0usize;
+            if let Some(tpl_states) = &self.object_template_states {
+                for (_, slot) in tpl_states {
+                    if let Some(n) = *slot {
+                        used_slots.insert(usize::from(n));
+                    } else {
+                        tpl_unslotted += 1;
+                    }
+                }
+            }
+            for m in members {
+                if let ObjectMember::State(s) = m
+                    && let Some((_, n)) = s.slot
+                {
+                    used_slots.insert(usize::from(n));
+                    state_slots.insert(s.name.as_str(), i64::from(n));
+                }
+            }
+            if self.object_template_states.is_some() {
+                let mut next = 0usize;
+                for _ in 0..tpl_unslotted {
+                    while used_slots.contains(&next) {
+                        next += 1;
+                    }
+                    used_slots.insert(next);
+                    next += 1;
+                }
+                for m in members {
+                    if let ObjectMember::State(s) = m
+                        && s.slot.is_none()
+                    {
+                        while used_slots.contains(&next) {
+                            next += 1;
+                        }
+                        used_slots.insert(next);
+                        state_slots.insert(s.name.as_str(), next as i64);
+                        next += 1;
+                    }
+                }
+            }
+        }
         for m in members {
             match m {
                 ObjectMember::Fn(f) => self.lint_fn(f),
@@ -3164,37 +3270,22 @@ impl FileLinter<'_> {
                     self.leave_context();
                     self.layout_pin = None;
                 }
-                ObjectMember::Init(b) | ObjectMember::Main(b) => {
-                    let label = if matches!(m, ObjectMember::Init(_)) {
-                        "Init"
-                    } else {
-                        "Main"
-                    };
-                    // A `main` that a later `main` of the object replaces is not built: a
-                    // rewrite of it builds the same bytes whatever it says.
-                    let replaced = matches!(m, ObjectMember::Main(_))
-                        && members
-                            .iter()
-                            .rev()
-                            .find(|x| matches!(x, ObjectMember::Main(_)))
-                            .is_some_and(|last| !std::ptr::eq(last, m));
-                    let unbuilt = self.unbuilt;
-                    self.unbuilt |= replaced;
-                    self.layout_pin = self.lifecycle_pin(members, m);
-                    self.enter_tree(None, label, &b.body);
-                    self.enter_context(std::iter::empty(), false, true);
-                    self.lint_body(&b.body, BodyCx { sim: false });
-                    self.leave_context();
-                    self.layout_pin = None;
-                    self.unbuilt = unbuilt;
-                }
-                ObjectMember::Load(b) | ObjectMember::Reset(b) | ObjectMember::Cleanup(b) => {
-                    self.layout_pin = self.lifecycle_pin(members, m);
-                    self.enter_tree(None, "", &b.body);
-                    self.enter_context(std::iter::empty(), false, true);
-                    self.lint_body(&b.body, BodyCx { sim: false });
-                    self.leave_context();
-                    self.layout_pin = None;
+                ObjectMember::ImplObject(imp) => {
+                    for b in &imp.hooks {
+                        let label = match b.kind {
+                            crate::v2::ast::LifecycleKind::Init => "Init",
+                            crate::v2::ast::LifecycleKind::Run => "Main",
+                            crate::v2::ast::LifecycleKind::Load => "Load",
+                            crate::v2::ast::LifecycleKind::Reset => "Reset",
+                            crate::v2::ast::LifecycleKind::Cleanup => "Cleanup",
+                        };
+                        self.layout_pin = self.lifecycle_pin(b);
+                        self.enter_tree(None, label, &b.body);
+                        self.enter_context(std::iter::empty(), false, true);
+                        self.lint_body(&b.body, BodyCx { sim: false });
+                        self.leave_context();
+                        self.layout_pin = None;
+                    }
                 }
                 ObjectMember::Functional(f) => {
                     self.lint_guard(f.guard.as_ref(), &f.params);
@@ -3237,8 +3328,7 @@ impl FileLinter<'_> {
                 }
                 ObjectMember::State(s) if !template => {
                     let used = self.symbols.field_names.contains(&s.name)
-                        || s.slot.is_some_and(|(_, n)| {
-                            let slot = i64::from(n);
+                        || state_slots.get(s.name.as_str()).is_some_and(|&slot| {
                             self.symbols.attr_indices.contains(&slot)
                                 || self.object.as_ref().is_some_and(|o| {
                                     self.self_attr_indices
@@ -5000,7 +5090,7 @@ impl FileLinter<'_> {
         let (name, kind) = match expr {
             // A call handing out `&mut` locals is made for those writes; its result is
             // often redundant with them.
-            V2Expr::Call { args, .. }
+            V2Expr::Call { args, .. } | V2Expr::MethodCall { args, .. }
                 if args
                     .iter()
                     .any(|a| matches!(a.value, V2Expr::MutRef { .. })) =>
@@ -5026,6 +5116,36 @@ impl FileLinter<'_> {
                 }
                 let receiver = dotted(receiver).unwrap_or_else(|| "<object>".to_owned());
                 (format!("{receiver}.is_type"), RetKind::Bool)
+            }
+            V2Expr::MethodCall {
+                receiver, method, ..
+            } if is_ident(receiver, "self")
+                && !matches!(
+                    method.as_str(),
+                    "run_functional"
+                        | "play_sound"
+                        | "stop_all_sounds"
+                        | "refresh"
+                        | "debit_funds"
+                        | "credit_funds"
+                        | "push_interaction"
+                        | "remove"
+                        | "set"
+                        | "clear"
+                        | "set_all"
+                        | "clear_all"
+                        | "contains"
+                        | "contains_all"
+                        | "contains_any"
+                        | "has_bit"
+                        | "set_bit"
+                        | "clear_bit"
+                ) =>
+            {
+                match self.symbols.returns.get(method).copied().flatten() {
+                    Some(k) => (format!("self.{method}"), k),
+                    None => return,
+                }
             }
             _ => return,
         };
@@ -5936,35 +6056,28 @@ impl FileLinter<'_> {
             .map(|name| (*name).clone())
     }
 
-    /// The `keep_layout` edit for lifecycle block `m` of an object whose members are
-    /// `members`. The blocks of one kind build one tree, under one header: the pin goes in
-    /// the one of them with a header attribute (a `dead_nodes` footer alone is no header),
-    /// else before the first of them; the advice names the header's line, since that block
-    /// need not be the one holding the anchor. A template's header is not seen here: the
-    /// pinned trial then does not build, and no advice is given.
-    fn lifecycle_pin(&self, members: &[ObjectMember], m: &ObjectMember) -> Option<(Fix, String)> {
-        fn block(x: &ObjectMember) -> Option<&crate::v2::ast::LifecycleBlock> {
-            match x {
-                ObjectMember::Init(b)
-                | ObjectMember::Main(b)
-                | ObjectMember::Load(b)
-                | ObjectMember::Reset(b)
-                | ObjectMember::Cleanup(b) => Some(b),
-                _ => None,
+    /// The `keep_layout` edit for a lifecycle hook inside `impl Object`.
+    /// For appended hooks (`init`, `load`, `reset`, `cleanup`) composed with a same-file
+    /// template, the hook that carries the `#[frame]` / `#[bhav]` header (or the template's
+    /// hook when neither has one) is the pin site.
+    fn lifecycle_pin(&self, head: &crate::v2::ast::LifecycleBlock) -> Option<(Fix, String)> {
+        let (target_span, target_frame) = if head.kind != crate::v2::ast::LifecycleKind::Run
+            && let Some((tpl_span, tpl_frame)) = self.template_lifecycle_hooks.get(&head.kind)
+        {
+            if head.frame.as_ref().is_some_and(|f| f.keep_layout)
+                || tpl_frame.as_ref().is_some_and(|f| f.keep_layout)
+            {
+                return None;
             }
-        }
-        let kind = std::mem::discriminant(m);
-        let blocks: Vec<_> = members
-            .iter()
-            .filter(|x| std::mem::discriminant(*x) == kind)
-            .filter_map(block)
-            .collect();
-        let head = blocks
-            .iter()
-            .find(|b| b.frame.as_ref().is_some_and(|f| !f.footer_only))
-            .or_else(|| blocks.first())
-            .copied()?;
-        let (fix, advice) = self.keep_layout_fix(head.span, head.frame.as_ref())?;
+            if head.frame.is_some() {
+                (head.span, head.frame.as_ref())
+            } else {
+                (*tpl_span, tpl_frame.as_ref())
+            }
+        } else {
+            (head.span, head.frame.as_ref())
+        };
+        let (fix, advice) = self.keep_layout_fix(target_span, target_frame)?;
         let line = self.line_starts.partition_point(|&s| s <= fix.start);
         Some((fix, format!("{advice} on line {line}")))
     }
@@ -6836,29 +6949,46 @@ impl FileLinter<'_> {
             // lifecycle tree takes; an earlier, superseded pin names no tree of its own.
             let mut lifecycle_pins: [Option<(u16, Span)>; 2] = [None, None];
             for m in &o.members {
-                let (id, label, span) = match m {
-                    ObjectMember::Tree(t) => (t.pinned_id, t.label.as_str(), t.span),
-                    ObjectMember::Interaction(i) => (i.pinned_id, i.label.as_str(), i.span),
-                    ObjectMember::Init(b) | ObjectMember::Main(b) => {
-                        let (slot, label) = match m {
-                            ObjectMember::Init(_) => (0, "init"),
-                            _ => (1, "main"),
-                        };
-                        if let Some(id) = b.pinned_id {
-                            lifecycle_pins[slot] = Some((id, b.span));
+                match m {
+                    ObjectMember::Tree(t) => {
+                        if let Some(id) = t.pinned_id {
+                            spans.by_id.insert(id, t.span);
                         }
-                        (None, label, b.span)
+                        spans
+                            .by_label
+                            .entry(t.label.clone())
+                            .and_modify(|s| *s = None)
+                            .or_insert(Some(t.span));
+                    }
+                    ObjectMember::Interaction(i) => {
+                        if let Some(id) = i.pinned_id {
+                            spans.by_id.insert(id, i.span);
+                        }
+                        spans
+                            .by_label
+                            .entry(i.label.clone())
+                            .and_modify(|s| *s = None)
+                            .or_insert(Some(i.span));
+                    }
+                    ObjectMember::ImplObject(imp) => {
+                        for b in &imp.hooks {
+                            let (slot, label) = match b.kind {
+                                crate::v2::ast::LifecycleKind::Init => (0, "init"),
+                                crate::v2::ast::LifecycleKind::Run => (1, "main"),
+                                _ => continue,
+                            };
+                            if let Some(id) = b.pinned_id {
+                                lifecycle_pins[slot] = Some((id, b.span));
+                            }
+                            spans
+                                .by_label
+                                .entry(label.to_owned())
+                                .and_modify(|s| *s = None)
+                                .or_insert(Some(b.span));
+                        }
                     }
                     _ => continue,
-                };
-                if let Some(id) = id {
-                    spans.by_id.insert(id, span);
                 }
-                spans
-                    .by_label
-                    .entry(label.to_owned())
-                    .and_modify(|s| *s = None)
-                    .or_insert(Some(span));
             }
             for (id, span) in lifecycle_pins.into_iter().flatten() {
                 spans.by_id.entry(id).or_insert(span);
@@ -7508,9 +7638,9 @@ const FRAME_PIN_ADVICE: &str = "add `keep_layout` to the tree's `#[frame(..)]`";
 /// The help's advice for a lifecycle tree with no header attribute.
 const NEW_FRAME_PIN_ADVICE: &str = "add `#[frame(keep_layout)]` to the tree";
 
-/// The keywords of an object's lifecycle trees, which take a header as `#[frame(..)]` or
-/// `#[bhav(..)]`.
-const LIFECYCLE_KEYWORDS: [&str; 5] = ["init", "main", "load", "reset", "cleanup"];
+/// The names of an object's lifecycle hooks inside `impl Object`, which take a header as
+/// `#[frame(..)]` or `#[bhav(..)]`.
+const LIFECYCLE_KEYWORDS: [&str; 5] = ["init", "run", "load", "reset", "cleanup"];
 
 /// Where `keep_layout` goes in one tree's header ([`pin_sites`]).
 #[derive(Debug, Clone, Copy)]
@@ -7618,18 +7748,17 @@ fn pin_sites(tokens: &[crate::v2::lexer::Token]) -> BTreeMap<(usize, usize), Pin
         if is_ident(next, "fn") {
             if let Some(Some(pin)) = bhav {
                 out.insert(at(next), site(pin, BHAV_PIN_ADVICE));
-            }
-        } else if LIFECYCLE_KEYWORDS.iter().any(|k| is_ident(next, k)) {
-            let pin = match (bhav, frame) {
-                (Some(pin), _) => pin.map(|p| site(p, BHAV_PIN_ADVICE)),
-                (None, Some(pin)) => pin.map(|p| site(p, FRAME_PIN_ADVICE)),
-                (None, None) => Some(site(
-                    (tokens[next].span, 0, "#[frame(keep_layout)] "),
-                    NEW_FRAME_PIN_ADVICE,
-                )),
-            };
-            if let Some(pin) = pin {
-                out.insert(at(next), pin);
+            } else if LIFECYCLE_KEYWORDS.iter().any(|k| is_ident(next + 1, k)) {
+                let pin = match frame {
+                    Some(pin) => pin.map(|p| site(p, FRAME_PIN_ADVICE)),
+                    None => Some(site(
+                        (tokens[next].span, 0, "#[frame(keep_layout)] "),
+                        NEW_FRAME_PIN_ADVICE,
+                    )),
+                };
+                if let Some(pin) = pin {
+                    out.insert(at(next), pin);
+                }
             }
         }
         i = next + 1;
@@ -8888,21 +9017,40 @@ impl FileLinter<'_> {
             c if then_body.is_empty() && error(else_body) => (c, true),
             _ => return,
         };
-        let V2Expr::Call {
-            span: open, callee, ..
-        } = call
-        else {
-            return;
-        };
-        let Some(name) = self.result_callee(callee) else {
-            return;
-        };
         let src = self.source;
-        let (Some(start), Some(call_start), Some(open)) = (
-            self.offset(*span),
-            self.offset(expr_start(call)),
-            self.offset(*open),
-        ) else {
+        let (open, name) = match call {
+            V2Expr::Call {
+                span: open, callee, ..
+            } => {
+                let Some(name) = self.result_callee(callee) else {
+                    return;
+                };
+                let Some(open) = self.offset(*open) else {
+                    return;
+                };
+                (open, name)
+            }
+            V2Expr::MethodCall {
+                span: dot,
+                receiver,
+                method,
+                ..
+            } if is_ident(receiver, "self") => {
+                let Some(name) = self.result_callee(&V2Expr::Ident(*dot, method.clone())) else {
+                    return;
+                };
+                let Some(dot_off) = self.offset(*dot) else {
+                    return;
+                };
+                let Some(rel) = src[dot_off..].find('(') else {
+                    return;
+                };
+                (dot_off + rel, format!("self.{name}"))
+            }
+            _ => return,
+        };
+        let (Some(start), Some(call_start)) = (self.offset(*span), self.offset(expr_start(call)))
+        else {
             return;
         };
         // Not the `if` of an `else if`: `else f()?;` is no statement.
@@ -9023,14 +9171,39 @@ impl FileLinter<'_> {
             } => (inner.as_ref(), true),
             c => (c, false),
         };
-        let V2Expr::Call {
-            span: open, callee, ..
-        } = call
-        else {
-            return;
-        };
-        let Some((callee_name, temp)) = self.option_callee(callee) else {
-            return;
+        let src = self.source;
+        let (open, callee_name, temp) = match call {
+            V2Expr::Call {
+                span: open, callee, ..
+            } => {
+                let Some((callee_name, temp)) = self.option_callee(callee) else {
+                    return;
+                };
+                let Some(open) = self.offset(*open) else {
+                    return;
+                };
+                (open, callee_name, temp)
+            }
+            V2Expr::MethodCall {
+                span: dot,
+                receiver,
+                method,
+                ..
+            } if is_ident(receiver, "self") => {
+                let Some((callee_name, temp)) =
+                    self.option_callee(&V2Expr::Ident(*dot, method.clone()))
+                else {
+                    return;
+                };
+                let Some(dot_off) = self.offset(*dot) else {
+                    return;
+                };
+                let Some(rel) = src[dot_off..].find('(') else {
+                    return;
+                };
+                (dot_off + rel, callee_name, temp)
+            }
+            _ => return,
         };
         let region: &[V2Stmt] = if negated {
             // `let .. else` takes an `else` block that always leaves, and binds the name
@@ -9046,12 +9219,8 @@ impl FileLinter<'_> {
         if reads.is_empty() {
             return;
         }
-        let src = self.source;
-        let (Some(start), Some(call_start), Some(open)) = (
-            self.offset(*span),
-            self.offset(expr_start(call)),
-            self.offset(*open),
-        ) else {
+        let (Some(start), Some(call_start)) = (self.offset(*span), self.offset(expr_start(call)))
+        else {
             return;
         };
         if !src[start..].starts_with("if") || call_start < start + 2 {

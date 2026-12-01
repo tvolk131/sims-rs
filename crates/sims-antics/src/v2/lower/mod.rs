@@ -15,11 +15,11 @@ use crate::parser::{motive_by_name, person_field_by_name, skill_by_name};
 use crate::v2::ast::{
     AbiParam, AbiParamSlot, BconTableDecl, BitflagsDecl, CallArg, ConstIntExpr, EnumDecl,
     ExternBconDecl, ExternModDecl, FLAG_LIST_METHODS, FnDecl, ForEachIter, FunctionalDecl,
-    GuardBody, GuardDecl, GuidValue, InteractionDecl, MatchArm, MatchExprArm, MatchPattern,
-    MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamType, ParamValue, ReturnAbi, SlotDecl,
-    SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType, StringsDecl, TemplateDecl,
-    TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2Item, V2Stmt, V2Type,
-    V2UnaryOp, VariantDecl, object_type_ident,
+    GuardBody, GuardDecl, GuidValue, InteractionDecl, LifecycleKind, MatchArm, MatchExprArm,
+    MatchPattern, MetaField, MetaFieldKind, ObjectDecl, ObjectMember, ParamType, ParamValue,
+    ReturnAbi, SelfReceiver, SlotDecl, SoundDecl, SpriteDecl, StateDecl, StateInitValue, StateType,
+    StringsDecl, TemplateDecl, TileDecl, TreeFrame, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr,
+    V2Item, V2Stmt, V2Type, V2UnaryOp, VariantDecl, object_type_ident,
 };
 use crate::v2::loader::{ModuleScope, ResolvedModule};
 use crate::v2::parser::snake_case_ident;
@@ -61,6 +61,7 @@ use self::env::*;
 use self::matching::*;
 use self::object::*;
 use self::prim_table::*;
+pub(crate) use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_label_prefix;
@@ -112,6 +113,18 @@ pub fn lower_resolved_module(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2
 }
 
 fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
+    for scope in resolved.module_scopes.values() {
+        for (_, fn_decl) in scope.functions.values() {
+            validate_helper_self_usage(fn_decl, false)?;
+        }
+        for (_, tpl) in scope.templates.values() {
+            for m in &tpl.members {
+                if let ObjectMember::Fn(fn_decl) = m {
+                    validate_helper_self_usage(fn_decl, true)?;
+                }
+            }
+        }
+    }
     if resolved.objects.is_empty() {
         return Err(Error::new(format!(
             "module '{}' declares no 'object' items",
@@ -128,6 +141,7 @@ fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<Expan
 #[derive(Debug, Clone)]
 struct OwnedStmtBlock {
     owner_module: String,
+    receiver: SelfReceiver,
     stmts: Vec<V2Stmt>,
 }
 
@@ -260,11 +274,24 @@ struct InheritCallFacts {
     /// caller is one), whether an object may be the caller's runner, the callee, whether the
     /// callee is an inherit tree, and the call's span.
     edges: Vec<(Option<String>, bool, String, bool, Span)>,
+    /// Inherit trees that directly mutate frame `me` (or contain `raw`).
+    mutates_me: BTreeSet<String>,
+    /// Inherit trees that directly mutate `stack_obj`, contain `raw`, or call a `&mut self` Sim tree.
+    mutates_stack_obj: BTreeSet<String>,
+    /// Call edges `(caller_display, callee_display)` between `context = inherit` trees.
+    inherit_edges: Vec<(String, String)>,
+    /// Calls from an `&self` object-self method/hook to a `context = inherit` tree:
+    /// `(caller_label, callee_display, span)`.
+    ro_object_calls: Vec<(String, String, Span)>,
+    /// Calls from an `&self` Sim-on-object method/handler (while `stack_obj` may still be `self`)
+    /// to a `context = inherit` tree: `(caller_label, callee_display, span)`.
+    ro_sim_calls: Vec<(String, String, Span)>,
 }
 
 /// Refuses a call from an object's own tree or a functional to an inherit tree that runs a Sim
 /// tree on its runner (directly, or through other inherit and Sim trees), or to a Sim tree that
-/// reaches one.
+/// reaches one; and refuses calls from `&self` methods to inherit trees that mutate `me` (in
+/// object-self context) or `stack_obj` (in Sim-on-object context).
 fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
     let mut sim_only: BTreeMap<&str, Span> = facts
         .calls_sim
@@ -305,6 +332,46 @@ fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
             ));
         }
     }
+    // Fixed-point propagate `mutates_me` and `mutates_stack_obj` across inherit -> inherit calls.
+    let mut mutates_me: BTreeSet<&str> = facts.mutates_me.iter().map(String::as_str).collect();
+    let mut mutates_stack_obj: BTreeSet<&str> =
+        facts.mutates_stack_obj.iter().map(String::as_str).collect();
+    loop {
+        let mut grew = false;
+        for (caller, callee) in &facts.inherit_edges {
+            if mutates_me.contains(callee.as_str()) && mutates_me.insert(caller.as_str()) {
+                grew = true;
+            }
+            if mutates_stack_obj.contains(callee.as_str())
+                && mutates_stack_obj.insert(caller.as_str())
+            {
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for (caller_label, callee, span) in &facts.ro_object_calls {
+        if mutates_me.contains(callee.as_str()) {
+            return Err(Error::at(
+                *span,
+                format!(
+                    "cannot call 'context = inherit' {callee} (which mutates 'me') in '&self' {caller_label}: change the receiver to '&mut self'"
+                ),
+            ));
+        }
+    }
+    for (caller_label, callee, span) in &facts.ro_sim_calls {
+        if mutates_stack_obj.contains(callee.as_str()) {
+            return Err(Error::at(
+                *span,
+                format!(
+                    "cannot call 'context = inherit' {callee} (which mutates 'stack_obj') in '&self' {caller_label}: change the receiver to '&mut self'"
+                ),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -315,6 +382,8 @@ struct CallableSig {
     display: String,
     id: u16,
     context: CallContext,
+    /// Required receiver on private trees / lifecycle hooks (`None` for `extern` or `context = inherit`).
+    receiver: SelfReceiver,
     params: Vec<ResolvedAbiParam>,
     ret: ResolvedReturnAbi,
     /// Argument words the callee's frame reads: `#[frame(args = )]` for a standalone tree or an
@@ -736,6 +805,9 @@ enum CleanupAction {
     Defer {
         owner_module: String,
         in_object_scope: bool,
+        self_receiver: SelfReceiver,
+        readonly_self_context: bool,
+        current_fn_label: String,
         body: Vec<V2Stmt>,
         saved_bindings: Vec<BTreeMap<String, Binding>>,
     },
@@ -875,7 +947,33 @@ struct InlineBranchArms {
     terminal: bool,
 }
 
-type InlineHelperCall<'a> = (String, FnDecl, bool, &'a [CallArg], Span);
+type InlineHelperCall<'a> = (String, FnDecl, bool, &'a [CallArg], Span, bool);
+
+/// Builtin method names dispatched on `self.<method>(...)` before inline helper lookup.
+pub(super) fn is_self_builtin_method(method: &str) -> bool {
+    matches!(
+        method,
+        "run_functional"
+            | "play_sound"
+            | "stop_all_sounds"
+            | "refresh"
+            | "debit_funds"
+            | "credit_funds"
+            | "push_interaction"
+            | "remove"
+            | "is_type"
+            | "set"
+            | "clear"
+            | "set_all"
+            | "clear_all"
+            | "contains"
+            | "contains_all"
+            | "contains_any"
+            | "has_bit"
+            | "set_bit"
+            | "clear_bit"
+    )
+}
 
 enum InlineCallMode<'a> {
     Materialize,
@@ -909,6 +1007,32 @@ struct TreeLowerer<'a> {
     /// `true` when lowering code inside the object/template (can see `local_fns` / local types),
     /// `false` inside an imported/module-level helper function.
     in_object_scope: bool,
+    /// Active receiver on the enclosing hook / handler / method / `#[bhav] fn`.
+    self_receiver: SelfReceiver,
+    /// `true` when an enclosing `&self` tree/hook/handler/method forbids mutating `self` (stays
+    /// `true` even while inlining receiverless associated helpers or free functions).
+    readonly_self_context: bool,
+    /// Human-readable name of the active method / hook / handler for receiver diagnostics.
+    current_fn_label: String,
+    /// `true` while `stack_obj` may still hold the entry `self` object (initially `true` in
+    /// `SimOnObject` and `context = inherit` trees; cleared when `stack_obj` is unconditionally
+    /// overwritten with a non-self value, and OR-merged across branches).
+    stack_obj_may_be_self: bool,
+    /// `true` once `stack_obj` may have moved away from the entry `self` object along a path
+    /// reaching the current statement (initially `false`; set by `stack_obj = <non-self>`,
+    /// `set_to_next`, cursor-moving primitives, and cursor-clobbering `raw` blocks; cleared by
+    /// restoring `stack_obj = self` or a handle saved before the cursor moved; OR-merged across
+    /// branches).
+    cursor_moved_here: bool,
+    /// `.air` names of locals / `ForeignObject` bindings / `temp[N]` / `local[N]` slots that may
+    /// alias `self`.
+    self_alias_locals: BTreeSet<String>,
+    /// `.air` names of locals initialized directly to `self` (or `stack_obj` before the cursor
+    /// moved) that restore `cursor_moved_here = false` when assigned back to `stack_obj`.
+    saved_self_locals: BTreeSet<String>,
+    /// Set during `context = inherit` lowering when the tree mutates frame `me` or `stack_obj`.
+    inherit_mutates_me: bool,
+    inherit_mutates_stack_obj: bool,
     has_self_obj_local: bool,
     /// This tree explicitly uses the frame's stack object as a persistent cursor. Temporary
     /// moves must restore its pre-operation value, which may differ from the entry object.

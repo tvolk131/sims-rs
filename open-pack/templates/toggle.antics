@@ -11,11 +11,11 @@ pub template ToggleablePower {
 
     const switch_click: Sound = Sound::preset("ui_click");
 
-    fn on_power_changed(sim: Sim, on: bool) {}
+    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
 
-    fn apply_power(sim: Sim, on: bool) {
+    fn apply_power(&mut self, sim: Sim, on: bool) {
         set_toggle_state(&mut self.power, on, switch_click);
-        on_power_changed(sim, on);
+        self.on_power_changed(sim, on);
     }
 }
 
@@ -28,26 +28,26 @@ pub template ToggleableDevice {
 
     const switch_click: Sound = Sound::preset("ui_click");
 
-    fn on_power_changed(sim: Sim, on: bool) {}
+    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
 
-    fn apply_power(sim: Sim, on: bool) {
+    fn apply_power(&mut self, sim: Sim, on: bool) {
         set_toggle_state(&mut self.power, on, switch_click);
-        on_power_changed(sim, on);
+        self.on_power_changed(sim, on);
     }
 
     interaction "Turn On" {
         autonomy: 30,
-        guard(sim) => !self.power,
-        run(sim) {
-            apply_power(sim, true);
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
+            self.apply_power(sim, true);
         }
     }
 
     interaction "Turn Off" {
         autonomy: 20,
-        guard(sim) => self.power && !self.occupied,
-        run(sim) {
-            apply_power(sim, false);
+        guard(&self, sim) => self.power && !self.occupied,
+        run(&mut self, sim) {
+            self.apply_power(sim, false);
         }
     }
 }

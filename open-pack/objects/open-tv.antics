@@ -26,8 +26,8 @@ object "Open Retro Television" from ToggleableDevice {
         autonomy: 60,
         advertises: [fun +75],
         lock: self.occupied,
-        guard(sim) => sim.motive.fun < max_entry_fun,
-        run(sim) {
+        guard(&self, sim) => sim.motive.fun < max_entry_fun,
+        run(&mut self, sim) {
             if !self.power {
                 set_toggle_state(&mut self.power, true, switch_click);
             }

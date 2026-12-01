@@ -14,13 +14,15 @@ const UNUSED_LABEL: &str = "unused_label";
 /// `unused_decl` speaks only of locals).
 fn obj(members: &str) -> String {
     format!(
-        "object \"Synth Probe\" {{\n    guid: 0x7E00_0880;\n    price: 1;\n    state n: i16;\n    state m: i16;\n    state busy: bool;\n    #[bhav] fn uses() {{\n        if self.busy {{\n            self.n = self.m;\n        }}\n    }}\n{members}\n}}\n"
+        "object \"Synth Probe\" {{\n    guid: 0x7E00_0880;\n    price: 1;\n    state n: i16;\n    state m: i16;\n    state busy: bool;\n    #[bhav] fn uses(&mut self) {{\n        if self.busy {{\n            self.n = self.m;\n        }}\n    }}\n{members}\n}}\n"
     )
 }
 
 /// `#[bhav] fn probe` running `body`.
 fn tree(body: &str) -> String {
-    obj(&format!("    #[bhav] fn probe() {{\n{body}\n    }}"))
+    obj(&format!(
+        "    #[bhav] fn probe(&mut self) {{\n{body}\n    }}"
+    ))
 }
 
 fn all(source: &str) -> Vec<LintDiagnostic> {
@@ -475,7 +477,7 @@ fn unwrapping_is_proposed_only_when_it_builds_the_same_bytes() {
     // statement naming the constant is copied into each arm.
     let pinned = |body: &str| {
         obj(&format!(
-            "    #[bhav(keep_layout)] fn probe() {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
+            "    #[bhav(keep_layout)] fn probe(&mut self) {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
         ))
     };
     let source =
@@ -549,15 +551,9 @@ fn code_after_a_jump_inside_a_block_is_only_unreachable() {
     );
     one(&source, "unreachable_code", "self.m = x");
     none(&source, "uninitialized_local_read");
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        'b: {
-            stack_obj = sim;
-            break 'b;
-            self.n = 1;
-        }
-        stack_obj = self;
-        self.m = 2;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n            self.n = 1;\n        }\n        stack_obj = self;\n        self.m = 2;\n    }",
+    );
     one(&source, "unreachable_code", "self.n = 1");
     none(&source, "stack_obj_clobber_after_self");
 }
@@ -578,11 +574,9 @@ fn an_unreachable_jump_does_not_exit_a_loop() {
 
 #[test]
 fn a_cancellable_while_true_exits() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        while true cancel_on_abort {
-            self.n += 1;
-        }
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        while true cancel_on_abort {\n            self.n += 1;\n        }\n    }",
+    );
     none(&source, "unbounded_loop_without_yield");
     none(&source, "while_true");
 }
@@ -634,7 +628,7 @@ fn a_loop_label_a_nested_scope_spells_again_is_not_proposed_for_removal() {
 fn a_block_that_declares_is_proposed_for_unwrapping_only_when_it_builds_the_same_bytes() {
     let pinned = |body: &str| {
         obj(&format!(
-            "    #[bhav(keep_layout)] fn probe() {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
+            "    #[bhav(keep_layout)] fn probe(&mut self) {{\n        const K = if self.m > 0 {{ 1 }} else {{ 2 }};\n{body}\n    }}"
         ))
     };
     let source = pinned(
@@ -655,22 +649,13 @@ fn a_block_that_declares_is_proposed_for_unwrapping_only_when_it_builds_the_same
 #[test]
 fn a_raw_edge_keeps_the_code_after_a_leaving_statement_live() {
     // `-> true: 2` lands on the read past the `return`.
-    let source = obj("    #[bhav(keep_layout)] fn probe() {
-        let x: i16;
-        raw { expr(temp[0] == 1) -> true: 2, false: true; }
-        return;
-        self.n = x;
-    }");
+    let source = obj(
+        "    #[bhav(keep_layout)] fn probe(&mut self) {\n        let x: i16;\n        raw { expr(temp[0] == 1) -> true: 2, false: true; }\n        return;\n        self.n = x;\n    }",
+    );
     one(&source, "uninitialized_local_read", "x;");
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        stack_obj = sim;
-        raw { expr(temp[0] == 1) -> true: @there, false: true; }
-        'b: {
-            return;
-            raw { @there: temp[1] := 2; }
-        }
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        stack_obj = sim;\n        raw { expr(temp[0] == 1) -> true: @there, false: true; }\n        'b: {\n            return;\n            raw { @there: temp[1] := 2; }\n        }\n        self.n = 1;\n    }",
+    );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
 
@@ -688,28 +673,17 @@ fn a_defer_runs_when_its_scope_ends_not_where_it_stands() {
     );
     one(&source, "uninitialized_local_read", "x;");
     // The `defer` runs after the restore.
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        stack_obj = sim;
-        'b: {
-            defer {
-                self.n = 1;
-            }
-            stack_obj = self;
-            break 'b;
-        }
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        stack_obj = sim;\n        'b: {\n            defer {\n                self.n = 1;\n            }\n            stack_obj = self;\n            break 'b;\n        }\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
 #[test]
 fn a_clobber_in_a_block_goes_on_past_it() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        'b: {
-            stack_obj = sim;
-            break 'b;
-        }
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            stack_obj = sim;\n            break 'b;\n        }\n        self.n = 1;\n    }",
+    );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
 
@@ -780,7 +754,7 @@ fn deeply_nested_blocks_lint_in_polynomial_time() {
 fn a_clobber_goes_on_past_a_block_only_on_its_straight_exit() {
     let sim = |body: &str| {
         obj(&format!(
-            "    #[bhav] fn probe(sim: Sim) {{\n{body}\n    }}"
+            "    #[bhav] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"
         ))
     };
     // The reassignment runs only on the path that returns (or leaves the outer loop).
@@ -829,15 +803,9 @@ fn a_clobber_goes_on_past_a_block_only_on_its_straight_exit() {
 #[test]
 fn a_raw_edge_keeps_a_clobber_inside_a_block() {
     // The edge reaches `self` past the block without running its reassignment.
-    let source = obj("    #[bhav(keep_layout)] fn probe(sim: Sim) {
-        raw { expr(temp[0] == 1) -> true: @there, false: 2; }
-        'b: {
-            stack_obj = sim;
-            return;
-        }
-        raw { @there: temp[1] := 2; }
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav(keep_layout)] fn probe(&mut self, sim: Sim) {\n        raw { expr(temp[0] == 1) -> true: @there, false: 2; }\n        'b: {\n            stack_obj = sim;\n            return;\n        }\n        raw { @there: temp[1] := 2; }\n        self.n = 1;\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
@@ -897,46 +865,25 @@ fn allowed_blocks_do_not_take_the_unwrap_budget() {
 fn a_defer_restores_with_the_handle_it_was_registered_with() {
     // The cleanup names the first `saved`, which holds this object's handle; the later
     // `let saved` shadows it only for what follows.
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        let saved = stack_obj;
-        defer {
-            stack_obj = saved;
-            self.n = 1;
-        }
-        let saved = sim;
-        stack_obj = saved;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved = stack_obj;\n        defer {\n            stack_obj = saved;\n            self.n = 1;\n        }\n        let saved = sim;\n        stack_obj = saved;\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
 #[test]
 fn a_defer_after_an_endless_loop_is_not_checked_in_the_loop_state() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        defer {
-            self.n = 1;
-        }
-        stack_obj = sim;
-        loop {
-            idle(1);
-        }
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        stack_obj = sim;\n        loop {\n            idle(1);\n        }\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
 #[test]
 fn a_handle_store_on_a_returning_branch_does_not_reach_past_it() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        let saved = stack_obj;
-        'b: {
-            if temp[0] == 1 {
-                saved = sim;
-                return;
-            }
-        }
-        stack_obj = sim;
-        stack_obj = saved;
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved = stack_obj;\n        'b: {\n            if temp[0] == 1 {\n                saved = sim;\n                return;\n            }\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
@@ -959,24 +906,13 @@ fn a_lock_sets_its_local_without_reading_it() {
 #[test]
 fn a_cleanup_leaves_its_state_to_the_next_cleanup_and_past_a_block() {
     // Cleanups run last first: the later one clobbers before the earlier one's `self`.
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        defer {
-            self.n = 1;
-        }
-        defer {
-            stack_obj = sim;
-        }
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n    }",
+    );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        'b: {
-            defer {
-                stack_obj = sim;
-            }
-            break 'b;
-        }
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        'b: {\n            defer {\n                stack_obj = sim;\n            }\n            break 'b;\n        }\n        self.n = 1;\n    }",
+    );
     one(&source, "stack_obj_clobber_after_self", "self.n = 1");
 }
 
@@ -1009,32 +945,17 @@ fn many_sibling_blocks_are_each_reported() {
 
 #[test]
 fn a_handle_saved_before_a_break_reaches_past_the_loop() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        let saved: ObjectId;
-        loop {
-            saved = stack_obj;
-            break;
-        }
-        stack_obj = sim;
-        stack_obj = saved;
-        self.n = 1;
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        let saved: ObjectId;\n        loop {\n            saved = stack_obj;\n            break;\n        }\n        stack_obj = sim;\n        stack_obj = saved;\n        self.n = 1;\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
 #[test]
 fn cleanups_that_may_never_run_hand_no_state_to_each_other() {
-    let source = obj("    #[bhav] fn probe(sim: Sim) {
-        defer {
-            self.n = 1;
-        }
-        defer {
-            stack_obj = sim;
-        }
-        loop {
-            idle(1);
-        }
-    }");
+    let source = obj(
+        "    #[bhav] fn probe(&mut self, sim: Sim) {\n        defer {\n            self.n = 1;\n        }\n        defer {\n            stack_obj = sim;\n        }\n        loop {\n            idle(1);\n        }\n    }",
+    );
     none(&source, "stack_obj_clobber_after_self");
 }
 
@@ -1053,11 +974,7 @@ fn a_tree_that_keeps_its_entry_object_has_no_clobber() {
             }",
     ] {
         let source = obj(&format!(
-            "    #[bhav] fn probe(sim: Sim) {{
-        if find_best_object(cook) {{
-{body}
-        }}
-    }}"
+            "    #[bhav] fn probe(&mut self, sim: Sim) {{\n        if find_best_object(cook) {{\n{body}\n        }}\n    }}"
         ));
         none(&source, "stack_obj_clobber_after_self");
     }

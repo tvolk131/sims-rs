@@ -853,8 +853,10 @@ object "Dup State" {
         r#"
 object "Bad Init" {
     guid: 0x7F10_0006;
-    init {
-        sim.motive.energy += 10;
+    impl Object {
+        fn init(&mut self) {
+            sim.motive.energy += 10;
+        }
     }
 }
 "#,
@@ -871,7 +873,7 @@ object "Bad Init" {
 object "Self Motive" {
     guid: 0x7F10_0007;
     interaction "Oops" {
-        run(sim) {
+        run(&mut self, sim) {
             self.motive.energy += 10;
             return true;
         }
@@ -895,8 +897,8 @@ object "Sim State" {
     guid: 0x7F10_0008;
     state occupied: bool = false;
     interaction "Oops" {
-        guard(sim) => !sim.occupied,
-        run(sim) { return true; }
+        guard(&self, sim) => !sim.occupied,
+        run(&mut self, sim) { return true; }
     }
 }
 "#,
@@ -924,7 +926,7 @@ use demo::helpers::secret_helper;
 object "Try Private" {
     guid: 0x7F10_0009;
     interaction "Run" {
-        run(sim) {
+        run(&mut self, sim) {
             secret_helper(sim);
             return true;
         }
@@ -953,7 +955,7 @@ object "Try Private" {
 use demo::a::fa;
 object "Cycle" {
     guid: 0x7F10_000A;
-    interaction "Go" { run(sim) { fa(sim); return true; } }
+    interaction "Go" { run(&mut self, sim) { fa(sim); return true; } }
 }
 "#,
         &cycle_cfg,
@@ -970,7 +972,7 @@ fn pong(sim: Sim) { ping(sim); }
 object "Recursive" {
     guid: 0x7F10_000B;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             ping(sim);
             return true;
         }
@@ -992,7 +994,7 @@ object "Recursive" {
 object "Bad Defer" {
     guid: 0x7F10_000C;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             defer {
                 return false;
             }
@@ -1068,8 +1070,8 @@ object "Semantics Probe" {
 
     // LIFO defer test: pushes 1 (defer A), then 2 (defer B) -> executes B (*10+2), then A (*10+1) = 21!
     interaction "Test LIFO Defer" {
-        guard(sim) => !self.occupied && enable_bonus && !skip_branch,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && enable_bonus && !skip_branch,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 defer {
                     self.trace *= 10;
@@ -1096,8 +1098,8 @@ object "Semantics Probe" {
     //   runs LHS (+2, returns true) and skips RHS!
     // Total side_effects MUST equal 3!
     interaction "Test Short Circuit" {
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 if bump_and_report(&mut self.side_effects, 1, false)
                     && bump_and_report(&mut self.side_effects, 50, true)
@@ -1115,8 +1117,8 @@ object "Semantics Probe" {
     }
 
     interaction "Reset Flag" {
-        guard(sim) => !self.occupied && self.flag,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && self.flag,
+        run(&mut self, sim) {
             clear_done(&mut self.flag);
             return true;
         }
@@ -1222,8 +1224,8 @@ pub template RestFurniture {
             energy +energy_ad (min: -100),
             comfort +comfort_ad (min: -100),
         ],
-        guard(sim) => !self.occupied && sim.motive.energy < max_energy,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && sim.motive.energy < max_energy,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 play_sound(settle, self);
                 for _ in 0..nap_cycles cancel_on_abort {
@@ -1258,8 +1260,8 @@ object "Open Camp Cot V2" from RestFurniture {
         advertises: [
             energy +25 (min: -100),
         ],
-        guard(sim) => !self.occupied && sim.motive.energy < max_energy,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && sim.motive.energy < max_energy,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 play_sound(settle, self);
                 sleep(1);
@@ -1306,8 +1308,8 @@ object "Open Retro Television V2" {
     interaction "Turn On" {
         autonomy: 30,
         attenuation: 0.02,
-        guard(sim) => !self.power,
-        run(sim) {
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
             self.power = true;
             play_sound(switch_click, self);
             return true;
@@ -1317,8 +1319,8 @@ object "Open Retro Television V2" {
     interaction "Turn Off" {
         autonomy: 20,
         attenuation: 0.02,
-        guard(sim) => self.power && !self.occupied,
-        run(sim) {
+        guard(&self, sim) => self.power && !self.occupied,
+        run(&mut self, sim) {
             self.power = false;
             play_sound(switch_click, self);
             return true;
@@ -1331,8 +1333,8 @@ object "Open Retro Television V2" {
         advertises: [
             fun +75 (min: -100),
         ],
-        guard(sim) => !self.occupied && sim.motive.fun < max_entry_fun,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && sim.motive.fun < max_entry_fun,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 if !self.power {
                     self.power = true;
@@ -1383,16 +1385,18 @@ object "Open Floor Lamp V2" {
         facing: north,
     };
 
-    init {
-        set_graphic(1);
+    impl Object {
+        fn init(&mut self) {
+            set_graphic(1);
+        }
     }
 
     interaction "Turn On Light" {
         autonomy: 40,
         attenuation: 0.02,
         advertises: [ room +40 (min: -100) ],
-        guard(sim) => !self.lit,
-        run(sim) {
+        guard(&self, sim) => !self.lit,
+        run(&mut self, sim) {
             self.lit = true;
             set_graphic(1);
             play_sound(lamp_switch, self);
@@ -1404,8 +1408,8 @@ object "Open Floor Lamp V2" {
     interaction "Turn Off Light" {
         autonomy: 15,
         attenuation: 0.02,
-        guard(sim) => self.lit,
-        run(sim) {
+        guard(&self, sim) => self.lit,
+        run(&mut self, sim) {
             self.lit = false;
             set_graphic(0);
             play_sound(lamp_switch, self);
@@ -1417,8 +1421,8 @@ object "Open Floor Lamp V2" {
         autonomy: 30,
         attenuation: 0.02,
         advertises: [ room +45 (min: -100) ],
-        guard(sim) => !self.occupied && self.lit,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && self.lit,
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 sleep(enjoy_ticks);
                 sim.motive.room += room_boost;
@@ -1465,8 +1469,8 @@ object "Open Oak Counter V2" {
 
     functional prep {
         score: prep_score,
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             self.meals_prepped += 1;
             temp[3] = prep_nutrition_bonus;
             play_sound(chop, self);
@@ -1507,8 +1511,8 @@ object "Open Hearth Stove V2" {
 
     functional cook(cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) {
         score: cook_score,
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             if self.force_fail {
                 return false;
             }
@@ -1550,9 +1554,11 @@ object "Open Meal Plate V2" {
     const eat_sfx: Sound = Sound::preset("chime");
     const dispose_sfx: Sound = Sound::preset("ui_click");
 
-    init {
-        self.data[4] = 1;
-        self.data[42] = 3;
+    impl Object {
+        fn init(&mut self) {
+            self.data[4] = 1;
+            self.data[42] = 3;
+        }
     }
 
     const front: Slot = Slot {
@@ -1568,8 +1574,8 @@ object "Open Meal Plate V2" {
         autonomy: 40,
         attenuation: 0.02,
         advertises: [ hunger +70 (min: -100) ],
-        guard(sim) => self.is_full,
-        run(sim) {
+        guard(&self, sim) => self.is_full,
+        run(&mut self, sim) {
             let per_bite = self.nutrition / bites;
             let remainder = self.nutrition % bites;
             for _ in 0..bites {
@@ -1621,8 +1627,8 @@ object "Open Frost Fridge V2" {
         advertises: [
             hunger +75 (min: -100),
         ],
-        guard(sim) => self.stock > 0 && sim.motive.hunger < max_entry_hunger && can_afford(meal_cost),
-        run(sim) {
+        guard(&self, sim) => self.stock > 0 && sim.motive.hunger < max_entry_hunger && can_afford(meal_cost),
+        run(&mut self, sim) {
             if self.stock <= 0 {
                 return false;
             }
@@ -1904,8 +1910,8 @@ object "Open Double Bed V2" {
     state occupancy_mask: i16 = 0;
 
     interaction "Sleep Left" {
-        guard(sim) => !self.occupancy_mask.has_bit(1),
-        run(sim) {
+        guard(&self, sim) => !self.occupancy_mask.has_bit(1),
+        run(&mut self, sim) {
             self.occupancy_mask.set_bit(1);
             for part in self.parts() {
                 part.attr[0] = self.occupancy_mask;
@@ -2151,10 +2157,12 @@ pub fn mutate_handle_and_attr(handle: &mut ObjectId, attr_ref: &mut i16) {
         r#"
 pub template InitBase {
     state init_trace: i16 = 0;
-    init {
-        let x = 1;
-        defer {
-            self.init_trace += 10;
+    impl Object {
+        fn init(&mut self) {
+            let x = 1;
+            defer {
+                self.init_trace += 10;
+            }
         }
     }
 }
@@ -2173,7 +2181,7 @@ object "R1 Target" {
 
     functional prep {
         score: 50,
-        run(sim) {
+        run(&mut self, sim) {
             if self.remaining <= 0 {
                 return false;
             }
@@ -2237,10 +2245,12 @@ object "R1 Probe" from InitBase {
     };
 
     // Object init has its own `let x` and top-level `defer` (P1-6).
-    init {
-        let x = 2;
-        defer {
-            self.init_trace += 1;
+    impl Object {
+        fn init(&mut self) {
+            let x = 2;
+            defer {
+                self.init_trace += 1;
+            }
         }
     }
 
@@ -2251,7 +2261,7 @@ object "R1 Probe" from InitBase {
     // P1-8: `call_module_private(&mut self.mod_tag)` must call module's private_tag (100), not local (999)!
     // P2-1: `mutate_handle_and_attr(&mut alias, &mut alias.attr[0])` must write to original target even after `*handle = 0`!
     interaction "Run Core Probes" {
-        run(sim) {
+        run(&mut self, sim) {
             let mut n = 0;
             while n + 1 < 4 {
                 n += 1;
@@ -2278,8 +2288,8 @@ object "R1 Probe" from InitBase {
 
     // P1-4 & P1-5: cancel_on_abort inside nested helper + sleeping defer!
     interaction "Cancel Nested Helper" {
-        guard(sim) => !self.outer_lock && !self.inner_lock,
-        run(sim) {
+        guard(&self, sim) => !self.outer_lock && !self.inner_lock,
+        run(&mut self, sim) {
             for _ in 0..3 cancel_on_abort {
                 with lock(self.outer_lock) {
                     defer {
@@ -2295,7 +2305,7 @@ object "R1 Probe" from InitBase {
 
     // P1-9 check via expanded `.air`: `route_to(route_b)` must emit routing ordinal 1 (not slot index 2).
     interaction "Route B" {
-        run(sim) {
+        run(&mut self, sim) {
             route_to(route_b);
             return true;
         }
@@ -2415,7 +2425,7 @@ object "Bad Slot" {
         ground: false,
         facing: north,
     };
-    interaction "Go" { run(sim) { route_to(surface); return true; } }
+    interaction "Go" { run(&mut self, sim) { route_to(surface); return true; } }
 }
 "#,
         &empty_cfg,
@@ -2429,7 +2439,7 @@ object "Bad Slot" {
         r#"
 object "Bad Oid" {
     guid: 0x7F31_0002;
-    interaction "Go" { run(sim) { let x: ObjectId = true; return true; } }
+    interaction "Go" { run(&mut self, sim) { let x: ObjectId = true; return true; } }
 }
 "#,
         &empty_cfg,
@@ -2442,7 +2452,7 @@ object "Bad Oid" {
         r#"
 object "Bad Idx" {
     guid: 0x7F31_0003;
-    interaction "Go" { run(sim) { let n: i16 = 5; n.attr[0] = 1; return true; } }
+    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; n.attr[0] = 1; return true; } }
 }
 "#,
         &empty_cfg,
@@ -2456,7 +2466,7 @@ object "Bad Idx" {
 object "Bad Lock" {
     guid: 0x7F31_0004;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(other) = find_best_object(prep) else { return false; };
             with lock(other.attr[0]) { sleep(1); }
             return true;
@@ -2480,7 +2490,7 @@ fn maybe_ok(flag: bool) -> bool {
 }
 object "Missing Ret" {
     guid: 0x7F31_0005;
-    interaction "Go" { run(sim) { return maybe_ok(true); } }
+    interaction "Go" { run(&mut self, sim) { return maybe_ok(true); } }
 }
 "#,
         &empty_cfg,
@@ -2497,9 +2507,11 @@ object "Missing Ret" {
 object "Init Parts" {
     guid: 0x7F31_0006;
     state x: i16 = 0;
-    init {
-        for p in self.parts() {
-            p.attr[0] = 1;
+    impl Object {
+        fn init(&mut self) {
+            for p in self.parts() {
+                p.attr[0] = 1;
+            }
         }
     }
 }
@@ -2526,7 +2538,7 @@ object "Reentrant Lock" {
     guid: 0x7F31_0007;
     state occupied: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 with lock(self.occupied) {
                     sleep(1);
@@ -2550,7 +2562,7 @@ object "Raw Escape" {
     guid: 0x7F31_0008;
     state occupied: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.occupied) {
                 raw { return true; }
             }
@@ -2570,7 +2582,7 @@ object "Raw Escape" {
 object "Raw Defer" {
     guid: 0x7F31_0009;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             defer {
                 raw { my.attr[0] := 1; }
             }
@@ -2594,12 +2606,14 @@ object "Raw Defer" {
 object "Raw Comments" {
     guid: 0x7F31_000A;
     state a: i16 = 0;
-    init {
-        raw {
-            # comment with } brace
-            /* block comment with { and } */
-            my.attr[0] := 7;
-        }
+    impl Object {
+        fn init(&mut self) {
+            raw {
+                # comment with } brace
+                /* block comment with { and } */
+                my.attr[0] := 7;
+            }
+    }
     }
 }
 "#,
@@ -2609,7 +2623,7 @@ object "Raw Comments" {
 
     // P2-8: deeply nested expression rejected cleanly without stack overflow
     let deep_parens = format!(
-        "object \"Deep\" {{ guid: 0x7F31_000B; interaction \"G\" {{ run(sim) {{ let x = {}1{}; return true; }} }} }}",
+        "object \"Deep\" {{ guid: 0x7F31_000B; interaction \"G\" {{ run(&mut self, sim) {{ let x = {}1{}; return true; }} }} }}",
         "(".repeat(320),
         ")".repeat(320)
     );
@@ -2781,7 +2795,7 @@ object "Break Escape" {
     guid: 0x7F32_0001;
     state count: i16 = 0;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             for _ in 0..2 cancel_on_abort {
                 defer { self.count += 1; }
                 stop();
@@ -2804,7 +2818,7 @@ object "Defer Relock" {
     guid: 0x7F32_0002;
     state busy: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.busy) {
                 defer {
                     with lock(self.busy) {}
@@ -2829,7 +2843,7 @@ object "Defer Relock Ok" {
     guid: 0x7F32_0003;
     state busy: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             defer {
                 with lock(self.busy) {}
             }
@@ -2853,7 +2867,7 @@ object "Raw Branch" {
     guid: 0x7F32_0004;
     state busy: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.busy) {
                 raw { random(temp[0], 1) -> true: true, false: true; }
             }
@@ -2874,7 +2888,7 @@ object "Raw Call" {
     guid: 0x7F32_0005;
     state busy: bool = false;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.busy) {
                 raw { call 4096(); }
             }
@@ -2905,7 +2919,7 @@ object "Same Mod Non Recursive" {
         bridge(out);
     }
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             tag(&mut self.res);
             return true;
         }
@@ -2922,7 +2936,7 @@ object "Same Mod Non Recursive" {
 
     // R2 P2-1: unbounded postfix chain rejected cleanly!
     let deep_postfix = format!(
-        "object \"Deep Postfix\" {{ guid: 0x7F32_0007; interaction \"G\" {{ run(sim) {{ let x = self{}; return true; }} }} }}",
+        "object \"Deep Postfix\" {{ guid: 0x7F32_0007; interaction \"G\" {{ run(&mut self, sim) {{ let x = self{}; return true; }} }} }}",
         ".a".repeat(320)
     );
     let err = compile_v2_source("deep_postfix.antics", &deep_postfix, &empty_cfg)
@@ -2939,7 +2953,7 @@ template raw {
 object "Raw Ident" from raw {
     guid: 0x7F32_0008;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let mut raw = true;
             while raw {
                 raw = false;
@@ -2961,7 +2975,7 @@ object "Raw Ident" from raw {
 fn write_obj(o: Object) { o.attr[0] = 1; }
 object "Bad Obj Arg" {
     guid: 0x7F32_0009;
-    interaction "Go" { run(sim) { let n: i16 = 5; write_obj(n); return true; } }
+    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; write_obj(n); return true; } }
 }
 "#,
         &empty_cfg,
@@ -2975,7 +2989,7 @@ object "Bad Obj Arg" {
 fn accept_id(id: ObjectId) { let x = id; }
 object "Bad Oid Arg" {
     guid: 0x7F32_000A;
-    interaction "Go" { run(sim) { let n: i16 = 5; accept_id(n); return true; } }
+    interaction "Go" { run(&mut self, sim) { let n: i16 = 5; accept_id(n); return true; } }
 }
 "#,
         &empty_cfg,
@@ -3094,7 +3108,7 @@ fn macos_system_symlink_paths_work_while_user_symlinks_remain_rejected() {
     let obj_path = pack_dir.join("objects/demo.antics");
     std::fs::write(
         &obj_path,
-        "object \"Mac Demo\" {\n    guid: 0x7F33_0001;\n    state busy: bool = false;\n    interaction \"Ping\" { guard(sim) => !self.busy, run(sim) { with lock(self.busy) { sleep(1); } return true; } }\n}\n",
+        "object \"Mac Demo\" {\n    guid: 0x7F33_0001;\n    state busy: bool = false;\n    interaction \"Ping\" { guard(&self, sim) => !self.busy, run(&mut self, sim) { with lock(self.busy) { sleep(1); } return true; } }\n}\n",
     )
     .expect("write demo.antics");
 
@@ -3552,8 +3566,8 @@ object "Const Fold Probe" {
     state total: i16 = 0;
 
     interaction "Power On" {
-        guard(sim) => !self.power,
-        run(sim) {
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
             set_flag(&mut self.power, true);
             mutate_copy(10, &mut self.total);
             return true;
@@ -3561,8 +3575,8 @@ object "Const Fold Probe" {
     }
 
     interaction "Power Off" {
-        guard(sim) => self.power,
-        run(sim) {
+        guard(&self, sim) => self.power,
+        run(&mut self, sim) {
             set_flag(&mut self.power, false);
             return true;
         }
@@ -3622,7 +3636,7 @@ object "Self Shadow Probe" {
     state captured: i16 = 0;
 
     interaction "Capture" {
-        run(sim) {
+        run(&mut self, sim) {
             store_id(self, &mut self.captured);
             return true;
         }
@@ -3645,19 +3659,19 @@ object "Self Shadow Probe" {
     // Sol R1 P2-1b: `param index: i16 = 0` shadowed by helper param `index: i16` in `self.attr[index]`!
     // Constant arg `1` must write `attr[1]`, NOT `attr[0]`, and a runtime local must be rejected!
     let idx_shadow_ok = r#"
-fn write_at(index: i16, val: i16) {
-    self.attr[index] = val;
-}
-
 object "Index Shadow Ok" {
     guid: 0x7F34_0003;
     const index: i16 = 0;
     state a0: i16 = 0;
     state a1: i16 = 0;
 
+    fn write_at(&mut self, index: i16, val: i16) {
+        self.attr[index] = val;
+    }
+
     interaction "Write One" {
-        run(sim) {
-            write_at(1, 42);
+        run(&mut self, sim) {
+            self.write_at(1, 42);
             return true;
         }
     }
@@ -3686,7 +3700,7 @@ object "Index Shadow Runtime" {
     state a0: i16 = 0;
 
     interaction "Bad Dynamic Index" {
-        run(sim) {
+        run(&mut self, sim) {
             let index = self.a0;
             self.attr[index] = 9;
             return true;
@@ -3716,7 +3730,7 @@ object "Dead Branch Diagnostic" {
     guid: 0x7F34_0005;
 
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             maybe_call(false);
             return true;
         }
@@ -3749,7 +3763,7 @@ object "Forward Option Probe" {
     ];
 
     interaction "Notify" {
-        run(sim) {
+        run(&mut self, sim) {
             show_notice(true);
             return true;
         }
@@ -3777,7 +3791,7 @@ object "Renamed Sim Param" {
     state a1: i16 = 0;
 
     interaction "Write" {
-        run(actor) {
+        run(&mut self, actor) {
             self.attr[sim] = 77;
             return true;
         }
@@ -3824,7 +3838,7 @@ object "Compact Defaults Probe" {
     interaction "Ping" {
         autonomy: 60,
         advertises: [hunger +75, energy +40 (min: -50)],
-        run(sim) {
+        run(&mut self, sim) {
             self.uses += 1;
             self.flag = true;
             play_sound(ding);
@@ -3948,7 +3962,7 @@ object "Declarative Lock Probe" {
     // 1. No explicit guard -> auto-generates `!self.occupied`
     interaction "Lock Only" {
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             if self.fail_early {
                 return false;
             }
@@ -3962,8 +3976,8 @@ object "Declarative Lock Probe" {
     // 2. Expression guard -> conjoins `!self.occupied && sim.motive.energy < 80`
     interaction "Lock And Guard" {
         lock: self.occupied,
-        guard(sim) => sim.motive.energy < 80,
-        run(sim) {
+        guard(&self, sim) => sim.motive.energy < 80,
+        run(&mut self, sim) {
             self.completed += 10;
         }
     }
@@ -3971,8 +3985,8 @@ object "Declarative Lock Probe" {
     // 3. Redundant leading `!self.occupied` in guard -> deduplicated cleanly
     interaction "Lock Redundant Guard" {
         lock: self.occupied,
-        guard(sim) => !self.occupied && sim.motive.energy < 80,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && sim.motive.energy < 80,
+        run(&mut self, sim) {
             self.completed += 100;
         }
     }
@@ -3980,13 +3994,13 @@ object "Declarative Lock Probe" {
     // 4. Block guard -> prepends `if self.occupied { return false; }`
     interaction "Lock Block Guard" {
         lock: self.occupied,
-        guard(sim) {
+        guard(&self, sim) {
             if sim.motive.energy >= 80 {
                 return false;
             }
             return true;
         }
-        run(sim) {
+        run(&mut self, sim) {
             self.completed += 1000;
         }
     }
@@ -4109,32 +4123,32 @@ pub template SmartGadget {
     const click: Sound = Sound::preset("ui_click");
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    fn on_power_changed(sim: Sim, on: bool) {}
+    fn on_power_changed(&mut self, sim: Sim, on: bool) {}
 
     interaction "Power On" {
         autonomy: 30,
-        guard(sim) => !self.power,
-        run(sim) {
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
             self.power = true;
             play_sound(click);
-            on_power_changed(sim, true);
+            self.on_power_changed(sim, true);
         }
     }
 
     interaction "Power Off" {
         autonomy: 20,
-        guard(sim) => self.power && !self.occupied,
-        run(sim) {
+        guard(&self, sim) => self.power && !self.occupied,
+        run(&mut self, sim) {
             self.power = false;
             play_sound(click);
-            on_power_changed(sim, false);
+            self.on_power_changed(sim, false);
         }
     }
 
     interaction "Inspect" {
         autonomy: 10,
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             add_bonus(sim, boost);
         }
     }
@@ -4158,7 +4172,7 @@ object "Custom Lamp" from SmartGadget {
     const click: Sound = Sound::preset("chime", wav: "custom_lamp_click");
 
     // Override inherited hook (calling local module helper + reading overridden param `boost`)!
-    fn on_power_changed(sim: Sim, on: bool) {
+    fn on_power_changed(&mut self, sim: Sim, on: bool) {
         record_hook(&mut self.hook_calls);
         if on {
             set_graphic(1);
@@ -4172,7 +4186,7 @@ object "Custom Lamp" from SmartGadget {
     interaction "Inspect" {
         autonomy: 15,
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             self.hook_calls += 10;
         }
     }
@@ -4181,8 +4195,8 @@ object "Custom Lamp" from SmartGadget {
     interaction "Pulse" {
         autonomy: 25,
         lock: self.occupied,
-        guard(sim) => self.power,
-        run(sim) {
+        guard(&self, sim) => self.power,
+        run(&mut self, sim) {
             sim.motive.fun += 30;
         }
     }
@@ -4274,7 +4288,7 @@ object "Fn I16 And Named Args Probe" {
     }
 
     interaction "Test Math" {
-        run(sim) {
+        run(&mut self, sim) {
             // Positional + defaults: 5 + 10 * 2 = 25
             self.r0 = add_scaled(5);
             // Named out-of-order: 5 + 4 * 3 = 17
@@ -4297,7 +4311,7 @@ object "Fn I16 And Named Args Probe" {
     }
 
     interaction "Test Cancel Count" {
-        run(sim) {
+        run(&mut self, sim) {
             self.r0 = count_cycles(4, ticks: 2);
         }
     }
@@ -4346,7 +4360,7 @@ object "Skill Trainer" {
     state last_level: i16 = 0;
 
     interaction "Train All" {
-        run(sim) {
+        run(&mut self, sim) {
             train_skill(sim, Skill::Cooking, gain: 10);
             train_skill(sim, Skill::Charisma, gain: 20);
             train_skill(sim, Skill::Mechanical, gain: 30);
@@ -4381,7 +4395,7 @@ fn tiers_1_2_error_diagnostics() {
 object "Bad Lock Type" {
     guid: 0x7F41_0001;
     state count: i16 = 0;
-    interaction "Go" { lock: self.count, run(sim) { sleep(1); } }
+    interaction "Go" { lock: self.count, run(&mut self, sim) { sleep(1); } }
 }
 "#,
             "requires a bool state",
@@ -4391,7 +4405,7 @@ object "Bad Lock Type" {
             r#"
 object "Bad Lock Field" {
     guid: 0x7F41_0002;
-    interaction "Go" { lock: self.missing, run(sim) { sleep(1); } }
+    interaction "Go" { lock: self.missing, run(&mut self, sim) { sleep(1); } }
 }
 "#,
             "unknown state 'missing'",
@@ -4401,7 +4415,7 @@ object "Bad Lock Field" {
             r#"
 object "Bad Lock Base" {
     guid: 0x7F41_0003;
-    interaction "Go" { lock: sim.occupied, run(sim) { sleep(1); } }
+    interaction "Go" { lock: sim.occupied, run(&mut self, sim) { sleep(1); } }
 }
 "#,
             "must target a bool state on 'self'",
@@ -4414,7 +4428,7 @@ object "Double Lock" {
     state busy: bool = false;
     interaction "Go" {
         lock: self.busy,
-        run(sim) {
+        run(&mut self, sim) {
             with lock(self.busy) { sleep(1); }
         }
     }
@@ -4428,7 +4442,7 @@ object "Double Lock" {
 fn f(a: i16, b: i16 = 1) -> i16 { return a + b; }
 object "Dup Named" {
     guid: 0x7F41_0005;
-    interaction "Go" { run(sim) { let x = f(1, a: 2); } }
+    interaction "Go" { run(&mut self, sim) { let x = f(1, a: 2); } }
 }
 "#,
             "duplicate argument for parameter 'a'",
@@ -4439,7 +4453,7 @@ object "Dup Named" {
 fn f(a: i16, b: i16) -> i16 { return a + b; }
 object "Pos After Named" {
     guid: 0x7F41_0006;
-    interaction "Go" { run(sim) { let x = f(a: 1, 2); } }
+    interaction "Go" { run(&mut self, sim) { let x = f(a: 1, 2); } }
 }
 "#,
             "positional argument cannot follow a named argument",
@@ -4450,7 +4464,7 @@ object "Pos After Named" {
 fn f(a: i16) -> i16 { return a; }
 object "Unknown Named" {
     guid: 0x7F41_0007;
-    interaction "Go" { run(sim) { let x = f(bogus: 1); } }
+    interaction "Go" { run(&mut self, sim) { let x = f(bogus: 1); } }
 }
 "#,
             "has no parameter named 'bogus'",
@@ -4461,7 +4475,7 @@ object "Unknown Named" {
 fn f(a: i16, b: i16 = 2) -> i16 { return a + b; }
 object "Missing Req" {
     guid: 0x7F41_0008;
-    interaction "Go" { run(sim) { let x = f(b: 5); } }
+    interaction "Go" { run(&mut self, sim) { let x = f(b: 5); } }
 }
 "#,
             "missing required argument 'a'",
@@ -4487,7 +4501,7 @@ object "MutRef Default" { guid: 0x7F41_000A; }
             r#"
 object "Func Default" {
     guid: 0x7F41_000B;
-    functional prep(a: i16 = 1) { run(sim) {} }
+    functional prep(a: i16 = 1) { run(&mut self, sim) {} }
 }
 "#,
             "functional parameter 'a' cannot have a default value",
@@ -4498,7 +4512,7 @@ object "Func Default" {
 fn bad() -> i16 { return true; }
 object "Wrong Ret" {
     guid: 0x7F41_000C;
-    interaction "Go" { run(sim) { let x = bad(); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
 }
 "#,
             "returning 'i16' cannot return 'bool'",
@@ -4511,7 +4525,7 @@ fn bad(c: bool) -> i16 {
 }
 object "Missing Ret" {
     guid: 0x7F41_000D;
-    interaction "Go" { run(sim) { let x = bad(true); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(true); } }
 }
 "#,
             "does not return on all control-flow paths",
@@ -4522,7 +4536,7 @@ object "Missing Ret" {
 fn num() -> i16 { return 1; }
 object "I16 As Bool" {
     guid: 0x7F41_000E;
-    interaction "Go" { run(sim) { if num() { sleep(1); } } }
+    interaction "Go" { run(&mut self, sim) { if num() { sleep(1); } } }
 }
 "#,
             "returns 'i16' and cannot be used directly as a bool condition",
@@ -4533,7 +4547,7 @@ object "I16 As Bool" {
 fn train(sim: Sim, sk: Skill) { sim.skill[sk] += 10; }
 object "Bad Skill" {
     guid: 0x7F41_000F;
-    interaction "Go" { run(sim) { train(sim, Skill::Alchemy); } }
+    interaction "Go" { run(&mut self, sim) { train(sim, Skill::Alchemy); } }
 }
 "#,
             "unknown Skill::Alchemy",
@@ -4544,7 +4558,7 @@ object "Bad Skill" {
 object "Shadow Skill" {
     guid: 0x7F41_0010;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let cooking: i16 = 5;
             sim.skill[cooking] += 10;
         }
@@ -4587,7 +4601,7 @@ fn tiers_1_2_sol_r1_regressions() {
 fn f(x: i16 = f()) -> i16 { return x; }
 object "Rec Def" {
     guid: 0x7F42_0001;
-    interaction "Go" { run(sim) { let v = f(); } }
+    interaction "Go" { run(&mut self, sim) { let v = f(); } }
 }
 "#,
         &cfg,
@@ -4607,7 +4621,7 @@ fn inc(x: i16 = 0) -> i16 { return x + 1; }
 object "Finite Nest" {
     guid: 0x7F42_0002;
     state out: i16 = 0;
-    interaction "Go" { run(sim) { self.out = inc(inc(inc(1))); } }
+    interaction "Go" { run(&mut self, sim) { self.out = inc(inc(inc(1))); } }
 }
 "#,
         &cfg,
@@ -4625,7 +4639,7 @@ object "Finite Nest" {
 fn f(x: i16 = actor.priority) -> i16 { return x; }
 object "Sim Leak" {
     guid: 0x7F42_0003;
-    interaction "Go" { run(actor) { let v = f(); } }
+    interaction "Go" { run(&mut self, actor) { let v = f(); } }
 }
 "#,
         &cfg,
@@ -4647,7 +4661,7 @@ object "Sim Leak" {
 fn bad() -> i16 { return true + 1; }
 object "Bool Add" {
     guid: 0x7F42_0004;
-    interaction "Go" { run(sim) { let x = bad(); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
 }
 "#,
             "cannot be applied to 'bool' operand",
@@ -4658,7 +4672,7 @@ object "Bool Add" {
 fn bad() -> i16 { return -true; }
 object "Bool Neg" {
     guid: 0x7F42_0005;
-    interaction "Go" { run(sim) { let x = bad(); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
 }
 "#,
             "cannot apply unary '-' to 'bool'",
@@ -4669,7 +4683,7 @@ object "Bool Neg" {
 fn bad(x: i16 = true + 1) -> i16 { return x; }
 object "Bool Default" {
     guid: 0x7F42_0006;
-    interaction "Go" { run(sim) { let x = bad(); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
 }
 "#,
             "cannot be applied to 'bool' operand",
@@ -4698,7 +4712,7 @@ object "Defer Helper" {
     guid: 0x7F42_0007;
     state out: i16 = 0;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             defer {
                 self.out = compute_cleanup();
             }
@@ -4723,7 +4737,7 @@ fn bad() -> i16 {
 }
 object "Defer Escape Fn" {
     guid: 0x7F42_0008;
-    interaction "Go" { run(sim) { let x = bad(); } }
+    interaction "Go" { run(&mut self, sim) { let x = bad(); } }
 }
 "#,
         &cfg,
@@ -4742,7 +4756,7 @@ object "Defer Escape Fn" {
 object "Defer Escape Loop" {
     guid: 0x7F42_0009;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             for _ in 0..2 {
                 defer { break; }
             }
@@ -4767,7 +4781,7 @@ object "Defer Escape Loop" {
 object "State Room" {
     guid: 0x7F42_000A;
     state room: bool = false;
-    interaction "Go" { lock: self.room, run(sim) { sleep(1); } }
+    interaction "Go" { lock: self.room, run(&mut self, sim) { sleep(1); } }
 }
 "#,
         &cfg,
@@ -4787,7 +4801,7 @@ object "State Room" {
 object "Param Skill Shadow" {
     guid: 0x7F42_000B;
     const cooking: i16 = 5;
-    interaction "Go" { run(sim) { sim.skill[cooking] += 10; } }
+    interaction "Go" { run(&mut self, sim) { sim.skill[cooking] += 10; } }
 }
 "#,
         &cfg,
@@ -4806,7 +4820,7 @@ object "Param Skill Shadow" {
 object "Param Motive Shadow" {
     guid: 0x7F42_000C;
     const energy: i16 = 5;
-    interaction "Go" { run(sim) { sim.motive[energy] += 10; } }
+    interaction "Go" { run(&mut self, sim) { sim.motive[energy] += 10; } }
 }
 "#,
         &cfg,
@@ -4827,7 +4841,7 @@ object "Explicit Enum Shadow" {
     const cooking: i16 = 5;
     const energy: i16 = 7;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             sim.skill[Skill::Cooking] += cooking;
             sim.motive[Motive::Energy] += energy;
         }
@@ -4884,7 +4898,7 @@ object "Order And Foreign Default" {
     state after_self_write: i16 = 0;
 
     interaction "Run" {
-        run(sim) {
+        run(&mut self, sim) {
             // `b` is listed BEFORE `a` at the call site, so `log` must record `2` then `1` (= 21)!
             // Omitted `bonus` calls `sum_peers()` which clobbers `stack_obj`, then restores `__self_obj`!
             self.result = combine(b: push_digit(&mut self.log, 2), a: push_digit(&mut self.log, 1));
@@ -4931,7 +4945,7 @@ object "Nested Lock Loop" {
 
     interaction "Loop Exits" {
         lock: self.outer_lock,
-        run(sim) {
+        run(&mut self, sim) {
             let mut i: i16 = 0;
             while i < 4 {
                 i += 1;
@@ -5088,13 +5102,13 @@ object "R2 Default Reader" {
     state peer: ObjectId = 0;
     state result: i16 = 0;
 
-    fn sample(value: i16 = read_peer(self.peer)) -> i16 {
+    fn sample(&self, value: i16 = read_peer(self.peer)) -> i16 {
         return value;
     }
 
     interaction "Sample" {
-        run(actor) {
-            self.result = sample();
+        run(&mut self, actor) {
+            self.result = self.sample();
         }
     }
 }
@@ -5135,7 +5149,7 @@ object "Dialog Tester" {
     ];
 
     interaction "Three Way" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(
                 kind: yes_no_cancel,
                 title: "Dialog Tester",
@@ -5151,7 +5165,7 @@ object "Dialog Tester" {
     }
 
     interaction "Two Way" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(
                 kind: yes_no,
                 title: "Dialog Tester",
@@ -5273,7 +5287,7 @@ object "Typed Device" {
     state runtime_check: i16 = 0;
 
     interaction "Exercise Types" {
-        run(sim) {
+        run(&mut self, sim) {
             // Advance enum twice: Idle(0) -> Active(5) -> Done(6)
             self.mode = next_mode(self.mode);
             if self.mode == Mode::Active {
@@ -5353,14 +5367,16 @@ object "Open Widget" {
     state charge: i16 = 10;
     state ready: bool = false;
 
-    init {
-        self.allowed_heights = Height::Floor | Height::Table;
-        self.placement = Placement::Floor | Placement::Terrain;
+    impl Object {
+        fn init(&mut self) {
+            self.allowed_heights = Height::Floor | Height::Table;
+            self.placement = Placement::Floor | Placement::Terrain;
+        }
     }
 
     functional prep(boost: i16) -> i16 {
         score: 40,
-        run(sim) {
+        run(&mut self, sim) {
             self.charge += boost;
             self.ready = true;
             return self.charge;
@@ -5382,7 +5398,7 @@ object "Open Hub" {
     state spawned_id: ObjectId = 0;
 
     interaction "Orchestrate" {
-        run(sim) {
+        run(&mut self, sim) {
             for w in objects_of::<OpenWidget>() {
                 w.charge += 5;
             }
@@ -5450,21 +5466,21 @@ object "Autonomy Gate" {
     interaction "Smart Nap" {
         autonomy: 50,
         lock: self.occupied,
-        guard(sim, is_autonomous) => !is_autonomous || sim.motive.energy < 20,
-        run(sim) {
+        guard(&self, sim, is_autonomous) => !is_autonomous || sim.motive.energy < 20,
+        run(&mut self, sim) {
             self.uses += 1;
         }
     }
 
     interaction "Manual Only" {
         autonomy: 50,
-        guard(sim, is_auto) {
+        guard(&self, sim, is_auto) {
             if is_auto {
                 return false;
             }
             return true;
         }
-        run(sim) {
+        run(&mut self, sim) {
             self.uses += 10;
         }
     }
@@ -5550,8 +5566,10 @@ fn tier3_lifecycle_hooks_load_reset_cleanup_objf_slots() {
 template LifecycleBase {
     state base_loads: i16 = 0;
 
-    load {
-        self.base_loads += 1;
+    impl Object {
+        fn load(&mut self) {
+            self.base_loads += 1;
+        }
     }
 }
 
@@ -5561,17 +5579,21 @@ object "Lifecycle Widget" from LifecycleBase {
     state resets: i16 = 0;
     state cleanups: i16 = 0;
 
-    load {
-        self.obj_loads += 10;
+    impl Object {
+        fn load(&mut self) {
+            self.obj_loads += 10;
+        }
+
+        fn reset(&mut self) {
+            self.resets += 1;
+        }
+
+        fn cleanup(&mut self) {
+            self.cleanups += 1;
+        }
     }
 
-    reset {
-        self.resets += 1;
-    }
 
-    cleanup {
-        self.cleanups += 1;
-    }
 }
 "#;
     let obj = compile_v2_source("lifecycle_widget.antics", src, &cfg).expect("compile lifecycle");
@@ -5631,7 +5653,7 @@ object "Math Lab" {
     state out_cond: i16 = 0;
 
     interaction "Compute" {
-        run(sim) {
+        run(&mut self, sim) {
             let a: i16 = 10;
             // Compact in-place chain: zero scratch locals!
             let chain_let = (a * 24) / 5 + 1;
@@ -5722,7 +5744,7 @@ enum B { Y = 1 }
 object "E1" {
     guid: 0x7F51_0001;
     state a: A = A::X;
-    interaction "Go" { run(sim) { self.a = B::Y; } }
+    interaction "Go" { run(&mut self, sim) { self.a = B::Y; } }
 }
 "#,
             "cannot assign",
@@ -5734,7 +5756,7 @@ enum A { X = 1 }
 object "E2" {
     guid: 0x7F51_0002;
     state a: A = A::X;
-    interaction "Go" { run(sim) { self.a = 1; } }
+    interaction "Go" { run(&mut self, sim) { self.a = 1; } }
 }
 "#,
             "cannot assign",
@@ -5747,7 +5769,7 @@ bitflags F2 { B = 1 }
 object "B1" {
     guid: 0x7F51_0003;
     state f: F1 = F1::None;
-    interaction "Go" { run(sim) { self.f.set(F2::B); } }
+    interaction "Go" { run(&mut self, sim) { self.f.set(F2::B); } }
 }
 "#,
             "type mismatch",
@@ -5767,7 +5789,7 @@ use crate::objects::peer::PeerBox;
 object "X1" {
     guid: 0x7F51_0005;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             for p in objects_of::<PeerBox>() {
                 p.missing_field = 1;
             }
@@ -5783,7 +5805,7 @@ object "X1" {
 object "D1" {
     guid: 0x7F51_0006;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(kind: yes_no, title: "T", message: "M") {
                 Button1 => {}
                 Button2 => {}
@@ -5801,7 +5823,7 @@ object "D1" {
 object "D2" {
     guid: 0x7F51_0007;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(kind: yes_no_cancel, title: "T", message: "M") {
                 Button1 => {}
                 Button2 => {}
@@ -5818,8 +5840,8 @@ object "D2" {
 object "G1" {
     guid: 0x7F51_0008;
     functional prep {
-        guard(sim, is_auto) => !is_auto,
-        run(sim) {}
+        guard(&self, sim, is_auto) => !is_auto,
+        run(&mut self, sim) {}
     }
 }
 "#,
@@ -5831,7 +5853,7 @@ object "G1" {
 object "F1" {
     guid: 0x7F51_0009;
     functional prep -> i16 {
-        run(sim) {
+        run(&mut self, sim) {
             let x = 1;
         }
     }
@@ -5862,7 +5884,7 @@ object "Typed Counter" {
 
     functional prep -> i16 {
         score: 40,
-        run(sim) {
+        run(&mut self, sim) {
             self.preps += 1;
             return 42;
         }
@@ -5876,7 +5898,7 @@ object "Foreign High Score Counter" {
 
     functional prep -> i16 {
         score: 200,
-        run(sim) {
+        run(&mut self, sim) {
             self.foreign_hits += 1;
             return 999;
         }
@@ -5896,7 +5918,7 @@ object "Typed Caller" {
     state missed: i16 = 0;
 
     interaction "Use Typed Counter" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(c) = find_best_object::<TypedCounter>(prep) else {
                 self.missed += 1;
                 return false;
@@ -5981,22 +6003,26 @@ object "Alias Host" {
         }
     }
 
-    init {
-        self.prep_score = 7;
-    }
+    impl Object {
+        fn init(&mut self) {
+            self.prep_score = 7;
+        }
 
-    load {
-        for p in objects_of::<Self>() {
-            self.n = 2 + p.n;
+        fn load(&mut self) {
+            for p in objects_of::<Self>() {
+                self.n = 2 + p.n;
+            }
+        }
+
+        fn reset(&mut self) {
+            self.n = (10 + 2) / self.divisor;
         }
     }
 
-    reset {
-        self.n = (10 + 2) / self.divisor;
-    }
+
 
     interaction "Test Aliasing And Loop" {
-        run(sim) {
+        run(&mut self, sim) {
             // Canonical cell alias: self.prep_score == self.data[31] (7 -> 2 + 7 = 9, NOT 4!)
             self.prep_score = 2 + self.data[31];
             // `&mut peer.flags` inside `while f.is_empty()` MUST re-read inside the loop!
@@ -6062,7 +6088,7 @@ object "Dialog Edge" {
     state loop_defers: i16 = 0;
 
     interaction "Implicit Temp0" {
-        run(sim) {
+        run(&mut self, sim) {
             temp[0] = 77;
             defer {
                 self.saved_in_defer = temp[0];
@@ -6081,7 +6107,7 @@ object "Dialog Edge" {
     }
 
     interaction "Explicit Flags Temp1" {
-        run(sim) {
+        run(&mut self, sim) {
             // flags: 0x10 encodes temp slot 1 in bits 4..6!
             match dialog(
                 kind: yes_no_cancel,
@@ -6098,7 +6124,7 @@ object "Dialog Edge" {
     }
 
     interaction "Loop Defer Break" {
-        run(sim) {
+        run(&mut self, sim) {
             for _ in 0..3 {
                 defer { self.loop_defers += 1; }
                 match dialog(
@@ -6152,7 +6178,7 @@ object "Dialog Edge" {
     for i in 1..255 {
         s255.push_str(&format!("        \"entry_{i}\",\n"));
     }
-    s255.push_str("    ];\n    interaction \"Ok\" {\n        run(sim) {\n");
+    s255.push_str("    ];\n    interaction \"Ok\" {\n        run(&mut self, sim) {\n");
     // Referencing existing text deduplicates cleanly & numeric ref 0 works at 255 entries!
     s255.push_str("            dialog(kind: ok, title: 0, message: \"entry_1\", inform: true);\n");
     s255.push_str("        }\n    }\n}\n");
@@ -6214,8 +6240,10 @@ use crate::objects::dual_tile::DualTile;
 
 template OrderedLoadBase {
     state step: i16 = 0;
-    load {
-        self.step = 10;
+    impl Object {
+        fn load(&mut self) {
+            self.step = 10;
+        }
     }
 }
 
@@ -6234,23 +6262,26 @@ object "Full Coverage" from OrderedLoadBase {
     state cancel_sim_seen: i16 = 0;
     state cancel_peer_val: i16 = 0;
 
-    load {
-        // Must observe template `load` having already written `self.step = 10`!
-        self.load_saw_base = self.step + 5;
+    impl Object {
+        fn load(&mut self) {
+            // Must observe template `load` having already written `self.step = 10`!
+            self.load_saw_base = self.step + 5;
+        }
+
+        fn cleanup(&mut self) {
+            // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
+            // (cancelling Sim ID!) is preserved right after!
+            for bed in objects_of::<DualTile>() {
+                bed.pinged += 1;
+                self.cancel_peer_val = bed.pinged;
+            }
+            raw { my.attr[4] := stack_obj; }
+        }
     }
 
-    cleanup {
-        // Read foreign object via `objects_of::<DualTile>()` AND verify incoming `stack_obj`
-        // (cancelling Sim ID!) is preserved right after!
-        for bed in objects_of::<DualTile>() {
-            bed.pinged += 1;
-            self.cancel_peer_val = bed.pinged;
-        }
-        raw { my.attr[4] := stack_obj; }
-    }
 
     interaction "Run All" {
-        run(sim) {
+        run(&mut self, sim) {
             let local_m: Mode = Mode::Local | Mode::Top;
             self.mode.set(Mode::Top);
             if self.mode.contains(Mode::Top) {
@@ -6267,7 +6298,7 @@ object "Full Coverage" from OrderedLoadBase {
     }
 
     interaction "Slow Action" {
-        run(sim) {
+        run(&mut self, sim) {
             for _ in 0..5 {
                 sleep(2);
             }
@@ -6351,7 +6382,7 @@ fn tier3_sol_r1_diagnostics_p0_p1_p2() {
 object "Widget" {
     guid: 0x7F52_0040;
     state x: i16 = 0;
-    functional prep -> i16 { run(sim) { return 1; } }
+    functional prep -> i16 { run(&mut self, sim) { return 1; } }
 }
 "#
         .to_owned(),
@@ -6381,7 +6412,7 @@ use crate::objects::widget::Widget;
 object "T1" {
     guid: 0x7F52_0050;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(w) = create_object::<Widget>(flags: 0x04) else { return false; };
             w.x = 1;
         }
@@ -6398,7 +6429,7 @@ object "T2" {
     guid: 0x7F52_0051;
     state raw_id: ObjectId = 0;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(w) = self.raw_id.run_functional::<Widget>(prep) else { return false; };
             w.x = 1;
         }
@@ -6413,7 +6444,7 @@ object "T2" {
 object "T3" {
     guid: 0x7F52_0052;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(kind: yes_no, flags: 1, title: "T", message: "M") {
                 Yes => {}
                 No => {}
@@ -6430,7 +6461,7 @@ object "T3" {
 object "T4" {
     guid: 0x7F52_0053;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             dialog(kind: yes_no, title: "T", message: "M", buttons: ("A", "B", "C"));
         }
     }
@@ -6444,7 +6475,7 @@ object "T4" {
 object "T5" {
     guid: 0x7F52_0054;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             match dialog(kind: yes_no, title: "T", message: "M") {
                 _ => {}
                 Yes => {}
@@ -6474,7 +6505,7 @@ object "T7" {
     enum NonZero { A = -1, B = 1 }
     state e: NonZero = NonZero::A;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             match self.e {
                 NonZero::A => {}
             }
@@ -6564,8 +6595,8 @@ object "Guarded Counter" {
 
     functional prep -> i16 {
         score: 40,
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             self.hits += 1;
             return 55;
         }
@@ -6577,7 +6608,7 @@ object "Foreign Counter R2" {
     guid: 0x7F53_0002;
     functional prep -> i16 {
         score: 200,
-        run(sim) { return 999; }
+        run(&mut self, sim) { return 999; }
     }
 }
 "#;
@@ -6594,7 +6625,7 @@ object "Guarded Caller" {
     state missed: i16 = 0;
 
     interaction "Find Guarded" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(c) = find_best_object::<GuardedCounter>(prep) else {
                 self.missed += 1;
                 return false;
@@ -6662,7 +6693,7 @@ use crate::objects::reversed_multi::ReversedMulti;
 object "Origin Pinger" {
     guid: 0x7F53_0013;
     interaction "Ping" {
-        run(sim) {
+        run(&mut self, sim) {
             for m in objects_of::<ReversedMulti>() {
                 m.pinged += 1;
             }
@@ -6683,7 +6714,7 @@ object "Origin Pinger" {
 object "Safe Data Write" {
     guid: 0x7F53_0020;
     interaction "Set Facing" {
-        run(sim) {
+        run(&mut self, sim) {
             self.data[1] = 2 + 2 - 3;
         }
     }
@@ -6721,7 +6752,7 @@ object "Shadow Caller" {
     enum GuardedCounter { LocalOnly = 1 }
     state total: i16 = 0;
     interaction "Count" {
-        run(sim) {
+        run(&mut self, sim) {
             self.total = count_all();
         }
     }
@@ -6743,7 +6774,7 @@ use crate::objects::guarded_counter::GuardedCounter;
 object "D1" {
     guid: 0x7F53_0030;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             let Some(c) = find_best_object::<GuardedCounter>(prep) else { return false; };
             let Some(x: i16) = c.run_functional::<bool>(prep) else { return false; };
             let y = x;
@@ -6784,7 +6815,7 @@ object "D3" {
 object "D4" {
     guid: 0x7F53_0034;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             dialog(kind: text_entry, title: "T", message: "M", buttons: ("Save", "Cancel"));
         }
     }
@@ -6798,7 +6829,7 @@ object "D4" {
 object "D5" {
     guid: 0x7F53_0035;
     interaction "Go" {
-        run(sim) {
+        run(&mut self, sim) {
             dialog(kind: icon, title: "T", message: "M", buttons: ("A", "B"));
         }
     }
@@ -6859,12 +6890,12 @@ object "Interop Lamp" {
     }
 
     #[bhav(id = 4143, label = "CT - Is Fridge")]
-    fn ct_is_fridge() {
+    fn ct_is_fridge(&mut self) {
         return true;
     }
 
     #[bhav(label = "Quality Score", ret_temp = 0)]
-    fn score() -> i16 {
+    fn score(&mut self) -> i16 {
         if self.quality > 0 {
             return (self.quality * 24) / 5 + 1;
         } else {
@@ -6873,29 +6904,31 @@ object "Interop Lamp" {
     }
 
     #[bhav(label = "Bump Hits")]
-    fn bump(sim: Sim, n: i16) {
+    fn bump(&mut self, sim: Sim, n: i16) {
         self.fridge_hits += n;
     }
 
-    init {
-        self.sum_lit = light_globals::add(2, LampTuning.cheap);
-        let q = self.quality;
-        self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
-        if light_globals::is_dark(level: 4) {
-            self.dark = true;
-        }
-        self.flag = light_consts.table_height_flag;
-        self.doubled = lamp_semi::doubled(self.quality)?;
-        light_globals::try_light(1)?;
-        self.scored = score();
-        if ct_is_fridge() {
-            self.glow = 5;
+    impl Object {
+        fn init(&mut self) {
+            self.sum_lit = light_globals::add(2, LampTuning.cheap);
+            let q = self.quality;
+            self.sum_tmp = light_globals::add(q, lamp_tuning.bright);
+            if light_globals::is_dark(level: 4) {
+                self.dark = true;
+            }
+            self.flag = light_consts.table_height_flag;
+            self.doubled = lamp_semi::doubled(self.quality)?;
+            light_globals::try_light(1)?;
+            self.scored = self.score();
+            if self.ct_is_fridge() {
+                self.glow = 5;
+            }
         }
     }
 
     interaction "Bump" {
-        run(sim) {
-            bump(sim, 2);
+        run(&mut self, sim) {
+            self.bump(sim, 2);
         }
     }
 }
@@ -6952,7 +6985,7 @@ object "Interop Probe" {
     }
 
     #[bhav(id = 4200, label = "Probe")]
-    fn probe(sim: Sim, p: i16) -> Result {
+    fn probe(&mut self, sim: Sim, p: i16) -> Result {
         g::try_light(p)?;
         self.flag = 1;
         let d = s::doubled(self.quality)?;
@@ -7128,13 +7161,15 @@ object "Sparse Holes" {
     state c: i16 = 0;
     #[slot(2)] state d: bool = true;
     #[bhav(label = "Sum", ret_temp = 0)]
-    fn sum(x: i16, #[temp(5)] y: i16) -> i16 {
+    fn sum(&mut self, x: i16, #[temp(5)] y: i16) -> i16 {
         return x + y;
     }
-    main {
-        self.a = sum(self.c, y: 3);
-        self.c = sum(7, y: self.a);
-        destroy_self(no_yield: true, skip_resets: true);
+    impl Object {
+        fn run(&mut self) {
+            self.a = self.sum(self.c, y: 3);
+            self.c = self.sum(7, y: self.a);
+            destroy_self(no_yield: true, skip_resets: true);
+        }
     }
 }
 "#;
@@ -7190,16 +7225,16 @@ object "Interop Review" {
     state cleaned2: i16;
 
     #[bhav(label = "Take", ret_temp = 4)]
-    fn take(a: i16, b: i16) -> i16 {
+    fn take(&mut self, a: i16, b: i16) -> i16 {
         return b;
     }
     #[bhav(label = "Change", ret_temp = 4)]
-    fn change() -> i16 {
+    fn change(&mut self) -> i16 {
         self.n = 5;
         return 0;
     }
     #[bhav(label = "Check")]
-    fn chk() {
+    fn chk(&mut self) {
         let error = false;
         return error;
     }
@@ -7208,24 +7243,24 @@ object "Interop Review" {
     }
 
     #[bhav(id = 4210, label = "Read", ret_temp = 0)]
-    fn read(sim: Sim, x: i16) -> Result<i16> {
+    fn read(&mut self, sim: Sim, x: i16) -> Result<i16> {
         if x > 0 {
             return x;
         }
         return None;
     }
     #[bhav(id = 4211, label = "Use Read")]
-    fn use_read(sim: Sim, x: i16) -> Result {
+    fn use_read(&mut self, sim: Sim, x: i16) -> Result {
         defer {
             self.cleaned += 1;
         }
-        let v = read(sim, x)?;
+        let v = self.read(sim, x)?;
         self.got = v;
     }
 
     // `cond?;` always takes the error exit, even with a local named `error` in scope.
     #[bhav(id = 4212, label = "Try Err")]
-    fn try_err(sim: Sim) {
+    fn try_err(&mut self, sim: Sim) {
         let error = true;
         defer {
             self.cleaned2 += 1;
@@ -7234,25 +7269,27 @@ object "Interop Review" {
         return false;
     }
     #[bhav(label = "None Val", ret_temp = 0)]
-    fn none_val() -> Result<i16> {
+    fn none_val(&mut self) -> Result<i16> {
         let None = 7;
         return None;
     }
 
-    init {
-        let v = none_val()?;
-        self.nv = v;
-        // Named arguments evaluate left to right in source order.
-        self.seen = take(b: self.n, a: change());
-        if chk() {
-            self.r = 1;
-        } else {
-            self.r = 2;
-        }
-        if h(false) {
-            self.h = 1;
-        } else {
-            self.h = 2;
+    impl Object {
+        fn init(&mut self) {
+            let v = self.none_val()?;
+            self.nv = v;
+            // Named arguments evaluate left to right in source order.
+            self.seen = self.take(b: self.n, a: self.change());
+            if self.chk() {
+                self.r = 1;
+            } else {
+                self.r = 2;
+            }
+            if h(false) {
+                self.h = 1;
+            } else {
+                self.h = 2;
+            }
         }
     }
 }
@@ -7306,7 +7343,7 @@ object "Rebind" {
     guid: 0x7F30_0031;
     state count: i16;
     #[bhav(label = "Copy")]
-    fn copy(actor: Sim, other: Self) {
+    fn copy(&mut self, actor: Sim, other: Self) {
         let actor = other;
         let n = actor.count;
         self.count = n + 1;
@@ -7314,10 +7351,12 @@ object "Rebind" {
     #[bcon]
     extern mod ext { #[bcon(257, 0)] const first: i16; #[bcon(257, 1)] const second: i16; }
     #[bhav(label = "Take")]
-    fn take(#[temp(0)] a: i16, #[temp(1)] b: i16) {
+    fn take(&mut self, #[temp(0)] a: i16, #[temp(1)] b: i16) {
     }
-    main {
-        take(b: ext.second, a: 11);
+    impl Object {
+        fn run(&mut self) {
+            self.take(b: ext.second, a: 11);
+        }
     }
 }
 "#;
@@ -7372,44 +7411,50 @@ fn maxis_interop_negative_diagnostics() {
     expect_err(
         "pos_temp.antics",
         &obj(
-            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }\n    init { m::f(1, b: 2); }",
+            "    extern mod m { #[id(256)] fn f(a: i16, #[temp(0)] b: i16); }\n    impl Object { fn init(&mut self) { m::f(1, b: 2); } }",
         ),
         "collides with positional parameter #0",
     );
     expect_err(
         "unused_result.antics",
-        &obj("    extern mod m { #[id(256)] fn f() -> Result; }\n    init { m::f(); }"),
+        &obj(
+            "    extern mod m { #[id(256)] fn f() -> Result; }\n    impl Object { fn init(&mut self) { m::f(); } }",
+        ),
         "unused Result",
     );
     expect_err(
         "try_value.antics",
         &obj(
-            "    extern mod m { #[id(256)] #[ret(temp = 0)] fn f() -> i16; }\n    init { m::f()?; }",
+            "    extern mod m { #[id(256)] #[ret(temp = 0)] fn f() -> i16; }\n    impl Object { fn init(&mut self) { m::f()?; } }",
         ),
         "'?' needs a call returning 'bool' or 'Result'",
     );
     expect_err(
         "bcon_write.antics",
         &obj(
-            "    #[bcon(id = 4097, label = \"T\")] mod T { const a: i16 = 1; }\n    init { T.a = 2; }",
+            "    #[bcon(id = 4097, label = \"T\")] mod T { const a: i16 = 1; }\n    impl Object { fn init(&mut self) { T.a = 2; } }",
         ),
         "read-only",
     );
     expect_err(
         "sim_tree_ctx.antics",
-        &obj("    #[bhav] fn t(sim: Sim) { return true; }\n    init { t(); }"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: Sim) { return true; }\n    impl Object { fn init(&mut self) { self.t(); } }",
+        ),
         "Sim-on-object context",
     );
     expect_err(
         "tree_paths.antics",
         &obj(
-            "    state q: i16;\n    #[bhav(ret_temp = 0)] fn t() -> i16 { if self.q > 0 { return 1; } }",
+            "    state q: i16;\n    #[bhav(ret_temp = 0)] fn t(&mut self) -> i16 { if self.q > 0 { return 1; } }",
         ),
         "must return on all control-flow paths",
     );
     expect_err(
         "try_defer.antics",
-        &obj("    extern mod m { #[id(256)] fn f() -> Result; }\n    init { defer { m::f()?; } }"),
+        &obj(
+            "    extern mod m { #[id(256)] fn f() -> Result; }\n    impl Object { fn init(&mut self) { defer { m::f()?; } } }",
+        ),
         "cannot exit out of a 'defer' block",
     );
     expect_err(
@@ -7419,7 +7464,7 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "tree_builtin.antics",
-        &obj("    #[bhav] fn sleep() { return true; }"),
+        &obj("    #[bhav] fn sleep(&mut self) { return true; }"),
         "shadows the built-in",
     );
     expect_err(
@@ -7439,13 +7484,13 @@ fn maxis_interop_negative_diagnostics() {
     );
     expect_err(
         "const_try_defer.antics",
-        &obj("    init { defer { true?; } }"),
+        &obj("    impl Object { fn init(&mut self) { defer { true?; } } }"),
         "cannot exit out of a 'defer' block",
     );
     expect_err(
         "many_params.antics",
         &obj(&format!(
-            "    #[bhav] fn t({}) {{ }}",
+            "    #[bhav] fn t(&mut self, {}) {{ }}",
             (0..256)
                 .map(|i| format!("p{i}: i16"))
                 .collect::<Vec<_>>()
@@ -7458,9 +7503,9 @@ fn maxis_interop_negative_diagnostics() {
     let mut cfg = PackResolverConfig::default();
     cfg.virtual_modules.insert(
         "test_pack::base".to_owned(),
-        "pub template Base {\n    #[bhav] fn check() { return false; }\n}\n".to_owned(),
+        "pub template Base {\n    #[bhav] fn check(&mut self) { return false; }\n}\n".to_owned(),
     );
-    let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\nobject \"Derived\" from Base {\n    guid: 0x7F30_0021;\n    state x: i16;\n    init { if check() { self.x = 1; } }\n}\n";
+    let src = "use test_pack::base::Base;\nfn check() -> bool { return true; }\nobject \"Derived\" from Base {\n    guid: 0x7F30_0021;\n    state x: i16;\n    impl Object { fn init(&mut self) { if check() { self.x = 1; } } }\n}\n";
     let err = compile_v2_source("derived.antics", src, &cfg).expect_err("shadowed helper");
     assert!(
         err.message
@@ -7520,65 +7565,67 @@ object "Counting Frame" {
         return d > 0;
     }
 
-    init {
-        for i in 0..5 {
-            self.fwd += i;
-        }
-        for i in (0..5).rev() {
-            self.rev = self.rev * 2 + i;
-        }
-        for i in 1..=STEP {
-            self.incl += i;
-        }
-        let n = self.limit;
-        for i in BASE..n {
-            self.dyn_sum += i;
-        }
-        let a = band(-3);
-        let b = band(0);
-        let c = band(15);
-        let d = band(20);
-        self.banded = a * 1000 + b * 100 + c * 10 + d;
-        let k = 0;
-        loop {
-            k += 1;
-            if k == 7 {
-                break;
+    impl Object {
+        fn init(&mut self) {
+            for i in 0..5 {
+                self.fwd += i;
             }
+            for i in (0..5).rev() {
+                self.rev = self.rev * 2 + i;
+            }
+            for i in 1..=STEP {
+                self.incl += i;
+            }
+            let n = self.limit;
+            for i in BASE..n {
+                self.dyn_sum += i;
+            }
+            let a = band(-3);
+            let b = band(0);
+            let c = band(15);
+            let d = band(20);
+            self.banded = a * 1000 + b * 100 + c * 10 + d;
+            let k = 0;
+            loop {
+                k += 1;
+                if k == 7 {
+                    break;
+                }
+            }
+            self.looped = k;
+            let u: i16;
+            u = 9;
+            self.uninit = u;
+            if above(self.limit, 3) {
+                self.tail = 1;
+            }
+            if self.is_type(0x7F40_0001) {
+                self.is_me = 1;
+            }
+            if !self.is_type(OTHER_KIND) {
+                self.not_other = 1;
+            }
+            for p in lot.sims() {
+                self.persons += 1;
+            }
+            for o in lot.objects() {
+                self.objs += 1;
+            }
+            self.flags.set(Marks::High);
+            if self.flags.contains(Marks::High) {
+                self.flagged = 1;
+            }
+            self.flags.clear(Marks::High);
+            if self.flags.contains(Marks::High) {
+                self.flagged = 2;
+            }
+            self.rnd = 5;
+            random_into(self.rnd, 1);
         }
-        self.looped = k;
-        let u: i16;
-        u = 9;
-        self.uninit = u;
-        if above(self.limit, 3) {
-            self.tail = 1;
-        }
-        if self.is_type(0x7F40_0001) {
-            self.is_me = 1;
-        }
-        if !self.is_type(OTHER_KIND) {
-            self.not_other = 1;
-        }
-        for p in lot.sims() {
-            self.persons += 1;
-        }
-        for o in lot.objects() {
-            self.objs += 1;
-        }
-        self.flags.set(Marks::High);
-        if self.flags.contains(Marks::High) {
-            self.flagged = 1;
-        }
-        self.flags.clear(Marks::High);
-        if self.flags.contains(Marks::High) {
-            self.flagged = 2;
-        }
-        self.rnd = 5;
-        random_into(self.rnd, 1);
     }
 
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(sim: Sim) {
+    fn probe(&mut self, sim: Sim) {
         self.age = sim.age;
         if sim.person[58] == 25 {
             self.age += 100;
@@ -7694,7 +7741,7 @@ object "Shape Probe" {
     state n: i16;
     state got: i16;
 
-    fn pick(mode: Mode) {
+    fn pick(&mut self, mode: Mode) {
         if mode == Mode::Loud {
             self.n = 1;
         } else {
@@ -7703,20 +7750,20 @@ object "Shape Probe" {
     }
 
     #[bhav(id = 4096, label = "Pinned")]
-    fn pinned() {
+    fn pinned(&mut self) {
         return true;
     }
     #[bhav(label = "Helper")]
-    fn helper() {
+    fn helper(&mut self) {
         return true;
     }
     #[bhav(label = "Framed", args = 3, locals = 2, format = 0x8002, revision = 5)]
-    fn framed(a: i16) {
+    fn framed(&mut self, a: i16) {
         self.n = a;
     }
 
     #[bhav(id = 4200, label = "Builtins")]
-    fn builtins(sim: Sim) {
+    fn builtins(&mut self, sim: Sim) {
         let icon: i16 = 0;
         let ev: i16;
         push_interaction(menu: 2, object: 1, priority: 50, flags: 4, icon: icon);
@@ -7755,7 +7802,7 @@ object "Shape Probe" {
             self.n = 5;
         }
         create_object(KIND, mode: 0);
-        pick(Mode::Loud);
+        self.pick(Mode::Loud);
         advert.delta[2] = 10;
         advert.personality[3] = -5;
         advert.minimum[Motive::Energy] = 1;
@@ -7764,26 +7811,28 @@ object "Shape Probe" {
         random_into(self.n, global[3]);
     }
 
-    init {
-        helper();
-        if !helper() {
-            self.n = 9;
+    impl Object {
+        fn init(&mut self) {
+            self.helper();
+            if !self.helper() {
+                self.n = 9;
+            }
+            self.framed(4);
         }
-        framed(4);
     }
 
     #[bhav(id = 4201, label = "Raw Safe")]
-    fn raw_safe(sim: Sim) {
+    fn raw_safe(&mut self, sim: Sim) {
         raw { my.attr[0] := 1; call 256(temps); }
         self.n = 1;
     }
     #[bhav(id = 4202, label = "Raw Clobber")]
-    fn raw_clobber(sim: Sim) {
+    fn raw_clobber(&mut self, sim: Sim) {
         raw { set_to_next(all); }
         self.n = 1;
     }
     #[bhav(id = 4203, label = "Manual Stack")]
-    fn manual_stack(sim: Sim) {
+    fn manual_stack(&mut self, sim: Sim) {
         let keep = stack_obj;
         stack_obj = sim;
         stack_obj = keep;
@@ -7865,16 +7914,18 @@ fn readability_builtins_animate_frame_and_raw_lower_exactly() {
 object "Shadow" {
     guid: 0x7F40_0012;
     state n: i16;
-    fn drop(x: i16) {
+    fn drop(&mut self, x: i16) {
         self.n = x;
     }
     #[bhav(label = "Grab")]
-    fn grab() {
+    fn grab(&mut self) {
         return true;
     }
-    init {
-        drop(3);
-        grab();
+    impl Object {
+        fn init(&mut self) {
+            self.drop(3);
+            self.grab();
+        }
     }
 }
 "#;
@@ -7900,8 +7951,16 @@ fn readability_negative_diagnostics() {
     let obj = |members: &str| {
         format!("object \"Neg\" {{\n    guid: 0x7F40_0020;\n    state n: i16;\n{members}\n}}\n")
     };
-    let init = |body: &str| obj(&format!("    init {{\n{body}\n    }}"));
-    let sim_tree = |body: &str| obj(&format!("    #[bhav] fn t(sim: Sim) {{\n{body}\n    }}"));
+    let init = |body: &str| {
+        obj(&format!(
+            "    impl Object {{\n        fn init(&mut self) {{\n    {body}\n        }}\n    }}"
+        ))
+    };
+    let sim_tree = |body: &str| {
+        obj(&format!(
+            "    #[bhav] fn t(&mut self, sim: Sim) {{\n{body}\n    }}"
+        ))
+    };
 
     // Loops and ranges.
     expect_err(
@@ -7938,19 +7997,21 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "guid_const_value.antics",
-        &obj("    const KIND = 0x7F40_0021;\n    init { self.n = KIND; }"),
+        &obj(
+            "    const KIND = 0x7F40_0021;\n    impl Object { fn init(&mut self) { self.n = KIND; } }",
+        ),
         "does not fit in i16; use it where a GUID is expected",
     );
 
     // #[frame].
     expect_err(
         "frame_args.antics",
-        &obj("    #[frame(args = 1)]\n    #[bhav] fn t(a: i16, b: i16) { }"),
+        &obj("    #[frame(args = 1)]\n    #[bhav] fn t(&mut self, a: i16, b: i16) { }"),
         "is below its 2 positional parameter(s)",
     );
     expect_err(
         "frame_format.antics",
-        &obj("    #[frame(format = 0x8009)]\n    #[bhav] fn t() { }"),
+        &obj("    #[frame(format = 0x8009)]\n    #[bhav] fn t(&mut self) { }"),
         "not a supported BHAV format",
     );
     expect_err(
@@ -8032,7 +8093,9 @@ fn readability_negative_diagnostics() {
     );
     expect_err(
         "animate_shadowed_handler.antics",
-        &obj("    fn animate(x: i16) { self.n = x; }\n    init { animate(1) |e| { } }"),
+        &obj(
+            "    fn animate(x: i16) { temp[0] = x; }\n    impl Object { fn init(&mut self) { animate(1) |e| { } } }",
+        ),
         "a user function named 'animate' shadows it",
     );
     expect_err(
@@ -8053,7 +8116,7 @@ fn readability_negative_diagnostics() {
     expect_err(
         "builtin_guid_const.antics",
         &obj(
-            "    const KIND = 0x7F40_0021;\n    #[bhav] fn t(sim: Sim) { action_label(table: KIND, index: 1); }",
+            "    const KIND = 0x7F40_0021;\n    #[bhav] fn t(&mut self, sim: Sim) { action_label(table: KIND, index: 1); }",
         ),
         "const 'KIND' (0x7f400021) does not fit in i16",
     );
@@ -8070,20 +8133,20 @@ fn readability_negative_diagnostics() {
     expect_err(
         "range_nested_bound_borrow.antics",
         &obj(
-            "    fn bump(x: &mut i16) -> i16 { *x += 1; return 2; }\n    init { for i in 0..3 { for j in bump(&mut i)..4 { } } }",
+            "    fn bump(x: &mut i16) -> i16 { *x += 1; return 2; }\n    impl Object { fn init(&mut self) { for i in 0..3 { for j in bump(&mut i)..4 { } } } }",
         ),
         "range loop variable 'i' is read-only",
     );
     expect_err(
         "frame_format_args.antics",
         &obj(
-            "    #[frame(format = 0x8000)]\n    #[bhav] fn t(a: i16, b: i16, c: i16, d: i16, e: i16) { }",
+            "    #[frame(format = 0x8000)]\n    #[bhav] fn t(&mut self, a: i16, b: i16, c: i16, d: i16, e: i16) { }",
         ),
         "allows at most 4 arguments, not 5",
     );
     expect_err(
         "frame_format_pinned_args.antics",
-        &obj("    #[frame(args = 6, format = 0x8001)]\n    #[bhav] fn t() { }"),
+        &obj("    #[frame(args = 6, format = 0x8001)]\n    #[bhav] fn t(&mut self) { }"),
         "allows at most 4 arguments, not 6",
     );
 
@@ -8102,7 +8165,7 @@ fn readability_negative_diagnostics() {
         "fold_enum_order.antics",
         &format!(
             "enum E {{ A = 0, B = 1 }}\n{}",
-            obj("    init { if E::A < E::B { self.n = 1; } }")
+            obj("    impl Object { fn init(&mut self) { if E::A < E::B { self.n = 1; } } }")
         ),
         "ordering comparison is not supported",
     );
@@ -8132,7 +8195,7 @@ fn readability_negative_diagnostics() {
         "flags_typed.antics",
         &format!(
             "bitflags M {{ A = 1 }}\nbitflags K {{ B = 1 }}\n{}",
-            obj("    state m: M;\n    init { self.m.set(K::B); }")
+            obj("    state m: M;\n    impl Object { fn init(&mut self) { self.m.set(K::B); } }")
         ),
         "type mismatch",
     );
@@ -8159,57 +8222,59 @@ object "Edge Frame" {
     state five: i16 = 5;
     state four: i16 = 4;
 
-    init {
-        for i in 32765..=32767 {
-            self.e1 += 1;
-        }
-        for i in (-32768..-32766).rev() {
-            self.e2 = self.e2 * 10 + i + 32767 + 2;
-        }
-        for i in (0..-32768).rev() {
-            self.e3 += 1;
-        }
-        let hi = self.top;
-        for i in 32760..=hi {
-            self.e4 += 1;
-        }
-        let lo = self.bottom;
-        for i in (lo..-32765).rev() {
-            self.e5 += 1;
-        }
-        let hi2 = self.five;
-        for i in (0..=hi2).rev() {
-            if i == 3 {
-                continue;
+    impl Object {
+        fn init(&mut self) {
+            for i in 32765..=32767 {
+                self.e1 += 1;
             }
-            self.e6 += 1;
-        }
-        for i in -32768..-32765 {
-            self.e7 += 1;
-        }
-        for i in self.one..3 {
-            self.e8 += i;
-        }
-        for i in (1 + 1)..4 {
-            self.e9 += i;
-        }
-        for i in self.five..=self.four {
-            self.e10 += 1;
-        }
-        for i in 0..=hi {
-            if i == 2 {
-                break;
+            for i in (-32768..-32766).rev() {
+                self.e2 = self.e2 * 10 + i + 32767 + 2;
             }
-            self.e11 += 1;
-        }
-        while 1 == 1 {
-            self.e12 += 1;
-            if self.e12 == 2 {
-                break;
+            for i in (0..-32768).rev() {
+                self.e3 += 1;
             }
-        }
-        while 1 == 2 {
-            self.e12 = 99;
+            let hi = self.top;
+            for i in 32760..=hi {
+                self.e4 += 1;
+            }
+            let lo = self.bottom;
+            for i in (lo..-32765).rev() {
+                self.e5 += 1;
+            }
+            let hi2 = self.five;
+            for i in (0..=hi2).rev() {
+                if i == 3 {
+                    continue;
+                }
+                self.e6 += 1;
+            }
+            for i in -32768..-32765 {
+                self.e7 += 1;
+            }
+            for i in self.one..3 {
+                self.e8 += i;
+            }
+            for i in (1 + 1)..4 {
+                self.e9 += i;
+            }
+            for i in self.five..=self.four {
+                self.e10 += 1;
+            }
+            for i in 0..=hi {
+                if i == 2 {
+                    break;
+                }
+                self.e11 += 1;
+            }
+            while 1 == 1 {
+                self.e12 += 1;
+                if self.e12 == 2 {
+                    break;
+                }
+            }
+            while 1 == 2 {
+                self.e12 = 99;
+            }
         }
     }
 }
@@ -8274,17 +8339,17 @@ object "Stack Cases" {
     }
 
     #[bhav(id = 4300, label = "Raw Step")]
-    fn raw_step(sim: Sim) {
+    fn raw_step(&mut self, sim: Sim) {
         raw { if stack_obj inc_lt 3 { } }
         self.n = 1;
     }
     #[bhav(id = 4301, label = "Borrow")]
-    fn borrow(sim: Sim) {
+    fn borrow(&mut self, sim: Sim) {
         set_obj(&mut stack_obj);
         self.n = 2;
     }
     #[bhav(id = 4302, label = "Cancel Defer")]
-    fn cancel_defer(sim: Sim) {
+    fn cancel_defer(&mut self, sim: Sim) {
         defer {
             self.n = 7;
         }
@@ -8318,15 +8383,17 @@ object "Stack Cases" {
 object "Shadow Two" {
     guid: 0x7F40_0032;
     state n: i16;
-    fn animate(x: i16) {
+    fn animate(&mut self, x: i16) {
         self.n = x;
     }
-    fn create_object(x: i16) {
+    fn create_object(&mut self, x: i16) {
         self.n = x + 10;
     }
-    init {
-        animate(3);
-        create_object(4);
+    impl Object {
+        fn init(&mut self) {
+            self.animate(3);
+            self.create_object(4);
+        }
     }
 }
 "#;
@@ -8365,7 +8432,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "shadow_clobber.antics",
         &obj(
-            "    fn animate() { stack_obj = 0; }\n    #[bhav] fn t(sim: Sim) { animate(); self.n = 1; }",
+            "    fn animate() { stack_obj = 0; }\n    #[bhav] fn t(&mut self, sim: Sim) { animate(); self.n = 1; }",
         ),
     );
     // The write stands (the self save it forced is unread, so the backend pass drops it).
@@ -8378,14 +8445,14 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "shadow_value.antics",
         &obj(
-            "    fn create_object(x: i16) -> i16 { return x; }\n    init { let n: i16 = create_object(4); self.n = n; }",
+            "    fn create_object(x: i16) -> i16 { return x; }\n    impl Object { fn init(&mut self) { let n: i16 = create_object(4); self.n = n; } }",
         ),
     );
     assert!(!air.contains("create_object("), "{air}");
     expand(
         "shadow_local.antics",
         &obj(
-            "    fn animate(local: i16) { self.n = local; }\n    init { for i in 0..3 { animate(local: i); } }",
+            "    fn animate(&mut self, local: i16) { self.n = local; }\n    impl Object { fn init(&mut self) { for i in 0..3 { self.animate(local: i); } } }",
         ),
     );
 
@@ -8393,7 +8460,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     expand(
         "iter_name.antics",
         &obj(
-            "    init { let objects_by_guid: i16 = 1; for i in objects_by_guid..3 { self.n += i; } }",
+            "    impl Object { fn init(&mut self) { let objects_by_guid: i16 = 1; for i in objects_by_guid..3 { self.n += i; } } }",
         ),
     );
 
@@ -8401,7 +8468,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "dead_names.antics",
         &obj(
-            "    init { while false { let dead = 1; } let live = 1; self.n = live; self.n += live; }",
+            "    impl Object { fn init(&mut self) { while false { let dead = 1; } let live = 1; self.n = live; self.n += live; } }",
         ),
     );
     assert!(air.contains("let __v_live_0 = 1;"), "{air}");
@@ -8410,7 +8477,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     let air = expand(
         "create_local.antics",
         &obj(
-            "    #[bhav] fn t(sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: local_pos, local: o); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: local_pos, local: o); }",
         ),
     );
     assert!(
@@ -8419,13 +8486,15 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     );
     expect_err(
         "create_local_missing.antics",
-        &obj("    #[bhav] fn t(sim: Sim) { create_object(0x7F40_0041, mode: local_pos); }"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: Sim) { create_object(0x7F40_0041, mode: local_pos); }",
+        ),
         "reads a local; name it with 'local:'",
     );
     expect_err(
         "create_local_unused.antics",
         &obj(
-            "    #[bhav] fn t(sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: here, local: o); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o: i16 = 0; create_object(0x7F40_0041, mode: here, local: o); }",
         ),
         "does not read 'local:'",
     );
@@ -8433,7 +8502,9 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
         "animate_enum_local.antics",
         &format!(
             "enum Ev {{ Z = 0 }}\n{}",
-            obj("    #[bhav] fn t(sim: Sim) { let e: Ev = Ev::Z; animate(clip: 1, local: e); }")
+            obj(
+                "    #[bhav] fn t(&mut self, sim: Sim) { let e: Ev = Ev::Z; animate(clip: 1, local: e); }"
+            )
         ),
         "animate(local:) must name an i16 local variable",
     );
@@ -8441,22 +8512,22 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     // Folded conditions and bodies are still fully checked.
     expect_err(
         "dead_raw.antics",
-        &obj("    init { while false { raw { nonexistent; } } }"),
+        &obj("    impl Object { fn init(&mut self) { while false { raw { nonexistent; } } } }"),
         "invalid .air syntax in raw block",
     );
     expect_err(
         "dead_operand.antics",
-        &obj("    init { while false && missing() { } }"),
+        &obj("    impl Object { fn init(&mut self) { while false && missing() { } } }"),
         "unsupported boolean call expression",
     );
     expect_err(
         "dead_if_operand.antics",
-        &obj("    init { if false && missing() { } }"),
+        &obj("    impl Object { fn init(&mut self) { if false && missing() { } } }"),
         "unsupported boolean call expression",
     );
     expect_err(
         "rev_missing_end.antics",
-        &obj("    init { for i in (1..).rev() { } }"),
+        &obj("    impl Object { fn init(&mut self) { for i in (1..).rev() { } } }"),
         "open-ended range 'a..' is not supported",
     );
 }
@@ -8495,18 +8566,20 @@ object "Match Probe" {
         return match x { -32768..=-1 => -1, 0 => 0, 1..=9 => 1, _ => 2 };
     }
 
-    init {
-        self.mode = Mode::Low;
-        self.r0 = pick(Mode::High);
-        match DEFAULT {
-            1 => { self.r1 = 100; }
-            2 => { self.r1 = 200; }
-            _ => { self.r1 = 300; }
+    impl Object {
+        fn init(&mut self) {
+            self.mode = Mode::Low;
+            self.r0 = pick(Mode::High);
+            match DEFAULT {
+                1 => { self.r1 = 100; }
+                2 => { self.r1 = 200; }
+                _ => { self.r1 = 300; }
+            }
         }
     }
 
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(sim: Sim, n: i16) {
+    fn probe(&mut self, sim: Sim, n: i16) {
         self.r2 = band(n);
         self.r3 = match self.mode { Mode::Off => n, Mode::Low => n * 2, Mode::High => n + 100 };
         let big = match n { 0 => self.r3 > 3, _ => n > 5 };
@@ -8589,13 +8662,13 @@ object "Gap Probe" {
     state seen: i16;
 
     interaction "Poke" {
-        run(sim) {
+        run(&mut self, sim) {
             return true;
         }
     }
 
     #[bhav(id = 4300, label = "People")]
-    fn people(sim: Sim) {
+    fn people(&mut self, sim: Sim) {
         self.ages = 0;
         self.visitors = 0;
         self.kinds = 0;
@@ -8610,7 +8683,7 @@ object "Gap Probe" {
     }
 
     #[bhav(id = 4301, label = "Sprites")]
-    fn sprites(sim: Sim) {
+    fn sprites(&mut self, sim: Sim) {
         set_dynamic_sprite(index: 2, value: 1);
         self.sprite_flags[3] = 1;
         self.flag2 = self.sprite_flags[2] + self.sprite_flags[3] * 10;
@@ -8618,21 +8691,21 @@ object "Gap Probe" {
     }
 
     #[bhav(id = 4304, label = "Slots")]
-    fn slots(sim: Sim) {
+    fn slots(&mut self, sim: Sim) {
         if self.slot[0] == 0 {
             self.slot0 = 1;
         }
     }
 
     #[bhav(id = 4302, label = "Pusher")]
-    fn pusher(sim: Sim) {
+    fn pusher(&mut self, sim: Sim) {
         let target = stack_obj;
         stack_obj = sim;
         target.push_interaction(menu: 0, priority: 2);
     }
 
     #[bhav(id = 4303, label = "Counters")]
-    fn counters(sim: Sim, n: i16) {
+    fn counters(&mut self, sim: Sim, n: i16) {
         self.counter = 0;
         while inc_lt(&mut self.counter, 4) {
         }
@@ -8741,13 +8814,15 @@ object "Lamp Line" {
     state level: i16;
     state kind: i16;
 
-    init {
-        self.level = 5;
-        self.kind = 1;
+    impl Object {
+        fn init(&mut self) {
+            self.level = 5;
+            self.kind = 1;
+        }
     }
 
     #[bhav(label = "Init Budget")]
-    fn init_budget() {
+    fn init_budget(&mut self) {
         self.level = 2;
         self.kind = 2;
     }
@@ -8837,13 +8912,15 @@ object "Arg Probe" {
         *r += x;
     }
 
-    init {
-        let v = 3;
-        let w = 4;
-        self.a = add(v, w);
-        let k = 5;
-        bump(k, &mut k);
-        self.b = k;
+    impl Object {
+        fn init(&mut self) {
+            let v = 3;
+            let w = 4;
+            self.a = add(v, w);
+            let k = 5;
+            bump(k, &mut k);
+            self.b = k;
+        }
     }
 }
 "#;
@@ -8884,8 +8961,16 @@ fn pr_e_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let init = |body: &str| obj(&format!("    init {{ {body} }}"));
-    let sim_tree = |body: &str| obj(&format!("    #[bhav] fn t(sim: Sim) {{ {body} }}"));
+    let init = |body: &str| {
+        obj(&format!(
+            "    impl Object {{ fn init(&mut self) {{ {body} }} }}"
+        ))
+    };
+    let sim_tree = |body: &str| {
+        obj(&format!(
+            "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+        ))
+    };
 
     // Expression match.
     expect_err(
@@ -8946,7 +9031,7 @@ fn pr_e_negative_diagnostics() {
     expect_err("param_init.antics", &init("param[0] = 1;"), "param");
     expect_err(
         "param_range.antics",
-        &obj("    #[bhav] fn t(sim: Sim, a: i16) { param[1] = 1; }"),
+        &obj("    #[bhav] fn t(&mut self, sim: Sim, a: i16) { param[1] = 1; }"),
         "param",
     );
     // inc_lt takes a mutable i16 place.
@@ -9012,19 +9097,19 @@ object "Pr E Review" {
     state k: i16;
 
     #[bhav(id = 4400, label = "One Arm")]
-    fn one_arm(sim: Sim) {
+    fn one_arm(&mut self, sim: Sim) {
         self.n = match sim.person[12] { _ => 4 };
     }
 
     #[bhav(id = 4401, label = "Sprite Ref")]
-    fn sprite_ref(sim: Sim) {
+    fn sprite_ref(&mut self, sim: Sim) {
         let i = self.k;
         bump(&mut self.sprite_flags[i], &mut i);
         self.n = i;
     }
 
     #[bhav(id = 4402, label = "Pinned")]
-    fn pinned(sim: Sim) {
+    fn pinned(&mut self, sim: Sim) {
         let o = stack_obj;
         stack_obj = sim;
         o.push_interaction(menu: 0, priority: 2);
@@ -9032,7 +9117,7 @@ object "Pr E Review" {
 
     functional prep(a: i16) {
         score: 10,
-        run(sim) {
+        run(&mut self, sim) {
             self.n = param[3];
         }
     }
@@ -9086,8 +9171,10 @@ fn pick(value: i16) -> i16 {
 template Tuned {
     const cycles: i16 = 3;
     state n: i16;
-    init {
-        self.n = pick(cycles);
+    impl Object {
+        fn init(&mut self) {
+            self.n = pick(cycles);
+        }
     }
 }
 
@@ -9112,20 +9199,20 @@ object "Pr E Layout" {
     state n: i16;
 
     #[bhav(id = 4410, label = "Wide", args = 6, format = 0x8002)]
-    fn wide(a: i16) {
+    fn wide(&mut self, a: i16) {
         self.n = param[5] + a;
     }
 
     #[bhav(id = 4411, label = "With Raw")]
-    fn with_raw() {
+    fn with_raw(&mut self) {
         let unused = 5;
         // A raw constant keeps the layout (a call-only raw block would not).
         raw { const ONE = 1; my.attr[0] := ONE; }
     }
 
     #[bhav(id = 4412, label = "Caller")]
-    fn caller() {
-        wide(1);
+    fn caller(&mut self) {
+        self.wide(1);
         let unused = 5;
     }
 }
@@ -9167,28 +9254,32 @@ fn pr_e_review_negative_diagnostics() {
     // Arms must have the same type, not merely assignable ones.
     expect_err(
         "match_handle_i16.antics",
-        &obj("    #[bhav] fn t(sim: Sim) { let x = match self.n { 0 => 1, _ => stack_obj }; }"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: Sim) { let x = match self.n { 0 => 1, _ => stack_obj }; }",
+        ),
         "different types",
     );
     // The pinned push slot and raw .air cannot share a tree, in either order.
     expect_err(
         "pin_then_raw.antics",
         &obj(
-            "    #[bhav] fn t(sim: Sim) { let o = stack_obj; o.push_interaction(menu: 0); raw { my.attr[0] := 1; } }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { let o = stack_obj; o.push_interaction(menu: 0); raw { my.attr[0] := 1; } }",
         ),
         "cannot share a tree",
     );
     expect_err(
         "raw_then_pin.antics",
         &obj(
-            "    #[bhav] fn t(sim: Sim) { raw { my.attr[0] := 1; } let o = stack_obj; o.push_interaction(menu: 0); }",
+            "    #[bhav] fn t(&mut self, sim: Sim) { raw { my.attr[0] := 1; } let o = stack_obj; o.push_interaction(menu: 0); }",
         ),
         "cannot share a tree",
     );
     // Variant trees run as the object's own init/main.
     expect_err(
         "variant_sim_tree.antics",
-        &obj("    #[bhav] fn t(sim: Sim) { }\n    variant \"V\" { guid: 0x7F40_0181, init: t }"),
+        &obj(
+            "    #[bhav] fn t(&mut self, sim: Sim) { }\n    variant \"V\" { guid: 0x7F40_0181, init: t }",
+        ),
         "object-self tree with no parameters",
     );
     expect_err(
@@ -9200,14 +9291,14 @@ fn pr_e_review_negative_diagnostics() {
     expect_err(
         "variant_wide_frame.antics",
         &obj(
-            "    #[frame(args = 5, format = 0x8002)]\n    #[bhav] fn v() { }\n    variant \"V\" { guid: 0x7F40_0181, main: v }",
+            "    #[frame(args = 5, format = 0x8002)]\n    #[bhav] fn v(&mut self) { }\n    variant \"V\" { guid: 0x7F40_0181, main: v }",
         ),
         "object-self tree with no parameters",
     );
     // A raw block in folded-away code emits nothing, so it does not conflict with the pin.
     compile_v2_source(
         "pin_discarded_raw.antics",
-        &obj("    #[bhav] fn t(sim: Sim) { match 0 { 1 => { raw { my.attr[0] := 1; } } _ => { } } let o = stack_obj; o.push_interaction(menu: 0); }"),
+        &obj("    #[bhav] fn t(&mut self, sim: Sim) { match 0 { 1 => { raw { my.attr[0] := 1; } } _ => { } } let o = stack_obj; o.push_interaction(menu: 0); }"),
         &cfg,
     )
     .expect("discarded raw and a pinned push may share a tree");
@@ -9219,7 +9310,9 @@ fn pr_e_review_negative_diagnostics() {
     );
     expect_err(
         "match_deep.antics",
-        &obj(&format!("    init {{ self.n = {deep}; }}")),
+        &obj(&format!(
+            "    impl Object {{ fn init(&mut self) {{ self.n = {deep}; }} }}"
+        )),
         "nesting depth",
     );
 }
@@ -9240,7 +9333,7 @@ object "Sugar Probe" {
     state r7: i16;
 
     #[bhav(id = 4300, label = "Probe")]
-    fn probe(sim: Sim, n: i16) {
+    fn probe(&mut self, sim: Sim, n: i16) {
         self.r0 = if n > 3 { 7 } else if n == 0 { 1 } else { 2 };
         let wide = if n > 3 || n == -1 { n } else { 4 };
         self.r1 = wide;
@@ -9321,7 +9414,7 @@ object "Shelf F" {
 
     functional prep {
         score: 50,
-        run(sim) {
+        run(&mut self, sim) {
             if self.remaining <= 0 {
                 return false;
             }
@@ -9346,23 +9439,25 @@ object "Gap Probe F" {
     state spare: i16;
 
     interaction "Poke" {
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(tock);
             return true;
         }
     }
 
-    init {
-        self.shelves = 0;
-        for o in lot.objects() {
-            if o.is_type(0x7F40_0221) && o.attr[0] == 2 {
-                self.shelves += 1;
+    impl Object {
+        fn init(&mut self) {
+            self.shelves = 0;
+            for o in lot.objects() {
+                if o.is_type(0x7F40_0221) && o.attr[0] == 2 {
+                    self.shelves += 1;
+                }
             }
         }
     }
 
     #[bhav(id = 4300, label = "People")]
-    fn people(sim: Sim) {
+    fn people(&mut self, sim: Sim) {
         self.vk = sim.visitor_kind;
         if sim.visitor_kind == 3 {
             self.vk += 10;
@@ -9370,7 +9465,7 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4301, label = "Shelf")]
-    fn shelf(sim: Sim) {
+    fn shelf(&mut self, sim: Sim) {
         let Some(t) = find_best_object(prep) else {
             self.ran = -1;
             return false;
@@ -9383,7 +9478,7 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4302, label = "Stepper")]
-    fn stepper(sim: Sim) {
+    fn stepper(&mut self, sim: Sim) {
         self.steps = 0;
         stack_obj.attr[5] = 0;
         while inc_lt(&mut stack_obj.attr[5], 3) {
@@ -9392,20 +9487,20 @@ object "Gap Probe F" {
     }
 
     #[bhav(id = 4303, label = "Pusher")]
-    fn pusher(sim: Sim) {
+    fn pusher(&mut self, sim: Sim) {
         let o = stack_obj;
         stack_obj = sim;
         push_interaction(object: o, menu: 0, priority: 2, icon: o);
     }
 
     #[bhav(id = 4304, label = "Banner")]
-    fn banner(sim: Sim) {
+    fn banner(&mut self, sim: Sim) {
         advert.delta[2] = 10;
         self.banner = 1;
     }
 
     #[bhav(id = 4305, label = "Waves", locals = 0, kind = 3)]
-    fn waves(sim: Sim) {
+    fn waves(&mut self, sim: Sim) {
         animate(clip: 3, event_local: 21);
         return true;
     }
@@ -9546,8 +9641,16 @@ fn pr_f_negative_diagnostics() {
             "{name}: expected '{needle}' in: {err}"
         );
     };
-    let init = |body: &str| obj(&format!("    init {{ {body} }}"));
-    let sim_tree = |body: &str| obj(&format!("    #[bhav] fn t(sim: Sim) {{ {body} }}"));
+    let init = |body: &str| {
+        obj(&format!(
+            "    impl Object {{ fn init(&mut self) {{ {body} }} }}"
+        ))
+    };
+    let sim_tree = |body: &str| {
+        obj(&format!(
+            "    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}"
+        ))
+    };
 
     // `stack_obj` is never a binding.
     for (name, src) in [
@@ -9558,7 +9661,7 @@ fn pr_f_negative_diagnostics() {
         ),
         (
             "bind_param.antics",
-            obj("    #[bhav] fn t(sim: Sim, stack_obj: i16) { }"),
+            obj("    #[bhav] fn t(&mut self, sim: Sim, stack_obj: i16) { }"),
         ),
     ] {
         expect_err(name, &src, "'stack_obj' is the frame's stack object");
@@ -9648,34 +9751,34 @@ fn pr_f_negative_diagnostics() {
     expect_err(
         "event_local_inside.antics",
         &obj(
-            "    #[frame(locals = 4)]\n    #[bhav] fn t(sim: Sim) { animate(clip: 3, event_local: 2); }",
+            "    #[frame(locals = 4)]\n    #[bhav] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 2); }",
         ),
         "is inside the frame",
     );
     expect_err(
         "event_local_needed.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(sim: Sim) { let a = self.n; let b = a + 1; self.n = b; animate(clip: 3, event_local: 1); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let a = self.n; let b = a + 1; self.n = b; animate(clip: 3, event_local: 1); }",
         ),
         "must lie outside the frame",
     );
     expect_err(
         "event_local_both.antics",
         &obj(
-            "    #[frame(locals = 1)]\n    #[bhav] fn t(sim: Sim) { let e = 0; animate(clip: 3, local: e, event_local: 4); }",
+            "    #[frame(locals = 1)]\n    #[bhav] fn t(&mut self, sim: Sim) { let e = 0; animate(clip: 3, local: e, event_local: 4); }",
         ),
         "not both",
     );
     expect_err(
         "event_local_body.antics",
         &obj(
-            "    #[frame(locals = 0)]\n    #[bhav] fn t(sim: Sim) { animate(clip: 3, event_local: 4) |ev| { } }",
+            "    #[frame(locals = 0)]\n    #[bhav] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 4) |ev| { } }",
         ),
         "takes no '|event|' body",
     );
     expect_err(
         "frame_kind.antics",
-        &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(sim: Sim) { }"),
+        &obj("    #[frame(kind = 256)]\n    #[bhav] fn t(&mut self, sim: Sim) { }"),
         "'kind' must fit in a byte",
     );
 
@@ -9736,7 +9839,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "raw_targets.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(sim: Sim) {\n        raw {\n            stack_obj := my.id;\n            random(temp[0], 1) -> true: 3, false: 3;\n            stack.attr[0] := 1;\n            return true;\n        }\n    }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) {\n        raw {\n            stack_obj := my.id;\n            random(temp[0], 1) -> true: 3, false: 3;\n            stack.attr[0] := 1;\n            return true;\n        }\n    }",
         ),
         4300,
     );
@@ -9745,14 +9848,16 @@ fn pr_f_review_regressions_lower_soundly() {
     // A body that writes sprite flags, or shadows the Sim, never uses `stack_obj` as the cursor.
     let t = tree_of(
         "cursor_sprite.antics",
-        &obj("    init { for o in lot.objects() { self.sprite_flags[0] = 1; } }"),
+        &obj(
+            "    impl Object { fn init(&mut self) { for o in lot.objects() { self.sprite_flags[0] = 1; } } }",
+        ),
         4096,
     );
     assert!(!t.contains("dest: stack_obj"), "{t}");
     let t = tree_of(
         "cursor_shadow.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(sim: Sim) { for o in lot.objects() { let sim = o; sim.attr[0] = 1; } }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { for o in lot.objects() { let sim = o; sim.attr[0] = 1; } }",
         ),
         4300,
     );
@@ -9762,7 +9867,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "sprite_scope.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(sim: Sim) { stack_obj = sim; temp[0] = 0; stack_obj.sprite_flags[0] = 1; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { stack_obj = sim; temp[0] = 0; stack_obj.sprite_flags[0] = 1; return true; }",
         ),
         4300,
     );
@@ -9772,7 +9877,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "pin_uninit.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(sim: Sim) { let o: ObjectId; push_interaction(object: o, menu: 0, priority: 2, icon: o); }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { let o: ObjectId; push_interaction(object: o, menu: 0, priority: 2, icon: o); }",
         ),
         4300,
     );
@@ -9782,7 +9887,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "icon_forward.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t(sim: Sim) { push_interaction(object: 0, menu: 0, priority: 2, icon: self); stack_obj = sim; return true; }",
+            "    #[bhav(id = 4300)] fn t(&mut self, sim: Sim) { push_interaction(object: 0, menu: 0, priority: 2, icon: self); stack_obj = sim; return true; }",
         ),
         4300,
     );
@@ -9792,7 +9897,7 @@ fn pr_f_review_regressions_lower_soundly() {
     tree_of(
         "frame_comment.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t() {\n        raw { /* local[0] is unused */ }\n        animate(clip: 3, event_local: 1);\n        return true;\n    }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) {\n        raw { /* local[0] is unused */ }\n        animate(clip: 3, event_local: 1);\n        return true;\n    }",
         ),
         4300,
     );
@@ -9801,7 +9906,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let t = tree_of(
         "icon_self_object.antics",
         &obj(
-            "    #[bhav(id = 4300)] fn t() { let o = stack_obj; push_interaction(object: o, menu: 0, priority: 2, icon: self); }",
+            "    #[bhav(id = 4300)] fn t(&mut self) { let o = stack_obj; push_interaction(object: o, menu: 0, priority: 2, icon: self); }",
         ),
         4300,
     );
@@ -9811,7 +9916,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_sleep.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t(sim: Sim) { animate(clip: 3, event_local: 1); sleep(1); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) { animate(clip: 3, event_local: 1); sleep(1); return true; }",
         ),
         &cfg,
     )
@@ -9829,7 +9934,7 @@ fn pr_f_review_regressions_lower_soundly() {
         tree_of(
             "event_local_dead.antics",
             &obj(&format!(
-                "    #[bhav(id = 4300, locals = 0)] fn t(sim: Sim) {{ {body} }}"
+                "    #[bhav(id = 4300, locals = 0)] fn t(&mut self, sim: Sim) {{ {body} }}"
             )),
             4300,
         );
@@ -9838,7 +9943,7 @@ fn pr_f_review_regressions_lower_soundly() {
     let err = compile_v2_source(
         "event_local_decl.antics",
         &obj(
-            "    #[bhav(id = 4300, locals = 0)] fn t() { raw { local scratch; } animate(clip: 3, event_local: 0); return true; }",
+            "    #[bhav(id = 4300, locals = 0)] fn t(&mut self) { raw { local scratch; } animate(clip: 3, event_local: 0); return true; }",
         ),
         &cfg,
     )

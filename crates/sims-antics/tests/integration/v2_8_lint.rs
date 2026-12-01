@@ -25,7 +25,9 @@ fn obj(members: &str) -> String {
 
 /// `#[bhav] fn probe` running `body`, in an object that also holds `extra`.
 fn tree_with(extra: &str, body: &str) -> String {
-    obj(&format!("{extra}    #[bhav] fn probe() {{\n{body}\n    }}"))
+    obj(&format!(
+        "{extra}    #[bhav] fn probe(&mut self) {{\n{body}\n    }}"
+    ))
 }
 
 fn tree(body: &str) -> String {
@@ -35,7 +37,7 @@ fn tree(body: &str) -> String {
 /// An interaction whose run body (`sim` is the Sim) is `body`.
 fn interaction(body: &str) -> String {
     obj(&format!(
-        "    interaction \"Poke\" {{\n        run(sim) {{\n{body}\n        }}\n    }}"
+        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n{body}\n        }}\n    }}"
     ))
 }
 
@@ -308,7 +310,7 @@ fn a_template_in_another_module_is_left_to_the_byte_check() {
             ),
             (
                 "derived.antics",
-                "use crate::shared::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0882;\n    price: 1;\n    init {\n        self.data[7] = 1;\n        self.data[15] = 1;\n        self.room_impact = 2;\n        if self.data[11] == 42 {\n            temp[1] = 1;\n        }\n        temp[0] = self.data[29];\n    }\n    interaction \"Poke\" {\n        run(sim) {\n            me.person[32] = 1;\n        }\n    }\n}\n",
+                "use crate::shared::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0882;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            self.data[7] = 1;\n            self.data[15] = 1;\n            self.room_impact = 2;\n            if self.data[11] == 42 {\n                temp[1] = 1;\n            }\n            temp[0] = self.data[29];\n        }\n    }\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            me.person[32] = 1;\n        }\n    }\n}\n",
             ),
         ],
     );
@@ -338,7 +340,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
             ),
             (
                 "derived.antics",
-                "use crate::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0884;\n    price: 1;\n    interaction \"Poke\" {\n        run(sim) {\n            me.person[32] = 1;\n        }\n    }\n    #[bhav(context = inherit)] fn probe() {\n        raw { local[0] := my.data[17]; }\n        temp[0] = local[0];\n    }\n}\n",
+                "use crate::base::Base;\n\nobject \"Derived\" from Base {\n    guid: 0x7E00_0884;\n    price: 1;\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            me.person[32] = 1;\n        }\n    }\n    #[bhav(context = inherit)] fn probe() {\n        raw { local[0] := my.data[17]; }\n        temp[0] = local[0];\n    }\n}\n",
             ),
             ("unrelated.antics", "template Base {}\n"),
         ],
@@ -358,7 +360,7 @@ fn me_with_a_template_in_another_module_is_left_to_the_byte_check() {
 fn a_template_body_create_object_may_be_the_objects_own() {
     // An object in another file extending the template may declare `create_object`, which
     // reads `mode`: no function of this file takes the name, yet the read counts.
-    let source = "template Base {\n    init {\n        let here: i16;\n        create_object(OTHER, mode: here);\n    }\n}\n\nconst OTHER = 0x7E00_0885;\n";
+    let source = "template Base {\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(OTHER, mode: here);\n        }\n    }\n}\n\nconst OTHER = 0x7E00_0885;\n";
     assert!(unused_locals(source).is_empty(), "{source}");
     // Outside a template the builtin is sure, and the mode name reads nothing.
     let source = tree_with(
@@ -480,7 +482,7 @@ fn generic_call_leaves_unnamed_values_shadowed_types_and_user_trees() {
     none(&source, CONSTANT);
     // A tree of the file named `generic_call` takes the call.
     let source = tree_with(
-        "    #[bhav] fn generic_call(r: i16) {\n        self.m = r;\n    }\n",
+        "    #[bhav] fn generic_call(&mut self, r: i16) {\n        self.m = r;\n    }\n",
         "        generic_call(10);",
     );
     none(&source, CONSTANT);
@@ -576,7 +578,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
             ),
             (
                 "glob.antics",
-                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    init {\n        let here: i16;\n        create_object(mode: here);\n    }\n}\n",
+                "use crate::shared::base::*;\n\nobject \"Glob\" {\n    guid: 0x7E00_0883;\n    price: 1;\n    impl Object {\n        fn init(&mut self) {\n            let here: i16;\n            create_object(mode: here);\n        }\n    }\n}\n",
             ),
         ],
     );
@@ -586,7 +588,7 @@ fn a_create_object_an_import_may_bring_reads_its_mode() {
         .filter(|d| d.rule == UNINIT)
         .collect();
     assert_eq!(found.len(), 1, "{found:#?}");
-    assert_eq!((found[0].line, found[0].column), (8, 29), "{found:#?}");
+    assert_eq!((found[0].line, found[0].column), (9, 33), "{found:#?}");
 }
 
 #[test]
@@ -614,7 +616,8 @@ fn unused_locals(source: &str) -> Vec<LintDiagnostic> {
         .collect()
 }
 
-const HELPER: &str = "    #[bhav] fn helper(a: i16, b: i16) {\n        self.m = a + b;\n    }\n";
+const HELPER: &str =
+    "    #[bhav] fn helper(&mut self, a: i16, b: i16) {\n        self.m = a + b;\n    }\n";
 
 #[test]
 fn temps_pass_through_is_no_local() {
@@ -640,7 +643,7 @@ fn temps_pass_through_is_no_local() {
     );
     // `f(sim, temps)` in a Sim's body.
     let source = obj(
-        "    #[bhav] fn act(s: Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n    interaction \"Poke\" {\n        run(sim) {\n            act(sim, temps);\n        }\n    }",
+        "    #[bhav] fn act(&mut self, s: Sim, a: i16, b: i16) {\n        self.m = a + b;\n    }\n    interaction \"Poke\" {\n        run(&mut self, sim) {\n            self.act(sim, temps);\n        }\n    }",
     );
     none(&source, UNINIT);
     assert!(unused_locals(&source).is_empty(), "{source}");
@@ -649,7 +652,7 @@ fn temps_pass_through_is_no_local() {
 #[test]
 fn init_and_main_calls_lint_clean() {
     let source = obj(
-        "    init {\n        self.n = 0;\n    }\n    main {\n        self.m = 0;\n    }\n    #[bhav] fn probe() {\n        init();\n        main();\n        self.n = 1;\n    }",
+        "    impl Object {\n        fn init(&mut self) {\n            self.n = 0;\n        }\n\n        fn run(&mut self) {\n            self.m = 0;\n        }\n    }\n    #[bhav] fn probe(&mut self) {\n        self.init();\n        self.run();\n        self.n = 1;\n    }",
     );
     let found = all(&source);
     assert!(

@@ -445,7 +445,7 @@ mod tests {
     //! room 2). Person 2 stands in room 1 and its target, object 3, in
     //! room 2. Positions are in sixteenths of a tile.
     use super::*;
-    use crate::{DEFINITION_WORDS, Library, Program, Stream};
+    use crate::{DEFINITION_WORDS, Library, LibraryData, Program, Stream};
     use sims_content::Catalog;
     use sims_formats::execution::ObjectFunction;
     use sims_formats::saved_objects::{Interaction, Multipart, Person};
@@ -475,12 +475,12 @@ mod tests {
             }
             libraries.insert(
                 resource,
-                Library {
+                Library::from(LibraryData {
                     callbacks: BTreeMap::from([(128, callbacks)]),
                     definitions: BTreeMap::from([(128, words)]),
                     definition_order: vec![128],
-                    ..Library::default()
-                },
+                    ..crate::LibraryData::default()
+                }),
             );
         }
         Program {

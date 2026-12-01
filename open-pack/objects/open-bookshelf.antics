@@ -25,7 +25,7 @@ object "Open Timber Bookshelf" {
 
     const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
-    fn study_skill(sim: Sim, skill: Skill) {
+    fn study_skill(&mut self, sim: Sim, skill: Skill) {
         play_sound(page_turn);
         let mut cycles: i16 = 0;
         for _ in 0..study_cycles cancel_on_abort {
@@ -44,7 +44,7 @@ object "Open Timber Bookshelf" {
         autonomy: 50,
         advertises: [fun +55],
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(page_turn);
             restore_motive_loop(sim, Motive::Fun, cycles: read_cycles, step: novel_fun_step, ticks: read_ticks);
             self.sessions += 1;
@@ -55,8 +55,8 @@ object "Open Timber Bookshelf" {
         autonomy: 35,
         advertises: [fun +15],
         lock: self.occupied,
-        run(sim) {
-            study_skill(sim, Skill::Cooking);
+        run(&mut self, sim) {
+            self.study_skill(sim, Skill::Cooking);
         }
     }
 
@@ -64,8 +64,8 @@ object "Open Timber Bookshelf" {
         autonomy: 35,
         advertises: [fun +15],
         lock: self.occupied,
-        run(sim) {
-            study_skill(sim, Skill::Mechanical);
+        run(&mut self, sim) {
+            self.study_skill(sim, Skill::Mechanical);
         }
     }
 }

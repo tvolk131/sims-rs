@@ -22,10 +22,10 @@ object "Open Camp Cot" from BedBase {
         attenuation: 0.015,
         advertises: [energy +60, comfort +20],
         lock: self.occupied,
-        guard(sim) => sim.motive.energy < max_entry_energy,
-        run(sim) {
+        guard(&self, sim) => sim.motive.energy < max_entry_energy,
+        run(&mut self, sim) {
             play_sound(settle);
-            run_sleep_loop(sim);
+            self.run_sleep_loop(sim);
         }
     }
 }

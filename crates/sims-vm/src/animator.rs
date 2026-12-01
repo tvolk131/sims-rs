@@ -390,6 +390,43 @@ impl Interpreter<'_> {
         Ok(())
     }
 
+    /// Refreshes every visible person's animator at the lot's current tick
+    /// (`0x4b1bda`, `HouseView::RefreshAllPeople`, called by
+    /// `cSimUI::SetPaused(true)` at `0x4cee7f` in Live mode and by
+    /// `HouseView::SetRotation` at `0x4a7f9b`).
+    pub(crate) fn refresh_visible_people(
+        &self,
+        world: &mut World,
+        level: i8,
+    ) -> Result<usize, (u16, Trap)> {
+        const UPPER_LEVEL: usize = 40;
+        let size = i32::from(world.size);
+        let inside = |t: i8| (1..size - 1).contains(&i32::from(t));
+        let people: Vec<u16> = world
+            .people
+            .iter()
+            .copied()
+            .filter(|id| {
+                let Some(object) = world.objects.get(id) else {
+                    return false;
+                };
+                let Some(person) = object.person.as_ref() else {
+                    return false;
+                };
+                let [x, y, z] = World::tile(object.position);
+                (z <= level && inside(x) && inside(y))
+                    || (i32::from(z) == i32::from(level) + 1
+                        && person.data.get(UPPER_LEVEL).copied().unwrap_or(0) != 0)
+            })
+            .collect();
+        let refreshed = people.len();
+        for id in people {
+            self.refresh_animator(world, id)
+                .map_err(|trap| (id, trap))?;
+        }
+        Ok(refreshed)
+    }
+
     /// Person `id`'s animator refresh at its taking itself off the lot
     /// ([`Interpreter::take_self_off`]), worked out on a copy of `world`
     /// as the take-off leaves it, and on copies of the interpreter's cells

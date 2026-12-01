@@ -1775,6 +1775,69 @@ fn special_dialog_call_neighbor_kind10_and_pet_picker_kind9() {
 }
 
 #[test]
+fn pet_picker_preview_draws_skeleton_and_two_default_trait_passes_when_interests_low() {
+    let run = |high_interest: bool| {
+        let mut fx = lot(asking(9, 0));
+        fx.lamp_mut().stack[0].stack_object = SIM as i16;
+        fx.program.people.skeletons.insert(
+            SIM_GUID,
+            sims_content::Skeleton {
+                name: "pet".into(),
+                file: "pet.bcf".into(),
+                place: 0,
+                scales: vec![vec![1]],
+                bones: Vec::new(),
+            },
+        );
+        let mut data = vec![0i16; 88];
+        if high_interest {
+            data[46] = 100;
+        }
+        fx.world
+            .neighbors
+            .slots
+            .push(Some(sims_sim::neighbors::Neighbor {
+                id: 1,
+                guid: SIM_GUID,
+                revision: 5,
+                data,
+                relationships: Vec::new(),
+                friends: 0,
+                stale: false,
+            }));
+        fx.world.crt_rng = sims_core::CrtRng::from_state(0x1234_5678);
+        let start = fx.world.crt_rng;
+        let panels = RefCell::new(SpecialPanels::default());
+        let mut player = ScriptedPlayer::new(
+            answers(&[]),
+            &[SpecialPanelResponse::Selection {
+                accepted: false,
+                index: 0,
+            }],
+        );
+        update_with_panels(&mut fx, &panels, &mut player).unwrap();
+        let mut probe = start;
+        let mut draws = 0usize;
+        while probe != fx.world.crt_rng {
+            probe.next_u15();
+            draws += 1;
+            assert!(draws < 200, "unexpectedly many CRT draws");
+        }
+        (draws, fx.world.crt_rng.state(), fx.world.highest_freed)
+    };
+    let (high_draws, high_state, high_freed) = run(true);
+    let (low_draws, low_state, low_freed) = run(false);
+    // Preview copy takes slot 3 (lowest unused above LAMP=1, SIM=2) and frees it.
+    assert_eq!(high_freed, 3);
+    assert_eq!(low_freed, 3);
+    // High-interest neighbor draws only the skeleton copy (64 draws); low-interest
+    // neighbor triggers both constructor (0x45962b) and construction reset
+    // (0x4598e8) default-trait passes (exactly 78 extra draws -> 142 total).
+    assert_eq!((high_draws, high_state), (64, 3_603_001_528));
+    assert_eq!((low_draws, low_state), (142, 2_209_264_670));
+}
+
+#[test]
 fn special_dialog_reference_books_kind12_and_kind15_run_inline_on_same_tick() {
     for (kind, expected_req) in [
         (12, SpecialPanelRequest::SpellBook { caller: Some(SIM) }),

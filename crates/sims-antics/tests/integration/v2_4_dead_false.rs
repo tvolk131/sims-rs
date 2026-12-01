@@ -49,15 +49,7 @@ fn nodes(instructions: &[Instruction]) -> Vec<Node> {
 /// An object with one Sim tree (id 4200) whose `#[bhav(..)]` adds `fields`.
 fn object(fields: &str, body: &str) -> String {
     format!(
-        "extern mod g {{ #[id(290)] fn two(a: i16, b: i16) -> bool; }}
-object \"V2.4 Dead False Probe\" {{
-    guid: 0x7F40_03E0;
-    state n: i16;
-    #[bhav(id = 4200{fields})] fn t(sim: Sim) {{
-{body}
-    }}
-}}
-"
+        "extern mod g {{ #[id(290)] fn two(a: i16, b: i16) -> bool; }}\nobject \"V2.4 Dead False Probe\" {{\n    guid: 0x7F40_03E0;\n    state n: i16;\n    #[bhav(id = 4200{fields})] fn t(&mut self, sim: Sim) {{\n{body}\n    }}\n}}\n"
     )
 }
 
@@ -305,10 +297,10 @@ mod dead_false {
         let src = |fields: &str, body: &str| {
             object(fields, body).replace(
                 "    #[bhav(id = 4200",
-                "    #[bhav(id = 4201, args = 6)] fn wide(sim: Sim, a: i16) -> bool { true }\n    #[bhav(id = 4200",
+                "    #[bhav(id = 4201, args = 6)] fn wide(&mut self, sim: Sim, a: i16) -> bool { true }\n    #[bhav(id = 4200",
             )
         };
-        let wide = "        wide(sim, 1); temp[1] = 1;";
+        let wide = "        self.wide(sim, 1); temp[1] = 1;";
         compile(&src("", wide));
         expect_err(
             &src(", dead_false = error", wide),
@@ -318,7 +310,7 @@ mod dead_false {
         // Through temps the callee reads no node.
         compile(&src(
             ", dead_false = error",
-            "        wide(sim, temp[0]); temp[1] = 1;",
+            "        self.wide(sim, temp[0]); temp[1] = 1;",
         ));
         // `.air` refuses a callee it cannot see unless it is listed narrow.
         let call = |header: &str| {
@@ -365,8 +357,7 @@ mod staging_text_guard {
         )
     }
 
-    const PRODUCE: &str =
-        "    #[bhav(id = 4200)] fn produce(x: i16) { if g::two(temp[1], temp[2]) { self.n = 1; } }";
+    const PRODUCE: &str = "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) { if g::two(temp[1], temp[2]) { self.n = 1; } }";
 
     #[test]
     fn a_sibling_tree_that_shows_frame_words_keeps_the_copying_form() {
@@ -376,7 +367,7 @@ mod staging_text_guard {
         // A sibling tree's dialog shows `$Local:0`, a word of its own frame that holds what the
         // last frame left there: `produce`'s staging must leave what the copying form does.
         let shown = staging_object(&format!(
-            "{PRODUCE}\n    #[bhav(id = 4201)] fn show(x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
+            "{PRODUCE}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
         ));
         let text = air(&shown);
         let c = compile(&shown);

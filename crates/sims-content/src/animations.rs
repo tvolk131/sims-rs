@@ -143,19 +143,19 @@ enum ResolvedClip {
 pub struct Animations {
     /// Each name's definitions, one per file that defines it, by the file's
     /// location relative to the install.
-    clips: BTreeMap<String, BTreeMap<String, Arc<Clip>>>,
+    clips: Arc<BTreeMap<String, BTreeMap<String, Arc<Clip>>>>,
     /// Pre-resolved clip lookup per exact clip name, built once at load time
     /// so [`Animations::clip`] avoids per-tick search-path resolution, deep
     /// `Clip`/`Channel` equality checks, and sample presence lookups.
-    resolved: BTreeMap<String, ResolvedClip>,
+    resolved: Arc<BTreeMap<String, ResolvedClip>>,
     /// ASCII-lowercase index over `clips` keys (kept sorted in `BTreeMap` key
     /// order) so case-insensitive fallback in [`Animations::clip`] is `O(log n)`
     /// instead of scanning every clip linearly.
-    by_lower: BTreeMap<String, Vec<String>>,
+    by_lower: Arc<BTreeMap<String, Vec<String>>>,
     /// The sample files (`.cfp`), by name in lowercase, without the
     /// extension or any directory an archive member's name holds: each
     /// distinct content a file of that name has.
-    samples: BTreeMap<String, BTreeSet<Vec<u8>>>,
+    samples: Arc<BTreeMap<String, BTreeSet<Vec<u8>>>>,
     /// Monotonic revision bumped on every mutation so memoized stride entries
     /// stay sound even if tests mutate `Animations` in place.
     revision: u64,
@@ -168,13 +168,16 @@ pub struct Animations {
     samples_cache: Arc<Mutex<BTreeMap<String, Vec<DecodedSamplesEntry>>>>,
 }
 
+/// A clone shares the clips, the resolved lookups and the sample files
+/// with the original (each behind an [`Arc`], copied by the first mutation of
+/// either side) and starts with empty memo caches of its own.
 impl Clone for Animations {
     fn clone(&self) -> Self {
         Self {
-            clips: self.clips.clone(),
-            resolved: self.resolved.clone(),
-            by_lower: self.by_lower.clone(),
-            samples: self.samples.clone(),
+            clips: Arc::clone(&self.clips),
+            resolved: Arc::clone(&self.resolved),
+            by_lower: Arc::clone(&self.by_lower),
+            samples: Arc::clone(&self.samples),
             revision: self.revision,
             strides_cache: Arc::new(Mutex::new(BTreeMap::new())),
             samples_cache: Arc::new(Mutex::new(BTreeMap::new())),
@@ -383,13 +386,15 @@ impl Animations {
         for item in decoded {
             match item? {
                 Decoded::Cfp { skill, bytes } => {
-                    animations.samples.entry(skill).or_default().insert(bytes);
+                    Arc::make_mut(&mut animations.samples)
+                        .entry(skill)
+                        .or_default()
+                        .insert(bytes);
                 }
                 Decoded::Bcf { location, clips } => {
                     for clip in clips {
                         animations.index_clip_name(&clip.name);
-                        animations
-                            .clips
+                        Arc::make_mut(&mut animations.clips)
                             .entry(clip.name.clone())
                             .or_default()
                             .insert(location.clone(), Arc::new(clip));
@@ -423,23 +428,24 @@ impl Animations {
     }
 
     fn rebuild_resolved(&mut self) {
-        self.resolved = self
-            .clips
-            .iter()
-            .map(|(name, definitions)| (name.clone(), self.resolve_definitions(definitions)))
-            .collect();
+        self.resolved = Arc::new(
+            self.clips
+                .iter()
+                .map(|(name, definitions)| (name.clone(), self.resolve_definitions(definitions)))
+                .collect(),
+        );
     }
 
     fn refresh_resolved_clip(&mut self, name: &str) {
         if let Some(definitions) = self.clips.get(name) {
             let entry = self.resolve_definitions(definitions);
-            self.resolved.insert(name.to_owned(), entry);
+            Arc::make_mut(&mut self.resolved).insert(name.to_owned(), entry);
         }
     }
 
     fn index_clip_name(&mut self, name: &str) {
         let lower = name.to_ascii_lowercase();
-        let entry = self.by_lower.entry(lower).or_default();
+        let entry = Arc::make_mut(&mut self.by_lower).entry(lower).or_default();
         if let Err(pos) = entry.binary_search_by(|existing| existing.as_str().cmp(name)) {
             entry.insert(pos, name.to_owned());
         }
@@ -494,7 +500,7 @@ impl Animations {
     pub fn insert(&mut self, file: &str, clip: Clip) {
         let name = clip.name.clone();
         self.index_clip_name(&name);
-        self.clips
+        Arc::make_mut(&mut self.clips)
             .entry(name.clone())
             .or_default()
             .insert(file.to_owned(), Arc::new(clip));
@@ -504,7 +510,9 @@ impl Animations {
 
     /// Notes a sample file, by its name without the extension. For tests.
     pub fn insert_samples(&mut self, skill: &str) {
-        self.samples.entry(skill.to_ascii_lowercase()).or_default();
+        Arc::make_mut(&mut self.samples)
+            .entry(skill.to_ascii_lowercase())
+            .or_default();
         self.rebuild_resolved();
         self.invalidate_caches();
     }
@@ -512,7 +520,7 @@ impl Animations {
     /// Adds a sample file's content, by its name without the extension.
     /// For tests.
     pub fn insert_sample_file(&mut self, skill: &str, bytes: Vec<u8>) {
-        self.samples
+        Arc::make_mut(&mut self.samples)
             .entry(skill.to_ascii_lowercase())
             .or_default()
             .insert(bytes);
@@ -733,6 +741,28 @@ impl Animations {
 #[cfg(test)]
 mod tests {
     use super::{Animations, Clip, Error};
+    use std::sync::Arc;
+
+    #[test]
+    fn a_clone_shares_the_clips_and_samples_until_one_side_changes_them() {
+        let original = library(&[("a.bcf", 10)]);
+        let mut clone = original.clone();
+        assert!(Arc::ptr_eq(&clone.clips, &original.clips));
+        assert!(Arc::ptr_eq(&clone.resolved, &original.resolved));
+        assert!(Arc::ptr_eq(&clone.by_lower, &original.by_lower));
+        assert!(Arc::ptr_eq(&clone.samples, &original.samples));
+        assert_eq!(clone, original);
+        // Changing the clone copies what it changes and leaves the original.
+        clone.insert("b.bcf", clip(20));
+        clone.insert_sample_file("xskill-other", vec![1, 2, 3]);
+        assert!(!Arc::ptr_eq(&clone.clips, &original.clips));
+        assert!(!Arc::ptr_eq(&clone.samples, &original.samples));
+        assert_ne!(clone, original);
+        assert_eq!(original.clips["a2o-clip"].len(), 1);
+        assert_eq!(clone.clips["a2o-clip"].len(), 2);
+        assert!(!original.samples.contains_key("xskill-other"));
+        assert_eq!(original.clip("a2o-clip").unwrap().duration, 10);
+    }
 
     fn clip(duration: u32) -> Clip {
         Clip {

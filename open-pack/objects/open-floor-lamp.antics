@@ -27,20 +27,22 @@ object "Open Floor Lamp" from ToggleablePower {
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    init {
-        // A light source: the room count adds its light to the room's lamp light, and with
-        // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
-        // not 0. Light sources set the mode once and never change it: switching off sets
-        // `light` to 0.
-        self.flags2.set(ObjectFlags2::LightSource);
-        self.light_mode = 1;
-        if self.power {
-            self.room_impact = lit_room_impact;
-            self.light = lit_light;
+    impl Object {
+        fn init(&mut self) {
+            // A light source: the room count adds its light to the room's lamp light, and with
+            // light mode 1 it casts a local light (floor pools, light on Sims) while its light is
+            // not 0. Light sources set the mode once and never change it: switching off sets
+            // `light` to 0.
+            self.flags2.set(ObjectFlags2::LightSource);
+            self.light_mode = 1;
+            if self.power {
+                self.room_impact = lit_room_impact;
+                self.light = lit_light;
+            }
         }
     }
 
-    fn on_power_changed(sim: Sim, on: bool) {
+    fn on_power_changed(&mut self, sim: Sim, on: bool) {
         if on {
             set_graphic(0);
             self.room_impact = lit_room_impact;
@@ -57,17 +59,17 @@ object "Open Floor Lamp" from ToggleablePower {
     interaction "Turn On Light" {
         autonomy: 40,
         advertises: [room +40],
-        guard(sim) => !self.power,
-        run(sim) {
-            apply_power(sim, true);
+        guard(&self, sim) => !self.power,
+        run(&mut self, sim) {
+            self.apply_power(sim, true);
         }
     }
 
     interaction "Turn Off Light" {
         autonomy: 15,
-        guard(sim) => self.power,
-        run(sim) {
-            apply_power(sim, false);
+        guard(&self, sim) => self.power,
+        run(&mut self, sim) {
+            self.apply_power(sim, false);
         }
     }
 }

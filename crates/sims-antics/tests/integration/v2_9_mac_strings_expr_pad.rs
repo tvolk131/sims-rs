@@ -60,7 +60,7 @@ fn mac_bytes(texts: &[&str]) -> Vec<u8> {
 mod mac_strings {
     use super::*;
 
-    const TABLE: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n        \"step > 2\",\n    ];\n    #[bhav(id = 4300)] fn say() { show_string(table: 300, index: 2); }";
+    const TABLE: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n        \"step > 2\",\n    ];\n    #[bhav(id = 4300)] fn say(&mut self) { show_string(table: 300, index: 2); }";
 
     /// The table is written as the classic layout, with flags 0 in its header and the map.
     #[test]
@@ -163,7 +163,7 @@ mod mac_strings {
             let src = format!(
                 "use std::globals::*;\n{}",
                 object(&format!(
-                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(x: i16) {{ action_label(table: 300, index: 1); }}"
+                    "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth\")]\n    const S: &[&str] = &[\"{text}\"];\n    #[bhav(id = 4200)] fn t(&mut self, x: i16) {{ let Some(k) = globals::take_elapsed_periods(20) else {{ return true; }}; self.n = k; self.m = k; }}\n    #[bhav(id = 4201)] fn label(&mut self, x: i16) {{ action_label(table: 300, index: 1); }}"
                 ))
             );
             compiled(&src)
@@ -189,13 +189,13 @@ mod dialog_table {
     #[test]
     fn a_declared_empty_301_is_written() {
         let src = object(
-            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[];\n    #[bhav(id = 4310)] fn t() { self.n = 1; }",
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[];\n    #[bhav(id = 4310)] fn t(&mut self) { self.n = 1; }",
         );
         let (flags, _, data) = str_chunk(&src, 301).expect("STR# 301");
         assert_eq!(flags & 0x10, 0x10);
         assert_eq!(data, [0xfd, 0xff, 0, 0]);
         // Undeclared, there is none.
-        let none = object("    #[bhav(id = 4310)] fn t() { self.n = 1; }");
+        let none = object("    #[bhav(id = 4310)] fn t(&mut self) { self.n = 1; }");
         assert!(str_chunk(&none, 301).is_none());
     }
 }
@@ -217,7 +217,7 @@ mod expr_pad {
 
     fn tree(body: &str) -> String {
         object(&format!(
-            "    #[bhav(id = 4320)] fn t(k: i16) {{\n{body}\n    }}"
+            "    #[bhav(id = 4320)] fn t(&mut self, k: i16) {{\n{body}\n    }}"
         ))
     }
 
@@ -364,7 +364,7 @@ mod expr_pad {
     #[test]
     fn a_helper_named_expr_wins() {
         let src = object(
-            "    fn expr(a: i16) -> bool { a > 3 }\n    #[bhav(id = 4320)] fn t() { if expr(self.n) { self.m = 1; } }",
+            "    fn expr(a: i16) -> bool { a > 3 }\n    #[bhav(id = 4320)] fn t(&mut self) { if expr(self.n) { self.m = 1; } }",
         );
         compiled(&src);
     }
@@ -376,7 +376,7 @@ mod expr_pad {
         let at = |cond: &str| {
             nodes(
                 &object(&format!(
-                    "    #[bhav(id = 4322, locals = 1)] fn w() {{ if {cond} {{ self.n = 1; }} }}"
+                    "    #[bhav(id = 4322, locals = 1)] fn w(&mut self) {{ if {cond} {{ self.n = 1; }} }}"
                 )),
                 4322,
             )
@@ -394,7 +394,7 @@ mod expr_pad {
         let at = |cond: &str| {
             nodes(
                 &object(&format!(
-                    "    #[bhav(id = 4323)] fn r(sim: Sim) {{\n        while {cond} cancel_on_abort {{\n            self.n += 1;\n        }}\n    }}"
+                    "    #[bhav(id = 4323)] fn r(&mut self, sim: Sim) {{\n        while {cond} cancel_on_abort {{\n            self.n += 1;\n        }}\n    }}"
                 )),
                 4323,
             )
@@ -413,7 +413,7 @@ mod expr_pad {
         let at = |name: &str| {
             nodes(
                 &object(&format!(
-                    "    fn {name}(x: i16) -> bool {{ if x > 0 {{ return true; }} return false; }}\n    #[bhav(id = 4324)] fn t() {{ let z = {name}(self.n); if z {{ self.m = 1; }} }}"
+                    "    fn {name}(x: i16) -> bool {{ if x > 0 {{ return true; }} return false; }}\n    #[bhav(id = 4324)] fn t(&mut self) {{ let z = {name}(self.n); if z {{ self.m = 1; }} }}"
                 )),
                 4324,
             )
@@ -425,7 +425,7 @@ mod expr_pad {
     #[test]
     fn a_tree_named_expr_wins() {
         let src = object(
-            "    #[bhav(id = 4321)] fn expr(a: i16) -> bool { return a > 3; }\n    #[bhav(id = 4320)] fn t() { if expr(self.n) { self.m = 1; } }",
+            "    #[bhav(id = 4321)] fn expr(&mut self, a: i16) -> bool { return a > 3; }\n    #[bhav(id = 4320)] fn t(&mut self) { if self.expr(self.n) { self.m = 1; } }",
         );
         compiled(&src);
     }
@@ -518,7 +518,7 @@ mod lift {
             .check
     }
 
-    const READER: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n    ];\n    #[bhav(id = 4330)] fn say(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 300, index: 2); } }";
+    const READER: &str = "    #[mac_resource]\n    #[strings(id = 300, label = \"Synth editor set\")]\n    const EDITOR_SET: &[&str] = &[\n        \"step 1\",\n        \"step 2\",\n    ];\n    #[bhav(id = 4330)] fn say(&mut self, k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 300, index: 2); } }";
 
     /// A classic table lifts as `#[mac_resource]`, and its reader proves identical.
     #[test]
@@ -563,7 +563,7 @@ mod lift {
     #[test]
     fn a_classic_301_is_not_written_and_the_rest_are() {
         let src = object(
-            "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
+            "    #[strings(id = 300, label = \"Synth plain\")]\n    const PLAIN: &[&str] = &[\"plain one\"];\n    #[mac_resource]\n    #[strings(id = 302, label = \"Synth classic\")]\n    const CLASSIC: &[&str] = &[\"classic one\"];\n    #[bhav(id = 4350)] fn t(&mut self, k: i16) { if k == 1 { show_string(table: 300, index: 1); } else { show_string(table: 301, index: 1); } }",
         );
         let iff = Iff::parse(compiled(&src).iff_bytes).expect("parse IFF");
         // The classic table moves to 301; the map goes, so the headers' flags are the
@@ -609,7 +609,7 @@ mod lift {
     #[test]
     fn a_padded_comparison_lifts_back_identical() {
         let src = object(
-            "    #[bhav(id = 4340)] fn t(k: i16) {\n        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.m == 2, pad4: 0x06) { self.n = 0; }\n    }",
+            "    #[bhav(id = 4340)] fn t(&mut self, k: i16) {\n        if expr(self.n > k, pad4: 0xff) { self.m = 1; } else { self.m = 2; }\n        if !expr(self.m == 2, pad4: 0x06) { self.n = 0; }\n    }",
         );
         let report = lift(&built(&src, |_| {}));
         for pad in ["> param[0], pad4: 0xff)", "== 2, pad4: 0x06)"] {

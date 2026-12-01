@@ -849,6 +849,40 @@ fn is_unique<T>(arc: &Arc<T>) -> bool {
     Arc::strong_count(arc) == 1 && Arc::weak_count(arc) == 0
 }
 
+/// [`CowMap::get_mut_sharing`]'s hold on the kept map while one of its slots
+/// is empty: if the caller's closure unwinds, the slot's key is dropped from
+/// the kept map so its occupancy, length and key-set identity stay
+/// consistent.
+struct Detached<'a, K, V> {
+    inner: &'a mut CowMapInner<K, V>,
+    p: usize,
+    s: usize,
+    armed: bool,
+}
+
+impl<K, V> Drop for Detached<'_, K, V> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(page_arc) = self.inner.pages[self.p].as_mut() else {
+            return;
+        };
+        let Some(page) = Arc::get_mut(page_arc) else {
+            return;
+        };
+        if page.slots[self.s].is_none() && page.present & (1u64 << self.s) != 0 {
+            page.present &= !(1u64 << self.s);
+            self.inner.len -= 1;
+            self.inner.keys_version = next_keys_version();
+            if page.present == 0 {
+                self.inner.pages[self.p] = None;
+                self.inner.trim_pages();
+            }
+        }
+    }
+}
+
 #[cold]
 #[inline(never)]
 fn clone_arc_mut<T: Clone>(arc: &mut Arc<T>) -> &mut T {
@@ -1075,6 +1109,69 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
     #[inline]
     pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut V> + ExactSizeIterator {
         self.iter_mut().map(|(_, v)| v)
+    }
+
+    /// Mutates `key`'s value through `f` without copying it when `kept`, a
+    /// clone of this map taken earlier, still shares that value: `kept` then
+    /// goes on sharing it, `f`'s change included, and the second item of the
+    /// result is `true`. The caller must be able to undo, in `kept`, whatever
+    /// `f` changed (a rollback snapshot that records the old field).
+    ///
+    /// When the two maps no longer share the value (or the key lives in the
+    /// overflow map), this is [`CowMap::get_mut`] followed by `f`, `kept` is
+    /// left alone, and the second item is `false`. `None` when `self` has no
+    /// value at `key`. Only `key`'s value changes in either map: key sets,
+    /// lengths and [`CowMap::keys_version`] stay as they were.
+    ///
+    /// If `f` panics, `kept` drops `key` (its key set changes), so a
+    /// snapshot it holds must be discarded.
+    pub fn get_mut_sharing<R>(
+        &mut self,
+        kept: &mut Self,
+        key: &K,
+        f: impl FnOnce(&mut V) -> R,
+    ) -> Option<(R, bool)> {
+        let Some(idx) = key.dense_index() else {
+            return self.get_mut(key).map(|v| (f(v), false));
+        };
+        let p = idx >> PAGE_SHIFT;
+        let s = idx & (PAGE_SIZE - 1);
+        let ours = self.dense_slot(p, s)?;
+        if !kept
+            .dense_slot(p, s)
+            .is_some_and(|theirs| Arc::ptr_eq(ours, theirs))
+        {
+            return self.get_mut(key).map(|v| (f(v), false));
+        }
+        // Take `kept`'s reference out so ours is the only one (unless a third
+        // clone holds it, when `get_mut` copies as usual), change the value in
+        // place, then let `kept` share the changed value again.
+        let inner = Arc::make_mut(&mut kept.0);
+        let page = Arc::make_mut(inner.pages[p].as_mut().expect("kept holds the page"));
+        drop(page.slots[s].take());
+        let mut detached = Detached {
+            inner,
+            p,
+            s,
+            armed: true,
+        };
+        let value = self.get_mut(key).expect("present above");
+        let result = f(value);
+        let changed = Arc::clone(self.dense_slot(p, s).expect("present above"));
+        detached.armed = false;
+        let page = Arc::get_mut(
+            detached.inner.pages[p]
+                .as_mut()
+                .expect("kept holds the page"),
+        )
+        .expect("kept's page was made unique above");
+        page.slots[s] = Some(changed);
+        Some((result, true))
+    }
+
+    #[inline]
+    fn dense_slot(&self, p: usize, s: usize) -> Option<&Arc<V>> {
+        self.0.pages.get(p)?.as_ref()?.slots[s].as_ref()
     }
 
     #[inline]
@@ -1320,6 +1417,135 @@ impl<'de, K: CowKey + Deserialize<'de>, V: Deserialize<'de>> Deserialize<'de> fo
 mod tests {
     use super::*;
 
+    /// The value at `key` in each map, by pointer: whether the two share it.
+    fn shares(a: &CowMap<u16, Vec<i16>>, b: &CowMap<u16, Vec<i16>>, key: u16) -> bool {
+        let idx = usize::from(key);
+        match (
+            a.dense_slot(idx >> PAGE_SHIFT, idx & (PAGE_SIZE - 1)),
+            b.dense_slot(idx >> PAGE_SHIFT, idx & (PAGE_SIZE - 1)),
+        ) {
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn get_mut_sharing_changes_a_shared_value_in_place_in_both_maps() {
+        let mut live: CowMap<u16, Vec<i16>> =
+            CowMap::from([(1, vec![10, 20]), (70, vec![30]), (130, vec![40, 41])]);
+        let mut kept = live.clone();
+        let (live_version, kept_version) = (live.keys_version(), kept.keys_version());
+        let before = Arc::as_ptr(kept.dense_slot(1, 6).unwrap());
+
+        let (old, shared) = live
+            .get_mut_sharing(&mut kept, &70, |v| std::mem::replace(&mut v[0], 31))
+            .unwrap();
+        assert_eq!((old, shared), (30, true));
+        // Not copied: the one value, changed, still shared by both maps.
+        assert!(shares(&live, &kept, 70));
+        assert_eq!(Arc::as_ptr(kept.dense_slot(1, 6).unwrap()), before);
+        assert_eq!(live[&70], vec![31]);
+        assert_eq!(kept[&70], vec![31]);
+        // Nothing else moved: keys, lengths, key-set identities, other values.
+        assert_eq!((live.len(), kept.len()), (3, 3));
+        assert_eq!(live.keys().copied().collect::<Vec<_>>(), [1, 70, 130]);
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [1, 70, 130]);
+        assert_eq!(
+            (live.keys_version(), kept.keys_version()),
+            (live_version, kept_version)
+        );
+        assert!(shares(&live, &kept, 1) && shares(&live, &kept, 130));
+
+        // A later ordinary write copies the shared value, as before.
+        live.get_mut(&70).unwrap().push(32);
+        assert!(!shares(&live, &kept, 70));
+        assert_eq!(
+            (live[&70].clone(), kept[&70].clone()),
+            (vec![31, 32], vec![31])
+        );
+    }
+
+    #[test]
+    fn get_mut_sharing_falls_back_to_get_mut_once_the_maps_no_longer_share() {
+        let mut live: CowMap<u16, Vec<i16>> =
+            CowMap::from([(1, vec![1]), (2, vec![2]), (5000, vec![3])]);
+        let mut kept = live.clone();
+        live.get_mut(&2).unwrap()[0] = 20;
+        // Diverged value: only `live` changes, and the caller is told so.
+        assert_eq!(
+            live.get_mut_sharing(&mut kept, &2, |v| {
+                v[0] += 1;
+            }),
+            Some(((), false))
+        );
+        assert_eq!((live[&2].clone(), kept[&2].clone()), (vec![21], vec![2]));
+        // Overflow keys take the ordinary path.
+        assert_eq!(
+            live.get_mut_sharing(&mut kept, &5000, |v| v[0] = 30),
+            Some(((), false))
+        );
+        assert_eq!(
+            (live[&5000].clone(), kept[&5000].clone()),
+            (vec![30], vec![3])
+        );
+        // A key `live` lacks is None, and changes nothing.
+        assert_eq!(live.get_mut_sharing(&mut kept, &9, |v| v.len()), None);
+        // A key only `live` has (made after the clone) is an ordinary write.
+        live.insert(9, vec![9]);
+        assert_eq!(
+            live.get_mut_sharing(&mut kept, &9, |v| v[0] = 90),
+            Some(((), false))
+        );
+        assert!(!kept.contains_key(&9));
+        assert_eq!(live[&9], vec![90]);
+        assert_eq!(
+            kept,
+            CowMap::from([(1, vec![1]), (2, vec![2]), (5000, vec![3])])
+        );
+    }
+
+    #[test]
+    fn get_mut_sharing_copies_when_a_third_clone_holds_the_value() {
+        let mut live: CowMap<u16, Vec<i16>> = CowMap::from([(4, vec![4])]);
+        let mut kept = live.clone();
+        let third = live.clone();
+        assert_eq!(
+            live.get_mut_sharing(&mut kept, &4, |v| v[0] = 5),
+            Some(((), true))
+        );
+        // The third clone keeps the old value; `kept` shares the new one.
+        assert_eq!(third[&4], vec![4]);
+        assert!(shares(&live, &kept, 4));
+        assert!(!shares(&live, &third, 4));
+        assert_eq!(kept[&4], vec![5]);
+    }
+
+    #[test]
+    fn get_mut_sharing_drops_the_key_from_kept_when_the_closure_panics() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let mut live: CowMap<u16, Vec<i16>> = CowMap::from([(3, vec![3]), (64, vec![64])]);
+        let mut kept = live.clone();
+        let version = kept.keys_version();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            live.get_mut_sharing(&mut kept, &3, |_| panic!("boom"));
+        }));
+        assert!(result.is_err());
+        // `kept` is a consistent map without the key.
+        assert_eq!(kept.len(), 1);
+        assert!(!kept.contains_key(&3));
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [64]);
+        assert_ne!(kept.keys_version(), version);
+        assert_eq!(live[&3], vec![3]);
+        // A key alone on its page takes the page with it.
+        let mut live: CowMap<u16, Vec<i16>> = CowMap::from([(200, vec![1])]);
+        let mut kept = live.clone();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            live.get_mut_sharing(&mut kept, &200, |_| panic!("boom"));
+        }));
+        assert!(result.is_err());
+        assert!(kept.is_empty());
+        assert_eq!(kept.iter().count(), 0);
+    }
     #[test]
     fn cow_box_isolates_clones_and_matches_plain_postcard_bytes() {
         let mut a = CowBox::new(vec![1i32, 2, 3]);

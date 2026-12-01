@@ -36,7 +36,7 @@ object "Open Wall Phone" {
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    fn deliver_groceries(sim: Sim) -> bool {
+    fn deliver_groceries(&mut self, sim: Sim) -> bool {
         if debit_funds(grocery_cost) {
             for fridge in objects_of::<OpenFrostFridge>() {
                 fridge.stock += grocery_stock_bonus;
@@ -55,7 +55,7 @@ object "Open Wall Phone" {
         autonomy: 80,
         advertises: [social +40, fun +15],
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(ring);
             play_sound(dial);
 
@@ -67,7 +67,7 @@ object "Open Wall Phone" {
                 icon_mode: 1,
             ) {
                 Button1 => {
-                    if !deliver_groceries(sim) {
+                    if !self.deliver_groceries(sim) {
                         return false;
                     }
                 }
@@ -99,7 +99,7 @@ object "Open Wall Phone" {
     interaction "Order Groceries" {
         autonomy: 95,
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(dial);
             match dialog(
                 kind: yes_no,
@@ -109,7 +109,7 @@ object "Open Wall Phone" {
                 icon_mode: 1,
             ) {
                 Yes => {
-                    if !deliver_groceries(sim) {
+                    if !self.deliver_groceries(sim) {
                         return false;
                     }
                 }

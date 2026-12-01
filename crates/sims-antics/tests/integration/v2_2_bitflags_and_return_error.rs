@@ -53,7 +53,7 @@ object "Step Two" {{
     guid: 0x7F40_02B0;
     state n: i16;
     {items}
-    #[bhav] fn t() {{ {body} }}
+    #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#
     )
@@ -66,7 +66,7 @@ fn sim_obj(body: &str) -> String {
 object "Step Two" {{
     guid: 0x7F40_02B0;
     state n: i16;
-    #[bhav] fn t(sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
 }}
 "#
     )
@@ -260,13 +260,13 @@ mod expansions {
 object "Step Two" {{
     guid: 0x7F40_02B0;
     state n: i16;
-    #[bhav] #[ret(temp = 0)] fn g(v: i16) -> i16 {{ return v; }}
-    #[bhav] #[ret(temp = 0)] fn h() -> i16 {{ return world.expansions; }}
-    #[bhav] fn t() {{
+    #[bhav] #[ret(temp = 0)] fn g(&mut self, v: i16) -> i16 {{ return v; }}
+    #[bhav] #[ret(temp = 0)] fn h(&mut self) -> i16 {{ return world.expansions; }}
+    #[bhav] fn t(&mut self) {{
         if world.expansions == 0 {{ self.n = 1; }}
         if world.expansions > 3 {{ self.n = 2; }}
         self.n = world.expansions + 1;
-        self.n = g(world.expansions);
+        self.n = self.g(world.expansions);
         random_into(self.n, world.expansions);
         world.expansions = temp[0];
         global[20] = 7;
@@ -524,7 +524,7 @@ mod lint_and_lift {
 object "Fable Step Two" {
     guid: 0x7E00_0190;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         self.wall_placement.set_bit(12);
         if world.expansions.has_bit(6) {
             temp[0] = 1;
@@ -585,7 +585,7 @@ mod return_error {
             "bool tree.antics",
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
-    #[bhav] fn t() -> bool { if temp[0] == 1 { return error; } return true; }
+    #[bhav] fn t(&mut self) -> bool { if temp[0] == 1 { return error; } return true; }
 }
 "#,
             HINT,
@@ -607,7 +607,7 @@ mod return_error {
             format!(
                 r#"object "Step Two" {{
     guid: 0x7F40_02B0;
-    #[bhav] fn t() -> bool {{ {body} }}
+    #[bhav] fn t(&mut self) -> bool {{ {body} }}
 }}
 "#
             )
@@ -625,8 +625,8 @@ mod return_error {
             "param.antics",
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
-    #[bhav] fn t(error: bool) -> bool { return error; }
-    #[bhav] #[ret(temp = 0)] fn u() -> i16 { let error = 7; return error; }
+    #[bhav] fn t(&mut self, error: bool) -> bool { return error; }
+    #[bhav] #[ret(temp = 0)] fn u(&mut self) -> i16 { let error = 7; return error; }
 }
 "#,
         );
@@ -641,7 +641,7 @@ mod return_error {
             r#"object "Step Two" {
     guid: 0x7F40_02B0;
     const error = 7;
-    #[bhav] #[ret(temp = 0)] fn t() -> i16 { return error; }
+    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 { return error; }
 }
 "#,
             "'return error;' names only the const 'error', and was the error exit before v2.2",
@@ -675,7 +675,7 @@ mod return_error {
                     r#"object "Step Two" {{
     guid: 0x7F40_02B0;
     const {name} = 7;
-    #[bhav] #[ret(temp = 0)] fn t() -> i16 {{ {} }}
+    #[bhav] #[ret(temp = 0)] fn t(&mut self) -> i16 {{ {} }}
 }}
 "#,
                     ret.replace("error", name)

@@ -40,24 +40,7 @@ fn the_last_layout_anchor_is_written_native_with_keep_layout() {
     // word is not a pin.
     for label in ["", ", label = \"Holds keep_layout\""] {
         let source = format!(
-            "use std::engine::RefreshMode;
-object \"V2.5 Lift Finale Anchor\" {{
-    guid: 0x7E00_01D1;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200{label}, dead_false = error)] fn t(sim: Sim) {{
-        if self.n == 0 {{
-            self.m = 2;
-            raw {{ scope(27, 0) := 1; }}
-            stack_obj.refresh(RefreshMode::Redraw);
-            return true;
-        }} else {{
-            stack_obj.refresh(RefreshMode::Redraw);
-            return true;
-        }}
-    }}
-}}
-"
+            "use std::engine::RefreshMode;\nobject \"V2.5 Lift Finale Anchor\" {{\n    guid: 0x7E00_01D1;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200{label}, dead_false = error)] fn t(&mut self, sim: Sim) {{\n        if self.n == 0 {{\n            self.m = 2;\n            raw {{ scope(27, 0) := 1; }}\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }} else {{\n            stack_obj.refresh(RefreshMode::Redraw);\n            return true;\n        }}\n    }}\n}}\n"
         );
         // Strict only: a behavioral proof does not need the original's nodes, so that lift
         // writes the tree native (tails merged) with no anchor to pin.
@@ -90,19 +73,7 @@ object \"V2.5 Lift Finale Anchor\" {{
 fn a_catalog_arity_wider_than_a_byte_is_declared_unknown() {
     // `#[frame(args = N)]` takes a byte. No install gives a wider arity, but a caller's
     // catalog may; the declaration is then `unknown`, which proves no more.
-    let source = "extern \"Finale Probe Lib\" mod probe {
-    #[id(8205)] fn wide() -> Result;
-}
-object \"V2.5 Lift Finale Wide Arity\" {
-    guid: 0x7E00_01D2;
-    semi_global: \"Finale Probe Lib\";
-    state n: i16;
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        probe::wide()?;
-        self.n = 1;
-    }
-}
-";
+    let source = "extern \"Finale Probe Lib\" mod probe {\n    #[id(8205)] fn wide() -> Result;\n}\nobject \"V2.5 Lift Finale Wide Arity\" {\n    guid: 0x7E00_01D2;\n    semi_global: \"Finale Probe Lib\";\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        probe::wide()?;\n        self.n = 1;\n    }\n}\n";
     for behavioral in [false, true] {
         let options = DecompileV2Options {
             library_arities: [(8205, 300)].into(),

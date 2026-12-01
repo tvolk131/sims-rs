@@ -29,10 +29,10 @@ object "Open Plush Sofa" from SeatBase {
         autonomy: 55,
         advertises: [comfort +65],
         lock: self.occupied,
-        guard(sim) => sim.motive.comfort < max_entry_comfort,
-        run(sim) {
+        guard(&self, sim) => sim.motive.comfort < max_entry_comfort,
+        run(&mut self, sim) {
             play_sound(creak);
-            sit_comfort_loop(sim);
+            self.sit_comfort_loop(sim);
             self.sessions += 1;
         }
     }
@@ -41,8 +41,8 @@ object "Open Plush Sofa" from SeatBase {
         autonomy: 50,
         advertises: [energy +45, comfort +35],
         lock: self.occupied,
-        guard(sim) => sim.motive.energy < max_nap_energy,
-        run(sim) {
+        guard(&self, sim) => sim.motive.energy < max_nap_energy,
+        run(&mut self, sim) {
             play_sound(creak);
             restore_two_motives_loop(
                 sim,
@@ -62,7 +62,7 @@ object "Open Plush Sofa" from SeatBase {
         autonomy: 45,
         advertises: [social +40, comfort +30],
         lock: self.occupied,
-        run(sim) {
+        run(&mut self, sim) {
             play_sound(chime);
             restore_two_motives_loop(
                 sim,

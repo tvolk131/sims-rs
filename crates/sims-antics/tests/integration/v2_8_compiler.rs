@@ -48,8 +48,8 @@ fn same_as_raw(items: &str, pairs: &[(&str, &str, &str)]) {
     state n: i16;
     state m: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn native() {{ {native} }}
-    #[bhav(id = 4201{attrs})] fn raw_form() {{ raw {{ {raw} }} }}
+    #[bhav(id = 4200{attrs})] fn native(&mut self) {{ {native} }}
+    #[bhav(id = 4201{attrs})] fn raw_form(&mut self) {{ raw {{ {raw} }} }}
 }}
 "#
         );
@@ -98,9 +98,9 @@ mod temps_pass_through {
     use super::*;
 
     const CALLEES: &str = r#"
-    #[bhav(id = 4300)] fn add(a: i16, b: i16) { self.n = a + b; }
-    #[bhav(id = 4301)] fn pick(#[temp(3)] x: i16) { self.m = x; }
-    #[bhav(id = 4302)] fn none() { self.n = 0; }
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a + b; }
+    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) { self.m = x; }
+    #[bhav(id = 4302)] fn none(&mut self) { self.n = 0; }
     extern mod g {
         #[id(290)] fn two(a: i16, b: i16) -> bool;
     }
@@ -114,24 +114,24 @@ mod temps_pass_through {
         same_as_raw(
             CALLEES,
             &[
-                ("", "add(temps);", "if call 4300(temps) { }"),
+                ("", "self.add(temps);", "if call 4300(temps) { }"),
                 (
                     "",
-                    "if add(temps) { self.m = 1; }",
+                    "if self.add(temps) { self.m = 1; }",
                     "if call 4300(temps) { my.attr[1] := 1; }",
                 ),
                 (
                     "",
-                    "if !add(temps) { panic!(); } self.m = 2;",
+                    "if !self.add(temps) { panic!(); } self.m = 2;",
                     "if !call 4300(temps) { return error; } my.attr[1] := 2;",
                 ),
                 (
                     "",
-                    "add(temps)?; self.m = 2;",
+                    "self.add(temps)?; self.m = 2;",
                     "if !call 4300(temps) { return error; } my.attr[1] := 2;",
                 ),
-                ("", "pick(temps);", "if call 4301(temps) { }"),
-                ("", "none(temps);", "if call 4302(temps) { }"),
+                ("", "self.pick(temps);", "if call 4301(temps) { }"),
+                ("", "self.none(temps);", "if call 4302(temps) { }"),
                 (
                     "",
                     "g::two(temps)?;",
@@ -139,7 +139,7 @@ mod temps_pass_through {
                 ),
                 (
                     ", args = 2",
-                    "temp[0] = 3; temp[1] = 4; add(temps)?; self.m = temp[0];",
+                    "temp[0] = 3; temp[1] = 4; self.add(temps)?; self.m = temp[0];",
                     "temp[0] := 3; temp[1] := 4; if !call 4300(temps) { return error; } my.attr[1] := temp[0];",
                 ),
             ],
@@ -152,9 +152,9 @@ mod temps_pass_through {
         let src = r#"object "V2.8 Sim Temps" {
     guid: 0x7F40_0802;
     state n: i16;
-    #[bhav(id = 4300)] fn helper(sim: Sim, a: i16) { self.n = a; }
-    #[bhav(id = 4200)] fn native(sim: Sim) { helper(sim, temps)?; }
-    #[bhav(id = 4201)] fn raw_form(sim: Sim) { raw { if !call 4300(temps) { return error; } } }
+    #[bhav(id = 4300)] fn helper(&mut self, sim: Sim, a: i16) { self.n = a; }
+    #[bhav(id = 4200)] fn native(&mut self, sim: Sim) { self.helper(sim, temps)?; }
+    #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) { raw { if !call 4300(temps) { return error; } } }
 }
 "#;
         let c = compile(src);
@@ -173,12 +173,12 @@ mod temps_pass_through {
     state n: i16;
     state m: i16;
     {CALLEES}
-    #[bhav(id = 4200)] fn t() {{ let temps = 5; add(temps, temps)?; }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ let temps = 5; self.add(temps, temps)?; }}
 }}
 "#
         );
         compile(&src);
-        let one = src.replace("add(temps, temps)", "add(temps)");
+        let one = src.replace("self.add(temps, temps)", "self.add(temps)");
         expect_err(&one, "missing argument 'b'");
         let konst = format!(
             r#"object "V2.8 Shadow" {{
@@ -187,7 +187,7 @@ mod temps_pass_through {
     state m: i16;
     const temps = 2;
     {CALLEES}
-    #[bhav(id = 4200)] fn t() {{ pick(temps)?; }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ self.pick(temps)?; }}
 }}
 "#
         );
@@ -205,7 +205,7 @@ mod temps_pass_through {
     state n: i16;
     state m: i16;
     {CALLEES}
-    #[bhav(id = 4200)] fn t() {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ {body} }}
 }}
 "#
             );
@@ -223,14 +223,14 @@ mod temps_pass_through {
     guid: 0x7F40_0805;
     state n: i16;
     state m: i16;
-    #[bhav(id = 4300)] fn add(a: i16, b: i16) { self.n = a * 10 + b; }
-    #[bhav(id = 4301)] fn pick(#[temp(3)] x: i16) { self.m = x; }
-    #[bhav(id = 4200)] fn go() {
+    #[bhav(id = 4300)] fn add(&mut self, a: i16, b: i16) { self.n = a * 10 + b; }
+    #[bhav(id = 4301)] fn pick(&mut self, #[temp(3)] x: i16) { self.m = x; }
+    #[bhav(id = 4200)] fn go(&mut self) {
         temp[0] = 4;
         temp[1] = 7;
         temp[3] = 9;
-        add(temps)?;
-        pick(temps)?;
+        self.add(temps)?;
+        self.pick(temps)?;
     }
 }
 "#;
@@ -253,7 +253,7 @@ expect = { attrs = { n = 47, m = 9 } }
     state n: i16;
     state m: i16;
     {CALLEES}
-    #[bhav(id = 4200)] fn t() {{ add(temps)?; }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ add(temps)?; }}
 }}
 "#
         );
@@ -267,10 +267,13 @@ mod lifecycle_calls {
     use super::*;
 
     const BLOCKS: &str = r#"
-    #[bhav(id = 4103, args = 4)]
-    init { self.n = 1; }
-    #[frame(args = 2)]
-    main { loop { idle(1); } }
+    impl Object {
+        #[bhav(id = 4103, args = 4)]
+        fn init(&mut self) { self.n = 1; }
+
+        #[frame(args = 2)]
+        fn run(&mut self) { loop { idle(1); } }
+    }
 "#;
 
     /// `init()` / `main()` call the object's own block: `call ID(temps)`, as a statement, a
@@ -280,41 +283,53 @@ mod lifecycle_calls {
         same_as_raw(
             BLOCKS,
             &[
-                ("", "init()?;", "if !call 4103(temps) { return error; }"),
                 (
                     "",
-                    "if init() { self.m = 1; }",
+                    "self.init()?;",
+                    "if !call 4103(temps) { return error; }",
+                ),
+                (
+                    "",
+                    "if self.init() { self.m = 1; }",
                     "if call 4103(temps) { my.attr[1] := 1; }",
                 ),
-                ("", "init();", "if call 4103(temps) { }"),
-                // An unpinned `main` takes 4097.
-                ("", "main()?;", "if !call 4097(temps) { return error; }"),
+                ("", "self.init();", "if call 4103(temps) { }"),
+                // An unpinned `run` takes 4097.
+                ("", "self.run()?;", "if !call 4097(temps) { return error; }"),
             ],
         );
     }
 
-    /// A tree or helper `fn` of that name wins; an object with no such block has none to call;
-    /// a Sim tree cannot call an object tree.
+    /// A `#[bhav] fn` cannot collide with a declared `impl Object` hook (without one, a `#[bhav] fn init`
+    /// is callable normally); an object with no such block has none to call; a Sim tree cannot call an
+    /// object tree.
     #[test]
     fn names_and_contexts() {
-        let shadow = format!(
+        let collision = format!(
             r#"object "V2.8 Init" {{
     guid: 0x7F40_0810;
     state n: i16;
     state m: i16;
     {BLOCKS}
-    #[bhav(id = 4300)] fn init() {{ self.m = 5; }}
-    #[bhav(id = 4200)] fn t() {{ init()?; }}
+    #[bhav(id = 4300)] fn init(&mut self) {{ self.m = 5; }}
+    #[bhav(id = 4200)] fn t(&mut self) {{ self.init()?; }}
 }}
 "#
         );
-        // `fn init` is tree 4300: the call names it, not the block.
-        let c = compile(&shadow);
+        expect_err(&collision, "collides with lifecycle hook");
+        let standalone = r#"object "V2.8 Init" {
+    guid: 0x7F40_0814;
+    state m: i16;
+    #[bhav(id = 4300)] fn init(&mut self) { self.m = 5; }
+    #[bhav(id = 4200)] fn t(&mut self) { self.init()?; }
+}
+"#;
+        let c = compile(standalone);
         assert_eq!(c.behaviors[&4200].instructions[0].opcode, 4300);
         let missing = r#"object "V2.8 Init" {
     guid: 0x7F40_0811;
     state n: i16;
-    #[bhav(id = 4200)] fn t() { main()?; }
+    #[bhav(id = 4200)] fn t(&mut self) { self.run()?; }
 }
 "#;
         expect_err(missing, "declares none");
@@ -324,7 +339,7 @@ mod lifecycle_calls {
     state n: i16;
     state m: i16;
     {BLOCKS}
-    #[bhav(id = 4200)] fn t(sim: Sim) {{ init()?; }}
+    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {{ self.init()?; }}
 }}
 "#
         );
@@ -338,11 +353,13 @@ mod lifecycle_calls {
     guid: 0x7F40_0813;
     state n: i16 = 3;
     state m: i16;
-    init { self.m += 1; }
-    #[bhav(id = 4200)] fn again() {
+    impl Object {
+        fn init(&mut self) { self.m += 1; }
+    }
+    #[bhav(id = 4200)] fn again(&mut self) {
         self.n = 9;
-        init()?;
-        init()?;
+        self.init()?;
+        self.init()?;
     }
 }
 "#;
@@ -427,7 +444,7 @@ mod spellings {
     guid: 0x7F40_0820;
     state n: i16;
     state b: bool;
-    #[bhav(id = 4200)] fn t() { self.n = self.b as i16; }
+    #[bhav(id = 4200)] fn t(&mut self) { self.n = self.b as i16; }
 }
 "#;
         expect_err(src, "converts only a constant bool");
@@ -539,8 +556,8 @@ mod typed_names {
                 r#"object "V2.8 Person Words" {{
     guid: 0x7F40_0810;
     state n: i16;
-    #[bhav(id = 4200)] fn native(sim: Sim) {{ self.n = sim.{name}; if sim.{name} == 0 {{ sim.{name} = 2; }} }}
-    #[bhav(id = 4201)] fn raw_form(sim: Sim) {{ raw {{ stack.attr[0] := my.person[{n}]; if my.person[{n}] == 0 {{ my.person[{n}] := 2; }} }} }}
+    #[bhav(id = 4200)] fn native(&mut self, sim: Sim) {{ self.n = sim.{name}; if sim.{name} == 0 {{ sim.{name} = 2; }} }}
+    #[bhav(id = 4201)] fn raw_form(&mut self, sim: Sim) {{ raw {{ stack.attr[0] := my.person[{n}]; if my.person[{n}] == 0 {{ my.person[{n}] := 2; }} }} }}
 }}
 "#
             );
@@ -586,11 +603,11 @@ mod typed_names {
 object "V2.8 Engine Enums" {
     guid: 0x7F40_0811;
     state n: i16;
-    #[bhav(id = 4200)] fn native() {
+    #[bhav(id = 4200)] fn native(&mut self) {
         generic_call(GenericRoutine::AddFire);
         if world.interface_mode == InterfaceMode::Buy as i16 { self.n = 1; }
     }
-    #[bhav(id = 4201)] fn raw_form() {
+    #[bhav(id = 4201)] fn raw_form(&mut self) {
         raw { if generic_call(10) { } if global[19] == 2 { my.attr[0] := 1; } }
     }
 }
@@ -616,7 +633,7 @@ object "V2.8 Refusals" {{
     guid: 0x7F40_0820;
     state n: i16;
     {items}
-    #[bhav(id = 4200)] fn t(other: ObjectId) {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) {{ {body} }}
 }}
 "#
         )
@@ -631,8 +648,10 @@ object "V2.8 Refusals" {{
         ] {
             let src = object(
                 "",
-                &format!("{param}\n    #[bhav(id = 4300)] fn f(a: {ty}) {{ self.n = 1; }}"),
-                "f(temps)?;",
+                &format!(
+                    "{param}\n    #[bhav(id = 4300)] fn f(&mut self, a: {ty}) {{ self.n = 1; }}"
+                ),
+                "self.f(temps)?;",
             );
             let text = air(&src);
             assert!(!text.contains("call 4300(temps)"), "{text}");
@@ -640,36 +659,36 @@ object "V2.8 Refusals" {{
     }
 
     /// The temps are 8 words: a frame that reads more is refused, for `f(temps)` and for
-    /// `init()` / `main()`.
+    /// `self.init()` / `self.run()`.
     #[test]
     fn a_frame_past_eight_words_is_refused() {
         expect_err(
             &object(
                 "",
-                "#[frame(args = 9)] #[bhav(id = 4300)] fn f() { self.n = param[8]; }",
-                "f(temps)?;",
+                "#[frame(args = 9)] #[bhav(id = 4300)] fn f(&mut self) { self.n = param[8]; }",
+                "self.f(temps)?;",
             ),
             "reads 9 argument words",
         );
         expect_err(
             &object(
                 "",
-                "#[frame(args = 9)]\n    init { self.n = 1; }",
-                "init()?;",
+                "impl Object {\n    #[frame(args = 9)]\n    fn init(&mut self) { self.n = 1; }\n}",
+                "self.init()?;",
             ),
             "reads 9 argument words",
         );
     }
 
-    /// A kind-4 block is entered at the node `temp[0]` names, so `init()` cannot promise to run
+    /// A kind-4 block is entered at the node `temp[0]` names, so `self.init()` cannot promise to run
     /// it from its start.
     #[test]
     fn an_indexed_block_is_refused() {
         expect_err(
             &object(
                 "",
-                "#[frame(kind = 4)]\n    init { self.n = 1; }",
-                "init()?;",
+                "impl Object {\n    #[frame(kind = 4)]\n    fn init(&mut self) { self.n = 1; }\n}",
+                "self.init()?;",
             ),
             "its frame is kind 4",
         );
@@ -682,16 +701,16 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "enum Mode { A = 0, B = 1 }",
-                "#[bhav(id = 4300)] fn f(m: Mode) { self.n = 1; }",
-                "temp[0] = 99; f(temps);",
+                "#[bhav(id = 4300)] fn f(&mut self, m: Mode) { self.n = 1; }",
+                "temp[0] = 99; self.f(temps);",
             ),
             "parameter 'm' is a 'Mode'",
         );
         expect_err(
             &object(
                 "",
-                "#[bhav(id = 4300)] fn f(h: Self) { self.n = 1; }",
-                "f(temps);",
+                "#[bhav(id = 4300)] fn f(&mut self, h: Self) { self.n = 1; }",
+                "self.f(temps);",
             ),
             "parameter 'h'",
         );
@@ -699,15 +718,15 @@ object "V2.8 Refusals" {{
         expect_err(
             &object(
                 "",
-                "#[bhav(id = 4300)] fn f(b: bool) { self.n = 1; }",
-                "f(temps);",
+                "#[bhav(id = 4300)] fn f(&mut self, b: bool) { self.n = 1; }",
+                "self.f(temps);",
             ),
             "parameter 'b' is a 'bool'",
         );
         compile(&object(
             "use std::engine::Direction;",
-            "#[bhav(id = 4300)] fn f(d: Direction, h: ObjectId) { self.n = 1; }",
-            "f(temps);",
+            "#[bhav(id = 4300)] fn f(&mut self, d: Direction, h: ObjectId) { self.n = 1; }",
+            "self.f(temps);",
         ));
     }
 
@@ -758,7 +777,7 @@ object "V2.8 Refusals" {{
         #[id(8192)] #[frame(args = 9)] fn wide();
         #[id(8192)] #[frame(args = unknown)] fn alias(x: i16) -> bool;
     }
-    #[bhav(id = 4200)] fn go() { e::alias(temps)?; }
+    #[bhav(id = 4200)] fn go(&mut self) { e::alias(temps)?; }
 }
 "#,
             "reads 9 argument words",

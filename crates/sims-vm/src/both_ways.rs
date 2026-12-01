@@ -442,6 +442,10 @@ pub(crate) fn same_lot(a: &World, b: &World) -> bool {
         && a.animators == b.animators
         && a.routing == b.routing
         && a.families == b.families
+        && a.family_flags == b.family_flags
+        && a.family_zero_funds == b.family_zero_funds
+        && a.trip_request == b.trip_request
+        && a.trip_request_tail == b.trip_request_tail
         && a.headlines == b.headlines
         && a.base_layers == b.base_layers
         && a.translated_bones == b.translated_bones
@@ -775,10 +779,10 @@ mod tests {
         let mut libraries = BTreeMap::new();
         libraries.insert(
             0,
-            crate::Library {
+            crate::Library::from(crate::LibraryData {
                 behaviors,
-                ..crate::Library::default()
-            },
+                ..crate::LibraryData::default()
+            }),
         );
         let program = crate::Program {
             global: 0,
@@ -918,5 +922,32 @@ mod tests {
         c.scratch_ptrs.set(1, sims_sim::SCRATCH_PTR_SET);
         assert_eq!(a.encode(), c.encode());
         assert!(!same_lot(&a, &c));
+
+        // Auxiliary travel/family state omitted from World::encode must also
+        // cause same_lot to return false.
+        let mut d = a.clone();
+        d.trip_request = Some(sims_sim::TripRequest {
+            house: 21,
+            leader_guid: 0x1111,
+            family: 0,
+            caller: 1,
+            saved: Vec::new(),
+        });
+        assert!(!same_lot(&a, &d));
+
+        let mut e = a.clone();
+        e.trip_request_tail = Some(sims_sim::TripTail {
+            depth: 1,
+            tree: 0x1000,
+        });
+        assert!(!same_lot(&a, &e));
+
+        let mut f = a.clone();
+        f.family_flags.insert(5, 8);
+        assert!(!same_lot(&a, &f));
+
+        let mut g = a.clone();
+        g.family_zero_funds = Some(100);
+        assert!(!same_lot(&a, &g));
     }
 }

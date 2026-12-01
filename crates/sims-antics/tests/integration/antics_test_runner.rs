@@ -70,11 +70,12 @@ fn idle_main_prints_an_assume_line_with_every_case() {
     let dir = scratch("idle-main");
     let pack = open_pack();
     let source = std::fs::read_to_string(pack.join("objects/open-mailbox.antics")).unwrap();
-    let at = source.find("    interaction ").expect("an interaction");
+    let at = source.find("    impl Object {\n").expect("an impl Object");
+    let insert = at + "    impl Object {\n".len();
     let returning = format!(
-        "{}    main {{\n        return true;\n    }}\n\n{}",
-        &source[..at],
-        &source[at..]
+        "{}        fn run(&mut self) {{\n            return true;\n        }}\n\n{}",
+        &source[..insert],
+        &source[insert..]
     );
     let object = dir.join("returning-mailbox.antics");
     std::fs::write(&object, returning).unwrap();

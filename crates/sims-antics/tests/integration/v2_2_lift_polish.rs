@@ -73,7 +73,7 @@ fn motives_and_skills_are_written_by_name() {
     let source = r#"object "Fable Polish Cells" {
     guid: 0x7E00_0179;
     #[bhav(id = 4300, label = "Read", locals = 0)]
-    fn read(sim: Sim) {
+    fn read(&mut self, sim: Sim) {
         raw {
             temp[0] := my.motive[7];
             temp[1] := my.person[10];
@@ -115,7 +115,7 @@ fn typed_flags_are_written_by_method() {
 object "Fable Polish Flags" {
     guid: 0x7E00_017A;
     #[bhav(id = 4300, label = "Mark", locals = 0)]
-    fn mark() {
+    fn mark(&mut self) {
         self.flags.set(ObjectFlags::InTheWay);
         self.flags.clear(ObjectFlags::NotSolid);
         if self.flags.contains(ObjectFlags::InUse) {
@@ -177,7 +177,7 @@ fn behavioral_arguments_are_named_where_only_read() {
     let source = r#"object "Fable Polish Args" {
     guid: 0x7E00_017B;
     #[bhav(id = 4300, label = "Pick", args = 2, locals = 0)]
-    fn pick() {
+    fn pick(&mut self) {
         raw {
             temp[0] := param[1];
             temp[1] := param[1];
@@ -185,7 +185,7 @@ fn behavioral_arguments_are_named_where_only_read() {
         }
     }
     #[bhav(id = 4301, label = "Bump", args = 1, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         raw {
             param[0] += 1;
             temp[0] := param[0];
@@ -195,16 +195,16 @@ fn behavioral_arguments_are_named_where_only_read() {
     let strict = lift(source, false);
     has(
         &strict,
-        &["fn pick() {", "temp[0] = param[1];", "param[0] += 1;"],
+        &["fn pick(&self) {", "temp[0] = param[1];", "param[0] += 1;"],
     );
     let behavioral = lift(source, true);
     has(
         &behavioral,
         &[
-            "fn pick(_p0: i16, p1: i16) {",
+            "fn pick(&self, _p0: i16, p1: i16) {",
             "temp[0] = p1;",
             // An argument the tree writes keeps its number.
-            "fn bump() {",
+            "fn bump(&self) {",
             "param[0] += 1;",
             "temp[0] = param[0];",
         ],
@@ -213,7 +213,7 @@ fn behavioral_arguments_are_named_where_only_read() {
     same_bytes_as(
         &behavioral,
         &[
-            ("fn pick(_p0: i16, p1: i16) {", "fn pick() {"),
+            ("fn pick(&self, _p0: i16, p1: i16) {", "fn pick(&self) {"),
             ("p1", "param[1]"),
         ],
     );
@@ -224,7 +224,7 @@ fn behavioral_locals_lose_their_slot_where_the_bytes_stay() {
     let source = r#"object "Fable Polish Locals" {
     guid: 0x7E00_017C;
     #[bhav(id = 4300, label = "Count", locals = 1)]
-    fn count() {
+    fn count(&mut self) {
         #[slot(0)] let slot_0: i16;
         if temp[1] == 2 {
             slot_0 = 3;
@@ -254,7 +254,7 @@ fn raw_code_keeps_its_own_syntax() {
     let source = r#"object "Fable Polish Raw" {
     guid: 0x7E00_017D;
     #[bhav(id = 4300, label = "Keep", args = 1, locals = 1)]
-    fn keep(sim: Sim) {
+    fn keep(&mut self, sim: Sim) {
         raw {
             @n0:
             call 4301(temps) -> true: @n1, false: @n1;
@@ -267,7 +267,7 @@ fn raw_code_keeps_its_own_syntax() {
         }
     }
     #[bhav(id = 4301, label = "Tick", locals = 0)]
-    fn tick() -> bool {
+    fn tick(&mut self) -> bool {
         return temp[2] == 3;
     }
 }"#;
@@ -294,7 +294,7 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
     let source = r#"object "Fable Polish Writers" {
     guid: 0x7E00_017E;
     #[bhav(id = 4300, label = "Review", args = 1, locals = 0)]
-    fn review(sim: Sim) {
+    fn review(&mut self, sim: Sim) {
         raw {
             if test_sim_interacting_with() {
                 old_relationship(write: false, column: 0, param: 0, dir: 0, flags: 0);
@@ -303,12 +303,12 @@ fn behavioral_arguments_a_primitive_writes_keep_their_numbers() {
         }
     }
     #[bhav(id = 4301, label = "Roll", args = 1, locals = 0)]
-    fn roll() {
+    fn roll(&mut self) {
         random_into(param[0], 10);
         temp[0] = param[0];
     }
     #[bhav(id = 4302, label = "Wave", args = 1, locals = 0)]
-    fn wave(sim: Sim) {
+    fn wave(&mut self, sim: Sim) {
         animate(clip: 3, table: 1, flags: 0, events: 2);
         temp[0] = param[0];
     }
@@ -325,12 +325,12 @@ fn behavioral_sleeping_trees_keep_their_argument_numbers() {
     let source = r#"object "Fable Polish Sleepers" {
     guid: 0x7E00_017F;
     #[bhav(id = 4300, label = "Probe", args = 2, locals = 1)]
-    fn probe(sim: Sim) {
+    fn probe(&mut self, sim: Sim) {
         sleep(3);
         temp[0] = param[1];
     }
     #[bhav(id = 4301, label = "Nap", args = 2, locals = 1)]
-    fn nap(sim: Sim) {
+    fn nap(&mut self, sim: Sim) {
         sleep(3);
         temp[0] = param[0];
         temp[1] = param[1];

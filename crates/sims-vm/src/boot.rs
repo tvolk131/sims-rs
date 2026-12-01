@@ -459,6 +459,17 @@ pub struct Lot {
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
+    /// Specific `(object_id, tree_id, node)` comparisons where the caller has
+    /// established from a recording that the overlapped `code_owner`
+    /// (`cObjectModule*`) pointer has a nonzero low 16-bit half
+    /// ([`Lot::set_nonzero_low_pointer_checks`]). Empty by default; not
+    /// serialized in [`Saved`].
+    pub(crate) nonzero_low_pointer_checks: BTreeSet<(u16, u16, u16)>,
+    /// Newly joined household members whose eager home-lot placement was
+    /// deferred to a resuming departure tail expected to run Generic Sims Call
+    /// routine 32. Placed and cleaned up automatically if the tail exits early
+    /// without creating them; serialized in [`Saved`] (format 17+).
+    pub(crate) deferred_joiners: Option<crate::travel::DeferredJoiners>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +522,79 @@ pub struct Asking {
     /// shown: its record ([`sims_sim::World::dialogs`]) and the object
     /// that asked, for drawing the dialog. Not the lot's state.
     pub world: World,
+}
+
+/// The objects an interactive tick ([`Lot::wait_for_answers`]) goes back to
+/// when a dialog or special panel stops it: the lot's objects as the tick
+/// found them, kept apart from the rest of the snapshot so the scheduler can
+/// reach them ([`crate::Interpreter`]'s countdown).
+///
+/// Most objects a tick touches only have their countdown go down. Copying
+/// each of them to keep the old one costs more than the tick, so the
+/// countdown changes an object the snapshot still shares in place, in both
+/// maps ([`sims_sim::CowMap::get_mut_sharing`]), and the old registry word
+/// is noted here. Going back puts the noted words back, newest first, which
+/// leaves the snapshot's objects as they were before the tick, field for
+/// field. Every other change copies the object as before.
+#[derive(Debug)]
+pub(crate) struct Rollback {
+    objects: sims_sim::CowMap<u16, sims_sim::Object>,
+    registry_words: Vec<(u16, Option<i32>)>,
+}
+
+impl Rollback {
+    /// Takes the objects out of `snapshot`, a clone of the lot's world taken
+    /// before the tick.
+    fn take(snapshot: &mut World) -> Self {
+        Self {
+            objects: std::mem::take(&mut snapshot.objects),
+            registry_words: Vec::new(),
+        }
+    }
+
+    /// The scheduler's countdown of object `id` (`countdown` > 0) in the
+    /// live `world` ([`crate::Interpreter`]'s pass).
+    pub(crate) fn count_down(&mut self, world: &mut World, id: u16, countdown: i16) {
+        let shared = world
+            .objects
+            .get_mut_sharing(&mut self.objects, &id, |object| {
+                let word = object.registry_word;
+                object.set_countdown(countdown - 1);
+                word
+            });
+        if let Some((word, true)) = shared {
+            self.registry_words.push((id, word));
+        }
+    }
+
+    /// Puts the objects back into `snapshot` as the tick found them.
+    fn restore(self, snapshot: &mut World) {
+        let Self {
+            mut objects,
+            registry_words,
+        } = self;
+        for (id, word) in registry_words.into_iter().rev() {
+            let object = objects
+                .get_mut(&id)
+                .expect("a noted object stays in the snapshot");
+            object.registry_word = word;
+        }
+        snapshot.objects = objects;
+    }
+}
+
+/// Whether an interactive tick keeps its snapshot the way it did before
+/// [`Rollback`]: a whole world clone whose objects the tick copies as it
+/// changes them. The tests run both ways side by side.
+#[cfg(test)]
+fn full_clone_rollback() -> bool {
+    tests::FULL_CLONE_ROLLBACK.with(std::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+const fn full_clone_rollback() -> bool {
+    false
 }
 
 /// A special panel (`Dialog` kinds `5..=15`) the lot waits on
@@ -765,6 +849,69 @@ pub(crate) fn lot_zoning(program: &Program, lot: i16) -> Option<i32> {
     }
 }
 
+/// Registers skeletons (and their indexed catalog entries) that a prior
+/// running-game handoff had already opened via `0x59f087`, so loading the
+/// next lot does not trigger duplicate lazy catalog reads or CRT RNG draws.
+pub(crate) fn apply_handoff_skeletons(
+    program: &Program,
+    world: &mut World,
+    skeletons_read: &[String],
+) -> Result<(), String> {
+    for name in skeletons_read {
+        let files: BTreeSet<&String> = program
+            .people
+            .skeletons
+            .values()
+            .filter(|skeleton| skeleton.name.eq_ignore_ascii_case(name))
+            .map(|skeleton| &skeleton.file)
+            .collect();
+        let [file] = files.into_iter().collect::<Vec<_>>()[..] else {
+            return Err(format!(
+                "0x598af7: the handoff's skeleton {name:?} is not in exactly one file"
+            ));
+        };
+        world.skeleton_files.insert(file.clone());
+        if let Some((items, _)) = program.people.indexed_catalogs.get(file) {
+            for item in items {
+                if !program.people.skeletons_by_name.contains_key(&item.name)
+                    && !world.loaded_indexed_skeletons.contains_key(&item.name)
+                {
+                    world
+                        .loaded_indexed_skeletons
+                        .insert(item.name.clone(), Some(file.clone()));
+                }
+            }
+        }
+        if let Some((suits, _)) = program.people.indexed_suit_catalogs.get(file) {
+            let catalog_bones = program.people.indexed_suit_head_bones.get(file);
+            for (app_name, has_head) in suits {
+                if !program.people.eager_suits.contains(app_name)
+                    && !world.loaded_indexed_suits.contains_key(app_name)
+                {
+                    world
+                        .loaded_indexed_suits
+                        .insert(app_name.clone(), Some(*has_head));
+                    world.loaded_indexed_suit_catalogs.insert(
+                        app_name.clone(),
+                        sims_content::canonical_catalog_location(file),
+                    );
+                    if let Some(bones) = catalog_bones.and_then(|m| m.get(app_name)) {
+                        world
+                            .loaded_indexed_suit_bones
+                            .insert(app_name.clone(), bones.clone());
+                    }
+                    if !program.people.indexed_suits.contains_key(app_name)
+                        && !world.runtime_added_suits.contains(app_name)
+                    {
+                        world.runtime_added_suits.push(app_name.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Reads a house's simulator state onto the lot being loaded, as `0x46cfb3`
 /// does: the saved state ([`World::read_simulator`]), then, on a lot not
 /// zoned residential (asked with the saved global 10), both random streams
@@ -812,6 +959,17 @@ impl Lot {
     /// in the destination's saved tick count. The departure takes it.
     pub fn set_host_clock(&mut self, reading: Option<u32>) {
         self.host_clock = reading;
+    }
+
+    /// Records the exact `(object_id, tree_id, node)` zero-tests where the
+    /// caller has established from a recording that the overlapped
+    /// `code_owner` (`cObjectModule*`) pointer has a nonzero low 16-bit half.
+    /// Empty by default, keeping all low-half zero-tests on uninitialized
+    /// locals trapping as unknown. This single-player replay override is not
+    /// propagated to lockstep co-op interpreters so peers cannot diverge on
+    /// unshared local state.
+    pub fn set_nonzero_low_pointer_checks(&mut self, checks: BTreeSet<(u16, u16, u16)>) {
+        self.nonzero_low_pointer_checks = checks;
     }
 
     /// Sets the C runtime's generator (`rand`'s state) as earlier play left
@@ -1437,62 +1595,8 @@ impl Lot {
             if let Some(game) = handoff.and_then(|handoff| handoff.game.as_ref()) {
                 game.carry_into(&mut world);
             }
-            for name in handoff.iter().flat_map(|handoff| &handoff.skeletons_read) {
-                let files: BTreeSet<&String> = program
-                    .people
-                    .skeletons
-                    .values()
-                    .filter(|skeleton| skeleton.name.eq_ignore_ascii_case(name))
-                    .map(|skeleton| &skeleton.file)
-                    .collect();
-                let [file] = files.into_iter().collect::<Vec<_>>()[..] else {
-                    return Err(format!(
-                        "0x598af7: the handoff's skeleton {name:?} is not in exactly one file"
-                    )
-                    .into());
-                };
-                world.skeleton_files.insert(file.clone());
-                // The handoff's catalog was already opened through `0x59f087`
-                // before the lot load, so its indexed skeletons and appearances
-                // are already registered in the avatar registry (preventing a
-                // duplicate lazy load and CRT RNG draw during house load).
-                if let Some((items, _)) = program.people.indexed_catalogs.get(file) {
-                    for item in items {
-                        if !program.people.skeletons_by_name.contains_key(&item.name)
-                            && !world.loaded_indexed_skeletons.contains_key(&item.name)
-                        {
-                            world
-                                .loaded_indexed_skeletons
-                                .insert(item.name.clone(), Some(file.clone()));
-                        }
-                    }
-                }
-                if let Some((suits, _)) = program.people.indexed_suit_catalogs.get(file) {
-                    let catalog_bones = program.people.indexed_suit_head_bones.get(file);
-                    for (app_name, has_head) in suits {
-                        if !program.people.eager_suits.contains(app_name)
-                            && !world.loaded_indexed_suits.contains_key(app_name)
-                        {
-                            world
-                                .loaded_indexed_suits
-                                .insert(app_name.clone(), Some(*has_head));
-                            world.loaded_indexed_suit_catalogs.insert(
-                                app_name.clone(),
-                                sims_content::canonical_catalog_location(file),
-                            );
-                            if let Some(bones) = catalog_bones.and_then(|m| m.get(app_name)) {
-                                world
-                                    .loaded_indexed_suit_bones
-                                    .insert(app_name.clone(), bones.clone());
-                            }
-                            if !program.people.indexed_suits.contains_key(app_name)
-                                && !world.runtime_added_suits.contains(app_name)
-                            {
-                                world.runtime_added_suits.push(app_name.clone());
-                            }
-                        }
-                    }
-                }
+            if let Some(skeletons) = handoff.map(|handoff| handoff.skeletons_read.as_slice()) {
+                apply_handoff_skeletons(&program, &mut world, skeletons)?;
             }
             world.read_neighbors(
                 neighborhood,
@@ -1797,6 +1901,8 @@ impl Lot {
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
+            nonzero_low_pointer_checks: BTreeSet::new(),
+            deferred_joiners: None,
         })
     }
 
@@ -1850,7 +1956,7 @@ impl Lot {
             // A lot restored from a save made once a dialog was answered
             // takes input again after this step, as the saved lot would.
             self.answered = false;
-            let result = self.advance(play).map_err(Stop::into_step);
+            let result = self.advance(play, None).map_err(Stop::into_step);
             self.replay_view = None;
             if result.is_err() {
                 self.halted = true;
@@ -1866,9 +1972,12 @@ impl Lot {
         // The tick may stop at a dialog the player has not answered; it
         // then runs again from here once they have, using the original
         // camera view (`replay_view`) even if the player moved the camera
-        // while the dialog was showing.
+        // while the dialog was showing. The objects of the snapshot it goes
+        // back to are kept in a `Rollback` the scheduler can reach.
+        let mut world = self.world.clone();
+        let rollback = (!full_clone_rollback()).then(|| RefCell::new(Rollback::take(&mut world)));
         let before = (
-            self.world.clone(),
+            world,
             self.play.clone(),
             self.ticks,
             self.player.clone(),
@@ -1877,19 +1986,27 @@ impl Lot {
             self.coop.clone(),
         );
         self.answered = false;
-        match self.advance(play) {
+        let result = self.advance(play, rollback.as_ref());
+        let go_back = |lot: &mut Self| {
+            let (mut world, play, ticks, player, special_panels, special_panel_responses, coop) =
+                before;
+            if let Some(rollback) = rollback {
+                rollback.into_inner().restore(&mut world);
+            }
+            let partway = std::mem::replace(&mut lot.world, world);
+            lot.play = play;
+            lot.ticks = ticks;
+            lot.player = player;
+            lot.special_panels = special_panels;
+            lot.special_panel_responses = special_panel_responses;
+            lot.coop = coop;
+            lot.replay_view
+                .get_or_insert((lot.view_rotation, lot.view_centre));
+            partway
+        };
+        match result {
             Err(Stop::Asks { tick, shown }) => {
-                let (world, play, ticks, player, special_panels, special_panel_responses, coop) =
-                    before;
-                let partway = std::mem::replace(&mut self.world, world);
-                self.play = play;
-                self.ticks = ticks;
-                self.player = player;
-                self.special_panels = special_panels;
-                self.special_panel_responses = special_panel_responses;
-                self.coop = coop;
-                self.replay_view
-                    .get_or_insert((self.view_rotation, self.view_centre));
+                let partway = go_back(self);
                 self.asking = Some(Box::new(Asking {
                     shown,
                     world: partway,
@@ -1897,17 +2014,7 @@ impl Lot {
                 Err(StepError::Asking { tick })
             }
             Err(Stop::AsksSpecialPanel { tick, shown }) => {
-                let (world, play, ticks, player, special_panels, special_panel_responses, coop) =
-                    before;
-                let partway = std::mem::replace(&mut self.world, world);
-                self.play = play;
-                self.ticks = ticks;
-                self.player = player;
-                self.special_panels = special_panels;
-                self.special_panel_responses = special_panel_responses;
-                self.coop = coop;
-                self.replay_view
-                    .get_or_insert((self.view_rotation, self.view_centre));
+                let partway = go_back(self);
                 self.asking_special_panel = Some(Box::new(AskingSpecialPanel {
                     shown,
                     world: partway,
@@ -1926,10 +2033,15 @@ impl Lot {
         }
     }
 
-    /// The tick and its frames, for a lot that can step.
-    fn advance(&mut self, play: bool) -> Result<Update, Stop> {
+    /// The tick and its frames, for a lot that can step. An interactive
+    /// tick's `rollback` holds the objects it would go back to.
+    fn advance(
+        &mut self,
+        play: bool,
+        rollback: Option<&RefCell<Rollback>>,
+    ) -> Result<Update, Stop> {
         let coop_cell = self.coop.take().map(RefCell::new);
-        let result = self.advance_with_coop(play, coop_cell.as_ref());
+        let result = self.advance_with_coop(play, coop_cell.as_ref(), rollback);
         self.coop = coop_cell.map(RefCell::into_inner);
         result
     }
@@ -1941,6 +2053,7 @@ impl Lot {
         &mut self,
         play: bool,
         coop: Option<&RefCell<crate::coop::CoopVmContext>>,
+        rollback: Option<&RefCell<Rollback>>,
     ) -> Result<Update, Stop> {
         let tuning = self.tuning.as_ref().ok_or(StepError::Incomplete)?;
         let asks = self.asks;
@@ -1961,16 +2074,14 @@ impl Lot {
             self.replay_view
                 .unwrap_or((self.view_rotation, self.view_centre))
         };
-        let family_zero_members: Vec<u32> = if self.load.house != 0 && self.load.family == 0 {
-            self.world
-                .families
-                .iter()
-                .find(|f| f.id == 0)
-                .map(|f| f.members.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        // When `world.families` holds family 0, leave `active_family` as `None`
+        // so `family_zero_members` reads `world.families` live across any
+        // mid-tick routine 4/6 mutations; supply an empty slice only on
+        // unoccupied lots with no family 0 record.
+        let active_family = (self.load.house != 0
+            && self.load.family == 0
+            && !self.world.families.iter().any(|f| f.id == 0))
+        .then_some(&[][..]);
         let interpreter = Interpreter {
             fast: Some(&self.fast),
             sounds: Some(&sounds),
@@ -1982,10 +2093,13 @@ impl Lot {
             character_names: Some(&character_names),
             default_character_name: Some(&self.default_character_name),
             architecture_prices: Some(&self.architecture_prices),
-            active_family: (self.load.house != 0 && self.load.family == 0)
-                .then_some(family_zero_members.as_slice()),
+            active_family,
             coop,
             special_panels: Some(&special_panels),
+            rollback,
+            nonzero_low_pointer_checks: (coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut frame_errors = Vec::new();
@@ -2081,6 +2195,22 @@ impl Lot {
         if let Some(effect) = self.world.globals.get_mut(EFFECT_SHOWN) {
             *effect = 0;
         }
+        if self.deferred_joiners.is_some()
+            && let Err(error) = crate::travel::reconcile_deferred_joiners(
+                &interpreter,
+                &mut self.world,
+                &mut self.deferred_joiners,
+            )
+            && !play
+        {
+            return Err(StepError::Tick {
+                tick,
+                start: self.start.wrapping_add(tick - 1),
+                error: TickError::from(error).to_string(),
+                update: None,
+            }
+            .into());
+        }
         // Between lot updates the game handles its messages, which
         // redraws the family panel.
         interpreter.refresh_family_panel(&mut self.world);
@@ -2141,6 +2271,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2171,6 +2304,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2206,6 +2342,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2239,6 +2378,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2266,6 +2408,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             character_names: Some(&character_names),
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2301,6 +2446,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2351,6 +2499,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2367,14 +2518,27 @@ impl Lot {
         Ok(sounds.into_inner())
     }
 
-    /// Refreshes every visible person's animator at the lot's tick count
-    /// (`0x4b1bda` -> `0x58da12(0)`), as the house view does when Live Mode
-    /// pauses (`0x4cee7f`) or rotates (`0x4a7f9b`).
-    pub fn refresh_visible_people(&mut self, level: i8) -> Result<PeopleRefresh, OrderError> {
+    /// Refreshes every visible person's animator at the lot's tick count for
+    /// `level` (`0x4b1bda` -> `0x58da12(0)`), as the house view does when Live
+    /// Mode pauses (`0x4cee7f`) or rotates (`0x4a7f9b`).
+    pub fn refresh_visible_people_at_level(
+        &mut self,
+        level: i8,
+    ) -> Result<PeopleRefresh, OrderError> {
         self.ready()?;
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(
+                    "cannot invoke local refresh_visible_people while co-op session is attached"
+                        .into(),
+                ),
+            }));
+        }
         let size = i32::from(self.world.size);
-        let visible = |world: &World, id: u16| -> bool {
-            let Some(object) = world.objects.get(&id) else {
+        let has_visible = self.world.people.iter().any(|&id| {
+            let Some(object) = self.world.objects.get(&id) else {
                 return false;
             };
             let Some(person) = object.person.as_ref() else {
@@ -2385,8 +2549,8 @@ impl Lot {
                 (1..size - 1).contains(&i32::from(x)) && (1..size - 1).contains(&i32::from(y));
             let upper = person.data.get(40).copied().unwrap_or(0) != 0;
             (z <= level && inside) || (i32::from(z) == i32::from(level) + 1 && upper)
-        };
-        if !self.world.people.iter().any(|&id| visible(&self.world, id)) {
+        });
+        if !has_visible {
             return Ok(PeopleRefresh::default());
         }
         let sounds = RefCell::new(Vec::new());
@@ -2396,28 +2560,20 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (!self.nonzero_low_pointer_checks.is_empty())
+                .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
-        let mut refreshed = 0usize;
-        let mut index = 0;
-        while index < world.people.len() {
-            let id = world.people[index];
-            index += 1;
-            if !visible(&world, id) {
-                continue;
-            }
-            interpreter
-                .refresh_animator(&mut world, id)
-                .map_err(|trap| {
-                    OrderError::Refused(crate::Fault {
-                        object: id,
-                        at: None,
-                        trap,
-                    })
-                })?;
-            refreshed += 1;
-        }
+        let refreshed = interpreter
+            .refresh_visible_people(&mut world, level)
+            .map_err(|(object, trap)| {
+                OrderError::Refused(crate::Fault {
+                    object,
+                    at: None,
+                    trap,
+                })
+            })?;
         self.world = world;
         Ok(PeopleRefresh {
             refreshed,
@@ -2448,10 +2604,24 @@ impl Lot {
         Ok(self.world.set_speed(speed))
     }
 
+    /// Refreshes every visible person's animator at the lot's current tick on
+    /// the default view level (`0x4b1bda`, `HouseView::RefreshAllPeople`), as
+    /// `HouseView::SetRotation` (`0x4a7dfe` -> `0x4a7f9b`) and Live-mode
+    /// `cSimUI::SetPaused(true)` (`0x4cee4a` -> `0x4cee7f`) do in `Sims.exe` 1.91.
+    pub fn refresh_visible_people(&mut self) -> Result<(), OrderError> {
+        self.refresh_visible_people_at_level(VIEW_LEVEL).map(|_| ())
+    }
+
     /// Pauses the game between ticks (`0x46d813`): global 17 is set, and
     /// each step from now on is a partial pass in which the clock stands.
     /// The original goes on updating the lot while paused, so the caller
     /// should go on stepping it. Returns whether the game was running.
+    ///
+    /// Note: in `Sims.exe` 1.91, Live-mode `cSimUI::SetPaused(true)`
+    /// (`0x4cee4a` -> `0x4cee7f`) also calls `HouseView::RefreshAllPeople`
+    /// ([`Lot::refresh_visible_people`]); callers that want that exact refresh
+    /// can invoke it explicitly (leaving `Lot::pause` pure so existing
+    /// visual-ratchet baselines remain unchanged until re-pinned).
     pub fn pause(&mut self) -> Result<bool, OrderError> {
         self.ready()?;
         Ok(self.world.pause())
@@ -2610,6 +2780,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let release_cursor = cursor
@@ -2747,6 +2920,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2785,6 +2961,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2801,6 +2980,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2816,6 +2998,9 @@ impl Lot {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         interpreter
@@ -2839,6 +3024,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let lead = interpreter.lead_object(&self.world, id);
@@ -2911,6 +3099,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -2994,6 +3185,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         if !self.is_live_buy_cursor(cursor) {
@@ -3053,6 +3247,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3085,6 +3282,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3117,6 +3317,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3147,6 +3350,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3177,6 +3383,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3212,6 +3421,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3251,6 +3463,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3303,6 +3518,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         for purchase in dropped {
@@ -3344,6 +3562,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3434,6 +3655,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3535,6 +3759,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3584,6 +3811,9 @@ impl Lot {
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3619,6 +3849,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3656,6 +3889,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3683,6 +3919,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3709,6 +3948,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3744,6 +3986,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3798,6 +4043,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3848,6 +4096,9 @@ impl Lot {
             sounds: Some(&sounds),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
@@ -3913,6 +4164,9 @@ impl Lot {
                     sounds: Some(&sounds),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
+                    nonzero_low_pointer_checks: (self.coop.is_none()
+                        && !self.nonzero_low_pointer_checks.is_empty())
+                    .then_some(&self.nonzero_low_pointer_checks),
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -3997,6 +4251,9 @@ impl Lot {
                     sounds: Some(&sounds),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
+                    nonzero_low_pointer_checks: (self.coop.is_none()
+                        && !self.nonzero_low_pointer_checks.is_empty())
+                    .then_some(&self.nonzero_low_pointer_checks),
                     ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
                 };
                 let mut world = self.world.clone();
@@ -4383,6 +4640,49 @@ impl Lot {
         self.view_rotation = rotation & 3;
     }
 
+    /// Rotates the house view to `rotation` (taken modulo 4), mirroring
+    /// `0x4a7dfe` (`HouseView::SetRotation` with `force = false`): when the
+    /// rotation changes, every visible person's animator is refreshed at the
+    /// lot's current tick (`0x4a7f9b` -> `0x4b1bda`,
+    /// `HouseView::RefreshAllPeople`). Returns whether the rotation changed.
+    pub fn rotate_view(&mut self, rotation: u8) -> Result<bool, OrderError> {
+        self.ready()?;
+        if self.coop.is_some() {
+            return Err(OrderError::Refused(crate::Fault {
+                object: 0,
+                at: None,
+                trap: crate::Trap::invalid(
+                    "cannot invoke local rotate_view while co-op session is attached".into(),
+                ),
+            }));
+        }
+        let next = rotation & 3;
+        if next == self.view_rotation {
+            return Ok(false);
+        }
+        let mut world = self.world.clone();
+        let interpreter = Interpreter {
+            view_rotation: next,
+            view_centre: self.view_centre,
+            nonzero_low_pointer_checks: (self.coop.is_none()
+                && !self.nonzero_low_pointer_checks.is_empty())
+            .then_some(&self.nonzero_low_pointer_checks),
+            ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
+        };
+        let _ = interpreter
+            .refresh_visible_people(&mut world, VIEW_LEVEL)
+            .map_err(|(object, trap)| {
+                OrderError::Refused(crate::Fault {
+                    object,
+                    at: None,
+                    trap,
+                })
+            })?;
+        self.view_rotation = next;
+        self.world = world;
+        Ok(true)
+    }
+
     /// The tile at the house view's centre, if known
     /// ([`Lot::set_view_centre`]).
     pub fn view_centre(&self) -> Option<[i8; 2]> {
@@ -4425,6 +4725,13 @@ mod tests {
     use sims_sim::World;
     use sims_sim::motives::{Curve, Rates, Tuning};
     use std::collections::BTreeMap;
+
+    thread_local! {
+        /// Set while a test steps a lot with the snapshot an interactive
+        /// tick kept before [`super::Rollback`] ([`super::full_clone_rollback`]).
+        pub(super) static FULL_CLONE_ROLLBACK: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
 
     /// A lot with no code, whose load finished (or not), drawing frames
     /// as `frames` says.
@@ -4511,6 +4818,8 @@ mod tests {
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
+            nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
+            deferred_joiners: None,
         }
     }
 
@@ -4968,6 +5277,576 @@ mod tests {
         assert_eq!(restored.world().objects[&1].temps[0], -96);
     }
 
+    /// Steps `lot` once, with the snapshot an interactive tick kept before
+    /// [`super::Rollback`] when `full_clone` is set.
+    fn step_with(lot: &mut Lot, full_clone: bool, play: bool) -> Result<super::Update, StepError> {
+        FULL_CLONE_ROLLBACK.with(|flag| flag.set(full_clone));
+        let result = if play { lot.step_play() } else { lot.step() };
+        FULL_CLONE_ROLLBACK.with(|flag| flag.set(false));
+        result
+    }
+
+    /// Everything a step leaves in a lot that the next step, a save, the
+    /// interface or a dialog reads, as text: the world field for field
+    /// (`deep`, `Debug`) or by hash, the tick count, play mode, the answers
+    /// and special-panel responses still queued, the frozen replay view,
+    /// the dialog or special panel waited on (with its partway world), the
+    /// co-op context, and the save.
+    fn lot_state(lot: &Lot, deep: bool) -> String {
+        let world = |w: &World| {
+            if deep { format!("{w:?}") } else { w.hash_hex() }
+        };
+        // FNV-1a, to keep a real lot's save short in the text.
+        let digest = |bytes: &[u8]| {
+            bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        };
+        let asking = lot
+            .asking
+            .as_ref()
+            .map(|a| format!("{:?} {}", a.shown, world(&a.world)));
+        let asking_special_panel = lot
+            .asking_special_panel
+            .as_ref()
+            .map(|a| format!("{:?} {}", a.shown, world(&a.world)));
+        let saved = lot.save().map(|saved| {
+            let bytes = saved.encode();
+            if deep {
+                format!("{bytes:?}")
+            } else {
+                format!("{} bytes, {:016x}", bytes.len(), digest(&bytes))
+            }
+        });
+        format!(
+            "world={}\nticks={} halted={} answered={}\nplay={:?}\nplayer={:?}\n\
+             special_panels={:?}\nresponses={:?}\nreplay_view={:?}\nlast_dialog_text={:?}\n\
+             character_names={:?}\ncoop={:?}\nasking={asking:?}\n\
+             asking_special_panel={asking_special_panel:?}\nsaved={saved:?}",
+            world(&lot.world),
+            lot.ticks,
+            lot.halted,
+            lot.answered,
+            lot.play,
+            lot.player,
+            lot.special_panels,
+            lot.special_panel_responses,
+            lot.replay_view,
+            lot.last_dialog_text,
+            lot.character_names,
+            lot.coop,
+        )
+    }
+
+    /// Steps `full` with the full-clone snapshot and `kept` with
+    /// [`super::Rollback`] and checks the two steps and the two lots agree.
+    fn step_both(
+        full: &mut Lot,
+        kept: &mut Lot,
+        play: bool,
+        deep: bool,
+    ) -> Result<super::Update, StepError> {
+        let a = step_with(full, true, play);
+        let b = step_with(kept, false, play);
+        assert_eq!(a, b, "the steps differ");
+        let (sa, sb) = (lot_state(full, deep), lot_state(kept, deep));
+        if sa != sb {
+            let line = sa
+                .lines()
+                .zip(sb.lines())
+                .find(|(x, y)| x != y)
+                .map(|(x, y)| format!("full:  {x:.400}\nkept:  {y:.400}"));
+            panic!("the lots differ after tick {}:\n{line:?}", full.ticks);
+        }
+        b
+    }
+
+    /// An object with no code whose countdown runs: the scheduler only
+    /// counts it down, which [`super::Rollback`] does without copying it.
+    fn sleeper(id: u16, countdown: i16) -> sims_sim::Object {
+        sims_sim::Object {
+            id,
+            guid: 0x7777,
+            footprint: [0; 4],
+            position: [i32::from(id) << 4, 3 << 4, 0],
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: vec![i16::try_from(id).unwrap(); 8],
+            data: vec![0; 72],
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: Vec::new(),
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: None,
+            registry_word: Some((1 << 16) | i32::from(countdown as u16)),
+            last_result: false,
+            removal_skips_resets: false,
+            selected: false,
+        }
+    }
+
+    /// A lot whose object 5 changes itself (Generic Sims Call 12 writes its
+    /// temp 0 from the view rotation), shows `dialogs` two-button dialogs,
+    /// changes itself again and sleeps, around sleeping objects counted down
+    /// before it (1, 3, 4), after it (7, 8) and on a second page (70, 130),
+    /// next to a Sim (2).
+    fn rollback_fixture(dialogs: usize, panels: bool) -> Lot {
+        use sims_formats::behavior::{Behavior, Instruction};
+        use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
+        use sims_sim::Object;
+
+        const GUID: u32 = 0x1111;
+        const SIM_GUID: u32 = 0x2222;
+        let mut def = [0i16; crate::DEFINITION_WORDS];
+        def[9] = 4;
+        def[14] = GUID as u16 as i16;
+        def[15] = (GUID >> 16) as u16 as i16;
+        let sims_call = |next: u8| Instruction {
+            opcode: 1,
+            on_true: next,
+            on_false: 253,
+            operands: [12, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let dialog = |kind: u8, next: u8| Instruction {
+            opcode: 36,
+            on_true: next,
+            on_false: next,
+            operands: [0, 0, 0, 0, 0, kind, 0, 0],
+        };
+        let mut instructions = vec![sims_call(1)];
+        if panels {
+            // An inline special panel of kind 12 first.
+            instructions.push(dialog(12, 2));
+        }
+        for _ in 0..dialogs {
+            let next = u8::try_from(instructions.len() + 1).unwrap();
+            instructions.push(dialog(1, next));
+        }
+        let after = u8::try_from(instructions.len()).unwrap();
+        instructions.push(sims_call(after + 1));
+        instructions.push(Instruction {
+            opcode: 0,
+            on_true: after + 1,
+            on_false: 253,
+            operands: [0; 8],
+        });
+        let mut library = crate::LibraryData::default();
+        library.definitions.insert(128, def);
+        library.definition_order.push(128);
+        library.behaviors.insert(
+            4096,
+            Behavior {
+                format: 0x8002,
+                kind: 0,
+                args: 0,
+                locals: 0,
+                revision: 0,
+                instructions,
+            },
+        );
+        // Object 9: a lot picker (special panel kind 13), then
+        // sleep.
+        library.behaviors.insert(
+            4097,
+            Behavior {
+                format: 0x8002,
+                kind: 0,
+                args: 0,
+                locals: 0,
+                revision: 0,
+                instructions: vec![
+                    dialog(13, 1),
+                    Instruction {
+                        opcode: 0,
+                        on_true: 1,
+                        on_false: 253,
+                        operands: [0; 8],
+                    },
+                ],
+            },
+        );
+        let library = crate::Library::from(library);
+        let interaction = Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let mut world = World::empty();
+        world.size = 64;
+        world.globals[3] = 2;
+        world.order = vec![1, 2, 3, 4, 5, 7, 8, 70, 130];
+        world.people = vec![2];
+        world.types.insert(1, GUID);
+        world.types.insert(2, SIM_GUID);
+        for (id, countdown) in [
+            (1, 400),
+            (3, 200),
+            (4, 900),
+            (7, 100),
+            (8, 600),
+            (70, 300),
+            (130, 800),
+        ] {
+            world.objects.insert(id, sleeper(id, countdown));
+        }
+        if panels {
+            let mut picker = sleeper(9, 0);
+            picker.guid = GUID;
+            picker.registry_word = Some((1 << 16) | 0xffff);
+            picker.stack.push(Frame {
+                stack_object: 9,
+                tree: 4097,
+                node: 0,
+                parameters: vec![1000, 0, 0, 0],
+                locals: Vec::new(),
+                primitive_state: 0,
+                code_owner_type: 1,
+            });
+            world.objects.insert(9, picker);
+            world.order.push(9);
+        }
+        world.objects.insert(
+            5,
+            Object {
+                id: 5,
+                guid: GUID,
+                footprint: [0; 4],
+                position: [10 << 4, 20 << 4, 0],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: vec![Frame {
+                    stack_object: 5,
+                    tree: 4096,
+                    node: 0,
+                    // The closing Sleep's tick count: object 5 is counted
+                    // down from then on as well.
+                    parameters: vec![1000, 0, 0, 0],
+                    locals: Vec::new(),
+                    primitive_state: 0,
+                    code_owner_type: 1,
+                }],
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![Slot {
+                    unknown: 0,
+                    object: 0,
+                }],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: None,
+                registry_word: Some((1 << 16) | 0xffff),
+                last_result: false,
+                removal_skips_resets: false,
+                selected: false,
+            },
+        );
+        world.objects.insert(
+            2,
+            Object {
+                id: 2,
+                guid: SIM_GUID,
+                footprint: [0; 4],
+                position: [0; 3],
+                unknown_short: 0,
+                attributes: Vec::new(),
+                temps: vec![0; 8],
+                data: vec![0; 72],
+                obsolete_word: 0,
+                stack_capacity_bytes: 0,
+                stack: Vec::new(),
+                relationship_flag: -1,
+                relationships: Vec::new(),
+                slots: vec![Slot {
+                    unknown: 0,
+                    object: 0,
+                }],
+                dynamic_sprites: Vec::new(),
+                multipart: None,
+                portal: None,
+                person: Some(Person {
+                    animation_events: 0,
+                    engaged: 0,
+                    appearance: Default::default(),
+                    accessories: Vec::new(),
+                    animations: Default::default(),
+                    routing_state: 0,
+                    floats: [0.0; 9],
+                    previous_motives: [0.0; 16],
+                    motives: [0.0; 16],
+                    data: vec![0; 256],
+                    routing_frames: 0,
+                    active: interaction.clone(),
+                    last: interaction,
+                    queue: Vec::new(),
+                    object_uses: Vec::new(),
+                    motive_deltas: Vec::new(),
+                }),
+                registry_word: None,
+                last_result: false,
+                removal_skips_resets: false,
+                selected: true,
+            },
+        );
+        let mut l = lot(world, true, Frames::parse("none").unwrap());
+        l.tuning = Some(tuning());
+        l.program.labels_hold_no_token = true;
+        l.program.libraries.insert(0, crate::Library::default());
+        l.program.libraries.insert(1, library);
+        l.program.semi_globals.insert(1, None);
+        let cat = std::sync::Arc::make_mut(&mut l.catalog);
+        cat.objects.push(sims_content::Object {
+            guid: GUID,
+            resource: 1,
+            chunk: 128,
+            kind: 4,
+            master: 0,
+        });
+        cat.by_guid.insert(GUID, 0);
+        cat.semi_globals.insert(1, None);
+        l.fast = crate::program::ProgramFast::build(&l.program, &l.catalog);
+        l.wait_for_answers();
+        l.set_view_rotation(1);
+        l.set_view_centre(Some([10, 12]));
+        l
+    }
+
+    /// An interactive tick that stops at a dialog or special panel goes back
+    /// to exactly the lot it started from with [`super::Rollback`], as it did
+    /// with a full world clone: the same step results, worlds field for field
+    /// (the counted-down objects' registry words included), partway worlds,
+    /// replay views, queued answers and responses and saves, through an
+    /// inline book, two dialogs and a lot picker in one tick, a camera moved
+    /// while a dialog waits, a save made while asking and restored, and the
+    /// ticks after.
+    #[test]
+    fn an_interactive_tick_goes_back_as_a_full_world_clone_did() {
+        for play in [false, true] {
+            for (dialogs, panels) in [(1, false), (2, false), (1, true), (2, true)] {
+                let mut full = rollback_fixture(dialogs, panels);
+                let mut kept = rollback_fixture(dialogs, panels);
+                let (mut waits, mut pickers) = (0, 0);
+                for step in 0..12 {
+                    match step_both(&mut full, &mut kept, play, true) {
+                        Ok(_) => {}
+                        Err(StepError::Asking { .. }) => {
+                            waits += 1;
+                            // The camera moves while the dialog waits; the
+                            // replay must keep the frozen view.
+                            full.set_view_rotation(3);
+                            kept.set_view_rotation(3);
+                            if let Some(panel) = kept.asking_special_panel() {
+                                let response = match panel.shown.request {
+                                    crate::SpecialPanelRequest::MagicTownLotPicker { .. } => {
+                                        pickers += 1;
+                                        crate::SpecialPanelResponse::Lot(Some(93))
+                                    }
+                                    _ => crate::SpecialPanelResponse::Dismissed,
+                                };
+                                assert_eq!(
+                                    full.answer_special_panel(response.clone()),
+                                    kept.answer_special_panel(response)
+                                );
+                            } else {
+                                assert_eq!(full.answer(2), kept.answer(2));
+                            }
+                            if waits == 1 {
+                                // Save while asking, restore into fresh lots.
+                                let bytes = kept.save().unwrap().encode();
+                                assert_eq!(bytes, full.save().unwrap().encode());
+                                full = rollback_fixture(dialogs, panels);
+                                kept = rollback_fixture(dialogs, panels);
+                                for lot in [&mut full, &mut kept] {
+                                    lot.restore(super::save::Saved::decode(&bytes).unwrap())
+                                        .unwrap();
+                                }
+                            }
+                        }
+                        Err(error) => panic!("step {step} (play={play}): {error}"),
+                    }
+                }
+                let expected = dialogs + if panels { 2 } else { 0 };
+                assert_eq!(
+                    waits, expected,
+                    "play={play} dialogs={dialogs} panels={panels}"
+                );
+                // The sleepers were counted down once per tick run, not per
+                // replay.
+                let ran = i16::try_from(kept.ticks()).unwrap();
+                assert_eq!(ran, 12 - i16::try_from(expected).unwrap());
+                assert_eq!(
+                    pickers,
+                    usize::from(panels),
+                    "play={play} dialogs={dialogs}"
+                );
+                assert_eq!(kept.world.objects[&4].countdown(), Some(900 - ran));
+                assert_eq!(kept.world.objects[&130].countdown(), Some(800 - ran));
+            }
+        }
+    }
+
+    /// [`super::Rollback`] notes a counted-down object's old registry word
+    /// only while the snapshot still shares the object, and putting the words
+    /// back newest first leaves the snapshot's objects as the tick found them.
+    #[test]
+    fn a_rollback_puts_back_the_registry_words_of_the_objects_it_counted_down() {
+        let mut world = World::empty();
+        for (id, countdown) in [(1, 5), (2, 7), (5000, 9)] {
+            world.objects.insert(id, sleeper(id, countdown));
+        }
+        let before = format!("{:?}", world.objects);
+        let mut snapshot = world.clone();
+        let mut rollback = super::Rollback::take(&mut snapshot);
+        assert!(snapshot.objects.is_empty());
+        // Object 1 twice (shared both times), object 2 after a copy, and an
+        // overflow object.
+        rollback.count_down(&mut world, 1, 5);
+        rollback.count_down(&mut world, 1, 4);
+        world.objects.get_mut(&2).unwrap().temps[0] = 99;
+        rollback.count_down(&mut world, 2, 7);
+        rollback.count_down(&mut world, 5000, 9);
+        assert_eq!(
+            rollback.registry_words,
+            [(1, Some((1 << 16) | 5)), (1, Some((1 << 16) | 4))]
+        );
+        assert_eq!(world.objects[&1].countdown(), Some(3));
+        assert_eq!(world.objects[&2].countdown(), Some(6));
+        assert_eq!(world.objects[&5000].countdown(), Some(8));
+        rollback.restore(&mut snapshot);
+        assert_eq!(format!("{:?}", snapshot.objects), before);
+        assert_eq!(snapshot.hash(), {
+            let mut fresh = World::empty();
+            for (id, countdown) in [(1, 5), (2, 7), (5000, 9)] {
+                fresh.objects.insert(id, sleeper(id, countdown));
+            }
+            fresh.hash()
+        });
+    }
+
+    /// An object counted down, then deleted and its ID taken by a new object
+    /// within the tick: the rollback gives the snapshot the old object as
+    /// the tick found it, and leaves the partway world the new one.
+    #[test]
+    fn a_rollback_puts_back_an_object_whose_id_was_reused_in_the_tick() {
+        let mut world = World::empty();
+        for (id, countdown) in [(1, 5), (2, 7)] {
+            world.objects.insert(id, sleeper(id, countdown));
+        }
+        let before = format!("{:?}", world.objects);
+        let mut snapshot = world.clone();
+        let mut rollback = super::Rollback::take(&mut snapshot);
+        rollback.count_down(&mut world, 1, 5);
+        rollback.count_down(&mut world, 1, 4);
+        world.objects.remove(&1);
+        let mut replacement = sleeper(1, 50);
+        replacement.temps[0] = 77;
+        world.objects.insert(1, replacement);
+        // The new object is not the snapshot's: counted down, it is not noted.
+        rollback.count_down(&mut world, 1, 50);
+        assert_eq!(rollback.registry_words.len(), 2);
+        let partway = format!("{:?}", world.objects);
+        rollback.restore(&mut snapshot);
+        assert_eq!(format!("{:?}", snapshot.objects), before);
+        assert_eq!(snapshot.objects[&1].countdown(), Some(5));
+        assert_eq!(snapshot.objects[&1].temps[0], 1);
+        assert_eq!(format!("{:?}", world.objects), partway);
+        assert_eq!(world.objects[&1].countdown(), Some(49));
+        assert_eq!(world.objects[&1].temps[0], 77);
+    }
+
+    /// The real lots: lot 5 and the busy community lot played
+    /// interactively, every tick checked against a full-clone snapshot.
+    /// Needs `SIMS_INSTALL`.
+    #[test]
+    fn real_lots_step_interactively_as_with_a_full_world_clone() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(std::path::PathBuf::from) else {
+            eprintln!("SIMS_INSTALL not set; skipping");
+            return;
+        };
+        for (file, view, play, ticks) in [
+            ("UserData/Houses/House05.iff", Some([32, 32]), false, 1300),
+            ("UserData/Houses/House05.iff", Some([32, 32]), true, 3000),
+            ("UserData/Houses/House21.iff", None, true, 600),
+        ] {
+            let house = root.join(file);
+            let load = || {
+                let mut lot = Lot::load_viewed(&root, &house, &[], Frames::default(), view)
+                    .unwrap_or_else(|e| panic!("{file}: {e}"));
+                lot.wait_for_answers();
+                lot
+            };
+            let (mut full, mut kept) = (load(), load());
+            let mut waits = 0;
+            while kept.ticks() < ticks {
+                // Field for field now and then, by hash and save digest
+                // otherwise.
+                let deep = kept.ticks() % 1000 == 0;
+                match step_both(&mut full, &mut kept, play, deep) {
+                    Ok(_) => {}
+                    Err(StepError::Asking { .. }) => {
+                        waits += 1;
+                        assert_eq!(
+                            lot_state(&full, true),
+                            lot_state(&kept, true),
+                            "{file} waiting"
+                        );
+                        if let Some(asking) = kept.asking() {
+                            let choice = *asking.shown.answers.last().unwrap_or(&2);
+                            assert_eq!(full.answer(choice), kept.answer(choice));
+                        } else {
+                            use crate::{SpecialPanelRequest as Request, SpecialPanelResponse};
+                            let request = &kept.asking_special_panel().unwrap().shown.request;
+                            let response = match request {
+                                Request::CallNeighbor { .. } => {
+                                    SpecialPanelResponse::Neighbor(None)
+                                }
+                                Request::DowntownLotPicker
+                                | Request::VacationLotPicker { .. }
+                                | Request::OldTownLotPicker { .. }
+                                | Request::StudioTownLotPicker { .. }
+                                | Request::MagicTownLotPicker { .. } => {
+                                    SpecialPanelResponse::Lot(None)
+                                }
+                                Request::WardrobeShop { .. }
+                                | Request::CharmTransform { .. }
+                                | Request::PetPicker { .. } => SpecialPanelResponse::Selection {
+                                    accepted: false,
+                                    index: 0,
+                                },
+                                Request::SpellBook { .. } | Request::CookBook { .. } => {
+                                    SpecialPanelResponse::Dismissed
+                                }
+                            };
+                            assert_eq!(
+                                full.answer_special_panel(response.clone()),
+                                kept.answer_special_panel(response)
+                            );
+                        }
+                    }
+                    Err(error) => panic!("{file} at tick {}: {error}", kept.ticks()),
+                }
+            }
+            eprintln!("{file} (play={play}): {ticks} ticks, {waits} waits agree");
+        }
+    }
+
     #[test]
     fn a_dialog_tick_replays_with_its_frozen_view_centre_across_save_and_restore() {
         use sims_content::{Profile, Skeleton};
@@ -5077,10 +5956,10 @@ mod tests {
         lamp_lib.behaviors.insert(4096, lamp_bhav);
 
         let make_person_lib = |guid: u32| {
-            let mut lib = crate::Library {
+            let mut lib = crate::Library::from(crate::LibraryData {
                 writable: true,
                 ..Default::default()
-            };
+            });
             lib.definitions.insert(128, person_def(guid));
             lib.definition_order.push(128);
             lib.behaviors.insert(4096, person_init.clone());
@@ -5789,7 +6668,7 @@ mod tests {
         let before_phase_2 = lot.world.animators[&2].foreground.as_ref().unwrap().phase;
 
         // First refresh at level 1 (`0x4b1bda` on Live Mode pause): advances +50 ms to clock 550.
-        let first = lot.refresh_visible_people(1).unwrap();
+        let first = lot.refresh_visible_people_at_level(1).unwrap();
         assert_eq!(first.refreshed, 2);
         assert!(first.sounds.is_empty());
         for refreshed_id in [1u16, 5] {
@@ -5814,7 +6693,7 @@ mod tests {
         // elapsed == 0 keeps phase unchanged and sets `previous == current` so
         // `Layer::interpolate()` becomes `true`.
         let phase_after_first = lot.world.animators[&1].foreground.as_ref().unwrap().phase;
-        let second = lot.refresh_visible_people(1).unwrap();
+        let second = lot.refresh_visible_people_at_level(1).unwrap();
         assert_eq!(second.refreshed, 2);
         assert!(second.sounds.is_empty());
         let fg1 = lot.world.animators[&1].foreground.as_ref().unwrap();
@@ -5824,7 +6703,116 @@ mod tests {
         assert!(fg1.interpolate());
 
         // `level == i8::MAX` must not overflow `level + 1`.
-        let max_level = lot.refresh_visible_people(i8::MAX).unwrap();
+        let max_level = lot.refresh_visible_people_at_level(i8::MAX).unwrap();
         assert_eq!(max_level.refreshed, 4);
+    }
+
+    #[test]
+    fn refresh_visible_people_and_rotate_view_refresh_visible_animators() {
+        use sims_formats::saved_objects::{Interaction, Person, Slot};
+        use sims_sim::Object;
+        use sims_sim::animator::LOADED;
+
+        let interaction = Interaction {
+            join: 0,
+            uid: 0,
+            caller: 0,
+            target: 0,
+            icon: 0,
+            table_index: 0,
+            args: [0; 4],
+            priority: 0,
+            action: 0,
+            attenuation: 0.0,
+            flags: 0,
+        };
+        let make_person = |id: u16, pos: [i32; 3]| Object {
+            id,
+            guid: 0x2222,
+            footprint: [0; 4],
+            position: pos,
+            unknown_short: 0,
+            attributes: Vec::new(),
+            temps: vec![0; 8],
+            data: vec![0; 72],
+            obsolete_word: 0,
+            stack_capacity_bytes: 0,
+            stack: Vec::new(),
+            relationship_flag: -1,
+            relationships: Vec::new(),
+            slots: vec![
+                Slot {
+                    unknown: 0,
+                    object: 0,
+                },
+                Slot {
+                    unknown: 0,
+                    object: 0,
+                },
+            ],
+            dynamic_sprites: Vec::new(),
+            multipart: None,
+            portal: None,
+            person: Some(Person {
+                animation_events: 0,
+                engaged: 0,
+                appearance: Default::default(),
+                accessories: Vec::new(),
+                animations: Default::default(),
+                routing_state: 0,
+                floats: [0.0; 9],
+                previous_motives: [0.0; 16],
+                motives: [0.0; 16],
+                data: vec![0; 256],
+                routing_frames: 0,
+                active: interaction.clone(),
+                last: interaction.clone(),
+                queue: Vec::new(),
+                object_uses: Vec::new(),
+                motive_deltas: Vec::new(),
+            }),
+            registry_word: None,
+            last_result: false,
+            removal_skips_resets: false,
+            selected: id == 1,
+        };
+        let mut world = World::empty();
+        world.size = 8;
+        world.ticks = 100;
+        world.objects.insert(1, make_person(1, [40, 40, 1])); // visible on level 1
+        world.objects.insert(2, make_person(2, [-16, -16, 1])); // off-lot
+        // Upper-floor (z == 2, level == 1) visibility tests word 40 (0x4b1c64,
+        // offset 0x5dc), NOT word 30.
+        let mut upper_word30 = make_person(3, [40, 40, 2]);
+        upper_word30.person.as_mut().unwrap().data[30] = 1;
+        let mut upper_word40 = make_person(4, [40, 40, 2]);
+        upper_word40.person.as_mut().unwrap().data[40] = 1;
+        world.objects.insert(3, upper_word30);
+        world.objects.insert(4, upper_word40);
+        world.people = vec![1, 2, 3, 4];
+        for id in 1..=4 {
+            world.animators.insert(id, LOADED);
+        }
+        let mut lot = lot(world, true, Frames::parse("none").unwrap());
+
+        // refresh_visible_people refreshes visible person 1 and upper-floor
+        // word-40 person 4, while skipping off-lot 2 and word-30-only person 3.
+        assert_eq!(lot.refresh_visible_people(), Ok(()));
+        assert_eq!(lot.world.animators[&1].clock, LOADED.clock_at(100));
+        assert_eq!(lot.world.animators[&2].clock, 0);
+        assert_eq!(lot.world.animators[&3].clock, 0);
+        assert_eq!(lot.world.animators[&4].clock, LOADED.clock_at(100));
+
+        // rotate_view with unchanged rotation is a no-op; changing rotation refreshes.
+        lot.world.ticks = 300;
+        assert_eq!(lot.rotate_view(0), Ok(false));
+        assert_eq!(lot.world.animators[&1].clock, LOADED.clock_at(100));
+        assert_eq!(lot.world.animators[&4].clock, LOADED.clock_at(100));
+        assert_eq!(lot.rotate_view(1), Ok(true));
+        assert_eq!(lot.view_rotation(), 1);
+        assert_eq!(lot.world.animators[&1].clock, LOADED.clock_at(300));
+        assert_eq!(lot.world.animators[&2].clock, 0);
+        assert_eq!(lot.world.animators[&3].clock, 0);
+        assert_eq!(lot.world.animators[&4].clock, LOADED.clock_at(300));
     }
 }

@@ -59,7 +59,7 @@ fn expect_err(src: &str, needle: &str) {
 /// `extra` added to its `#[bhav(..)]`.
 fn three_nodes(extra: &str) -> String {
     format!(
-        "    #[bhav(id = 4200, kind = 4{extra})]\n    fn pick() {{\n        raw {{\n            @n0:\n            expr(my.attr[0] := 1) -> true: true, false: error;\n            @n1:\n            expr(my.attr[0] := 2) -> true: true, false: error;\n            @n2:\n            expr(my.attr[0] := 3) -> true: true, false: error;\n        }}\n    }}"
+        "    #[bhav(id = 4200, kind = 4{extra})]\n    fn pick(&mut self) {{\n        raw {{\n            @n0:\n            expr(my.attr[0] := 1) -> true: true, false: error;\n            @n1:\n            expr(my.attr[0] := 2) -> true: true, false: error;\n            @n2:\n            expr(my.attr[0] := 3) -> true: true, false: error;\n        }}\n    }}"
     )
 }
 
@@ -90,10 +90,10 @@ mod air {
     #[test]
     fn the_flagged_tree_is_the_plain_tree_less_its_last_node() {
         let bodies = [
-            "fn f() { raw { @top: expr(my.attr[1] := 1) -> true: @next, false: error; @next: expr(my.attr[0] := 2) -> true: true, false: @top; } }",
-            "fn f(sim: Sim, other: ObjectId) { other.attr[0] = 4; raw { @a: expr(my.attr[0] := 1) -> true: true, false: error; } }",
-            "fn f() { self.n = 4; if self.m == 1 { self.n = 5; } raw { @a: expr(my.attr[1] := 3) -> true: false, false: error; } }",
-            "fn f(k: i16) { self.n = k; raw { @a: expr(my.attr[0] := 1) -> true: @b, false: @b; @b: expr(my.attr[1] := 2) -> true: true, false: true; } }",
+            "fn f(&mut self) { raw { @top: expr(my.attr[1] := 1) -> true: @next, false: error; @next: expr(my.attr[0] := 2) -> true: true, false: @top; } }",
+            "fn f(&mut self, sim: Sim, other: ObjectId) { other.attr[0] = 4; raw { @a: expr(my.attr[0] := 1) -> true: true, false: error; } }",
+            "fn f(&mut self) { self.n = 4; if self.m == 1 { self.n = 5; } raw { @a: expr(my.attr[1] := 3) -> true: false, false: error; } }",
+            "fn f(&mut self, k: i16) { self.n = k; raw { @a: expr(my.attr[0] := 1) -> true: @b, false: @b; @b: expr(my.attr[1] := 2) -> true: true, false: true; } }",
         ];
         for body in bodies {
             let plain = nodes(
@@ -120,12 +120,12 @@ mod air {
     #[test]
     fn a_body_that_always_returns_is_unchanged() {
         for body in [
-            "fn f() { if self.m == 1 { self.n = 1; return false; } self.n = 2; return true; }",
-            "fn f() { defer { self.m = 1; } self.n = 2; return true; }",
+            "fn f(&mut self) { if self.m == 1 { self.n = 1; return false; } self.n = 2; return true; }",
+            "fn f(&mut self) { defer { self.m = 1; } self.n = 2; return true; }",
             // The passes fold these to a body that always returns and drop the `return true;`
             // v2 adds (or leave it with no node of its own): the flag goes nowhere.
-            "fn f() { if true { self.n = 3; return false; } }",
-            "fn f() { while 1 == 1 { self.n = 3; return false; } }",
+            "fn f(&mut self) { if true { self.n = 3; return false; } }",
+            "fn f(&mut self) { while 1 == 1 { self.n = 3; return false; } }",
         ] {
             assert_eq!(
                 nodes(
@@ -186,7 +186,7 @@ mod refusals {
         for header in ["id = 4200", "id = 4200, kind = 2"] {
             expect_err(
                 &object(&format!(
-                    "    #[bhav({header}, no_trailing_return)] fn f() {{ self.n = 1; }}"
+                    "    #[bhav({header}, no_trailing_return)] fn f(&mut self) {{ self.n = 1; }}"
                 )),
                 "only an indexed tree ('kind = 4') takes it",
             );
@@ -194,7 +194,7 @@ mod refusals {
         // An inline helper has no header to take it.
         expect_err(
             &object(
-                "    #[frame(kind = 4, no_trailing_return)] fn f() { self.n = 1; }\n    #[bhav(id = 4201)] fn g() { f(); }",
+                "    #[frame(kind = 4, no_trailing_return)] fn f(&mut self) { self.n = 1; }\n    #[bhav(id = 4201)] fn g(&mut self) { self.f(); }",
             ),
             "'#[frame]' describes a BHAV chunk",
         );
@@ -203,11 +203,13 @@ mod refusals {
     #[test]
     fn an_empty_tree_or_body_is_refused() {
         expect_err(
-            &object("    #[bhav(id = 4200, kind = 4, empty, no_trailing_return)] fn f() {}"),
+            &object(
+                "    #[bhav(id = 4200, kind = 4, empty, no_trailing_return)] fn f(&mut self) {}",
+            ),
             "an 'empty' tree has no nodes to end",
         );
         expect_err(
-            &object("    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f() {}"),
+            &object("    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f(&mut self) {}"),
             "its body has no nodes",
         );
     }
@@ -219,10 +221,10 @@ mod refusals {
     fn anything_that_reaches_the_left_out_node_is_refused() {
         const RUNS_ON: &str = "can run on into the final 'return true;'";
         for body in [
-            "fn f() { self.n = 4; }",
-            "fn f() { self.n = 4; if self.m == 1 { return false; } }",
-            "fn f() { defer { self.m = 1; } self.n = 2; }",
-            "fn f() { raw { @a: expr(my.attr[0] := 1); } }",
+            "fn f(&mut self) { self.n = 4; }",
+            "fn f(&mut self) { self.n = 4; if self.m == 1 { return false; } }",
+            "fn f(&mut self) { defer { self.m = 1; } self.n = 2; }",
+            "fn f(&mut self) { raw { @a: expr(my.attr[0] := 1); } }",
         ] {
             expect_err(
                 &object(&format!(
@@ -233,8 +235,8 @@ mod refusals {
         }
         // A body with no node of its own.
         for body in [
-            "fn f() { if false { self.n = 1; } }",
-            "fn f() { let x: i16; }",
+            "fn f(&mut self) { if false { self.n = 1; } }",
+            "fn f(&mut self) { let x: i16; }",
         ] {
             expect_err(
                 &object(&format!(
@@ -247,7 +249,7 @@ mod refusals {
         for target in ["raw(0x01)", "@end"] {
             expect_err(
                 &object(&format!(
-                    "    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f() {{ raw {{ @a: expr(my.attr[0] := 1) -> true: {target}, false: error; @end: }} }}"
+                    "    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f(&mut self) {{ raw {{ @a: expr(my.attr[0] := 1) -> true: {target}, false: error; @end: }} }}"
                 )),
                 "node 0 branches to node 1, the final 'return true;' it leaves out",
             );
@@ -260,22 +262,21 @@ mod refusals {
     fn an_inline_call_to_a_wide_callee_is_refused() {
         expect_err(
             &object(
-                "    #[bhav(id = 4201, args = 5)] fn wide() { raw { my.attr[0] := param[4]; } }\n    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f() { raw { call 4201(0) -> true: true, false: false; } }",
+                "    #[bhav(id = 4201, args = 5)] fn wide(&mut self) { raw { my.attr[0] := param[4]; } }\n    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f(&mut self) { raw { call 4201(0) -> true: true, false: false; } }",
             ),
             "'no_trailing_return' leaves out",
         );
         // A narrow callee reads nothing past the call.
-        let narrow =
-            "    #[bhav(id = 4201, args = 1)] fn narrow() { raw { my.attr[0] := param[0]; } }";
+        let narrow = "    #[bhav(id = 4201, args = 1)] fn narrow(&mut self) { raw { my.attr[0] := param[0]; } }";
         let plain = nodes(
             &object(&format!(
-                "{narrow}\n    #[bhav(id = 4200, kind = 4)] fn f() {{ raw {{ call 4201(0) -> true: true, false: false; }} }}"
+                "{narrow}\n    #[bhav(id = 4200, kind = 4)] fn f(&mut self) {{ raw {{ call 4201(0) -> true: true, false: false; }} }}"
             )),
             4200,
         );
         let bare = nodes(
             &object(&format!(
-                "{narrow}\n    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f() {{ raw {{ call 4201(0) -> true: true, false: false; }} }}"
+                "{narrow}\n    #[bhav(id = 4200, kind = 4, no_trailing_return)] fn f(&mut self) {{ raw {{ call 4201(0) -> true: true, false: false; }} }}"
             )),
             4200,
         );
@@ -285,7 +286,9 @@ mod refusals {
     #[test]
     fn a_lifecycle_tree_is_refused() {
         expect_err(
-            &object("    #[frame(kind = 4, no_trailing_return)]\n    main { self.n = 1; }"),
+            &object(
+                "    impl Object {\n        #[frame(kind = 4, no_trailing_return)]\n        fn run(&mut self) { self.n = 1; }\n    }",
+            ),
             "'no_trailing_return' is only allowed on a standalone '#[bhav] fn'",
         );
     }
@@ -294,13 +297,13 @@ mod refusals {
     fn a_duplicate_or_a_value_is_refused() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200, kind = 4, no_trailing_return, no_trailing_return)] fn f() { self.n = 1; }",
+                "    #[bhav(id = 4200, kind = 4, no_trailing_return, no_trailing_return)] fn f(&mut self) { self.n = 1; }",
             ),
             "duplicate header field 'no_trailing_return'",
         );
         expect_err(
             &object(
-                "    #[bhav(id = 4200, kind = 4, no_trailing_return = 1)] fn f() { self.n = 1; }",
+                "    #[bhav(id = 4200, kind = 4, no_trailing_return = 1)] fn f(&mut self) { self.n = 1; }",
             ),
             "'no_trailing_return' takes no value",
         );
@@ -376,7 +379,7 @@ mod vm {
     #[test]
     fn a_call_through_temps_enters_at_temp_0() {
         let src = object(&format!(
-            "{}\n    #[bhav(id = 4201)] fn caller(k: i16) {{ temp[0] = k; pick(temps); self.m = 9; }}",
+            "{}\n    #[bhav(id = 4201)] fn caller(&mut self, k: i16) {{ temp[0] = k; self.pick(temps); self.m = 9; }}",
             three_nodes(", no_trailing_return")
         ));
         let cases: String = [(0, 1), (1, 2), (2, 3), (7, 3)]

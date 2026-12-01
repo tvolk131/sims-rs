@@ -17,7 +17,7 @@ object "Open Ceramic Basin" {
 
     const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
-    fn wash_hands(sim: Sim) {
+    fn wash_hands(&self, sim: Sim) {
         sim.motive.hygiene += hygiene_gain;
         play_sound(flush);
     }
@@ -26,11 +26,11 @@ object "Open Ceramic Basin" {
         autonomy: 70,
         attenuation: 0.025,
         advertises: [bladder +80, hygiene +25],
-        guard(sim) => sim.motive.bladder < max_bladder,
-        run(sim) {
+        guard(&self, sim) => sim.motive.bladder < max_bladder,
+        run(&mut self, sim) {
             self.uses += 1;
             sim.motive.bladder = 100;
-            wash_hands(sim);
+            self.wash_hands(sim);
         }
     }
 }

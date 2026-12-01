@@ -67,16 +67,7 @@ fn a_tree_showing_a_string_v2_cannot_write_keeps_its_idioms() {
     // and its check says why it is not proven as a whole. Before v2.7 it went raw, and
     // was no more proven there.
     let iff = build(
-        "object \"V2.7 Lift String Gap\" {
-    guid: 0x7E00_0271;
-    state n: i16;
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        if self.n > 2 {
-            show_string(table: 300, index: 1);
-        }
-        self.n = 1;
-    }
-}",
+        "object \"V2.7 Lift String Gap\" {\n    guid: 0x7E00_0271;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            show_string(table: 300, index: 1);\n        }\n        self.n = 1;\n    }\n}",
     );
     let table = StringTableChunk::new(
         *b"STR#",
@@ -115,17 +106,7 @@ fn a_tree_playing_a_sound_v2_cannot_name_keeps_its_idioms() {
     // The FWAV's event name is a path, which `fwav(N, wav: ..)` does not spell, so the
     // rebuilt object plays another event.
     let iff = build(
-        "object \"V2.7 Lift Sound Gap\" {
-    guid: 0x7E00_0272;
-    state n: i16;
-    const chime: Sound = Sound::fwav(0, wav: \"fable_chime\");
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        if self.n > 2 {
-            play_sound(chime);
-        }
-        self.n = 1;
-    }
-}",
+        "object \"V2.7 Lift Sound Gap\" {\n    guid: 0x7E00_0272;\n    state n: i16;\n    const chime: Sound = Sound::fwav(0, wav: \"fable_chime\");\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        if self.n > 2 {\n            play_sound(chime);\n        }\n        self.n = 1;\n    }\n}",
     );
     let iff = rewrite(
         &iff,
@@ -151,17 +132,7 @@ fn a_loop_whose_body_reads_its_cursor_through_a_local_field_is_not_a_for_loop() 
     // relationship would read local 1, which nothing writes. Before v2.7 the lift wrote
     // the `for`, the checker found the paths apart, and the tree went raw.
     let iff = build(
-        "object \"V2.7 Lift Cursor Field\" {
-    guid: 0x7E00_0273;
-    #[bhav(id = 4200, locals = 2)] fn t(sim: Sim) {
-        raw {
-            local[1] := 0;
-            while set_to_next(1, guid: 0x00000000, dest: local[1]) {
-                relationship(column: 0, dir: 3, flags: 4, value: 0, local: 1);
-            }
-        }
-    }
-}",
+        "object \"V2.7 Lift Cursor Field\" {\n    guid: 0x7E00_0273;\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {\n                relationship(column: 0, dir: 3, flags: 4, value: 0, local: 1);\n            }\n        }\n    }\n}",
     );
     let report = lift(&iff);
     let (style, check) = tree(&report, 4200);
@@ -210,22 +181,7 @@ fn a_kept_save_is_not_taken_by_the_first_loop_when_a_later_one_restores_from_it(
     // `a_kept_save_is_its_own_statement_when_loops_share_it` covers the save once it is
     // kept (Sol review round 1).
     let text = lift_proven_both(
-        "object \"V2.7 Lift Shared Save\" {
-    guid: 0x7E00_0276;
-    #[bhav(id = 4201)] fn h(sim: Sim) {
-        temp[3] = 1;
-    }
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        for p in lot.sims() {
-            h(sim);
-        }
-        temp[1] = stack_obj;
-        for p in lot.sims() {
-            p.data[1] = 1;
-        }
-        temp[0] = stack_obj;
-    }
-}",
+        "object \"V2.7 Lift Shared Save\" {\n    guid: 0x7E00_0276;\n    #[bhav(id = 4201)] fn h(&mut self, sim: Sim) {\n        temp[3] = 1;\n    }\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}",
     );
     assert_eq!(text.matches("in lot.sims()").count(), 2, "{text}");
 }
@@ -245,17 +201,7 @@ fn a_loop_whose_body_reads_its_cursor_through_flag_selected_locals_is_not_a_for_
         ),
     ] {
         let text = lift_proven_both(&format!(
-            "object \"V2.7 Lift Cursor Flags {n}\" {{
-    guid: 0x7E00_{n:04X};
-    #[bhav(id = 4200, locals = 2)] fn t(sim: Sim) {{
-        raw {{
-            local[1] := 0;
-            while set_to_next(1, guid: 0x00000000, dest: local[1]) {{
-                {read}
-            }}
-        }}
-    }}
-}}"
+            "object \"V2.7 Lift Cursor Flags {n}\" {{\n    guid: 0x7E00_{n:04X};\n    #[bhav(id = 4200, locals = 2)] fn t(&mut self, sim: Sim) {{\n        raw {{\n            local[1] := 0;\n            while set_to_next(1, guid: 0x00000000, dest: local[1]) {{\n                {read}\n            }}\n        }}\n    }}\n}}"
         ));
         assert!(!text.contains("lot.sims()"), "{text}");
     }
@@ -297,16 +243,7 @@ fn a_local_field_the_mode_does_not_read_leaves_the_loop_a_for() {
         ),
     ] {
         let text = lift_proven_both(&format!(
-            "object \"V2.7 Lift Unread Field {n}\" {{
-    guid: 0x7E00_{n:04X};
-    #[bhav(id = 4200, locals = {locals})] fn t(sim: Sim) {{
-        raw {{
-            local[0] := stack_obj;
-            {body}
-            stack_obj := local[0];
-        }}
-    }}
-}}"
+            "object \"V2.7 Lift Unread Field {n}\" {{\n    guid: 0x7E00_{n:04X};\n    #[bhav(id = 4200, locals = {locals})] fn t(&mut self, sim: Sim) {{\n        raw {{\n            local[0] := stack_obj;\n            {body}\n            stack_obj := local[0];\n        }}\n    }}\n}}"
         ));
         assert_eq!(text.contains("lot.sims()"), locals == 2, "{text}");
         assert!(text.contains(&format!("locals = {locals},")), "{text}");

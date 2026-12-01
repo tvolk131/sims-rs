@@ -584,7 +584,9 @@ impl<'a> TreeLowerer<'a> {
                     && has_create_dest(args)
                     && !self.user_callable_named(callee, *span)?
                 {
-                    return Ok(Some(self.format_create_object(type_args, args, *span)?.0));
+                    let prim = self.format_create_object(type_args, args, *span)?.0;
+                    self.cursor_moved_here = true;
+                    return Ok(Some(prim));
                 }
                 if !type_args.is_empty() {
                     return Ok(None);
@@ -640,9 +642,10 @@ impl<'a> TreeLowerer<'a> {
                                 .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                                 .is_none() =>
                         {
-                            return Ok(Some(
-                                self.parse_find_best_object(&[], args, *span)?.prim_air,
-                            ));
+                            let prim = self.parse_find_best_object(&[], args, *span)?.prim_air;
+                            self.cursor_moved_here = true;
+                            self.stack_obj_may_be_self = true;
+                            return Ok(Some(prim));
                         }
                         _ => {}
                     }
@@ -660,6 +663,7 @@ impl<'a> TreeLowerer<'a> {
                                 args,
                                 *span,
                                 InlineCallMode::TailCondition,
+                                false,
                             )?
                             .expect("tail bool helpers return a condition");
                         return Ok(Some(text));
@@ -719,6 +723,78 @@ impl<'a> TreeLowerer<'a> {
                 Ok(Some(self.lower_bitflag_predicate(
                     receiver, method, args, *span, false,
                 )?))
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
+                if let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *span)? {
+                    return match sig.ret {
+                        ResolvedReturnAbi::Bool
+                        | ResolvedReturnAbi::Result
+                        | ResolvedReturnAbi::OptionValue { .. } => {
+                            let call = self.prepare_callable_call(&sig, args, *span)?;
+                            if let Some(saved) = self.begin_self_cursor_call(&sig, wrap, *span)? {
+                                let tmp = self.fresh("call");
+                                self.line(format!("let {tmp} = 0;"));
+                                self.line(format!("if {call} {{"));
+                                self.em.indent();
+                                self.emit_store(&tmp, ":=", "1");
+                                self.em.dedent();
+                                self.line("}".to_owned());
+                                self.stack_op(mir::StackObjOp::Set(&saved));
+                                Ok(Some(format!("{tmp} != 0")))
+                            } else {
+                                Ok(Some(call))
+                            }
+                        }
+                        _ => Err(Error::at(
+                            *span,
+                            format!(
+                                "{} cannot be used as a condition (only '-> bool', '-> Result' and '-> Option<T>' calls can)",
+                                sig.display
+                            ),
+                        )),
+                    };
+                }
+                if self.is_self_receiver_expr(receiver)
+                    && let Some((fn_mod, fn_decl, is_local)) =
+                        self.env
+                            .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    if self.helper_returns_condition(&fn_mod, &fn_decl, is_local)
+                        && self.has_single_inline_tail_return(&fn_decl)
+                    {
+                        let (text, _) = self
+                            .inline_helper_call_mode(
+                                &fn_mod,
+                                &fn_decl,
+                                is_local,
+                                args,
+                                *span,
+                                InlineCallMode::TailCondition,
+                                true,
+                            )?
+                            .expect("tail bool helpers return a condition");
+                        return Ok(Some(text));
+                    }
+                    return Ok(None);
+                }
+                let (val, ty) = self.lower_value_expr(expr)?;
+                if ty != ValueType::Bool {
+                    return Err(Error::at(
+                        expr.span(),
+                        "expected boolean condition (use an explicit comparison like 'x != 0')",
+                    ));
+                }
+                Ok(Some(format!("{val} != 0")))
             }
             _ => {
                 let (val, ty) = self.lower_value_expr(expr)?;
@@ -850,6 +926,24 @@ impl<'a> TreeLowerer<'a> {
                     receiver, method, args, *span, true,
                 )?))
             }
+            V2Expr::MethodCall {
+                receiver,
+                method,
+                type_args,
+                ..
+            } if type_args.is_empty()
+                && !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
+                if let Some(pos) = self.try_lower_simple_air_cond(expr)? {
+                    if let Some(lhs) = pos.strip_suffix(" != 0") {
+                        return Ok(Some(format!("{lhs} == 0")));
+                    }
+                    return Ok(Some(format!("!{pos}")));
+                }
+                Ok(None)
+            }
             _ => {
                 let (val, ty) = self.lower_value_expr(expr)?;
                 if ty != ValueType::Bool {
@@ -945,6 +1039,55 @@ impl<'a> TreeLowerer<'a> {
                 }
                 self.emit_run_functional(receiver, args, *span, Some(dst_local))
             }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty()
+                && !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
+                if let Some(simple) = self.try_lower_simple_air_cond(expr)? {
+                    self.line(format!("if {simple} {{"));
+                    self.em.indent();
+                    self.emit_store(dst_local, ":=", "1");
+                    self.em.dedent();
+                    self.line("} else {".to_owned());
+                    self.em.indent();
+                    self.emit_store(dst_local, ":=", "0");
+                    self.em.dedent();
+                    self.line("}".to_owned());
+                    return Ok(());
+                }
+                if let Some((fn_mod, fn_decl, is_local)) =
+                    self.env
+                        .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    let (rv, vty) = self
+                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, true)?
+                        .ok_or_else(|| {
+                            Error::at(
+                                *span,
+                                format!("void helper function '{method}' cannot be used as bool"),
+                            )
+                        })?;
+                    if vty != ValueType::Bool {
+                        let actual = self.env.display_value_type(&vty);
+                        return Err(Error::at(
+                            *span,
+                            format!(
+                                "helper function '{method}' returns '{actual}' and cannot be used directly as a bool condition (use an explicit comparison)"
+                            ),
+                        ));
+                    }
+                    self.emit_store(dst_local, ":=", &rv);
+                    return Ok(());
+                }
+                Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+            }
             V2Expr::Call {
                 span,
                 callee,
@@ -960,6 +1103,7 @@ impl<'a> TreeLowerer<'a> {
                     // `let Some(x) = create_object(...)`).
                     let (prim, _) = self.format_create_object(type_args, args, *span)?;
                     let saved = if has_create_dest(args) {
+                        self.cursor_moved_here = true;
                         None
                     } else {
                         let pre = self.fresh("pre_stack_obj");
@@ -1010,7 +1154,7 @@ impl<'a> TreeLowerer<'a> {
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                 {
                     let (rv, vty) = self
-                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span)?
+                        .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, false)?
                         .ok_or_else(|| {
                             Error::at(
                                 *span,
@@ -1331,7 +1475,11 @@ impl<'a> TreeLowerer<'a> {
         } else {
             (then_body, else_body)
         };
+        let before_stack_self = self.stack_obj_may_be_self;
+        let before_cursor_moved = self.cursor_moved_here;
         self.lower_branch(inner, result.as_deref_mut())?;
+        let after_inner_stack_self = self.stack_obj_may_be_self;
+        let after_inner_cursor_moved = self.cursor_moved_here;
         if looped {
             self.line("break;".to_owned());
         }
@@ -1340,10 +1488,19 @@ impl<'a> TreeLowerer<'a> {
             self.line("}".to_owned());
         }
         if looped {
+            self.stack_obj_may_be_self = before_stack_self;
+            self.cursor_moved_here = before_cursor_moved;
             self.lower_branch(outer, result)?;
+            let after_outer_stack_self = self.stack_obj_may_be_self;
+            let after_outer_cursor_moved = self.cursor_moved_here;
+            self.stack_obj_may_be_self = after_inner_stack_self || after_outer_stack_self;
+            self.cursor_moved_here = after_inner_cursor_moved || after_outer_cursor_moved;
             self.line("break;".to_owned());
             self.em.dedent();
             self.line("}".to_owned());
+        } else {
+            self.stack_obj_may_be_self = before_stack_self || after_inner_stack_self;
+            self.cursor_moved_here = before_cursor_moved || after_inner_cursor_moved;
         }
         Ok(true)
     }

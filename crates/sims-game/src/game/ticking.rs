@@ -304,7 +304,7 @@ impl Game {
             return false;
         }
         let level = self.view.camera.level.clamp(1, i8::MAX as i32) as i8;
-        let Ok(outcome) = self.lot.refresh_visible_people(level) else {
+        let Ok(outcome) = self.lot.refresh_visible_people_at_level(level) else {
             return false;
         };
         if outcome.refreshed == 0 {

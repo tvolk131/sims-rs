@@ -9,6 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+crc32fast = "1.5"
 libm.workspace = true
 rayon = "1.10"
 sims-content.workspace = true

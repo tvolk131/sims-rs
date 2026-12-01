@@ -295,12 +295,20 @@ impl<'a> TreeLowerer<'a> {
     /// [`Self::helper_may_write_frame_words`]).
     pub(super) fn expr_may_write_frame_words(&self, expr: &V2Expr, depth: usize) -> bool {
         let mut callees = Vec::new();
-        super::specialize::visit_expr(expr, &mut |e| {
-            if let V2Expr::Call { callee, .. } = e
-                && let V2Expr::Ident(_, name) = callee.as_ref()
-            {
-                callees.push(name.clone());
+        super::specialize::visit_expr(expr, &mut |e| match e {
+            V2Expr::Call { callee, .. } => {
+                if let V2Expr::Ident(_, name) = callee.as_ref() {
+                    callees.push(name.clone());
+                }
             }
+            V2Expr::MethodCall {
+                receiver, method, ..
+            } if matches!(receiver.as_ref(), V2Expr::Ident(_, r) if r == "self")
+                && !is_self_builtin_method(method) =>
+            {
+                callees.push(method.clone());
+            }
+            _ => {}
         });
         callees.iter().any(|name| {
             self.env
@@ -473,6 +481,8 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
             V2Type::ObjectId => {
+                let aliases_self = self.expr_may_alias_self(arg_expr);
+                let restores_self = self.expr_restores_self_cursor(arg_expr);
                 let (air, ty) = self.lower_value_expr(arg_expr)?;
                 let is_null_zero = matches!(arg_expr, V2Expr::Int(_, 0));
                 if !ty.is_object_handle() && !is_null_zero {
@@ -486,6 +496,12 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 let loc = arg_local(self, air);
+                if aliases_self {
+                    self.record_self_alias(&loc);
+                }
+                if restores_self {
+                    self.saved_self_locals.insert(loc.clone());
+                }
                 Binding::Local {
                     air_name: loc,
                     ty: ValueType::ObjectId,
@@ -515,6 +531,10 @@ impl<'a> TreeLowerer<'a> {
                         });
                     }
                 }
+                let aliases_self =
+                    expected.is_object_handle() && self.expr_may_alias_self(arg_expr);
+                let restores_self =
+                    expected.is_object_handle() && self.expr_restores_self_cursor(arg_expr);
                 let (air, ty) = self.lower_value_expr(arg_expr)?;
                 if !types_compatible_for_assign(&expected, &ty) {
                     return Err(Error::at(
@@ -528,6 +548,12 @@ impl<'a> TreeLowerer<'a> {
                     ));
                 }
                 let loc = arg_local(self, air);
+                if aliases_self {
+                    self.record_self_alias(&loc);
+                }
+                if restores_self {
+                    self.saved_self_locals.insert(loc.clone());
+                }
                 Binding::Local {
                     air_name: loc,
                     ty: expected,
@@ -650,9 +676,10 @@ impl<'a> TreeLowerer<'a> {
                 Binding::SimHandle
             }
             V2Type::Object => {
-                if let V2Expr::Ident(_, ident) = arg_expr
+                if let V2Expr::Ident(ispan, ident) = arg_expr
                     && self.is_self_ident(ident)
                 {
+                    self.check_self_readable(ident, *ispan)?;
                     Binding::SelfHandle
                 } else {
                     let (air, ty) = self.lower_value_expr(arg_expr)?;
@@ -666,8 +693,12 @@ impl<'a> TreeLowerer<'a> {
                             ),
                         ));
                     }
+                    let aliases_self = self.expr_may_alias_self(arg_expr);
                     let loc = self.fresh(&format!("obj_{}", param.name));
                     self.emit_let(&loc, &air);
+                    if aliases_self {
+                        self.self_alias_locals.insert(loc.clone());
+                    }
                     Binding::ForeignObject { air_name: loc }
                 }
             }
@@ -698,38 +729,60 @@ impl<'a> TreeLowerer<'a> {
         &self,
         expr: &'e V2Expr,
     ) -> Result<Option<InlineHelperCall<'e>>> {
-        let V2Expr::Call {
-            span,
-            callee,
-            type_args,
-            args,
-        } = expr
-        else {
-            return Ok(None);
-        };
-        let V2Expr::Ident(_, name) = callee.as_ref() else {
-            return Ok(None);
-        };
-        if !type_args.is_empty()
-            || self.resolve_callable(callee, *span)?.is_some()
-            || matches!(
-                name.as_str(),
-                "random"
-                    | "can_afford"
-                    | "debit_funds"
-                    | "credit_funds"
-                    | "dialog"
-                    | "route_to"
-                    | "snap"
-                    | "find_best_object"
-            )
-        {
-            return Ok(None);
+        match expr {
+            V2Expr::Call {
+                span,
+                callee,
+                type_args,
+                args,
+            } => {
+                let V2Expr::Ident(_, name) = callee.as_ref() else {
+                    return Ok(None);
+                };
+                if !type_args.is_empty()
+                    || self.resolve_callable(callee, *span)?.is_some()
+                    || matches!(
+                        name.as_str(),
+                        "random"
+                            | "can_afford"
+                            | "debit_funds"
+                            | "credit_funds"
+                            | "dialog"
+                            | "route_to"
+                            | "snap"
+                            | "find_best_object"
+                    )
+                {
+                    return Ok(None);
+                }
+                Ok(self
+                    .env
+                    .lookup_fn(&self.owner_module, name, self.in_object_scope)
+                    .map(|(module, decl, local)| {
+                        (module, decl, local, args.as_slice(), *span, false)
+                    }))
+            }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
+                if self.resolve_self_callable(method, *span)?.is_some()
+                    || is_self_builtin_method(method)
+                {
+                    return Ok(None);
+                }
+                Ok(self
+                    .env
+                    .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                    .map(|(module, decl, local)| {
+                        (module, decl, local, args.as_slice(), *span, true)
+                    }))
+            }
+            _ => Ok(None),
         }
-        Ok(self
-            .env
-            .lookup_fn(&self.owner_module, name, self.in_object_scope)
-            .map(|(module, decl, local)| (module, decl, local, args.as_slice(), *span)))
     }
 
     pub(super) fn try_lower_inline_into(
@@ -740,7 +793,7 @@ impl<'a> TreeLowerer<'a> {
         if self.enclosing_cancel_flag().is_some() {
             return Ok(None);
         }
-        let Some((module, decl, local, args, span)) = self.direct_helper(expr)? else {
+        let Some((module, decl, local, args, span, via_self)) = self.direct_helper(expr)? else {
             return Ok(None);
         };
         // Into mode stores the result in `dest` at the helper's `return`, before its defers
@@ -760,6 +813,7 @@ impl<'a> TreeLowerer<'a> {
                 args,
                 span,
                 InlineCallMode::Into(dest),
+                via_self,
             )?
             .map(|(_, ty)| ty))
     }
@@ -824,7 +878,7 @@ impl<'a> TreeLowerer<'a> {
             } => (inner.as_ref(), true),
             _ => (cond, false),
         };
-        let Some((module, decl, local, args, span)) = self.direct_helper(call)? else {
+        let Some((module, decl, local, args, span, via_self)) = self.direct_helper(call)? else {
             return Ok(false);
         };
         // A helper's cleanup (`defer`, `with lock`'s unlock) runs after its `return` routes the
@@ -851,8 +905,18 @@ impl<'a> TreeLowerer<'a> {
         self.em.set_text(prefix);
         let strings = self.env.dialog_strings.borrow().clone();
         let mut declarations = Vec::new();
+        let before_stack_self = trial.stack_obj_may_be_self;
+        let before_cursor_moved = trial.cursor_moved_here;
         let then_air = trial.capture_inline_arm(then_body, &mut declarations)?;
+        let after_then_stack_self = trial.stack_obj_may_be_self;
+        let after_then_cursor_moved = trial.cursor_moved_here;
+        trial.stack_obj_may_be_self = before_stack_self;
+        trial.cursor_moved_here = before_cursor_moved;
         let else_air = trial.capture_inline_arm(else_body, &mut declarations)?;
+        let after_else_stack_self = trial.stack_obj_may_be_self;
+        let after_else_cursor_moved = trial.cursor_moved_here;
+        trial.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
+        trial.cursor_moved_here = after_then_cursor_moved || after_else_cursor_moved;
         // Raw code keeps the single-copy lowering: copying it to each return site could push a
         // tree past the node limit its author counted with one copy.
         if trial.raw_blocks != self.raw_blocks {
@@ -877,6 +941,7 @@ impl<'a> TreeLowerer<'a> {
                 args,
                 span,
                 InlineCallMode::Branch(arms),
+                via_self,
             )?;
         }
         if trial.keep_layout || trial.pin_span.is_some() {
@@ -899,6 +964,7 @@ impl<'a> TreeLowerer<'a> {
         is_local_fn: bool,
         args: &[CallArg],
         call_span: Span,
+        via_self: bool,
     ) -> Result<Option<(String, ValueType)>> {
         self.inline_helper_call_mode(
             fn_mod,
@@ -907,6 +973,7 @@ impl<'a> TreeLowerer<'a> {
             args,
             call_span,
             InlineCallMode::Materialize,
+            via_self,
         )
     }
 
@@ -955,6 +1022,7 @@ impl<'a> TreeLowerer<'a> {
     /// Inlines a helper; with `TailCondition` (only for [`Self::has_single_inline_tail_return`]
     /// helpers) the prefix is emitted and the returned operand is the tail condition's `.air`
     /// text, to be used directly as the caller's branch condition.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn inline_helper_call_mode(
         &mut self,
         fn_mod: &str,
@@ -963,7 +1031,9 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
         call_span: Span,
         mode: InlineCallMode<'_>,
+        via_self: bool,
     ) -> Result<Option<(String, ValueType)>> {
+        self.check_receiver_call(&fn_decl.name, fn_decl.receiver, via_self, call_span)?;
         let fqn = format!(
             "{}::{fn_mod}::{}",
             if is_local_fn { "local" } else { "mod" },
@@ -1096,7 +1166,24 @@ impl<'a> TreeLowerer<'a> {
         if supplied.iter().any(|&s| !s) {
             let prev_vars = std::mem::replace(&mut self.var_scopes, vec![BTreeMap::new()]);
             let prev_in_obj = self.in_object_scope;
+            let prev_self_recv = self.self_receiver;
+            let prev_ro = self.readonly_self_context;
+            let prev_fn_label = if is_local_fn {
+                std::mem::replace(
+                    &mut self.current_fn_label,
+                    format!("method '{}'", fn_decl.name),
+                )
+            } else {
+                self.current_fn_label.clone()
+            };
             self.in_object_scope = is_local_fn;
+            self.self_receiver = if is_local_fn {
+                fn_decl.receiver
+            } else {
+                prev_self_recv
+            };
+            self.readonly_self_context =
+                prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
             let default_res = self.with_owner_module(fn_mod, |c| {
                 for (i, param) in fn_decl.params.iter().enumerate() {
                     if !supplied[i] {
@@ -1119,6 +1206,9 @@ impl<'a> TreeLowerer<'a> {
                 }
                 Ok(())
             });
+            self.self_receiver = prev_self_recv;
+            self.readonly_self_context = prev_ro;
+            self.current_fn_label = prev_fn_label;
             self.in_object_scope = prev_in_obj;
             self.var_scopes = prev_vars;
             if let Err(e) = default_res {
@@ -1174,7 +1264,24 @@ impl<'a> TreeLowerer<'a> {
             let prev_vars = std::mem::replace(&mut self.var_scopes, vec![bound_params]);
             let prev_active_fn = self.active_inline_fn.take();
             let prev_in_obj = self.in_object_scope;
+            let prev_self_recv = self.self_receiver;
+            let prev_ro = self.readonly_self_context;
+            let prev_fn_label = if is_local_fn {
+                std::mem::replace(
+                    &mut self.current_fn_label,
+                    format!("method '{}'", fn_decl.name),
+                )
+            } else {
+                self.current_fn_label.clone()
+            };
             self.in_object_scope = is_local_fn;
+            self.self_receiver = if is_local_fn {
+                fn_decl.receiver
+            } else {
+                prev_self_recv
+            };
+            self.readonly_self_context =
+                prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
             let res = self.with_owner_module(fn_mod, |c| {
                 let Some((
                     V2Stmt::Return {
@@ -1214,6 +1321,9 @@ impl<'a> TreeLowerer<'a> {
                 p?;
                 Ok(text)
             });
+            self.self_receiver = prev_self_recv;
+            self.readonly_self_context = prev_ro;
+            self.current_fn_label = prev_fn_label;
             self.in_object_scope = prev_in_obj;
             self.active_inline_fn = prev_active_fn;
             self.var_scopes = prev_vars;
@@ -1267,7 +1377,24 @@ impl<'a> TreeLowerer<'a> {
         let prev_vars = std::mem::replace(&mut self.var_scopes, vec![bound_params]);
         let prev_active_fn = self.active_inline_fn.take();
         let prev_in_obj = self.in_object_scope;
+        let prev_self_recv = self.self_receiver;
+        let prev_ro = self.readonly_self_context;
+        let prev_fn_label = if is_local_fn {
+            std::mem::replace(
+                &mut self.current_fn_label,
+                format!("method '{}'", fn_decl.name),
+            )
+        } else {
+            self.current_fn_label.clone()
+        };
         self.in_object_scope = is_local_fn;
+        self.self_receiver = if is_local_fn {
+            fn_decl.receiver
+        } else {
+            prev_self_recv
+        };
+        self.readonly_self_context =
+            prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
         if has_returns {
             self.active_inline_fn = Some(ActiveInlineFn {
                 ret_flag,
@@ -1301,6 +1428,9 @@ impl<'a> TreeLowerer<'a> {
             r.and(p)
         });
 
+        self.self_receiver = prev_self_recv;
+        self.readonly_self_context = prev_ro;
+        self.current_fn_label = prev_fn_label;
         self.in_object_scope = prev_in_obj;
         self.active_inline_fn = prev_active_fn;
         self.var_scopes = prev_vars;

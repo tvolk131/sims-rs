@@ -44,14 +44,14 @@ fn me_cells_lower_to_my_cells_in_both_contexts() {
         "frame_cells.antics",
         &obj(r#"
     #[bhav]
-    fn object_probe() {
+    fn object_probe(&mut self) {
         me.person[9] = me.data[8];
         me.motive[3] = me.person[9];
         me.attr[2] = me.motive[3];
         self.charge = 5;
     }
     #[bhav]
-    fn sim_probe(actor: Sim) {
+    fn sim_probe(&mut self, actor: Sim) {
         me.person[9] = actor.data[8];
         me.motive[3] = me.person[9];
         me.attr[2] = me.motive[3];
@@ -76,11 +76,11 @@ fn me_preserves_existing_handle_bindings() {
         "bound_me.antics",
         &obj(r#"
     #[bhav]
-    fn bound_probe(me: ObjectId) {
+    fn bound_probe(&mut self, me: ObjectId) {
         me.attr[2] = 8;
     }
     #[bhav]
-    fn actor_probe(me: Sim) {
+    fn actor_probe(&mut self, me: Sim) {
         me.attr[2] = 8;
     }
 "#),
@@ -97,12 +97,12 @@ fn me_preserves_existing_handle_bindings() {
 fn both_callers_inherit_their_live_stack_object_with_no_wrapper() {
     let src = obj(r#"
     #[bhav(id = 4200)]
-    fn object_probe() {
+    fn object_probe(&mut self) {
         stack_obj = self.id;
         shared_probe()?;
     }
     #[bhav(id = 4201)]
-    fn sim_probe(actor: Sim) {
+    fn sim_probe(&mut self, actor: Sim) {
         shared_probe()?;
     }
     #[bhav(id = 4202, context = inherit)]
@@ -176,15 +176,15 @@ fn inherited_tree_preserves_raw_layout_and_ordinary_abi() {
 #[test]
 fn rejects_unproven_frame_assumptions() {
     expect_err(
-        "#[bhav] fn a(actor: Sim) { b(); } #[bhav] fn b() {}",
+        "#[bhav] fn a(&mut self, actor: Sim) { self.b(); } #[bhav] fn b(&mut self) {}",
         "tree 'b' runs in the object's own context",
     );
     expect_err(
-        "#[bhav] fn a() { stack_obj = self.id; b(stack_obj); } #[bhav] fn b(actor: Sim) {}",
+        "#[bhav] fn a(&mut self) { stack_obj = self.id; self.b(stack_obj); } #[bhav] fn b(&mut self, actor: Sim) {}",
         "tree 'b' runs in the Sim-on-object context",
     );
     expect_err(
-        "#[bhav] fn a(actor: Sim) { b(stack_obj); } #[bhav] fn b(actor: Sim) {}",
+        "#[bhav] fn a(&mut self, actor: Sim) { self.b(stack_obj); } #[bhav] fn b(&mut self, actor: Sim) {}",
         "tree 'b' expects the Sim handle as its first argument",
     );
     expect_err(
@@ -192,7 +192,7 @@ fn rejects_unproven_frame_assumptions() {
         "'context = inherit' fn 'a' depends on the caller's context",
     );
     expect_err(
-        "#[bhav(context = inherit)] fn a() { b(); } #[bhav] fn b() {}",
+        "#[bhav(context = inherit)] fn a() { b(); } #[bhav] fn b(&mut self) {}",
         "'context = inherit' fn 'a' depends on the caller's context",
     );
     expect_err(
@@ -204,12 +204,15 @@ fn rejects_unproven_frame_assumptions() {
         "'context = inherit' cannot declare a Sim parameter",
     );
     expect_err(
-        "#[context(inherit)] main {}",
-        "'#[context]' is not allowed on 'main'",
+        "impl Object { #[context(inherit)] fn run(&mut self) {} }",
+        "'#[context]' is not allowed on 'fn run'",
     );
-    expect_err("#[bhav] fn a() { me.person[256] = 0; }", "me.person index");
     expect_err(
-        "#[bhav] fn a() { me.motive[16] = 0; }",
+        "#[bhav] fn a(&mut self) { me.person[256] = 0; }",
+        "me.person index",
+    );
+    expect_err(
+        "#[bhav] fn a(&mut self) { me.motive[16] = 0; }",
         "motive index 16 out of 0..16 range",
     );
 }

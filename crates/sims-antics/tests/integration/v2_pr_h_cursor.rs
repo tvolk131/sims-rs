@@ -49,7 +49,7 @@ fn compare_air(members: &str, air_body: &str) {
 fn for_else_targets_the_false_exit_without_a_flag() {
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan(sim: Sim) -> bool {
+fn scan(&mut self, sim: Sim) -> bool {
             for visitor in lot.sims() {
                 if visitor.age >= 18 { break; }
             } else {
@@ -79,7 +79,7 @@ fn for_else_handles_every_object_iterator() {
         ("self.parts()", 3),
     ] {
         let tree = compile_tree(&format!(
-            "#[bhav(id = 4300)] fn scan() {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
+            "#[bhav(id = 4300)] fn scan(&mut self) {{ for candidate in {iter} {{ break; }} else {{ panic!(); }} return true; }}"
         ));
         let step = tree
             .instructions
@@ -108,7 +108,7 @@ fn for_else_handles_every_object_iterator() {
 fn for_else_can_fall_through_and_continue_skips_it() {
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan() {
+fn scan(&mut self) {
             for item in lot.objects() {
                 if item == 3 { break; }
                 continue;
@@ -137,7 +137,7 @@ fn for_else_restores_self_on_break_but_not_on_unmoved_exhaustion() {
     // object and keeps the iterator's false result (no restore store replaces it).
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan(sim: Sim) {
+fn scan(&mut self, sim: Sim) {
             for item in lot.sims() {
                 stack_obj = item;
                 temp[0] = stack_obj;
@@ -168,7 +168,7 @@ fn scan(sim: Sim) {
 fn explicit_steps_keep_the_current_cursor_and_allow_temp_writes() {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn scan(sim: Sim) -> bool {
+fn scan(&mut self, sim: Sim) -> bool {
             while set_to_next(guid, PROBE, dest: stack_obj) {
                 temp[0] = stack_obj;
                 if stack_obj.graphic == 3 { return true; }
@@ -183,7 +183,7 @@ fn scan(sim: Sim) -> bool {
     );
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn step() -> bool {
+fn step(&mut self) -> bool {
             return set_to_next(part, dest: stack_obj);
         }"#,
         "if set_to_next(3, dest: stack_obj) { return true; } return false;",
@@ -194,7 +194,7 @@ fn step() -> bool {
 fn category_and_on_tile_keep_the_operand_bytes() {
     let tree = compile_tree(
         r#"#[bhav(id = 4300, locals = 0, args = 1)]
-fn scan() -> bool {
+fn scan(&mut self) -> bool {
             if !set_to_next(category, guid: PROBE, dest: stack_obj) { return false; }
             return set_to_next(8);
         }"#,
@@ -214,7 +214,7 @@ fn scan() -> bool {
 fn create_object_can_leave_the_result_in_stack_obj() {
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn spawn() -> bool {
+fn spawn(&mut self) -> bool {
             if !create_object(PROBE, mode: here, dest: stack_obj) { return false; }
             temp[2] = stack_obj;
             return true;
@@ -225,7 +225,7 @@ fn spawn() -> bool {
     );
     compare_air(
         r#"#[bhav(id = 4300, locals = 0)]
-fn spawn() -> bool {
+fn spawn(&mut self) -> bool {
             return create_object::<Self>(dest: stack_obj);
         }"#,
         "if create_object(0x7f400800, mode: here, flags: 0) { return true; } return false;",
@@ -236,7 +236,7 @@ fn spawn() -> bool {
 fn sim_self_access_preserves_the_cursor_at_a_join_and_on_the_back_edge() {
     compare_air(
         r#"#[bhav(id = 4300)]
-fn scan(sim: Sim) {
+fn scan(&mut self, sim: Sim) {
             while temp[1] != 0 {
                 if temp[2] != 0 { set_to_next(part, dest: stack_obj); }
                 self.value = 7;
@@ -279,7 +279,9 @@ fn cursor_syntax_rejects_unsupported_forms() {
         ("set_to_next(128);", "out of range"),
         ("create_object(PROBE, dest: temp[0]);", "expects stack_obj"),
     ] {
-        let src = source(&format!("#[bhav(id = 4300)] fn probe() {{ {body} }}"));
+        let src = source(&format!(
+            "#[bhav(id = 4300)] fn probe(&mut self) {{ {body} }}"
+        ));
         let err = compile_v2_source("cursor.antics", &src, &PackResolverConfig::default())
             .expect_err(body);
         assert!(err.message.contains(expected), "{body}: {err}");

@@ -76,7 +76,7 @@ fn an_else_holding_only_an_if_is_else_if() {
     let source = r#"object "Fable Polish Gate" {
     guid: 0x7E00_0170;
     #[bhav(id = 4300)]
-    fn gate() {
+    fn gate(&mut self) {
         if temp[0] == 1 {
             temp[1] = 1;
         } else {
@@ -113,33 +113,33 @@ fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
     guid: 0x7E00_0171;
     const chime: Sound = Sound::fwav(0, wav: "fable_chime");
     #[bhav(id = 4300, label = "Have A Meal")]
-    fn first() {
-        if check_for_food() {
+    fn first(&mut self) {
+        if self.check_for_food() {
             temp[0] = 1;
         }
-        open_a();
-        open_b();
-        sleep_tree();
-        chime_tree();
+        self.open_a();
+        self.open_b();
+        self.sleep_tree();
+        self.chime_tree();
     }
     #[bhav(id = 4301, label = "Check For Food")]
-    fn check_for_food() -> bool {
+    fn check_for_food(&mut self) -> bool {
         return temp[1] == 2;
     }
     #[bhav(id = 4302, label = "Open")]
-    fn open_a() {
+    fn open_a(&mut self) {
         temp[2] = 1;
     }
     #[bhav(id = 4303, label = "Open")]
-    fn open_b() {
+    fn open_b(&mut self) {
         temp[2] = 2;
     }
     #[bhav(id = 4304, label = "Sleep")]
-    fn sleep_tree() {
+    fn sleep_tree(&mut self) {
         temp[3] = 1;
     }
     #[bhav(id = 4305, label = "Fable Chime")]
-    fn chime_tree() {
+    fn chime_tree(&mut self) {
         play_sound(chime, stack_obj);
     }
 }"#;
@@ -147,16 +147,16 @@ fn trees_are_called_by_their_own_name_and_keep_the_id_on_a_clash() {
         has(
             &lifted,
             &[
-                "fn have_a_meal() {",
-                "if check_for_food() {",
-                "fn check_for_food() {",
+                "fn have_a_meal(&self) {",
+                "if self.check_for_food() {",
+                "fn check_for_food(&self) {",
                 // Two trees share the label: both keep their IDs.
-                "fn open_4302() {",
-                "fn open_4303() {",
-                "let _ = open_4302();",
+                "fn open_4302(&self) {",
+                "fn open_4303(&self) {",
+                "let _ = self.open_4302();",
                 // A builtin's name, and a name the file already uses (the sound), keep theirs.
-                "fn sleep_4304() {",
-                "fn fable_chime_4305() {",
+                "fn sleep_4304(&self) {",
+                "fn fable_chime_4305(&self) {",
                 "stack_obj.play_sound(fable_chime);",
             ],
         );
@@ -177,7 +177,7 @@ object "Fable Polish Paths" {
         const e1: i16 = 10;
     }
     #[bhav(id = 4300)]
-    fn feed(sim: Sim) {
+    fn feed(&mut self, sim: Sim) {
         sim.motive[Motive::Hunger] = Tuning::e1;
         sim.motive[2] = 1;
         stack_obj.motive[Motive::Comfort] = 3;
@@ -219,7 +219,7 @@ fn a_negated_call_drops_its_parentheses() {
     let source = r#"object "Fable Polish Count" {
     guid: 0x7E00_0173;
     #[bhav(id = 4300)]
-    fn count() {
+    fn count(&mut self) {
         temp[0] = 0;
         while !inc_lt(&mut temp[0], 6) {
             temp[1] = 1;
@@ -237,7 +237,7 @@ fn a_negated_call_drops_its_parentheses() {
 const RENUMBERED: &str = r#"object "Fable Polish Flip" {
     guid: 0x7E00_0174;
     #[bhav(id = 4300, label = "Pick", locals = 0)]
-    fn pick() {
+    fn pick(&mut self) {
         raw {
             @n0:
             expr(temp[0] > 1) -> true: @n1, false: @n2;

@@ -5,7 +5,17 @@ use sims_antics::{CompiledObject, PackResolverConfig, compile_v2_source};
 const PROBE: u16 = 4300;
 
 fn source(helpers: &str, args: &str, body: &str) -> String {
-    let args = if args.is_empty() { "()" } else { args };
+    let args = if args.is_empty() {
+        "(&mut self)".to_owned()
+    } else if args.starts_with("(&") {
+        args.to_owned()
+    } else if let Some(rest) = args.strip_prefix("()") {
+        format!("(&mut self){rest}")
+    } else if let Some(rest) = args.strip_prefix('(') {
+        format!("(&mut self, {rest}")
+    } else {
+        args.to_owned()
+    };
     format!(
         r#"object "Inline Probe" {{
     guid: 0x7F40_0501;
@@ -201,9 +211,9 @@ fn i16_returns_write_the_let_destination() {
 #[test]
 fn stable_cells_and_literals_are_substituted() {
     assert_inlined(
-        "fn send(v: i16) { self.other = v; temp[4] = v; temp[5] = v; }",
+        "fn send(&mut self, v: i16) { self.other = v; temp[4] = v; temp[5] = v; }",
         "(word: i16)",
-        "send(temp[1]); send(word); send(self.n); send(16); return true;",
+        "self.send(temp[1]); self.send(word); self.send(self.n); self.send(16); return true;",
         r#"self.other = temp[1]; temp[4] = temp[1]; temp[5] = temp[1];
         self.other = word;
         temp[4] = word; temp[5] = word;

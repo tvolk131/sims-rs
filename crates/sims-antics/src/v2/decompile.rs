@@ -2029,10 +2029,9 @@ fn loop_allows(text: String) -> String {
     for d in found {
         if d.rule == FRAME_HEADROOM {
             if let Some(at) = d.line.checked_sub(1)
-                && lines.get(at).is_some_and(|l| {
-                    let l = l.trim_start();
-                    l.starts_with("fn ") || l == "init {" || l == "main {"
-                })
+                && lines
+                    .get(at)
+                    .is_some_and(|l| l.trim_start().starts_with("fn "))
             {
                 size_allows.insert(at);
             }
@@ -2711,11 +2710,11 @@ fn for_each_ast_stmt_list<'a>(
                     match m {
                         ObjectMember::Tree(t) => walk(&t.body, &mut f),
                         ObjectMember::Fn(func) => walk(&func.body, &mut f),
-                        ObjectMember::Init(b)
-                        | ObjectMember::Main(b)
-                        | ObjectMember::Load(b)
-                        | ObjectMember::Reset(b)
-                        | ObjectMember::Cleanup(b) => walk(&b.body, &mut f),
+                        ObjectMember::ImplObject(imp) => {
+                            for b in &imp.hooks {
+                                walk(&b.body, &mut f);
+                            }
+                        }
                         ObjectMember::Functional(func) => {
                             if let Some(crate::v2::ast::GuardDecl {
                                 kind: crate::v2::ast::GuardBody::Block(body),
@@ -3020,12 +3019,10 @@ fn nested_if_spellings(text: &str, refused: &BTreeSet<String>) -> Vec<Rewrite> {
                                 &func.body, text, &tokens, &offsets, &pairs, refused, &mut out,
                             );
                         }
-                        ObjectMember::Init(b)
-                        | ObjectMember::Main(b)
-                        | ObjectMember::Load(b)
-                        | ObjectMember::Reset(b)
-                        | ObjectMember::Cleanup(b) => {
-                            visit(&b.body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                        ObjectMember::ImplObject(imp) => {
+                            for b in &imp.hooks {
+                                visit(&b.body, text, &tokens, &offsets, &pairs, refused, &mut out);
+                            }
                         }
                         ObjectMember::Functional(func) => {
                             if let Some(crate::v2::ast::GuardDecl {
@@ -3449,12 +3446,10 @@ impl BranchSymbols {
                         }
                         collect_stmts(&t.body, declared_locals, if_lines, match_lines);
                     }
-                    ObjectMember::Init(b)
-                    | ObjectMember::Main(b)
-                    | ObjectMember::Load(b)
-                    | ObjectMember::Reset(b)
-                    | ObjectMember::Cleanup(b) => {
-                        collect_stmts(&b.body, declared_locals, if_lines, match_lines);
+                    ObjectMember::ImplObject(imp) => {
+                        for b in &imp.hooks {
+                            collect_stmts(&b.body, declared_locals, if_lines, match_lines);
+                        }
                     }
                     ObjectMember::Functional(f) => {
                         for p in &f.params {
@@ -5683,18 +5678,41 @@ fn named_params(text: &str) -> Vec<FrameGroup> {
         {
             continue;
         }
-        // The signature: `()` or `(sim: Sim)`.
-        let rparen = if kind(i + 3) == Some(&K::RParen) {
-            i + 3
-        } else if matches!(kind(i + 3), Some(K::Ident(_)))
-            && kind(i + 4) == Some(&K::Colon)
-            && ident(i + 5, "Sim")
-            && kind(i + 6) == Some(&K::RParen)
-        {
-            i + 6
-        } else {
+        // The signature: optional `&self` / `&mut self`, then optional `me: Object` and/or
+        // `sim: Sim` (with no positional `i16` parameters yet).
+        let mut p = i + 3;
+        let mut has_prior = false;
+        if kind(p) == Some(&K::Amp) && ident(p + 1, "self") {
+            p += 2;
+            has_prior = true;
+            if kind(p) == Some(&K::Comma) {
+                p += 1;
+            }
+        } else if kind(p) == Some(&K::Amp) && ident(p + 1, "mut") && ident(p + 2, "self") {
+            p += 3;
+            has_prior = true;
+            if kind(p) == Some(&K::Comma) {
+                p += 1;
+            }
+        }
+        for _ in 0..2 {
+            if matches!(kind(p), Some(K::Ident(_)))
+                && kind(p + 1) == Some(&K::Colon)
+                && (ident(p + 2, "Sim") || ident(p + 2, "Object"))
+            {
+                p += 3;
+                has_prior = true;
+                if kind(p) == Some(&K::Comma) {
+                    p += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        if kind(p) != Some(&K::RParen) {
             continue;
-        };
+        }
+        let rparen = p;
         // Right after its `#[bhav(..)]` attribute, which gives the argument count.
         if i == 0 || tokens[i - 1].kind != K::RBracket {
             continue;
@@ -5804,7 +5822,7 @@ fn named_params(text: &str) -> Vec<FrameGroup> {
         };
         let mut group = vec![Rewrite {
             range: at..at,
-            text: if rparen == i + 3 {
+            text: if !has_prior {
                 list
             } else {
                 format!(", {list}")
@@ -5842,12 +5860,15 @@ struct Flip {
 fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
     use crate::v2::lexer::TokenKind as K;
     let kind = |k: usize| tokens.get(k).map(|t| &t.kind);
-    // Braces and parentheses deep: members sit at one brace and no parenthesis.
+    // Braces and parentheses deep: object members sit at depth 1, and `impl Object { fn ... }`
+    // lifecycle hooks sit at depth 2 inside `in_impl_object`.
     let (mut depth, mut parens) = (0usize, 0usize);
+    let (mut entering_impl_object, mut in_impl_object) = (false, false);
     let (mut pending, mut tree) = (None, None);
     let mut trees = Vec::with_capacity(tokens.len());
     let mut k = 0;
     while k < tokens.len() {
+        let member_level = parens == 0 && (depth == 1 || (depth == 2 && in_impl_object));
         match &tokens[k].kind {
             K::HashBracket => {
                 // The attribute runs to its matching `]`.
@@ -5881,7 +5902,7 @@ fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
                 } else {
                     None
                 };
-                if depth == 1 && parens == 0 && id.is_some() {
+                if member_level && id.is_some() {
                     pending = id;
                 }
                 for _ in k..=end.min(tokens.len() - 1) {
@@ -5890,11 +5911,24 @@ fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
                 k = end + 1;
                 continue;
             }
-            K::LBrace => depth += 1,
-            K::RBrace => depth = depth.saturating_sub(1),
+            K::LBrace => {
+                depth += 1;
+                if depth == 2 && entering_impl_object {
+                    in_impl_object = true;
+                    entering_impl_object = false;
+                }
+            }
+            K::RBrace => {
+                if depth == 2 && in_impl_object {
+                    in_impl_object = false;
+                    tree = None;
+                    pending = None;
+                }
+                depth = depth.saturating_sub(1);
+            }
             K::LParen => parens += 1,
             K::RParen => parens = parens.saturating_sub(1),
-            K::Ident(w) if depth == 1 && parens == 0 => {
+            K::Ident(w) if member_level => {
                 // A member starts after `{`, `}`, `;`, an attribute's `]` or `pub`.
                 let starts = k == 0
                     || matches!(
@@ -5903,16 +5937,18 @@ fn token_trees(tokens: &[crate::v2::lexer::Token]) -> Vec<Option<u16>> {
                     )
                     || matches!(&tokens[k - 1].kind, K::Ident(p) if p == "pub");
                 if starts {
-                    tree = if ["fn", "init", "main", "load", "reset", "cleanup"]
-                        .contains(&w.as_str())
-                    {
-                        pending.take()
+                    if depth == 1 && w == "impl" {
+                        entering_impl_object = true;
+                        pending = None;
+                        tree = None;
+                    } else if w == "fn" {
+                        tree = pending.take();
                     } else {
                         if w != "pub" {
                             pending = None;
                         }
-                        None
-                    };
+                        tree = None;
+                    }
                 }
             }
             _ => {}
@@ -6073,13 +6109,19 @@ const LINT_SPELLING_BUILDS: usize = 24;
 enum Lifecycle {
     Init,
     Main,
+    Load,
+    Reset,
+    Cleanup,
 }
 
 impl Lifecycle {
     fn keyword(self) -> &'static str {
         match self {
             Self::Init => "init",
-            Self::Main => "main",
+            Self::Main => "run",
+            Self::Load => "load",
+            Self::Reset => "reset",
+            Self::Cleanup => "cleanup",
         }
     }
 }
@@ -6310,9 +6352,12 @@ impl Model {
                 .map(|b| u16::from_le_bytes([b[0], b[1]]))
         };
         let attributes = objd_word(OBJD_ATTRIBUTES_WORD);
-        // Highest attribute a `state` may name without growing the object.
+        // Highest attribute a `state` may name without growing the object. The VM always
+        // allocates at least 8 attribute slots (`sims-vm/src/factory.rs`), and lowering keeps
+        // the explicit `attributes: N;` word verbatim when `state_count <= N.max(8)`.
         let state_limit = attributes.map_or(MAX_STATE_SLOT, |a| {
-            i16::try_from(a).map_or(MAX_STATE_SLOT, |a| (a - 1).min(MAX_STATE_SLOT))
+            let effective = a.max(8);
+            i16::try_from(effective).map_or(MAX_STATE_SLOT, |a| (a - 1).min(MAX_STATE_SLOT))
         });
         let primary_name = primary_object_name(&objd_chunk.label);
         let mut variants: Vec<VariantModel> = Vec::new();
@@ -6356,6 +6401,36 @@ impl Model {
         ] {
             if let Some(id) = objd_word(word).filter(|id| PRIVATE_TREES.contains(id)) {
                 lifecycle.entry(id).or_insert(kind);
+            }
+        }
+        // OBJf / OBJD callback slots 2..=4 register `load`, `reset`, and `cleanup`. Lift them
+        // into `impl Object` when unguarded (`condition == 0`), private, and not claimed by
+        // `init`/`run`, another lifecycle slot, or a catalog variant's init/main.
+        let primary_slot = |slot: usize| -> Option<(u16, u16)> {
+            if let Some(table) = iff.get(b"OBJf", objd_chunk.id) {
+                let parsed =
+                    sims_formats::execution::ObjectFunctions::parse(iff.data(table)).ok()?;
+                parsed.entries.get(slot).map(|f| (f.condition, f.action))
+            } else {
+                let off = *DEFINITION_CALLBACKS.get(slot)?;
+                let action = objd_data
+                    .get(off..off + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))?;
+                Some((0, action))
+            }
+        };
+        for (slot, kind) in [
+            (2usize, Lifecycle::Load),
+            (3usize, Lifecycle::Reset),
+            (4usize, Lifecycle::Cleanup),
+        ] {
+            if let Some((0, action)) = primary_slot(slot)
+                && PRIVATE_TREES.contains(&action)
+                && !variants
+                    .iter()
+                    .any(|v| v.init == action || v.main == action)
+            {
+                lifecycle.entry(action).or_insert(kind);
             }
         }
 
@@ -11382,50 +11457,102 @@ impl Model {
             }
         }
         let strings_lines = strings_start..out.lines.len();
-        for s in &self.states {
-            out.line(format!("#[slot({s})] state attr_{s}: i16;"));
-        }
-        if !self.sounds.is_empty() {
-            out.line("");
-        }
+        let states_insert_at = out.lines.len();
         for (id, sound) in &self.sounds {
             out.line(format!(
                 "const {}: Sound = Sound::fwav({id}, wav: \"{}\");",
                 sound.ident, sound.wav
             ));
         }
-        if !self.states.is_empty() {
+        if !self.sounds.is_empty() {
             out.line("");
         }
 
+        // Map `self.<name>(...)` callees (non-inherit private trees and `impl Object` hooks)
+        // and `context = inherit` private trees to their tree IDs for fixed-point `&self` vs
+        // `&mut self` propagation (including across `context = inherit` edges).
+        let mut self_callees: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut inherit_callees: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut sim_callees: BTreeMap<&str, u16> = BTreeMap::new();
         for t in &self.trees {
-            if let Some(why) = &t.omitted {
-                out.line(format!(
-                    "// tree {} \"{}\" is not written: {why}.",
-                    t.id,
-                    clean_label(&t.label)
-                ));
-                out.line("");
+            if t.omitted.is_some() {
                 continue;
             }
+            if let Some(kind) = t.lifecycle
+                && !plan.standalone.contains(&t.id)
+            {
+                self_callees.insert(kind.keyword(), t.id);
+            } else if plan.inherits(t) {
+                inherit_callees.insert(t.ident.as_str(), t.id);
+            } else {
+                self_callees.insert(t.ident.as_str(), t.id);
+                if plan.sim(t) {
+                    sim_callees.insert(t.ident.as_str(), t.id);
+                }
+            }
+        }
+
+        struct TreeRecord {
+            id: u16,
+            start: usize,
+            end: usize,
+            header_line: usize,
+            sig_line: Option<usize>,
+            as_lifecycle: bool,
+            raw_count: usize,
+        }
+        let mut emitted_trees: Vec<TreeRecord> = Vec::new();
+        let mut used_states: BTreeSet<i16> = BTreeSet::new();
+        let mut mut_trees: BTreeSet<u16> = BTreeSet::new();
+        let mut inherit_mut_me: BTreeSet<u16> = BTreeSet::new();
+        let mut inherit_mut_stack: BTreeSet<u16> = BTreeSet::new();
+        let mut self_call_edges: Vec<(u16, u16)> = Vec::new();
+        let mut inherit_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
+        let mut inherit_to_sim_edges: Vec<(u16, u16)> = Vec::new();
+        let mut obj_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
+        let mut sim_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
+
+        let lifecycle_indices: Vec<usize> = self
+            .trees
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.omitted.is_none() && t.lifecycle.is_some() && !plan.standalone.contains(&t.id)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        let other_indices: Vec<usize> = self
+            .trees
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                !(t.omitted.is_none() && t.lifecycle.is_some() && !plan.standalone.contains(&t.id))
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        let mut emit_one = |t: &TreeModel, out: &mut Out, as_lifecycle: Option<Lifecycle>| {
             let level = plan.level(t);
             let start = out.lines.len();
             let sim = plan.sim(t);
-            let as_lifecycle = t.lifecycle.filter(|_| !plan.standalone.contains(&t.id));
+            let inherits = as_lifecycle.is_none() && plan.inherits(t);
             // The `#[id(..)]` or `#[bhav(..)]` line, which a pin goes in.
             let mut header_line = start;
+            let sig_line: Option<usize>;
             match as_lifecycle {
                 Some(kind) if !plan.framed.contains(&t.id) => {
                     out.line(format!("#[id({})]", t.id));
-                    write_frame_allow(&mut out, &t.original);
-                    out.line(format!("{} {{", kind.keyword()));
+                    write_frame_allow(out, &t.original);
+                    sig_line = Some(out.lines.len());
+                    out.line(format!("fn {}(&self) {{", kind.keyword()));
                 }
                 Some(kind) => {
-                    // The block keeps the tree's own header, as a plain tree does.
+                    // The hook keeps the tree's own header, as a plain tree does.
                     let b = &t.original;
                     out.line(lifecycle_header(t, plan));
-                    write_frame_allow(&mut out, b);
-                    out.line(format!("{} {{", kind.keyword()));
+                    write_frame_allow(out, b);
+                    sig_line = Some(out.lines.len());
+                    out.line(format!("fn {}(&self) {{", kind.keyword()));
                 }
                 None => {
                     if let Some(kind) = t.lifecycle {
@@ -11437,6 +11564,9 @@ impl Model {
                     let b = &t.original;
                     header_line = out.lines.len();
                     let mut params = Vec::new();
+                    if !inherits {
+                        params.push("&self".to_owned());
+                    }
                     if sim {
                         params.push("sim: Sim".to_owned());
                     }
@@ -11457,7 +11587,7 @@ impl Model {
                         // one more node to clamp to.
                         kind.push_str(", no_trailing_return");
                     }
-                    let context = if plan.inherits(t) {
+                    let context = if inherits {
                         extras.insert(t.id);
                         ", context = inherit"
                     } else {
@@ -11476,10 +11606,12 @@ impl Model {
                         b.format,
                         b.revision,
                     ));
-                    write_frame_allow(&mut out, b);
+                    write_frame_allow(out, b);
+                    sig_line = (!inherits).then_some(out.lines.len());
                     out.line(format!("fn {}({}) {{", t.ident, params.join(", ")));
                 }
             }
+            let body_start = out.lines.len();
             out.indent += 1;
             let mut raw_count = 0;
             match &t.body {
@@ -11559,7 +11691,7 @@ impl Model {
                         plan,
                         tree: t,
                         sim,
-                        inherit: as_lifecycle.is_none() && plan.inherits(t),
+                        inherit: inherits,
                         next_id: 0,
                         raw: Vec::new(),
                         raw_count: 0,
@@ -11605,13 +11737,13 @@ impl Model {
                         // A kept save is its own statement: a `for` that took it as its
                         // save would leave the later loops' restores without one.
                         (None, Some((save, rest))) if plan.saves_kept.contains(&t.id) => {
-                            tr.stmt(save, &mut out);
+                            tr.stmt(save, out);
                             rest
                         }
                         (None, _) => &body[..],
                     };
-                    tr.block(body, &mut out);
-                    tr.flush_raw(&mut out);
+                    tr.block(body, out);
+                    tr.flush_raw(out);
                     raw_count = tr.raw_count;
                     if tr
                         .hoisted_save
@@ -11674,19 +11806,157 @@ impl Model {
                             lines = named;
                         }
                     }
-                    write_raw_block(&mut out, &lines);
+                    write_raw_block(out, &lines);
                 }
+            }
+            let body_end = out.lines.len();
+            out.indent -= 1;
+            out.line("}");
+            let end = out.lines.len() - 1;
+            let effects = analyze_emitted_tree(
+                &out.lines[body_start..body_end],
+                sim,
+                inherits,
+                &self_callees,
+                &inherit_callees,
+                &sim_callees,
+            );
+            for s in effects.states {
+                if self.states.contains(&s) {
+                    used_states.insert(s);
+                }
+            }
+            let has_raw = raw_count > 0 || !level.idiomatic();
+            if inherits {
+                if effects.mutates_me || has_raw {
+                    inherit_mut_me.insert(t.id);
+                }
+                if effects.mutates_stack_obj || has_raw {
+                    inherit_mut_stack.insert(t.id);
+                }
+                for callee_id in effects.inherit_calls {
+                    inherit_to_inherit_edges.push((t.id, callee_id));
+                }
+                for callee_id in effects.inherit_sim_calls {
+                    inherit_to_sim_edges.push((t.id, callee_id));
+                }
+            } else {
+                if sig_line.is_some() && (effects.mutates_self || has_raw) {
+                    mut_trees.insert(t.id);
+                }
+                for callee_id in effects.self_calls {
+                    self_call_edges.push((t.id, callee_id));
+                }
+                for callee_id in effects.inherit_calls {
+                    if sim {
+                        sim_to_inherit_edges.push((t.id, callee_id));
+                    } else {
+                        obj_to_inherit_edges.push((t.id, callee_id));
+                    }
+                }
+            }
+            emitted_trees.push(TreeRecord {
+                id: t.id,
+                start,
+                end,
+                header_line,
+                sig_line,
+                as_lifecycle: as_lifecycle.is_some(),
+                raw_count,
+            });
+        };
+
+        if !lifecycle_indices.is_empty() {
+            out.line("impl Object {");
+            out.indent += 1;
+            for (pos, &idx) in lifecycle_indices.iter().enumerate() {
+                if pos > 0 {
+                    out.line("");
+                }
+                let t = &self.trees[idx];
+                emit_one(t, &mut out, t.lifecycle);
             }
             out.indent -= 1;
             out.line("}");
-            let text = out.lines[start..].join("\n");
-            if let Some((written, _, Some(pin))) = plan.pins.get(&t.id)
-                && (*written == text
-                    || plan.local_reads.as_ref().is_some_and(|p| p.contains(&t.id)))
+            out.line("");
+        }
+        for idx in other_indices {
+            let t = &self.trees[idx];
+            if let Some(why) = &t.omitted {
+                out.line(format!(
+                    "// tree {} \"{}\" is not written: {why}.",
+                    t.id,
+                    clean_label(&t.label)
+                ));
+                out.line("");
+                continue;
+            }
+            emit_one(t, &mut out, None);
+            out.line("");
+        }
+
+        // Fixed-point propagate `&mut self` across private `self.<method>(...)` and
+        // `context = inherit` call edges (matching lowering's `check_inherit_calls`).
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &(caller, callee) in &self_call_edges {
+                if mut_trees.contains(&callee) && mut_trees.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, callee) in &inherit_to_inherit_edges {
+                if inherit_mut_me.contains(&callee) && inherit_mut_me.insert(caller) {
+                    changed = true;
+                }
+                if inherit_mut_stack.contains(&callee) && inherit_mut_stack.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, sim_callee) in &inherit_to_sim_edges {
+                if mut_trees.contains(&sim_callee) && inherit_mut_stack.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, inherit_callee) in &obj_to_inherit_edges {
+                if inherit_mut_me.contains(&inherit_callee) && mut_trees.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, inherit_callee) in &sim_to_inherit_edges {
+                if inherit_mut_stack.contains(&inherit_callee) && mut_trees.insert(caller) {
+                    changed = true;
+                }
+            }
+        }
+        for rec in &emitted_trees {
+            if let Some(sig_line) = rec.sig_line
+                && mut_trees.contains(&rec.id)
             {
+                out.lines[sig_line] = out.lines[sig_line].replacen("(&self", "(&mut self", 1);
+            }
+        }
+
+        // Apply `plan.pins` and `plan.layouts`, recording final tree ranges and texts.
+        let mut dead_inserts: Vec<(usize, usize)> = Vec::new();
+        let mut line_shift = 0usize;
+        for rec in &emitted_trees {
+            let start = rec.start + line_shift;
+            let end = rec.end + line_shift;
+            let header_line = rec.header_line + line_shift;
+            let text = out.lines[start..=end].join("\n");
+            let mut added_here = 0usize;
+            if let Some((written, _, Some(pin))) = plan.pins.get(&rec.id)
+                && (*written == text
+                    || plan
+                        .local_reads
+                        .as_ref()
+                        .is_some_and(|p| p.contains(&rec.id)))
+            {
+                let t = self.tree(rec.id).expect("emitted tree exists");
                 let line = &mut out.lines[header_line];
                 let indent = line.len() - line.trim_start().len();
-                let header = if as_lifecycle.is_some() && !plan.framed.contains(&t.id) {
+                let header = if rec.as_lifecycle && !plan.framed.contains(&rec.id) {
                     lifecycle_header(t, plan)
                 } else {
                     line.trim_start().to_owned()
@@ -11698,35 +11968,49 @@ impl Model {
                     pin.pin.as_ref().map_or(String::new(), TreePin::bhav_fields)
                 );
                 if !pin.dead_nodes.is_empty() {
-                    let close = out.lines.pop().expect("close");
+                    let close = &out.lines[end];
                     let ci = close.len() - close.trim_start().len();
                     let block = crate::node_order::dead_nodes_block(
                         &pin.dead_nodes,
                         &format!("{}    ", &close[..ci]),
                     );
-                    for l in block.lines() {
-                        out.lines.push(l.to_owned());
-                    }
-                    out.lines.push(close);
+                    let dead_lines: Vec<String> = block.lines().map(str::to_owned).collect();
+                    added_here = dead_lines.len();
+                    out.lines.splice(end..end, dead_lines);
+                    dead_inserts.push((rec.end, added_here));
+                    line_shift += added_here;
                 }
-                pinned.insert(t.id);
+                pinned.insert(rec.id);
             }
-            if let Some((written, true)) = plan.layouts.get(&t.id)
+            if let Some((written, true)) = plan.layouts.get(&rec.id)
                 && (*written == text
-                    || plan.local_reads.as_ref().is_some_and(|p| p.contains(&t.id)))
+                    || plan
+                        .local_reads
+                        .as_ref()
+                        .is_some_and(|p| p.contains(&rec.id)))
             {
                 let line = &mut out.lines[header_line];
                 if line.trim_start().starts_with("#[bhav(")
                     && let Some(head) = line.strip_suffix(")]")
                 {
                     *line = format!("{head}, keep_layout)]");
-                    layout_kept.insert(t.id);
+                    layout_kept.insert(rec.id);
                 }
             }
-            tree_texts.insert(t.id, text);
-            tree_ranges.push((t.id, start, out.lines.len() - 1));
-            raw_counts.insert(t.id, raw_count);
-            out.line("");
+            tree_texts.insert(rec.id, text);
+            tree_ranges.push((rec.id, start, end + added_here));
+            raw_counts.insert(rec.id, rec.raw_count);
+        }
+        if !dead_inserts.is_empty() {
+            for r in &mut stmt_ranges {
+                let shift: usize = dead_inserts
+                    .iter()
+                    .filter(|&&(orig_end, _)| orig_end < r.start)
+                    .map(|&(_, n)| n)
+                    .sum();
+                r.start += shift;
+                r.end += shift;
+            }
         }
         let variant_start = out.lines.len();
         for v in &self.variants {
@@ -11748,12 +12032,35 @@ impl Model {
             }
             out.line("");
         }
-        let variant_lines = variant_start..out.lines.len();
+        let mut variant_lines = variant_start..out.lines.len();
         while out.lines.last().is_some_and(String::is_empty) {
             out.lines.pop();
         }
         out.indent = 0;
         out.line("}");
+        // Splice only the `#[slot(N)] state attr_N: i16;` declarations actually referenced on
+        // `self` as `self.attr_N`. Keeping `#[slot(N)]` preserves exact slot indices AND
+        // `skip_zero_init` so lifted `init` hooks are never altered by implicit zero-init stores.
+        if !used_states.is_empty() {
+            let mut state_lines = Vec::with_capacity(used_states.len() + 1);
+            for &s in &used_states {
+                state_lines.push(format!("    #[slot({s})] state attr_{s}: i16;"));
+            }
+            state_lines.push(String::new());
+            let delta = state_lines.len();
+            out.lines
+                .splice(states_insert_at..states_insert_at, state_lines);
+            for r in &mut stmt_ranges {
+                r.start += delta;
+                r.end += delta;
+            }
+            for r in &mut tree_ranges {
+                r.1 += delta;
+                r.2 += delta;
+            }
+            variant_lines.start += delta;
+            variant_lines.end += delta;
+        }
         // A GUID constant only `raw` text needed (its trees went `raw`) is left out; the
         // blank line keeps the line numbers the statement ranges use. One that a raw line
         // `polish` may spell natively would name ([`raw_local_line`]) stays until then.
@@ -11805,6 +12112,554 @@ fn trailing_return_droppable(b: &BhavChunk) -> bool {
 }
 
 /// The `#[bhav(..)]` header of lifecycle block `t` that keeps the tree's own header.
+/// Summary of receiver-mutation effects, state uses, and private call edges in one emitted tree.
+struct EmittedTreeEffects {
+    mutates_self: bool,
+    mutates_me: bool,
+    mutates_stack_obj: bool,
+    states: BTreeSet<i16>,
+    self_calls: Vec<u16>,
+    inherit_calls: Vec<u16>,
+    inherit_sim_calls: Vec<u16>,
+}
+
+/// Inspects the emitted v2 body lines of one tree to determine:
+/// 1. whether the body directly mutates `self` / `me` / `stack_obj`,
+/// 2. which `self.attr_<N>` state slots it actually spells, and
+/// 3. which private trees / lifecycle hooks / `context = inherit` trees it calls.
+fn analyze_emitted_tree(
+    body_lines: &[String],
+    sim: bool,
+    inherits: bool,
+    self_callees: &BTreeMap<&str, u16>,
+    inherit_callees: &BTreeMap<&str, u16>,
+    sim_callees: &BTreeMap<&str, u16>,
+) -> EmittedTreeEffects {
+    use crate::v2::lexer::{TokenKind as K, tokenize};
+    use crate::v2::lower::{PrimSelfEffect, prim_self_effect};
+
+    let text = body_lines.join("\n");
+    let Ok(tokens) = tokenize(&text) else {
+        return EmittedTreeEffects {
+            mutates_self: true,
+            mutates_me: true,
+            mutates_stack_obj: true,
+            states: BTreeSet::new(),
+            self_calls: Vec::new(),
+            inherit_calls: Vec::new(),
+            inherit_sim_calls: Vec::new(),
+        };
+    };
+    let mut mutates_self = false;
+    let mut mutates_me = false;
+    let mut mutates_stack_obj = false;
+    let mut states = BTreeSet::new();
+    let mut self_calls = Vec::new();
+    let mut inherit_calls = Vec::new();
+    let mut inherit_sim_calls = Vec::new();
+    // Tracks whether `stack_obj` has been overwritten with a non-self value along the linear
+    // body (conservatively true at entry in Sim/inherit trees, cleared only on direct
+    // `stack_obj = <non-self>` at depth 0, restored if `stack_obj` is assigned from `self` or a
+    // local/slot/temp previously holding `self`/`stack_obj`). `set_to_next` does not clear it
+    // (the false branch leaves `stack_obj` unchanged and searches may land on `self`).
+    let mut stack_obj_may_be_self = sim || inherits;
+    let mut self_alias_vars: BTreeSet<String> = BTreeSet::new();
+    let mut self_alias_raw_locals: BTreeSet<i64> = BTreeSet::new();
+    let mut self_alias_raw_temps: BTreeSet<i64> = BTreeSet::new();
+    let mut restored_stack_in_nested = false;
+    let kind = |idx: usize| tokens.get(idx).map(|t| &t.kind);
+    let is_ident = |idx: usize, s: &str| matches!(kind(idx), Some(K::Ident(n)) if n == s);
+    let is_assign_op = |k: &K| {
+        matches!(
+            k,
+            K::Assign
+                | K::PlusEq
+                | K::MinusEq
+                | K::StarEq
+                | K::SlashEq
+                | K::PercentEq
+                | K::AmpEq
+                | K::PipeEq
+                | K::CaretEq
+        )
+    };
+    let find_matching_rparen = |lparen: usize| -> usize {
+        let mut depth = 1usize;
+        let mut j = lparen + 1;
+        while j < tokens.len() && depth > 0 {
+            match tokens[j].kind {
+                K::LParen => depth += 1,
+                K::RParen => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        j.saturating_sub(1)
+    };
+
+    for pass in 0..2 {
+        if pass == 1 {
+            if !restored_stack_in_nested {
+                break;
+            }
+            stack_obj_may_be_self = sim || inherits;
+        }
+        let mut brace_depth = 0usize;
+        for i in 0..tokens.len() {
+            let is_self_root = |idx: usize,
+                                stack_may_self: bool,
+                                aliases: &BTreeSet<String>,
+                                raw_locals: &BTreeSet<i64>,
+                                raw_temps: &BTreeSet<i64>| {
+                is_ident(idx, "self")
+                    || (!sim && !inherits && is_ident(idx, "me"))
+                    || (sim && stack_may_self && is_ident(idx, "stack_obj"))
+                    || matches!(kind(idx), Some(K::Ident(n)) if aliases.contains(n.as_str()))
+                    || (is_ident(idx, "local")
+                        && matches!(kind(idx + 1), Some(K::LBracket))
+                        && matches!(kind(idx + 2), Some(K::Int(n)) if raw_locals.contains(n))
+                        && matches!(kind(idx + 3), Some(K::RBracket)))
+                    || (is_ident(idx, "temp")
+                        && matches!(kind(idx + 1), Some(K::LBracket))
+                        && matches!(kind(idx + 2), Some(K::Int(n)) if raw_temps.contains(n))
+                        && matches!(kind(idx + 3), Some(K::RBracket)))
+            };
+            let prev_is_dot = matches!(i.checked_sub(1).and_then(kind), Some(K::Dot));
+            let prev_is_colon2 = matches!(i.checked_sub(1).and_then(kind), Some(K::ColonColon));
+            match &tokens[i].kind {
+                K::LBrace => {
+                    brace_depth += 1;
+                    if pass == 1 && restored_stack_in_nested {
+                        stack_obj_may_be_self = true;
+                    }
+                }
+                K::RBrace => brace_depth = brace_depth.saturating_sub(1),
+                K::RawBlock(_) => {
+                    mutates_self = true;
+                    mutates_me = true;
+                    mutates_stack_obj = true;
+                }
+                K::Amp if is_ident(i + 1, "mut") => {
+                    if is_self_root(
+                        i + 2,
+                        stack_obj_may_be_self,
+                        &self_alias_vars,
+                        &self_alias_raw_locals,
+                        &self_alias_raw_temps,
+                    ) {
+                        mutates_self = true;
+                    }
+                    if is_ident(i + 2, "me") {
+                        mutates_me = true;
+                    }
+                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                        mutates_stack_obj = true;
+                    }
+                }
+                K::Ident(w) => {
+                    // Track local/slot/temp bindings that capture `self`, `me`, or `stack_obj`.
+                    if !prev_is_dot && !prev_is_colon2 {
+                        if (w == "local" || w == "temp")
+                            && matches!(kind(i + 1), Some(K::LBracket))
+                            && let Some(K::Int(slot)) = kind(i + 2)
+                            && matches!(kind(i + 3), Some(K::RBracket))
+                            && matches!(kind(i + 4), Some(K::Assign))
+                            && is_self_root(
+                                i + 5,
+                                stack_obj_may_be_self,
+                                &self_alias_vars,
+                                &self_alias_raw_locals,
+                                &self_alias_raw_temps,
+                            )
+                        {
+                            if w == "local" {
+                                self_alias_raw_locals.insert(*slot);
+                            } else {
+                                self_alias_raw_temps.insert(*slot);
+                            }
+                        } else if w != "stack_obj" && w != "temp" && w != "param" && w != "local" {
+                            let rhs_idx = if matches!(kind(i + 1), Some(K::Assign)) {
+                                Some(i + 2)
+                            } else if matches!(kind(i + 1), Some(K::Colon)) {
+                                let mut k = i + 2;
+                                while k < tokens.len()
+                                    && !matches!(
+                                        tokens[k].kind,
+                                        K::Assign | K::Semicolon | K::LBrace
+                                    )
+                                {
+                                    k += 1;
+                                }
+                                matches!(kind(k), Some(K::Assign)).then_some(k + 1)
+                            } else {
+                                None
+                            };
+                            if let Some(rhs) = rhs_idx
+                                && is_self_root(
+                                    rhs,
+                                    stack_obj_may_be_self,
+                                    &self_alias_vars,
+                                    &self_alias_raw_locals,
+                                    &self_alias_raw_temps,
+                                )
+                            {
+                                self_alias_vars.insert(w.clone());
+                            }
+                        }
+                    }
+                    // Linear `stack_obj = <rhs>` tracking at top-level block depth.
+                    if w == "stack_obj"
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::Assign))
+                    {
+                        let rhs_is_self = is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) || is_ident(i + 2, "stack_obj");
+                        if rhs_is_self {
+                            stack_obj_may_be_self = true;
+                            if brace_depth > 0 {
+                                restored_stack_in_nested = true;
+                            }
+                        } else if brace_depth == 0 {
+                            stack_obj_may_be_self = false;
+                        }
+                    }
+                    // Implicit-target primitive builtins (`snap`, `grab`, `drop`, `drop_onto`, `burn`, ...).
+                    if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::LParen)) {
+                        if matches!(w.as_str(), "set_to_next" | "find_best_object") {
+                            stack_obj_may_be_self = true;
+                            if brace_depth > 0 {
+                                restored_stack_in_nested = true;
+                            }
+                        }
+                        match prim_self_effect(w.as_str()) {
+                            PrimSelfEffect::None => {}
+                            PrimSelfEffect::MutatesMe => {
+                                mutates_me = true;
+                                if !sim {
+                                    mutates_self = true;
+                                }
+                            }
+                            PrimSelfEffect::MutatesStackObj => {
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                    if sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                            }
+                            PrimSelfEffect::MutatesBoth => {
+                                mutates_me = true;
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                }
+                                if !sim || stack_obj_may_be_self {
+                                    mutates_self = true;
+                                }
+                            }
+                        }
+                        if w == "refresh" {
+                            let rparen = find_matching_rparen(i + 1);
+                            let mut target_tok = None;
+                            for k in (i + 2)..rparen {
+                                if is_ident(k, "target") && matches!(kind(k + 1), Some(K::Colon)) {
+                                    target_tok = Some(k + 2);
+                                    break;
+                                }
+                            }
+                            match target_tok {
+                                None => {
+                                    mutates_me = true;
+                                    if !sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                                Some(t) => {
+                                    if is_self_root(
+                                        t,
+                                        stack_obj_may_be_self,
+                                        &self_alias_vars,
+                                        &self_alias_raw_locals,
+                                        &self_alias_raw_temps,
+                                    ) || (!sim && matches!(kind(t), Some(K::Int(0))))
+                                        || (sim
+                                            && stack_obj_may_be_self
+                                            && matches!(kind(t), Some(K::Int(1))))
+                                    {
+                                        mutates_self = true;
+                                    }
+                                    if is_ident(t, "me") || matches!(kind(t), Some(K::Int(0))) {
+                                        mutates_me = true;
+                                    }
+                                    if stack_obj_may_be_self
+                                        && (is_ident(t, "stack_obj")
+                                            || matches!(kind(t), Some(K::Int(1))))
+                                    {
+                                        mutates_stack_obj = true;
+                                    }
+                                }
+                            }
+                        }
+                        if w == "set_headline" {
+                            let rparen = find_matching_rparen(i + 1);
+                            let mut targets_stack = false;
+                            for k in (i + 2)..rparen {
+                                if is_ident(k, "stack_obj")
+                                    && matches!(kind(k + 1), Some(K::Colon))
+                                    && is_ident(k + 2, "true")
+                                {
+                                    targets_stack = true;
+                                    break;
+                                }
+                            }
+                            if targets_stack {
+                                if stack_obj_may_be_self {
+                                    mutates_stack_obj = true;
+                                    if sim {
+                                        mutates_self = true;
+                                    }
+                                }
+                            } else {
+                                mutates_me = true;
+                                if !sim {
+                                    mutates_self = true;
+                                }
+                            }
+                        }
+                        // Bare calls to `context = inherit` trees or (inside inherit) Sim trees.
+                        if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
+                            if !sim || stack_obj_may_be_self || inherits {
+                                inherit_calls.push(callee_id);
+                            }
+                        } else if inherits
+                            && let Some(&callee_id) = sim_callees.get(w.as_str())
+                            && stack_obj_may_be_self
+                        {
+                            inherit_sim_calls.push(callee_id);
+                        }
+                    }
+                    // `Self::callee(...)` calls to `context = inherit` or Sim trees.
+                    if w == "Self"
+                        && matches!(kind(i + 1), Some(K::ColonColon))
+                        && let Some(K::Ident(callee_name)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
+                    {
+                        if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
+                            if !sim || stack_obj_may_be_self || inherits {
+                                inherit_calls.push(callee_id);
+                            }
+                        } else if inherits
+                            && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
+                            && stack_obj_may_be_self
+                        {
+                            inherit_sim_calls.push(callee_id);
+                        }
+                    }
+                    if matches!(
+                        w.as_str(),
+                        "destroy_self" | "set_graphic" | "set_dynamic_sprite"
+                    ) && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        mutates_self = true;
+                        mutates_me = true;
+                    }
+                    if w == "remove_object"
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if matches!(w.as_str(), "random_into" | "lock")
+                        && !prev_is_dot
+                        && !prev_is_colon2
+                        && matches!(kind(i + 1), Some(K::LParen))
+                    {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if w == "value" && matches!(kind(i + 1), Some(K::Colon)) {
+                        if is_self_root(
+                            i + 2,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                            &self_alias_raw_temps,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i + 2, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
+                    }
+                    if w == "self"
+                        && !prev_is_dot
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                    {
+                        if let Some(rest) = field.strip_prefix("attr_")
+                            && let Ok(n) = rest.parse::<i16>()
+                        {
+                            states.insert(n);
+                        }
+                        if matches!(kind(i + 3), Some(K::LParen)) {
+                            if let Some(&callee_id) = self_callees.get(field.as_str()) {
+                                self_calls.push(callee_id);
+                            }
+                            if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                                mutates_self = true;
+                            }
+                        }
+                    }
+                    if w == "stack_obj"
+                        && !prev_is_dot
+                        && stack_obj_may_be_self
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
+                    {
+                        if let Some(&callee_id) = sim_callees.get(field.as_str()) {
+                            if sim {
+                                self_calls.push(callee_id);
+                            } else if inherits {
+                                inherit_sim_calls.push(callee_id);
+                            }
+                        }
+                        if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                            mutates_stack_obj = true;
+                            if sim {
+                                mutates_self = true;
+                            }
+                        }
+                    }
+                    if w == "me"
+                        && !prev_is_dot
+                        && matches!(kind(i + 1), Some(K::Dot))
+                        && let Some(K::Ident(field)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::LParen))
+                        && matches!(field.as_str(), "remove" | "refresh" | "run_functional")
+                    {
+                        mutates_me = true;
+                        if !sim && !inherits {
+                            mutates_self = true;
+                        }
+                    }
+                    // Detect assignments or mutating bit/flag methods on `self.*`, `me.*`,
+                    // `stack_obj.*`, or tracked self-alias variables.
+                    let tracks_place = is_ident(i, "self")
+                        || is_ident(i, "me")
+                        || (stack_obj_may_be_self && is_ident(i, "stack_obj"))
+                        || self_alias_vars.contains(w.as_str());
+                    if tracks_place && !prev_is_dot && !prev_is_colon2 {
+                        let mut j = i + 1;
+                        let mut mutated = false;
+                        loop {
+                            if matches!(kind(j), Some(K::Dot))
+                                && let Some(K::Ident(seg)) = kind(j + 1)
+                            {
+                                if matches!(
+                                    seg.as_str(),
+                                    "set"
+                                        | "clear"
+                                        | "set_all"
+                                        | "clear_all"
+                                        | "set_bit"
+                                        | "clear_bit"
+                                ) && matches!(kind(j + 2), Some(K::LParen))
+                                {
+                                    mutated = true;
+                                    break;
+                                }
+                                j += 2;
+                            } else if matches!(kind(j), Some(K::LBracket)) {
+                                let mut depth = 1usize;
+                                j += 1;
+                                while j < tokens.len() && depth > 0 {
+                                    match tokens[j].kind {
+                                        K::LBracket => depth += 1,
+                                        K::RBracket => depth -= 1,
+                                        _ => {}
+                                    }
+                                    j += 1;
+                                }
+                            } else {
+                                break;
+                            }
+                        }
+                        if j > i + 1 && kind(j).is_some_and(is_assign_op) {
+                            mutated = true;
+                        }
+                        if mutated {
+                            if is_self_root(
+                                i,
+                                stack_obj_may_be_self,
+                                &self_alias_vars,
+                                &self_alias_raw_locals,
+                                &self_alias_raw_temps,
+                            ) {
+                                mutates_self = true;
+                            }
+                            if is_ident(i, "me") {
+                                mutates_me = true;
+                            }
+                            if stack_obj_may_be_self && is_ident(i, "stack_obj") {
+                                mutates_stack_obj = true;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    EmittedTreeEffects {
+        mutates_self,
+        mutates_me,
+        mutates_stack_obj,
+        states,
+        self_calls,
+        inherit_calls,
+        inherit_sim_calls,
+    }
+}
+
 fn lifecycle_header(t: &TreeModel, plan: &Plan) -> String {
     let b = &t.original;
     let frame_kind = if b.kind == 0 {
@@ -13739,12 +14594,18 @@ impl Translator<'_> {
             if callee.omitted.is_some() || !standalone || !context_ok {
                 return None;
             }
-            // A Sim tree's calls name the Sim first, argless ones too (`f(sim)` is
+            // A Sim tree's calls name the Sim first, argless ones too (`self.f(sim)` is
             // `call ID(temps)`).
             if self.sim && !callee_inherit {
                 params.push("sim".to_owned());
             }
-            callee.ident.clone()
+            if callee_inherit {
+                callee.ident.clone()
+            } else if self.sim && self.stack_moves {
+                format!("stack_obj.{}", callee.ident)
+            } else {
+                format!("self.{}", callee.ident)
+            }
         } else {
             let ident = self.model.extern_calls.get(&id)?;
             let module = if id >= 8192 {
@@ -13798,16 +14659,14 @@ impl Translator<'_> {
         !PRIVATE_TREES.contains(&id) || self.model.tree(id).is_some_and(|t| t.original.args <= 8)
     }
 
-    /// `init()` / `main()`: a temps call of the object's own lifecycle block, which v2 writes
-    /// as a block (with its own ID). It is an object-tree call, so a Sim or inherit tree does
-    /// not make it. v2 refuses a kind-4 block (entered at the node `temp[0]` names) and a frame
-    /// reading past the 8 temps. No tree takes the name first: the lift names every tree with
-    /// its ID (`init_4301`), and library trees only by path.
+    /// `self.init()` / `self.run()`: a temps call of the object's own `impl Object` lifecycle
+    /// hook. It is an object-tree call, so a Sim or inherit tree does not make it. v2 refuses a
+    /// kind-4 block (entered at the node `temp[0]` names) and a frame reading past the 8 temps.
     fn lifecycle_call(&self, callee: &TreeModel) -> Option<String> {
         let name = callee.lifecycle?.keyword();
         let b = &callee.original;
         (!self.sim && !self.inherit && b.kind != 4 && b.args <= 8 && self.extra())
-            .then(|| format!("{name}()"))
+            .then(|| format!("self.{name}()"))
     }
 
     fn cond(&self, c: &Condition) -> Option<String> {
@@ -14974,11 +15833,11 @@ mod tests {
         // Both trees build past lint's 200-node warning; neither has an allow yet.
         let body = "            self.attr[0] = 1;\n".repeat(crate::v2::lint::FRAME_NODE_WARN + 1);
         let text = format!(
-            "object \"Size Allow\" {{\n    guid: 0x7E00_0340;\n    #[id(4096)]\n    init {{\n{body}    }}\n    #[bhav(id = 4300, locals = 0)]\n    fn t() {{\n{body}    }}\n}}\n"
+            "object \"Size Allow\" {{\n    guid: 0x7E00_0340;\n    impl Object {{\n        #[id(4096)]\n        fn init(&mut self) {{\n    {body}    }}\n    }}\n    #[bhav(id = 4300, locals = 0)]\n    fn t(&mut self) {{\n{body}    }}\n}}\n"
         );
         let allowed = loop_allows(text);
         let lines: Vec<&str> = allowed.lines().map(str::trim).collect();
-        for item in ["init {", "fn t() {"] {
+        for item in ["fn init(&mut self) {", "fn t(&mut self) {"] {
             let at = lines.iter().position(|l| *l == item).expect(item);
             assert_eq!(lines[at - 1], LIFTED_SIZE_ALLOW, "{allowed}");
         }
@@ -15281,7 +16140,7 @@ mod tests {
 
     #[test]
     fn frame_groups_skip_raw_frame_reads_written_arguments_and_called_trees() {
-        let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = param[1] + slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b() {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c() {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d() {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e() {\n    d();\n    temp[0] = param[0];\n}\n}\n";
+        let text = "object \"O\" {\n#[bhav(id = 4300, args = 2, locals = 1)]\nfn a(&mut self, sim: Sim) {\n    #[slot(0)] let slot_0: i16;\n    temp[0] = param[1] + slot_0;\n}\n#[bhav(id = 4301, args = 1, locals = 1)]\nfn b(&mut self) {\n    #[slot(0)] let slot_0: i16;\n    raw {\n        local[0] := param[0];\n    }\n}\n#[bhav(id = 4302, args = 1)]\nfn c(&mut self) {\n    param[0] += 1;\n}\n#[bhav(id = 4303, args = 1)]\nfn d(&mut self) {\n    temp[0] = param[0];\n}\n#[bhav(id = 4304, args = 1)]\nfn e(&mut self) {\n    self.d();\n    temp[0] = param[0];\n}\n}\n";
         let show = |groups: Vec<FrameGroup>| -> Vec<String> {
             groups
                 .into_iter()
@@ -15304,7 +16163,7 @@ mod tests {
             show(named_params(text)),
             [
                 "4300 3..=6: \"\"=>\", _p0: i16, p1: i16\" \"param[1]\"=>\"p1\"",
-                "4304 23..=26: \"\"=>\"p0: i16\" \"param[0]\"=>\"p0\"",
+                "4304 23..=26: \"\"=>\", p0: i16\" \"param[0]\"=>\"p0\"",
             ]
         );
     }
@@ -15327,7 +16186,7 @@ mod tests {
 
     #[test]
     fn negations_flip_only_as_a_whole_test() {
-        let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn f() {\n    if !(temp[0] > -1) {\n    }\n    while !(a.b[2] == X::y) {\n    }\n    if !(a > b && c) {\n    }\n    if !(inc_lt(&mut a, 2)) {\n    }\n    raw {\n        if !(a > b) {\n        }\n    }\n}\n}\n";
+        let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn f(&mut self) {\n    if !(temp[0] > -1) {\n    }\n    while !(a.b[2] == X::y) {\n    }\n    if !(a > b && c) {\n    }\n    if !(inc_lt(&mut a, 2)) {\n    }\n    raw {\n        if !(a > b) {\n        }\n    }\n}\n}\n";
         let flips: Vec<String> = negated_comparisons(text)
             .into_iter()
             .map(|f| format!("{} => {}", &text[f.range], f.text))
@@ -15344,12 +16203,12 @@ mod tests {
     #[test]
     fn a_flip_belongs_to_the_tree_whose_attribute_comes_before_it_in_code() {
         // A quoted label that spells another tree's attribute does not count.
-        let text = "object \"O\" {\n#[id(4300)]\nfn a() {\n}\n#[bhav(id = 4301, label = \"Other #[id(4300)]\")]\nfn b() {\n    if !(temp[0] > 1) {\n    }\n}\n}\n";
+        let text = "object \"O\" {\n#[id(4300)]\nfn a() {\n}\n#[bhav(id = 4301, label = \"Other #[id(4300)]\")]\nfn b(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n}\n";
         let trees: Vec<u16> = negated_comparisons(text).iter().map(|f| f.tree).collect();
         assert_eq!(trees, [4301]);
         // `id` after other fields and in hex; an unpinned helper after a tree is in no tree;
         // a lifecycle block's `#[id(N)]` counts.
-        let text = "#[bhav(id = 4300)]\nfn a() {\n    if !(temp[0] > 1) {\n    }\n}\n#[bhav(locals = 1, id = 0x10CD)]\nfn b() {\n    if !(temp[0] > 2) {\n    }\n}\nfn helper() {\n    if !(temp[0] > 3) {\n    }\n}\n#[id(4096)]\ninit {\n    if !(temp[0] > 4) {\n    }\n}\n";
+        let text = "#[bhav(id = 4300)]\nfn a(&mut self) {\n    if !(temp[0] > 1) {\n    }\n}\n#[bhav(locals = 1, id = 0x10CD)]\nfn b(&mut self) {\n    if !(temp[0] > 2) {\n    }\n}\nfn helper() {\n    if !(temp[0] > 3) {\n    }\n}\nimpl Object {\n    #[id(4096)]\n    fn init(&mut self) {\n        if !(temp[0] > 4) {\n        }\n    }\n}\n";
         let wrapped = format!("object \"O\" {{\n{text}}}\n");
         let trees: Vec<u16> = negated_comparisons(&wrapped)
             .iter()
@@ -15358,11 +16217,11 @@ mod tests {
         assert_eq!(trees, [4300, 0x10CD, 4096]);
         // A parameter's attribute is no member; a bare `#[bhav]` keeps the ID before it; an
         // `extern mod`'s attributes pin nothing after it.
-        let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn a(#[temp(0)] x: i16) {\n    if !(x > 1) {\n    }\n}\n#[id(4301)]\n#[bhav]\nfn b() {\n    if !(temp[0] > 2) {\n    }\n}\nextern mod m {\n    #[id(300)]\n    fn probe() -> bool;\n}\npub fn helper() {\n    if !(temp[0] > 3) {\n    }\n}\n}\n";
+        let text = "object \"O\" {\n#[bhav(id = 4300)]\nfn a(&mut self, #[temp(0)] x: i16) {\n    if !(x > 1) {\n    }\n}\n#[id(4301)]\n#[bhav]\nfn b(&mut self) {\n    if !(temp[0] > 2) {\n    }\n}\nextern mod m {\n    #[id(300)]\n    fn probe() -> bool;\n}\npub fn helper() {\n    if !(temp[0] > 3) {\n    }\n}\n}\n";
         let trees: Vec<u16> = negated_comparisons(text).iter().map(|f| f.tree).collect();
         assert_eq!(trees, [4300, 4301]);
         // A line with a multibyte character gets no offsets, so nothing on it is flipped.
-        let text = "object \"O\" {\n#[bhav(id = 4300, label = \"é\")] fn a() { if !(temp[0] > 1) {\n    }\n}\n}\n";
+        let text = "object \"O\" {\n#[bhav(id = 4300, label = \"é\")] fn a(&mut self) { if !(temp[0] > 1) {\n    }\n}\n}\n";
         assert!(negated_comparisons(text).is_empty());
         // Before any tree attribute, a test has no tree and is never flipped.
         assert!(
@@ -15518,7 +16377,7 @@ extern mod more_globals {
 object "Fable Lamp" {
     guid: 0x7E00_0130;
     #[bhav(id = 4300, label = "Use", locals = 0)]
-    fn use_it() {
+    fn use_it(&mut self) {
         globals::claim_stack_object()?;
         if globals::sim_is_child() {
             temp[0] = 1;
@@ -15558,7 +16417,7 @@ extern mod more_globals {
 object "Fable Lamp" {
     guid: 0x7E00_013A;
     #[bhav(id = 4300, label = "Use", locals = 0)]
-    fn use_it() {
+    fn use_it(&mut self) {
         globals::claim_stack_object()?;
         if more_globals::exit_now() {
             temp[0] = 1;
@@ -15589,7 +16448,7 @@ object "Fable Lamp" {
 object "Fable Lamp" {
     guid: 0x7E00_0131;
     #[bhav(id = 4300, label = "Use", locals = 0)]
-    fn use_it() {
+    fn use_it(&mut self) {
         if globals::exit_now() {
             temp[0] = 1;
         }
@@ -15606,26 +16465,26 @@ object "Fable Lamp" {
             r#"object "Fable Clock" {
     guid: 0x7E00_0132;
     #[bhav(id = 4300, label = "Ready", locals = 0)]
-    fn ready() -> bool {
+    fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
     #[bhav(id = 4301, label = "Ask", locals = 0)]
-    fn ask() -> bool {
-        return ready();
+    fn ask(&mut self) -> bool {
+        return self.ready();
     }
     #[bhav(id = 4302, label = "Ask Not", locals = 0)]
-    fn ask_not() -> bool {
-        return !ready();
+    fn ask_not(&mut self) -> bool {
+        return !self.ready();
     }
     #[bhav(id = 4303, label = "Lit", locals = 0)]
-    fn lit() -> bool {
+    fn lit(&mut self) -> bool {
         return !self.data[8].has_bit(6);
     }
     #[bhav(id = 4304, label = "Either", locals = 0)]
-    fn either() -> bool {
+    fn either(&mut self) -> bool {
         if self.data[4] == 0 {
             return self.data[5] == 2;
-        } else if ready() {
+        } else if self.ready() {
             return true;
         } else {
             return false;
@@ -15636,10 +16495,10 @@ object "Fable Lamp" {
         has(
             &lifted,
             &[
-                "return ready();",
-                "return !ready();",
+                "return self.ready();",
+                "return !self.ready();",
                 "return !self.flags.contains(ObjectFlags::InUse);",
-                "} else {\n            return ready();",
+                "} else {\n            return self.ready();",
             ],
         );
     }
@@ -15650,12 +16509,12 @@ object "Fable Lamp" {
             r#"object "Fable Clock" {
     guid: 0x7E00_0133;
     #[bhav(id = 4300, label = "Ready", locals = 0)]
-    fn ready() -> bool {
+    fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
     #[bhav(id = 4301, label = "Step", locals = 0)]
-    fn step() -> bool {
-        if !ready() {
+    fn step(&mut self) -> bool {
+        if !self.ready() {
             return false;
         }
         temp[0] = 1;
@@ -15665,7 +16524,7 @@ object "Fable Lamp" {
         );
         has(
             &lifted,
-            &["if !ready() {\n            return false;\n        }"],
+            &["if !self.ready() {\n            return false;\n        }"],
         );
         assert!(!lifted.contains("raw"), "{lifted}");
     }
@@ -15696,7 +16555,7 @@ object "Fable Lamp" {
     guid: 0x7E00_0134;
     state paint: i16;
     #[bhav(id = 4300, label = "Pick", locals = 0)]
-    fn pick(sim: Sim) {
+    fn pick(&mut self, sim: Sim) {
         stack_obj = temp[1];
         stack_obj.attr[0] = 2;
         sim.motive[1] = 3;
@@ -15712,7 +16571,7 @@ object "Fable Lamp" {
             r#"object "Fable Kiln" {
     guid: 0x7E00_013B;
     #[bhav(id = 4300, label = "Fire", locals = 2)]
-    fn fire() {
+    fn fire(&mut self) {
         raw {
             local[0] := temp[0];
             local[1] := local[0];
@@ -15740,7 +16599,7 @@ object "Fable Lamp" {
             r#"object "Fable Loom" {
     guid: 0x7E00_013C;
     #[bhav(id = 4300, label = "Weave", locals = 0)]
-    fn weave() {
+    fn weave(&mut self) {
         raw {
             my.attr[3] := 4;
             stack_obj := temp[0];
@@ -15773,7 +16632,7 @@ object "Fable Lamp" {
             r#"object "Fable Lathe" {
     guid: 0x7E00_013D;
     #[bhav(id = 4300, label = "Turn", locals = 0)]
-    fn turn() {
+    fn turn(&mut self) {
         raw {
             expr(temp[0] := 3) pad 0xff;
             expr(temp[1] += temp[0]) pad 0xff;
@@ -15803,7 +16662,7 @@ object "Fable Lamp" {
             r#"object "Fable Quill" {
     guid: 0x7E00_013E;
     #[bhav(id = 4300, label = "Look", locals = 0)]
-    fn look(sim: Sim) {
+    fn look(&mut self, sim: Sim) {
         raw {
             if find_best_interaction() {
                 stack.data[25] := 100;
@@ -15826,7 +16685,7 @@ object "Fable Lamp" {
             r#"object "Fable Quill" {
     guid: 0x7E00_0143;
     #[bhav(id = 4300, label = "Look", locals = 0)]
-    fn look(sim: Sim) {
+    fn look(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             if set_to_next(person) {
@@ -15835,7 +16694,7 @@ object "Fable Lamp" {
         }
     }
     #[bhav(id = 4301, label = "Seek", locals = 0)]
-    fn seek(sim: Sim) {
+    fn seek(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             if find_best_object(0, 0) {
@@ -15844,7 +16703,7 @@ object "Fable Lamp" {
         }
     }
     #[bhav(id = 4302, label = "Make", locals = 0)]
-    fn make(sim: Sim) {
+    fn make(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             if create_object(0x7E00_0143) {
@@ -15853,7 +16712,7 @@ object "Fable Lamp" {
         }
     }
     #[bhav(id = 4303, label = "Turn", locals = 0)]
-    fn turn(sim: Sim) {
+    fn turn(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             get_direction_to(stack_obj);
@@ -15880,7 +16739,7 @@ object "Fable Lamp" {
             r#"object "Fable Spool" {
     guid: 0x7E00_013F;
     #[bhav(id = 4300, label = "Tidy", locals = 0)]
-    fn tidy(sim: Sim) {
+    fn tidy(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             my.motive[2] := 3;
@@ -15956,7 +16815,7 @@ object "Fable Lamp" {
 
     #[test]
     fn lint_spellings_rewrite_both_question_mark_shapes_to_the_same_bytes() {
-        let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t() {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return true;\n    }\n}\n";
+        let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return true;\n    }\n}\n";
         let fixes = lint_spellings(text);
         assert_eq!(fixes.len(), 2, "{text}");
         let rewritten = apply_lint_spellings(text, &fixes);
@@ -15980,7 +16839,7 @@ object "Fable Lamp" {
             r#"object "Fable Bell" {
     guid: 0x7E00_0140;
     #[bhav(id = 4300, label = "Ring", locals = 0)]
-    fn ring(sim: Sim) {
+    fn ring(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             if call 4301(temps) {
@@ -15989,7 +16848,7 @@ object "Fable Lamp" {
         }
     }
     #[bhav(id = 4301, label = "Chime", locals = 0)]
-    fn chime() {
+    fn chime(&mut self) {
         raw {
             if call 4302(temps) {
                 temp[1] := 1;
@@ -15997,7 +16856,7 @@ object "Fable Lamp" {
         }
     }
     #[bhav(id = 4302, label = "Tone", locals = 0)]
-    fn tone() {
+    fn tone(&mut self) {
         raw {
             play_sound(5);
         }
@@ -16012,37 +16871,7 @@ object "Fable Lamp" {
     #[test]
     fn reset_tree_restores_per_tree_state_and_respects_inherit_blocked() {
         let iff = compile_source(
-            "object \"V2.10 Callee Context\" {
-    guid: 0x7E00_0290;
-    #[bhav(id = 4300)] fn ring(sim: Sim) {
-        raw {
-            my.motive[1] := 2;
-            if call 4301(temps) {
-                temp[0] := 1;
-            }
-        }
-    }
-    #[bhav(id = 4301)] fn chime() {
-        raw {
-            if call 4302(temps) {
-                temp[1] := 1;
-            }
-        }
-    }
-    #[bhav(id = 4302)] fn tone() {
-        raw {
-            play_sound(5);
-        }
-    }
-    #[bhav(id = 4303)] fn knell(sim: Sim) {
-        raw {
-            my.motive[2] := 3;
-            if call 4301(temps) {
-                temp[2] := 1;
-            }
-        }
-    }
-}",
+            "object \"V2.10 Callee Context\" {\n    guid: 0x7E00_0290;\n    #[bhav(id = 4300)] fn ring(&mut self, sim: Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n    #[bhav(id = 4301)] fn chime(&mut self) {\n        raw {\n            if call 4302(temps) {\n                temp[1] := 1;\n            }\n        }\n    }\n    #[bhav(id = 4302)] fn tone(&mut self) {\n        raw {\n            play_sound(5);\n        }\n    }\n    #[bhav(id = 4303)] fn knell(&mut self, sim: Sim) {\n        raw {\n            my.motive[2] := 3;\n            if call 4301(temps) {\n                temp[2] := 1;\n            }\n        }\n    }\n}",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
         let inherits = |plan: &Plan, id: u16| plan.inherits(model.tree(id).expect("tree"));
@@ -16180,13 +17009,7 @@ object "Fable Lamp" {
 
     #[test]
     fn trial_budget_guard_charges_lint_compiles_and_marks_exhaustion() {
-        let src = "object \"V2.10 Lint Budget\" {
-    guid: 0x7E00_0293;
-    #[bhav(id = 4300)] fn a() {
-        temp[0] = 1;
-        return true;
-    }
-}";
+        let src = "object \"V2.10 Lint Budget\" {\n    guid: 0x7E00_0293;\n    #[bhav(id = 4300)] fn a(&mut self) {\n        temp[0] = 1;\n        return true;\n    }\n}";
         // With budget 0, `lint_v2_source` cannot compile and immediately marks exhaustion.
         let guard = crate::v2::TrialBudgetGuard::start(0);
         let _ = crate::v2::lint::lint_v2_source(src, "budget.antics");
@@ -16225,35 +17048,7 @@ object "Fable Lamp" {
         // `4300` has wave-3 spellings (`ObjectFlags::InUse`, `sim.motive.energy`) that must
         // survive intact once `4310` settles in its own context.
         let iff = compile_source(
-            "use std::flags::ObjectFlags;
-object \"V2.10 Callee Wait\" {
-    guid: 0x7E00_0294;
-    state slot_a: i16;
-
-    #[bhav(id = 4300, label = \"Caller\", locals = 0)]
-    fn caller(sim: Sim) {
-        if stack_obj.flags.contains(ObjectFlags::InUse) {
-            return false;
-        }
-        if sim.motive.energy < 50 {
-            sim.motive.energy += 10;
-        }
-        raw {
-            if !call 4310(temps) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]
-    fn callee() {
-        raw {
-            my.attr[0] := 1;
-            remove_object(me);
-        }
-    }
-}",
+            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait\" {\n    guid: 0x7E00_0294;\n    state slot_a: i16;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) {\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            remove_object(me);\n        }\n    }\n}",
         );
         let report = decompile_iff_to_v2_report(
             &iff,
@@ -16293,35 +17088,7 @@ object \"V2.10 Callee Wait\" {
         // `inherit` lowering fails verification, and verifies `4300` waits instead of setting
         // `plan.pre_wave3` and proves on the next build with its wave-3 spellings intact.
         let iff_ver = compile_source(
-            "use std::flags::ObjectFlags;
-object \"V2.10 Callee Wait Verify\" {
-    guid: 0x7E00_0295;
-
-    #[bhav(id = 4300, label = \"Caller\", locals = 0)]
-    fn caller(sim: Sim) {
-        #[pad4(0x77)] temp[0] = 1;
-        if stack_obj.flags.contains(ObjectFlags::InUse) {
-            return false;
-        }
-        if sim.motive.energy < 50 {
-            sim.motive.energy += 10;
-        }
-        raw {
-            if !call 4310(temps) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]
-    fn callee() {
-        raw {
-            @n0:
-            expr(temp[0] := 1) -> true: true, false: false;
-        }
-    }
-}",
+            "use std::flags::ObjectFlags;\nobject \"V2.10 Callee Wait Verify\" {\n    guid: 0x7E00_0295;\n\n    #[bhav(id = 4300, label = \"Caller\", locals = 0)]\n    fn caller(&mut self, sim: Sim) {\n        #[pad4(0x77)] temp[0] = 1;\n        if stack_obj.flags.contains(ObjectFlags::InUse) {\n            return false;\n        }\n        if sim.motive.energy < 50 {\n            sim.motive.energy += 10;\n        }\n        raw {\n            if !call 4310(temps) {\n                return false;\n            }\n        }\n        return true;\n    }\n\n    #[bhav(id = 4310, label = \"Callee\", args = 0, locals = 0)]\n    fn callee(&mut self) {\n        raw {\n            @n0:\n            expr(temp[0] := 1) -> true: true, false: false;\n        }\n    }\n}",
         );
         let mut model = Model::build(&iff_ver, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -16367,7 +17134,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Gong" {
     guid: 0x7E00_0145;
     #[bhav(id = 4300, label = "Strike", locals = 0)]
-    fn strike(sim: Sim) {
+    fn strike(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             if call 4301(temps) {
@@ -16376,7 +17143,7 @@ object \"V2.10 Callee Wait Verify\" {
         }
     }
     #[bhav(id = 4301, label = "Swing", locals = 0)]
-    fn swing() {
+    fn swing(&mut self) {
         raw {
             if call 4302(temps) {
                 temp[1] := 1;
@@ -16384,7 +17151,7 @@ object \"V2.10 Callee Wait Verify\" {
         }
     }
     #[bhav(id = 4302, label = "Fade", locals = 0)]
-    fn fade() {
+    fn fade(&mut self) {
         raw {
             my.attr[2] := 1;
             play_sound(5);
@@ -16394,7 +17161,7 @@ object \"V2.10 Callee Wait Verify\" {
 }"#,
         );
         // The leaf drops back to the object's context and keeps its idioms.
-        let leaf = &lifted[lifted.find("fn fade()").expect("leaf")..];
+        let leaf = &lifted[lifted.find("fn fade(&mut self)").expect("leaf")..];
         assert!(!leaf.contains("raw {"), "{lifted}");
         has(leaf, &["self.attr_2 = 1;", "play_sound(5);"]);
     }
@@ -16405,7 +17172,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Lamp" {
     guid: 0x7E00_0146;
     #[bhav(id = 4300, label = "Glow", locals = 0)]
-    fn glow(sim: Sim) {
+    fn glow(&mut self, sim: Sim) {
         raw {
             my.motive[1] := 2;
             my.person[0] := 1;
@@ -16457,7 +17224,7 @@ object \"V2.10 Callee Wait Verify\" {
         const size: i16 = 7;
     }
     #[bhav(id = 4300, label = "Read", locals = 0)]
-    fn read() {
+    fn read(&mut self) {
         raw {
             scope(21, 3) := bcon[1];
         }
@@ -16493,12 +17260,12 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Clock" {
     guid: 0x7E00_0135;
     #[bhav(id = 4300, label = "Ready", locals = 0)]
-    fn ready() -> bool {
+    fn ready(&mut self) -> bool {
         return self.data[3] == 1;
     }
     #[bhav(id = 4301, label = "Pick", locals = 0)]
-    fn pick() -> bool {
-        if !ready() {
+    fn pick(&mut self) -> bool {
+        if !self.ready() {
             temp[0] = 2;
         } else {
             temp[0] = 3;
@@ -16507,7 +17274,7 @@ object \"V2.10 Callee Wait Verify\" {
     }
 }"#,
         );
-        has(&lifted, &["if !ready() {\n            temp[0] = 2;"]);
+        has(&lifted, &["if !self.ready() {\n            temp[0] = 2;"]);
     }
 
     #[test]
@@ -16521,7 +17288,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Clock" {
     guid: 0x7E00_0137;
     #[bhav(id = 4300, label = "Pick", locals = 0)]
-    fn pick() {
+    fn pick(&mut self) {
         raw {
             @n0:
             expr(my.data[3] == 1) -> true: @n4, false: @n1;
@@ -16550,7 +17317,7 @@ object \"V2.10 Callee Wait Verify\" {
     const SHARED_YIELD: &str = r#"object "Fable Clock" {
     guid: 0x7E00_0137;
     #[bhav(id = 4300, label = "Pick", locals = 0)]
-    fn pick() {
+    fn pick(&mut self) {
         raw {
             @n0:
             expr(my.data[3] == 1) -> true: @n2, false: @n1;
@@ -16596,7 +17363,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Tower" {
     guid: 0x7E00_0138;
     #[bhav(id = 4300, label = "Trap", locals = 0)]
-    fn trap() {
+    fn trap(&mut self) {
         if self.data[3] == 1 {
             loop {
                 breakpoint(1);
@@ -16657,7 +17424,7 @@ object \"V2.10 Callee Wait Verify\" {
             "#[bhav(id = 4096, args = 0, locals = 0, format = 0x8002, revision = 7)]",
         ] {
             let lifted = lift_source(&format!(
-                "object \"Fable Tower\" {{\n    guid: 0x7E00_0136;\n    {header}\n    init {{\n{stores}    }}\n}}"
+                "object \"Fable Tower\" {{\n    guid: 0x7E00_0136;\n    impl Object {{\n        {header}\n        fn init(&mut self) {{\n    {stores}    }}\n    }}\n}}"
             ));
             has(&lifted, &["// antics-lint: allow(frame_headroom)"]);
         }
@@ -16665,20 +17432,24 @@ object \"V2.10 Callee Wait Verify\" {
 
     #[test]
     fn a_superseded_lifecycle_pin_does_not_take_a_trees_frame_finding() {
-        // The last pinned `init` names the lifecycle tree; the first pin (4300) is the
-        // oversized fn's, so its finding stays on the fn, not under the init's allow.
+        // The child object's `run` pin (4301) supersedes the template's `run` pin (4300),
+        // so the oversized `#[bhav(id = 4300)] fn big` keeps its finding on `fn big`.
         let stores: String = (0..205)
             .map(|i| format!("        temp[0] = {i};\n"))
             .collect();
         let source = format!(
-            "object \"Fable Tower\" {{\n    guid: 0x7E00_0137;\n    #[bhav(id = 4300)]\n    fn big() {{\n{stores}    }}\n    #[id(4300)]\n    // antics-lint: allow(frame_headroom): test\n    init {{\n        temp[0] = 1;\n    }}\n    #[id(4301)]\n    init {{\n        temp[1] = 1;\n    }}\n}}\n"
+            "template TowerBase {{\n    impl Object {{\n        #[id(4300)]\n        fn run(&mut self) {{\n            temp[0] = 1;\n        }}\n    }}\n}}\nobject \"Fable Tower\" from TowerBase {{\n    guid: 0x7E00_0137;\n    #[bhav(id = 4300)]\n    fn big(&mut self) {{\n{stores}    }}\n    impl Object {{\n        #[id(4301)]\n        fn run(&mut self) {{\n            temp[1] = 1;\n        }}\n    }}\n}}\n"
         );
         let diags = crate::v2::lint::lint_v2_source(&source, "t.antics").expect("lint");
         let frame: Vec<_> = diags
             .iter()
             .filter(|d| d.rule == crate::v2::lint::FRAME_HEADROOM)
             .collect();
-        let fn_line = source.lines().position(|l| l.contains("fn big()")).unwrap() + 1;
+        let fn_line = source
+            .lines()
+            .position(|l| l.contains("fn big(&mut self)"))
+            .unwrap()
+            + 1;
         assert_eq!(frame.len(), 1, "{diags:?}");
         assert_eq!(frame[0].line, fn_line, "{diags:?}");
     }
@@ -16739,19 +17510,7 @@ object \"V2.10 Callee Wait Verify\" {
         // The zero-local `for` is an extra idiom: written without the extras, the loop
         // stays a `while`, and its restore reads the save v2 was to write.
         let iff = compile_source(
-            "object \"V2.7 Hoisted Save\" {
-    guid: 0x7E00_0274;
-    #[bhav(id = 4200, locals = 1)] fn t(sim: Sim) {
-        raw {
-            local[0] := stack_obj;
-            stack_obj := 0;
-            while set_to_next(1, guid: 0x00000000, dest: stack_obj) {
-                stack.data[0] := 1;
-            }
-            stack_obj := local[0];
-        }
-    }
-}",
+            "object \"V2.7 Hoisted Save\" {\n    guid: 0x7E00_0274;\n    #[bhav(id = 4200, locals = 1)] fn t(&mut self, sim: Sim) {\n        raw {\n            local[0] := stack_obj;\n            stack_obj := 0;\n            while set_to_next(1, guid: 0x00000000, dest: stack_obj) {\n                stack.data[0] := 1;\n            }\n            stack_obj := local[0];\n        }\n    }\n}",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -16781,22 +17540,7 @@ object \"V2.10 Callee Wait Verify\" {
         // cursor is a numbered local, would take it as its own `for` save, and the second
         // loop's restore would read a word nothing wrote (Sol review round 1).
         let iff = compile_source(
-            "object \"V2.7 Shared Save\" {
-    guid: 0x7E00_0279;
-    #[bhav(id = 4201)] fn h(sim: Sim) {
-        temp[3] = 1;
-    }
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        for p in lot.sims() {
-            h(sim);
-        }
-        temp[1] = stack_obj;
-        for p in lot.sims() {
-            p.data[1] = 1;
-        }
-        temp[0] = stack_obj;
-    }
-}",
+            "object \"V2.7 Shared Save\" {\n    guid: 0x7E00_0279;\n    #[bhav(id = 4201)] fn h(&mut self, sim: Sim) {\n        temp[3] = 1;\n    }\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        for p in lot.sims() {\n            self.h(sim);\n        }\n        temp[1] = stack_obj;\n        for p in lot.sims() {\n            p.data[1] = 1;\n        }\n        temp[0] = stack_obj;\n    }\n}",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -16820,17 +17564,7 @@ object \"V2.10 Callee Wait Verify\" {
     fn literal_comparisons_go_raw_once_a_round_writing_one_is_not_proven() {
         // v2 folds `1 < 2` away; the original's Expression node runs.
         let iff = compile_source(
-            "object \"V2.7 Literal Compare\" {
-    guid: 0x7E00_0275;
-    state n: i16;
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        raw {
-            if 1 < 2 {
-                temp[1] := 3;
-            }
-        }
-    }
-}",
+            "object \"V2.7 Literal Compare\" {\n    guid: 0x7E00_0275;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        raw {\n            if 1 < 2 {\n                temp[1] := 3;\n            }\n        }\n    }\n}",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -16853,27 +17587,7 @@ object \"V2.10 Callee Wait Verify\" {
         // `match 3` compares literals in each arm's test, which v2 folds as it does `1 < 2`
         // (review round 2).
         let iff = compile_source(
-            "object \"V2.7 Literal Match\" {
-    guid: 0x7E00_027D;
-    state n: i16;
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        raw {
-            if 3 == 1 {
-                temp[0] := 1;
-            } else {
-                if 3 == 2 {
-                    temp[0] := 2;
-                } else {
-                    if 3 == 4 {
-                        temp[0] := 5;
-                    } else {
-                        temp[0] := 4;
-                    }
-                }
-            }
-        }
-    }
-}",
+            "object \"V2.7 Literal Match\" {\n    guid: 0x7E00_027D;\n    state n: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        raw {\n            if 3 == 1 {\n                temp[0] := 1;\n            } else {\n                if 3 == 2 {\n                    temp[0] := 2;\n                } else {\n                    if 3 == 4 {\n                        temp[0] := 5;\n                    } else {\n                        temp[0] := 4;\n                    }\n                }\n            }\n        }\n    }\n}",
         );
         let model = Model::build(&iff, &DecompileV2Options::default()).expect("model");
         let mut plan = Plan::initial(&model);
@@ -16895,7 +17609,7 @@ object \"V2.10 Callee Wait Verify\" {
     guid: 0x7E00_0920;
 
     #[bhav(id = 4300, locals = 0)]
-    fn f() -> bool {
+    fn f(&mut self) -> bool {
         if temp[0] == 1 {
             temp[1] = 10;
             return true;
@@ -16920,7 +17634,7 @@ object \"V2.10 Callee Wait Verify\" {
     const ADULT = 1;
 
     #[bhav(id = 4300, locals = 0)]
-    fn act(sim: Sim) {
+    fn act(&mut self, sim: Sim) {
         if temp[0] == 1 {
             animate(sim, adult: 10, child: 20);
             temp[1] = 10;
@@ -16948,7 +17662,7 @@ object \"V2.10 Callee Wait Verify\" {
     const ADULT = 1;
 
     #[bhav(id = 4300, locals = 0)]
-    fn act(sim: Sim) {
+    fn act(&mut self, sim: Sim) {
         if temp[0] == 1 {
             animate(sim, adult: 10, child: 20);
             animate(sim, adult: 10, child: 20);
@@ -16973,7 +17687,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Bad IfLet" {
     guid: 0x7E00_0923;
     #[bhav(id = 4300, locals = 1)]
-    fn f() {
+    fn f(&mut self) {
         if let Some(x) = globals::find_best_object() {
             temp[1] = 10;
             temp[2] = 20;
@@ -16988,7 +17702,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Comment" {
     guid: 0x7E00_0924;
     #[bhav(id = 4300, locals = 0)]
-    fn f() {
+    fn f(&mut self) {
         if temp[0] == 1 {
             // note
             temp[1] = 10;
@@ -17005,7 +17719,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Let" {
     guid: 0x7E00_0925;
     #[bhav(id = 4300, locals = 1)]
-    fn f() {
+    fn f(&mut self) {
         if temp[0] == 1 {
             let x: i16 = 10;
             temp[1] = x;
@@ -17020,7 +17734,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Dense" {
     guid: 0x7E00_0926;
     #[bhav(id = 4300, locals = 0)]
-    fn f() {
+    fn f(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10 + 11;
             temp[2] = 12;
@@ -17035,7 +17749,7 @@ object \"V2.10 Callee Wait Verify\" {
             r#"object "Fable Block Comment" {
     guid: 0x7E00_092A;
     #[bhav(id = 4300, locals = 0)]
-    fn f() {
+    fn f(&mut self) {
         /*
         if temp[0] == 1 {
             temp[1] = 10;
@@ -17061,7 +17775,7 @@ object \"V2.10 Callee Wait Verify\" {
         let src = r#"object "Fable Diverge" {
     guid: 0x7E00_0927;
     #[bhav(id = 4300, locals = 0)]
-    fn f() -> bool {
+    fn f(&mut self) -> bool {
         if temp[0] == 1 {
             temp[1] = 10;
             temp[2] = 20;
@@ -17093,7 +17807,7 @@ object \"V2.10 Callee Wait Verify\" {
         let nested = r#"object "Fable Nested" {
     guid: 0x7E00_0928;
     #[bhav(id = 4300, locals = 0)]
-    fn f() {
+    fn f(&mut self) {
         if temp[0] == 1 {
             if temp[1] == 2 {
                 temp[2] = 10;
@@ -17171,7 +17885,7 @@ object \"V2.10 Callee Wait Verify\" {
     guid: 0x7E00_092B;
 
     #[bhav(id = 4300, locals = 0)]
-    fn first() {
+    fn first(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10;
             temp[2] = 20;
@@ -17189,7 +17903,7 @@ object \"V2.10 Callee Wait Verify\" {
     }
 
     #[bhav(id = 4301, locals = 0)]
-    fn second() {
+    fn second(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10;
             temp[2] = 20;
@@ -17221,7 +17935,7 @@ object \"V2.10 Callee Wait Verify\" {
     guid: 0x7E00_0929;
 
     #[bhav(id = 4300, locals = 0)]
-    fn dispatch() -> bool {
+    fn dispatch(&mut self) -> bool {
         match temp[0] {
             0 => {
                 temp[1] += 1;
@@ -17273,7 +17987,7 @@ object \"V2.10 Callee Wait Verify\" {
     guid: 0x7E00_092C;
 
     #[bhav(id = 4300, locals = 0)]
-    fn dispatch() -> bool {
+    fn dispatch(&mut self) -> bool {
         match temp[0] {
             0 => {
                 temp[1] = 10;

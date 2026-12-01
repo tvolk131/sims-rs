@@ -79,7 +79,7 @@ fn the_error_exit_is_panic() {
     let source = r#"object "Fable Discard Exit" {
     guid: 0x7E00_0175;
     #[bhav(id = 4300)]
-    fn check() {
+    fn check(&mut self) {
         if temp[0] == 1 {
             panic!();
         }
@@ -101,20 +101,23 @@ fn an_unused_call_result_is_let_underscore() {
     let source = r#"object "Fable Discard Calls" {
     guid: 0x7E00_0176;
     #[bhav(id = 4300, label = "Serve")]
-    fn serve() {
-        if make_food() {}
-        if !make_food() {}
+    fn serve(&mut self) {
+        if self.make_food() {}
+        if !self.make_food() {}
         if temp[0] == 1 {}
         temp[1] = 1;
     }
     #[bhav(id = 4301, label = "Make Food")]
-    fn make_food() -> bool {
+    fn make_food(&mut self) -> bool {
         return temp[2] == 3;
     }
 }"#;
     for lifted in lift_both(source) {
-        has(&lifted, &["let _ = make_food();"]);
-        lacks(&lifted, &["if make_food() {}", "if !make_food() {}"]);
+        has(&lifted, &["let _ = self.make_food();"]);
+        lacks(
+            &lifted,
+            &["if self.make_food() {}", "if !self.make_food() {}"],
+        );
         // A comparison is no call: it keeps its `if`.
         has(&lifted, &["if temp[0] == 1 {}"]);
         same_bytes_as_older_spelling(&lifted);
@@ -126,18 +129,18 @@ fn a_result_call_that_fails_out_is_still_the_question_mark() {
     let source = r#"object "Fable Discard Try" {
     guid: 0x7E00_0177;
     #[bhav(id = 4300, label = "Serve")]
-    fn serve() {
-        if !make_food() {
+    fn serve(&mut self) {
+        if !self.make_food() {
             panic!();
         }
-        if make_food() {
+        if self.make_food() {
         } else {
             panic!();
         }
         temp[1] = 1;
     }
     #[bhav(id = 4301, label = "Make Food")]
-    fn make_food() -> Result {
+    fn make_food(&mut self) -> Result {
         if temp[2] == 3 {
             panic!();
         }
@@ -155,7 +158,7 @@ fn raw_code_keeps_its_own_syntax() {
     let source = r#"object "Fable Discard Raw" {
     guid: 0x7E00_0178;
     #[bhav(id = 4300, label = "Count", locals = 0)]
-    fn count() {
+    fn count(&mut self) {
         raw {
             @n0:
             call 4301(temps) -> true: @n1, false: @n1;
@@ -165,7 +168,7 @@ fn raw_code_keeps_its_own_syntax() {
         }
     }
     #[bhav(id = 4301, label = "Tick", locals = 0)]
-    fn tick() -> bool {
+    fn tick(&mut self) -> bool {
         return temp[2] == 3;
     }
 }"#;

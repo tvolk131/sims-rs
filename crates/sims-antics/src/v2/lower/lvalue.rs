@@ -59,6 +59,7 @@ impl<'a> TreeLowerer<'a> {
     /// does not use a temp-indexed scope ([`Self::temp_word_index`]): that cell reads its index
     /// from the temp at each use, and the code in between may rewrite it.
     pub(super) fn resolve_borrowed_lvalue(&mut self, expr: &V2Expr) -> Result<LValue> {
+        self.check_place_mutable(expr, expr.span(), "mutably borrow 'self'")?;
         let outer = std::mem::replace(&mut self.borrowing_place, true);
         let lval = self.resolve_lvalue(expr);
         self.borrowing_place = outer;
@@ -215,6 +216,7 @@ impl<'a> TreeLowerer<'a> {
                         };
                     }
                     if self.is_self_ident(rname) {
+                        self.check_self_readable(rname, *rspan)?;
                         return Err(Error::at(
                             *span,
                             format!(
@@ -265,6 +267,7 @@ impl<'a> TreeLowerer<'a> {
 
                 if let V2Expr::Ident(bspan, bname) = base.as_ref() {
                     if self.is_self_ident(bname) {
+                        self.check_self_readable(bname, *bspan)?;
                         if let Some(st) = self.env.states.get(field) {
                             return Ok(
                                 self.self_cell(&format!("attr[{}]", st.attr_index), st.ty.clone())
@@ -619,6 +622,7 @@ impl<'a> TreeLowerer<'a> {
                         });
                     }
                     if self.is_self_ident(rname) && field == "sprite_flags" {
+                        self.check_self_readable(rname, *rspan)?;
                         let (setup, cell) = self.sprite_flag_cell(index)?;
                         let obj_air = match self.tree_ctx {
                             TreeContext::ObjectSelf => "my.id",
@@ -632,6 +636,7 @@ impl<'a> TreeLowerer<'a> {
                         });
                     }
                     if self.is_self_ident(rname) && field == "slot" {
+                        self.check_self_readable(rname, *rspan)?;
                         let idx = self.eval_builtin_int(index, "self.slot index", 0, 255)?;
                         return Ok(self.self_cell(&format!("slot[{idx}]"), ValueType::ObjectId));
                     }
@@ -694,6 +699,7 @@ impl<'a> TreeLowerer<'a> {
                         });
                     }
                     if self.is_self_ident(rname) {
+                        self.check_self_readable(rname, *rspan)?;
                         let idx = self.eval_const_i16(index)?;
                         return match field.as_str() {
                             "attr" => {

@@ -26,8 +26,8 @@ object "Open Porcelain Toilet" from PlumbingFixture {
         autonomy: 55,
         advertises: [bladder +95],
         lock: self.occupied,
-        guard(sim) => !self.broken && sim.motive.bladder < max_entry_motive,
-        run(sim) {
+        guard(&self, sim) => !self.broken && sim.motive.bladder < max_entry_motive,
+        run(&mut self, sim) {
             let cycles = restore_motive_loop(
                 sim,
                 Motive::Bladder,
@@ -45,11 +45,11 @@ object "Open Porcelain Toilet" from PlumbingFixture {
     interaction "Unclog Toilet" {
         autonomy: 85,
         lock: self.occupied,
-        guard(sim) => self.broken,
-        run(sim) {
+        guard(&self, sim) => self.broken,
+        run(&mut self, sim) {
             play_sound(plunge);
             if run_timed_cycles(unclog_cycles, ticks: repair_ticks) {
-                complete_fixture_repair(sim, flush);
+                self.complete_fixture_repair(sim, flush);
             }
         }
     }

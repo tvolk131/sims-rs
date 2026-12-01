@@ -40,10 +40,12 @@ use std::fmt;
 /// `Saved` format 14 (each text-entry dialog's own text) and its
 /// fingerprint; 8 for `Saved` format 15 (live outfit attachment order and
 /// winning catalog identity) and its fingerprint; 9 for `Saved` format 16
-/// (stored animator placement offsets `+0x8c..+0x94`) and its fingerprint; 10
-/// for [`WireMessage::CommandDropped`], [`Command::AcquireFocusPause`],
-/// [`Command::ReleaseFocusPause`], and `TimeControlState` focus-pause identity.
-pub const PROTOCOL_VERSION: u32 = 10;
+/// (stored animator placement offsets `+0x8c..+0x94`) and its fingerprint;
+/// 10 for `Saved` format 17 (deferred home-lot return joiner recovery) and
+/// its fingerprint; 11 for [`WireMessage::CommandDropped`],
+/// [`Command::AcquireFocusPause`], [`Command::ReleaseFocusPause`],
+/// `TimeControlState` focus-pause identity, and `stamped_*_seqs` cutoffs.
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// ALPN identifier for `iroh` QUIC co-op sessions. Not tied to
 /// [`PROTOCOL_VERSION`]: see there.

@@ -20,7 +20,7 @@ fn obj(uses: &str, members: &str) -> String {
 fn tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe() {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
     )
 }
 
@@ -386,7 +386,7 @@ fn bcon_obj(uses: &str, members: &str) -> String {
 fn bcon_probe(body: &str) -> String {
     bcon_obj(
         "",
-        &format!("    #[bhav(label = \"Probe\")] fn probe() {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
     )
 }
 
@@ -427,7 +427,7 @@ fn a_path_through_another_qualifier_does_not_count() {
     // `Motive::high`-shaped paths name some other table or type, not this entry.
     let source = bcon_obj(
         "enum Other { high, low }\n",
-        "    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low;\n        self.level = Other::high as i16;\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low;\n        self.level = Other::high as i16;\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -440,7 +440,7 @@ fn an_enum_or_bitflags_of_the_table_name_wins_the_path() {
     // The type, not the BCON table, owns `Tuning::high`: the entry stays unread.
     let source = bcon_obj(
         "enum Tuning { low, high }\n",
-        "    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -448,7 +448,7 @@ fn an_enum_or_bitflags_of_the_table_name_wins_the_path() {
     );
     let source = bcon_obj(
         "",
-        "    bitflags Tuning { low = 1, high = 2 }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
+        "    bitflags Tuning { low = 1, high = 2 }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.level = Tuning::high as i16;\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -464,7 +464,7 @@ fn a_called_path_does_not_count() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        globals::set_up_object()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        globals::set_up_object()?;\n    }",
         )
     );
     assert_eq!(
@@ -484,7 +484,7 @@ fn an_imported_name_wins_the_path() {
         "use std::flags::ObjectFlags2;\n{}",
         bcon_obj(
             "",
-            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
+            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
         )
     );
     assert_eq!(
@@ -499,7 +499,7 @@ fn a_grouped_callee_is_a_call_too() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        (globals::set_up_object)()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        (globals::set_up_object)()?;\n    }",
         )
     );
     assert_eq!(
@@ -518,7 +518,7 @@ fn glob_imported_and_prelude_types_win_the_path() {
         "use std::flags::*;\n{}",
         bcon_obj(
             "",
-            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
+            "    #[bcon(id = 4098, label = \"ObjectFlags2\")] mod ObjectFlags2 { const CatchesFire: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + ObjectFlags2.spare;\n        self.flags2.set_bit(ObjectFlags2::CatchesFire);\n    }",
         )
     );
     assert_eq!(
@@ -528,7 +528,7 @@ fn glob_imported_and_prelude_types_win_the_path() {
     // `Height` is a prelude type, named with no `use`.
     let source = bcon_obj(
         "",
-        "    #[bcon(id = 4098, label = \"Height\")] mod Height { const Floor: i16 = 41; const spare: i16 = 42; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Height.spare;\n        self.allowed_heights.set_bit(Height::Floor);\n    }",
+        "    #[bcon(id = 4098, label = \"Height\")] mod Height { const Floor: i16 = 41; const spare: i16 = 42; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + Height.spare;\n        self.allowed_heights.set_bit(Height::Floor);\n    }",
     );
     assert_eq!(
         unused_bcon(&source),
@@ -605,7 +605,7 @@ fn a_nested_grouped_callee_is_a_call_too() {
         "use std::globals::*;\n{}",
         bcon_obj(
             "",
-            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        ((globals::set_up_object))()?;\n    }",
+            "    #[bcon(id = 4098, label = \"Globals\")] mod Globals { const set_up_object: i16 = 1; const spare: i16 = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = Tuning::low + Tuning::high + Globals::spare;\n        ((globals::set_up_object))()?;\n    }",
         )
     );
     assert_eq!(
@@ -619,7 +619,7 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
     // Lowering merges the template's members with the object's: the object's enum takes
     // `Tuning::high` in the template's tree too.
     let source = format!(
-        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read() {{\n        self.level = Tuning::high as i16;\n    }}\n}}\n{}",
+        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high as i16;\n    }}\n}}\n{}",
         bcon_probe("        self.level = Tuning.low;")
             .replacen(
                 "object \"Synth Probe\" {",
@@ -639,7 +639,7 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
     );
     // Without the enum, the template's path reads the object's table.
     let source = format!(
-        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read() {{\n        self.level = Tuning::high;\n    }}\n}}\n{}",
+        "pub template Base {{\n    #[bhav(label = \"Read\")] fn read(&mut self) {{\n        self.level = Tuning::high;\n    }}\n}}\n{}",
         bcon_probe("        self.level = Tuning.low;").replacen(
             "object \"Synth Probe\" {",
             "object \"Synth Probe\" from Base {",
@@ -654,9 +654,9 @@ fn an_objects_own_type_wins_the_path_in_its_template() {
 fn a_path_reads_only_its_own_objects_table() {
     // Two objects with a "Tuning" table: one reads `Tuning::high` of its own table, which
     // says nothing of the other's.
-    let reader = "object \"Reader\" {\n    guid: 0x7E00_0602;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 27; }\n    init { self.level = Tuning::high; }\n}\n";
-    let other = "object \"Other\" {\n    guid: 0x7E00_0603;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 15; const high: i16 = 72; }\n    init { self.level = Tuning::base; }\n}\n";
-    let untouched = "object \"Untouched\" {\n    guid: 0x7E00_0604;\n    #[slot(2)] state level: i16;\n    enum Tuning { high }\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 41; const spare: i16 = 42; }\n    init { self.level = Tuning::high as i16; }\n}\n";
+    let reader = "object \"Reader\" {\n    guid: 0x7E00_0602;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 27; }\n    impl Object { fn init(&mut self) { self.level = Tuning::high; } }\n}\n";
+    let other = "object \"Other\" {\n    guid: 0x7E00_0603;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 15; const high: i16 = 72; }\n    impl Object { fn init(&mut self) { self.level = Tuning::base; } }\n}\n";
+    let untouched = "object \"Untouched\" {\n    guid: 0x7E00_0604;\n    #[slot(2)] state level: i16;\n    enum Tuning { high }\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const high: i16 = 41; const spare: i16 = 42; }\n    impl Object { fn init(&mut self) { self.level = Tuning::high as i16; } }\n}\n";
     let input = |name: &str, source: &str| sims_antics::v2::lint::LintInput {
         name: name.to_owned(),
         source: source.to_owned(),
@@ -701,7 +701,7 @@ fn a_dropped_is_type_on_a_field_names_the_field() {
 fn same_named_objects_in_two_files_keep_their_own_reads() {
     let object = |guid: &str, body: &str| {
         format!(
-            "object \"Shared Name\" {{\n    guid: {guid};\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const base: i16 = 15; const high: i16 = 72; }}\n    init {{ {body} }}\n}}\n"
+            "object \"Shared Name\" {{\n    guid: {guid};\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning {{ const base: i16 = 15; const high: i16 = 72; }}\n    impl Object {{ fn init(&mut self) {{ {body} }} }}\n}}\n"
         )
     };
     let input = |name: &str, source: String| sims_antics::v2::lint::LintInput {
@@ -737,7 +737,7 @@ fn same_named_objects_in_two_files_keep_their_own_reads() {
 
 #[test]
 fn a_module_level_helper_read_counts_for_the_objects() {
-    let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const high: i16;\n}\nfn read_high() -> i16 { return Tuning::high; }\nobject \"Extern Probe\" {\n    guid: 0x7E00_0607;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 41; const high: i16 = 42; const spare: i16 = 43; }\n    init { self.level = Tuning::base + read_high(); }\n}\n";
+    let source = "#[bcon]\nextern mod Tuning {\n    #[addr(129)] const high: i16;\n}\nfn read_high() -> i16 { return Tuning::high; }\nobject \"Extern Probe\" {\n    guid: 0x7E00_0607;\n    #[slot(2)] state level: i16;\n    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const base: i16 = 41; const high: i16 = 42; const spare: i16 = 43; }\n    impl Object { fn init(&mut self) { self.level = Tuning::base + read_high(); } }\n}\n";
     iff(source);
     assert_eq!(
         unused_bcon(source),

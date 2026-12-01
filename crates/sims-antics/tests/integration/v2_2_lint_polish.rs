@@ -23,7 +23,7 @@ fn obj(uses: &str, members: &str) -> String {
 fn tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe() {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
     )
 }
 
@@ -31,7 +31,7 @@ fn tree(uses: &str, body: &str) -> String {
 fn sim_tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"),
     )
 }
 
@@ -260,7 +260,7 @@ fn unnamed_person_words_and_constant_indices_stay() {
     // A constant may stand for several cells.
     let source = obj(
         "",
-        "    const COOKING = 10;\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        temp[0] = sim.person[COOKING];\n    }",
+        "    const COOKING = 10;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        temp[0] = sim.person[COOKING];\n    }",
     );
     none(&source, "untyped_engine_field");
     // A comment inside the cell would be lost.
@@ -429,7 +429,7 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     // A state, not the engine word.
     let source = obj(
         "",
-        "    bitflags Mine {\n        A = 1,\n    }\n    state mine: Mine;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mine.set_bit(Mine::A);\n    }",
+        "    bitflags Mine {\n        A = 1,\n    }\n    state mine: Mine;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mine.set_bit(Mine::A);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // An operand of another type than the word's.
@@ -441,7 +441,7 @@ fn untyped_receivers_and_other_operands_have_no_flag_method() {
     // A file type that shadows `std`'s.
     let source = obj(
         "",
-        "    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags.set_bit(ObjectFlags::Mine);\n    }\n}\nbitflags ObjectFlags {\n    Mine = 6,",
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Mine);\n    }\n}\nbitflags ObjectFlags {\n    Mine = 6,",
     );
     none(&source, "prefer_method_syntax");
     // A comment the rewrite would drop.
@@ -491,7 +491,7 @@ fn an_object_type_that_shadows_the_imported_one_has_no_flag_method() {
     // The object's own `ObjectFlags` hides the imported `std` type inside it.
     let source = obj(
         OBJECT_FLAGS,
-        "    bitflags ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags.set_bit(ObjectFlags::Custom);\n    }",
+        "    bitflags ObjectFlags {\n        Custom = 6,\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags.set_bit(ObjectFlags::Custom);\n    }",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -574,7 +574,7 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
         "template Base {\n    state flags: ObjectFlags;\n}\n",
     ] {
         let source = format!(
-            "{OBJECT_FLAGS}{template}object \"Synth Probe\" from Base {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        self.flags.set_bit(ObjectFlags::InUse);\n    }}\n}}\n"
+            "{OBJECT_FLAGS}{template}object \"Synth Probe\" from Base {{\n    guid: 0x7E00_0720;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.flags.set_bit(ObjectFlags::InUse);\n    }}\n}}\n"
         );
         none(&source, "prefer_method_syntax");
     }
@@ -584,7 +584,7 @@ fn only_the_objects_own_template_shadows_its_types_and_states() {
 fn an_objects_state_shadows_me_only_where_me_is_the_object() {
     let members = |body: &str, sim: &str| {
         format!(
-            "    state flags: i16;\n    #[bhav(label = \"Probe\")] fn probe({sim}) {{\n{body}\n    }}"
+            "    state flags: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, {sim}) {{\n{body}\n    }}"
         )
     };
     // In a Sim's body `me` is the Sim, whose flags no state of the object hides.
@@ -624,7 +624,7 @@ fn flag_methods_do_not_use_up_the_trial_budget_of_a_raw_bit() {
     let source = obj(
         OBJECT_FLAGS,
         &format!(
-            "    fn consume({}) {{\n        temp[0] = 2;\n    }}\n    #[bhav(label = \"Probe\")] fn probe() {{\n        consume(\n{}\n        );\n    }}",
+            "    fn consume({}) {{\n        temp[0] = 2;\n    }}\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        consume(\n{}\n        );\n    }}",
             params.join(", "),
             args.join(",\n"),
         ),
@@ -714,7 +714,7 @@ fn a_negated_compare_before_an_exit_is_not_reported() {
         );
         let source = obj(
             "",
-            &format!("    #[bhav(label = \"Probe\")] fn probe(){ret} {{\n{body}\n    }}"),
+            &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self){ret} {{\n{body}\n    }}"),
         );
         none(&source, "negated_comparison");
         let flipped = source.replacen("!(self.level > 0)", "self.level <= 0", 1);
@@ -732,7 +732,7 @@ fn only_the_last_result_tells_the_flip_before_a_return_apart() {
         let source = obj(
             "",
             &format!(
-                "    #[bhav(label = \"Probe\")] fn probe() -> bool {{\n        if !(self.level > 0) {{\n            {exit}\n        }}\n        temp[2] = 3;\n        return true;\n    }}"
+                "    #[bhav(label = \"Probe\")] fn probe(&mut self) -> bool {{\n        if !(self.level > 0) {{\n            {exit}\n        }}\n        temp[2] = 3;\n        return true;\n    }}"
             ),
         );
         let flipped = source.replacen("!(self.level > 0)", "self.level <= 0", 1);
@@ -755,7 +755,7 @@ fn an_exit_on_either_branch_keeps_the_rule_quiet() {
         let source = obj(
             "",
             &format!(
-                "    #[bhav(label = \"Probe\")] fn probe() -> bool {{\n        if !(self.level > 0) {{\n            {then_body}\n        }} else {{\n            {else_body}\n        }}\n        temp[2] = 3;\n        return true;\n    }}"
+                "    #[bhav(label = \"Probe\")] fn probe(&mut self) -> bool {{\n        if !(self.level > 0) {{\n            {then_body}\n        }} else {{\n            {else_body}\n        }}\n        temp[2] = 3;\n        return true;\n    }}"
             ),
         );
         none(&source, "negated_comparison");

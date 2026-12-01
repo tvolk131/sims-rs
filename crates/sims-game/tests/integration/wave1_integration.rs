@@ -1095,3 +1095,238 @@ fn a_world_snapshot_slot_restores_its_own_animator_offsets() {
         "explicit-zero snapshot must not inherit the open lot's offset"
     );
 }
+
+/// Loading a legacy `WorldSnapshot` slot for the currently open house must NOT
+/// inherit the live lot's pending `deferred_joiners` recovery record (which
+/// would otherwise pull an off-lot household member to the curb and consume
+/// their kind-2 saved-state tokens on the next play tick).
+#[test]
+fn a_world_snapshot_slot_does_not_inherit_open_lots_deferred_joiners() {
+    let Some(install) = install_dir() else {
+        eprintln!("SIMS_INSTALL is not set; skipping the snapshot deferred_joiners isolation test");
+        return;
+    };
+    let tmp = TempTestDir::new("snapshot-deferred-joiners");
+    let saves = tmp.path().join("saves.redb");
+    let mut shell = NeighborhoodShell::open(
+        install.clone(),
+        saves.clone(),
+        1,
+        false,
+        vec![3],
+        Frames::default(),
+    )
+    .expect("NeighborhoodShell opens");
+    shell.enter_lot(5).expect("enter lot 5");
+
+    // Pick a household member to place off-lot with a kind-2 saved-state token
+    // inside a world-only `WorldSnapshot` manual save slot.
+    let (leader_guid, off_lot_id, off_lot_guid, off_lot_nid) = {
+        let world = shell.game().expect("lot game").lot().world();
+        let family_id = i32::from(world.globals[9]);
+        let members = &world
+            .families
+            .iter()
+            .find(|f| f.id == family_id)
+            .expect("lot 5 family")
+            .members;
+        assert!(members.len() >= 2, "lot 5 family has at least 2 members");
+        let leader_guid = members[0];
+        let off_lot_guid = members[1];
+        let off_lot_id = *world
+            .people
+            .iter()
+            .find(|id| {
+                world
+                    .objects
+                    .get(id)
+                    .is_some_and(|o| o.guid == off_lot_guid)
+            })
+            .expect("second member on lot 5");
+        let off_lot_nid = world
+            .neighbors
+            .first_of(off_lot_guid)
+            .expect("second member neighbor")
+            .id;
+        (leader_guid, off_lot_id, off_lot_guid, off_lot_nid)
+    };
+
+    // Build the world-only snapshot where `off_lot_guid` is absent from
+    // `world.people`/`world.objects` (and has no `0x1004` departure tail) while
+    // holding a kind-2 saved-state token.
+    {
+        let game = shell.game_mut().expect("lot game");
+        let saved = game.save().expect("save open lot");
+        let mut world = saved.world().clone();
+        world.people.retain(|&id| id != off_lot_id);
+        world.objects.remove(&off_lot_id);
+        world.animators.remove(&off_lot_id);
+        if let Some(inv) = world
+            .neighbors
+            .inventories
+            .iter_mut()
+            .find(|inv| inv.neighbor == off_lot_nid)
+        {
+            inv.items.push(sims_sim::neighbors::Item {
+                kind: 2,
+                guid: 0x0000_0001,
+                count: 1,
+            });
+        } else {
+            world
+                .neighbors
+                .inventories
+                .push(sims_sim::neighbors::Inventory {
+                    neighbor: off_lot_nid,
+                    items: vec![sims_sim::neighbors::Item {
+                        kind: 2,
+                        guid: 0x0000_0001,
+                        count: 1,
+                    }],
+                });
+        }
+        game.lot_mut()
+            .restore(saved.with_world(world))
+            .expect("restore snapshot source world");
+    }
+    shell
+        .enqueue_background_world_save(SaveTarget::Manual)
+        .expect("enqueue WorldSnapshot manual save");
+    shell.flush_background_saves();
+    assert_eq!(shell.pending_background_saves(), 0);
+    // Persist the off-lot member's kind-2 token into the neighborhood store's
+    // NGBH inventories, mirroring a live neighborhood whose off-lot member
+    // holds a saved-state token, then reopen the shell on lot 5.
+    drop(shell);
+    {
+        let store = sims_sim::neighborhood_store::NeighborhoodStore::open(&saves)
+            .expect("reopen neighborhood store");
+        let mut nh = store
+            .load_neighborhood("UserData")
+            .expect("load neighborhood")
+            .expect("UserData exists");
+        if let Some(Some(inv)) = nh
+            .inventories
+            .iter_mut()
+            .find(|slot| slot.as_ref().is_some_and(|i| i.neighbor == off_lot_nid))
+        {
+            inv.items.push(sims_formats::neighborhood::InventoryItem {
+                kind: 2,
+                guid: 0x0000_0001,
+                count: 1,
+            });
+        } else {
+            nh.inventories
+                .push(Some(sims_formats::neighborhood::Inventory {
+                    neighbor: off_lot_nid,
+                    items: vec![sims_formats::neighborhood::InventoryItem {
+                        kind: 2,
+                        guid: 0x0000_0001,
+                        count: 1,
+                    }],
+                }));
+        }
+        store
+            .save_neighborhood("UserData", &nh)
+            .expect("save kind-2 token into NGBH");
+    }
+    let mut shell = NeighborhoodShell::open(install, saves, 1, false, vec![3], Frames::default())
+        .expect("NeighborhoodShell reopens");
+    shell.enter_lot(5).expect("re-enter lot 5");
+
+    // Give the live open lot a pending `deferred_joiners` record targeting
+    // `off_lot_guid` (mirroring a returned home lot awaiting `0x1004` tail).
+    {
+        fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+            loop {
+                let mut byte = (v & 0x7f) as u8;
+                v >>= 7;
+                if v != 0 {
+                    byte |= 0x80;
+                }
+                out.push(byte);
+                if v == 0 {
+                    break;
+                }
+            }
+        }
+        let game = shell.game_mut().expect("lot game");
+        let mut bytes = game.save().expect("save open lot").encode();
+        assert_eq!(
+            bytes.pop(),
+            Some(0),
+            "Saved format 17 encodes trailing deferred_joiners: None as 0x00"
+        );
+        // Postcard encoding of `Some(DeferredJoiners { tail_traveler, tail_tree, members, pending_reset })`:
+        bytes.push(1); // Some
+        push_varint(&mut bytes, u64::from(leader_guid));
+        push_varint(&mut bytes, 0x1004);
+        push_varint(&mut bytes, 1); // members.len() = 1
+        push_varint(&mut bytes, u64::from(off_lot_guid));
+        push_varint(&mut bytes, 0); // pending_reset.len() = 0
+        let with_pending = sims_vm::boot::save::Saved::decode_strict(&bytes)
+            .expect("valid format-17 Saved with deferred_joiners");
+        assert!(with_pending.has_deferred_joiners());
+        game.lot_mut()
+            .restore(with_pending)
+            .expect("restore open lot with pending deferred_joiners");
+        assert!(game.save().unwrap().has_deferred_joiners());
+    }
+
+    // Restore the WorldSnapshot manual slot for the same house.
+    assert!(shell.open_save_manager(None));
+    let _ = shell.handle_save_manager_command(SaveManagerCommand::LoadSlot {
+        slot_id: "manual".into(),
+    });
+    assert!(
+        !shell.save_manager_open(),
+        "loading the WorldSnapshot slot must succeed"
+    );
+    assert!(
+        !shell.game().unwrap().save().unwrap().has_deferred_joiners(),
+        "restoring a WorldSnapshot slot must clear the open lot's deferred_joiners"
+    );
+    let has_kind2_before_tick = shell
+        .game()
+        .unwrap()
+        .lot()
+        .world()
+        .neighbors
+        .inventories
+        .iter()
+        .filter(|inv| inv.neighbor == off_lot_nid)
+        .flat_map(|inv| &inv.items)
+        .any(|item| item.kind == 2);
+    assert!(
+        has_kind2_before_tick,
+        "restored WorldSnapshot lot must carry the neighborhood's kind-2 token before stepping"
+    );
+
+    // Stepping play mode must leave the off-lot member absent and preserve its
+    // kind-2 saved-state token.
+    shell
+        .game_mut()
+        .expect("lot game")
+        .lot_mut()
+        .step_play()
+        .expect("play tick after WorldSnapshot restore");
+    let world = shell.game().unwrap().lot().world();
+    assert!(
+        !world.people.iter().any(|id| world
+            .objects
+            .get(id)
+            .is_some_and(|o| o.guid == off_lot_guid)),
+        "WorldSnapshot restore must not pull an off-lot member onto the lot"
+    );
+    let has_kind2 = world
+        .neighbors
+        .inventories
+        .iter()
+        .filter(|inv| inv.neighbor == off_lot_nid)
+        .flat_map(|inv| &inv.items)
+        .any(|item| item.kind == 2);
+    assert!(
+        has_kind2,
+        "WorldSnapshot restore must not consume the off-lot member's kind-2 token"
+    );
+}
