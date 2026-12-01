@@ -987,6 +987,9 @@ impl NeighborhoodShell {
                     session.game.set_note(msg);
                     return Err(msg.into());
                 }
+                // Clear any pending simulator auto-save once F9 restore is accepted
+                // so a failed restore never saves the lot after the failure notice closes.
+                let _ = session.game.take_auto_save_requested();
                 (session.neighborhood_id.clone(), session.house)
             }
             _ => return Err("no lot is currently open".into()),

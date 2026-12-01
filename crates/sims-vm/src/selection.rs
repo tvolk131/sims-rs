@@ -177,6 +177,17 @@ impl Interpreter<'_> {
     /// selected, deselects whoever is selected. On a lot whose zoning
     /// allows nobody, nothing changes. Returns the Sim selected.
     pub fn select_first_of_type(&self, world: &mut World, guid: u32) -> Result<Option<u16>, Fault> {
+        Ok(self.select_first_of_type_applied(world, guid)?.flatten())
+    }
+
+    /// Like [`Interpreter::select_first_of_type`], distinguishing a zoning no-op
+    /// (`Ok(None)`) from an actual selection or explicit deselection
+    /// (`Ok(Some(target))`).
+    pub(crate) fn select_first_of_type_applied(
+        &self,
+        world: &mut World,
+        guid: u32,
+    ) -> Result<Option<Option<u16>>, Fault> {
         if self
             .catalog
             .objects
@@ -201,7 +212,7 @@ impl Interpreter<'_> {
         });
         let Some(&sim) = instances.first() else {
             self.select(world, None)?;
-            return Ok(None);
+            return Ok(Some(None));
         };
         let lot = *world
             .globals
@@ -225,7 +236,7 @@ impl Interpreter<'_> {
         };
         let target = allowed.then_some(sim);
         self.select(world, target)?;
-        Ok(target)
+        Ok(Some(target))
     }
 
     /// Selects a Sim, or nobody (0x445449). Nothing happens if the target

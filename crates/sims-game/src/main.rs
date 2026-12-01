@@ -1630,6 +1630,19 @@ impl App {
             self.shutdown_session();
             return true;
         }
+        if let Session::Standalone { game, .. } = &mut self.session
+            && game.trip_request().is_some()
+            && game.asking().is_none()
+            && game.asking_special_panel().is_none()
+        {
+            game.decline_trip();
+            game.show_notice(
+                "Travel",
+                "Travel needs the neighborhood: launch in Neighborhood mode to leave the lot."
+                    .to_owned(),
+            );
+            self.changed(true, true);
+        }
         if !outcome.save
             && !outcome.neighborhood
             && !outcome.quit
@@ -2810,22 +2823,23 @@ impl ApplicationHandler for App {
                     | WindowEvent::MouseWheel { .. }
             )
         {
-            let suppress_autosave = matches!(
-                &event,
-                WindowEvent::KeyboardInput { event: key_ev, .. }
-                    if key_ev.state == ElementState::Pressed
-                        && !key_ev.repeat
-                        && matches!(
-                            classify_lot_hotkey(
-                                &key_ev.logical_key,
-                                key_ev.physical_key,
-                                self.ctrl_or_cmd_held,
-                                self.shift_held,
-                                key_ev.repeat,
-                            ),
-                            Some(LotHotkey::QuickSave | LotHotkey::RestoreSave)
-                        )
-            );
+            let suppress_autosave = matches!(event, WindowEvent::MouseInput { .. })
+                || matches!(
+                    &event,
+                    WindowEvent::KeyboardInput { event: key_ev, .. }
+                        if key_ev.state == ElementState::Pressed
+                            && !key_ev.repeat
+                            && matches!(
+                                classify_lot_hotkey(
+                                    &key_ev.logical_key,
+                                    key_ev.physical_key,
+                                    self.ctrl_or_cmd_held,
+                                    self.shift_held,
+                                    key_ev.repeat,
+                                ),
+                                Some(LotHotkey::QuickSave | LotHotkey::RestoreSave)
+                            )
+                );
             self.tick_with_autosave(event_loop, !suppress_autosave);
         }
         match event {

@@ -2494,6 +2494,7 @@ impl Lot {
         {
             return CoopCommandStatus::Refused(format!("{fault}"));
         }
+        let mut promoted_callers = Vec::new();
         if ctx.play_mode {
             for record in &mut world.dialogs.records[prev_dialogs..] {
                 let kind = record.operands[5] & 0x7f;
@@ -2502,7 +2503,7 @@ impl Lot {
                     && kind <= 4
                 {
                     record.status = 1; // SHOWN
-                    command_non_modal_shown.push(record.caller);
+                    promoted_callers.push(record.caller);
                 }
             }
         }
@@ -2511,6 +2512,21 @@ impl Lot {
         self.last_dialog_text = dialog_text.into_inner();
         self.special_panels = special_panels.into_inner();
         *ctx = coop_cell.into_inner();
+        // Deletions inside this callback already cleared co-op references at
+        // deletion time (`removal.rs:569`) and reach the UI once in order via
+        // `command_ui_effects` (`UiEffectEvent::Removed`), so drop the legacy
+        // `ctx.removals` copy to avoid double-delivery.
+        ctx.removals.clear();
+        if !promoted_callers.is_empty() {
+            // Invalidate any replaced prompt ID for each promoted caller and
+            // assign fresh IDs immediately before the next stamped command in
+            // this batch executes.
+            for &caller in &promoted_callers {
+                ctx.non_modal_prompts.answered(caller);
+            }
+            ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
+            command_non_modal_shown.extend(promoted_callers);
+        }
         // Propagate any callback-driven mode transition into authoritative
         // session state so batch reconciliation preserves it deterministically.
         let mode_after = self.mode();

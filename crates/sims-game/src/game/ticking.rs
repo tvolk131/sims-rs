@@ -84,12 +84,12 @@ impl Game {
         self.lot.take_auto_save_requested()
     }
 
-    /// Whether a modal/confirmation dialog or shell overlay is currently open,
-    /// during which simulator auto-save must wait without clearing
-    /// `cSimulator + 0xe0` so a Quit/Neighborhood save prompt or Save Manager
-    /// slot list is never saved underneath the player's decision.
+    /// Whether a modal/confirmation dialog, shell overlay, or unresolved trip
+    /// request is currently active, during which simulator auto-save must wait
+    /// without clearing `cSimulator + 0xe0` so a Quit/Neighborhood save prompt,
+    /// Save Manager slot list, or pending travel departure is resolved first.
     pub fn auto_save_deferred(&self) -> bool {
-        self.has_dialog() || self.shell_modal
+        self.has_dialog() || self.shell_modal || self.trip_request().is_some()
     }
 
     /// Whether this lot may execute a simulator-initiated auto-save (`0x4f26cf`):

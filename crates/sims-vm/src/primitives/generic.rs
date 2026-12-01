@@ -542,20 +542,24 @@ impl Machine<'_, '_> {
             return Ok(());
         };
         let interpreter = self.interpreter();
-        if self.in_portrait_table(guid)? {
+        let applied = if self.in_portrait_table(guid)? {
             interpreter
-                .select_first_of_type(self.world, guid)
-                .map_err(|fault| fault.trap)?;
+                .select_first_of_type_applied(self.world, guid)
+                .map_err(|fault| fault.trap)?
         } else {
             interpreter
                 .select(self.world, None)
                 .map_err(|fault| fault.trap)?;
-        }
-        if let Some(coop) = self.coop {
-            let chosen = self.world.selected().map_or(0, |id| id as i16);
+            Some(None)
+        };
+        if let (Some(chosen), Some(coop)) = (applied, self.coop) {
             let stack_object = self.frame().map_or(0, |f| f.stack_object);
-            coop.borrow_mut()
-                .write_global_3(self.world, self.me, stack_object, chosen);
+            coop.borrow_mut().write_global_3(
+                self.world,
+                self.me,
+                stack_object,
+                chosen.map_or(0, |id| id as i16),
+            );
         }
         Ok(())
     }

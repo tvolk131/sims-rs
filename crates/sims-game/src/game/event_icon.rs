@@ -152,6 +152,13 @@ impl Game {
                     );
                 }
                 if self.lot.mode() != mode_before || self.lot.has_active_emergency() {
+                    if let Some(cursor) = self.buy_cursor.take() {
+                        let _ = self.lot.buy_cancel(&cursor);
+                        self.deliver_lot_removals();
+                    }
+                    if let Some(wc) = self.wall_cursor.take() {
+                        let _ = self.lot.build_cursor_close(&wc);
+                    }
                     self.sync_hud_mode_after_coop_disconnect();
                 }
                 self.dirty = true;

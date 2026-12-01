@@ -31,7 +31,7 @@ Disassembled directly from `sims-image-00400000.bin`:
   - `0x4021f2` performs a two-pass search across `(owner, semi-global, global)`: first an exact case-sensitive match across all three scopes, then a case-insensitive retry across all three scopes (so an exact global match wins over a differently cased local match). If absent (`ax == 0`), `0x452c29` returns `false` silently with zero mutation or error.
   - If found, `0x4749b5` pushes a sentinel frame (`tree_id = -1`) above `owner`'s existing call stack (preserving any sleeping Main frame underneath), pushes the target tree with `stack_object = 0` and zeroed arguments, clears `[0x6c4d6c]` for the run, and executes synchronously.
   - If any instruction attempts to yield (`IDLE` or `WAIT`, return code `1` or `2` at `0x474a90..0x474aa9`), `0x4749b5` raises native error `0x44f` rather than halting the simulation.
-  - In Complete Collection 1.91, installed `"show situation info"` BHAVs execute `Expression` (opcode `2`) and `Notify Out Of Idle` (opcode `49`) to wake the event owner's sleeping Main thread so it shows its anchored dialog on the next tick.
+  - In the inspected 1.91 installation, installed `"show situation info"` BHAVs execute `Expression` (opcode `2`) and `Notify Out Of Idle` (opcode `49`) to wake the event owner's sleeping Main thread so it shows its anchored dialog on the next tick.
 
 ### Port Architecture & Co-op Protocol Decision
 
@@ -64,7 +64,7 @@ Disassembled directly from `sims-image-00400000.bin`:
     4. `0x46dabf`: unconditionally clears `byte ptr [esi + 0xe0] = 0` so a refused or failed save never loops.
 - **Verified distinction from Alter Budget category 8 (`0x46d91c` → `0x46d933`):**
   - `spend` at `0x46d933` executes `add dword ptr [ecx + 4*edx + 0x184], esi`. When `edx == 8`, `4 * 8 + 0x184 = 0x1a4`, which addresses the raw `std::list` sentinel pointer at `[cSimulator + 0x1a4]` — **not** the auto-save flag at `[cSimulator + 0xe0]`.
-  - As documented in `docs/decisions/20261118-budget-category-8.md`, a nonzero category-8 spend corrupts a heap pointer in the native executable, and a scan of the Complete Collection install confirms zero BHAV instructions call Alter Budget with `category == 8`.
+  - As documented in `docs/decisions/20261118-budget-category-8.md`, a nonzero category-8 spend corrupts a heap pointer in the native executable, and a scan of the inspected 1.91 installation confirms zero BHAV instructions call Alter Budget with `category == 8`.
   - Therefore, the category-8 trap in `crates/sims-vm/src/primitives/budget.rs` is preserved intact.
 
 ### Port Architecture & Persistence Fences
@@ -90,3 +90,4 @@ Disassembled directly from `sims-image-00400000.bin`:
 
 - **Generic Sims Call `39` (`0x42db51`) and `40` (`0x42debe`):** the two expansion-pack neighborhood character-creation request services that enqueue into `[cSimulator + 0x1a4]` and set `cSimulator + 0xe0 = 1` on success remain unported; once ported, they will call `Lot::request_auto_save()` directly and automatically flow through `pump_auto_save()`.
 - **`cTutorialIcon` outline zoom animation (`0x4ffbb3`):** the animated outline rectangle zooming between the icon's home and an anchored dialog remains unported (as noted in `docs/decisions/20261201-budget-dialog-and-tutorial-icon.md`).
+- **Synthetic callback-created informing dialogs without a surviving caller frame:** all installed 1.91 `"show situation info"` trees only execute `Expression` + `Notify Out Of Idle` and never invoke `Dialog` directly. For synthetic trees that call non-modal `Dialog` (`informs`) directly, `Hud::read_non_modal_shown` resolves formatting tokens from the caller's surviving top frame (which matches existing `sims-ui::dialog` architecture); capturing standalone dialog token snapshots at opcode time is tracked separately.
