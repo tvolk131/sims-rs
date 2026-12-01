@@ -259,6 +259,9 @@ pub struct People {
     pub problems: Vec<String>,
     /// The stream the censor mosaic draws from ([`People::draw_censor`]).
     censor_random: CensorRandom,
+    /// The Character Detail the people were last given
+    /// ([`People::follow_character_detail`]); None before the first.
+    character_detail: Option<sims_people::tint::MeshDetail>,
 }
 
 /// The censor mosaic's random draws. The original takes them from the
@@ -305,6 +308,7 @@ impl People {
             _temp_cast_dir: None,
             problems: Vec::new(),
             censor_random: CensorRandom::default(),
+            character_detail: None,
         }
     }
 
@@ -366,7 +370,68 @@ impl People {
             _temp_cast_dir: Some(staging),
             problems: Vec::new(),
             censor_random: CensorRandom::default(),
+            character_detail: None,
         })
+    }
+
+    /// The Options panel's Character Detail applied at `level`. The first
+    /// time it opens the people at `level`, as if their models were built
+    /// under it ([`sims_people::People::open_at_character_detail`]); after
+    /// that it is the option's setter (`0x4e6085`,
+    /// [`sims_people::People::set_character_detail`]), run even when
+    /// `level` is the one they have. Only what is drawn changes: nothing
+    /// of `world` is read but the people's tint words.
+    pub fn apply_character_detail(&mut self, world: &World, level: sims_ui::command::DetailLevel) {
+        let level = mesh_detail(level);
+        match self.character_detail {
+            None => self.people.open_at_character_detail(level),
+            Some(_) => self.people.set_character_detail(world, level),
+        }
+        self.character_detail = Some(level);
+    }
+
+    /// Opens the people at Character Detail `level` the first time it is
+    /// called, and runs the setter when `level` is not the one they were
+    /// last given; otherwise nothing.
+    pub fn follow_character_detail(&mut self, world: &World, level: sims_ui::command::DetailLevel) {
+        let level = mesh_detail(level);
+        match self.character_detail {
+            None => self.people.open_at_character_detail(level),
+            Some(was) if was != level => self.people.set_character_detail(world, level),
+            Some(_) => {}
+        }
+        self.character_detail = Some(level);
+    }
+
+    /// The object `id` is gone ([`sims_people::People::object_removed`]).
+    pub fn object_removed(&mut self, id: u16) {
+        self.people.object_removed(id);
+    }
+
+    /// Every person's model is built anew, as when a co-op snapshot
+    /// replaces the world ([`sims_people::People::models_rebuilt`]).
+    pub fn models_rebuilt(&mut self) {
+        self.people.models_rebuilt();
+    }
+
+    /// The detail new meshes take ([`sims_people::People::character_detail`]).
+    pub fn character_detail(&self) -> sims_people::tint::MeshDetail {
+        self.people.character_detail()
+    }
+
+    /// The detail `person`'s meshes are at
+    /// ([`sims_people::People::mesh_detail`]).
+    pub fn mesh_detail(&self, person: u16) -> Option<sims_people::tint::MeshDetail> {
+        self.people.mesh_detail(person)
+    }
+
+    /// Whether `person`'s pie-menu head is drawn unlit. The head is the
+    /// person's own meshes attached to the head bone (`0x46242e` to
+    /// `0x4624ef`), drawn at whatever detail they are at: at Low each
+    /// texel goes out as it is, which is the ambient-only light of
+    /// [`HeadPose::ambient`] at 1.
+    fn unlit_head(&self, person: u16) -> bool {
+        self.mesh_detail(person) == Some(sims_people::tint::MeshDetail::Low)
     }
 
     /// Follows `world`: loads the people who appeared or changed clothes
@@ -615,6 +680,10 @@ impl People {
         look: Look,
     ) -> Result<([i32; 2], Image, Vec<i32>), String> {
         self.refresh(world);
+        if self.unlit_head(person) {
+            let pose = HeadPose::steady(look);
+            return self.head_in_viewport_pose(world, person, viewport, center, zoom, pose);
+        }
         let drawn = self.people.pie_head_in_viewport(
             person,
             [viewport.0, viewport.1],
@@ -642,9 +711,12 @@ impl People {
         viewport: (u32, u32),
         center: [i32; 2],
         zoom: sims_render::Zoom,
-        pose: HeadPose,
+        mut pose: HeadPose,
     ) -> Result<([i32; 2], Image, Vec<i32>), String> {
         self.refresh(world);
+        if self.unlit_head(person) {
+            pose.ambient = 1.0;
+        }
         if pose.scale <= 0.0 {
             return Ok((
                 center,
@@ -730,6 +802,18 @@ impl People {
                 self.problems.push(line);
             }
         }
+    }
+}
+
+/// The Options panel's detail level as a mesh detail (`0x4e6085` passes 0,
+/// 1 and 2 through).
+pub fn mesh_detail(level: sims_ui::command::DetailLevel) -> sims_people::tint::MeshDetail {
+    use sims_people::tint::MeshDetail;
+    use sims_ui::command::DetailLevel;
+    match level {
+        DetailLevel::Low => MeshDetail::Low,
+        DetailLevel::Med => MeshDetail::Medium,
+        DetailLevel::High => MeshDetail::High,
     }
 }
 

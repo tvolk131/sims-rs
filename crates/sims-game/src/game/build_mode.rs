@@ -494,6 +494,9 @@ impl Game {
             custom_slope: None,
             level: None,
             footprint: None,
+            // Roofs are lit only at High Character Detail (`0x56f28c`).
+            lit: self.hud.controls.options.graphics.character_detail
+                == sims_ui::command::DetailLevel::High,
         };
         let _ = render_build::draw_roof_preview_from_catalog(
             &self.lot_shape,

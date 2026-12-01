@@ -105,6 +105,7 @@ fn single_thread_and_multi_band_render_bit_for_bit_identically() {
             let opts = RenderOptions {
                 shadows,
                 lighting: true,
+                ..RenderOptions::default()
             };
 
             let stats1 = draw_lot_with_band_count(

@@ -16,13 +16,13 @@
 //!   floor 2) on top.
 //! - It also caches the computed [`Grass`] tables across camera pans (since
 //!   `Grass` depends on terrain/grass/level-1 walls & floors/time-of-day/house/
-//!   rotation/zoom, not `camera.origin`).
+//!   rotation/zoom/terrain detail, not `camera.origin`).
 
 use crate::assets::Assets;
 use crate::camera::{Camera, Walls, Zoom};
 use crate::canvas::Canvas;
 use crate::cutaway::{Focus, Mask};
-use crate::grass::Grass;
+use crate::grass::{Grass, TerrainDetail};
 use crate::lot::{Lot, WallCell};
 use crate::scene::{
     Edge, Highlights, RenderOptions, Stats, TilePlaces, background, hidden_people, holds_person,
@@ -113,6 +113,7 @@ struct GrassEntry {
 }
 
 struct GrassKey {
+    detail: TerrainDetail,
     size: usize,
     time_of_day: i16,
     house: i16,
@@ -125,8 +126,9 @@ struct GrassKey {
 }
 
 impl GrassKey {
-    fn from(lot: &Lot, camera: &Camera) -> Self {
+    fn from(lot: &Lot, camera: &Camera, detail: TerrainDetail) -> Self {
         Self {
+            detail,
             size: lot.size,
             time_of_day: lot.time_of_day,
             house: lot.house,
@@ -139,8 +141,9 @@ impl GrassKey {
         }
     }
 
-    fn matches(&self, lot: &Lot, camera: &Camera) -> bool {
-        self.size == lot.size
+    fn matches(&self, lot: &Lot, camera: &Camera, detail: TerrainDetail) -> bool {
+        self.detail == detail
+            && self.size == lot.size
             && self.time_of_day == lot.time_of_day
             && self.house == lot.house
             && self.rotation == (camera.rotation & 3)
@@ -803,11 +806,11 @@ impl LotCache {
         let grass_matches = self
             .grass
             .as_ref()
-            .is_some_and(|g| g.key.matches(lot, camera));
+            .is_some_and(|g| g.key.matches(lot, camera, options.terrain_detail));
         if !grass_matches {
             self.grass = Some(GrassEntry {
-                key: GrassKey::from(lot, camera),
-                grass: Grass::new(lot, camera),
+                key: GrassKey::from(lot, camera, options.terrain_detail),
+                grass: Grass::with_detail(lot, camera, options.terrain_detail),
             });
         }
         let grass = &self.grass.as_ref().expect("grass populated").grass;

@@ -1128,6 +1128,13 @@ pub struct RoofPreviewConfig {
     /// Optional explicit tile footprint. When `None`, enclosed indoor rooms
     /// are detected automatically from `lot`.
     pub footprint: Option<Vec<[i32; 2]>>,
+    /// Whether the roof is lit. The original's roof meshes are lit only at
+    /// High Character Detail: the setter gives the roof mesh factory's
+    /// meshes (`[0x6f62cc]`, `0x56f28c` → `0x570be2`) detail 2 at High
+    /// and 0 at Medium and Low (`0x4e6136` to `0x4e614b`), and a mesh at 0
+    /// draws its texture unlit (`0x5d3588`). Unlit, every triangle takes
+    /// shade 1: the pattern's own colours.
+    pub lit: bool,
 }
 
 impl Default for RoofPreviewConfig {
@@ -1139,6 +1146,7 @@ impl Default for RoofPreviewConfig {
             custom_slope: None,
             level: None,
             footprint: None,
+            lit: true,
         }
     }
 }
@@ -1267,7 +1275,7 @@ pub fn draw_roof_preview(
             base_level,
             &tile_set,
             sun,
-            brightest,
+            config.lit.then_some(brightest),
             canvas,
             &mut stats,
         );
@@ -1303,7 +1311,9 @@ fn draw_roof_layer(
     base_level: i32,
     tile_set: &BTreeSet<[i32; 2]>,
     sun: [f32; 3],
-    brightest: f32,
+    // The daylight cap when lit ([`RoofPreviewConfig::lit`]); None draws
+    // every triangle at shade 1.
+    brightest: Option<f32>,
     canvas: &mut Canvas,
     stats: &mut RoofStats,
 ) {
@@ -1648,7 +1658,7 @@ fn draw_roof_layer(
                 if (tri_mask & (1 << ti)) == 0 {
                     continue;
                 }
-                let shade = triangle_roof_shade(tri, sun, brightest);
+                let shade = brightest.map_or(1.0, |b| triangle_roof_shade(tri, sun, b));
                 stats.pixels_written += raster_roof_triangle(canvas, tri, pattern, shade);
                 stats.triangles_drawn += 1;
             }
@@ -1671,7 +1681,7 @@ fn draw_roof_layer(
                         let top_b = make_vertex(bx, by, hb);
                         let bot_a = make_vertex(ax, ay, 0.0);
                         let bot_b = make_vertex(bx, by, 0.0);
-                        let gable_shade = (0.72 * brightest).clamp(0.25, 1.0);
+                        let gable_shade = brightest.map_or(1.0, |b| (0.72 * b).clamp(0.25, 1.0));
                         if ha > 0.01 {
                             stats.pixels_written += raster_roof_triangle(
                                 canvas,

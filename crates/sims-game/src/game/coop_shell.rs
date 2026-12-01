@@ -873,6 +873,8 @@ impl Game {
             None => self.hud.read_dialog(self.lot.world(), &self.assets),
         }
         self.sync_special_panel();
+        // The restored world's people are models built anew.
+        self.people.models_rebuilt();
         self.people.refresh(self.lot.world());
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
