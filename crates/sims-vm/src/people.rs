@@ -1051,6 +1051,15 @@ impl Interpreter<'_> {
             trap,
         };
         let in_container = capture(world, id).map_err(fail)?.container.is_some();
+        let was_away = world.objects.get(&id).is_some_and(|obj| {
+            obj.data.get(34).copied().unwrap_or(0) != 0
+                || obj
+                    .person
+                    .as_ref()
+                    .and_then(|p| p.data.get(87).copied())
+                    .unwrap_or(0)
+                    > 0
+        });
         if !in_container {
             let busy = RefCell::new(BTreeSet::new());
             busy.borrow_mut().insert(id);
@@ -1059,7 +1068,21 @@ impl Interpreter<'_> {
                 ..*self
             };
             match outer.reset_person_letting_go(world, id, id) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    // `reset_person_letting_go` zeroed `obj.data[34]` and
+                    // installed `Main`, aborting any work/school away tree
+                    // (`0x1014`/`0x1006`) before its cleanup node could clear
+                    // word 87.
+                    if let Some(slot) = world
+                        .objects
+                        .get_mut(&id)
+                        .and_then(|o| o.person.as_mut())
+                        .and_then(|p| p.data.get_mut(87))
+                    {
+                        *slot = 0;
+                    }
+                    return Ok(());
+                }
                 Err(ref err)
                     if matches!(err.trap.kind(), crate::fault::TrapKind::Unsupported(_)) => {}
                 Err(err) => return Err(err),
@@ -1070,6 +1093,70 @@ impl Interpreter<'_> {
         }
         world.headlines.remove(&id);
         clear_person_uses_and_counts(world, id);
+        // If an away-at-school / away-at-work person (`obj.data[34] != 0` or
+        // `person.data[87] > 0`) was off-lot when its away tree is aborted by
+        // `install_main()`, return it onto the lot near the center (`0x45e977..
+        // 0x45ea50`) so it is neither stranded off-lot nor stuck with an away
+        // badge. Reused destination travelers intentionally unlinked off-lot
+        // for the arrival marker have `was_away == false` and stay off-lot.
+        if !in_container
+            && was_away
+            && world.size > 0
+            && !world.arrays.is_empty()
+            && !stands_on_lot(world, id).unwrap_or(true)
+        {
+            const GROUND_LEVEL: i32 = 1;
+            let half = i32::from(world.size) / 2;
+            let initial_level = world
+                .objects
+                .get(&id)
+                .ok_or_else(|| fail(Trap::native(10, "missing object")))?
+                .position[2];
+            let center = [(half << 4) | 8, (half << 4) | 8];
+            let mut find_on_level = |level: i32| -> Option<[i32; 2]> {
+                if level < GROUND_LEVEL {
+                    return None;
+                }
+                if self.fits(world, id, center, level).unwrap_or(false) {
+                    return Some(center);
+                }
+                let same_room = Rules {
+                    same_room: true,
+                    empty: false,
+                    unmarked: false,
+                };
+                self.search(world, id, center, level, same_room)
+                    .ok()
+                    .flatten()
+                    .or_else(|| {
+                        self.search(
+                            world,
+                            id,
+                            center,
+                            level,
+                            Rules {
+                                same_room: false,
+                                ..same_room
+                            },
+                        )
+                        .ok()
+                        .flatten()
+                    })
+            };
+            let (to, level) = find_on_level(initial_level)
+                .map(|to| (to, initial_level))
+                .or_else(|| {
+                    (initial_level != GROUND_LEVEL)
+                        .then(|| find_on_level(GROUND_LEVEL).map(|to| (to, GROUND_LEVEL)))
+                        .flatten()
+                })
+                .unwrap_or((center, GROUND_LEVEL));
+            let _ = crate::placement::unlink_off_lot(world, id);
+            self.put_person(world, id, to, level).map_err(fail)?;
+            if world.animators.contains_key(&id) {
+                self.refresh_person(world, id).map_err(fail)?;
+            }
+        }
         {
             let obj = world
                 .objects
@@ -1083,7 +1170,7 @@ impl Interpreter<'_> {
                 .ok_or_else(|| fail(Trap::native(0x1c, "object is not a person")))?;
             person.active = no_action();
             person.motive_deltas.clear();
-            for word in [0, 30, 33, 40, 59, 71, 72] {
+            for word in [0, 30, 33, 40, 59, 71, 72, 87] {
                 if let Some(slot) = person.data.get_mut(word) {
                     *slot = 0;
                 }

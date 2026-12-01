@@ -487,3 +487,134 @@ fn mode_keys_follow_the_panels_disabled_buttons() {
     game.set_mode(Mode::Live);
     assert_eq!(game.mode(), Mode::Build);
 }
+
+#[test]
+fn emergency_lock_disables_buy_and_build_until_fires_clear() {
+    let pack = sims_game::open_pack::discover_open_pack_dir().expect("bundled open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], false, Frames::default()).expect("open pack");
+    assert!(game.lot().residential());
+    assert!(game.mode_enabled(Mode::Buy) && game.mode_enabled(Mode::Build));
+
+    // Lay out enabled Buy/Build buttons before registering an emergency so we
+    // also cover stale pre-emergency button hits.
+    game.render();
+    let buy = button_at(&game, id::BUY);
+    let build = button_at(&game, id::BUILD);
+
+    patch_world(&mut game, |world| world.fires.push(77));
+    let _ = game.take_sounds();
+
+    // Stale pre-emergency clicks do nothing and play no sound.
+    for pt in [buy, build] {
+        game.press(pt);
+        game.release(pt);
+        assert_eq!(game.mode(), Mode::Live);
+    }
+    assert!(game.take_sounds().is_empty(), "no refusal sound");
+
+    // Re-layout with emergency active: Buy/Build buttons have `command: None`
+    // (disabled cell 3), while Live and Options remain enabled.
+    game.render();
+    for button_id in [id::BUY, id::BUILD] {
+        let item = game
+            .hud_items()
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == button_id))
+            .expect("edit mode button present");
+        assert_eq!(item.command, None, "button {button_id} must be disabled");
+    }
+    for mode in [Mode::Buy, Mode::Build] {
+        assert!(!game.mode_enabled(mode));
+        game.hotkey_mode(mode);
+        assert_eq!(game.mode(), Mode::Live, "{mode:?} hotkey must be ignored");
+        game.set_mode(mode);
+        assert_eq!(game.mode(), Mode::Live, "{mode:?} must not be entered");
+    }
+    assert!(game.take_sounds().is_empty(), "no refusal sound");
+
+    // Water-tool and map_edit cheats obey the same emergency lock (and
+    // `map_edit on` must never clear `world.fires` to unlock Buy/Build).
+    if !game.cheat_console_open() {
+        assert!(game.toggle_cheat_console());
+    }
+    for ch in "water_tool".chars() {
+        assert!(game.cheat_console_char(ch));
+    }
+    let _ = game.cheat_console_submit().expect("water_tool parses");
+    assert_eq!(game.mode(), Mode::Live);
+    if !game.cheat_console_open() {
+        assert!(game.toggle_cheat_console());
+    }
+    for ch in "map_edit on".chars() {
+        assert!(game.cheat_console_char(ch));
+    }
+    let _ = game.cheat_console_submit().expect("map_edit on parses");
+    assert!(
+        !game.lot().world().fires.is_empty(),
+        "map_edit on must not clear active emergencies"
+    );
+    assert!(!game.mode_enabled(Mode::Buy) && !game.mode_enabled(Mode::Build));
+    game.hotkey_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Live);
+    if !game.cheat_console_open() {
+        assert!(game.toggle_cheat_console());
+    }
+    for ch in "map_edit off".chars() {
+        assert!(game.cheat_console_char(ch));
+    }
+    let _ = game.cheat_console_submit().expect("map_edit off parses");
+    game.close_cheat_console();
+
+    // Options mode and Save / Neighborhood / Quit remain enabled (`+0x64` does
+    // not gate them in 1.91).
+    assert!(game.mode_enabled(Mode::Live));
+    assert!(game.mode_enabled(Mode::Options));
+    game.set_mode(Mode::Options);
+    assert_eq!(game.mode(), Mode::Options);
+    game.render();
+    for expected in [
+        sims_ui::command::Command::OptionsAction(sims_ui::command::OptionsAction::Save),
+        sims_ui::command::Command::OptionsAction(sims_ui::command::OptionsAction::Neighborhood),
+        sims_ui::command::Command::OptionsAction(sims_ui::command::OptionsAction::Quit),
+    ] {
+        assert!(
+            game.hud_items()
+                .iter()
+                .any(|i| i.command.as_ref() == Some(&expected)),
+            "Options action {expected:?} must stay enabled during an emergency"
+        );
+    }
+
+    // Clearing `world.fires` immediately re-enables Buy and Build.
+    game.set_mode(Mode::Live);
+    patch_world(&mut game, |world| world.fires.clear());
+    assert!(game.mode_enabled(Mode::Buy) && game.mode_enabled(Mode::Build));
+    game.render();
+    for button_id in [id::BUY, id::BUILD] {
+        let item = game
+            .hud_items()
+            .iter()
+            .find(|i| matches!(i.kind, Kind::Button { id, .. } if id == button_id))
+            .expect("edit mode button present");
+        assert!(
+            item.command.is_some(),
+            "button {button_id} must re-enable after fires clear"
+        );
+    }
+    game.hotkey_mode(Mode::Buy);
+    assert_eq!(game.mode(), Mode::Buy);
+    game.hotkey_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Build);
+
+    // Restoring a saved snapshot with an active emergency while currently in
+    // Build mode drops back to Live mode and re-locks Buy/Build (`0x4f2510`).
+    patch_world(&mut game, |world| world.fires.push(99));
+    let saved_with_fire = game.lot().save().expect("save lot with active emergency");
+    patch_world(&mut game, |world| world.fires.clear());
+    game.set_mode(Mode::Build);
+    assert_eq!(game.mode(), Mode::Build);
+    game.restore(saved_with_fire)
+        .expect("restore snapshot with active emergency");
+    assert_eq!(game.mode(), Mode::Live);
+    assert!(!game.mode_enabled(Mode::Buy) && !game.mode_enabled(Mode::Build));
+}

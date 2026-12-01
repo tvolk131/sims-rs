@@ -326,7 +326,13 @@ impl Game {
             manifest,
             options,
         )?;
+        self.coop_last_submitted_mode = self.coop.local_player_id().and_then(|pid| {
+            self.coop
+                .session()
+                .and_then(|s| s.players.get(&pid).map(|p| (p.mode, s.current_tick)))
+        });
         self.apply_coop_prime_report();
+        self.sync_coop_hud_mode();
         self.refresh_world();
         Ok(())
     }
@@ -359,13 +365,26 @@ impl Game {
         let _ = self.close_budget();
         self.coop
             .start_join_with_transport(transport, host_addr, manifest, player_name)?;
+        self.coop_last_submitted_mode = None;
         Ok(())
     }
 
     /// Submits a raw [`sims_net::Command`] through the active co-op
     /// [`LockstepNode`](sims_net::LockstepNode).
     pub fn coop_submit_command(&mut self, command: NetCommand) -> Result<(), String> {
-        self.coop.submit_command(command)
+        let set_mode = match command {
+            NetCommand::SetMode { mode } => Some(mode),
+            _ => None,
+        };
+        self.coop.submit_command(command)?;
+        if let Some(mode) = set_mode {
+            let now_tick = self
+                .coop
+                .session()
+                .map_or(sims_net::Tick(0), |s| s.current_tick);
+            self.coop_last_submitted_mode = Some((mode, now_tick));
+        }
+        Ok(())
     }
 
     /// Submits a [`sims_net::BuyBuildEdit`] through the active co-op lockstep
@@ -384,16 +403,26 @@ impl Game {
         self.close_budget_for_coop();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
+        let was_active = self.coop.is_active();
         let out = self
             .coop
             .poll_and_handle(&mut self.lot, &install, self.play, frames);
         if let Some(note) = &out.note {
             self.note = Some(note.clone());
         }
+        if !was_active && self.coop.is_active() && self.coop.is_host() {
+            self.coop_last_submitted_mode = self.coop.local_player_id().and_then(|pid| {
+                self.coop
+                    .session()
+                    .and_then(|s| s.players.get(&pid).map(|p| (p.mode, s.current_tick)))
+            });
+        }
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report();
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore();
+        } else if self.coop.is_active() {
+            self.sync_coop_hud_mode();
         }
         out
     }
@@ -473,6 +502,7 @@ impl Game {
         self.coop_buy_preview = None;
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
+        self.coop_last_submitted_mode = None;
         self.coop.leave_and_shutdown(&mut self.lot);
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
@@ -489,6 +519,7 @@ impl Game {
         self.coop_buy_preview = None;
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
+        self.coop_last_submitted_mode = None;
         self.coop.leave_nonblocking(&mut self.lot);
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
@@ -773,6 +804,7 @@ impl Game {
             || report.opened_dialog.is_some()
             || report.opened_special_panel.is_some();
         for (stamped, status) in &report.command_results {
+            let is_local = Some(stamped.issuer) == self.coop.local_player_id();
             match status {
                 sims_vm::coop::CoopCommandStatus::BuyBuildApplied
                 | sims_vm::coop::CoopCommandStatus::QueuedInteraction { .. }
@@ -781,16 +813,12 @@ impl Game {
                 | sims_vm::coop::CoopCommandStatus::Applied => {
                     visual_changed = true;
                 }
-                sims_vm::coop::CoopCommandStatus::Refused(reason)
-                    if Some(stamped.issuer) == self.coop.local_player_id() =>
-                {
+                sims_vm::coop::CoopCommandStatus::Refused(reason) if is_local => {
                     self.submitted_coop_special_panel = None;
                     visual_changed = true;
                     self.note = Some(format!("Co-op command refused: {reason}"));
                 }
-                sims_vm::coop::CoopCommandStatus::RejectedBySession(reason)
-                    if Some(stamped.issuer) == self.coop.local_player_id() =>
-                {
+                sims_vm::coop::CoopCommandStatus::RejectedBySession(reason) if is_local => {
                     self.submitted_coop_special_panel = None;
                     visual_changed = true;
                     self.note = Some(format!("Co-op command rejected: {reason:?}"));
@@ -812,6 +840,9 @@ impl Game {
             if let Ok(shape) = sims_render::Lot::from_world(world) {
                 self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
             }
+        }
+        let mode_changed = self.sync_coop_hud_mode();
+        if visual_changed && !mode_changed {
             if self.hud.controls.mode == Mode::Buy {
                 self.layout_buy();
             } else if self.hud.controls.mode == Mode::Build {
@@ -842,12 +873,14 @@ impl Game {
         self.build_preview_shape = None;
         self.terrain_hover_overlay = None;
         self.water_hover_overlay = None;
+        self.hud.buy_state.selected = None;
         self.close_menu();
         self.reached = None;
         self.listed = None;
         self.highlighted = None;
         self.camera_dragging = false;
         self.submitted_coop_special_panel = None;
+        self.coop_last_submitted_mode = None;
         self.close_special_panel_ui();
         self.pending_travel_lot = None;
         // The snapshot's objects replace ours, so an id may now be someone
@@ -880,8 +913,147 @@ impl Game {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
         }
         self.clear_lot_cache();
+        if !self.sync_coop_hud_mode() {
+            if self.hud.controls.mode == Mode::Buy {
+                self.layout_buy();
+            } else if self.hud.controls.mode == Mode::Build {
+                self.sync_build_roof_ui();
+                self.layout_build();
+            }
+        }
         self.restore_generation = self.restore_generation.wrapping_add(1);
         self.blink_dirty = true;
+    }
+
+    /// Submits `NetCommand::SetMode { mode: net_mode }` on a same-mode panel or
+    /// Buy-sort press only when the most recently submitted local mode for the
+    /// current lockstep tick differs (or is unknown after a snapshot restore),
+    /// so repeated F1/F2/F3 taps in place within a tick never fill the command
+    /// queue while genuine reversals and next-tick retries after a dropped peer
+    /// reversal always submit and surface any queue-full error via `self.note`.
+    pub(super) fn submit_coop_same_mode_if_needed(&mut self, net_mode: NetPlayerMode) {
+        if !self.coop.is_active() || self.coop.local_player_id().is_none() {
+            return;
+        }
+        let now_tick = self
+            .coop
+            .session()
+            .map_or(sims_net::Tick(0), |s| s.current_tick);
+        if self.coop_last_submitted_mode == Some((net_mode, now_tick)) {
+            return;
+        }
+        match self
+            .coop
+            .submit_command(NetCommand::SetMode { mode: net_mode })
+        {
+            Ok(()) => self.coop_last_submitted_mode = Some((net_mode, now_tick)),
+            Err(e) => self.note = Some(format!("The mode was not changed: {e}")),
+        }
+    }
+
+    /// Authoritative co-op HUD mode for the local player (`Live`, `Buy`, or
+    /// `Build`), falling back to `Mode::Live` if the authoritative mode is
+    /// currently disabled on this lot (for example during an active emergency).
+    pub(super) fn coop_authoritative_hud_mode(&self) -> Option<Mode> {
+        let auth_mode = self
+            .coop
+            .local_player_id()
+            .and_then(|pid| self.coop.session().and_then(|s| s.players.get(&pid)))
+            .map(|p| match p.mode {
+                sims_net::PlayerMode::Live => Mode::Live,
+                sims_net::PlayerMode::Buy => Mode::Buy,
+                sims_net::PlayerMode::Build => Mode::Build,
+            })?;
+        if self.mode_enabled(auth_mode) {
+            Some(auth_mode)
+        } else if self.mode_enabled(Mode::Live) {
+            Some(Mode::Live)
+        } else {
+            None
+        }
+    }
+
+    /// Reconciles the local HUD mode with the authoritative co-op session mode
+    /// whenever the local player is not viewing the local-only Options strip
+    /// (`Mode::Options`).
+    pub(super) fn sync_coop_hud_mode(&mut self) -> bool {
+        if !self.coop.is_active() {
+            return false;
+        }
+        let target_mode = if self.hud.controls.mode != Mode::Options {
+            self.coop_authoritative_hud_mode()
+        } else if !self.mode_enabled(self.hud.controls.mode) && self.mode_enabled(Mode::Live) {
+            Some(Mode::Live)
+        } else {
+            None
+        };
+        target_mode.is_some_and(|next_mode| self.set_coop_resynced_hud_mode(next_mode))
+    }
+
+    /// Switches the local HUD mode to match the authoritative co-op session
+    /// mode (on batch application, emergency fallback, snapshot restore, or
+    /// exiting the local Options strip), preserving and restoring the Live
+    /// panel's collapsed/expanded state just like [`Game::set_mode`].
+    pub(super) fn set_coop_resynced_hud_mode(&mut self, next_mode: Mode) -> bool {
+        if self.hud.controls.mode == next_mode {
+            return false;
+        }
+        self.hud.close_camera_strip();
+        self.buy_cursor = None;
+        self.coop_buy_preview = None;
+        self.buy_dragging = None;
+        self.buy_grab_offset = [0, 0];
+        self.buy_commit_on_release = false;
+        self.buy_in_house = false;
+        self.buy_selected = None;
+        self.wall_cursor = None;
+        self.build_drag = None;
+        self.build_preview_shape = None;
+        self.terrain_hover_overlay = None;
+        self.water_hover_overlay = None;
+        self.hud.buy_state.selected = None;
+        self.close_menu();
+        self.reached = None;
+        self.listed = None;
+        self.highlighted = None;
+        if self.hud.controls.mode == Mode::Live && next_mode != Mode::Live {
+            self.live_panel_expanded = self.hud.controls.expanded;
+        }
+        let was_expanded = self.hud.controls.expanded;
+        let next_expanded = if next_mode == Mode::Live {
+            self.live_panel_expanded
+        } else {
+            true
+        };
+        self.hud.controls.mode = next_mode;
+        self.hud.controls.expanded = next_expanded;
+        if was_expanded != next_expanded {
+            self.sync_view_centre();
+        }
+        self.hud.controls.help = None;
+        self.hud.controls.options.help = None;
+        self.hud.buy_state.reset();
+        self.hud.build_state.reset();
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        self.hud.relayout_panel(
+            self.view.size,
+            self.lot.world(),
+            self.lot.residential(),
+            self.lot.lot_zoning(),
+            self.lot_visibility(),
+            &self.assets,
+            None,
+        );
+        if next_mode == Mode::Buy {
+            self.layout_buy();
+        } else if next_mode == Mode::Build {
+            self.sync_build_roof_ui();
+            self.layout_build();
+        }
+        self.blink_dirty = true;
+        true
     }
 
     /// Presentation-only Hand Tool pickup preview for Buy/Build modes in co-op

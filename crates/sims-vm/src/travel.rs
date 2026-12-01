@@ -1201,6 +1201,25 @@ enum PartyRules {
     Native,
 }
 
+/// Object data word 29: room index (`-5` while off-lot at work or school,
+/// checked `>= 0` by BHAV `0x101b` across the whole-family travel phone
+/// plugins).
+const OBJECT_ROOM: usize = 29;
+/// Person data word 87 (`+0x63a`, read by `0x4ea78c`): set to `1` by the
+/// work/school vehicle away BHAVs (`0x1006` node 58 / `0x1014` node 59) and
+/// cleared back to `0` on return (nodes 59 / 60).
+const PERSON_AWAY_BADGE: usize = 87;
+
+/// Whether live person object `id` is currently on the lot and available to
+/// travel (`Object Data[29] >= 0`, matching whole-family travel availability
+/// BHAV `0x101b`).
+fn person_available_on_lot(world: &World, id: u16) -> bool {
+    world
+        .objects
+        .get(&id)
+        .is_some_and(|o| o.data.get(OBJECT_ROOM).copied().unwrap_or(0) >= 0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn validate_plan(
     home_world: &World,
@@ -1425,6 +1444,18 @@ fn validate_plan(
             members,
         });
     }
+    let ensure_available = |member: &ValidatedMember| -> Result<(), TravelError> {
+        if let Some(obj_id) = member.home_object_id
+            && !person_available_on_lot(home_world, obj_id)
+        {
+            return Err(TravelError::InvalidParty(format!(
+                "Sim 0x{:08X} is currently away from home lot {home_house} (at work or school)",
+                member.guid
+            )));
+        }
+        Ok(())
+    };
+    ensure_available(&leader)?;
     match (&destination, &request.party) {
         (TravelDestination::Downtown, TravelParty::Single { .. }) => {
             if !is_adult_human(leader.age, leader.kind) {
@@ -1446,6 +1477,7 @@ fn validate_plan(
                 ));
             }
             let companion = lookup_member(*companion_guid, false)?;
+            ensure_available(&companion)?;
             if !is_adult_human(companion.age, companion.kind) {
                 return Err(TravelError::InvalidParty(
                     "Downtown date companion must be an adult human Sim".into(),
@@ -1469,7 +1501,9 @@ fn validate_plan(
             members.push(leader);
             for &guid in &home_members_present {
                 if guid != leader_guid {
-                    members.push(lookup_member(guid, true)?);
+                    let member = lookup_member(guid, true)?;
+                    ensure_available(&member)?;
+                    members.push(member);
                 }
             }
         }
@@ -1488,7 +1522,9 @@ fn validate_plan(
             members.push(leader);
             for &guid in &home_members_present {
                 if guid != leader_guid {
-                    members.push(lookup_member(guid, true)?);
+                    let member = lookup_member(guid, true)?;
+                    ensure_available(&member)?;
+                    members.push(member);
                 }
             }
         }
@@ -1535,7 +1571,9 @@ fn validate_plan(
             members.push(leader);
             for &guid in &home_members_present {
                 if guid != leader_guid {
-                    members.push(lookup_member(guid, true)?);
+                    let member = lookup_member(guid, true)?;
+                    ensure_available(&member)?;
+                    members.push(member);
                 }
             }
         }
@@ -1560,7 +1598,9 @@ fn validate_plan(
                 if guid == leader_guid {
                     continue;
                 }
-                members.push(lookup_member(guid, true)?);
+                let member = lookup_member(guid, true)?;
+                ensure_available(&member)?;
+                members.push(member);
             }
         }
         (TravelDestination::MagicTown, TravelParty::Date { .. }) => {
@@ -6232,8 +6272,10 @@ fn boot_destination_for_edit(
     let edit = crate::lifecycle::apply_vacant_zoned_load(&interpreter, &mut world)
         .map_err(|e| TravelError::Lot(e.to_string()))?;
     if !edit {
-        // Unzoned destinations take the separate dispatch at 0x4f1c32.
+        // Unzoned destinations take the separate dispatch at 0x4f1c32 / 0x4f1f82
+        // (where `0x4f1ff2 -> 0x445e2e` clears stale `Load`-time `world.fires`).
         // Keep the existing edit boot state for those lots.
+        world.fires.clear();
         world.globals[GLOBAL_BUDGET_MODE] = 1;
         world.globals[GLOBAL_PAUSED] = 1;
         world.globals[GLOBAL_MODE] = 1;
@@ -6276,6 +6318,7 @@ fn boot_destination_for_edit(
         play: Play::default(),
         asks: false,
         answered: false,
+        answered_emergency: false,
         asking: None,
         asking_special_panel: None,
         special_panels: crate::SpecialPanels::default(),
@@ -7584,6 +7627,7 @@ fn boot_destination_lot(
         play: Play::default(),
         asks: false,
         answered: false,
+        answered_emergency: false,
         asking: None,
         asking_special_panel: None,
         special_panels: crate::SpecialPanels::default(),
@@ -8499,14 +8543,51 @@ fn reconcile_frozen_home_lot(
             {
                 *f = saved_fame;
             }
-            if frozen.is_none() {
-                let tile_pos = find_free_arrival_position(
+            // If a pre-fix travel envelope departed with a household member
+            // whose frozen home instance was off-lot at school/work
+            // (`person.data[87] > 0`, no resuming departure tail), recover
+            // them onto the home curb and clear their away badge/state so they
+            // return with the household instead of snapping back off-lot. If
+            // the traveler was already standing on-lot with a stale badge,
+            // only clear word 87 without relocating or resetting them.
+            let has_stale_away_badge = frozen.is_some()
+                && tail_traveler != Some(snap.guid)
+                && world
+                    .objects
+                    .get(&person_id)
+                    .and_then(|o| o.person.as_ref())
+                    .and_then(|p| p.data.get(PERSON_AWAY_BADGE).copied())
+                    .unwrap_or(0)
+                    > 0;
+            let frozen_away_badge = has_stale_away_badge
+                && (!crate::placement::stands_on_lot(&mut world, person_id).unwrap_or(true)
+                    || world
+                        .objects
+                        .get(&person_id)
+                        .and_then(|o| o.data.get(OBJECT_ROOM).copied())
+                        .unwrap_or(0)
+                        < 0);
+            if frozen.is_none() || frozen_away_badge {
+                if frozen_away_badge {
+                    let _ = crate::placement::unlink_off_lot(&mut world, person_id);
+                    if frozen_fame != Some(saved_fame) {
+                        world.indicator_queues.queue_star(person_id);
+                    }
+                }
+                let tile_pos = match find_free_arrival_position(
                     &interpreter,
                     &mut world,
                     person_id,
                     anchor,
                     &used_tiles,
-                )?;
+                ) {
+                    Ok(pos) => pos,
+                    Err(_) if frozen_away_badge => {
+                        let half = i32::from(world.size) / 2;
+                        [(half << 4) | 8, (half << 4) | 8]
+                    }
+                    Err(err) => return Err(err),
+                };
                 used_tiles.insert([tile_pos[0].div_euclid(16), tile_pos[1].div_euclid(16)]);
                 place_person_on_tile(&interpreter, &mut world, person_id, tile_pos)?;
                 interpreter
@@ -8516,12 +8597,23 @@ fn reconcile_frozen_home_lot(
                             "resetting returning traveler {person_id} at home curb: {e}"
                         ))
                     })?;
-            } else if frozen_fame != Some(saved_fame) {
-                // Fame the trip changed is written over the frozen
-                // person's, which queues it for the indicator refresh as
-                // a script's write of word 81 does (0x45391a -> 0x444962),
-                // so a famous Sim that is not selected gets its star.
-                world.indicator_queues.queue_star(person_id);
+            } else {
+                if has_stale_away_badge
+                    && let Some(slot) = world
+                        .objects
+                        .get_mut(&person_id)
+                        .and_then(|o| o.person.as_mut())
+                        .and_then(|p| p.data.get_mut(PERSON_AWAY_BADGE))
+                {
+                    *slot = 0;
+                }
+                if frozen_fame != Some(saved_fame) {
+                    // Fame the trip changed is written over the frozen
+                    // person's, which queues it for the indicator refresh as
+                    // a script's write of word 81 does (0x45391a -> 0x444962),
+                    // so a famous Sim that is not selected gets its star.
+                    world.indicator_queues.queue_star(person_id);
+                }
             }
 
             // Re-apply returning live motives, skills, fame, outfits, and home flags.
@@ -8762,18 +8854,16 @@ fn reconcile_frozen_home_lot(
     };
     load.libraries = program.libraries.len();
 
-    let player = if answers.is_empty() {
+    let stage_choices_after =
+        !answers.is_empty() && (saved.answered || saved.replay_view.is_some());
+    let player = if answers.is_empty() || saved.answered || saved.replay_view.is_some() {
         saved.answers
-    } else if saved.answered || saved.replay_view.is_some() {
-        let mut p = saved.answers;
-        p.extend_choices_after(answers);
-        p
     } else {
         Answers::choices(answers)
     };
 
     let fast = crate::program::ProgramFast::build(&program, &catalog);
-    let lot = Lot {
+    let mut lot = Lot {
         program,
         removed: Vec::new(),
         fast,
@@ -8795,6 +8885,7 @@ fn reconcile_frozen_home_lot(
         special_panels: saved.special_panels,
         special_panel_responses: saved.special_panel_responses,
         answered: saved.answered,
+        answered_emergency: false,
         view_rotation: saved.view_rotation,
         floor_rotation: saved.floor_rotation,
         view_centre: saved.view_centre,
@@ -8829,6 +8920,12 @@ fn reconcile_frozen_home_lot(
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
     };
+    if (lot.answered || lot.replay_view.is_some()) && lot.world.fires.is_empty() {
+        lot.probe_answered_emergency(true);
+    }
+    if stage_choices_after {
+        lot.player.extend_choices_after(answers);
+    }
 
     Ok((lot, returning_travelers, cleared_token_neighbors))
 }
@@ -17855,5 +17952,630 @@ mod tests {
         .home_lot;
         let stayed_id = person_with_guid(&returned.world, stayed_guid).unwrap();
         assert_eq!(returned.world.animators[&stayed_id].offset, expected_offset);
+    }
+
+    fn test_travel_request(destination_house: u32, party: TravelParty) -> TravelRequest {
+        TravelRequest {
+            destination_house,
+            party,
+            transport: None,
+            accommodation: VacationAccommodation::None,
+            fare_override: None,
+            answers: vec![3],
+            frames: Frames::default(),
+            view_centre: None,
+        }
+    }
+
+    #[test]
+    fn validate_plan_refuses_away_at_school_or_work_members() {
+        let (mut world, stored) = fixture_world_and_nh();
+        let all_ep = 0xffu16;
+
+        // Send child (object 2, 0x1002) off-lot to school (`data[29] = -5`,
+        // `data[34] = 1`, `person.data[87] = 1`).
+        {
+            let child = world.objects.get_mut(&2).unwrap();
+            child.data[OBJECT_ROOM] = -5;
+            child.data[34] = 1;
+            child.person.as_mut().unwrap().data[PERSON_AWAY_BADGE] = 1;
+        }
+
+        // Whole-family destinations refuse while any household member is
+        // off-lot (`0x101b` parity).
+        for req in [
+            test_travel_request(
+                40,
+                TravelParty::WholeFamily {
+                    leader_guid: 0x1001,
+                },
+            ),
+            test_travel_request(
+                58,
+                TravelParty::WholeFamily {
+                    leader_guid: 0x1001,
+                },
+            ),
+            test_travel_request(
+                93,
+                TravelParty::WholeFamily {
+                    leader_guid: 0x1001,
+                },
+            ),
+        ] {
+            assert!(
+                matches!(
+                    validate_travel_plan(&world, 5, 5, all_ep, &stored, &req),
+                    Err(TravelError::InvalidParty(_))
+                ),
+                "whole-family trip {:?} must be refused while a child is at school",
+                req.destination_house
+            );
+        }
+
+        // Choosing the away child directly (Solo or HouseholdGroup) is refused.
+        for req in [
+            test_travel_request(93, TravelParty::Single { sim_guid: 0x1002 }),
+            test_travel_request(
+                93,
+                TravelParty::HouseholdGroup {
+                    leader_guid: 0x1001,
+                    member_guids: vec![0x1002],
+                },
+            ),
+        ] {
+            assert!(matches!(
+                validate_travel_plan(&world, 5, 5, all_ep, &stored, &req),
+                Err(TravelError::InvalidParty(_))
+            ));
+        }
+
+        // On-lot adult solo / date trips remain allowed while the child is at school.
+        let solo_lot21 = test_travel_request(21, TravelParty::Single { sim_guid: 0x1001 });
+        let date_lot21 = test_travel_request(
+            21,
+            TravelParty::Date {
+                leader_guid: 0x1001,
+                companion_guid: 0x2001,
+            },
+        );
+        let solo_lot93 = test_travel_request(93, TravelParty::Single { sim_guid: 0x1001 });
+        assert!(validate_travel_plan(&world, 5, 5, all_ep, &stored, &solo_lot21).is_ok());
+        assert!(validate_travel_plan(&world, 5, 5, all_ep, &stored, &date_lot21).is_ok());
+        assert!(validate_travel_plan(&world, 5, 5, all_ep, &stored, &solo_lot93).is_ok());
+
+        // If an on-lot date companion is away at work (`data[29] = -5`), the
+        // date is refused.
+        let mut companion_obj = make_person_obj(4, 0x2001, 4, 27, 1, 0);
+        companion_obj.data[OBJECT_ROOM] = -5;
+        companion_obj.data[34] = 1;
+        companion_obj.person.as_mut().unwrap().data[PERSON_AWAY_BADGE] = 1;
+        world.objects.insert(4, companion_obj);
+        world.people.push(4);
+        assert!(matches!(
+            validate_travel_plan(&world, 5, 5, all_ep, &stored, &date_lot21),
+            Err(TravelError::InvalidParty(_))
+        ));
+    }
+
+    #[test]
+    fn solo_trip_while_child_at_school_returns_and_clears_school_badge_at_3pm() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("skipping: set SIMS_INSTALL to run live school-badge travel test");
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-child-at-school-3pm");
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (_, family) = nh.family_in(5).unwrap();
+        let members = family.members.clone();
+        let child_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| p.data[PERSON_AGE] < 18 && p.data[PERSON_KIND] < 2)
+            })
+            .expect("house 5 has a school-age child");
+
+        // Step live play from morning until the child boards the school bus
+        // and enters `At School` (`data[29] < 0`, `data[34] == 1`, `data[87] == 1`).
+        let mut child_at_school = false;
+        for _ in 0..8_000 {
+            if home.asking().is_some() {
+                let _ = home.answer(0);
+            }
+            home.step_play().unwrap();
+            if let Some(cid) = person_with_guid(&home.world, child_guid)
+                && let Some(obj) = home.world.objects.get(&cid)
+                && obj.data.get(OBJECT_ROOM).copied().unwrap_or(0) < 0
+                && obj.data.get(34).copied().unwrap_or(0) == 1
+                && obj
+                    .person
+                    .as_ref()
+                    .and_then(|p| p.data.get(PERSON_AWAY_BADGE).copied())
+                    .unwrap_or(0)
+                    == 1
+            {
+                child_at_school = true;
+                break;
+            }
+        }
+        assert!(
+            child_at_school,
+            "child did not depart for school within 8000 ticks"
+        );
+
+        // Pick an on-lot adult household member for a solo destination trip.
+        let adult_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .is_some_and(|o| {
+                        o.data.get(OBJECT_ROOM).copied().unwrap_or(-1) >= 0
+                            && o.person.as_ref().is_some_and(|p| {
+                                p.data[PERSON_AGE] >= 18 && p.data[PERSON_KIND] < 2
+                            })
+                    })
+            })
+            .expect("house 5 has an on-lot adult while the child is at school");
+
+        // Whole-family departure and away-child solo departure are refused.
+        assert!(matches!(
+            depart_to_destination(
+                &root,
+                &store,
+                "UserData",
+                &mut home,
+                &test_travel_request(
+                    58,
+                    TravelParty::WholeFamily {
+                        leader_guid: adult_guid,
+                    },
+                ),
+            ),
+            Err(TravelError::InvalidParty(_))
+        ));
+        assert!(matches!(
+            depart_to_destination(
+                &root,
+                &store,
+                "UserData",
+                &mut home,
+                &test_travel_request(
+                    93,
+                    TravelParty::Single {
+                        sim_guid: child_guid
+                    },
+                ),
+            ),
+            Err(TravelError::InvalidParty(_))
+        ));
+
+        // On-lot adult departs solo to a destination lot and returns home.
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &test_travel_request(
+                21,
+                TravelParty::Single {
+                    sim_guid: adult_guid,
+                },
+            ),
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let session = departed.session;
+        let mut returned =
+            return_from_destination(&root, &store, &session, &mut dest, &[3], Frames::default())
+                .unwrap()
+                .home_lot;
+
+        // Round-trip save/restore right after returning home while the child is
+        // still at school.
+        let saved_bytes = returned.save().unwrap().encode();
+        let decoded = Saved::decode(&saved_bytes).unwrap();
+        returned.restore(decoded).unwrap();
+
+        let cid = person_with_guid(&returned.world, child_guid).unwrap();
+        assert!(returned.world.objects[&cid].data[OBJECT_ROOM] < 0);
+        assert_eq!(returned.world.objects[&cid].data[34], 1);
+        assert_eq!(
+            returned.world.objects[&cid].person.as_ref().unwrap().data[PERSON_AWAY_BADGE],
+            1
+        );
+
+        // Advance the home clock to just before 3:00 PM and step until the
+        // school bus brings the child home and clears `person.data[87]`.
+        returned.world.globals[GLOBAL_HOURS] = 14;
+        returned.world.globals[GLOBAL_MINUTES] = 58;
+        returned.world.globals[GLOBAL_SECONDS] = 0;
+        let mut returned_from_school = false;
+        for _ in 0..4_000 {
+            if returned.asking().is_some() {
+                let _ = returned.answer(0);
+            }
+            returned.step_play().unwrap();
+            let obj = &returned.world.objects[&cid];
+            if obj.data[OBJECT_ROOM] >= 0
+                && obj.data[34] == 0
+                && obj.person.as_ref().unwrap().data[PERSON_AWAY_BADGE] == 0
+            {
+                returned_from_school = true;
+                break;
+            }
+        }
+        assert!(
+            returned_from_school,
+            "child must return from school at 3 PM with data[87] cleared (room={}, data[34]={}, data[87]={})",
+            returned.world.objects[&cid].data[OBJECT_ROOM],
+            returned.world.objects[&cid].data[34],
+            returned.world.objects[&cid].person.as_ref().unwrap().data[PERSON_AWAY_BADGE],
+        );
+    }
+
+    #[test]
+    fn orphaned_visitor_purge_while_child_at_school_recovers_on_lot_and_clears_badge() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("skipping: set SIMS_INSTALL to run away-child purge recovery test");
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-child-at-school-purge");
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (_, family) = nh.family_in(5).unwrap();
+        let members = family.members.clone();
+        let child_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| p.data[PERSON_AGE] < 18 && p.data[PERSON_KIND] < 2)
+            })
+            .expect("house 5 has a school-age child");
+        let adult_guid = members.iter().copied().find(|&g| g != child_guid).unwrap();
+
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &test_travel_request(
+                21,
+                TravelParty::Single {
+                    sim_guid: adult_guid,
+                },
+            ),
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let session = departed.session;
+
+        // Patch the frozen home lot so the child is off-lot at school
+        // (`data[29] = -5`, `data[34] = 1`, `person.data[87] = 1`) and has an
+        // active interaction targeting a visitor whose neighbor record no
+        // longer exists, triggering `apply_post_purge_resets` ->
+        // `reset_person_after_purge(child_id)` on return.
+        rewrite_envelope(&store, 5, |envelope| {
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            let cid = person_with_guid(&frozen.world, child_guid).unwrap();
+            let _ = crate::placement::unlink_off_lot(&mut frozen.world, cid);
+            let orphan_id = frozen
+                .world
+                .objects
+                .keys()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .unwrap();
+            let mut orphan = make_person_obj(orphan_id, 0xDEAD_BEEF, 999, 27, 0, 0);
+            orphan.data[OBJECT_ROOM] = -5;
+            frozen.world.objects.insert(orphan_id, orphan);
+            frozen.world.people.push(orphan_id);
+
+            let child_obj = frozen.world.objects.get_mut(&cid).unwrap();
+            child_obj.data[OBJECT_ROOM] = -5;
+            child_obj.data[34] = 1;
+            let child_person = child_obj.person.as_mut().unwrap();
+            child_person.data[PERSON_AWAY_BADGE] = 1;
+            child_person.active.target = orphan_id as i16;
+            envelope.frozen_home_bytes = frozen.encode();
+        });
+
+        let mut returned =
+            return_from_destination(&root, &store, &session, &mut dest, &[3], Frames::default())
+                .unwrap()
+                .home_lot;
+
+        let cid = person_with_guid(&returned.world, child_guid).unwrap();
+        let obj = &returned.world.objects[&cid];
+        assert!(
+            obj.data[OBJECT_ROOM] >= 0,
+            "recovered child must be placed back on-lot, got room {}",
+            obj.data[OBJECT_ROOM]
+        );
+        assert_eq!(
+            obj.data[34], 0,
+            "away flag must be cleared after purge reset"
+        );
+        assert_eq!(
+            obj.person.as_ref().unwrap().data[PERSON_AWAY_BADGE],
+            0,
+            "school badge data[87] must not remain stuck after purge reset"
+        );
+        for _ in 0..10 {
+            if returned.asking().is_some() {
+                let _ = returned.answer(0);
+            }
+            returned.step_play().unwrap();
+        }
+        assert_eq!(
+            returned.world.objects[&cid].person.as_ref().unwrap().data[PERSON_AWAY_BADGE],
+            0
+        );
+    }
+
+    #[test]
+    fn orphaned_visitor_purge_while_child_at_school_recovers_even_when_all_tiles_blocked() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("skipping: set SIMS_INSTALL to run blocked-lot purge recovery test");
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-purge-child-blocked-lot");
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (_, family) = nh.family_in(5).unwrap();
+        let members = family.members.clone();
+        let child_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| p.data[PERSON_AGE] < 18 && p.data[PERSON_KIND] < 2)
+            })
+            .expect("house 5 has a school-age child");
+        let adult_guid = members.iter().copied().find(|&g| g != child_guid).unwrap();
+
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &test_travel_request(
+                21,
+                TravelParty::Single {
+                    sim_guid: adult_guid,
+                },
+            ),
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let session = departed.session;
+
+        // Mark every ground tile as a pool (array 9 = 0) and forbid pool
+        // placement on the child (`data[4] &= !0x800`), so `fits` and `search`
+        // fail on every ground tile and exercise the ground-level-1 center
+        // fallback directly.
+        rewrite_envelope(&store, 5, |envelope| {
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            if let Some(pool) = frozen.world.arrays.get_mut(&9) {
+                pool.data.fill(0);
+            }
+            let cid = person_with_guid(&frozen.world, child_guid).unwrap();
+            let _ = crate::placement::unlink_off_lot(&mut frozen.world, cid);
+            let orphan_id = frozen
+                .world
+                .objects
+                .keys()
+                .copied()
+                .max()
+                .unwrap_or(0)
+                .checked_add(1)
+                .unwrap();
+            let mut orphan = make_person_obj(orphan_id, 0xDEAD_BEEF, 999, 27, 0, 0);
+            orphan.data[OBJECT_ROOM] = -5;
+            frozen.world.objects.insert(orphan_id, orphan);
+            frozen.world.people.push(orphan_id);
+
+            let child_obj = frozen.world.objects.get_mut(&cid).unwrap();
+            child_obj.position[2] = 1;
+            child_obj.data[4] &= !0x800;
+            child_obj.data[OBJECT_ROOM] = -5;
+            child_obj.data[34] = 1;
+            let child_person = child_obj.person.as_mut().unwrap();
+            child_person.data[PERSON_AWAY_BADGE] = 1;
+            child_person.active.target = orphan_id as i16;
+            envelope.frozen_home_bytes = frozen.encode();
+        });
+
+        let returned =
+            return_from_destination(&root, &store, &session, &mut dest, &[3], Frames::default())
+                .unwrap()
+                .home_lot;
+
+        let cid = person_with_guid(&returned.world, child_guid).unwrap();
+        let obj = &returned.world.objects[&cid];
+        let half = i32::from(returned.world.size) / 2;
+        let expected_center = [(half << 4) | 8, (half << 4) | 8];
+        assert_eq!(
+            [obj.position[0], obj.position[1]],
+            expected_center,
+            "fully blocked lot must trigger ground-level-1 center fallback"
+        );
+        assert_eq!(obj.position[2], 1);
+        assert!(
+            obj.data[OBJECT_ROOM] >= 0,
+            "blocked-lot purge recovery must still place child on-lot, got room {}",
+            obj.data[OBJECT_ROOM]
+        );
+        assert_eq!(obj.data[34], 0);
+        assert_eq!(obj.person.as_ref().unwrap().data[PERSON_AWAY_BADGE], 0);
+    }
+
+    #[test]
+    fn legacy_envelope_returning_child_frozen_at_school_clears_badge_on_return() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!(
+                "skipping: set SIMS_INSTALL to run legacy envelope school-badge recovery test"
+            );
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-legacy-child-at-school");
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (_, family) = nh.family_in(5).unwrap();
+        let members = family.members.clone();
+        let child_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| p.data[PERSON_AGE] < 18 && p.data[PERSON_KIND] < 2)
+            })
+            .expect("house 5 has a school-age child");
+        let leader_guid = members.iter().copied().find(|&g| g != child_guid).unwrap();
+
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &test_travel_request(58, TravelParty::WholeFamily { leader_guid }),
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let session = departed.session;
+
+        // Simulate a pre-fix envelope where the child traveled with the family
+        // while their frozen home instance was off-lot at school (`data[87] = 1`)
+        // AND every ground tile is blocked as a pool so the legacy recovery
+        // fallback is exercised too.
+        rewrite_envelope(&store, 5, |envelope| {
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            if let Some(pool) = frozen.world.arrays.get_mut(&9) {
+                pool.data.fill(0);
+            }
+            let cid = person_with_guid(&frozen.world, child_guid).unwrap();
+            let _ = crate::placement::unlink_off_lot(&mut frozen.world, cid);
+            let child_obj = frozen.world.objects.get_mut(&cid).unwrap();
+            child_obj.position[2] = 1;
+            child_obj.data[4] &= !0x800;
+            child_obj.data[OBJECT_ROOM] = -5;
+            child_obj.data[34] = 1;
+            child_obj.person.as_mut().unwrap().data[PERSON_AWAY_BADGE] = 1;
+            envelope.frozen_home_bytes = frozen.encode();
+        });
+
+        let returned =
+            return_from_destination(&root, &store, &session, &mut dest, &[3], Frames::default())
+                .unwrap()
+                .home_lot;
+
+        let cid = person_with_guid(&returned.world, child_guid).unwrap();
+        let obj = &returned.world.objects[&cid];
+        assert_eq!(obj.position[2], 1);
+        assert!(obj.data[OBJECT_ROOM] >= 0);
+        assert_eq!(obj.data[34], 0);
+        assert_eq!(obj.person.as_ref().unwrap().data[PERSON_AWAY_BADGE], 0);
+    }
+
+    #[test]
+    fn on_lot_returning_traveler_with_stale_away_badge_keeps_position_and_interaction() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("skipping: set SIMS_INSTALL to run on-lot stale badge return test");
+            return;
+        };
+        let (store, _guard) = live_store(&root, "travel-on-lot-stale-badge");
+        let mut home =
+            crate::lifecycle::enter_lot(&root, &store, "UserData", 5, &[3], Frames::default())
+                .unwrap();
+        let nh = store.load_neighborhood("UserData").unwrap().unwrap();
+        let (_, family) = nh.family_in(5).unwrap();
+        let members = family.members.clone();
+        let child_guid = members
+            .iter()
+            .copied()
+            .find(|&g| {
+                person_with_guid(&home.world, g)
+                    .and_then(|id| home.world.objects.get(&id))
+                    .and_then(|o| o.person.as_ref())
+                    .is_some_and(|p| p.data[PERSON_AGE] < 18 && p.data[PERSON_KIND] < 2)
+            })
+            .expect("house 5 has a school-age child");
+        let leader_guid = members.iter().copied().find(|&g| g != child_guid).unwrap();
+
+        let departed = depart_to_destination(
+            &root,
+            &store,
+            "UserData",
+            &mut home,
+            &test_travel_request(58, TravelParty::WholeFamily { leader_guid }),
+        )
+        .unwrap();
+        let mut dest = departed.destination_lot;
+        let session = departed.session;
+
+        // Set a stale `person.data[87] = 1` on a frozen traveler who is ALREADY
+        // standing on the home lot with a valid room and active interaction.
+        // Return must clear word 87 without unlinking, relocating, or resetting.
+        let mut expected_pos = [0; 3];
+        let mut expected_room = 0i16;
+        let mut expected_target = 0i16;
+        rewrite_envelope(&store, 5, |envelope| {
+            let mut frozen = Saved::decode(&envelope.frozen_home_bytes).unwrap();
+            let cid = person_with_guid(&frozen.world, child_guid).unwrap();
+            let child_obj = frozen.world.objects.get_mut(&cid).unwrap();
+            assert!(child_obj.data[OBJECT_ROOM] >= 0);
+            expected_pos = child_obj.position;
+            expected_room = child_obj.data[OBJECT_ROOM];
+            let person = child_obj.person.as_mut().unwrap();
+            person.data[PERSON_AWAY_BADGE] = 1;
+            person.active.target = cid as i16;
+            expected_target = person.active.target;
+            envelope.frozen_home_bytes = frozen.encode();
+        });
+
+        let returned =
+            return_from_destination(&root, &store, &session, &mut dest, &[3], Frames::default())
+                .unwrap()
+                .home_lot;
+
+        let cid = person_with_guid(&returned.world, child_guid).unwrap();
+        let obj = &returned.world.objects[&cid];
+        assert_eq!(
+            obj.position, expected_pos,
+            "on-lot traveler must not relocate"
+        );
+        assert_eq!(obj.data[OBJECT_ROOM], expected_room);
+        let person = obj.person.as_ref().unwrap();
+        assert_eq!(
+            person.active.target, expected_target,
+            "on-lot traveler must keep active interaction"
+        );
+        assert_eq!(
+            person.data[PERSON_AWAY_BADGE], 0,
+            "stale away badge must still be cleared on return"
+        );
     }
 }

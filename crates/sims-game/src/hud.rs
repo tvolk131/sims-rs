@@ -379,6 +379,10 @@ pub struct Hud {
     /// Help Topics, a blocking simulation prompt, a special panel, or a shell
     /// modal) is currently open and skipping `0x604ae6` → `0x4ce390`.
     external_modal: bool,
+    /// Whether the lot has an active emergency on a suspended tick (e.g. a
+    /// fire registered in the same tick that opened a blocking dialog before
+    /// the rolled-back `world.fires` reflects it).
+    emergency_override: bool,
     /// The clock controls' shared 500 ms blink timer (`0x53b4b0..0x53b7e7`):
     /// state 2 blinks Pause (row 0 <-> row 1) and state 3 blinks Ultra
     /// (`selected` false <-> true) during idle speed when return speed != Ultra.
@@ -897,6 +901,7 @@ impl Hud {
             needs_trend_pass_updated: None,
             needs_trend_reuse_redraw: false,
             external_modal: false,
+            emergency_override: false,
             clock_blink: ClockBlink::default(),
             performance_blink: PerformanceBlink::default(),
             funds_flash: FundsFlash::default(),
@@ -1532,6 +1537,7 @@ impl Hud {
         self.needs_trend_pass_updated = None;
         self.needs_trend_reuse_redraw = false;
         self.external_modal = false;
+        self.emergency_override = false;
         self.last_live_snapshot = None;
         self.last_live_snapshot_has_fame = false;
         self.modal_held_relation = None;
@@ -1613,6 +1619,13 @@ impl Hud {
     /// lobby, or shell modal).
     pub fn set_external_modal(&mut self, modal: bool) {
         self.external_modal = modal;
+    }
+
+    /// Records whether the lot currently has an active emergency, including in
+    /// a suspended dialog/special-panel tick whose rolled-back `world` does
+    /// not yet contain the registered fire entry.
+    pub fn set_emergency_override(&mut self, active: bool) {
+        self.emergency_override = active;
     }
 
     /// Whether a `cGZWinMgr::DoModal` loop (`0x5dab4b`) is currently active.
@@ -3313,6 +3326,7 @@ impl Hud {
             snap.selected_guid = selected_obj.map(|o| o.guid);
         }
         snap.superstar = self.known.superstar;
+        snap.emergency_active |= self.emergency_override;
         snap.with_idle_speed(self.effective_idle_speed(world))
             .with_zoning(world, residential, self.known.friendship)
             .with_careers(&self.careers)
@@ -3328,6 +3342,9 @@ impl Hud {
         fallback: impl FnOnce(&Self) -> Snapshot,
     ) -> Snapshot {
         if let Some(mut held) = self.last_live_snapshot.take() {
+            // Signal `0x108` (`0x4f68a4` -> `0x4ce81c`) updates `iface+0x64`
+            // synchronously even while `DoModal` holds the live panel refresh.
+            held.emergency_active = !world.fires.is_empty() || self.emergency_override;
             if self.controls.panel == Some(UiPanel::Job) && !self.last_live_snapshot_has_fame {
                 held = held.with_selected_fame(world, &self.known, &self.fame);
                 self.last_live_snapshot_has_fame = true;
@@ -4975,9 +4992,16 @@ impl Hud {
             // as the disabled button it now is: nothing, and no sound.
             // The Buy and Build buttons' own presses come from their
             // panels above only while that mode is current.
-            Command::SetMode(mode) if !mode_enabled(mode, world, residential) => return None,
+            Command::SetMode(mode)
+                if !mode_enabled(mode, world, residential)
+                    || (self.emergency_override && matches!(mode, Mode::Buy | Mode::Build)) =>
+            {
+                return None;
+            }
             Command::TogglePanel | Command::BuyToggleSort
-                if !mode_enabled(self.controls.mode, world, residential) =>
+                if !mode_enabled(self.controls.mode, world, residential)
+                    || (self.emergency_override
+                        && matches!(self.controls.mode, Mode::Buy | Mode::Build)) =>
             {
                 return None;
             }
@@ -5141,10 +5165,12 @@ pub(crate) fn upper_level_holds_anything(world: &World) -> bool {
 }
 
 /// Whether `mode` can be entered on `world`, a lot that is `residential`
-/// or not ([`sims_ui::hud::mode_enabled`], with global 32 = 1 as editing).
+/// or not ([`sims_ui::hud::mode_enabled`], with global 32 = 1 as editing
+/// and `!world.fires.is_empty()` as the `0x108`/`+0x64` emergency lock).
 pub(crate) fn mode_enabled(mode: Mode, world: &World, residential: bool) -> bool {
     let edit_mode = world.globals.get(32).copied().unwrap_or(0) == 1;
-    hud::mode_enabled(mode, residential, edit_mode)
+    let emergency_active = !world.fires.is_empty();
+    hud::mode_enabled(mode, residential, edit_mode, emergency_active)
 }
 
 /// The upper level's object grid ([`sims_sim::load::GROUND_GRID`]'s

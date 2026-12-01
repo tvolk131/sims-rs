@@ -746,6 +746,8 @@ impl Game {
         self.hud.controls.modal_pause = self.modal_reader_open();
         let external_modal = self.external_modal_active();
         self.hud.set_external_modal(external_modal);
+        self.hud
+            .set_emergency_override(self.lot.has_active_emergency());
         self.hud.draw_for_lot_at_with_selection(
             world,
             self.lot.residential(),
