@@ -6505,25 +6505,92 @@ through their public interfaces only; the simulation never depends on it.
       wall speedup vs `bb4b432db`; `TICK_43200` **`1.66×`** cumulative
       wall speedup).
   - **Follow-ups:** see Next.
+- **Done (Batch 45 — Person headlines and luminous sprites, `.antics` v2
+  Breaking Syntax Modernization PR C, Scenario 3B parity, and
+  Optimization PR 4, #596, #597, #598, #599):**
+  - **Person headlines, skill bars, DGRP luminous sprites, and overhead
+    parity (Track A, #596, `d340267ff`,
+    `docs/decisions/20261130-render-skill-bars-expense-and-night-ellipse.md`):**
+    - Person headlines and floating skill-progress bars from `sims-vm`
+      (`0x44b724`) through `UiEffectEvent::Headline`/`HeadlineStep`,
+      drawn in the person pass (`0x45a07b` → `0x4380f3`) with Tier-2
+      dirty rects; DGRP sprite flag bit 2 (`0x4c1b30`/`0x4c72c9` →
+      `0x4b4499`) as `Part::luminous` (full light for flat-shaded parts);
+      the overhead money box (#570) checked at **0 / 391** mismatched
+      pixels, with byte-for-byte Tier-2 partial-restore tests for both
+      floating bars and money boxes.
+    - **Ratchet:** five scenes raised (frame `99.71% → 99.90%`,
+      `99.28% → 99.46%`, `99.01% → 99.17%`, `98.88% → 99.05%`,
+      `99.17% → 99.34%`), the other 23 unchanged, no floor lowered; 26 of
+      28 `SIMS_RATCHET` scenes now at **`≥ 99.05%`** frame. No save,
+      snapshot, envelope or co-op wire change.
+  - **`.antics` v2 Breaking Syntax Modernization — PR C (Track 8, #597,
+    `f0c49fb46`,
+    `docs/decisions/20261130-antics-syntax-self-impl-object-state.md`):**
+    - **Single-path breaking syntax (zero legacy parser aliases):** one
+      `impl Object { fn init/run/load/reset/cleanup }` lifecycle block
+      (`main` renamed `run`); explicit `&self` / `&mut self` receivers with
+      exhaustive read-only `&self` enforcement and explicit Sim
+      `stack_obj` cursor dispatch; numbered `#[slot(N)] state attr_N:
+      i16;` lifting with `OBJD.num_attributes` preserved.
+    - **Verification:** **1,736** `sims-antics` tests passing;
+      `open-pack/` **65/65** files SHA-256 identical, `fmt --check`
+      clean, `lint --deny-warnings` 0 warnings, and **156/156** tests
+      passing; full 1,191-object relift across 26,206 trees with **`0
+      Different`**.
+  - **Scenario 3B — community-lot pet shop round trip (Track B, #598,
+    `fdd2306bb`,
+    `docs/decisions/20261130-scenario3b-community-pet-shop-parity.md`):**
+    - Lot 69 departure → community lot 70 pet adoption → return home:
+      **34** segments, **16,182** updates and **2,293** full dumps with
+      exact `(tick, lot_rng, crt_rng)` agreement, and nine paused visual
+      checkpoints.
+    - Generic Sims Call routines 4 (`join_family`, `0x4260bd`) and 32
+      (`bring_missing_family_members`) ported and removed from
+      `RESIDUALS`; off-lot person resets in the removal drain
+      (`0x45e977..0x45ea50`); store-backed `enter_lot_in_game`; departure
+      save-indicator CRT draws (`0x43fb1b`); pointer-half local zero tests
+      (`Lot::set_nonzero_low_pointer_checks`); pet adoption preview CRT
+      draws; `Lot::rotate_view` (`0x4a7dfe`) and
+      `Lot::refresh_visible_people` (`0x4b1bda`).
+    - Homebound routine-32 deferral with `DeferredJoiners` recovery
+      (`reconcile_deferred_joiners`): `Saved` layout **16 → 17**,
+      `sims_net::PROTOCOL_VERSION` **9 → 10**, travel envelope **v10 →
+      v11** (`baseline_family_flags`; `v1..=v10` still readable).
+  - **Optimization PR 4 — Interactive rollback, shared install-cache
+    payloads, and fast PNG encoding (`sims-sim`, `sims-content`,
+    `sims-vm`, `sims-render`, #599, `293e0460d`):**
+    - Interactive `asks == true` ticks move the snapshot's objects into a
+      `Rollback`: the scheduler's countdown changes still-shared objects
+      in place through `CowMap::get_mut_sharing` and logs the old
+      registry words, restored newest first when a dialog or special
+      panel stops the tick; `Library` is an `Arc<LibraryData>` and the
+      `Animations` maps sit behind `Arc`; `splice_character_catalog`
+      resolves names from the base index plus an inserted-file map;
+      `png::encode` uses `crc32fast` and NMAX-batched Adler-32.
+    - **Benchmarks (100% bit-exact, safe Rust, 28/28 `SIMS_RATCHET`
+      `ok`):** interactive 3,000 play ticks **`2.18×`** (lot 5,
+      `291 → 134 ms`) and **`1.78×`** (lot 21, `1,192 → 671 ms`); cached
+      `enter_lot` **`2.03×–2.25×`**; warm `NeighborhoodShell::enter_lot`
+      **`1.48×–1.84×`**; `png::encode` 1024×768 **`9.24×`**
+      (`11.50 → 1.24 ms`); 36-view `render_house` **`3.70×–4.79×`**.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Active / queued waves:**
     - **Visual parity wave (Track A):** continued capture-backed pixel
       ratchet and presentation parity across remaining scene residuals.
-    - **Scenario 3B parity (Track B):** capture-backed simulation and
-      visual parity for the Old Town community-lot visit following
-      Scenario 3 (lot 69).
-    - **`.antics` v2 Breaking Syntax Modernization (PR C, Track 8):**
-      next single-path breaking Rust-idiomatic syntax cut following PR A
-      (#589) and PR B (#593), verified with full 1,191-object relift and
-      `open-pack/` byte-identity.
-    - **Performance optimization PR 4 (pending user sign-off):** final
-      targeted wave identified by the post-PR-3 `samply` re-profile on
-      `91d6a9e29` — interactive `asks == true` per-tick `World::clone()`
-      elimination (measured `6.1×` interactive tick tax), `VmInstallCache`
-      `Arc<Library>` / `Arc<Animations>` sharing + `splice_character_catalog`
-      redundant full-index scan removal (`55.4%` of warm `enter_lot`), and
-      table/SIMD `crc32fast` + buffered `sims_render::png::encode`
-      (`51.6%` of `render_house`).
+    - **Budget dialog and tutorial icon (P1):** the next code PR.
+    - **Scenario 3B follow-ups (#598, Track A):** route the player's
+      camera rotations in `crates/sims-game/src/game/drawing.rs` through
+      `Lot::rotate_view()` (a stamped command in co-op), and consider
+      `Lot::refresh_visible_people()` inside `Lot::pause()` with a
+      coordinated ratchet re-pin (in testing it raised 13 paused scenes'
+      `people` scores by +25%–+42%, to 99.5%–100.00%).
+    - **Interactive tick follow-up (#599):** an interactive tick still
+      clones and drops the non-object `World` state (person outfits,
+      rooms, animators, routing, frame storage, families), most of the
+      remaining interactive overhead; making those copy-on-write touches
+      types `sims-people` reads.
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
       original most likely strands too.
