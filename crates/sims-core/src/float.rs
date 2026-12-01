@@ -5,16 +5,24 @@
 //! Results are rounded to 32 bits only when stored back to memory. Two types
 //! model that split:
 //!
-//! - [`F32`] is the stored form. It is plain bits with NaNs normalized, so it
-//!   compares, hashes and serializes identically on every machine.
+//! - [`F32`] is the stored 32-bit form: plain bits with NaNs normalized, so it
+//!   compares, hashes and serializes identically on every machine. It also
+//!   provides IEEE-754 single-precision arithmetic (`+`, `-`, `*`, `/`, unary
+//!   `-`, [`F32::abs`], [`F32::sqrt`], [`F32::to_i32_truncate`]) that rounds to
+//!   24-bit significand precision after every operation, using hardware `f32`
+//!   instructions with exact NaN canonicalization and [`Ext`] fallback on
+//!   subnormals so every result is bit-exact with `(a.ext() <op> b.ext()).to_f32()`.
 //! - [`Ext`] is an FPU register: a 64-bit significand with round-to-nearest-
 //!   even after every operation, implemented with integer arithmetic only.
 //!
-//! Arithmetic happens on [`Ext`], and conversion back to [`F32`] is explicit
-//! with [`Ext::to_f32`], so every store (and its rounding) is visible in the
-//! code. Whether a particular original routine kept a value in a register or
-//! stored it in between is something the reference oracle decides; this module
-//! is the single place where that behavior is defined.
+//! Use [`F32`] operators when the original routine runs under single-precision
+//! FPU control (rounding after every operation and every operand fits in
+//! 32-bit float); retain [`Ext`] whenever intermediate values stay in 80-bit
+//! FPU registers across multiple operations or exceed 24-bit exact integer
+//! precision, converting back explicitly with [`Ext::to_f32`] or
+//! [`Ext::single`]. Whether a particular original routine kept a value in a
+//! register or rounded it in between is something the reference oracle decides;
+//! this module is the single place where that behavior is defined.
 //!
 //! Exceptions are masked, as in a default Windows process: invalid operations
 //! give NaN, division by zero gives infinity, and overflow gives infinity.

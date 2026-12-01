@@ -205,18 +205,6 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
     })
 }
 
-/// The change each byte below 253 of a sample stream makes, as the
-/// original builds its table (0x5975d4, into 0x6f7188) the first time it
-/// reads a sample file: for byte `i`, `t = 2 * i * (1 / 252) - 1`, and the
-/// change is `t` to the fourth power, with `t`'s sign, times 0.1. Each
-/// step is rounded to single precision, as the game's FPU does at 24-bit
-/// precision; the table this gives equals the original's in memory, bit
-/// for bit, for all 253 bytes (checked against a dump of the running
-/// game; the digest is pinned in `tests/avatar_codecs/animation.rs`).
-///
-/// The old prototype took the change as `3.9676e-10 * x^4` in double
-/// precision (x the byte less 126), which differs from the original's
-/// in the last bits of every nonzero entry.
 const fn compute_sample_deltas() -> [f32; 253] {
     // 1/252 and 0.1 as the original stores them (0x6720e4, 0x666a38).
     let step = f32::from_bits(0x3b82_0821);
@@ -236,6 +224,18 @@ const fn compute_sample_deltas() -> [f32; 253] {
 /// Precomputed CFP delta table in static read-only data.
 static SAMPLE_DELTAS: [f32; 253] = compute_sample_deltas();
 
+/// The change each byte below 253 of a sample stream makes, as the
+/// original builds its table (0x5975d4, into 0x6f7188) the first time it
+/// reads a sample file: for byte `i`, `t = 2 * i * (1 / 252) - 1`, and the
+/// change is `t` to the fourth power, with `t`'s sign, times 0.1. Each
+/// step is rounded to single precision, as the game's FPU does at 24-bit
+/// precision; the table this gives equals the original's in memory, bit
+/// for bit, for all 253 bytes (checked against a dump of the running
+/// game; the digest is pinned in `tests/avatar_codecs/animation.rs`).
+///
+/// The old prototype took the change as `3.9676e-10 * x^4` in double
+/// precision (x the byte less 126), which differs from the original's
+/// in the last bits of every nonzero entry.
 pub fn sample_deltas() -> [f32; 253] {
     SAMPLE_DELTAS
 }
