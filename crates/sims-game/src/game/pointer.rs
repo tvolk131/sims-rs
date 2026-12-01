@@ -499,6 +499,10 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        // The picture-in-picture window takes the press too (0x52547b).
+        if self.pip_takes(point) {
+            return self.pip_press(point);
+        }
         // 0x51f3c5..0x51f3e5, 0x51d312, 0x51d354: pressing outside the live
         // control panel dismisses any open help balloon with `UI_whoosh`.
         let dismissed = self.hud.dismiss_help();
@@ -1946,6 +1950,16 @@ impl Game {
             self.centre_screen_point_with_pan(at, view_size, smooth);
             return;
         }
+        self.centre_position_with_pan(position, smooth);
+    }
+
+    /// Shows `position`'s floor (0x4a80c7) and, unless it stands off the
+    /// lot's rotated tile bounds (0x4a7af0), brings its screen point on
+    /// that floor to the middle (0x4a7996).
+    pub(super) fn centre_position_with_pan(&mut self, position: [i32; 3], smooth: bool) {
+        let level = position[2];
+        let (w, h) = self.house_viewport_size();
+        let view_size = [w as i32, h as i32];
         if self.view.apply(Move::Floor(level)) {
             self.sync_view();
         }
@@ -1997,18 +2011,8 @@ impl Game {
         view_size: [i32; 2],
         smooth: bool,
     ) {
-        let middle = [view_size[0] / 2, view_size[1] / 2];
         let origin = self.view.camera.origin;
-        let target = [
-            origin[0].saturating_add(middle[0].saturating_sub(at[0])),
-            origin[1].saturating_add(middle[1].saturating_sub(at[1])),
-        ];
-        let ([min_x, max_x], [min_y, max_y]) =
-            scroll_limits(&self.lot_shape, &self.view.camera, view_size);
-        let native_x = target[0].max(min_x).min(max_x).wrapping_add(1) & !3;
-        let clamped_x = native_x.saturating_sub(pick::ORIGIN_COLUMN);
-        let clamped_y = target[1].max(min_y).min(max_y);
-        let goal = [clamped_x, clamped_y];
+        let goal = centred_origin(&self.lot_shape, &self.view.camera, at, view_size);
         if smooth && origin != goal {
             if self.camera_pan.is_some_and(|pan| pan.target_origin == goal) {
                 return;
@@ -2027,4 +2031,27 @@ impl Game {
             self.sync_view();
         }
     }
+}
+
+/// The camera origin that brings screen point `at` (drawn with
+/// `camera`) to the middle of `view_size`, clamped to the original's
+/// scroll limits (`0x4a9fa9`) and x-aligned via `(x + 1) & !3`
+/// (`0x4a81cc`).
+pub(super) fn centred_origin(
+    lot: &sims_render::Lot,
+    camera: &Camera,
+    at: [i32; 2],
+    view_size: [i32; 2],
+) -> [i32; 2] {
+    let middle = [view_size[0] / 2, view_size[1] / 2];
+    let origin = camera.origin;
+    let target = [
+        origin[0].saturating_add(middle[0].saturating_sub(at[0])),
+        origin[1].saturating_add(middle[1].saturating_sub(at[1])),
+    ];
+    let ([min_x, max_x], [min_y, max_y]) = scroll_limits(lot, camera, view_size);
+    let native_x = target[0].max(min_x).min(max_x).wrapping_add(1) & !3;
+    let clamped_x = native_x.saturating_sub(pick::ORIGIN_COLUMN);
+    let clamped_y = target[1].max(min_y).min(max_y);
+    [clamped_x, clamped_y]
 }

@@ -1935,8 +1935,14 @@ impl App {
             self.reported = true;
             redraw = true;
         }
+        if let Session::Standalone { game, .. } = &mut self.session {
+            // A house opened alone has no album to keep its Special
+            // Effects' snapshots in.
+            game.take_auto_snapshots();
+        }
         if let Session::Shell(shell) = &mut self.session {
             redraw |= shell.pump_coop_restage();
+            redraw |= shell.pump_auto_snapshots();
             redraw |= shell.poll_background_saves();
             // A trip a script asked for leaves the lot between ticks.
             redraw |= shell.pump_trip_request();
@@ -2113,7 +2119,7 @@ impl App {
                     && !self
                         .session
                         .game()
-                        .is_some_and(|game| game.event_icon_takes(point))
+                        .is_some_and(|game| game.lot_window_takes(point))
                     && let Some(pos) = self.cursor
                 {
                     self.drag = Some(pos);

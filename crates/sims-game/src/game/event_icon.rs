@@ -109,5 +109,6 @@ impl Game {
     /// replaced: the next frame draws it again if it is shown.
     pub(super) fn forget_event_icon(&mut self) {
         self.event_icon.drawn = None;
+        self.forget_lot_view_effects();
     }
 }
