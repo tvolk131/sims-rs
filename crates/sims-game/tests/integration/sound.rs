@@ -540,3 +540,44 @@ fn the_goths_sounds_play() {
         "{played:?} {faults:?}"
     );
 }
+
+#[test]
+fn streaming_buy_music_kills_native_launcher_track_517_so_native_loop_never_respawns() {
+    let Some(root) = std::env::var_os("SIMS_INSTALL") else {
+        eprintln!("SIMS_INSTALL is not set; skipping native/streaming overlap regression test");
+        return;
+    };
+    let mut mixer = Mixer::open(std::path::Path::new(&root)).expect("the sound files");
+    let mut snap = sims_audio::sources::Snapshot::default();
+    snap.absent[4] = 12;
+    snap.lot = 5;
+    mixer.input(Input::Sources(Arc::new(snap)));
+    mixer.input(Input::View(0));
+    mixer.input(Input::Hour(12));
+
+    // Simulate opening a paused Buy/Build lot: streaming Buy music starts,
+    // initial lot entry runs on HIT (queuing track 517), and the lot pauses.
+    mixer.input(Input::MusicMode(sims_audio::music::MusicMode::Buy));
+    mixer.input(Input::Events(sims_game::sound::enter_live()));
+    mixer.input(Input::Events(vec![SoundEvent::Pause]));
+    assert!(mixer.music_playing());
+
+    // Render 2 seconds so any surviving HIT launcher track (517) would have
+    // executed on a 20 ms tick and respawned HIT's native music loop (515).
+    let during_buy = mixer.render(2 * RATE as usize);
+    assert!(
+        during_buy.iter().any(|&s| s.unsigned_abs() > 64),
+        "streaming Buy music should be audible"
+    );
+
+    // Switching Buy -> Live stops streaming Buy music immediately; if track
+    // 517 had survived and spawned track 515 (which Pause spares), the output
+    // would still contain the native loop instead of silence.
+    mixer.input(Input::MusicMode(sims_audio::music::MusicMode::Live));
+    assert!(!mixer.music_playing());
+    let after_live = mixer.render(RATE as usize);
+    assert!(
+        after_live.iter().all(|&s| s == 0),
+        "native music launcher track 517 must not respawn native loop over streaming music"
+    );
+}

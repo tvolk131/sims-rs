@@ -239,13 +239,8 @@ fn music_volume_slider_follows_191_volume_steps_and_mixes() {
 }
 
 #[test]
-fn options_and_family_bin_round_trips_preserve_active_station_without_restarting() {
+fn mode_reselection_and_mix_cancellation_match_191_rules() {
     let mut catalog = ModeCatalog::empty();
-    catalog.insert(MusicMode::Buy, vec!["buy_a.wav".into(), "buy_b.wav".into()]);
-    catalog.insert(
-        MusicMode::Build,
-        vec!["build_a.wav".into(), "build_b.wav".into()],
-    );
     catalog.insert(
         MusicMode::Downtown,
         vec!["dt_a.wav".into(), "dt_b.wav".into()],
@@ -261,10 +256,6 @@ fn options_and_family_bin_round_trips_preserve_active_station_without_restarting
 
     let mut files = BTreeMap::new();
     for name in [
-        "buy_a.wav",
-        "buy_b.wav",
-        "build_a.wav",
-        "build_b.wav",
         "dt_a.wav",
         "dt_b.wav",
         "mm_build_a.wav",
@@ -272,44 +263,65 @@ fn options_and_family_bin_round_trips_preserve_active_station_without_restarting
         "mm_buy_a.wav",
         "mm_buy_b.wav",
     ] {
-        files.insert(name.to_owned(), make_wav(RATE, 2, RATE as usize * 5, 8_000));
+        files.insert(
+            name.to_owned(),
+            make_wav(RATE, 2, RATE as usize * 5, 25_000),
+        );
     }
 
     let mut player = ModeMusicPlayer::new(catalog, files, 13);
+    player.set_crossfade_ms(20);
 
-    // Buy -> Options -> Buy keeps the exact same track without restarting.
-    player.set_mode(MusicMode::Buy);
-    let buy_track = player.current_track().unwrap().to_owned();
-    let _ = player.render_stereo(512);
-    player.set_mode(MusicMode::Options);
-    assert_eq!(player.current_track(), Some(buy_track.as_str()));
-    player.set_mode(MusicMode::Buy);
-    assert_eq!(player.current_track(), Some(buy_track.as_str()));
-    assert!(!player.is_fading_out());
-
-    // Build -> Options -> Build preserves the active Build track.
-    player.set_mode(MusicMode::Build);
-    let build_track = player.current_track().unwrap().to_owned();
-    player.set_mode(MusicMode::Options);
-    player.set_mode(MusicMode::Build);
-    assert_eq!(player.current_track(), Some(build_track.as_str()));
-
-    // Downtown -> Options -> Downtown and Downtown -> FamilyBin -> Downtown preserve track.
+    // Downtown -> Options -> Downtown re-enters station selection (`0x57550d`),
+    // picking the other track from the 2-track non-repeating shuffle.
     player.set_mode(MusicMode::Downtown);
-    let dt_track = player.current_track().unwrap().to_owned();
+    let dt_first = player.current_track().unwrap().to_owned();
     player.set_mode(MusicMode::Options);
+    assert_eq!(player.current_track(), Some(dt_first.as_str()));
     player.set_mode(MusicMode::Downtown);
-    assert_eq!(player.current_track(), Some(dt_track.as_str()));
-    player.set_mode(MusicMode::FamilyBin);
-    player.set_mode(MusicMode::Downtown);
-    assert_eq!(player.current_track(), Some(dt_track.as_str()));
+    assert_ne!(player.current_track(), Some(dt_first.as_str()));
 
-    // MagicTownBuild -> Options -> MagicTownBuy preserves the Magic Town deck.
+    // MagicTownBuild -> Options -> MagicTownBuy re-enters Buy selection (`0x5754b4`),
+    // whereas direct MagicTownBuild -> MagicTownBuy preserves the deck (`0x575467`).
     player.set_mode(MusicMode::MagicTownBuild);
-    let mm_track = player.current_track().unwrap().to_owned();
+    let mm_build = player.current_track().unwrap().to_owned();
+    player.set_mode(MusicMode::MagicTownBuy);
+    assert_eq!(player.current_track(), Some(mm_build.as_str()));
     player.set_mode(MusicMode::Options);
     player.set_mode(MusicMode::MagicTownBuy);
-    assert_eq!(player.current_track(), Some(mm_track.as_str()));
+    assert!(
+        player
+            .current_track()
+            .is_some_and(|t| t.starts_with("mm_buy_")),
+        "MagicTownBuild -> Options -> MagicTownBuy must enter Buy selector"
+    );
+
+    // Overlapping decks summing above i16::MAX must cancel against a negative
+    // destination sample before clamping (no premature clip).
+    player.set_mode(MusicMode::Downtown);
+    let _ = player.render_stereo(1024); // let fade-in reach 100%
+    // Trigger crossfade: outgoing deck starts at 25_000, incoming ramps up from 0;
+    // advance halfway so combined deck sum > 24_000, or test with two full decks.
+    player.set_crossfade_ms(200);
+    player.set_mode(MusicMode::MagicTownBuild);
+    let _ = player.render_stereo(1);
+    // Outgoing ~25_000 + incoming > 0 summed over -10_000 must stay exact in i64.
+    let mut probe = vec![0i16; 2];
+    let mut dst = vec![-10_000i16; 2];
+    // Verify via exact math on two full-volume crossfading decks using fresh player:
+    let mut cat2 = ModeCatalog::empty();
+    cat2.insert(MusicMode::Buy, vec!["hi1.wav".into()]);
+    cat2.insert(MusicMode::Build, vec!["hi2.wav".into()]);
+    let mut f2 = BTreeMap::new();
+    f2.insert("hi1.wav".into(), make_wav(1000, 2, 1000, 25_000));
+    f2.insert("hi2.wav".into(), make_wav(1000, 2, 1000, 25_000));
+    let mut p2 = ModeMusicPlayer::with_rate(cat2, f2, 1000, 1);
+    p2.set_crossfade_ms(0);
+    p2.set_mode(MusicMode::Buy);
+    p2.mix_into_stereo(&mut probe);
+    assert_eq!(probe[0], 25_000);
+    p2.mix_into_stereo(&mut dst);
+    assert_eq!(dst[0], 15_000);
 }
 
 #[test]

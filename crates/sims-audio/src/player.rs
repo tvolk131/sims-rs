@@ -1385,6 +1385,13 @@ impl<S: Samples> Player<S> {
         }
     }
 
+    /// Selects a numeric 1.91 ambience score mode (`0..=3`, matching kind 52 at
+    /// `0x573f7a`) and refreshes the day/night/beach background loop (`0x574978`).
+    pub fn set_ambience_mode_id(&mut self, mode: u32, sources: &dyn Sources) {
+        self.set_ambience_mode(mode);
+        self.update_day_night(sources);
+    }
+
     /// *(code)* Kind 52 (0x573f7a): makes the score of a mode (the event's
     /// track) the current ambience. Nothing happens when it already is;
     /// otherwise the current one stops and the new one starts (paused if
@@ -1557,12 +1564,14 @@ impl<S: Samples> Player<S> {
         self.end_track(track, None);
     }
 
-    /// Stops HIT's `MainMusicLoop` and any `FadeAndKillTrackSlow` fade-out
-    /// immediately without changing `music_started`, `music_mode`, `ambience`,
-    /// or `day_night`. Used by callers that drive streaming mode music through
-    /// [`crate::music::ModeMusicPlayer`] so `MainMusicLoop` never overlaps a
-    /// streaming mode-music station.
+    /// Stops HIT's music controller and loop tracks (`516`, `517`, `519`,
+    /// `515`) immediately without changing `music_started`, `music_mode`,
+    /// `ambience`, or `day_night`. Killing the launcher tracks (`516`/`517`)
+    /// prevents a queued mode-entry script from respawning the native loop on
+    /// a later 20 ms tick while [`crate::music::ModeMusicPlayer`] is active.
     pub fn stop_main_music(&mut self) {
+        self.kill_track(music::SET_MAIN_MUSIC);
+        self.kill_track(music::SET_MAIN_KILL_FIRST);
         self.kill_track(music::FADE_AND_KILL_SLOW);
         self.kill_track(music::MAIN_MUSIC_LOOP);
     }

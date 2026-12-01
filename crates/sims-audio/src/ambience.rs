@@ -1592,14 +1592,10 @@ impl<S: crate::music::TrackSource> AmbienceMixer<S> {
                 if eff_vol > 0 {
                     let att = crate::levels::attenuation(eff_vol, master);
                     let gain_fp = i64::from(crate::levels::gain(att));
-                    let sl = ((i64::from(left) * gain_fp) >> 16)
-                        .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                        as i16;
-                    let sr = ((i64::from(right) * gain_fp) >> 16)
-                        .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                        as i16;
-                    pair[0] = pair[0].saturating_add(sl);
-                    pair[1] = pair[1].saturating_add(sr);
+                    let sum_l = i64::from(pair[0]) + ((i64::from(left) * gain_fp) >> 16);
+                    let sum_r = i64::from(pair[1]) + ((i64::from(right) * gain_fp) >> 16);
+                    pair[0] = sum_l.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+                    pair[1] = sum_r.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
                 }
             }
         }

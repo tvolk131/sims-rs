@@ -735,6 +735,51 @@ fn mixer_attenuates_by_zoom_indoor_outdoor_and_volume_steps() {
     assert_eq!(mixer.volume(), 0);
     let muted = mixer.render_stereo(16);
     assert!(muted.iter().all(|&s| s == 0));
+
+    // Overlapping crossfade decks summing above i16::MAX must cancel against a
+    // negative destination sample before clamping (no premature i16 clip).
+    let mut hi_cat = AmbienceCatalog::empty();
+    hi_cat.insert(
+        AmbienceZone::Residential,
+        TimeOfDay::Day,
+        vec!["a.wav".to_owned()],
+    );
+    hi_cat.insert(
+        AmbienceZone::Downtown,
+        TimeOfDay::Day,
+        vec!["b.wav".to_owned()],
+    );
+    hi_cat.insert(
+        AmbienceZone::MagicTown,
+        TimeOfDay::Day,
+        vec!["c.wav".to_owned()],
+    );
+    let mut hi_src = BTreeMap::new();
+    for name in ["a.wav", "b.wav", "c.wav"] {
+        hi_src.insert(name.to_owned(), synth_wav(1000, &[20_000; 64]));
+    }
+    let mut hi_mix = AmbienceMixer::with_rate(hi_cat, hi_src, 1000);
+    hi_mix.set_zoom(ZoomLevel::Near);
+    hi_mix.set_outdoor_percent(100);
+    let _ = hi_mix.render_stereo(200);
+    // Start A at full gain, fade A out slowly (1000 ms), then switch to C with
+    // a fast 10 ms fade-in so after 10 frames A (~19_800) + C (20_000) ≈ 39_800 > i16::MAX.
+    hi_mix.set_crossfade_ms(0);
+    hi_mix.set_environment(AmbienceZone::Residential, TimeOfDay::Day);
+    hi_mix.set_crossfade_ms(1000);
+    hi_mix.set_zone(AmbienceZone::Downtown);
+    hi_mix.set_crossfade_ms(10);
+    hi_mix.set_zone(AmbienceZone::MagicTown);
+    let _ = hi_mix.render_stereo(10);
+    let mut neg = vec![-10_000i16; 2];
+    hi_mix.mix_into_stereo(&mut neg);
+    // Premature i16 clamping of the ~39_800 deck sum would yield 32_767 - 10_000 = 22_767;
+    // accumulating in i64 before clamping yields ~29_800.
+    assert!(
+        neg[0] > 28_000,
+        "deck sum > i16::MAX must cancel against -10_000 without premature clamp: got {}",
+        neg[0]
+    );
 }
 
 #[test]

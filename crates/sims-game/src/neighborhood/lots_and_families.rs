@@ -345,8 +345,9 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode_for_lot(
             game.mode(),
             game.lot().lot_id(),
-            game.lot().residential(),
-        );
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         // The Credits screen lives over the map only.
         self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {

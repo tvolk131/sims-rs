@@ -580,8 +580,9 @@ impl NeighborhoodShell {
             ActiveScreen::Lot(session) => sound::lot_music_mode_for_lot(
                 session.game.mode(),
                 session.game.lot().lot_id(),
-                session.game.lot().residential(),
-            ),
+                sound::lot_zoning_for_game(&session.game),
+            )
+            .unwrap_or(MusicMode::None),
         }
     }
 

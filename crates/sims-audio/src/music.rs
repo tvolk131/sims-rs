@@ -861,42 +861,12 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
                 }
             }
 
-            // Makin' Magic Build <-> Buy keeps playing (`0x575467..0x5754bf`),
-            // including after returning from Options.
+            // Makin' Magic Build <-> Buy keeps playing (`0x575467..0x5754bf`).
             MusicMode::MagicTownBuild | MusicMode::MagicTownBuy
-                if (matches!(
+                if matches!(
                     previous,
                     MusicMode::MagicTownBuild | MusicMode::MagicTownBuy
-                ) || (previous == MusicMode::Options
-                    && matches!(
-                        self.active_station,
-                        Some(MusicMode::MagicTownBuild | MusicMode::MagicTownBuy)
-                    )))
-                    && self.current.is_some() =>
-            {
-                let crossfade = self.crossfade_frames();
-                if let Some(deck) = self.current.as_mut()
-                    && deck.stop_at_zero
-                {
-                    deck.start_fade(MAX_VOLUME, crossfade, false);
-                }
-            }
-
-            // Returning from Options or FamilyBin to the station that is
-            // already playing keeps the active deck uninterrupted instead of
-            // restarting a new track.
-            station
-                if matches!(previous, MusicMode::Options | MusicMode::FamilyBin)
-                    && self.active_station == Some(station)
-                    && self.current.is_some() =>
-            {
-                let crossfade = self.crossfade_frames();
-                if let Some(deck) = self.current.as_mut()
-                    && deck.stop_at_zero
-                {
-                    deck.start_fade(MAX_VOLUME, crossfade, false);
-                }
-            }
+                ) && self.current.is_some() => {}
 
             // Switch to a playable station mode.
             station => {
@@ -959,7 +929,8 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
     /// Mixes streaming mode music into an interleaved stereo buffer using
     /// saturating addition (so callers can overlay directly onto `Player` output),
     /// scaling volume through Complete Collection 1.91's DirectSound logarithmic
-    /// dB curve ([`levels::attenuation`] + [`levels::gain`], `0x57f759`/`0x581e45`).
+    /// dB curve ([`levels::attenuation`] + [`levels::gain`],
+    /// `0x57f759` / `0x5f9731..0x5f9755`).
     pub fn mix_into_stereo(&mut self, dst: &mut [i16]) {
         if self.paused || dst.len() < 2 {
             return;
@@ -1002,14 +973,10 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
             }
 
             if gain_fp > 0 {
-                let sl = ((i64::from(left) * gain_fp) >> 16)
-                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                    as i16;
-                let sr = ((i64::from(right) * gain_fp) >> 16)
-                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                    as i16;
-                pair[0] = pair[0].saturating_add(sl);
-                pair[1] = pair[1].saturating_add(sr);
+                let sum_l = i64::from(pair[0]) + ((i64::from(left) * gain_fp) >> 16);
+                let sum_r = i64::from(pair[1]) + ((i64::from(right) * gain_fp) >> 16);
+                pair[0] = sum_l.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+                pair[1] = sum_r.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
             }
         }
     }

@@ -348,18 +348,18 @@ pub fn speed_register(speed: Speed) -> i32 {
     }
 }
 
-/// Maps a lot ID to Complete Collection 1.91's native `kSetAmbienceMode`
-/// HOT event (`0x4f2419..0x4f2468`):
-/// - Downtown beach (`28..=29`) and Vacation beach (`46..=48`) -> `setambience_beach` (mode 1, also arms `BeachLoop` at `0x57492a`),
-/// - Downtown non-beach (`21..=27`, `30`) and Vacation forest (`43..=45`) -> `setambience_park` (mode 2),
-/// - Magic Town (`90..=98`) -> `setambience_magictown` (mode 3),
-/// - Everything else (residential, Old Town, Vacation snow `40..=42`, Studio Town) -> `setambience_backyard` (mode 0).
-pub fn ambience_event_for_lot(lot_id: i16) -> &'static str {
+/// Maps a lot ID to Complete Collection 1.91's numeric `kAmbienceMode` index
+/// (`0x4f2419..0x4f2468`):
+/// - `28..=29 | 46..=48` -> `1` (beach; also arms the beach loop at `0x57492a`),
+/// - `21..=27 | 30 | 43..=45` -> `2` (park),
+/// - `90..=92` -> `3` (magic residential),
+/// - all other lots (including `93..=98`, `40..=42`, `81..=89`, residential) -> `0` (backyard).
+pub const fn ambience_mode_for_lot(lot_id: i16) -> u32 {
     match lot_id {
-        28..=29 | 46..=48 => "setambience_beach",
-        21..=27 | 30 | 43..=45 => "setambience_park",
-        90..=98 => "setambience_magictown",
-        _ => "setambience_backyard",
+        28..=29 | 46..=48 => 1,
+        21..=27 | 30 | 43..=45 => 2,
+        90..=92 => 3,
+        _ => 0,
     }
 }
 
@@ -370,25 +370,13 @@ pub fn ambience_event_for_lot(lot_id: i16) -> &'static str {
 /// (`bkground_live`, `0x4ce6d2`, starting backyard ambience and the day
 /// and night loop `0x574978`).
 pub fn enter_live() -> Vec<SoundEvent> {
-    enter_live_for_lot(1)
-}
-
-/// The sound events the window sends when opening lot `lot_id` into live
-/// mode (`0x4f2419..0x4f2468`, `0x4ce6d2`): unlocks music mode tracking
-/// (`bkground_nhood1`), selects `lot_id`'s native ambience score
-/// ([`ambience_event_for_lot`]), and enters live mode (`bkground_live`).
-pub fn enter_live_for_lot(lot_id: i16) -> Vec<SoundEvent> {
-    [
-        "bkground_nhood1",
-        ambience_event_for_lot(lot_id),
-        "bkground_live",
-    ]
-    .into_iter()
-    .map(|name| SoundEvent::Play {
-        object: 0,
-        name: name.into(),
-    })
-    .collect()
+    ["bkground_nhood1", "setambience_backyard", "bkground_live"]
+        .into_iter()
+        .map(|name| SoundEvent::Play {
+            object: 0,
+            name: name.into(),
+        })
+        .collect()
 }
 
 /// The sound event for a live-mode pause change (`0x4ce5c5` for pause,
@@ -469,9 +457,11 @@ pub struct Feed {
     volumes: [u8; 3],
     /// The last streaming mode-music station sent to the mixer.
     music_mode: Option<MusicMode>,
+    /// The last native 1.91 FSC ambience mode (`0..=3`) sent to the mixer.
+    ambience_mode: Option<u32>,
     /// The last lot environmental ambience zone sent to the mixer.
     ambience_zone: Option<AmbienceZone>,
-    /// The last zoom level (`0..=2`) sent to the mixer's ambience attenuator.
+    /// The last zoom level (`1..=3`) sent to the mixer's ambience attenuator.
     zoom: Option<u32>,
 }
 
@@ -492,6 +482,7 @@ impl Default for Feed {
             needs_pause_sync: false,
             volumes: [sims_ui::options::VOLUME_MAX; 3],
             music_mode: None,
+            ambience_mode: None,
             ambience_zone: None,
             zoom: None,
         }
@@ -584,58 +575,87 @@ pub fn station_for_sound_event(name: &str) -> Option<BuiltinStation> {
     }
 }
 
-/// Maps a lot's control panel mode, lot ID, and residential-vs-community flag
-/// to its Complete Collection 1.91 [`MusicMode`] (`0x4ce6cc..0x4ce81b`):
-/// - `Mode::Live` -> `MusicMode::Live` (`bkground_live`, `0x4ce6d2`)
-/// - `Mode::Options` -> `MusicMode::Options` (`bkground_option`, `0x4ce7bb`)
-/// - Community / destination lots (`!residential`, `[house + 0x50] == 1`) in
-///   `Buy` or `Build` play the destination's station uninterrupted across
-///   Buy <-> Build (`0x4ce6ed..0x4ce758`, `0x4ce77d..0x4ce781`):
-///   - `40..=49` (`0x4074c8`) -> `MusicMode::Vacation`
-///   - `81..=89` (`0x4074b1`) -> `MusicMode::Superstar`
-///   - `93..=98` (`0x428825`) -> `MusicMode::MagicTown`
-///   - `21..=30` (`0x4ce752`) -> `MusicMode::Downtown`
-///   - other community lots (e.g. Old Town `50..=80`, `0x4ce7e5` -> `0x40747c`)
-///     -> `MusicMode::Unleashed`
-/// - Residential lots (`residential`, `[house + 0x50] == 0`):
-///   - Magic Town residential `90..=92` (`0x4ce805`) -> `MagicTownBuy` / `MagicTownBuild`
-///   - all other residential lots -> `Buy` / `Build`
-pub fn lot_music_mode_for_lot(mode: Mode, lot_id: i16, residential: bool) -> MusicMode {
+/// Reads `game`'s active lot zoning code (`0x42b9e3`: `Some(1)` = residential,
+/// `Some(2)` = community, `None` = unzoned; lot `0` maps to `Some(1)`).
+pub fn lot_zoning_for_game(game: &crate::Game) -> Option<i32> {
+    let lot_id = game.lot().lot_id();
+    if lot_id == 0 {
+        Some(1)
+    } else {
+        game.lot().program().zoning.get(&lot_id).copied()
+    }
+}
+
+/// Whether `lot_id` with `zoning` (`0x42b9e3`) is a community/destination lot
+/// (`[house + 0x50] == 1` at `0x4ce6ed` / `0x4ce77d`).
+fn is_community_lot(lot_id: i16, zoning: Option<i32>) -> bool {
+    zoning == Some(2) || matches!(lot_id, 21..=30 | 40..=49 | 81..=89 | 93..=98)
+}
+
+/// Maps a lot's control panel mode, lot ID, and zoning (`0x42b9e3`:
+/// `Some(1)` residential, `Some(2)` community, `None` unzoned) to its
+/// Complete Collection 1.91 [`MusicMode`] transition (`0x4ce6cc..0x4ce81b`):
+/// - `Mode::Live` -> `Some(MusicMode::Live)` (`0x4ce6cc`)
+/// - `Mode::Options` -> `Some(MusicMode::Options)` (`0x4ce7b5`)
+/// - Community / destination lots (`[house + 0x50] == 1`) in `Mode::Buy`:
+///   - `40..=49` (`0x4074c8`) -> `Some(MusicMode::Vacation)`
+///   - `zoning == Some(2)` outside `93..=98` (`0x4ce7e5` -> `0x40747c`) -> `Some(MusicMode::Unleashed)`
+///   - `81..=89` (`0x4074b1`) -> `Some(MusicMode::Superstar)`
+///   - `93..=98` (`0x428825`) -> `Some(MusicMode::MagicTown)`
+///   - remaining community lots (`21..=30`, `0x4ce752`) -> `Some(MusicMode::Downtown)`
+/// - Community / destination lots in `Mode::Build` (`0x4ce77d..0x4ce781`) ->
+///   `None` (1.91 exits without changing music).
+/// - Residential / unzoned lots (`[house + 0x50] == 0`):
+///   - `90..=92` (`0x4ce805`) -> `MagicTownBuy` / `MagicTownBuild`
+///   - all other lots -> `Buy` / `Build`
+pub fn lot_music_mode_for_lot(mode: Mode, lot_id: i16, zoning: Option<i32>) -> Option<MusicMode> {
+    let community = is_community_lot(lot_id, zoning);
     match mode {
-        Mode::Live => MusicMode::Live,
-        Mode::Options => MusicMode::Options,
-        Mode::Buy | Mode::Build if !residential => match lot_id {
-            40..=49 => MusicMode::Vacation,
-            81..=89 => MusicMode::Superstar,
-            93..=98 => MusicMode::MagicTown,
-            21..=30 => MusicMode::Downtown,
-            _ => MusicMode::Unleashed,
-        },
-        Mode::Buy => {
-            if (90..=92).contains(&lot_id) {
-                MusicMode::MagicTownBuy
+        Mode::Live => Some(MusicMode::Live),
+        Mode::Options => Some(MusicMode::Options),
+        Mode::Buy if community => {
+            if (40..=49).contains(&lot_id) {
+                Some(MusicMode::Vacation)
+            } else if zoning == Some(2) && !(93..=98).contains(&lot_id) {
+                Some(MusicMode::Unleashed)
+            } else if (81..=89).contains(&lot_id) {
+                Some(MusicMode::Superstar)
+            } else if (93..=98).contains(&lot_id) {
+                Some(MusicMode::MagicTown)
             } else {
-                MusicMode::Buy
+                Some(MusicMode::Downtown)
             }
         }
+        Mode::Buy => {
+            if (90..=92).contains(&lot_id) {
+                Some(MusicMode::MagicTownBuy)
+            } else {
+                Some(MusicMode::Buy)
+            }
+        }
+        Mode::Build if community => None,
         Mode::Build => {
             if (90..=92).contains(&lot_id) {
-                MusicMode::MagicTownBuild
+                Some(MusicMode::MagicTownBuild)
             } else {
-                MusicMode::Build
+                Some(MusicMode::Build)
             }
         }
     }
 }
 
 /// Maps a live-lot control panel mode and lot ID to its 1.91 [`MusicMode`],
-/// inferring destination community zoning for fixed destination lot ranges
-/// (`21..=30`, `40..=49`, `81..=89`, `93..=98`). Prefer [`lot_music_mode_for_lot`]
-/// when the lot's live `residential()` zoning is available (e.g. rezoned Old Town
-/// lots `50..=80`).
+/// inferring destination zoning for fixed destination lot ranges (`21..=30`,
+/// `40..=49`, `81..=89`, `93..=98`). Prefer [`lot_music_mode_for_lot`] when
+/// live lot zoning is available (e.g. rezoned community lots `50..=80` and
+/// community Build's no-op exit at `0x4ce77d`).
 pub fn lot_music_mode(mode: Mode, lot_id: i16) -> MusicMode {
-    let residential = !matches!(lot_id, 21..=30 | 40..=49 | 81..=89 | 93..=98);
-    lot_music_mode_for_lot(mode, lot_id, residential)
+    let zoning = if matches!(lot_id, 21..=30 | 40..=49 | 81..=89 | 93..=98) {
+        None
+    } else {
+        Some(1)
+    };
+    lot_music_mode_for_lot(mode, lot_id, zoning).unwrap_or(MusicMode::Options)
 }
 
 impl Feed {
@@ -654,6 +674,7 @@ impl Feed {
         self.paused_for_blur = false;
         self.needs_pause_sync = true;
         self.music_mode = None;
+        self.ambience_mode = None;
         self.ambience_zone = None;
         self.zoom = None;
     }
@@ -687,6 +708,7 @@ impl Feed {
             Input::MusicMode(mode) => self.music_mode = Some(*mode),
             Input::Events(events) if events.iter().any(|e| matches!(e, SoundEvent::StopAll)) => {
                 self.music_mode = None;
+                self.ambience_mode = None;
                 self.ambience_zone = None;
             }
             _ => {}
@@ -841,7 +863,12 @@ impl Feed {
             let first = self.told.is_none();
             self.sync_sources(game, &mut send);
             if first {
-                send(Input::Events(enter_live_for_lot(game.lot().lot_id())));
+                send(Input::Events(enter_live()));
+                let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+                if desired_ambience_mode != 0 {
+                    send(Input::AmbienceMode(desired_ambience_mode));
+                }
+                self.ambience_mode = Some(desired_ambience_mode);
             }
             if game.coop_active() {
                 // Always forward refocus to the co-op focus controller even
@@ -904,7 +931,12 @@ impl Feed {
         let first = self.told.is_none();
         self.sync_sources(game, &mut send);
         if first {
-            send(Input::Events(enter_live_for_lot(game.lot().lot_id())));
+            send(Input::Events(enter_live()));
+            let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+            if desired_ambience_mode != 0 {
+                send(Input::AmbienceMode(desired_ambience_mode));
+            }
+            self.ambience_mode = Some(desired_ambience_mode);
         }
         self.flush_pre_pause_audio(game, &mut send);
         // Keep post-boundary sounds queued when a deferred `Pause`/`Unpause`
@@ -1005,12 +1037,20 @@ impl Feed {
         let first = self.told.is_none();
         self.sync_sources(game, &mut send);
         if first {
-            send(Input::Events(enter_live_for_lot(game.lot().lot_id())));
+            send(Input::Events(enter_live()));
+        }
+        let desired_ambience_mode = ambience_mode_for_lot(game.lot().lot_id());
+        if self.ambience_mode != Some(desired_ambience_mode) {
+            if !first || desired_ambience_mode != 0 {
+                send(Input::AmbienceMode(desired_ambience_mode));
+            }
+            self.ambience_mode = Some(desired_ambience_mode);
         }
         self.sync_volumes(game, &mut send);
-        let desired_music =
-            lot_music_mode_for_lot(game.mode(), game.lot().lot_id(), game.lot().residential());
-        if self.music_mode != Some(desired_music) {
+        if let Some(desired_music) =
+            lot_music_mode_for_lot(game.mode(), game.lot().lot_id(), lot_zoning_for_game(game))
+            && self.music_mode != Some(desired_music)
+        {
             send(Input::MusicMode(desired_music));
             self.music_mode = Some(desired_music);
         }
@@ -1167,6 +1207,8 @@ pub enum Input {
     VoxVolume(u8),
     /// Streaming mode music transition (`kSetMusicMode`, `0x575170`).
     MusicMode(MusicMode),
+    /// Native 1.91 FSC ambience score mode (`0..=3`, `kSetAmbienceMode` at `0x573f7a`).
+    AmbienceMode(u32),
     /// Environmental lot ambience zone (`Residential`, `Downtown`, `Vacation*`,
     /// `StudioTown`, `MagicTown`).
     AmbienceZone(AmbienceZone),
@@ -1659,6 +1701,9 @@ impl Mixer {
                     self.player.stop_main_music();
                 }
             }
+            Input::AmbienceMode(mode) => {
+                self.player.set_ambience_mode_id(mode, &*self.sources);
+            }
             Input::AmbienceZone(zone) => {
                 self.ambience_active = true;
                 self.ambience.set_zone(zone);
@@ -1767,7 +1812,15 @@ impl Mixer {
         self.player.render_stereo_into(frames, &*self.sources, out);
         self.music.mix_into_stereo(out);
         self.radio.mix_into_stereo(out);
-        self.ambience.mix_into_stereo(out);
+        // When HIT's native FSC ambience score is started, skip layering the
+        // fallback streaming bed so beach/outdoor loops never double up.
+        if !self
+            .player
+            .ambience()
+            .is_some_and(sims_audio::ambience::Fresh::is_started)
+        {
+            self.ambience.mix_into_stereo(out);
+        }
         self.mix_active_voices(out);
         self.mix_open_pack_clips(out);
     }
@@ -2107,85 +2160,130 @@ mod tests {
     }
 
     #[test]
-    fn ambience_zone_and_event_match_191_lot_assignments() {
-        // 0x4f2419..0x4f2468: Downtown beach (28..=29) & Vacation beach (46..=48)
+    fn ambience_zone_and_mode_match_191_lot_assignments() {
+        // 0x4f2419..0x4f2468: waterfront downtown (28..=29) & beach resort (46..=48) -> mode 1
         for lot in [28, 29, 46, 47, 48] {
             assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationBeach);
-            assert_eq!(ambience_event_for_lot(lot), "setambience_beach");
+            assert_eq!(ambience_mode_for_lot(lot), 1);
         }
-        // Downtown non-beach (21..=27, 30) & Vacation forest (43..=45) -> park
+        // Inland downtown (21..=27, 30) & forest resort (43..=45) -> mode 2
         for lot in [21, 25, 27, 30] {
             assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::Downtown);
-            assert_eq!(ambience_event_for_lot(lot), "setambience_park");
+            assert_eq!(ambience_mode_for_lot(lot), 2);
         }
         for lot in [43, 44, 45] {
             assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationForest);
-            assert_eq!(ambience_event_for_lot(lot), "setambience_park");
+            assert_eq!(ambience_mode_for_lot(lot), 2);
         }
-        // Vacation snow (40..=42) -> snow zone, backyard FSC score
+        // Snow resort (40..=42) -> snow zone, backyard FSC mode 0
         for lot in [40, 41, 42] {
             assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::VacationSnow);
-            assert_eq!(ambience_event_for_lot(lot), "setambience_backyard");
+            assert_eq!(ambience_mode_for_lot(lot), 0);
         }
-        // Studio Town (81..=89) & Magic Town (90..=98) & Residential
+        // Studio district (81..=89) -> mode 0
         assert_eq!(ambience_zone_for_lot(85), AmbienceZone::StudioTown);
-        assert_eq!(ambience_event_for_lot(85), "setambience_backyard");
-        for lot in [90, 92, 95, 98] {
+        assert_eq!(ambience_mode_for_lot(85), 0);
+        // Magic residential (90..=92) -> mode 3; community (93..=98) -> mode 0 (`0x4f244b`)
+        for lot in [90, 91, 92] {
             assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::MagicTown);
-            assert_eq!(ambience_event_for_lot(lot), "setambience_magictown");
+            assert_eq!(ambience_mode_for_lot(lot), 3);
+        }
+        for lot in [93, 95, 98] {
+            assert_eq!(ambience_zone_for_lot(lot), AmbienceZone::MagicTown);
+            assert_eq!(ambience_mode_for_lot(lot), 0);
         }
         assert_eq!(ambience_zone_for_lot(5), AmbienceZone::Residential);
-        assert_eq!(ambience_event_for_lot(5), "setambience_backyard");
-        assert_eq!(enter_live_for_lot(5), enter_live());
+        assert_eq!(ambience_mode_for_lot(5), 0);
     }
 
     #[test]
     fn lot_music_mode_matches_191_residential_and_community_rules() {
-        // Residential lots (including Magic Town residential 90..=92, 0x4ce805)
-        assert_eq!(lot_music_mode_for_lot(Mode::Live, 5, true), MusicMode::Live);
-        assert_eq!(lot_music_mode_for_lot(Mode::Buy, 5, true), MusicMode::Buy);
+        // Residential lots (including magic residential 90..=92, 0x4ce805)
         assert_eq!(
-            lot_music_mode_for_lot(Mode::Build, 5, true),
-            MusicMode::Build
+            lot_music_mode_for_lot(Mode::Live, 5, Some(1)),
+            Some(MusicMode::Live)
         );
         assert_eq!(
-            lot_music_mode_for_lot(Mode::Options, 5, true),
-            MusicMode::Options
+            lot_music_mode_for_lot(Mode::Buy, 5, Some(1)),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 5, Some(1)),
+            Some(MusicMode::Build)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Options, 5, Some(1)),
+            Some(MusicMode::Options)
+        );
+        // Unzoned non-destination lots follow residential Buy/Build (not Unleashed).
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 69, None),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 69, None),
+            Some(MusicMode::Build)
         );
         for lot in 90..=92 {
             assert_eq!(
-                lot_music_mode_for_lot(Mode::Buy, lot, true),
-                MusicMode::MagicTownBuy
+                lot_music_mode_for_lot(Mode::Buy, lot, Some(1)),
+                Some(MusicMode::MagicTownBuy)
             );
             assert_eq!(
-                lot_music_mode_for_lot(Mode::Build, lot, true),
-                MusicMode::MagicTownBuild
+                lot_music_mode_for_lot(Mode::Build, lot, Some(1)),
+                Some(MusicMode::MagicTownBuild)
             );
         }
 
-        // Community / destination lots (0x4ce6ed..0x4ce781): Buy & Build share
-        // the destination's station so switching Buy <-> Build never restarts.
-        for mode in [Mode::Buy, Mode::Build] {
-            assert_eq!(lot_music_mode_for_lot(mode, 25, false), MusicMode::Downtown);
-            assert_eq!(lot_music_mode_for_lot(mode, 42, false), MusicMode::Vacation);
+        // Community / destination Buy (`0x4ce6ed..0x4ce758`):
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 25, None),
+            Some(MusicMode::Downtown)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 42, None),
+            Some(MusicMode::Vacation)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 69, Some(2)),
+            Some(MusicMode::Unleashed)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 85, None),
+            Some(MusicMode::Superstar)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 95, Some(2)),
+            Some(MusicMode::MagicTown)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Buy, 95, None),
+            Some(MusicMode::MagicTown)
+        );
+
+        // Community / destination Build (`0x4ce77d..0x4ce781`): exits without changing music.
+        for (lot, zoning) in [
+            (25, None),
+            (42, None),
+            (69, Some(2)),
+            (85, None),
+            (95, Some(2)),
+        ] {
             assert_eq!(
-                lot_music_mode_for_lot(mode, 69, false),
-                MusicMode::Unleashed
-            );
-            assert_eq!(
-                lot_music_mode_for_lot(mode, 85, false),
-                MusicMode::Superstar
-            );
-            assert_eq!(
-                lot_music_mode_for_lot(mode, 95, false),
-                MusicMode::MagicTown
+                lot_music_mode_for_lot(Mode::Build, lot, zoning),
+                None,
+                "community Build on lot {lot} must leave music untouched"
             );
         }
-        // Old Town lot rezoned residential uses residential Buy/Build music.
-        assert_eq!(lot_music_mode_for_lot(Mode::Buy, 69, true), MusicMode::Buy);
+
+        // Rezoned residential lot 69 uses residential Buy/Build music.
         assert_eq!(
-            lot_music_mode_for_lot(Mode::Build, 69, true),
-            MusicMode::Build
+            lot_music_mode_for_lot(Mode::Buy, 69, Some(1)),
+            Some(MusicMode::Buy)
+        );
+        assert_eq!(
+            lot_music_mode_for_lot(Mode::Build, 69, Some(1)),
+            Some(MusicMode::Build)
         );
         // Lot-ID helper infers fixed destination zoning accurately.
         assert_eq!(lot_music_mode(Mode::Buy, 25), MusicMode::Downtown);

@@ -184,8 +184,9 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode_for_lot(
             game.mode(),
             game.lot().lot_id(),
-            game.lot().residential(),
-        );
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
         // The Credits screen lives over the map only.
@@ -859,8 +860,9 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode_for_lot(
             game.mode(),
             game.lot().lot_id(),
-            game.lot().residential(),
-        );
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         self.stored = next_stored;
         self.sync_neighborhood_iff();
         // The Credits screen lives over the map only.
@@ -1029,8 +1031,9 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode_for_lot(
             game.mode(),
             game.lot().lot_id(),
-            game.lot().residential(),
-        );
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         self.stored = next_stored;
         self.sync_neighborhood_iff();
         // The Credits screen lives over the map only.
@@ -1188,8 +1191,9 @@ impl NeighborhoodShell {
         let next_music = sound::lot_music_mode_for_lot(
             game.mode(),
             game.lot().lot_id(),
-            game.lot().residential(),
-        );
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
         // The Credits screen lives over the map only.
