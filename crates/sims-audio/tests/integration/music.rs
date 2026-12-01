@@ -297,31 +297,36 @@ fn mode_reselection_and_mix_cancellation_match_191_rules() {
     );
 
     // Overlapping decks summing above i16::MAX must cancel against a negative
-    // destination sample before clamping (no premature clip).
-    player.set_mode(MusicMode::Downtown);
-    let _ = player.render_stereo(1024); // let fade-in reach 100%
-    // Trigger crossfade: outgoing deck starts at 25_000, incoming ramps up from 0;
-    // advance halfway so combined deck sum > 24_000, or test with two full decks.
-    player.set_crossfade_ms(200);
-    player.set_mode(MusicMode::MagicTownBuild);
-    let _ = player.render_stereo(1);
-    // Outgoing ~25_000 + incoming > 0 summed over -10_000 must stay exact in i64.
-    let mut probe = vec![0i16; 2];
-    let mut dst = vec![-10_000i16; 2];
-    // Verify via exact math on two full-volume crossfading decks using fresh player:
+    // destination sample before clamping (no premature i16 clip).
     let mut cat2 = ModeCatalog::empty();
     cat2.insert(MusicMode::Buy, vec!["hi1.wav".into()]);
-    cat2.insert(MusicMode::Build, vec!["hi2.wav".into()]);
+    cat2.insert(MusicMode::Neighborhood, vec!["hi2.wav".into()]);
     let mut f2 = BTreeMap::new();
-    f2.insert("hi1.wav".into(), make_wav(1000, 2, 1000, 25_000));
-    f2.insert("hi2.wav".into(), make_wav(1000, 2, 1000, 25_000));
+    f2.insert("hi1.wav".into(), make_wav(1000, 2, 1000, 20_000));
+    f2.insert("hi2.wav".into(), make_wav(1000, 2, 1000, 20_000));
     let mut p2 = ModeMusicPlayer::with_rate(cat2, f2, 1000, 1);
+    // Start Buy at full gain, crossfade slowly (1000 ms) into Neighborhood,
+    // enter Live (marks Neighborhood stop_at_zero while Buy still fades slowly),
+    // then FamilyBin -> Neighborhood with a fast 10 ms fade-in so after 10
+    // frames Neighborhood (20_000) + fading Buy (~19_800) ≈ 39_800 > i16::MAX.
     p2.set_crossfade_ms(0);
     p2.set_mode(MusicMode::Buy);
-    p2.mix_into_stereo(&mut probe);
-    assert_eq!(probe[0], 25_000);
+    p2.set_crossfade_ms(1000);
+    p2.set_mode(MusicMode::Neighborhood);
+    p2.set_mode(MusicMode::Live);
+    p2.set_mode(MusicMode::FamilyBin);
+    p2.set_crossfade_ms(10);
+    p2.set_mode(MusicMode::Neighborhood);
+    let _ = p2.render_stereo(10);
+    let mut dst = vec![-10_000i16; 2];
     p2.mix_into_stereo(&mut dst);
-    assert_eq!(dst[0], 15_000);
+    // Premature i16 clamping of ~39_800 would yield 32_767 - 10_000 = 22_767;
+    // accumulating in i64 before clamping yields ~29_800.
+    assert!(
+        dst[0] > 28_000,
+        "overlapping decks summing > i16::MAX must cancel against -10_000 without premature clamp: got {}",
+        dst[0]
+    );
 }
 
 #[test]

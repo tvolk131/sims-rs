@@ -554,16 +554,18 @@ fn streaming_buy_music_kills_native_launcher_track_517_so_native_loop_never_resp
     mixer.input(Input::Sources(Arc::new(snap)));
     mixer.input(Input::View(0));
     mixer.input(Input::Hour(12));
+    // Mute FX (group 1) so backyard ambience cannot mask music assertions, while
+    // keeping the player UNPAUSED so any surviving HIT launcher track (517)
+    // executes on subsequent 20 ms ticks and respawns track 515.
+    mixer.input(Input::FxVolume(0));
+    mixer.input(Input::MusicVolume(10));
 
-    // Simulate opening a paused Buy/Build lot: streaming Buy music starts,
-    // initial lot entry runs on HIT (queuing track 517), and the lot pauses.
     mixer.input(Input::MusicMode(sims_audio::music::MusicMode::Buy));
     mixer.input(Input::Events(sims_game::sound::enter_live()));
-    mixer.input(Input::Events(vec![SoundEvent::Pause]));
     assert!(mixer.music_playing());
 
-    // Render 2 seconds so any surviving HIT launcher track (517) would have
-    // executed on a 20 ms tick and respawned HIT's native music loop (515).
+    // Render 2 seconds while unpaused so a surviving track 517 would run and
+    // start HIT's native music loop (track 515).
     let during_buy = mixer.render(2 * RATE as usize);
     assert!(
         during_buy.iter().any(|&s| s.unsigned_abs() > 64),
@@ -571,8 +573,7 @@ fn streaming_buy_music_kills_native_launcher_track_517_so_native_loop_never_resp
     );
 
     // Switching Buy -> Live stops streaming Buy music immediately; if track
-    // 517 had survived and spawned track 515 (which Pause spares), the output
-    // would still contain the native loop instead of silence.
+    // 517 had survived and spawned track 515, HIT would keep rendering audio.
     mixer.input(Input::MusicMode(sims_audio::music::MusicMode::Live));
     assert!(!mixer.music_playing());
     let after_live = mixer.render(RATE as usize);
