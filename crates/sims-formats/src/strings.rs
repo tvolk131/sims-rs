@@ -171,6 +171,11 @@ pub fn decode_verbatim(bytes: &[u8], language: u8) -> String {
         .into_owned()
 }
 
+/// Encodes US English text for a NUL-terminated Windows-1252 field.
+pub fn encode_western(text: &str) -> Option<Vec<u8>> {
+    crate::reader::encode_western(text)
+}
+
 fn encoding(language: u8) -> &'static encoding_rs::Encoding {
     use encoding_rs::*;
     match language {

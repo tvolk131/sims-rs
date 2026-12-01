@@ -2356,6 +2356,9 @@ pub struct DialogState {
     /// `cTSWinTextEdit2` keeps its own flag (`[esi + 0x13c] == 1`, toggled
     /// by Insert at `0x5f29d8`; [`DialogState::toggle_overwrite`]).
     overwrite: [bool; 2],
+    primary_multiline_limit: Option<usize>,
+    /// The font size the fields wrap and hit-test in.
+    entry_font: u8,
 }
 
 impl Default for DialogState {
@@ -2373,6 +2376,8 @@ impl Default for DialogState {
             pressed_button: None,
             disabled_buttons: 0,
             overwrite: [false; 2],
+            primary_multiline_limit: None,
+            entry_font: BODY_FONT,
         }
     }
 }
@@ -2391,6 +2396,16 @@ impl DialogState {
             }
         }
         state
+    }
+
+    /// A standalone multiline field of at most `limit` bytes, laid out in
+    /// the `font` size.
+    pub(crate) fn for_multiline_entry(message: &Message, limit: usize, font: u8) -> Self {
+        Self {
+            primary_multiline_limit: Some(limit),
+            entry_font: font,
+            ..Self::for_message(message)
+        }
     }
 
     /// Returns the normalized active selection `(start, end)` clamped to `len`,
@@ -2471,8 +2486,14 @@ impl DialogState {
         art: Option<&Art>,
     ) -> Vec<(usize, usize)> {
         if let (Some(field), Some(font)) = (
-            layout.and_then(|l| l.secondary_entry),
-            art.and_then(|a| a.font(BODY_FONT)),
+            layout.and_then(|l| {
+                if self.active_field == 1 {
+                    l.secondary_entry
+                } else {
+                    l.entry
+                }
+            }),
+            art.and_then(|a| a.font(self.entry_font)),
         ) {
             let wrap_w = (field.width - 8).max(16);
             return wrap_multiline_ranges(font, text, wrap_w);
@@ -2503,6 +2524,15 @@ impl DialogState {
         self.caret.map_or(len, |c| c.min(len))
     }
 
+    fn primary_entry_limit(&self, message: &Message) -> usize {
+        self.primary_multiline_limit
+            .unwrap_or(if message.save_card {
+                SAVE_CARD_NAME_MOST
+            } else {
+                ENTRY_MOST
+            })
+    }
+
     /// Returns the active editable text field on `message` and its character limit.
     fn active_text<'a>(&self, message: &'a Message) -> Option<(&'a str, usize)> {
         if self.active_field == 1
@@ -2510,11 +2540,7 @@ impl DialogState {
         {
             return Some((desc.as_str(), SAVE_CARD_DESC_MOST));
         }
-        let max = if message.save_card {
-            SAVE_CARD_NAME_MOST
-        } else {
-            ENTRY_MOST
-        };
+        let max = self.primary_entry_limit(message);
         message.entry.as_deref().map(|s| (s, max))
     }
 
@@ -2526,11 +2552,7 @@ impl DialogState {
                 .as_mut()
                 .map(|s| (s, SAVE_CARD_DESC_MOST));
         }
-        let max = if message.save_card {
-            SAVE_CARD_NAME_MOST
-        } else {
-            ENTRY_MOST
-        };
+        let max = self.primary_entry_limit(message);
         message.entry.as_mut().map(|s| (s, max))
     }
 
@@ -2556,7 +2578,8 @@ impl DialogState {
     /// Whether the currently focused field is the multiline Lot Description
     /// box on an edit-mode Save Card (`0x50db98..0x50dba0`, `0x5f28b6..0x5f28f9`).
     pub fn is_multiline(&self, message: &Message) -> bool {
-        self.active_field == 1 && message.save_card && message.secondary_entry.is_some()
+        (self.active_field == 1 && message.save_card && message.secondary_entry.is_some())
+            || (self.active_field == 0 && self.primary_multiline_limit.is_some())
     }
 
     /// Inserts `ch` at the caret position (replacing any active selection
@@ -2564,8 +2587,12 @@ impl DialogState {
     /// its character limit, and not a disallowed control character (`'\n'` is
     /// accepted in multiline Lot Description fields per `0x5f28b6..0x5f28f9`).
     pub fn insert(&mut self, message: &mut Message, ch: char) -> bool {
-        let multiline = self.is_multiline(message);
-        if !self.focused || (ch.is_control() && !(ch == '\n' && multiline)) {
+        let valid = if self.primary_multiline_limit.is_some() {
+            windows_multiline_char(ch)
+        } else {
+            !ch.is_control() || (ch == '\n' && self.is_multiline(message))
+        };
+        if !self.focused || !valid {
             return false;
         }
         let Some((text, limit)) = self.active_text_mut(message) else {
@@ -2851,6 +2878,7 @@ impl DialogState {
             return false;
         }
         let single_line = !self.is_multiline(message);
+        let primary_multiline = self.primary_multiline_limit.is_some();
         let Some((text, limit)) = self.active_text_mut(message) else {
             return false;
         };
@@ -2865,6 +2893,11 @@ impl DialogState {
         let cleaned = clipboard_chars(clipboard.chars());
         let inserted: String = if single_line {
             single_line_chars(cleaned).take(room).collect()
+        } else if primary_multiline {
+            cleaned
+                .filter(|&ch| windows_multiline_char(ch))
+                .take(room)
+                .collect()
         } else {
             cleaned.take(room).collect()
         };
@@ -2905,7 +2938,7 @@ impl DialogState {
         self.move_vertical(message, layout, art, 1, extend)
     }
 
-    fn move_vertical(
+    pub(crate) fn move_vertical(
         &mut self,
         message: &Message,
         layout: Option<&Layout>,
@@ -2923,11 +2956,7 @@ impl DialogState {
         let lines = self.multiline_lines(text, layout, Some(art));
         let cur = self.caret_in(text);
         let row = multiline_caret_line(&lines, cur, self.caret_line);
-        let target_row = if delta < 0 {
-            row.saturating_sub(1)
-        } else {
-            (row + 1).min(lines.len().saturating_sub(1))
-        };
+        let target_row = row.saturating_add_signed(delta).min(lines.len() - 1);
         if target_row == row {
             return self.place_caret(text.chars().count(), cur, Some(row), extend);
         }
@@ -3010,11 +3039,13 @@ impl DialogState {
         point: [i32; 2],
         switched: bool,
     ) -> (usize, Option<usize>) {
-        let Some(font) = art.font(BODY_FONT) else {
+        let Some(font) = art.font(self.entry_font) else {
             return (self.caret_in(text), None);
         };
         let inside_w = (field.width - 2).max(0);
-        if field_idx == 1 && message.save_card {
+        if (field_idx == 1 && message.save_card)
+            || (field_idx == 0 && self.primary_multiline_limit.is_some())
+        {
             let wrap_w = (inside_w - 6).max(16);
             let lines = wrap_multiline_ranges(font, text, wrap_w);
             let line_h = font.line_height.max(1);
@@ -3237,6 +3268,11 @@ fn word_target(chars: &[char], caret: usize, dir: i32) -> usize {
         }
     }
     pos.clamp(0, len) as usize
+}
+
+fn windows_multiline_char(ch: char) -> bool {
+    (ch >= ' ' || ch == '\n')
+        && sims_formats::strings::encode_western(ch.encode_utf8(&mut [0; 4])).is_some()
 }
 
 /// Cleans text read from the system clipboard as `0x5d7cf1` does on
@@ -3698,7 +3734,15 @@ pub fn draw_with_state(
                 &unfocused
             };
             if message.save_card {
-                draw_multiline_entry(frame, font, field, text, field_state);
+                draw_multiline_entry(
+                    frame,
+                    font,
+                    field,
+                    text,
+                    field_state,
+                    [ENTRY_FILL, LABEL],
+                    true,
+                );
             } else {
                 draw_entry(frame, font, field, text, field_state);
             }
@@ -3977,22 +4021,24 @@ fn multiline_caret_line(lines: &[(usize, usize)], caret: usize, preferred: Optio
 /// Save Card, `0x50db98..0x50dc50`, `0x5f28b6..0x5f28f9`), wrapping lines
 /// vertically inside `field` with vertical scrolling, selection highlighting,
 /// and a blinking 1 px caret.
-fn draw_multiline_entry(
+pub(crate) fn draw_multiline_entry(
     frame: &mut Frame,
     font: &Font,
     field: Rect,
     text: &str,
     state: &DialogState,
+    [background, ink]: [[u8; 3]; 2],
+    outline: bool,
 ) {
-    frame.fill(field, ENTRY_FILL);
+    frame.fill(field, background);
     let wide = i32::try_from(frame.width()).unwrap_or(i32::MAX);
     let high = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    if state.focused {
+    if outline && state.focused {
         let [right, bottom] = [
             field.x.saturating_add(field.width - 1),
             field.y.saturating_add(field.height - 1),
         ];
-        let mut dot = |x: i32, y: i32| frame.blend(x, y, LABEL, 255);
+        let mut dot = |x: i32, y: i32| frame.blend(x, y, ink, 255);
         for x in field.x.max(0)..=right.min(wide) {
             dot(x, field.y);
             dot(x, bottom);
@@ -4018,7 +4064,7 @@ fn draw_multiline_entry(
     if w == 0 || h == 0 {
         return;
     }
-    let mut under = Frame::new(w, h, ENTRY_FILL);
+    let mut under = Frame::new(w, h, background);
     let line_h = font.line_height.max(1);
     let wrap_w = (inside.width - 6).max(16);
     let lines = wrap_multiline_ranges(font, text, wrap_w);
@@ -4047,25 +4093,25 @@ fn draw_multiline_entry(
             let be = char_byte_index(text, le);
             let pre_w = font.width(&text[b0..bs]);
             let sel_w = font.width(&text[bs..be]);
-            font.draw(&mut under, &text[b0..bs], [x0, y], LABEL);
+            font.draw(&mut under, &text[b0..bs], [x0, y], ink);
             under.fill(
                 Rect::new(x0.saturating_add(pre_w), y, sel_w.max(1), line_h),
-                LABEL,
+                ink,
             );
             font.draw(
                 &mut under,
                 &text[bs..be],
                 [x0.saturating_add(pre_w), y],
-                ENTRY_FILL,
+                background,
             );
             font.draw(
                 &mut under,
                 &text[be..b1],
                 [x0.saturating_add(pre_w).saturating_add(sel_w), y],
-                LABEL,
+                ink,
             );
         } else {
-            font.draw(&mut under, slice, [x0, y], LABEL);
+            font.draw(&mut under, slice, [x0, y], ink);
         }
         if state.focused && state.caret_visible && idx == caret_line {
             let bc = char_byte_index(text, caret_chars.clamp(c0, c1));
@@ -4073,7 +4119,7 @@ fn draw_multiline_entry(
                 .saturating_add(font.width(&text[b0..bc]))
                 .saturating_add(1);
             for cy in y..y.saturating_add(line_h) {
-                under.blend(caret_x, cy, LABEL, 255);
+                under.blend(caret_x, cy, ink, 255);
             }
         }
     }

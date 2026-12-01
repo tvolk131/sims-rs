@@ -1,10 +1,9 @@
-//! Native-styled paginated reference book modal for Spellbook (`Dialog` kind 12),
-//! Cookbook (`Dialog` kind 15), and Neighborhood Credits/About.
+//! Native-styled paginated reference book modal for Spellbook (`Dialog` kind 12)
+//! and Cookbook (`Dialog` kind 15).
 //!
 //! Styled with Complete Collection 1.91's native 9-slice chrome (`3008`, `17`,
-//! `5107`). Localized labels, spell/charm/recipe entries, and credits text are
-//! loaded at runtime from `GameData/magic.iff`, `GameData/Credits.iff`, and
-//! `GameData/UIText.iff`; no verbatim game prose is embedded in source or tests.
+//! `5107`). Localized labels and spell/charm/recipe entries are loaded at
+//! runtime from `GameData/magic.iff` and `GameData/UIText.iff`; no verbatim game prose is embedded in source or tests.
 
 use crate::art::Art;
 use crate::dialog::{BACKGROUND, BUTTON};
@@ -90,10 +89,6 @@ pub const KID_CHARM_TITLES_STR: u16 = 13;
 pub const COOKBOOK_TITLES_STR: u16 = 14;
 /// `GameData/UIText.iff` default dialog button labels (`STR# 142`).
 pub const DIALOG_LABELS_STR: u16 = 142;
-/// `GameData/UIText.iff` base credits fallback (`STR# 163`).
-pub const UITEXT_CREDITS_STR: u16 = 163;
-/// `GameData/Credits.iff` expansion credit tables ordered newest to base 1.0.
-pub const CREDITS_TABLES: [u16; 9] = [171, 170, 169, 168, 167, 166, 165, 164, 163];
 
 /// Loads the native 1.91 Magic Book bitmaps (`82`, `90..=94`), 9-slice frames,
 /// button strip, and bitmap fonts used by [`ReferenceBookDialog`].
@@ -338,91 +333,6 @@ fn collect_magic_pairs(
     }
 }
 
-/// Loads paginated credits pages from `GameData/Credits.iff` (with fallback to
-/// `GameData/UIText.iff` `STR# 163`), preserving section headings without
-/// embedding any game prose in source.
-pub fn load_credits_pages(install: &Install, language: u8) -> Result<Vec<BookPage>> {
-    const LINES_PER_PAGE: usize = 12;
-    let mut pages = Vec::new();
-
-    if let Ok(path) = install.file("GameData/Credits.iff")
-        && let Ok(bytes) = std::fs::read(&path)
-        && let Ok(iff) = Iff::parse(bytes)
-    {
-        for &table_id in &CREDITS_TABLES {
-            let Some(chunk) = iff.get(b"STR#", table_id) else {
-                continue;
-            };
-            let Ok(table) = StringTable::parse(iff.data(chunk)) else {
-                continue;
-            };
-            let section_heading = {
-                let raw = chunk.label.trim();
-                (!raw.is_empty()).then(|| raw.to_owned())
-            };
-            let mut lines = Vec::new();
-            for idx in 0..table.entries.len() {
-                let Some(entry) = read_table_entry(&table, idx, language) else {
-                    continue;
-                };
-                for part in entry.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
-                    let trimmed = part.trim();
-                    if !trimmed.is_empty() && trimmed != "[F]" {
-                        lines.push(trimmed.to_owned());
-                    }
-                }
-            }
-            for chunk_lines in lines.chunks(LINES_PER_PAGE) {
-                pages.push(BookPage {
-                    heading: section_heading.clone(),
-                    category: None,
-                    entries: vec![BookEntry {
-                        title: String::new(),
-                        subtitle: None,
-                        body: chunk_lines.join("\n"),
-                        badges: Vec::new(),
-                        highlight: false,
-                    }],
-                });
-            }
-        }
-    }
-
-    if pages.is_empty()
-        && let Ok(path) = install.file("GameData/UIText.iff")
-        && let Ok(bytes) = std::fs::read(&path)
-        && let Ok(iff) = Iff::parse(bytes)
-        && let Some(chunk) = iff.get(b"STR#", UITEXT_CREDITS_STR)
-        && let Ok(table) = StringTable::parse(iff.data(chunk))
-    {
-        let mut lines = Vec::new();
-        for idx in 0..table.entries.len() {
-            let Some(entry) = read_table_entry(&table, idx, language) else {
-                continue;
-            };
-            let trimmed = entry.trim();
-            if !trimmed.is_empty() && trimmed != "[F]" {
-                lines.push(trimmed.to_owned());
-            }
-        }
-        for chunk_lines in lines.chunks(LINES_PER_PAGE) {
-            pages.push(BookPage {
-                heading: None,
-                category: None,
-                entries: vec![BookEntry {
-                    title: String::new(),
-                    subtitle: None,
-                    body: chunk_lines.join("\n"),
-                    badges: Vec::new(),
-                    highlight: false,
-                }],
-            });
-        }
-    }
-
-    Ok(pages)
-}
-
 /// Tag chip drawn inside a reference book (e.g. an ingredient or magic token
 /// held by the calling Sim).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -525,7 +435,7 @@ impl BookLayout {
     }
 }
 
-/// Interactive paginated Spellbook, Cookbook, and Credits reference modal.
+/// Interactive paginated Spellbook and Cookbook reference modal.
 #[derive(Debug, Clone, Default)]
 pub struct ReferenceBookDialog {
     open: bool,

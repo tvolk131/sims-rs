@@ -566,6 +566,10 @@ pub struct Game {
     budget_dialog: Option<sims_ui::budget::BudgetDialog>,
     budget_art: Option<Art>,
     budget_strings: Option<sims_ui::budget::Strings>,
+    edit_bio_dialog: Option<(u32, sims_ui::edit_bio::Editor)>,
+    edit_bio_art: Option<Art>,
+    bio_store: Option<edit_bio_dialog::BioStore>,
+    pending_bio_edit: Option<edit_bio_dialog::BioEdit>,
     /// The event owner's icon (`cTutorialIcon`): what it last loaded.
     event_icon: event_icon::EventIcon,
     /// Special Effect's presentation: the picture-in-picture window and
@@ -993,6 +997,7 @@ mod commands;
 mod coop_shell;
 mod dialogs;
 mod drawing;
+pub(crate) mod edit_bio_dialog;
 mod event_icon;
 mod special_effect;
 pub use special_effect::{AutoSnapshot, SNAPSHOT_SOUND};

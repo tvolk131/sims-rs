@@ -793,6 +793,7 @@ impl Game {
         self.draw_coop_hud_and_lobby();
         self.draw_help_dialog();
         self.draw_budget_dialog();
+        self.draw_edit_bio();
         // The help balloon closed by the selection's going.
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);

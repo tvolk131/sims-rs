@@ -1908,6 +1908,9 @@ impl App {
                 }
                 Session::Standalone { .. } | Session::Starting(_) => (false, false),
             };
+            // The tick can queue music (the Credits screen closing itself
+            // restores the map's), which must not wait for another event.
+            self.drain_shell_audio();
             let reconciled = self.reconcile_camera_drag();
             self.changed(redraw || reconciled, interactive);
             return;
@@ -3328,6 +3331,17 @@ impl ApplicationHandler for App {
                                     .session
                                     .game_mut()
                                     .is_some_and(|g| g.dialog_move_down(shift));
+                            }
+                            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                                let down = event.logical_key == Key::Named(NamedKey::PageDown);
+                                changed = self
+                                    .session
+                                    .game_mut()
+                                    .is_some_and(|g| g.edit_bio_page(down, shift));
+                            }
+                            Key::Character(ch) if ctrl && ch.eq_ignore_ascii_case("a") => {
+                                changed =
+                                    self.session.game_mut().is_some_and(Game::dialog_select_all);
                             }
                             Key::Named(NamedKey::Home) => {
                                 changed = self

@@ -241,6 +241,10 @@ impl Game {
             self.pointer = in_view.then_some(point);
             return dialog.drag(point, self.view.size, &self.hud.art) || overlay_hover_changed;
         }
+        if self.edit_bio_dialog.is_some() {
+            self.pointer = in_view.then_some(point);
+            return self.edit_bio_hover(Some(point)) || overlay_hover_changed;
+        }
         if let Some(dialog) = self.budget_dialog.as_mut() {
             self.pointer = in_view.then_some(point);
             return dialog.drag(point, self.view.size) || overlay_hover_changed;
@@ -359,6 +363,9 @@ impl Game {
                 redraw,
                 ..Outcome::default()
             };
+        }
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_press(point);
         }
         if self.budget_dialog.is_some() {
             return self.budget_press(point);
@@ -506,6 +513,14 @@ impl Game {
                 .hud
                 .press(point, self.lot.world(), self.lot.residential())
             {
+                Some(Command::Select { sim })
+                    if self.ctrl_held
+                        && self.hud.controls.mode == Mode::Live
+                        && self.hud.pressed_portrait() == Some(sim)
+                        && self.bio_editable() =>
+                {
+                    self.open_edit_bio(sim)
+                }
                 Some(command) => self.command(command, menu.as_ref()),
                 None => Outcome::redraw(),
             };
@@ -771,6 +786,10 @@ impl Game {
             } else {
                 Outcome::redraw()
             };
+        }
+        if self.edit_bio_dialog.is_some() {
+            self.pointer = Some(point);
+            return self.edit_bio_release(Some(point));
         }
         if self.budget_dialog.is_some() {
             let _ = self.release_background_captures();
@@ -1093,6 +1112,9 @@ impl Game {
             dialog.release(None, self.view.size);
             return Outcome::redraw();
         }
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_release(None);
+        }
         if self.budget_dialog.is_some() {
             return self.budget_release(None);
         }
@@ -1179,6 +1201,9 @@ impl Game {
         self.highlighted = None;
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
             return dialog.leave() || modal_or_overlay_changed;
+        }
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_hover(None);
         }
         if let Some(dialog) = self.budget_dialog.as_mut() {
             return dialog.leave() || modal_or_overlay_changed;
