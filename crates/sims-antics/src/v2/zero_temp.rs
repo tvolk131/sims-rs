@@ -30,8 +30,8 @@
 
 use crate::error::Span;
 use crate::v2::ast::{
-    AbiParamSlot, CallArg, ExternFrame, ExternModDecl, GuardBody, ObjectMember, ReturnAbi,
-    TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2UnaryOp,
+    AbiParamSlot, CallArg, ExternFrame, ExternModDecl, ForEachIter, GuardBody, ObjectMember,
+    ReturnAbi, TreeMemberDecl, V2AssignOp, V2BinOp, V2Expr, V2File, V2Item, V2Stmt, V2UnaryOp,
 };
 use crate::v2::lexer::{Token, TokenKind as K, tokenize};
 use crate::v2::parser::parse_v2_file;
@@ -707,8 +707,9 @@ fn bare_param_index(e: &V2Expr) -> Option<u8> {
 
 /// Builtins whose VM primitive does NOT implicitly read `temp[0..8]` (only reads whatever
 /// explicitly appears in their AST arguments). Builtins that may read caller temps in some modes
-/// (`create_object`, `set_headline`, `find_best_object`, `reach`, `dialog`) are intentionally
-/// excluded so liveness stays conservative without relying solely on verifier rejection.
+/// (`create_object`, `set_headline`, `find_best_object`, `reach`, `dialog`, `distance_to`) are
+/// intentionally excluded so liveness stays conservative without relying solely on verifier
+/// rejection.
 fn is_temp_independent_builtin(name: &str) -> bool {
     matches!(
         name,
@@ -742,7 +743,6 @@ fn is_temp_independent_builtin(name: &str) -> bool {
             | "unlock"
             | "set_graphic"
             | "relationship"
-            | "distance_to"
             | "random"
             | "random_into"
             | "test_sim_interacting_with"
@@ -3871,6 +3871,7 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
             loop_in
         }
         V2Stmt::ForEach {
+            iter,
             body,
             else_body,
             label,
@@ -3879,11 +3880,22 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
             if ctx.loop_depth >= 2 {
                 return 0xFF;
             }
+            let (iter_reads, iter_counter) = match iter {
+                ForEachIter::ObjectsByGuid(e) => (expr_temp_read_mask(e), 0u8),
+                ForEachIter::Range {
+                    start, end, temp, ..
+                } => {
+                    let reads = expr_temp_read_mask(start) | expr_temp_read_mask(end);
+                    let counter = temp.filter(|&k| k < 8).map_or(0u8, |k| 1u8 << k);
+                    (reads, counter)
+                }
+                _ => (0u8, 0u8),
+            };
             let else_in = else_body
                 .as_ref()
                 .map_or(live_out, |eb| backward_temp_liveness_ctx(eb, ctx).0);
             let break_target = if label.is_some() { 0xFF } else { live_out };
-            let mut loop_in = else_in;
+            let mut loop_in = iter_reads | iter_counter | else_in;
             for _ in 0..2 {
                 let bctx = LiveCtx {
                     live_out: loop_in,
@@ -3892,7 +3904,7 @@ fn stmt_temp_live_in_ctx(s: &V2Stmt, ctx: LiveCtx) -> u8 {
                     loop_depth: ctx.loop_depth + 1,
                 };
                 let (body_in, _) = backward_temp_liveness_ctx(body, bctx);
-                let next = else_in | body_in;
+                let next = iter_reads | iter_counter | else_in | body_in;
                 if next == loop_in {
                     break;
                 }
@@ -4683,9 +4695,20 @@ fn stmt_has_unknown_temp_effect(s: &V2Stmt) -> bool {
             expr_unknown(cond) || body.iter().any(stmt_has_unknown_temp_effect)
         }
         V2Stmt::ForEach {
-            body, else_body, ..
+            iter,
+            body,
+            else_body,
+            ..
         } => {
-            body.iter().any(stmt_has_unknown_temp_effect)
+            let iter_unknown = match iter {
+                ForEachIter::ObjectsByGuid(e) => expr_unknown(e),
+                ForEachIter::Range {
+                    start, end, temp, ..
+                } => temp.is_some() || expr_unknown(start) || expr_unknown(end),
+                _ => false,
+            };
+            iter_unknown
+                || body.iter().any(stmt_has_unknown_temp_effect)
                 || else_body
                     .as_ref()
                     .is_some_and(|eb| eb.iter().any(stmt_has_unknown_temp_effect))

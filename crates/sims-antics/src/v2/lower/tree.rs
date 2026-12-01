@@ -820,7 +820,7 @@ impl<'a> TreeLowerer<'a> {
             return Ok(());
         }
         let affects_self = match self.tree_ctx {
-            TreeContext::ObjectSelf => mutates_me,
+            TreeContext::ObjectSelf => mutates_me || (mutates_stack && self.stack_obj_may_be_self),
             TreeContext::SimOnObject { .. } => mutates_stack && self.stack_obj_may_be_self,
         };
         if affects_self {

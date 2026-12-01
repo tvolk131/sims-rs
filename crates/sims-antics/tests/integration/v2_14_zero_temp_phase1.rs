@@ -1194,3 +1194,92 @@ fn round1_review_regressions() {
         "stack_obj.attr[0] must be evaluated before temp[0] snapshot:\n{air_order}"
     );
 }
+
+#[test]
+fn round2_review_regressions() {
+    // M1: ObjectSelf `&self` must reject `stack_obj`-mutating primitives after `stack_obj = self`.
+    expect_err(
+        "object_self_notify_stack_obj.antics",
+        r#"object "Alias Prim Notify" {
+    guid: 0x7FA0_0090;
+    impl Object {
+        fn init(&self) {
+            stack_obj = self;
+            notify_out_of_idle();
+        }
+    }
+}"#,
+        "&self",
+    );
+    expect_err(
+        "object_self_refresh_stack_obj.antics",
+        r#"object "Alias Prim Refresh" {
+    guid: 0x7FA0_0091;
+    impl Object {
+        fn init(&self) {
+            stack_obj = self;
+            refresh(target: 1, mode: 0);
+        }
+    }
+}"#,
+        "&self",
+    );
+
+    // M2 & M3: Behavioral lifter preserves `distance_to` temp clobber and `for` range temp reads
+    // while still compiling cleanly and verifying Equivalent/Identical.
+    let src = r#"object "Liveness Edge Cases" {
+    guid: 0x7FA0_0092;
+    price: 50;
+    state a: i16 = 0;
+    state b: i16 = 0;
+    state c: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&self) {}
+
+        #[id(4097)]
+        fn run(&self) {
+            loop {
+                sleep(1);
+            }
+        }
+    }
+
+    #[bhav(id = 4300, label = "Dist Clobber")]
+    fn dist_clobber(&mut self) {
+        temp[0] = self.a;
+        self.b = distance_to(stack_obj);
+        self.c = temp[0];
+        temp[0] = 0;
+    }
+
+    #[bhav(id = 4301, label = "For Bound Temp")]
+    fn for_bound_temp(&mut self) {
+        temp[0] = self.a;
+        for _ in 0..temp[0] {
+            self.b += 1;
+        }
+        temp[0] = 0;
+    }
+}
+"#;
+    let compiled = compile_ok("liveness_edges.antics", src);
+    let iff = Iff::parse(compiled.iff_bytes.clone()).expect("parse iff");
+    let beh = decompile_iff_to_v2_report(
+        &iff,
+        &DecompileV2Options {
+            behavioral: true,
+            ..DecompileV2Options::default()
+        },
+    )
+    .expect("behavioral lift succeeds");
+    assert!(
+        beh.trees
+            .iter()
+            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+        "expected Identical/Equivalent trees: {:#?}",
+        beh.trees
+    );
+    check_fmt_and_lint("liveness_edges_lifted.antics", &beh.source);
+}
