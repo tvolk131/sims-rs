@@ -3779,17 +3779,28 @@ fn orphans_of(
             && !listed.contains(&record.guid)
             && !live.contains(&record.guid)
     };
-    let records = || world.neighbors.slots.iter().flatten();
+    // (slot number, record): the deletion empties the slot its ID names.
+    let records = || {
+        world
+            .neighbors
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(place, slot)| Some((place + 1, slot.as_ref()?)))
+    };
     // The commit tombstones a whole GUID, and the next load refuses a
     // record whose GUID is tombstoned, so a GUID goes only when every
-    // record of it is an orphan, and then all of them go.
+    // record of it is an orphan in the slot its ID names, and then all of
+    // them go.
     let kept: BTreeSet<u32> = records()
-        .filter(|record| !orphaned(record))
-        .map(|record| record.guid)
+        .filter(|&(number, record)| {
+            !orphaned(record) || usize::try_from(record.id).ok() != Some(number)
+        })
+        .map(|(_, record)| record.guid)
         .collect();
     records()
-        .filter(|record| orphaned(record) && !kept.contains(&record.guid))
-        .map(|record| (record.id, record.guid))
+        .filter(|&(_, record)| orphaned(record) && !kept.contains(&record.guid))
+        .map(|(_, record)| (record.id, record.guid))
         .collect()
 }
 
@@ -4118,9 +4129,14 @@ fn save_and_leave_lot_inner(
             delete_orphan_character(&interpreter, &mut saved.world, id, guid)?;
             delete_orphan_character(&interpreter, &mut live, id, guid)?;
         }
+        live.made_outfits
+            .retain(|guid, _| !deleted_guids.contains(guid));
         live_world = Some(live);
-        // The save took the indicator queues before the deletion.
+        // The save took the indicator queues and the people's outfits
+        // before the deletion.
         saved.set_indicator_queues(saved.world.indicator_queues.clone());
+        let objects: BTreeSet<u16> = saved.world.objects.keys().copied().collect();
+        saved.retain_person_outfits(|id| objects.contains(&id));
         removed_character_files =
             orphan_character_files(&store.load_character_files(neighborhood_id)?, &orphans);
         stored.deletion_epoch = stored.deletion_epoch.saturating_add(1);
@@ -4841,6 +4857,9 @@ mod tests {
             orphans_of(&characters, &world, &listed),
             vec![(1, 0x10), (8, 0x10)]
         );
+        // A record whose ID names another slot keeps its GUID.
+        world.neighbors.slots[7] = Some(record(9, 0x10, 0, 0));
+        assert!(orphans_of(&characters, &world, &listed).is_empty());
         // Files: only a loose file all of whose definitions go.
         assert!(
             orphan_character_files(

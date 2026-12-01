@@ -141,7 +141,8 @@ now does the same in its single checked transaction:
    or a character made in play, words 61 and 67 both 0, and listed by no
    stored or live family. The commit tombstones whole GUIDs, and a load
    refuses a record whose GUID is tombstoned. So a GUID is deleted only
-   when every record of it matches, and then all of its records go.
+   when every record of it matches and sits in the slot its ID names (the
+   deletion empties that slot), and then all of its records go.
 2. `delete_orphan_character` takes their people off the saved world with
    `remove_person_cleanly`, removes the record (`Neighbors::remove_record`)
    and drops the made character.
@@ -155,12 +156,10 @@ now does the same in its single checked transaction:
    and replaces the lot's world only after the commit succeeds. A deletion
    that fails therefore changes neither the store nor the lot.
 6. The save's copy of the indicator queues is taken again after the
-   deletion. The deleted people's outfit rows are dropped from the saved
-   lot, from the transaction's bookkeeping, and from the live lot's
-   committed rows.
-7. The staged saves (a restored slot, a lot a cheat changed) save through
-   a staging store, then commit to the real one. They now pass on the
-   character files the staged save removed.
+   deletion. The deleted characters' outfit rows are dropped from the
+   saved lot, the transaction's bookkeeping, the live world and the live
+   lot's committed rows. The deleted people's per-object outfits are
+   dropped from the saved lot.
 
 **Fences.** The cleanup is only in the local save path (`save_and_leave_lot`):
 
@@ -170,7 +169,11 @@ now does the same in its single checked transaction:
 - a co-op host saves through `save_and_leave_shared_lot`, which leaves the
   orphans in place. Deleting them would change the host's world (records
   and perhaps people) under its guests, and the next fingerprint check
-  would see the drift.
+  would see the drift;
+- the staged saves (a restored slot, a lot a cheat changed) save into a
+  staging store and then commit to the real one. They also keep the
+  orphans, since neither the real store nor the live game would see a
+  deletion made in staging.
 
 **Differences from the original:**
 
@@ -235,9 +238,9 @@ now does the same in its single checked transaction:
   resets it. The original does the same: its frames are in the house file
   and its queue is not. A request that ages out at 100 strands its frame
   in the same way.
-- A co-op host's save keeps the orphaned characters, which the original
-  (with no co-op) would delete. They go on the next save made outside a
-  session.
+- A co-op host's save and the staged saves keep the orphaned characters,
+  which the original (with no co-op) would delete. They go on the next
+  ordinary save.
 - Interpreter guards that refuse a primitive on a person queued for
   removal also refuse routines 39 and 40. The two-way check (`same_lot`)
   does not compare the request queue.
@@ -255,4 +258,5 @@ now does the same in its single checked transaction:
 - `interpreter::services` (4): routines 39 and 40 queue and yield, collect
   a done or a failed request, and the queue is neither encoded nor hashed.
 - `lifecycle::tests::a_lot_save_deletes_characters_of_no_family_and_no_home_that_no_family_lists`,
-  including a GUID with two records.
+  including a GUID with two records and a record whose ID names another
+  slot.

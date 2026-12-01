@@ -1099,7 +1099,10 @@ fn save_staged_lot_to_store(
         ));
     }
     let before = character_files(staging_store, neighborhood_id)?;
-    let mut report = game.save_to_neighborhood(install_root, staging_store, neighborhood_id)?;
+    // The orphaned characters a save deletes stay: the real store and the
+    // live game would not see the staging store's deletion.
+    let mut report =
+        game.save_to_neighborhood_keeping_orphans(install_root, staging_store, neighborhood_id)?;
     let lot_bytes = staging_store
         .load_saved_lot(neighborhood_id, house)
         .map_err(|e| e.to_string())?
@@ -1109,7 +1112,6 @@ fn save_staged_lot_to_store(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "staged neighborhood missing after save".to_owned())?;
     let character_files = saved_character_files(&before, staging_store, neighborhood_id)?;
-    let removed = removed_character_files(&before, staging_store, neighborhood_id)?;
     let committed = real_store
         .save_lot_neighborhood_and_characters_checked(
             neighborhood_id,
@@ -1117,7 +1119,7 @@ fn save_staged_lot_to_store(
             Some((expected_instance_id, expected_revision)),
             &lot_bytes,
             &staged_nh,
-            &removed,
+            &[],
             &character_files,
         )
         .map_err(|e| e.to_string())?
@@ -1151,25 +1153,6 @@ fn saved_character_files(
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|(name, bytes)| before.get(name) != Some(bytes))
-        .collect())
-}
-
-/// The character files a save through `staging` removed from `before`:
-/// those of the orphaned characters the save deleted (0x428687 →
-/// 0x426fcd → 0x46b42a), which go from the real store with the lot whose
-/// save removed them.
-fn removed_character_files(
-    before: &BTreeMap<String, Vec<u8>>,
-    staging: &NeighborhoodStore,
-    neighborhood_id: &str,
-) -> Result<Vec<String>, String> {
-    let after = staging
-        .load_character_files(neighborhood_id)
-        .map_err(|e| e.to_string())?;
-    Ok(before
-        .keys()
-        .filter(|name| !after.contains_key(*name))
-        .cloned()
         .collect())
 }
 
@@ -1306,11 +1289,14 @@ fn save_cheat_mutated_lot_to_store(
     }
     .map_err(|e| format!("staging cheat save boot failed: {e}"))?;
     let before = character_files(&staging_store, neighborhood_id)?;
-    let mut report = lifecycle::save_and_leave_lot(
+    // The orphaned characters a save deletes stay: the real store and the
+    // live game would not see the staging store's deletion.
+    let mut report = lifecycle::save_and_leave_shared_lot(
         install_root,
         &staging_store,
         neighborhood_id,
         &mut staged_lot,
+        None,
     )
     .map_err(|e| format!("staging cheat save writeback failed: {e}"))?;
     let lot_bytes = staging_store
@@ -1323,7 +1309,6 @@ fn save_cheat_mutated_lot_to_store(
         .ok_or_else(|| "staged cheat save neighborhood missing".to_owned())?;
 
     let character_files = saved_character_files(&before, &staging_store, neighborhood_id)?;
-    let removed = removed_character_files(&before, &staging_store, neighborhood_id)?;
     let committed = store
         .save_lot_neighborhood_and_characters_checked(
             neighborhood_id,
@@ -1331,7 +1316,7 @@ fn save_cheat_mutated_lot_to_store(
             Some((expected_instance_id, expected_revision)),
             &lot_bytes,
             &final_nh,
-            &removed,
+            &[],
             &character_files,
         )
         .map_err(|e| e.to_string())?
