@@ -142,7 +142,7 @@ fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
     let count = r.u32()? as usize;
     r.count(count, 8)?;
     let mut types: Vec<([u8; 4], Range<usize>)> = Vec::with_capacity(count);
-    let mut seen_tags: BTreeSet<[u8; 4]> = BTreeSet::new();
+    let mut seen_tags: Option<BTreeSet<[u8; 4]>> = (count > 32).then(BTreeSet::new);
     let mut entries: Vec<RawRsmpEntry> = Vec::new();
     for _ in 0..count {
         let tag = r.u32()?.to_be_bytes();
@@ -160,7 +160,11 @@ fn parse_rsmp_raw(data: &[u8]) -> Result<Option<RawRsmp>> {
             }
             entries.push(RawRsmpEntry { offset, id, flags });
         }
-        if !seen_tags.insert(tag) {
+        let duplicate = match &mut seen_tags {
+            Some(set) => !set.insert(tag),
+            None => types.iter().any(|(existing, _)| *existing == tag),
+        };
+        if duplicate {
             return r.fail("duplicate resource-map type");
         }
         types.push((tag, start..entries.len()));
@@ -322,42 +326,47 @@ impl Resources {
         stubs: &[ChunkStub],
         tags: &[[u8; 4]],
     ) -> Result<Option<Self>> {
-        let at = |offset: usize| {
-            stubs
-                .binary_search_by_key(&offset, |c| c.offset)
-                .ok()
-                .map(|i| (i, &stubs[i]))
-        };
         let Some(RawRsmp { types, entries }) = parse_rsmp_raw(rsmp_payload)? else {
             return Ok(None);
         };
         let mut resources = Self::default();
+        let mut skipped_keys: BTreeSet<(u16, u8)> = BTreeSet::new();
+        let mut hint = 0usize;
         for (tag, range) in types {
+            let group = &entries[range];
             let keep = tags.contains(&tag);
-            // Track seen keys for this tag even if not kept so duplicate-key
-            // entries are skipped unread exactly as in `Resources::mapped`.
-            let mut skipped_keys: BTreeSet<(u16, u8)> = BTreeSet::new();
-            for entry in &entries[range] {
+            let track_dups = !keep && group.len() > 1;
+            if track_dups {
+                skipped_keys.clear();
+            }
+            for entry in group {
                 let flags_hi = (entry.flags >> 8) as u8;
                 if keep {
                     let key = (tag, entry.id, flags_hi);
                     if resources.by_key.contains_key(&key) {
                         continue;
                     }
-                } else if !skipped_keys.insert((entry.id, flags_hi)) {
+                } else if track_dups && !skipped_keys.insert((entry.id, flags_hi)) {
                     continue;
                 }
-                let index = at(entry.offset as usize)
+                let offset = entry.offset as usize;
+                let found = if stubs.get(hint).is_some_and(|c| c.offset == offset) {
+                    Some((hint, &stubs[hint]))
+                } else {
+                    stubs
+                        .binary_search_by_key(&offset, |c| c.offset)
+                        .ok()
+                        .map(|i| (i, &stubs[i]))
+                };
+                let index = found
                     .filter(|(_, c)| {
                         c.tag == tag && c.id == entry.id && c.flags >> 8 == entry.flags >> 8
                     })
                     .ok_or_else(|| {
-                        crate::Error::new(
-                            entry.offset as usize,
-                            "resource map entry disagrees with chunk header",
-                        )
+                        crate::Error::new(offset, "resource map entry disagrees with chunk header")
                     })?
                     .0;
+                hint = index + 1;
                 if keep {
                     resources.add_stub(tag, entry.id, stubs[index].flags, index, true);
                     resources.map_flags.insert(index, entry.flags);
@@ -614,44 +623,60 @@ impl Iff {
         })
     }
     /// Streaming header-only IFF scanner over a random-access byte source
-    /// (`read_at(offset, buf)`). Walks chunk headers via a 4 KiB stack sliding
-    /// window, skips megabytes of non-target payloads (such as `SPR2`), and
-    /// reads only `rsmp` (if present) plus the resolved payloads of `tags`,
-    /// preserving exact [`Iff::parse`] validation, resource ordering, and
-    /// diagnostics.
+    /// (`read_at(offset, buf)`). Walks every physical chunk header via a 4 KiB
+    /// stack sliding window, skips megabytes of non-target payloads (such as
+    /// `SPR2`), and reads only `rsmp` (if present) plus the resolved payloads
+    /// of `tags`, preserving exact [`Iff::parse`] validation, resource
+    /// ordering, and diagnostics on every byte sequence.
     pub fn scan_types_from_reader<E, F>(
         file_len: usize,
-        mut read_at: F,
+        read_at: F,
         tags: &[[u8; 4]],
     ) -> std::result::Result<ScannedIff, ScanError<E>>
     where
         F: FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
     {
         const WINDOW: usize = 4_096;
-        let mut window = [0u8; WINDOW];
-        let mut win_start = 0usize;
-        let mut win_len = 0usize;
-
-        let mut read_exact_windowed =
-            |offset: usize, dst: &mut [u8], refill: bool| -> std::result::Result<(), E> {
+        struct WindowReader<F> {
+            file_len: usize,
+            read_at: F,
+            window: [u8; WINDOW],
+            win_start: usize,
+            win_len: usize,
+        }
+        impl<E, F: FnMut(usize, &mut [u8]) -> std::result::Result<(), E>> WindowReader<F> {
+            fn read_exact(
+                &mut self,
+                offset: usize,
+                dst: &mut [u8],
+                refill: bool,
+            ) -> std::result::Result<(), E> {
                 if dst.is_empty() {
                     return Ok(());
                 }
-                if offset >= win_start && offset + dst.len() <= win_start + win_len {
-                    let rel = offset - win_start;
-                    dst.copy_from_slice(&window[rel..rel + dst.len()]);
+                if offset >= self.win_start && offset + dst.len() <= self.win_start + self.win_len {
+                    let rel = offset - self.win_start;
+                    dst.copy_from_slice(&self.window[rel..rel + dst.len()]);
                     return Ok(());
                 }
                 if !refill || dst.len() > WINDOW {
-                    return read_at(offset, dst);
+                    return (self.read_at)(offset, dst);
                 }
-                let fill = WINDOW.min(file_len - offset);
-                read_at(offset, &mut window[..fill])?;
-                win_start = offset;
-                win_len = fill;
-                dst.copy_from_slice(&window[..dst.len()]);
+                let fill = WINDOW.min(self.file_len - offset);
+                (self.read_at)(offset, &mut self.window[..fill])?;
+                self.win_start = offset;
+                self.win_len = fill;
+                dst.copy_from_slice(&self.window[..dst.len()]);
                 Ok(())
-            };
+            }
+        }
+        let mut reader = WindowReader {
+            file_len,
+            read_at,
+            window: [0u8; WINDOW],
+            win_start: 0,
+            win_len: 0,
+        };
 
         if file_len < FILE_HEADER_SIZE {
             return Err(ScanError::Format(crate::Error::new(
@@ -660,7 +685,9 @@ impl Iff {
             )));
         }
         let mut header = [0u8; FILE_HEADER_SIZE];
-        read_exact_windowed(0, &mut header, true).map_err(ScanError::Io)?;
+        reader
+            .read_exact(0, &mut header, true)
+            .map_err(ScanError::Io)?;
         if !header.starts_with(b"IFF FILE 2.5:") && !header.starts_with(b"IFF FILE 2.0:") {
             return Err(ScanError::Format(crate::Error::new(
                 FILE_HEADER_SIZE,
@@ -691,7 +718,9 @@ impl Iff {
                 )));
             }
             let head_len = remaining.min(12);
-            read_exact_windowed(pos, &mut head[..head_len], true).map_err(ScanError::Io)?;
+            reader
+                .read_exact(pos, &mut head[..head_len], true)
+                .map_err(ScanError::Io)?;
             let tag: [u8; 4] = head[0..4].try_into().unwrap();
             let length = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
             if length < CHUNK_HEADER_SIZE {
@@ -760,7 +789,8 @@ impl Iff {
                 },
                 Some(stub) => {
                     let mut rsmp_buf = vec![0u8; stub.payload_end - stub.payload_start];
-                    read_exact_windowed(stub.payload_start, &mut rsmp_buf, false)
+                    reader
+                        .read_exact(stub.payload_start, &mut rsmp_buf, false)
                         .map_err(ScanError::Io)?;
                     match Resources::mapped_stubs(&rsmp_buf, &stubs, tags) {
                         Ok(Some(res)) => res,
@@ -783,7 +813,9 @@ impl Iff {
             for stub_idx in indices {
                 let stub = stubs[stub_idx];
                 let mut data = vec![0u8; stub.payload_end - stub.payload_start];
-                read_exact_windowed(stub.payload_start, &mut data, false).map_err(ScanError::Io)?;
+                reader
+                    .read_exact(stub.payload_start, &mut data, false)
+                    .map_err(ScanError::Io)?;
                 let out_idx = chunks.len();
                 chunks.push(ScannedChunk {
                     tag: stub.tag,
@@ -1081,5 +1113,332 @@ mod tests {
         let full_globs: Vec<_> = full.all(b"GLOB").collect();
         assert_eq!(globs.len(), full_globs.len());
         assert_eq!(globs[0].data.as_slice(), full.data(full_globs[0]));
+    }
+
+    type RsmpGroup<'a> = ([u8; 4], Vec<(u32, u16, u16, &'a str)>);
+
+    fn build_rsmp_payload(groups: &[RsmpGroup<'_>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0u8; 8]);
+        out.extend_from_slice(b"pmsr");
+        out.extend_from_slice(&0u32.to_le_bytes()); // unused_bytes
+        out.extend_from_slice(&(groups.len() as u32).to_le_bytes());
+        for (tag, entries) in groups {
+            out.extend_from_slice(&u32::from_be_bytes(*tag).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+            for &(offset, id, flags, label) in entries {
+                out.extend_from_slice(&offset.to_le_bytes());
+                out.extend_from_slice(&id.to_le_bytes());
+                out.extend_from_slice(&flags.to_le_bytes());
+                out.extend_from_slice(label.as_bytes());
+                out.push(0);
+                if out.len() & 1 != 0 {
+                    out.push(0);
+                }
+            }
+        }
+        out
+    }
+
+    fn write_with_rsmp(chunks: &[ChunkData], rsmp_payload: Vec<u8>, rsmp_flags: u16) -> Vec<u8> {
+        let mut all = chunks.to_vec();
+        let prefix = write(chunks).unwrap();
+        let rsmp_offset = prefix.len() as u32;
+        all.push(ChunkData {
+            tag: *b"rsmp",
+            id: 0,
+            flags: rsmp_flags,
+            label: String::new(),
+            data: rsmp_payload,
+        });
+        let mut bytes = write(&all).unwrap();
+        bytes[60..64].copy_from_slice(&rsmp_offset.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn scan_types_from_reader_skips_large_spr2_payloads_and_matches_full_parse() {
+        let mut chunks = Vec::new();
+        // Put 20 large SPR2 chunks in the middle so the 4 KiB sliding window
+        // skips the bulk of non-target payloads while still walking every
+        // physical chunk header identically to `Iff::parse`.
+        for i in 0..20u16 {
+            chunks.push(ChunkData {
+                tag: *b"SPR2",
+                id: 100 + i,
+                flags: 0,
+                label: format!("spr-{i}"),
+                data: vec![i as u8; 16_384],
+            });
+        }
+        chunks.push(ChunkData {
+            tag: *b"OBJD",
+            id: 10,
+            flags: 0x0010,
+            label: "first".into(),
+            data: vec![1, 2, 3, 4],
+        });
+        chunks.push(ChunkData {
+            tag: *b"OBJD",
+            id: 20,
+            flags: 0x0200,
+            label: "second".into(),
+            data: vec![5, 6, 7, 8, 9],
+        });
+        chunks.push(ChunkData {
+            tag: *b"GLOB",
+            id: 256,
+            flags: 0,
+            label: "semi".into(),
+            data: b"SynthGlobals".to_vec(),
+        });
+        let prefix = Iff::parse(write(&chunks).unwrap()).unwrap();
+        let spr_entries: Vec<_> = prefix
+            .chunks
+            .iter()
+            .filter(|c| c.tag == *b"SPR2")
+            .map(|c| (c.offset as u32, c.id, c.flags, c.label.as_str()))
+            .collect();
+        let objd1 = &prefix.chunks[20];
+        let objd2 = &prefix.chunks[21];
+        let glob = &prefix.chunks[22];
+        // Deliberately reverse OBJD order in rsmp and include a duplicate key
+        // (first-wins must keep objd2, ignoring the duplicate).
+        let rsmp = build_rsmp_payload(&[
+            (*b"SPR2", spr_entries),
+            (
+                *b"OBJD",
+                vec![
+                    (objd2.offset as u32, objd2.id, objd2.flags, "second"),
+                    (objd1.offset as u32, objd1.id, objd1.flags, "first"),
+                    (objd1.offset as u32, objd2.id, objd2.flags, "dup-ignored"),
+                ],
+            ),
+            (
+                *b"GLOB",
+                vec![(glob.offset as u32, glob.id, glob.flags, "semi")],
+            ),
+        ]);
+        let bytes = write_with_rsmp(&chunks, rsmp, 0);
+        let full = Iff::parse(bytes.clone()).unwrap();
+        assert!(full.map_error().is_none());
+
+        let mut bytes_read = 0usize;
+        let scanned = Iff::scan_types_from_reader(
+            bytes.len(),
+            |offset, dst| {
+                bytes_read += dst.len();
+                dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+                Ok::<(), std::convert::Infallible>(())
+            },
+            &[*b"OBJD", *b"GLOB"],
+        )
+        .unwrap();
+
+        assert!(scanned.map_error().is_none());
+        assert!(
+            bytes_read < bytes.len() / 3,
+            "streaming header walk must skip non-target SPR2 payloads: read {bytes_read} of {} bytes",
+            bytes.len()
+        );
+        let objds = scanned.resource_order(b"OBJD").unwrap();
+        let full_objds = full.resource_order(b"OBJD").unwrap();
+        assert_eq!(objds.len(), 2);
+        assert_eq!(objds.len(), full_objds.len());
+        for (a, b) in objds.iter().zip(&full_objds) {
+            assert_eq!(a.id, b.id);
+            assert_eq!(a.flags, b.flags);
+            assert_eq!(a.offset, b.offset);
+            assert_eq!(a.data.as_slice(), full.data(b));
+        }
+        let globs: Vec<_> = scanned.all(b"GLOB").collect();
+        let full_globs: Vec<_> = full.all(b"GLOB").collect();
+        assert_eq!(globs.len(), full_globs.len());
+        assert_eq!(globs[0].data.as_slice(), full.data(full_globs[0]));
+    }
+
+    #[test]
+    fn scan_types_from_reader_matches_full_parse_on_malformed_rsmp_and_trailing_bytes() {
+        let chunks = vec![
+            ChunkData {
+                tag: *b"SPR2",
+                id: 1,
+                flags: 0,
+                label: "spr".into(),
+                data: vec![0xAA; 4_096],
+            },
+            ChunkData {
+                tag: *b"OBJD",
+                id: 7,
+                flags: 0x0100,
+                label: "obj".into(),
+                data: vec![9, 8, 7],
+            },
+        ];
+        let base = Iff::parse(write(&chunks).unwrap()).unwrap();
+        let spr = &base.chunks[0];
+        let objd = &base.chunks[1];
+
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            {
+                let mut b = write(&chunks).unwrap();
+                let bad_off = (b.len() as u32) + 512;
+                b[60..64].copy_from_slice(&bad_off.to_be_bytes());
+                ("oob rsmp offset", b)
+            },
+            (
+                "deleted rsmp",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[(
+                        *b"OBJD",
+                        vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                    )]),
+                    DELETED,
+                ),
+            ),
+            (
+                "corrupt rsmp payload",
+                write_with_rsmp(&chunks, vec![0xFF; 24], 0),
+            ),
+            (
+                "mismatched entry id",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[(
+                        *b"OBJD",
+                        vec![(objd.offset as u32, objd.id + 1, objd.flags, "obj")],
+                    )]),
+                    0,
+                ),
+            ),
+            (
+                "mismatched unrequested SPR2 id",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[
+                        (
+                            *b"SPR2",
+                            vec![(spr.offset as u32, spr.id + 99, spr.flags, "spr")],
+                        ),
+                        (
+                            *b"OBJD",
+                            vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                        ),
+                    ]),
+                    0,
+                ),
+            ),
+            (
+                "mismatched entry flags_hi",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[(
+                        *b"OBJD",
+                        vec![(objd.offset as u32, objd.id, objd.flags ^ 0x0100, "obj")],
+                    )]),
+                    0,
+                ),
+            ),
+            (
+                "mismatched entry tag",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[(
+                        *b"OBJD",
+                        vec![(spr.offset as u32, objd.id, objd.flags, "obj")],
+                    )]),
+                    0,
+                ),
+            ),
+            (
+                "self-listed rsmp id 0",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[
+                        (*b"rsmp", vec![(0, 0, 0, "")]),
+                        (
+                            *b"OBJD",
+                            vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                        ),
+                    ]),
+                    0,
+                ),
+            ),
+            (
+                "colliding unrequested offset",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[
+                        (
+                            *b"OBJD",
+                            vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                        ),
+                        (
+                            *b"SPR2",
+                            vec![(objd.offset as u32, spr.id, spr.flags, "spr")],
+                        ),
+                    ]),
+                    0,
+                ),
+            ),
+        ];
+
+        for (label, bytes) in cases {
+            let full = Iff::parse(bytes.clone()).unwrap();
+            let scanned = Iff::scan_types_from_reader(
+                bytes.len(),
+                |offset, dst| {
+                    dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
+                    Ok::<(), std::convert::Infallible>(())
+                },
+                &[*b"OBJD"],
+            )
+            .unwrap();
+            assert_eq!(
+                scanned.map_error().map(ToString::to_string),
+                full.map_error().map(ToString::to_string),
+                "map_error mismatch for case {label}"
+            );
+            let got: Vec<_> = scanned.all(b"OBJD").collect();
+            let want: Vec<_> = full.all(b"OBJD").collect();
+            assert_eq!(got.len(), want.len(), "chunk count mismatch for {label}");
+            for (a, b) in got.iter().zip(&want) {
+                assert_eq!(a.id, b.id, "{label}");
+                assert_eq!(a.flags, b.flags, "{label}");
+                assert_eq!(a.offset, b.offset, "{label}");
+                assert_eq!(a.data.as_slice(), full.data(b), "{label}");
+            }
+        }
+
+        // Trailing garbage byte after an EOF rsmp must produce the exact same
+        // truncated-header format error as `Iff::parse`.
+        let mut with_trailing = write_with_rsmp(
+            &chunks,
+            build_rsmp_payload(&[
+                (
+                    *b"SPR2",
+                    vec![(spr.offset as u32, spr.id, spr.flags, "spr")],
+                ),
+                (
+                    *b"OBJD",
+                    vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                ),
+            ]),
+            0,
+        );
+        with_trailing.push(0x42);
+        let full_err = Iff::parse(with_trailing.clone()).unwrap_err().to_string();
+        match Iff::scan_types_from_reader(
+            with_trailing.len(),
+            |offset, dst| {
+                dst.copy_from_slice(&with_trailing[offset..offset + dst.len()]);
+                Ok::<(), std::convert::Infallible>(())
+            },
+            &[*b"OBJD"],
+        ) {
+            Err(ScanError::Format(err)) => assert_eq!(err.to_string(), full_err),
+            other => panic!("expected format error for trailing byte, got {other:?}"),
+        }
     }
 }

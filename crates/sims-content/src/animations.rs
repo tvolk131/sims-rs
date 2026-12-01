@@ -124,6 +124,7 @@ impl Track {
 
 type StridesKey = (String, String, usize, String);
 type StridesEntry = (u64, Vec<Bone>, [u32; 2]);
+type DecodedSamplesEntry = ([u32; 2], u64, Arc<Samples>);
 
 #[derive(Debug, Clone)]
 enum ResolvedClip {
@@ -162,6 +163,9 @@ pub struct Animations {
     /// `(skeleton.file, skeleton.name, skeleton.place, clip.name)`, validated
     /// against `revision` and `skeleton.bones`.
     strides_cache: Arc<Mutex<BTreeMap<StridesKey, StridesEntry>>>,
+    /// Memoized decoded `.cfp` sample curves keyed by lowercased skill name
+    /// and `(translation_count, rotation_count)`, validated against `revision`.
+    samples_cache: Arc<Mutex<BTreeMap<String, Vec<DecodedSamplesEntry>>>>,
 }
 
 impl Clone for Animations {
@@ -173,6 +177,7 @@ impl Clone for Animations {
             samples: self.samples.clone(),
             revision: self.revision,
             strides_cache: Arc::new(Mutex::new(BTreeMap::new())),
+            samples_cache: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 }
@@ -479,6 +484,12 @@ impl Animations {
         Ok(bits)
     }
 
+    fn invalidate_caches(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.strides_cache = Arc::new(Mutex::new(BTreeMap::new()));
+        self.samples_cache = Arc::new(Mutex::new(BTreeMap::new()));
+    }
+
     /// Adds a clip, defined by `file`. For tests.
     pub fn insert(&mut self, file: &str, clip: Clip) {
         let name = clip.name.clone();
@@ -488,14 +499,14 @@ impl Animations {
             .or_default()
             .insert(file.to_owned(), Arc::new(clip));
         self.refresh_resolved_clip(&name);
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// Notes a sample file, by its name without the extension. For tests.
     pub fn insert_samples(&mut self, skill: &str) {
         self.samples.entry(skill.to_ascii_lowercase()).or_default();
         self.rebuild_resolved();
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// Adds a sample file's content, by its name without the extension.
@@ -506,15 +517,33 @@ impl Animations {
             .or_default()
             .insert(bytes);
         self.rebuild_resolved();
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// The positions and rotations of `clip`, from its sample file.
     ///
+    /// Memoizes decoded `Arc<Samples>` per `(skill_lower, clip.samples)`
+    /// validated against `self.revision` so repeated clip starts avoid
+    /// re-decoding immutable `.cfp` RLE streams. Errors are never cached.
+    ///
     /// Fails when no sample file has the clip's skill as its name, when
     /// two such files differ (which one the original would read is not
     /// known), and when the file does not decode.
-    pub fn samples(&self, clip: &Clip) -> std::result::Result<Samples, Error> {
+    pub fn samples(&self, clip: &Clip) -> std::result::Result<Arc<Samples>, Error> {
+        let rev = self.revision;
+        let cached = with_ascii_lowercase(&clip.skill, |lower| {
+            self.samples_cache.lock().ok().and_then(|cache| {
+                cache.get(lower).and_then(|entries| {
+                    entries
+                        .iter()
+                        .find(|(counts, entry_rev, _)| *counts == clip.samples && *entry_rev == rev)
+                        .map(|(_, _, samples)| Arc::clone(samples))
+                })
+            })
+        });
+        if let Some(samples) = cached {
+            return Ok(samples);
+        }
         let unsupported = |message: String| Err(Error::Unsupported(message));
         let mut files = with_ascii_lowercase(&clip.skill, |lower| self.samples.get(lower))
             .into_iter()
@@ -525,12 +554,26 @@ impl Animations {
                 clip.skill
             ));
         };
-        read_cfp(bytes, clip.samples[0], clip.samples[1]).or_else(|e| {
-            unsupported(format!(
+        let decoded = read_cfp(bytes, clip.samples[0], clip.samples[1]).map_err(|e| {
+            Error::Unsupported(format!(
                 "the sample file of the skill {:?} does not decode: {e}",
                 clip.skill
             ))
-        })
+        })?;
+        let arc = Arc::new(decoded);
+        if let Ok(mut cache) = self.samples_cache.lock() {
+            let entries = cache.entry(clip.skill.to_ascii_lowercase()).or_default();
+            if let Some(slot) = entries
+                .iter_mut()
+                .find(|(counts, _, _)| *counts == clip.samples)
+            {
+                slot.1 = rev;
+                slot.2 = Arc::clone(&arc);
+            } else {
+                entries.push((clip.samples, rev, Arc::clone(&arc)));
+            }
+        }
+        Ok(arc)
     }
 
     /// Whether no clip is known.
@@ -789,5 +832,35 @@ mod tests {
         assert_eq!(animations.clip("A2o-Clip").unwrap().duration, 9);
         let err = animations.clip("A2O-CLIP").unwrap_err().to_string();
         assert!(err.contains("differ from it only in case"), "{err}");
+    }
+
+    #[test]
+    fn decoded_cfp_samples_are_memoized_and_invalidated_on_mutation() {
+        // 1 translation sample (3 channels of 1 literal float: 0xFF + 4-byte LE f32),
+        // 0 rotation samples.
+        let mut cfp = Vec::new();
+        for val in [1.25f32, -2.5f32, 3.75f32] {
+            cfp.push(255u8);
+            cfp.extend_from_slice(&val.to_le_bytes());
+        }
+        let mut c = clip(10);
+        c.samples = [1, 0];
+
+        let mut animations = Animations::default();
+        animations.insert_sample_file("xskill-a2o-clip", cfp);
+
+        let first = animations.samples(&c).unwrap();
+        let second = animations.samples(&c).unwrap();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &second),
+            "repeated samples() calls must reuse memoized Arc<Samples>"
+        );
+        assert_eq!(first.translations, vec![[1.25, -2.5, 3.75]]);
+        assert!(first.rotations.is_empty());
+
+        // Adding a second conflicting sample blob bumps revision and must
+        // invalidate the cached entry rather than returning stale samples.
+        animations.insert_sample_file("xskill-a2o-clip", vec![0u8]);
+        assert!(animations.samples(&c).is_err());
     }
 }

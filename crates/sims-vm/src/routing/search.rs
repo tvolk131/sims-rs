@@ -10,7 +10,7 @@
 //! addition, product, quotient and square root rounds to single
 //! precision.
 
-use super::regions::{HARD, Region, Space, SpatialGrid};
+use super::regions::{HARD, ObstacleGrid, Region, RegionGrid, Space};
 use crate::fault::Trap;
 use sims_core::{Ext, F32};
 use std::cmp::Reverse;
@@ -93,15 +93,108 @@ pub(crate) struct Found {
     pub iterations: usize,
 }
 
+const EMPTY_NODE: u32 = u32::MAX;
+const MAX_DENSE_SLOTS: usize = 262_144;
+
+/// First-registered node lookup by `(goal, region)`. Uses a flat `Vec<u32>`
+/// table (`region * goal_slots + goal_slot`) for typical searches and spills
+/// cleanly into a sparse `BTreeMap` if `regions * goal_slots` exceeds
+/// `MAX_DENSE_SLOTS` or a node ID reaches `EMPTY_NODE`.
+enum GoalRegionIndex {
+    Dense { goal_slots: usize, slots: Vec<u32> },
+    Sparse(BTreeMap<(Option<usize>, usize), usize>),
+}
+
+impl GoalRegionIndex {
+    fn new(goal_count: usize) -> Self {
+        match goal_count.checked_add(1) {
+            Some(goal_slots) if goal_slots <= MAX_DENSE_SLOTS => Self::Dense {
+                goal_slots,
+                slots: Vec::with_capacity(goal_slots.saturating_mul(16).min(MAX_DENSE_SLOTS)),
+            },
+            _ => Self::Sparse(BTreeMap::new()),
+        }
+    }
+
+    fn spill_to_sparse(&mut self) {
+        let Self::Dense { goal_slots, slots } = self else {
+            return;
+        };
+        let gs = *goal_slots;
+        let mut map = BTreeMap::new();
+        for (idx, &val) in slots.iter().enumerate() {
+            if val != EMPTY_NODE {
+                let region = idx / gs;
+                let gslot = idx % gs;
+                let goal = if gslot == 0 { None } else { Some(gslot - 1) };
+                map.insert((goal, region), val as usize);
+            }
+        }
+        *self = Self::Sparse(map);
+    }
+
+    #[inline]
+    fn get(&self, goal: Option<usize>, region: usize) -> Option<usize> {
+        match self {
+            Self::Dense { goal_slots, slots } => {
+                let gslot = goal.map_or(0, |g| g + 1);
+                if gslot >= *goal_slots {
+                    return None;
+                }
+                let slot = region.checked_mul(*goal_slots)?.checked_add(gslot)?;
+                let val = *slots.get(slot)?;
+                (val != EMPTY_NODE).then_some(val as usize)
+            }
+            Self::Sparse(map) => map.get(&(goal, region)).copied(),
+        }
+    }
+
+    #[inline]
+    fn insert_if_vacant(&mut self, goal: Option<usize>, region: usize, node_id: usize) {
+        if let Self::Dense { goal_slots, slots } = self {
+            let gslot = goal.map_or(0, |g| g + 1);
+            let needed = region
+                .checked_add(1)
+                .and_then(|r| r.checked_mul(*goal_slots));
+            if let (Some(needed), Ok(id_u32)) = (needed, u32::try_from(node_id))
+                && gslot < *goal_slots
+                && needed <= MAX_DENSE_SLOTS
+                && id_u32 != EMPTY_NODE
+            {
+                if needed > slots.len() {
+                    if needed > slots.capacity() {
+                        let target_cap = slots
+                            .capacity()
+                            .saturating_mul(2)
+                            .max(needed)
+                            .min(MAX_DENSE_SLOTS);
+                        slots.reserve_exact(target_cap - slots.len());
+                    }
+                    slots.resize(needed, EMPTY_NODE);
+                }
+                let slot = region * *goal_slots + gslot;
+                if slots[slot] == EMPTY_NODE {
+                    slots[slot] = id_u32;
+                }
+                return;
+            }
+            self.spill_to_sparse();
+        }
+        if let Self::Sparse(map) = self {
+            map.entry((goal, region)).or_insert(node_id);
+        }
+    }
+}
+
 struct Graph<'a> {
     query: Query<'a>,
     regions: Vec<Region>,
-    obstacle_grid: SpatialGrid,
-    region_grid: SpatialGrid,
+    obstacle_grid: &'a ObstacleGrid,
+    region_grid: RegionGrid,
     nodes: Vec<Node>,
-    /// First node index registered for `(goal, region)` — preserves exact
-    /// `nodes.iter().position(...)` first-match semantics via `.or_insert`.
-    node_by_goal_region: BTreeMap<(Option<usize>, usize), usize>,
+    /// Lookup for the first node registered for `(goal, region)`, preserving
+    /// exact `nodes.iter().position(...)` first-match semantics.
+    node_by_goal_region: GoalRegionIndex,
     goal_nodes: Vec<usize>,
     start_nodes: Vec<usize>,
 }
@@ -149,7 +242,7 @@ impl Graph<'_> {
             fixed: self.query.fixed,
             regions: &self.regions,
             maximum: self.query.maximum,
-            obstacle_grid: Some(&self.obstacle_grid),
+            obstacle_grid: Some(self.obstacle_grid),
             region_grid: Some(&self.region_grid),
         }
     }
@@ -174,8 +267,7 @@ impl Graph<'_> {
         let id = self.nodes.len();
         if let Some(region) = node.region {
             self.node_by_goal_region
-                .entry((node.goal, region))
-                .or_insert(id);
+                .insert_if_vacant(node.goal, region, id);
         }
         self.nodes.push(node);
         id
@@ -259,11 +351,10 @@ impl Graph<'_> {
                         self.push_region(r)
                     };
                     let goal = self.nodes[id].goal;
-                    let node = match self.node_by_goal_region.get(&(goal, region)).copied() {
-                        Some(existing) => existing,
-                        None => {
-                            self.push_node(Node::new(goal, Some(region), self.regions[region].0[4]))
-                        }
+                    let node = if let Some(existing) = self.node_by_goal_region.get(goal, region) {
+                        existing
+                    } else {
+                        self.push_node(Node::new(goal, Some(region), self.regions[region].0[4]))
                     };
                     neighbors.push(node);
                     self.regions[region]
@@ -333,15 +424,25 @@ impl Graph<'_> {
 }
 
 /// Runs a search to its end or its step limit.
+#[cfg(test)]
 pub(crate) fn search(query: Query<'_>) -> Result<Found, Trap> {
-    let obstacle_grid = SpatialGrid::from_obstacles(query.dynamic, query.fixed);
+    let obstacle_grid = ObstacleGrid::from_obstacles(query.dynamic, query.fixed);
+    search_with_grid(query, &obstacle_grid)
+}
+
+/// Runs a search reusing a pre-built [`ObstacleGrid`] over `query.dynamic ++ query.fixed`.
+pub(crate) fn search_with_grid(
+    query: Query<'_>,
+    obstacle_grid: &ObstacleGrid,
+) -> Result<Found, Trap> {
+    let goal_count = query.goals.len();
     let mut graph = Graph {
         query,
         regions: vec![],
         obstacle_grid,
-        region_grid: SpatialGrid::new(),
+        region_grid: RegionGrid::new(),
         nodes: vec![],
-        node_by_goal_region: BTreeMap::new(),
+        node_by_goal_region: GoalRegionIndex::new(goal_count),
         goal_nodes: vec![],
         start_nodes: vec![],
     };
@@ -661,5 +762,43 @@ mod tests {
         assert_eq!(found.goal, Some(0));
         assert_eq!(found.points.first(), Some(&[20, 20]));
         assert_eq!(found.points.last(), Some(&[24, 20]));
+    }
+
+    #[test]
+    fn goal_region_index_caps_capacity_and_preserves_first_insert_across_spillover() {
+        // 48 goals -> 49 goal slots; growing up to the boundary must never
+        // allocate past MAX_DENSE_SLOTS, and spilling over must preserve
+        // first-insertion semantics for both pre-existing and post-spill keys.
+        let mut idx = GoalRegionIndex::new(48);
+        let max_regions = MAX_DENSE_SLOTS / 49;
+        idx.insert_if_vacant(None, 0, 10);
+        idx.insert_if_vacant(None, 0, 99); // duplicate must not overwrite
+        // Step through `max_regions - 2` before `max_regions - 1` so an uncapped
+        // doubling `Vec::resize` would overshoot `MAX_DENSE_SLOTS`.
+        idx.insert_if_vacant(Some(0), max_regions - 2, 15);
+        idx.insert_if_vacant(Some(47), max_regions - 1, 20);
+        idx.insert_if_vacant(Some(47), max_regions - 1, 88);
+        match &idx {
+            GoalRegionIndex::Dense { slots, .. } => {
+                assert!(
+                    slots.capacity() <= MAX_DENSE_SLOTS,
+                    "dense capacity {} exceeded MAX_DENSE_SLOTS ({MAX_DENSE_SLOTS})",
+                    slots.capacity()
+                );
+            }
+            GoalRegionIndex::Sparse(_) => panic!("expected dense storage at boundary"),
+        }
+        assert_eq!(idx.get(None, 0), Some(10));
+        assert_eq!(idx.get(Some(47), max_regions - 1), Some(20));
+
+        // Next region crosses MAX_DENSE_SLOTS -> spills cleanly to Sparse.
+        idx.insert_if_vacant(Some(3), max_regions, 30);
+        idx.insert_if_vacant(Some(3), max_regions, 77);
+        idx.insert_if_vacant(None, 0, 66);
+        assert!(matches!(idx, GoalRegionIndex::Sparse(_)));
+        assert_eq!(idx.get(None, 0), Some(10));
+        assert_eq!(idx.get(Some(47), max_regions - 1), Some(20));
+        assert_eq!(idx.get(Some(3), max_regions), Some(30));
+        assert_eq!(idx.get(Some(1), 1), None);
     }
 }

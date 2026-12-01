@@ -65,40 +65,61 @@ fn axis_cells(lo: i32, hi: i32) -> (usize, usize) {
     }
 }
 
-/// Coarse 4x4-tile spatial index storing ascending rectangle indices per cell.
+/// Static flat CSR coarse 4x4-tile spatial index storing ascending obstacle
+/// indices per cell in a single contiguous `Vec<u32>`.
 #[derive(Debug, Clone)]
-pub(crate) struct SpatialGrid {
-    cells: [Vec<u32>; GRID_CELLS],
+pub(crate) struct ObstacleGrid {
+    offsets: [usize; GRID_CELLS + 1],
+    entries: Vec<u32>,
 }
 
-impl SpatialGrid {
-    pub fn new() -> Self {
-        Self {
-            cells: std::array::from_fn(|_| Vec::new()),
-        }
-    }
-
+impl ObstacleGrid {
     pub fn from_obstacles(dynamic: &[Region], fixed: &[Region]) -> Self {
-        let mut grid = Self::new();
-        for (i, &rect) in dynamic.iter().chain(fixed).enumerate() {
-            grid.insert(i, rect);
-        }
-        grid
-    }
-
-    /// Inserts `index` into every cell touched by `rect`. Callers must insert
-    /// indices in strictly ascending order so every cell bucket stays sorted.
-    #[inline]
-    pub fn insert(&mut self, index: usize, rect: Region) {
-        let idx = index as u32;
-        let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
-        let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
-        for cy in y0..=y1 {
-            let row = cy * GRID_DIM;
-            for cx in x0..=x1 {
-                self.cells[row + cx].push(idx);
+        let mut counts = [0usize; GRID_CELLS];
+        let mut total = 0usize;
+        for &rect in dynamic.iter().chain(fixed) {
+            let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
+            let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
+            for cy in y0..=y1 {
+                let row = cy * GRID_DIM;
+                for cx in x0..=x1 {
+                    counts[row + cx] += 1;
+                    total += 1;
+                }
             }
         }
+        let mut offsets = [0usize; GRID_CELLS + 1];
+        let mut sum = 0usize;
+        for c in 0..GRID_CELLS {
+            offsets[c] = sum;
+            sum += counts[c];
+        }
+        offsets[GRID_CELLS] = sum;
+        let mut cursors = [0usize; GRID_CELLS];
+        cursors.copy_from_slice(&offsets[..GRID_CELLS]);
+        let mut entries = vec![0u32; total];
+        for (i, &rect) in dynamic.iter().chain(fixed).enumerate() {
+            let idx = u32::try_from(i).expect("obstacle count exceeds u32::MAX");
+            let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
+            let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
+            for cy in y0..=y1 {
+                let row = cy * GRID_DIM;
+                for cx in x0..=x1 {
+                    let cell = row + cx;
+                    let pos = cursors[cell];
+                    entries[pos] = idx;
+                    cursors[cell] = pos + 1;
+                }
+            }
+        }
+        Self { offsets, entries }
+    }
+
+    #[inline]
+    fn cell(&self, cell: usize) -> &[u32] {
+        let start = self.offsets[cell];
+        let end = self.offsets[cell + 1];
+        &self.entries[start..end]
     }
 
     /// Finds the exact same obstacle index as [`Space::obstacle`]: the smallest
@@ -117,7 +138,7 @@ impl SpatialGrid {
         let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
         if x0 == x1 && y0 == y1 {
             let mut last = None;
-            for &raw in &self.cells[y0 * GRID_DIM + x0] {
+            for &raw in self.cell(y0 * GRID_DIM + x0) {
                 let idx = raw as usize;
                 let other = get(idx);
                 if rect.overlaps(other) {
@@ -134,7 +155,7 @@ impl SpatialGrid {
         for cy in y0..=y1 {
             let row = cy * GRID_DIM;
             for cx in x0..=x1 {
-                for &raw in &self.cells[row + cx] {
+                for &raw in self.cell(row + cx) {
                     let idx = raw as usize;
                     if best_hard.is_some_and(|h| idx >= h) {
                         break;
@@ -156,6 +177,63 @@ impl SpatialGrid {
         }
         best_hard.or(best_soft)
     }
+}
+
+const EMPTY_LINK: u32 = u32::MAX;
+
+#[derive(Debug, Clone, Copy)]
+struct CellLink {
+    idx: u32,
+    next: u32,
+}
+
+/// Dynamic flat-pool coarse 4x4-tile spatial index storing ascending region
+/// indices per cell with a single `Vec` allocation (no per-cell `Vec`s).
+#[derive(Debug, Clone)]
+pub(crate) struct RegionGrid {
+    head: [u32; GRID_CELLS],
+    tail: [u32; GRID_CELLS],
+    entries: Vec<CellLink>,
+}
+
+impl RegionGrid {
+    pub fn new() -> Self {
+        Self {
+            head: [EMPTY_LINK; GRID_CELLS],
+            tail: [EMPTY_LINK; GRID_CELLS],
+            entries: Vec::with_capacity(128),
+        }
+    }
+
+    /// Inserts `index` into every cell touched by `rect`. Callers must insert
+    /// indices in strictly ascending order so every cell bucket stays sorted.
+    #[inline]
+    pub fn insert(&mut self, index: usize, rect: Region) {
+        let idx = u32::try_from(index).expect("region index exceeds u32::MAX");
+        let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
+        let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
+        for cy in y0..=y1 {
+            let row = cy * GRID_DIM;
+            for cx in x0..=x1 {
+                let cell = row + cx;
+                let pos = u32::try_from(self.entries.len())
+                    .ok()
+                    .filter(|&p| p != EMPTY_LINK)
+                    .expect("region grid link pool overflow");
+                self.entries.push(CellLink {
+                    idx,
+                    next: EMPTY_LINK,
+                });
+                let prev = self.tail[cell];
+                if prev == EMPTY_LINK {
+                    self.head[cell] = pos;
+                } else {
+                    self.entries[prev as usize].next = pos;
+                }
+                self.tail[cell] = pos;
+            }
+        }
+    }
 
     /// Returns whether `rect` overlaps any rectangle in `items`.
     pub fn any_overlap(&self, rect: Region, items: &[Region]) -> bool {
@@ -164,10 +242,13 @@ impl SpatialGrid {
         for cy in y0..=y1 {
             let row = cy * GRID_DIM;
             for cx in x0..=x1 {
-                for &raw in &self.cells[row + cx] {
-                    if rect.overlaps(items[raw as usize]) {
+                let mut cur = self.head[row + cx];
+                while cur != EMPTY_LINK {
+                    let link = self.entries[cur as usize];
+                    if rect.overlaps(items[link.idx as usize]) {
                         return true;
                     }
+                    cur = link.next;
                 }
             }
         }
@@ -179,11 +260,14 @@ impl SpatialGrid {
         let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
         let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
         if x0 == x1 && y0 == y1 {
-            for &raw in &self.cells[y0 * GRID_DIM + x0] {
-                let idx = raw as usize;
+            let mut cur = self.head[y0 * GRID_DIM + x0];
+            while cur != EMPTY_LINK {
+                let link = self.entries[cur as usize];
+                let idx = link.idx as usize;
                 if items[idx].overlaps(rect) {
                     return Some(idx);
                 }
+                cur = link.next;
             }
             return None;
         }
@@ -191,8 +275,10 @@ impl SpatialGrid {
         for cy in y0..=y1 {
             let row = cy * GRID_DIM;
             for cx in x0..=x1 {
-                for &raw in &self.cells[row + cx] {
-                    let idx = raw as usize;
+                let mut cur = self.head[row + cx];
+                while cur != EMPTY_LINK {
+                    let link = self.entries[cur as usize];
+                    let idx = link.idx as usize;
                     if best.is_some_and(|b| idx >= b) {
                         break;
                     }
@@ -200,6 +286,7 @@ impl SpatialGrid {
                         best = Some(idx);
                         break;
                     }
+                    cur = link.next;
                 }
             }
         }
@@ -219,9 +306,9 @@ pub(crate) struct Space<'a> {
     /// The largest width or height a rectangle may grow to, or `None`.
     pub maximum: Option<i32>,
     /// Optional spatial index over `dynamic ++ fixed`.
-    pub obstacle_grid: Option<&'a SpatialGrid>,
+    pub obstacle_grid: Option<&'a ObstacleGrid>,
     /// Optional spatial index over `regions`.
-    pub region_grid: Option<&'a SpatialGrid>,
+    pub region_grid: Option<&'a RegionGrid>,
 }
 
 impl Space<'_> {
@@ -367,7 +454,7 @@ mod tests {
     fn the_first_hard_overlap_wins_else_the_last_soft_one() {
         let dynamic = [Region([0, 0, 10, 10, 5]), Region([0, 0, 10, 10, 6])];
         let fixed = [Region([0, 0, 10, 10, HARD]), Region([0, 0, 10, 10, 7])];
-        let grid = SpatialGrid::from_obstacles(&dynamic, &fixed);
+        let grid = ObstacleGrid::from_obstacles(&dynamic, &fixed);
         let space = Space {
             dynamic: &dynamic,
             fixed: &fixed,
@@ -377,7 +464,7 @@ mod tests {
             region_grid: None,
         };
         assert_eq!(space.obstacle(Region([1, 1, 2, 2, 0])), Some(2));
-        let soft_grid = SpatialGrid::from_obstacles(&dynamic, &[]);
+        let soft_grid = ObstacleGrid::from_obstacles(&dynamic, &[]);
         let soft = Space {
             dynamic: &dynamic,
             fixed: &[],
@@ -410,8 +497,8 @@ mod tests {
             Region([30, 30, 90, 90, 0]),
             Region([960, 960, 1100, 1100, 0]),
         ];
-        let obs_grid = SpatialGrid::from_obstacles(&dynamic, &fixed);
-        let mut reg_grid = SpatialGrid::new();
+        let obs_grid = ObstacleGrid::from_obstacles(&dynamic, &fixed);
+        let mut reg_grid = RegionGrid::new();
         for (i, &r) in regions.iter().enumerate() {
             reg_grid.insert(i, r);
         }

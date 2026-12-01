@@ -23,24 +23,56 @@ pub struct Skinned {
 /// from [`rig::Pose::world`]), reusing `out`'s allocations.
 pub(crate) fn skin_into(part: &Part, world: &[Transform], out: &mut Skinned) {
     let mesh = &part.mesh;
-    let bone = |b: usize| world[part.bones[b]];
+    let n = mesh.vertices.len();
     out.positions.clear();
     out.normals.clear();
-    out.positions.reserve(mesh.vertices.len());
-    out.normals.reserve(mesh.vertices.len());
-    for v in &mesh.vertices {
-        let m = bone(v.bone);
-        out.positions.push(m.point(rig::position(v.position)));
-        out.normals.push(m.vector(rig::position(v.normal)));
+    out.positions.reserve(n);
+    out.normals.reserve(n);
+
+    // Hoist the active bone transform once per contiguous bone run and append
+    // via `TrustedLen` slice iterators so allocations are neither zero-filled
+    // nor bounds-checked per vertex, preserving exact `f32` operation order.
+    let mut start = 0usize;
+    while start < n {
+        let bone_idx = mesh.vertices[start].bone;
+        let mut end = start + 1;
+        while end < n && mesh.vertices[end].bone == bone_idx {
+            end += 1;
+        }
+        let m = world[part.bones[bone_idx]];
+        let verts = &mesh.vertices[start..end];
+        out.positions
+            .extend(verts.iter().map(|v| m.point(rig::position(v.position))));
+        out.normals
+            .extend(verts.iter().map(|v| m.vector(rig::position(v.normal))));
+        start = end;
     }
-    for b in &mesh.blends {
-        let m = bone(b.bone);
-        let p = m.point(rig::position(b.position));
-        let n = m.vector(rig::position(b.normal));
-        out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
-        out.normals[b.vertex] = out.normals[b.vertex].lerp(n, b.weight);
+
+    let nb = mesh.blends.len();
+    let mut bstart = 0usize;
+    while bstart < nb {
+        let bone_idx = mesh.blends[bstart].bone;
+        let mut bend = bstart + 1;
+        while bend < nb && mesh.blends[bend].bone == bone_idx {
+            bend += 1;
+        }
+        let m = world[part.bones[bone_idx]];
+        for b in &mesh.blends[bstart..bend] {
+            let p = m.point(rig::position(b.position));
+            let norm = m.vector(rig::position(b.normal));
+            out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
+            out.normals[b.vertex] = out.normals[b.vertex].lerp(norm, b.weight);
+        }
+        bstart = bend;
     }
-    for n in &mut out.normals {
+
+    let (norm_chunks, norm_rem) = out.normals.as_chunks_mut::<4>();
+    for nc in norm_chunks {
+        for n in nc.iter_mut() {
+            *n = n.normalize();
+        }
+    }
+    for n in norm_rem {
         *n = n.normalize();
     }
 }

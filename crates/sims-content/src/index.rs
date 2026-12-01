@@ -3,6 +3,7 @@ use crate::install::resolve;
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Error, Install, Mount, Result};
 use sims_formats::far;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -41,26 +42,43 @@ pub struct Resource {
 }
 
 impl Resource {
-    /// The resource's own file name: the member name for archive members.
-    pub fn name(&self) -> String {
+    /// Borrows [`Resource::name`] without allocating for archive members or
+    /// valid UTF-8 disk paths.
+    pub fn name_cow(&self) -> Cow<'_, str> {
         match &self.member {
-            Some(member) => member.name.clone(),
+            Some(member) => Cow::Borrowed(member.name.as_str()),
             None => self
                 .path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map(|n| n.to_string_lossy())
+                .unwrap_or(Cow::Borrowed("")),
+        }
+    }
+
+    /// The resource's own file name: the member name for archive members.
+    pub fn name(&self) -> String {
+        self.name_cow().into_owned()
+    }
+
+    /// Borrows [`Resource::file_name`] without allocating for archive members
+    /// or valid UTF-8 disk paths.
+    pub fn file_name_cow(&self) -> Cow<'_, str> {
+        match self.name_cow() {
+            Cow::Borrowed(name) => match name.rfind(['\\', '/']) {
+                Some(at) => Cow::Borrowed(&name[at + 1..]),
+                None => Cow::Borrowed(name),
+            },
+            Cow::Owned(name) => match name.rfind(['\\', '/']) {
+                Some(at) => Cow::Owned(name[at + 1..].to_owned()),
+                None => Cow::Owned(name),
+            },
         }
     }
 
     /// The last component of [`Resource::name`]: an archive member's name
     /// may hold directories, separated by `\\` or `/`.
     pub fn file_name(&self) -> String {
-        let name = self.name();
-        match name.rfind(['\\', '/']) {
-            Some(at) => name[at + 1..].to_owned(),
-            None => name,
-        }
+        self.file_name_cow().into_owned()
     }
 
     /// A readable location: the path relative to `root`, with `/member`
@@ -286,12 +304,50 @@ impl Index {
     /// matching index in [`Index::resources`], matching `index.named(name).next()`
     /// for unqualified file names in O(log N).
     pub fn first_by_file_name(&self) -> BTreeMap<String, usize> {
-        let mut map = BTreeMap::new();
+        self.first_by_file_name_matching(self.resources.len(), |_| true)
+    }
+
+    /// Same as [`Index::first_by_file_name`], restricted to `.iff` resources
+    /// (used by [`crate::Catalog`] where every `GLOB` lookup ends in `.iff`).
+    pub(crate) fn first_iff_by_file_name(&self) -> BTreeMap<String, usize> {
+        self.first_by_file_name_matching(self.resources.len() / 16, |name| {
+            let bytes = name.as_bytes();
+            bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iff")
+        })
+    }
+
+    fn first_by_file_name_matching(
+        &self,
+        expected: usize,
+        mut include: impl FnMut(&str) -> bool,
+    ) -> BTreeMap<String, usize> {
+        let mut arena = Vec::with_capacity(expected.saturating_mul(20));
+        let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(expected);
         for (i, resource) in self.resources.iter().enumerate() {
-            map.entry(resource.file_name().to_ascii_lowercase())
-                .or_insert(i);
+            let raw = resource.file_name_cow();
+            if !include(&raw) {
+                continue;
+            }
+            let start = arena.len();
+            arena.extend_from_slice(raw.as_bytes());
+            arena[start..].make_ascii_lowercase();
+            spans.push((start, arena.len(), i));
         }
-        map
+        spans.sort_unstable_by(|a, b| {
+            arena[a.0..a.1]
+                .cmp(&arena[b.0..b.1])
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        spans.dedup_by(|a, b| arena[a.0..a.1] == arena[b.0..b.1]);
+        spans
+            .into_iter()
+            .map(|(start, end, i)| {
+                let key = std::str::from_utf8(&arena[start..end])
+                    .expect("UTF-8 file name remains valid UTF-8 after ASCII lowercasing")
+                    .to_owned();
+                (key, i)
+            })
+            .collect()
     }
 
     /// The mount number a neighborhood's `Characters` directory takes when it is
@@ -467,9 +523,9 @@ impl Index {
         let qualified = name.contains(['\\', '/']);
         self.resources.iter().enumerate().filter(move |(_, r)| {
             if qualified {
-                r.name().eq_ignore_ascii_case(name)
+                r.name_cow().eq_ignore_ascii_case(name)
             } else {
-                r.file_name().eq_ignore_ascii_case(name)
+                r.file_name_cow().eq_ignore_ascii_case(name)
             }
         })
     }

@@ -17,10 +17,12 @@ impl Vec3 {
         Self { x, y, z }
     }
 
+    #[inline(always)]
     pub fn dot(self, o: Self) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
 
+    #[inline(always)]
     pub fn cross(self, o: Self) -> Self {
         Self::new(
             self.y * o.z - self.z * o.y,
@@ -29,11 +31,13 @@ impl Vec3 {
         )
     }
 
+    #[inline(always)]
     pub fn length(self) -> f32 {
         self.dot(self).sqrt()
     }
 
     /// The vector scaled to length 1, or zero for a zero vector.
+    #[inline(always)]
     pub fn normalize(self) -> Self {
         let l = self.length();
         if l > 0.0 {
@@ -43,6 +47,7 @@ impl Vec3 {
         }
     }
 
+    #[inline(always)]
     pub fn lerp(self, o: Self, t: f32) -> Self {
         self + (o - self) * t
     }
@@ -121,6 +126,7 @@ impl Quat {
         }
     }
 
+    #[inline(always)]
     pub fn rotate(self, v: Vec3) -> Vec3 {
         let u = Vec3::new(self.x, self.y, self.z);
         let t = u.cross(v) * 2.0;
@@ -169,10 +175,12 @@ impl Transform {
         translation: Vec3::ZERO,
     };
 
+    #[inline(always)]
     pub fn point(&self, p: Vec3) -> Vec3 {
         self.rotation.rotate(p) + self.translation
     }
 
+    #[inline(always)]
     pub fn vector(&self, v: Vec3) -> Vec3 {
         self.rotation.rotate(v)
     }

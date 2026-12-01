@@ -39,8 +39,8 @@
 //! lot_route/geometry.rs: `dynamic`). Every branch the Goth house's first
 //! route does not take fails.
 
-use super::regions::{HARD, Region};
-use super::search::{Query, search};
+use super::regions::{HARD, ObstacleGrid, Region};
+use super::search::{Query, search_with_grid};
 use crate::fault::{Fault, Trap};
 use crate::interpreter::Interpreter;
 use crate::placement::capture;
@@ -410,8 +410,9 @@ impl Interpreter<'_> {
             free_cost,
             steps,
         };
+        let obstacle_grid = ObstacleGrid::from_obstacles(&dynamic, &fixed);
         if tiles > 256 && bounded {
-            let first = search(query(None)).map_err(fail)?;
+            let first = search_with_grid(query(None), &obstacle_grid).map_err(fail)?;
             if first.points.is_empty() {
                 // 0x482abc to 0x482af5: no way; the context's result is 3,
                 // and nothing else is chosen.
@@ -419,7 +420,8 @@ impl Interpreter<'_> {
                 return Ok(false);
             }
         }
-        let found = search(query(bounded.then_some(128))).map_err(fail)?;
+        let found =
+            search_with_grid(query(bounded.then_some(128)), &obstacle_grid).map_err(fail)?;
         let Some(goal) = found.goal else {
             // 0x482b35: no goal reached, so no path. The chosen candidate
             // is forgotten (0x481745), and with no path the context's

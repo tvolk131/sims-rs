@@ -23,6 +23,7 @@ use sims_core::F32;
 use sims_formats::avatar::Skeleton;
 
 /// A position from a file, in the drawing frame.
+#[inline(always)]
 pub fn position(v: [f32; 3]) -> Vec3 {
     Vec3::new(v[0], v[1], v[2])
 }

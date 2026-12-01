@@ -756,23 +756,111 @@ pub fn appearance_names(assets: &Assets) -> impl Iterator<Item = &str> {
     appearance_index(assets).keys().map(String::as_str)
 }
 
-/// Where each appearance is loaded from, built on first use.
+/// Where each appearance is loaded from, built on first use using a
+/// scan-scoped [`sims_content::ArchivePool`] and parallel worker threads while
+/// preserving exact deterministic [`load_order`] precedence (first-seen wins).
 fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content::Resource)> {
     assets.appearances(|| {
-        let mut files = Vec::new();
-        for file in assets.names().filter(|n| is_catalog(n)) {
-            for resource in assets.sources(file) {
-                files.push((file.to_owned(), assets.folder(resource), resource.clone()));
-            }
-        }
-        index(load_order(files).into_iter().map(|(file, resource)| {
-            let catalog = resource
-                .read()
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| parse_catalog(&file, &bytes));
-            ((file, resource), catalog)
-        }))
+        let workers = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, 8);
+        build_appearance_index(assets, workers)
     })
+}
+
+fn build_appearance_index(
+    assets: &Assets,
+    max_workers: usize,
+) -> BTreeMap<String, (String, sims_content::Resource)> {
+    let mut files = Vec::new();
+    for file in assets.names().filter(|n| is_catalog(n)) {
+        for resource in assets.sources(file) {
+            files.push((file.to_owned(), assets.folder(resource), resource.clone()));
+        }
+    }
+    let ordered = load_order(files);
+    let pool = sims_content::ArchivePool::new();
+    let decode_one = |(file, resource): &(String, sims_content::Resource)| -> Vec<String> {
+        // Binary catalogs whose first 8 bytes are all zero hold 0 skeletons
+        // and 0 appearances (typically pure-animation `.cmx.bcf` files), so
+        // they contribute no entries to the appearance index. Small archive
+        // members (<= 512 B, covering nearly all appearance `.cmx.bcf` files)
+        // are read in one `pread` to avoid a second syscall.
+        let bytes = if file.ends_with(".bcf") {
+            if resource.member.as_ref().is_some_and(|m| m.size <= 512) {
+                let Ok(bytes) = resource.read_with(&pool) else {
+                    return Vec::new();
+                };
+                if bytes.len() < 8 || bytes[..8] == [0; 8] {
+                    return Vec::new();
+                }
+                bytes
+            } else {
+                let Ok(head) = resource.read_head_with(&pool, 8) else {
+                    return Vec::new();
+                };
+                if head.len() < 8 || head == [0; 8] {
+                    return Vec::new();
+                }
+                let Ok(bytes) = resource.read_with(&pool) else {
+                    return Vec::new();
+                };
+                bytes
+            }
+        } else {
+            let Ok(bytes) = resource.read_with(&pool) else {
+                return Vec::new();
+            };
+            bytes
+        };
+        let Ok(catalog) = parse_catalog(file, &bytes) else {
+            return Vec::new();
+        };
+        catalog
+            .appearances
+            .into_iter()
+            .map(|a| a.name.to_ascii_lowercase())
+            .collect()
+    };
+    let workers = if ordered.len() <= 1 {
+        1
+    } else {
+        max_workers.clamp(1, 8).min(ordered.len())
+    };
+    let names_per_file: Vec<Vec<String>> = if workers <= 1 {
+        ordered.iter().map(decode_one).collect()
+    } else {
+        let chunk_size = ordered.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = ordered
+                .chunks(chunk_size)
+                .map(|chunk| scope.spawn(move || chunk.iter().map(decode_one).collect::<Vec<_>>()))
+                .collect();
+            let mut out = Vec::with_capacity(ordered.len());
+            for handle in handles {
+                out.extend(handle.join().expect("appearance index worker panicked"));
+            }
+            out
+        })
+    };
+    merge_appearance_names(ordered.into_iter().zip(names_per_file))
+}
+
+/// Keeps the first location in `entries` that defines each lowercase
+/// appearance name.
+fn merge_appearance_names<T, I>(entries: impl IntoIterator<Item = (T, I)>) -> BTreeMap<String, T>
+where
+    T: Clone,
+    I: IntoIterator<Item = String>,
+{
+    let mut map = BTreeMap::new();
+    for (location, names) in entries {
+        for name in names {
+            map.entry(name).or_insert_with(|| location.clone());
+        }
+    }
+    map
 }
 
 /// Whether the file `name` (lowercase) is an appearance catalog: a text or
@@ -800,20 +888,22 @@ fn load_order<T>(mut files: Vec<(String, String, T)>) -> Vec<(String, T)> {
 /// For each appearance name (lowercase), the first catalog in `catalogs`
 /// that holds it. A catalog that could not be read is skipped, as the
 /// original goes on after a file it cannot read.
+#[cfg(test)]
 fn index<T>(catalogs: impl IntoIterator<Item = (T, Result<Catalog, String>)>) -> BTreeMap<String, T>
 where
     T: Clone,
 {
-    let mut index = BTreeMap::new();
-    for (location, catalog) in catalogs {
-        let Ok(catalog) = catalog else { continue };
-        for appearance in catalog.appearances {
-            index
-                .entry(appearance.name.to_ascii_lowercase())
-                .or_insert_with(|| location.clone());
-        }
-    }
-    index
+    merge_appearance_names(catalogs.into_iter().map(|(location, catalog)| {
+        let names = match catalog {
+            Ok(catalog) => catalog
+                .appearances
+                .into_iter()
+                .map(|a| a.name.to_ascii_lowercase())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        (location, names)
+    }))
 }
 
 /// The catalog `bytes` hold: binary for a `.bcf` file name, text
@@ -1555,6 +1645,116 @@ mod tests {
                 pair("head_a", "HEAD-HEAD=htex"),
                 pair("attached_prop", "PROP=ptex"),
             ]
+        );
+    }
+
+    fn synthetic_far(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = b"FAR!byAZ".to_vec();
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // manifest offset placeholder
+        let mut offsets = Vec::with_capacity(entries.len());
+        for &(_, data) in entries {
+            offsets.push(out.len() as u32);
+            out.extend_from_slice(data);
+        }
+        let manifest_off = out.len() as u32;
+        out[12..16].copy_from_slice(&manifest_off.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        for (&(name, data), off) in entries.iter().zip(offsets) {
+            let len = data.len() as u32;
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn parallel_appearance_index_preserves_load_order_and_skips_empty_bcf() {
+        let dir = ScratchInstall::new("parallel_appearance_index");
+        // Put the winning definition of `shared_suit` at index 0 in `load_order`
+        // (worker 0 under a 2-worker split) and a competing definition inside a
+        // FAR archive in `GameData/People1` (near the end, worker 1).
+        dir.write(
+            "GameData/Skins/a_early.cmx",
+            &synthetic_cmx(&[("Shared_Suit", &[("ROOT", "mesh_from_skins")])]),
+        );
+        for i in 0..16 {
+            let file = format!("GameData/Skins/cat_{i:02}.cmx");
+            let unique = format!("suit_{i:02}");
+            let mesh = format!("mesh_skins_{i:02}");
+            dir.write(&file, &synthetic_cmx(&[(&unique, &[("ROOT", &mesh)])]));
+        }
+        // Same catalog file name in two folders: earlier folder wins and later
+        // copy is dropped by `load_order`.
+        dir.write(
+            "GameData/Skins/dup_file.cmx",
+            &synthetic_cmx(&[("dup_win", &[("ROOT", "mesh_dup_win")])]),
+        );
+        // FAR-backed catalogs in GameData/People1 (second worker batch):
+        // - `z_late.cmx` competes for `shared_suit` and defines `people1_only`
+        // - `dup_file.cmx` is dropped because `GameData/Skins/dup_file.cmx` won
+        // - `far_anim_only.cmx.bcf` has all-zero header (0 skeletons, 0 appearances)
+        let late_cmx = synthetic_cmx(&[
+            ("shared_suit", &[("ROOT", "mesh_from_people1")]),
+            ("people1_only", &[("ROOT", "mesh_people1_only")]),
+        ]);
+        let dropped_cmx = synthetic_cmx(&[("dup_dropped", &[("ROOT", "mesh_dup_dropped")])]);
+        let anim_only_bcf = [0u8; 32];
+        dir.write(
+            "GameData/People1/people1.far",
+            &synthetic_far(&[
+                ("z_late.cmx", &late_cmx),
+                ("dup_file.cmx", &dropped_cmx),
+                ("far_anim_only.cmx.bcf", &anim_only_bcf),
+            ]),
+        );
+        // Loose all-zero/short `.cmx.bcf` and corrupt `.cmx` must be skipped cleanly.
+        dir.write("GameData/Skins/anim_only.cmx.bcf", &[0u8; 32]);
+        dir.write("GameData/Skins/short.cmx.bcf", &[0u8; 4]);
+        dir.write("GameData/Skins/broken.cmx", b"not a valid cmx catalog");
+
+        let assets = Assets::scan(&dir.0).unwrap();
+
+        // Force 2 workers so `a_early.cmx` (first half) and `z_late.cmx`
+        // (second half, FAR-backed) are guaranteed to run on different workers.
+        let seq = build_appearance_index(&assets, 1);
+        let par2 = build_appearance_index(&assets, 2);
+        assert_eq!(
+            par2.keys().collect::<Vec<_>>(),
+            seq.keys().collect::<Vec<_>>()
+        );
+        for (k, (file_par, res_par)) in &par2 {
+            let (file_seq, res_seq) = &seq[k];
+            assert_eq!(file_par, file_seq, "mismatch on appearance {k}");
+            assert_eq!(res_par.path, res_seq.path, "path mismatch on {k}");
+        }
+        assert_eq!(par2["shared_suit"].0, "a_early.cmx");
+        assert_eq!(par2["people1_only"].0, "z_late.cmx");
+        assert!(par2["people1_only"].1.member.is_some());
+
+        let names: Vec<&str> = appearance_names(&assets).collect();
+        for i in 0..16 {
+            let expected = format!("suit_{i:02}");
+            assert!(
+                names.contains(&expected.as_str()),
+                "missing {expected} in {names:?}"
+            );
+        }
+        assert!(names.contains(&"shared_suit"));
+        assert!(names.contains(&"people1_only"));
+        assert!(names.contains(&"dup_win"));
+        assert!(!names.contains(&"dup_dropped"));
+
+        assert_eq!(
+            load_appearance(&assets, "shared_suit").unwrap().bindings[0].mesh,
+            "mesh_from_skins"
+        );
+        assert_eq!(
+            load_appearance(&assets, "people1_only").unwrap().bindings[0].mesh,
+            "mesh_people1_only"
         );
     }
 }
