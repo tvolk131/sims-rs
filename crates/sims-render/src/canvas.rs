@@ -342,10 +342,11 @@ pub struct Canvas {
     /// pass wrote `depth`, `None` on normal frames for zero overhead).
     /// Optional shadow depth buffer seeded from static `lot_depth` while
     /// tracking depth-writing moving 2D sprites for full-view censoring
-    /// (`0x4a94ab` -> `0x4aa1d7` -> `0x4a8e6c` -> `0x4ac301`). Tests against
-    /// static-lot + moving-2D depth independently of 3D mesh depth so sprites
-    /// ordered `mesh < sprite <= censor_plane < static_lot` still protect
-    /// their pixels from the mosaic just like 1.91's `[0x6f0c20]`.
+    /// (`0x4a94ab` -> `0x4aa1d7` -> `0x4a8e6c` -> `0x4ac301`). Updated only
+    /// when a moving 2D sprite or SPR2 headline actually wins the main depth
+    /// test (`d <= canvas.depth[i] + slack`), so visible 3D Sim pixels in
+    /// front of a sprite (`mesh < sprite <= censor_plane`) remain at
+    /// `lot_depth` and are always mosaicked.
     censor_depth: Option<Vec<u16>>,
     /// The ID the pixels drawn now take ([`Canvas::set_id`]), or [`ID_NONE`].
     pen: u16,
@@ -1333,14 +1334,14 @@ impl Canvas {
                     let Some(d) = depth(px as i32, sy, byte) else {
                         continue;
                     };
+                    if d > i32::from(dst_depth[offset]).saturating_add(slack) {
+                        continue;
+                    }
                     let d_clamped = clamp_depth(d);
                     if let Some(cd) = dst_censor.as_deref_mut()
                         && d <= i32::from(cd[offset]).saturating_add(slack)
                     {
                         cd[offset] = d_clamped;
-                    }
-                    if d > i32::from(dst_depth[offset]).saturating_add(slack) {
-                        continue;
                     }
                     let rgb = color(ix, iy, [rgba[si], rgba[si + 1], rgba[si + 2]]);
                     dst_depth[offset] = d_clamped;
@@ -1369,10 +1370,10 @@ impl Canvas {
                         continue;
                     };
                     let target = py * width + px;
-                    self.note_censor_depth(target, d, slack);
                     if d > i32::from(self.depth[target]).saturating_add(slack) {
                         continue;
                     }
+                    self.note_censor_depth(target, d, slack);
                     let rgb = color(ix, iy, [rgba[si], rgba[si + 1], rgba[si + 2]]);
                     let pixel = &mut self.color[target];
                     self.depth[target] = clamp_depth(d);
@@ -2794,13 +2795,13 @@ impl CanvasBand<'_> {
                                 SpriteDepth::Flat(d) => {
                                     let d_clamped = clamp_depth(d);
                                     for i in 0..len {
+                                        if d > i32::from(dd[i]).saturating_add(slack) {
+                                            continue;
+                                        }
                                         if let Some(c) = cd.as_deref_mut()
                                             && d <= i32::from(c[i]).saturating_add(slack)
                                         {
                                             c[i] = d_clamped;
-                                        }
-                                        if d > i32::from(dd[i]).saturating_add(slack) {
-                                            continue;
                                         }
                                         dd[i] = d_clamped;
                                         di[i] = pen;
@@ -2833,14 +2834,14 @@ impl CanvasBand<'_> {
                                             let Some(d) = depth_table.sprite(anchor, byte) else {
                                                 continue;
                                             };
+                                            if d > i32::from(dd[i]).saturating_add(slack) {
+                                                continue;
+                                            }
                                             let d_clamped = clamp_depth(d);
                                             if let Some(c) = cd.as_deref_mut()
                                                 && d <= i32::from(c[i]).saturating_add(slack)
                                             {
                                                 c[i] = d_clamped;
-                                            }
-                                            if d > i32::from(dd[i]).saturating_add(slack) {
-                                                continue;
                                             }
                                             dd[i] = d_clamped;
                                             di[i] = pen;
@@ -2860,14 +2861,14 @@ impl CanvasBand<'_> {
                                         ) else {
                                             continue;
                                         };
+                                        if d > i32::from(dd[i]).saturating_add(slack) {
+                                            continue;
+                                        }
                                         let d_clamped = clamp_depth(d);
                                         if let Some(c) = cd.as_deref_mut()
                                             && d <= i32::from(c[i]).saturating_add(slack)
                                         {
                                             c[i] = d_clamped;
-                                        }
-                                        if d > i32::from(dd[i]).saturating_add(slack) {
-                                            continue;
                                         }
                                         dd[i] = d_clamped;
                                         di[i] = pen;
@@ -2889,14 +2890,14 @@ impl CanvasBand<'_> {
                                     ) else {
                                         continue;
                                     };
+                                    if d > i32::from(dd[i]).saturating_add(slack) {
+                                        continue;
+                                    }
                                     let d_clamped = clamp_depth(d);
                                     if let Some(c) = cd.as_deref_mut()
                                         && d <= i32::from(c[i]).saturating_add(slack)
                                     {
                                         c[i] = d_clamped;
-                                    }
-                                    if d > i32::from(dd[i]).saturating_add(slack) {
-                                        continue;
                                     }
                                     let px = src_px[i];
                                     dd[i] = d_clamped;
@@ -2927,14 +2928,14 @@ impl CanvasBand<'_> {
                             ) else {
                                 continue;
                             };
+                            if d > i32::from(dd[i]).saturating_add(slack) {
+                                continue;
+                            }
                             let d_clamped = clamp_depth(d);
                             if let Some(c) = cd.as_deref_mut()
                                 && d <= i32::from(c[i]).saturating_add(slack)
                             {
                                 c[i] = d_clamped;
-                            }
-                            if d > i32::from(dd[i]).saturating_add(slack) {
-                                continue;
                             }
                             let rgb = match light_rows {
                                 None => [px[0], px[1], px[2]],
@@ -2990,14 +2991,14 @@ impl CanvasBand<'_> {
                         ) else {
                             continue;
                         };
+                        if d > i32::from(dd[i]).saturating_add(slack) {
+                            continue;
+                        }
                         let d_clamped = clamp_depth(d);
                         if let Some(c) = cd.as_deref_mut()
                             && d <= i32::from(c[i]).saturating_add(slack)
                         {
                             c[i] = d_clamped;
-                        }
-                        if d > i32::from(dd[i]).saturating_add(slack) {
-                            continue;
                         }
                         let rgb = match light_rows {
                             None => [px[0], px[1], px[2]],
@@ -3123,14 +3124,14 @@ impl CanvasBand<'_> {
                     let Some(d) = depth(px_start + i as i32, sy, byte) else {
                         continue;
                     };
+                    if d > i32::from(dd[i]).saturating_add(slack) {
+                        continue;
+                    }
                     let d_clamped = clamp_depth(d);
                     if let Some(c) = cd.as_deref_mut()
                         && d <= i32::from(c[i]).saturating_add(slack)
                     {
                         c[i] = d_clamped;
-                    }
-                    if d > i32::from(dd[i]).saturating_add(slack) {
-                        continue;
                     }
                     let rgb = map([px[0], px[1], px[2]]);
                     dd[i] = d_clamped;

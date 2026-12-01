@@ -501,11 +501,12 @@ impl Game {
             // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
             // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
             // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
-            // while depth-writing moving 2D sprites do (testing against static
-            // lot + moving 2D depth independently of 3D mesh depth, unlike
+            // while winning depth-writing moving 2D sprites do (unlike
             // color-only kind-7 headline pictures and legacy color-only
             // sprites), seed a shadow censor depth buffer from `lot_depth`
-            // only when a Sim is censored.
+            // only when a Sim is censored; updating it only when a moving
+            // sprite wins the main depth test guarantees visible 3D Sim pixels
+            // (`mesh < sprite <= censor_plane`) are never left uncensored.
             let will_censor = !self.open_pack_mode && self.people.has_censored();
             if will_censor {
                 self.canvas.begin_censor_depth_tracking(lot_depth);

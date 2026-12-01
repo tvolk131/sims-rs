@@ -5530,7 +5530,7 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
 }
 
 #[test]
-fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_sprites() {
+fn full_view_censor_depth_shadow_mosaics_visible_sim_pixels_and_preserves_foreground_sprites() {
     use sims_render::{Camera, Canvas, Censored, Walls, Zoom, pack_rgb, unpack_rgb};
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -5569,10 +5569,11 @@ fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_spr
     let bg_depth = far_lot - 5;
 
     let idx_untouched = cy * w + 32; // untouched 3D person pixel
-    let idx_fg_closer = cy * w + 33; // moving sprite in front of censor plane
-    let idx_behind_mesh_fg = cy * w + 34; // mesh < sprite <= censor_plane < static_lot
+    let idx_fg_closer = cy * w + 33; // winning moving sprite in front of censor plane
+    let idx_behind_mesh_fg = cy * w + 34; // mesh < sprite <= censor_plane < static_lot (Sim pixel stays visible!)
     let idx_color_only = cy * w + 35; // kind-7 color-only draw over 3D person
     let idx_bg_sprite = cy * w + 36; // moving sprite behind censor plane
+    let idx_fg_equal = cy * w + 37; // winning equal-depth identical-color foreground sprite
 
     let person_px = pack_rgb([10, 20, 30]);
     let fg_closer_px = pack_rgb([240, 20, 20]);
@@ -5581,17 +5582,14 @@ fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_spr
 
     let mut canvas = Canvas::new(w, h, [10, 20, 30]);
     canvas.depth.fill(far_lot);
-    // Simulate 3D person mesh depth on untouched, behind-mesh-sprite, and color-only pixels.
+    // Simulate 3D person mesh depth on untouched, behind-mesh-sprite, equal-depth, and color-only pixels.
     canvas.depth[idx_untouched] = mesh_depth;
     canvas.depth[idx_behind_mesh_fg] = mesh_depth;
     canvas.depth[idx_color_only] = mesh_depth;
+    canvas.depth[idx_fg_equal] = fg_depth;
     canvas.color[idx_color_only] = color_only_px; // color-only draw: no censor depth write
 
     canvas.begin_censor_depth_tracking(&lot_depth);
-    // Simulate moving 2D sprite depth-writing blits via Canvas::blit_with_depth:
-    // - foreground sprite at (33, cy) with depth `fg_depth`
-    // - sprite behind 3D mesh (depth `behind_mesh_fg > mesh_depth`, still `<= censor_plane`) at (34, cy)
-    // - background sprite at (36, cy) with depth `bg_depth`
     let dot = |rgb: [u8; 3]| sims_render::Image {
         width: 1,
         height: 1,
@@ -5607,6 +5605,9 @@ fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_spr
     canvas.draw(&dot([20, 20, 240]), [36, cy as i32], false, |_, _, _| {
         i32::from(bg_depth)
     });
+    canvas.draw(&dot([10, 20, 30]), [37, cy as i32], false, |_, _, _| {
+        i32::from(fg_depth)
+    });
 
     let shadow_depth = canvas.take_censor_depth().expect("censor depth");
     assert_eq!(
@@ -5619,15 +5620,19 @@ fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_spr
     );
     assert_eq!(
         shadow_depth[idx_fg_closer], fg_depth,
-        "foreground moving sprite must update shadow censor depth"
+        "winning foreground moving sprite must update shadow censor depth"
     );
     assert_eq!(
-        shadow_depth[idx_behind_mesh_fg], behind_mesh_fg,
-        "moving sprite ordered mesh < sprite <= censor_plane < static_lot must still record its depth in shadow censor depth"
+        shadow_depth[idx_fg_equal], fg_depth,
+        "winning equal-depth identical-color foreground sprite must update shadow censor depth"
+    );
+    assert_eq!(
+        shadow_depth[idx_behind_mesh_fg], far_lot,
+        "occluded sprite ordered mesh < sprite <= censor_plane must leave shadow censor depth at static lot so the visible Sim pixel is mosaicked"
     );
     assert_eq!(
         canvas.color[idx_behind_mesh_fg], person_px,
-        "3D mesh color in front of behind-mesh sprite must stay intact on main canvas"
+        "3D mesh color in front of behind-mesh sprite must stay intact on main canvas before censoring"
     );
     assert_eq!(
         shadow_depth[idx_bg_sprite], bg_depth,
@@ -5658,9 +5663,14 @@ fn full_view_censor_depth_shadow_preserves_foreground_and_behind_mesh_moving_spr
         "strictly-closer foreground moving sprite must remain unmosaicked"
     );
     assert_eq!(
+        unpack_rgb(canvas.color[idx_fg_equal]),
+        unpack_rgb(person_px),
+        "winning equal-depth identical-color foreground sprite must remain unmosaicked"
+    );
+    assert_ne!(
         unpack_rgb(canvas.color[idx_behind_mesh_fg]),
         unpack_rgb(person_px),
-        "pixel covered by sprite ordered mesh < sprite <= censor_plane must remain unmosaicked"
+        "visible Sim pixel in front of an occluded sprite must be mosaicked, never left uncensored"
     );
     assert_ne!(
         unpack_rgb(canvas.color[idx_color_only]),

@@ -1228,7 +1228,6 @@ fn blit_headline_sprite(
                 let pixel_depth = d.clamp(0, crate::depth::EMPTY) as u16;
                 let cx = at_x + px;
                 let idx = dst_row + cx as usize;
-                canvas.note_censor_depth(idx, d, 0);
                 if pixel_depth <= canvas.depth[idx] {
                     let src_rgb = [img.rgba[off], img.rgba[off + 1], img.rgba[off + 2]];
                     canvas.color[idx] = if alpha == 255 {
@@ -1237,6 +1236,7 @@ fn blit_headline_sprite(
                         crate::canvas::blend565_packed(table, src_rgb, canvas.color[idx], alpha)
                     };
                     canvas.depth[idx] = pixel_depth;
+                    canvas.note_censor_depth(idx, d, 0);
                     record(cx, cy);
                 }
             }
@@ -1256,7 +1256,6 @@ fn blit_headline_sprite(
                 }
                 let cx = at_x + px;
                 let idx = dst_row + cx as usize;
-                canvas.note_censor_depth(idx, row_depth_i32, 0);
                 if row_depth <= canvas.depth[idx] {
                     canvas.color[idx] = crate::canvas::pack_rgb([
                         img.rgba[off],
@@ -1264,6 +1263,7 @@ fn blit_headline_sprite(
                         img.rgba[off + 2],
                     ]);
                     canvas.depth[idx] = row_depth;
+                    canvas.note_censor_depth(idx, row_depth_i32, 0);
                     record(cx, cy);
                 }
             }
@@ -5187,7 +5187,18 @@ impl<'a> Painter<'a> {
                     .definition_ref(guid)
                     .map_or((false, false), |d| (d.animated, d.has_graphics()))
             });
-            moving.extend(self.highlights.moving.iter().copied());
+            for &id in &self.highlights.moving {
+                if let Some(obj) = self.world.objects.get(&id)
+                    && obj.person.is_none()
+                    && !in_slot(&self.world.objects, obj)
+                    && self
+                        .assets
+                        .definition_ref(obj.guid)
+                        .is_some_and(|d| d.has_graphics())
+                {
+                    moving.insert(id);
+                }
+            }
             let places = TilePlaces::new(&self.world.objects);
             object_order(&mut list, &self.world.objects, |item| {
                 let key = draw_key(
@@ -10043,8 +10054,10 @@ mod tests {
             "color-only kind-7 headline picture must not modify censor_depth"
         );
 
-        // 2. Depth-writing SPR2 headline sprite updates `censor_depth` even
-        //    when occluded in `canvas.depth` by a closer 3D mesh (`mesh < sprite < far_lot`).
+        // 2. Depth-writing SPR2 headline sprite updates `censor_depth` when it
+        //    wins the depth test (including exact equal depth + identical color),
+        //    while leaving `censor_depth` untouched when occluded behind a closer
+        //    3D person mesh (so visible Sim pixels stay mosaicked).
         let spr = crate::assets::HeadlineSprite {
             image: crate::canvas::Image {
                 width: 4,
@@ -10056,6 +10069,29 @@ mod tests {
         };
         let mut spr_canvas = Canvas::new(96, 96, [10, 20, 30]);
         spr_canvas.depth.fill(5); // closer 3D person mesh in front of sprite
+        spr_canvas.begin_censor_depth_tracking(&lot_depth);
+        let mut d_occluded = None;
+        blit_headline_sprite(
+            &spr,
+            48,
+            48,
+            96,
+            96,
+            &depth,
+            anchor,
+            &mut spr_canvas,
+            &mut d_occluded,
+        );
+        let occluded_spr_cd = spr_canvas.take_censor_depth().expect("censor depth");
+        assert!(
+            occluded_spr_cd.iter().all(|&d| d == far_lot),
+            "SPR2 headline occluded behind a closer 3D mesh must not exclude that Sim pixel from censoring"
+        );
+        let expected_spr_d = depth
+            .sprite(anchor, 10)
+            .expect("sprite depth")
+            .clamp(0, crate::depth::EMPTY) as u16;
+        spr_canvas.depth.fill(expected_spr_d); // exact equal depth + identical color
         spr_canvas.begin_censor_depth_tracking(&lot_depth);
         let mut d2 = None;
         blit_headline_sprite(
@@ -10069,19 +10105,17 @@ mod tests {
             &mut spr_canvas,
             &mut d2,
         );
+        assert!(d2.is_some());
         let spr_cd = spr_canvas.take_censor_depth().expect("censor depth");
-        let expected_spr_d = depth
-            .sprite(anchor, 10)
-            .expect("sprite depth")
-            .clamp(0, crate::depth::EMPTY) as u16;
         assert!(
             spr_cd.contains(&expected_spr_d),
-            "SPR2 headline behind 3D mesh must still record its sprite depth in censor_depth"
+            "winning equal-depth identical-color SPR2 headline write must update censor_depth"
         );
 
-        // 3. Depth-writing object sprite updates `censor_depth` even when
-        //    occluded by a closer 3D mesh (preserving 3D mesh color on canvas),
-        //    while a `legacy_no_depth` sprite leaves `censor_depth` untouched.
+        // 3. Depth-writing object sprite leaves `censor_depth` untouched when
+        //    occluded by a closer 3D mesh, updates `censor_depth` on a winning
+        //    equal-depth identical-color write, and `legacy_no_depth` never
+        //    modifies `censor_depth`.
         const GUID_DEPTH: u32 = 0x3344_0020;
         const GUID_COLOR_ONLY: u32 = 0x3344_0021;
         let mut world = World::empty();
@@ -10100,7 +10134,7 @@ mod tests {
                 image: crate::canvas::Image {
                     width: 4,
                     height: 4,
-                    rgba: [200, 40, 40, 255].repeat(16),
+                    rgba: [10, 20, 30, 255].repeat(16),
                     depth: Some(vec![10; 16]),
                 },
                 sprite: 1,
@@ -10147,14 +10181,45 @@ mod tests {
             &NO_HIGHLIGHTS,
             &mut obj_canvas,
         );
-        let obj_cd = obj_canvas.take_censor_depth().expect("censor depth");
+        let occluded_obj_cd = obj_canvas.take_censor_depth().expect("censor depth");
         assert!(
-            obj_cd.iter().any(|&d| d < far_lot),
-            "depth-writing sprite behind 3D mesh must still update censor_depth against static lot"
+            occluded_obj_cd.iter().all(|&d| d == far_lot),
+            "object sprite occluded behind a closer 3D mesh must leave censor_depth at static lot so Sim stays mosaicked"
         );
         assert!(
             obj_canvas.color.iter().all(|&c| c == mesh_rgb),
             "3D mesh color in front of sprite must remain untouched on the main canvas"
+        );
+
+        // Winning equal-depth identical-color draw updates `censor_depth`.
+        obj_canvas.depth.fill(far_lot);
+        draw_set(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            RenderOptions::default(),
+            &BTreeMap::new(),
+            BTreeSet::from([1]),
+            &NO_HIGHLIGHTS,
+            &mut obj_canvas,
+        );
+        obj_canvas.begin_censor_depth_tracking(&lot_depth);
+        draw_set(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            RenderOptions::default(),
+            &BTreeMap::new(),
+            BTreeSet::from([1]),
+            &NO_HIGHLIGHTS,
+            &mut obj_canvas,
+        );
+        let obj_cd = obj_canvas.take_censor_depth().expect("censor depth");
+        assert!(
+            obj_cd.iter().any(|&d| d < far_lot),
+            "winning equal-depth identical-color object sprite write must update censor_depth"
         );
 
         // Drawing color-only `2` leaves `censor_depth` untouched.
@@ -10308,6 +10373,7 @@ mod tests {
         const GUID_PREVIEW: u32 = 0x5566_0005;
         const GUID_NO_GFX_ANIM: u32 = 0x5566_0006;
         const GUID_NO_GFX_HOLDER: u32 = 0x5566_0007;
+        const GUID_CURSOR: u32 = 0x5566_0008;
 
         let mut world = World::empty();
         let pos = [5 * 16 + 8, 5 * 16 + 8, 1];
@@ -10335,10 +10401,23 @@ mod tests {
         world.objects.insert(4, child);
         // 5: transiently moving unheld root with graphics
         world.objects.insert(5, object(5, GUID_TRANSIENT, pos, &[]));
-        // 6: Buy Mode cursor; 7: multipart held lead; 8: multipart sibling of 7
-        // (even if animated + transiently moving, ALL parts stay in Pass::Lot!)
-        world.objects.insert(6, object(6, GUID_PREVIEW, pos, &[]));
-        let mut held_lead = object(7, GUID_PREVIEW, pos, &[]);
+        // 6 + 16: two-part Buy Mode cursor; 7: multipart held lead; 8: off-lot
+        // multipart sibling of 7 (even if animated + transiently moving, ALL
+        // parts stay in Pass::Lot and draw at their cursor overrides with the
+        // red blocked preview tint!).
+        let mut cursor_lead = object(6, GUID_CURSOR, pos, &[]);
+        cursor_lead.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
+            parent: 0,
+            group: [0; 3],
+            offset: [0, 0, 0],
+        }));
+        let mut cursor_sibling = object(16, GUID_CURSOR, [pos[0] + 16, pos[1], 1], &[]);
+        cursor_sibling.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
+            parent: 6,
+            group: [0; 3],
+            offset: [1, 0, 0],
+        }));
+        let mut held_lead = object(7, GUID_PREVIEW, [-16, -16, 1], &[]);
         held_lead.multipart = Some(Box::new(sims_formats::saved_objects::Multipart {
             parent: 0,
             group: [0; 3],
@@ -10350,6 +10429,8 @@ mod tests {
             group: [0; 3],
             offset: [1, 0, 0],
         }));
+        world.objects.insert(6, cursor_lead);
+        world.objects.insert(16, cursor_sibling);
         world.objects.insert(7, held_lead);
         world.objects.insert(8, held_sibling);
         // 9: zero-graphics animated root -> excluded by `0x457588`
@@ -10413,11 +10494,13 @@ mod tests {
             GUID_PREVIEW,
             GUID_NO_GFX_ANIM,
             GUID_NO_GFX_HOLDER,
+            GUID_CURSOR,
         ] {
             assets.insert_test_object(guid, 100, 0, Zoom::Near, Vec::new());
         }
         assets.set_test_object_animated(GUID_ANIM, true);
         assets.set_test_object_animated(GUID_PREVIEW, true);
+        assets.set_test_object_animated(GUID_CURSOR, true);
         assets.set_test_object_animated(GUID_NO_GFX_ANIM, true);
         assets.set_test_object_graphics(GUID_NO_GFX_ANIM, 0, 0);
         assets.set_test_object_graphics(GUID_NO_GFX_HOLDER, 0, 0);
@@ -10440,8 +10523,11 @@ mod tests {
             "transiently moving unheld root with graphics defers to moving pass"
         );
         assert!(
-            !deferred.contains(&6) && !deferred.contains(&7) && !deferred.contains(&8),
-            "Buy Mode preview cursor, lead, and multipart siblings must stay in Pass::Lot"
+            !deferred.contains(&6)
+                && !deferred.contains(&16)
+                && !deferred.contains(&7)
+                && !deferred.contains(&8),
+            "Buy Mode preview cursor parts, held lead, and multipart siblings must stay in Pass::Lot"
         );
         assert!(
             !deferred.contains(&9),
@@ -10458,6 +10544,76 @@ mod tests {
         assert!(
             !deferred.contains(&13) && !deferred.contains(&14),
             "in-slot transient ID must not promote an unrelated static holder"
+        );
+
+        // Render Pass::Lot excluding `deferred` and verify off-lot multipart
+        // held sibling `8` renders at cursor sibling `16`'s on-lot position
+        // with the red blocked preview tint (`0x42242f`).
+        let lot = flat_lot(0);
+        let base_cam = Camera {
+            zoom: Zoom::Near,
+            rotation: 0,
+            level: 1,
+            origin: [0, 0],
+            walls: Walls::Up,
+            focus: crate::cutaway::Focus::default(),
+        };
+        let dir = view_direction(0, &base_cam);
+        assets.insert_test_object(
+            GUID_PREVIEW,
+            100,
+            dir,
+            Zoom::Near,
+            vec![crate::assets::Part {
+                image: crate::canvas::Image {
+                    width: 8,
+                    height: 8,
+                    rgba: [200, 200, 200, 255].repeat(64),
+                    depth: Some(vec![10; 64]),
+                },
+                sprite: 1,
+                offset: [0, 0],
+                flip: false,
+                luminous: true,
+                legacy_no_depth: false,
+                object: [0.0; 3],
+            }],
+        );
+        assets.set_test_object_animated(GUID_PREVIEW, true);
+        let p_sib = base_cam.project_fine(base_cam.rotate_fine([pos[0] + 16, pos[1]]), 1, 0);
+        let camera = Camera {
+            origin: [64 - p_sib[0], 64 - p_sib[1]],
+            ..base_cam
+        };
+        let mut cache = crate::LotCache::default();
+        let mut canvas = Canvas::new(128, 128, [0, 0, 0]);
+        cache.draw_static_lot_with_preview_options_highlights_and_dirty(
+            &world,
+            &lot,
+            &mut assets,
+            &camera,
+            (128, 128),
+            Some((6, 7)),
+            RenderOptions::default(),
+            &highlights,
+            deferred,
+            None,
+            &mut canvas,
+        );
+        let sib_rect = canvas
+            .drawn(8)
+            .expect("off-lot multipart preview sibling 8 must draw in Pass::Lot");
+        let cx = ((sib_rect[0] + sib_rect[2]) / 2) as usize;
+        let cy = ((sib_rect[1] + sib_rect[3]) / 2) as usize;
+        assert_eq!(
+            canvas.id_at(cx as i32, cy as i32),
+            Some(8),
+            "rendered preview pixel must belong to multipart sibling 8"
+        );
+        let [r, g, b] = crate::canvas::unpack_rgb(canvas.color[cy * 128 + cx]);
+        assert!(
+            r > g && r > b,
+            "multipart preview sibling 8 must keep blocked red tint, got rgb=({r},{g},{b})"
         );
     }
 
