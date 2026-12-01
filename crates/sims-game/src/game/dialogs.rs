@@ -1,6 +1,7 @@
 //! Options, dialogs and their text entry, edge scrolling and the mode buttons' hover.
 
 use super::*;
+use sims_ui::edit_bio::Key as BioKey;
 
 impl Game {
     /// The Options panel's current state (active tab, graphics, sound, and play settings).
@@ -162,12 +163,20 @@ impl Game {
     /// into a multiline field (Lot Description on the edit-mode Save Card,
     /// `0x50db98..0x50dba0`, `0x5f28b6..0x5f28f9`) instead of submitting.
     pub fn dialog_enter_is_newline(&self) -> bool {
-        !self.ui_modal_in_front() && self.hud.is_multiline_entry()
+        self.edit_bio_dialog.is_some()
+            || (!self.ui_modal_in_front() && self.hud.is_multiline_entry())
     }
 
     /// Handles a native modal confirmation key (`Enter`, `Escape`, or localized
     /// Yes/No from `STR# 161`, `0x5e5b3b..0x5e5bfd`, `0x6d7530`).
     pub fn dialog_confirm_key(&mut self, key: DialogKey) -> Outcome {
+        if self.edit_bio_dialog.is_some() {
+            return match key {
+                DialogKey::Escape => self.close_edit_bio(),
+                DialogKey::Enter if self.type_dialog_char('\n') => Outcome::redraw(),
+                _ => Outcome::default(),
+            };
+        }
         if self.help_dialog().is_some() {
             return match key {
                 DialogKey::Enter | DialogKey::Escape => self.close_help(),
@@ -280,6 +289,9 @@ impl Game {
     /// Whether a `cTSWinTextEdit2` mouse-drag text selection is currently captured
     /// (`[esi + 0x157]` at `0x5f27a6..0x5f2887`).
     pub fn dragging_dialog_entry(&self) -> bool {
+        if let Some((_, editor)) = &self.edit_bio_dialog {
+            return editor.dragging_entry();
+        }
         self.hud.dragging_dialog_entry()
     }
 
@@ -287,6 +299,9 @@ impl Game {
     /// coordinates (including out-of-window coordinates while captured,
     /// `0x5f27ae..0x5f2887`).
     pub fn drag_dialog_entry(&mut self, point: [i32; 2]) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_hover(Some(point));
+        }
         self.hud.drag_dialog_entry(point)
     }
 
@@ -318,7 +333,8 @@ impl Game {
 
     /// Whether the active modal dialog has an editable `cTSWinTextEdit2` field.
     pub fn has_dialog_entry(&self) -> bool {
-        !self.ui_modal_in_front() && self.hud.active_dialog_entry().is_some()
+        self.edit_bio_dialog.is_some()
+            || (!self.ui_modal_in_front() && self.hud.active_dialog_entry().is_some())
     }
 
     /// Whether a Game-drawn modal (phone book, book, shop picker, special
@@ -339,6 +355,9 @@ impl Game {
     /// The text currently in the active modal dialog's `cTSWinTextEdit2` field,
     /// if any.
     pub fn dialog_entry(&self) -> Option<&str> {
+        if let Some((_, editor)) = &self.edit_bio_dialog {
+            return Some(editor.text());
+        }
         self.hud.active_dialog_entry()
     }
 
@@ -385,16 +404,25 @@ impl Game {
 
     /// Types `ch` into the active modal dialog's `cTSWinTextEdit2` input field.
     pub fn type_dialog_char(&mut self, ch: char) -> bool {
+        if let Some((_, editor)) = &mut self.edit_bio_dialog {
+            return editor.insert(ch);
+        }
         !self.ui_modal_in_front() && self.hud.type_dialog_char(ch)
     }
 
     /// Deletes the character before the caret in the active dialog's input field.
     pub fn dialog_backspace(&mut self) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Backspace, false);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_backspace()
     }
 
     /// Deletes the character at the caret in the active dialog's input field.
     pub fn dialog_delete(&mut self) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Delete, false);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_delete()
     }
 
@@ -402,57 +430,99 @@ impl Game {
     /// word with `word` (Ctrl, `0x5f3188`), extending the selection with
     /// `extend` (Shift, `0x5f2ec7`).
     pub fn dialog_move_left(&mut self, word: bool, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Horizontal { right: false, word }, extend);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_move_left(word, extend)
     }
 
     /// Moves the active dialog's text-entry caret one character (or word)
     /// right.
     pub fn dialog_move_right(&mut self, word: bool, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Horizontal { right: true, word }, extend);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_move_right(word, extend)
     }
 
     /// Moves the active dialog's text-entry caret one visual row up (multiline
     /// fields, `0x5f29f2..0x5f2a90`).
     pub fn dialog_move_up(&mut self, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(
+                BioKey::Vertical {
+                    down: false,
+                    page: false,
+                },
+                extend,
+            );
+        }
         !self.ui_modal_in_front() && self.hud.dialog_move_up(extend)
     }
 
     /// Moves the active dialog's text-entry caret one visual row down (multiline
     /// fields, `0x5f2a90..0x5f2b40`).
     pub fn dialog_move_down(&mut self, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(
+                BioKey::Vertical {
+                    down: true,
+                    page: false,
+                },
+                extend,
+            );
+        }
         !self.ui_modal_in_front() && self.hud.dialog_move_down(extend)
     }
 
     /// Moves the active dialog's text-entry caret to the start of the current
     /// line (or field, `0x5f2c13`), or of the whole text with `whole` (Ctrl).
     pub fn dialog_home(&mut self, whole: bool, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Edge { end: false, whole }, extend);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_home(whole, extend)
     }
 
     /// Moves the active dialog's text-entry caret to the end of the line, or
     /// of the whole text with `whole` (Ctrl).
     pub fn dialog_end(&mut self, whole: bool, extend: bool) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Edge { end: true, whole }, extend);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_end(whole, extend)
     }
 
     /// Toggles the active dialog's text field between inserting and
     /// overwriting (Insert, `0x5f29d8`).
     pub fn dialog_toggle_overwrite(&mut self) -> bool {
+        if self.edit_bio_dialog.is_some() {
+            return self.edit_bio_key(BioKey::Overwrite, false);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_toggle_overwrite()
     }
 
     /// Pastes into the active dialog's text field (`0x5f473f`): `text`, or
     /// the system clipboard when `None`.
     pub fn dialog_paste(&mut self, text: Option<&str>) -> bool {
-        if self.ui_modal_in_front() || !self.has_dialog_entry() {
+        if !self.has_dialog_entry() {
             return false;
         }
-        match text {
-            Some(text) => self.hud.dialog_paste(text),
-            None => self
-                .clipboard_text()
-                .is_some_and(|t| self.hud.dialog_paste(&t)),
+        let owned;
+        let text = match text {
+            Some(text) => text,
+            None => {
+                owned = self.clipboard_text();
+                let Some(text) = owned.as_deref() else {
+                    return false;
+                };
+                text
+            }
+        };
+        if let Some((_, editor)) = &mut self.edit_bio_dialog {
+            return editor.paste(text);
         }
+        self.hud.dialog_paste(text)
     }
 
     /// Keeps the dialog clipboard inside this game, leaving the system's
@@ -518,30 +588,40 @@ impl Game {
     /// Copies the active dialog's selected text to the system clipboard
     /// (`0x5f4699`), returning it.
     pub fn dialog_copy(&mut self) -> Option<String> {
-        if self.ui_modal_in_front() {
-            return None;
-        }
-        let text = self.hud.dialog_selected_text()?;
+        let text = self.active_dialog_selection()?;
         self.copy_to_clipboard(&text).then_some(text)
     }
 
     /// Cuts the active dialog's selected text to the system clipboard
     /// (`0x5f4724`), returning it.
     pub fn dialog_cut(&mut self) -> Option<String> {
-        if self.ui_modal_in_front() {
-            return None;
-        }
         // Only text that reached the clipboard leaves the field.
-        let text = self.hud.dialog_selected_text()?;
+        let text = self.active_dialog_selection()?;
         if !self.copy_to_clipboard(&text) {
             return None;
         }
+        if let Some((_, editor)) = &mut self.edit_bio_dialog {
+            return editor.cut();
+        }
         self.hud.dialog_cut()
+    }
+
+    fn active_dialog_selection(&self) -> Option<String> {
+        if let Some((_, editor)) = &self.edit_bio_dialog {
+            return editor.selected_text();
+        }
+        if self.ui_modal_in_front() {
+            return None;
+        }
+        self.hud.dialog_selected_text()
     }
 
     /// Selects the word under a double-click at `point` in the active
     /// dialog's text field (`0x5f2c21`).
     pub fn dialog_double_click(&mut self, point: [i32; 2]) -> bool {
+        if let Some((_, editor)) = &mut self.edit_bio_dialog {
+            return editor.double_click(point, self.view.size);
+        }
         !self.ui_modal_in_front() && self.hud.dialog_double_click(point)
     }
 

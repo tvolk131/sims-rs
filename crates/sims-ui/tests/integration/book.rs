@@ -5,7 +5,7 @@ use sims_content::ui_graphics::UiGraphics;
 use sims_ui::art::Art;
 use sims_ui::book::{
     BookBadge, BookCommand, BookEntry, BookPage, BookStrings, ReferenceBookDialog,
-    ReferenceBookSnapshot, load_art, load_credits_pages, load_magic_book_entries,
+    ReferenceBookSnapshot, load_art, load_magic_book_entries,
 };
 use sims_ui::frame::{Frame, Rect};
 
@@ -254,7 +254,4 @@ fn reference_book_renders_across_viewports_and_live_install() {
             .count()
             > 200_000
     );
-
-    let credits = load_credits_pages(&install, 1).expect("load credits pages");
-    assert!(credits.len() >= 5, "expected multi-page credits catalog");
 }

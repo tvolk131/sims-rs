@@ -11,6 +11,11 @@ impl NeighborhoodShell {
             // The shell's notice (also the one over the Photo Album on a
             // lot) is centred on the window.
             self.relayout_dialog();
+            // The Credits screen fills the map window (`0x552f62..0x552f84`),
+            // so it follows the size at once.
+            if let Some(credits) = &mut self.credits {
+                credits.resize(size, self.save_manager_art.font(sims_ui::credits::FONT));
+            }
         }
         if let ActiveScreen::Lot(session) = &mut self.screen {
             return session.game.resize(size) || changed;
@@ -50,6 +55,10 @@ impl NeighborhoodShell {
         } else {
             self.dialog_fade_was_animating = false;
         }
+        if self.credits.is_some() {
+            self.advance_credits();
+            redraw = true;
+        }
         match &mut self.screen {
             ActiveScreen::Loading(_) => {
                 let ms = (delta_us / 1_000).max(u64::from(delta_us > 0));
@@ -79,7 +88,7 @@ impl NeighborhoodShell {
                     || self.travel_dialog_state.is_some()
                     || self.coop_lobby.is_open()
                     || self.import_picker.is_open()
-                    || self.credits_dialog.is_open();
+                    || self.credits.is_some();
                 if !modal_open
                     && let (Some(lot_id), Some(since_us)) =
                         (self.hovered_lot_id, self.hovered_lot_since_us)
@@ -144,6 +153,9 @@ impl NeighborhoodShell {
         if self.autosave_worker.has_pending_or_unread() {
             consider(25_000);
         }
+        if self.credits.is_some() {
+            consider(sims_ui::credits::FRAME_MS * 1_000);
+        }
         if can_draw {
             if let Some(us) = self.album_dialog.next_blink_us() {
                 consider(us);
@@ -171,7 +183,7 @@ impl NeighborhoodShell {
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open();
+            || self.credits.is_some();
         match &self.screen {
             ActiveScreen::Loading(_) => {
                 if can_draw {
@@ -469,15 +481,9 @@ impl NeighborhoodShell {
                             &self.save_manager_art,
                         );
                     }
-                    if self.credits_dialog.is_open()
-                        && let Some(snapshot) = &self.credits_snapshot
-                    {
-                        self.credits_dialog.draw(
-                            &mut frame,
-                            snapshot,
-                            &self.book_strings,
-                            &self.save_manager_art,
-                        );
+                    if let Some(credits) = &self.credits {
+                        // The screen covers the whole map window.
+                        credits.draw(&mut frame, &self.save_manager_art);
                     }
                     self.canvas.color = frame.into_packed();
                 } else {
@@ -492,7 +498,7 @@ impl NeighborhoodShell {
                     && !self.save_manager.is_open()
                     && !self.coop_lobby.is_open()
                     && !self.import_picker.is_open()
-                    && !self.credits_dialog.is_open()
+                    && self.credits.is_none()
                     && opts.active_filter.is_none()
                     && !opts.show_occupancy_markers;
                 let cur_key = steady_eligible.then(|| NeighborhoodSteadyKey {

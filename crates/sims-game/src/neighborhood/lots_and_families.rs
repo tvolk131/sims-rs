@@ -132,6 +132,8 @@ impl NeighborhoodShell {
             .sync(&self.family_bin_entries, sims_ui::family_bin::VISIBLE_ROWS);
         self.dialog = None;
         self.note = None;
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::FamilyBin;
         self.audio_queue
             .push(Input::MusicMode(MusicMode::FamilyBin));
@@ -182,6 +184,8 @@ impl NeighborhoodShell {
         let caf = CafSession::open(&self.install_root, &self.install, &ui)?;
         self.dialog = None;
         self.note = None;
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::CreateFamily(Box::new(caf));
         self.audio_queue
             .push(Input::MusicMode(MusicMode::FamilyBin));
@@ -339,6 +343,8 @@ impl NeighborhoodShell {
         game.resize(self.size);
         let initial_days_played = game.lot().world().globals.get(28).copied().unwrap_or(0);
         let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: self.neighborhood_id.clone(),

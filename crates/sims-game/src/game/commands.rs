@@ -114,6 +114,8 @@ impl Game {
             dialog.close();
         }
         self.budget_dialog = None;
+        self.edit_bio_dialog = None;
+        self.pending_bio_edit = None;
         self.forget_event_icon();
         self.pending_travel_lot = None;
         self.ui_animating_prev = false;

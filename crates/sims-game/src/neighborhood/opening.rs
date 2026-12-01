@@ -225,7 +225,6 @@ impl NeighborhoodShell {
             hovered_lot: None,
         };
         let import_picker_strings = ShopStrings::load(&install, US_ENGLISH).unwrap_or_default();
-        let book_strings = BookStrings::load(&install, US_ENGLISH).unwrap_or_default();
         let travel_state = TravelState::default();
 
         let vols = [
@@ -348,9 +347,7 @@ impl NeighborhoodShell {
             import_picker_strings,
             import_caf_ctx: None,
             import_rng_seed: 1,
-            credits_dialog: ReferenceBookDialog::new(),
-            credits_snapshot: None,
-            book_strings,
+            credits: None,
             note: startup_note,
             audio_queue,
             prev_nb_steady_key: None,

@@ -1080,6 +1080,32 @@ impl Lot {
             .map(|origin| origin.revision)
     }
 
+    /// The version a character-file edit must compare against for this lot.
+    pub fn neighborhood_version_in(
+        &self,
+        store: &sims_sim::neighborhood_store::NeighborhoodStore,
+        neighborhood_id: &str,
+    ) -> Option<(u128, u64)> {
+        let origin = self.neighborhood_origin.as_ref()?;
+        (origin.store_id == store.store_id() && origin.neighborhood_id == neighborhood_id)
+            .then_some((origin.instance_id, origin.revision))
+    }
+
+    /// Follows a checked character-file commit for this lot's current origin.
+    pub fn follow_character_file_commit(
+        &mut self,
+        store: &sims_sim::neighborhood_store::NeighborhoodStore,
+        neighborhood_id: &str,
+        before: (u128, u64),
+        after: (u128, u64),
+    ) {
+        if self.neighborhood_version_in(store, neighborhood_id) == Some(before)
+            && let Some(origin) = self.neighborhood_origin.as_mut()
+        {
+            (origin.instance_id, origin.revision) = after;
+        }
+    }
+
     /// Loads the house file `house` (inside a neighborhood's `Houses`
     /// directory) from the install at `root`. `answers` answers, in order,
     /// the dialogs that offer a choice; a dialog with one button takes

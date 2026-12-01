@@ -72,6 +72,8 @@ impl NeighborhoodShell {
         progress: f32,
     ) {
         self.start_load_audio();
+        // The Credits screen lives over the map only.
+        self.drop_credits_modal();
         self.screen = ActiveScreen::Loading(LoadingState {
             kind,
             progress,
@@ -481,7 +483,7 @@ impl NeighborhoodShell {
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open()
+            || self.credits.is_some()
         {
             return true;
         }
@@ -507,26 +509,19 @@ impl NeighborhoodShell {
         self.nbhd_state.has_importable_family
     }
 
-    /// Whether the Neighborhood Credits/About reference modal is currently open.
+    /// Whether the Credits screen is running.
     pub fn credits_open(&self) -> bool {
-        self.credits_dialog.is_open()
+        self.credits.is_some()
     }
 
-    /// Active [`ReferenceBookDialog`] for the Credits/About modal.
-    pub fn credits_dialog(&self) -> &ReferenceBookDialog {
-        &self.credits_dialog
+    /// The running Credits screen, if any.
+    pub fn credits(&self) -> Option<&sims_ui::credits::CreditsRoll> {
+        self.credits.as_ref()
     }
 
-    /// Active [`ReferenceBookSnapshot`] for the Credits/About modal, if open.
-    pub fn credits_snapshot(&self) -> Option<&ReferenceBookSnapshot> {
-        self.credits_snapshot.as_ref()
-    }
-
-    /// Whether any paginated reference book modal (Neighborhood Credits or
-    /// in-lot Spellbook / Cookbook) is currently open.
+    /// Whether an in-lot Spellbook or Cookbook is open.
     pub fn book_open(&self) -> bool {
-        self.credits_dialog.is_open()
-            || matches!(&self.screen, ActiveScreen::Lot(s) if s.game.book_open())
+        matches!(&self.screen, ActiveScreen::Lot(s) if s.game.book_open())
     }
 
     /// Whether the active lot is presenting a graphical destination map picker
@@ -588,7 +583,7 @@ impl NeighborhoodShell {
             || self.travel_dialog_state.is_some()
             || self.coop_lobby.is_open()
             || self.import_picker.is_open()
-            || self.credits_dialog.is_open()
+            || self.credits.is_some()
         {
             return true;
         }
