@@ -484,6 +484,12 @@ impl Animations {
         Ok(bits)
     }
 
+    fn invalidate_caches(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.strides_cache = Arc::new(Mutex::new(BTreeMap::new()));
+        self.samples_cache = Arc::new(Mutex::new(BTreeMap::new()));
+    }
+
     /// Adds a clip, defined by `file`. For tests.
     pub fn insert(&mut self, file: &str, clip: Clip) {
         let name = clip.name.clone();
@@ -493,14 +499,14 @@ impl Animations {
             .or_default()
             .insert(file.to_owned(), Arc::new(clip));
         self.refresh_resolved_clip(&name);
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// Notes a sample file, by its name without the extension. For tests.
     pub fn insert_samples(&mut self, skill: &str) {
         self.samples.entry(skill.to_ascii_lowercase()).or_default();
         self.rebuild_resolved();
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// Adds a sample file's content, by its name without the extension.
@@ -511,7 +517,7 @@ impl Animations {
             .or_default()
             .insert(bytes);
         self.rebuild_resolved();
-        self.revision = self.revision.wrapping_add(1);
+        self.invalidate_caches();
     }
 
     /// The positions and rotations of `clip`, from its sample file.

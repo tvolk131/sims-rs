@@ -304,14 +304,50 @@ impl Index {
     /// matching index in [`Index::resources`], matching `index.named(name).next()`
     /// for unqualified file names in O(log N).
     pub fn first_by_file_name(&self) -> BTreeMap<String, usize> {
-        let mut entries: Vec<(String, usize)> = Vec::with_capacity(self.resources.len());
+        self.first_by_file_name_matching(self.resources.len(), |_| true)
+    }
+
+    /// Same as [`Index::first_by_file_name`], restricted to `.iff` resources
+    /// (used by [`crate::Catalog`] where every `GLOB` lookup ends in `.iff`).
+    pub(crate) fn first_iff_by_file_name(&self) -> BTreeMap<String, usize> {
+        self.first_by_file_name_matching(self.resources.len() / 16, |name| {
+            let bytes = name.as_bytes();
+            bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iff")
+        })
+    }
+
+    fn first_by_file_name_matching(
+        &self,
+        expected: usize,
+        mut include: impl FnMut(&str) -> bool,
+    ) -> BTreeMap<String, usize> {
+        let mut arena = Vec::with_capacity(expected.saturating_mul(20));
+        let mut spans: Vec<(usize, usize, usize)> = Vec::with_capacity(expected);
         for (i, resource) in self.resources.iter().enumerate() {
             let raw = resource.file_name_cow();
-            entries.push((raw.to_ascii_lowercase(), i));
+            if !include(&raw) {
+                continue;
+            }
+            let start = arena.len();
+            arena.extend_from_slice(raw.as_bytes());
+            arena[start..].make_ascii_lowercase();
+            spans.push((start, arena.len(), i));
         }
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-        entries.dedup_by(|a, b| a.0 == b.0);
-        entries.into_iter().collect()
+        spans.sort_unstable_by(|a, b| {
+            arena[a.0..a.1]
+                .cmp(&arena[b.0..b.1])
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        spans.dedup_by(|a, b| arena[a.0..a.1] == arena[b.0..b.1]);
+        spans
+            .into_iter()
+            .map(|(start, end, i)| {
+                let key = std::str::from_utf8(&arena[start..end])
+                    .expect("UTF-8 file name remains valid UTF-8 after ASCII lowercasing")
+                    .to_owned();
+                (key, i)
+            })
+            .collect()
     }
 
     /// The mount number a neighborhood's `Characters` directory takes when it is

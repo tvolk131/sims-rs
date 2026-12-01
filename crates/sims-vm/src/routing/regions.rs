@@ -69,13 +69,13 @@ fn axis_cells(lo: i32, hi: i32) -> (usize, usize) {
 /// indices per cell in a single contiguous `Vec<u32>`.
 #[derive(Debug, Clone)]
 pub(crate) struct ObstacleGrid {
-    offsets: [u32; GRID_CELLS + 1],
+    offsets: [usize; GRID_CELLS + 1],
     entries: Vec<u32>,
 }
 
 impl ObstacleGrid {
     pub fn from_obstacles(dynamic: &[Region], fixed: &[Region]) -> Self {
-        let mut counts = [0u32; GRID_CELLS];
+        let mut counts = [0usize; GRID_CELLS];
         let mut total = 0usize;
         for &rect in dynamic.iter().chain(fixed) {
             let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
@@ -88,27 +88,27 @@ impl ObstacleGrid {
                 }
             }
         }
-        let mut offsets = [0u32; GRID_CELLS + 1];
-        let mut sum = 0u32;
+        let mut offsets = [0usize; GRID_CELLS + 1];
+        let mut sum = 0usize;
         for c in 0..GRID_CELLS {
             offsets[c] = sum;
             sum += counts[c];
         }
         offsets[GRID_CELLS] = sum;
-        let mut cursors = [0u32; GRID_CELLS];
+        let mut cursors = [0usize; GRID_CELLS];
         cursors.copy_from_slice(&offsets[..GRID_CELLS]);
         let mut entries = vec![0u32; total];
         for (i, &rect) in dynamic.iter().chain(fixed).enumerate() {
-            let idx = i as u32;
+            let idx = u32::try_from(i).expect("obstacle count exceeds u32::MAX");
             let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
             let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
             for cy in y0..=y1 {
                 let row = cy * GRID_DIM;
                 for cx in x0..=x1 {
                     let cell = row + cx;
-                    let pos = cursors[cell] as usize;
+                    let pos = cursors[cell];
                     entries[pos] = idx;
-                    cursors[cell] = (pos + 1) as u32;
+                    cursors[cell] = pos + 1;
                 }
             }
         }
@@ -117,8 +117,8 @@ impl ObstacleGrid {
 
     #[inline]
     fn cell(&self, cell: usize) -> &[u32] {
-        let start = self.offsets[cell] as usize;
-        let end = self.offsets[cell + 1] as usize;
+        let start = self.offsets[cell];
+        let end = self.offsets[cell + 1];
         &self.entries[start..end]
     }
 
@@ -209,14 +209,17 @@ impl RegionGrid {
     /// indices in strictly ascending order so every cell bucket stays sorted.
     #[inline]
     pub fn insert(&mut self, index: usize, rect: Region) {
-        let idx = index as u32;
+        let idx = u32::try_from(index).expect("region index exceeds u32::MAX");
         let (x0, x1) = axis_cells(rect.0[0], rect.0[2]);
         let (y0, y1) = axis_cells(rect.0[1], rect.0[3]);
         for cy in y0..=y1 {
             let row = cy * GRID_DIM;
             for cx in x0..=x1 {
                 let cell = row + cx;
-                let pos = self.entries.len() as u32;
+                let pos = u32::try_from(self.entries.len())
+                    .ok()
+                    .filter(|&p| p != EMPTY_LINK)
+                    .expect("region grid link pool overflow");
                 self.entries.push(CellLink {
                     idx,
                     next: EMPTY_LINK,

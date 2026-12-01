@@ -659,26 +659,27 @@ impl Target for sims_render::Canvas {
     }
 
     #[inline(always)]
-    fn passes_at(&self, row: usize, x: u32, _y: u32, z: f32) -> bool {
+    fn passes_at(&self, row: usize, x: u32, y: u32, z: f32) -> bool {
         let xu = x as usize;
         xu < self.width
+            && (y as usize) < self.height
             && self
                 .depth
-                .get(row + xu)
+                .get(row.saturating_add(xu))
                 .is_some_and(|&cur| (z as i32) <= i32::from(cur))
     }
 
     #[inline(always)]
-    fn write_passed_at(&mut self, row: usize, x: u32, _y: u32, z: f32, texel: [u8; 4], shade: f32) {
+    fn write_passed_at(&mut self, row: usize, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
         let xu = x as usize;
-        if xu >= self.width {
+        if xu >= self.width || (y as usize) >= self.height {
             return;
         }
         let [r, g, b, a] = texel;
         // Rust's saturating `f32 as u8` matches `.clamp(0.0, 255.0) as u8` bit-for-bit
         // across all finite, infinite, and NaN inputs without extra clamp instructions.
         self.put_passed_at(
-            row + xu,
+            row.saturating_add(xu),
             [
                 (f32::from(r) * shade + 0.5) as u8,
                 (f32::from(g) * shade + 0.5) as u8,
@@ -694,18 +695,18 @@ impl Target for sims_render::Canvas {
         &mut self,
         row: usize,
         x: u32,
-        _y: u32,
+        y: u32,
         z: f32,
         texel: [u8; 4],
         shade: [f32; 3],
     ) {
         let xu = x as usize;
-        if xu >= self.width {
+        if xu >= self.width || (y as usize) >= self.height {
             return;
         }
         let [r, g, b, a] = texel;
         self.put_passed_at(
-            row + xu,
+            row.saturating_add(xu),
             [
                 (f32::from(r) * shade[0] + 0.5) as u8,
                 (f32::from(g) * shade[1] + 0.5) as u8,
@@ -819,25 +820,26 @@ impl Target for TrackedLotCanvas<'_> {
     }
 
     #[inline(always)]
-    fn passes_at(&self, row: usize, x: u32, _y: u32, z: f32) -> bool {
+    fn passes_at(&self, row: usize, x: u32, y: u32, z: f32) -> bool {
         let xu = x as usize;
         xu < self.canvas.width
+            && (y as usize) < self.canvas.height
             && self
                 .canvas
                 .depth
-                .get(row + xu)
+                .get(row.saturating_add(xu))
                 .is_some_and(|&cur| (z as i32) <= i32::from(cur))
     }
 
     #[inline(always)]
     fn write_passed_at(&mut self, row: usize, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
         let xu = x as usize;
-        if xu >= self.canvas.width {
+        if xu >= self.canvas.width || (y as usize) >= self.canvas.height {
             return;
         }
         let [r, g, b, a] = texel;
         if self.canvas.put_passed_at(
-            row + xu,
+            row.saturating_add(xu),
             [
                 (f32::from(r) * shade + 0.5) as u8,
                 (f32::from(g) * shade + 0.5) as u8,
@@ -861,12 +863,12 @@ impl Target for TrackedLotCanvas<'_> {
         shade: [f32; 3],
     ) {
         let xu = x as usize;
-        if xu >= self.canvas.width {
+        if xu >= self.canvas.width || (y as usize) >= self.canvas.height {
             return;
         }
         let [r, g, b, a] = texel;
         if self.canvas.put_passed_at(
-            row + xu,
+            row.saturating_add(xu),
             [
                 (f32::from(r) * shade[0] + 0.5) as u8,
                 (f32::from(g) * shade[1] + 0.5) as u8,

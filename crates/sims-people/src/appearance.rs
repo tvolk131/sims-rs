@@ -646,9 +646,7 @@ pub fn load_appearance(assets: &Assets, name: &str) -> Result<Appearance, String
     let (file, resource) = appearance_index(assets)
         .get(&name.to_ascii_lowercase())
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
-    let bytes = resource
-        .read_with(assets.pool())
-        .map_err(|e| format!("{file}: {e}"))?;
+    let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
     parse_catalog(file, &bytes)?
         .appearances
         .into_iter()
@@ -678,9 +676,7 @@ pub fn load_appearance_live(
     let (file, resource) = appearance_index(assets)
         .get(name)
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
-    let bytes = resource
-        .read_with(assets.pool())
-        .map_err(|e| format!("{file}: {e}"))?;
+    let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
     parse_vm_appearances(file, &bytes)?
         .into_iter()
         .find(|a| a.name == name)
@@ -760,9 +756,9 @@ pub fn appearance_names(assets: &Assets) -> impl Iterator<Item = &str> {
     appearance_index(assets).keys().map(String::as_str)
 }
 
-/// Where each appearance is loaded from, built on first use using a shared
-/// [`sims_content::ArchivePool`] and parallel worker threads while preserving
-/// exact deterministic [`load_order`] precedence (first-seen wins).
+/// Where each appearance is loaded from, built on first use using a
+/// scan-scoped [`sims_content::ArchivePool`] and parallel worker threads while
+/// preserving exact deterministic [`load_order`] precedence (first-seen wins).
 fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content::Resource)> {
     assets.appearances(|| {
         let mut files = Vec::new();
@@ -772,7 +768,7 @@ fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content:
             }
         }
         let ordered = load_order(files);
-        let pool = assets.pool();
+        let pool = sims_content::ArchivePool::new();
         let decode_one = |(file, resource): &(String, sims_content::Resource)| -> Vec<String> {
             // Binary catalogs whose first 8 bytes are all zero hold 0 skeletons
             // and 0 appearances (typically pure-animation `.cmx.bcf` files), so
@@ -781,7 +777,7 @@ fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content:
             // are read in one `pread` to avoid a second syscall.
             let bytes = if file.ends_with(".bcf") {
                 if resource.member.as_ref().is_some_and(|m| m.size <= 512) {
-                    let Ok(bytes) = resource.read_with(pool) else {
+                    let Ok(bytes) = resource.read_with(&pool) else {
                         return Vec::new();
                     };
                     if bytes.len() < 8 || bytes[..8] == [0; 8] {
@@ -789,19 +785,19 @@ fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content:
                     }
                     bytes
                 } else {
-                    let Ok(head) = resource.read_head_with(pool, 8) else {
+                    let Ok(head) = resource.read_head_with(&pool, 8) else {
                         return Vec::new();
                     };
                     if head.len() < 8 || head == [0; 8] {
                         return Vec::new();
                     }
-                    let Ok(bytes) = resource.read_with(pool) else {
+                    let Ok(bytes) = resource.read_with(&pool) else {
                         return Vec::new();
                     };
                     bytes
                 }
             } else {
-                let Ok(bytes) = resource.read_with(pool) else {
+                let Ok(bytes) = resource.read_with(&pool) else {
                     return Vec::new();
                 };
                 bytes
@@ -842,14 +838,24 @@ fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content:
                 out
             })
         };
-        let mut map = BTreeMap::new();
-        for (location, names) in ordered.into_iter().zip(names_per_file) {
-            for name in names {
-                map.entry(name).or_insert_with(|| location.clone());
-            }
-        }
-        map
+        merge_appearance_names(ordered.into_iter().zip(names_per_file))
     })
+}
+
+/// Keeps the first location in `entries` that defines each lowercase
+/// appearance name.
+fn merge_appearance_names<T, I>(entries: impl IntoIterator<Item = (T, I)>) -> BTreeMap<String, T>
+where
+    T: Clone,
+    I: IntoIterator<Item = String>,
+{
+    let mut map = BTreeMap::new();
+    for (location, names) in entries {
+        for name in names {
+            map.entry(name).or_insert_with(|| location.clone());
+        }
+    }
+    map
 }
 
 /// Whether the file `name` (lowercase) is an appearance catalog: a text or
@@ -882,16 +888,17 @@ fn index<T>(catalogs: impl IntoIterator<Item = (T, Result<Catalog, String>)>) ->
 where
     T: Clone,
 {
-    let mut index = BTreeMap::new();
-    for (location, catalog) in catalogs {
-        let Ok(catalog) = catalog else { continue };
-        for appearance in catalog.appearances {
-            index
-                .entry(appearance.name.to_ascii_lowercase())
-                .or_insert_with(|| location.clone());
-        }
-    }
-    index
+    merge_appearance_names(catalogs.into_iter().map(|(location, catalog)| {
+        let names = match catalog {
+            Ok(catalog) => catalog
+                .appearances
+                .into_iter()
+                .map(|a| a.name.to_ascii_lowercase())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        (location, names)
+    }))
 }
 
 /// The catalog `bytes` hold: binary for a `.bcf` file name, text
@@ -1633,6 +1640,69 @@ mod tests {
                 pair("head_a", "HEAD-HEAD=htex"),
                 pair("attached_prop", "PROP=ptex"),
             ]
+        );
+    }
+
+    #[test]
+    fn parallel_appearance_index_preserves_load_order_and_skips_empty_bcf() {
+        let dir = ScratchInstall::new("parallel_appearance_index");
+        // Populate 24 catalogs across multiple folders (exceeding worker count)
+        // plus corrupt `.cmx` and all-zero animation-style `.cmx.bcf` files.
+        for i in 0..16 {
+            let file = format!("GameData/Skins/cat_{i:02}.cmx");
+            let unique = format!("suit_{i:02}");
+            let mesh = format!("mesh_skins_{i:02}");
+            dir.write(&file, &synthetic_cmx(&[(&unique, &[("ROOT", &mesh)])]));
+        }
+        // Duplicate appearance across folders: GameData/Skins beats GameData/People1.
+        dir.write(
+            "GameData/Skins/z_early.cmx",
+            &synthetic_cmx(&[("Shared_Suit", &[("ROOT", "mesh_from_skins")])]),
+        );
+        dir.write(
+            "GameData/People1/a_late.cmx",
+            &synthetic_cmx(&[
+                ("shared_suit", &[("ROOT", "mesh_from_people1")]),
+                ("people1_only", &[("ROOT", "mesh_people1_only")]),
+            ]),
+        );
+        // Same catalog file name in two folders: earlier folder wins and later
+        // copy is dropped by `load_order`.
+        dir.write(
+            "GameData/Skins/dup_file.cmx",
+            &synthetic_cmx(&[("dup_win", &[("ROOT", "mesh_dup_win")])]),
+        );
+        dir.write(
+            "GameData/People1/dup_file.cmx",
+            &synthetic_cmx(&[("dup_dropped", &[("ROOT", "mesh_dup_dropped")])]),
+        );
+        // All-zero `.cmx.bcf` (0 skeletons, 0 appearances) and corrupt `.cmx`
+        // must be skipped cleanly without failing the parallel scan.
+        dir.write("GameData/Skins/anim_only.cmx.bcf", &[0u8; 32]);
+        dir.write("GameData/Skins/short.cmx.bcf", &[0u8; 4]);
+        dir.write("GameData/Skins/broken.cmx", b"not a valid cmx catalog");
+
+        let assets = Assets::scan(&dir.0).unwrap();
+        let names: Vec<&str> = appearance_names(&assets).collect();
+        for i in 0..16 {
+            let expected = format!("suit_{i:02}");
+            assert!(
+                names.contains(&expected.as_str()),
+                "missing {expected} in {names:?}"
+            );
+        }
+        assert!(names.contains(&"shared_suit"));
+        assert!(names.contains(&"people1_only"));
+        assert!(names.contains(&"dup_win"));
+        assert!(!names.contains(&"dup_dropped"));
+
+        assert_eq!(
+            load_appearance(&assets, "shared_suit").unwrap().bindings[0].mesh,
+            "mesh_from_skins"
+        );
+        assert_eq!(
+            load_appearance(&assets, "people1_only").unwrap().bindings[0].mesh,
+            "mesh_people1_only"
         );
     }
 }

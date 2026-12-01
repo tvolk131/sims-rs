@@ -99,7 +99,7 @@ fn scan_loose_iff(
         }
         return Iff::scan_types(scratch, &CATALOG_TAGS).map_err(|e| Error::format(location, e));
     }
-    let scanned = Iff::scan_types_from_reader(
+    let scanned = Iff::scan_types_indexed_from_reader(
         len as usize,
         |offset, buf| {
             #[cfg(unix)]
@@ -257,7 +257,7 @@ impl Catalog {
                 out
             })
         };
-        let first_by_name = index.first_by_file_name();
+        let first_by_name = index.first_iff_by_file_name();
         let mut catalog = Self {
             global,
             objects: Vec::new(),

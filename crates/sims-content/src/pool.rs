@@ -196,8 +196,8 @@ impl ArchivePool {
     ///
     /// Small members up to 32 KiB are read in a single `pread` into `scratch`
     /// (avoiding per-chunk syscall overhead and per-file heap allocations);
-    /// larger members use [`Iff::scan_types_from_reader`]'s direct `rsmp`
-    /// fast path so large `SPR2` payloads are skipped without reading them.
+    /// larger members use [`sims_formats::iff::Iff::scan_types_indexed_from_reader`]
+    /// so large `SPR2` payloads are skipped without reading them.
     pub(crate) fn scan_iff_member(
         &self,
         path: &Path,
@@ -242,7 +242,7 @@ impl ArchivePool {
             return sims_formats::iff::Iff::scan_types(scratch, tags)
                 .map_err(|e| Error::format(location, e));
         }
-        let scanned = sims_formats::iff::Iff::scan_types_from_reader(
+        let scanned = sims_formats::iff::Iff::scan_types_indexed_from_reader(
             member_size,
             |rel_offset, buf| {
                 archive

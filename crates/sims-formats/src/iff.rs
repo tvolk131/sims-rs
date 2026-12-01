@@ -614,17 +614,56 @@ impl Iff {
         })
     }
     /// Streaming header-only IFF scanner over a random-access byte source
-    /// (`read_at(offset, buf)`). When a 2.5 header carries a nonzero
-    /// `rsmp_offset`, jumps directly to `rsmp` in one read, parses the
-    /// resource map, and reads only chunk headers/payloads matching `tags`
-    /// (validating `tag`, `id`, `flags >> 8`, and chunk bounds). Falls back
-    /// cleanly to a 4 KiB sliding-window linear header walk whenever `rsmp`
-    /// is absent, deleted, malformed, or disagrees with a chunk header,
-    /// preserving exact [`Iff::parse`] resource ordering and diagnostics.
+    /// (`read_at(offset, buf)`). Walks every physical chunk header via a 4 KiB
+    /// stack sliding window, skips megabytes of non-target payloads (such as
+    /// `SPR2`), and reads only `rsmp` (if present) plus the resolved payloads
+    /// of `tags`, preserving exact [`Iff::parse`] validation, resource
+    /// ordering, and diagnostics on every byte sequence.
     pub fn scan_types_from_reader<E, F>(
         file_len: usize,
         read_at: F,
         tags: &[[u8; 4]],
+    ) -> std::result::Result<ScannedIff, ScanError<E>>
+    where
+        F: FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
+    {
+        Self::scan_types_reader_inner(file_len, read_at, tags, false)
+    }
+
+    /// Indexed streaming IFF scanner over a random-access byte source
+    /// (`read_at(offset, buf)`), matching the original game's `IFFResFile3`
+    /// resource-map lookup on valid IFF 2.5 files.
+    ///
+    /// When a 2.5 header carries a nonzero `rsmp_offset`, jumps directly to
+    /// `rsmp`, parses the resource map, checks offset uniqueness and bounds
+    /// across all first-seen map entries, validates `tag`, `id`, `flags >> 8`,
+    /// and non-overlapping chunk bounds on every requested `tags` chunk, and
+    /// reads only those target payloads. Any absent, deleted, malformed,
+    /// colliding, or mismatched `rsmp` — or any speculative I/O error while
+    /// probing `rsmp` or a target chunk — falls back cleanly to the full linear
+    /// header walk of [`Iff::scan_types_from_reader`].
+    ///
+    /// Unlike [`Iff::parse`] and [`Iff::scan_types_from_reader`], when a valid
+    /// `rsmp` index is present this method deliberately skips reading headers
+    /// of unrequested chunks (such as `SPR2`). Use
+    /// [`Iff::scan_types_from_reader`] when full structural validation of
+    /// unrequested chunks is required.
+    pub fn scan_types_indexed_from_reader<E, F>(
+        file_len: usize,
+        read_at: F,
+        tags: &[[u8; 4]],
+    ) -> std::result::Result<ScannedIff, ScanError<E>>
+    where
+        F: FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
+    {
+        Self::scan_types_reader_inner(file_len, read_at, tags, true)
+    }
+
+    fn scan_types_reader_inner<E, F>(
+        file_len: usize,
+        read_at: F,
+        tags: &[[u8; 4]],
+        use_rsmp_index: bool,
     ) -> std::result::Result<ScannedIff, ScanError<E>>
     where
         F: FnMut(usize, &mut [u8]) -> std::result::Result<(), E>,
@@ -694,11 +733,13 @@ impl Iff {
             0
         };
 
-        // Direct `rsmp`-guided fast path: avoids walking hundreds of non-target
-        // chunk headers (e.g. `SPR2` sprites) across large object IFFs. Any
-        // missing, deleted, malformed, or mismatched map falls back to the
-        // linear header walk below.
-        if rsmp_offset >= FILE_HEADER_SIZE
+        // Direct `rsmp`-guided fast path (opt-in via `scan_types_indexed_from_reader`):
+        // avoids walking hundreds of non-target chunk headers (e.g. `SPR2`)
+        // across large object IFFs. Any missing, deleted, malformed, colliding,
+        // or mismatched map — or any speculative I/O error — falls back to the
+        // full linear header walk below.
+        if use_rsmp_index
+            && rsmp_offset >= FILE_HEADER_SIZE
             && rsmp_offset
                 .checked_add(CHUNK_HEADER_SIZE)
                 .is_some_and(|end| end <= file_len)
@@ -706,30 +747,37 @@ impl Iff {
                 let avail = file_len - rsmp_offset;
                 let initial_len = avail.min(RSMP_INITIAL_READ);
                 let mut rsmp_buf = vec![0u8; initial_len];
-                reader
+                if reader
                     .read_exact(rsmp_offset, &mut rsmp_buf, false)
-                    .map_err(ScanError::Io)?;
+                    .is_err()
+                {
+                    break 'rsmp_fast None;
+                }
                 let rsmp_tag: [u8; 4] = rsmp_buf[0..4].try_into().unwrap();
                 let rsmp_len = u32::from_be_bytes(rsmp_buf[4..8].try_into().unwrap()) as usize;
                 let rsmp_flags = u16::from_be_bytes(rsmp_buf[10..12].try_into().unwrap());
+                let Some(rsmp_end) = rsmp_offset.checked_add(rsmp_len) else {
+                    break 'rsmp_fast None;
+                };
                 if rsmp_tag != *b"rsmp"
                     || rsmp_flags & DELETED != 0
                     || rsmp_len < CHUNK_HEADER_SIZE
-                    || rsmp_offset
-                        .checked_add(rsmp_len)
-                        .is_none_or(|end| end > file_len)
+                    || rsmp_end > file_len
                 {
                     break 'rsmp_fast None;
                 }
                 if rsmp_len > initial_len {
                     rsmp_buf.resize(rsmp_len, 0);
-                    reader
+                    if reader
                         .read_exact(
                             rsmp_offset + initial_len,
                             &mut rsmp_buf[initial_len..rsmp_len],
                             false,
                         )
-                        .map_err(ScanError::Io)?;
+                        .is_err()
+                    {
+                        break 'rsmp_fast None;
+                    }
                 }
                 let Ok(Some(RawRsmp { types, entries })) =
                     parse_rsmp_raw(&rsmp_buf[CHUNK_HEADER_SIZE..rsmp_len])
@@ -737,18 +785,19 @@ impl Iff {
                     break 'rsmp_fast None;
                 };
 
-                let mut chunks = Vec::new();
-                let mut order: BTreeMap<[u8; 4], Vec<usize>> = BTreeMap::new();
-                let mut chunk_buf = [0u8; WINDOW];
-
+                // First pass over the map: collect every first-seen entry
+                // offset across all tags and verify bounds, uniqueness, and
+                // disjointness from `rsmp` before reading any target chunks.
+                let mut all_offsets: Vec<usize> = Vec::with_capacity(entries.len());
+                let mut target_entries: Vec<([u8; 4], Vec<RawRsmpEntry>)> = Vec::new();
                 for (tag, range) in types {
                     if tag == *b"rsmp" {
                         break 'rsmp_fast None;
                     }
                     let keep = tags.contains(&tag);
                     let mut seen_keys: BTreeSet<(u16, u8)> = BTreeSet::new();
-                    let mut mapped_indices = Vec::new();
-                    for entry in &entries[range] {
+                    let mut kept = Vec::new();
+                    for &entry in &entries[range] {
                         let flags_hi = (entry.flags >> 8) as u8;
                         if !seen_keys.insert((entry.id, flags_hi)) {
                             continue;
@@ -758,13 +807,41 @@ impl Iff {
                             || entry_off
                                 .checked_add(CHUNK_HEADER_SIZE)
                                 .is_none_or(|end| end > file_len)
+                            || (entry_off >= rsmp_offset && entry_off < rsmp_end)
                         {
                             break 'rsmp_fast None;
                         }
-                        if !keep {
-                            continue;
+                        all_offsets.push(entry_off);
+                        if keep {
+                            kept.push(entry);
                         }
-                        let (hdr_tag, hdr_id, hdr_flags, data) = if entry_off >= reader.win_start
+                    }
+                    if !kept.is_empty() {
+                        target_entries.push((tag, kept));
+                    }
+                }
+                all_offsets.sort_unstable();
+                if all_offsets.windows(2).any(|w| w[0] == w[1]) {
+                    break 'rsmp_fast None;
+                }
+                // When `rsmp` is the last listed chunk in the file, require it
+                // to reach EOF so trailing truncated bytes fall back to the
+                // linear validator.
+                let max_entry_off = all_offsets.last().copied().unwrap_or(0);
+                if rsmp_offset > max_entry_off && rsmp_end != file_len {
+                    break 'rsmp_fast None;
+                }
+
+                let mut chunks = Vec::new();
+                let mut order: BTreeMap<[u8; 4], Vec<usize>> = BTreeMap::new();
+                let mut chunk_buf = [0u8; WINDOW];
+
+                for (tag, kept) in target_entries {
+                    let mut mapped_indices = Vec::with_capacity(kept.len());
+                    for entry in kept {
+                        let entry_off = entry.offset as usize;
+                        let (hdr_tag, hdr_id, hdr_flags, hdr_len, data) = if entry_off
+                            >= reader.win_start
                             && entry_off + CHUNK_HEADER_SIZE <= reader.win_start + reader.win_len
                         {
                             let rel = entry_off - reader.win_start;
@@ -778,45 +855,55 @@ impl Iff {
                             let hdr_flags = u16::from_be_bytes(
                                 reader.window[rel + 10..rel + 12].try_into().unwrap(),
                             );
+                            let Some(entry_end) = entry_off.checked_add(hdr_len) else {
+                                break 'rsmp_fast None;
+                            };
                             if hdr_tag != tag
                                 || hdr_id != entry.id
                                 || hdr_flags >> 8 != entry.flags >> 8
                                 || hdr_len < CHUNK_HEADER_SIZE
-                                || entry_off
-                                    .checked_add(hdr_len)
-                                    .is_none_or(|end| end > file_len)
+                                || entry_end > file_len
+                                || (entry_off < rsmp_end && rsmp_offset < entry_end)
                             {
                                 break 'rsmp_fast None;
                             }
                             let payload_len = hdr_len - CHUNK_HEADER_SIZE;
-                            let data = if entry_off + hdr_len <= reader.win_start + reader.win_len {
+                            let data = if entry_end <= reader.win_start + reader.win_len {
                                 reader.window[rel + CHUNK_HEADER_SIZE..rel + hdr_len].to_vec()
                             } else {
                                 let mut buf = vec![0u8; payload_len];
-                                reader
+                                if reader
                                     .read_exact(entry_off + CHUNK_HEADER_SIZE, &mut buf, false)
-                                    .map_err(ScanError::Io)?;
+                                    .is_err()
+                                {
+                                    break 'rsmp_fast None;
+                                }
                                 buf
                             };
-                            (hdr_tag, hdr_id, hdr_flags, data)
+                            (hdr_tag, hdr_id, hdr_flags, hdr_len, data)
                         } else {
                             let probe_len = (file_len - entry_off).min(chunk_buf.len());
-                            reader
+                            if reader
                                 .read_exact(entry_off, &mut chunk_buf[..probe_len], false)
-                                .map_err(ScanError::Io)?;
+                                .is_err()
+                            {
+                                break 'rsmp_fast None;
+                            }
                             let hdr_tag: [u8; 4] = chunk_buf[0..4].try_into().unwrap();
                             let hdr_len =
                                 u32::from_be_bytes(chunk_buf[4..8].try_into().unwrap()) as usize;
                             let hdr_id = u16::from_be_bytes(chunk_buf[8..10].try_into().unwrap());
                             let hdr_flags =
                                 u16::from_be_bytes(chunk_buf[10..12].try_into().unwrap());
+                            let Some(entry_end) = entry_off.checked_add(hdr_len) else {
+                                break 'rsmp_fast None;
+                            };
                             if hdr_tag != tag
                                 || hdr_id != entry.id
                                 || hdr_flags >> 8 != entry.flags >> 8
                                 || hdr_len < CHUNK_HEADER_SIZE
-                                || entry_off
-                                    .checked_add(hdr_len)
-                                    .is_none_or(|end| end > file_len)
+                                || entry_end > file_len
+                                || (entry_off < rsmp_end && rsmp_offset < entry_end)
                             {
                                 break 'rsmp_fast None;
                             }
@@ -828,13 +915,24 @@ impl Iff {
                                 let copied = probe_len - CHUNK_HEADER_SIZE;
                                 buf[..copied]
                                     .copy_from_slice(&chunk_buf[CHUNK_HEADER_SIZE..probe_len]);
-                                reader
+                                if reader
                                     .read_exact(entry_off + probe_len, &mut buf[copied..], false)
-                                    .map_err(ScanError::Io)?;
+                                    .is_err()
+                                {
+                                    break 'rsmp_fast None;
+                                }
                                 buf
                             };
-                            (hdr_tag, hdr_id, hdr_flags, data)
+                            (hdr_tag, hdr_id, hdr_flags, hdr_len, data)
                         };
+                        // Ensure no other mapped chunk starts inside this target chunk's span.
+                        let next_idx = all_offsets.partition_point(|&off| off <= entry_off);
+                        if all_offsets
+                            .get(next_idx)
+                            .is_some_and(|&next_off| next_off < entry_off + hdr_len)
+                        {
+                            break 'rsmp_fast None;
+                        }
                         let out_idx = chunks.len();
                         chunks.push(ScannedChunk {
                             tag: hdr_tag,
@@ -1316,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_types_from_reader_uses_rsmp_direct_jump_and_matches_full_parse() {
+    fn scan_types_indexed_from_reader_uses_rsmp_direct_jump_and_matches_full_parse() {
         let mut chunks = Vec::new();
         // Put 20 large SPR2 chunks in the middle so a linear walk would need
         // at least 20 separate header reads, while direct rsmp jump skips all
@@ -1349,7 +1447,7 @@ mod tests {
             id: 256,
             flags: 0,
             label: "semi".into(),
-            data: b"ChairGlobals".to_vec(),
+            data: b"SynthGlobals".to_vec(),
         });
         let prefix = Iff::parse(write(&chunks).unwrap()).unwrap();
         let spr_entries: Vec<_> = prefix
@@ -1384,7 +1482,7 @@ mod tests {
 
         let mut reads = 0usize;
         let mut bytes_read = 0usize;
-        let scanned = Iff::scan_types_from_reader(
+        let scanned = Iff::scan_types_indexed_from_reader(
             bytes.len(),
             |offset, dst| {
                 reads += 1;
@@ -1418,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_types_from_reader_falls_back_cleanly_on_malformed_rsmp() {
+    fn scan_types_indexed_from_reader_falls_back_cleanly_on_malformed_rsmp() {
         let chunks = vec![
             ChunkData {
                 tag: *b"SPR2",
@@ -1515,11 +1613,29 @@ mod tests {
                     0,
                 ),
             ),
+            // 8. Unrequested SPR2 entry collides with OBJD offset -> fallback reports map_error.
+            (
+                "colliding unrequested offset",
+                write_with_rsmp(
+                    &chunks,
+                    build_rsmp_payload(&[
+                        (
+                            *b"OBJD",
+                            vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                        ),
+                        (
+                            *b"SPR2",
+                            vec![(objd.offset as u32, spr.id, spr.flags, "spr")],
+                        ),
+                    ]),
+                    0,
+                ),
+            ),
         ];
 
         for (label, bytes) in cases {
             let full = Iff::parse(bytes.clone()).unwrap();
-            let scanned = Iff::scan_types_from_reader(
+            let scanned = Iff::scan_types_indexed_from_reader(
                 bytes.len(),
                 |offset, dst| {
                     dst.copy_from_slice(&bytes[offset..offset + dst.len()]);
@@ -1543,5 +1659,73 @@ mod tests {
                 assert_eq!(a.data.as_slice(), full.data(b), "{label}");
             }
         }
+
+        // Trailing garbage byte after an EOF rsmp must fall back to the linear
+        // walk and produce the exact same truncated-header format error as `Iff::parse`.
+        let mut with_trailing = write_with_rsmp(
+            &chunks,
+            build_rsmp_payload(&[
+                (
+                    *b"SPR2",
+                    vec![(spr.offset as u32, spr.id, spr.flags, "spr")],
+                ),
+                (
+                    *b"OBJD",
+                    vec![(objd.offset as u32, objd.id, objd.flags, "obj")],
+                ),
+            ]),
+            0,
+        );
+        with_trailing.push(0x42);
+        let full_err = Iff::parse(with_trailing.clone()).unwrap_err().to_string();
+        for strict in [false, true] {
+            let res = if strict {
+                Iff::scan_types_from_reader(
+                    with_trailing.len(),
+                    |offset, dst| {
+                        dst.copy_from_slice(&with_trailing[offset..offset + dst.len()]);
+                        Ok::<(), std::convert::Infallible>(())
+                    },
+                    &[*b"OBJD"],
+                )
+            } else {
+                Iff::scan_types_indexed_from_reader(
+                    with_trailing.len(),
+                    |offset, dst| {
+                        dst.copy_from_slice(&with_trailing[offset..offset + dst.len()]);
+                        Ok::<(), std::convert::Infallible>(())
+                    },
+                    &[*b"OBJD"],
+                )
+            };
+            match res {
+                Err(ScanError::Format(err)) => assert_eq!(err.to_string(), full_err),
+                other => panic!("expected format error for trailing byte, got {other:?}"),
+            }
+        }
+
+        // A speculative I/O failure inside a bad `rsmp_offset` pointing into a
+        // skipped SPR2 payload must NOT surface as `ScanError::Io`; fallback to
+        // the linear walk reports the exact `IFF resource map not found` map error.
+        let mut bad_rsmp_in_spr = write(&chunks).unwrap();
+        let spoof_off = (spr.offset + CHUNK_HEADER_SIZE + 1024) as u32;
+        bad_rsmp_in_spr[60..64].copy_from_slice(&spoof_off.to_be_bytes());
+        let full_bad = Iff::parse(bad_rsmp_in_spr.clone()).unwrap();
+        let scanned_bad = Iff::scan_types_indexed_from_reader(
+            bad_rsmp_in_spr.len(),
+            |offset, dst| {
+                if offset == spoof_off as usize {
+                    return Err("simulated speculative read failure");
+                }
+                dst.copy_from_slice(&bad_rsmp_in_spr[offset..offset + dst.len()]);
+                Ok(())
+            },
+            &[*b"OBJD"],
+        )
+        .unwrap();
+        assert_eq!(
+            scanned_bad.map_error().map(ToString::to_string),
+            full_bad.map_error().map(ToString::to_string)
+        );
     }
 }

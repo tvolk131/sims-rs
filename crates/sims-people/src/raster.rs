@@ -661,12 +661,6 @@ fn triangle<T: Target + ?Sized>(
     let e0 = Edge::new(p[1], p[2]);
     let e1 = Edge::new(p[2], p[0]);
     let e2 = Edge::new(p[0], p[1]);
-    // Pre-negated edge slopes eliminate per-pixel `if self.negate` branches
-    // while keeping IEEE-754 evaluation bit-identical (`(-r) - (-dy) * (qx - ax)`
-    // equals `-(r - dy * (qx - ax))` to the last bit).
-    let sdy0 = if e0.negate { -e0.dy } else { e0.dy };
-    let sdy1 = if e1.negate { -e1.dy } else { e1.dy };
-    let sdy2 = if e2.negate { -e2.dy } else { e2.dy };
     let wide = max_x - min_x > 12;
     let (inv_dy0, inv_dy1, inv_dy2) = if wide {
         (
@@ -720,26 +714,21 @@ fn triangle<T: Target + ?Sized>(
         }
         let yu = y as u32;
         let row = target.row_index(yu);
-        let sr0 = if e0.negate { -r0 } else { r0 };
-        let sr1 = if e1.negate { -r1 } else { r1 };
-        let sr2 = if e2.negate { -r2 } else { r2 };
-        let mut qx_cur = x_start as f32 + 0.5;
         if grey {
             let c0 = channels[0][0];
             let c1 = channels[1][0];
             let c2 = channels[2][0];
             for x in x_start..=x_end {
-                let qx = qx_cur;
-                qx_cur += 1.0;
-                let v0 = sr0 - sdy0 * (qx - e0.ax);
+                let qx = x as f32 + 0.5;
+                let v0 = e0.eval(r0, qx);
                 if outside(v0, owns[0]) {
                     continue;
                 }
-                let v1 = sr1 - sdy1 * (qx - e1.ax);
+                let v1 = e1.eval(r1, qx);
                 if outside(v1, owns[1]) {
                     continue;
                 }
-                let v2 = sr2 - sdy2 * (qx - e2.ax);
+                let v2 = e2.eval(r2, qx);
                 if outside(v2, owns[2]) {
                     continue;
                 }
@@ -764,17 +753,16 @@ fn triangle<T: Target + ?Sized>(
             }
         } else {
             for x in x_start..=x_end {
-                let qx = qx_cur;
-                qx_cur += 1.0;
-                let v0 = sr0 - sdy0 * (qx - e0.ax);
+                let qx = x as f32 + 0.5;
+                let v0 = e0.eval(r0, qx);
                 if outside(v0, owns[0]) {
                     continue;
                 }
-                let v1 = sr1 - sdy1 * (qx - e1.ax);
+                let v1 = e1.eval(r1, qx);
                 if outside(v1, owns[1]) {
                     continue;
                 }
-                let v2 = sr2 - sdy2 * (qx - e2.ax);
+                let v2 = e2.eval(r2, qx);
                 if outside(v2, owns[2]) {
                     continue;
                 }
@@ -1291,5 +1279,85 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn triangle_preserves_exact_f32_rounding_on_wide_targets_and_signed_zero_edges() {
+        struct RecordingTarget {
+            w: u32,
+            h: u32,
+            writes: Vec<(u32, u32, u32, [u8; 4])>,
+        }
+        impl Target for RecordingTarget {
+            fn size(&self) -> (u32, u32) {
+                (self.w, self.h)
+            }
+            fn passes(&self, _x: u32, _y: u32, _z: f32) -> bool {
+                true
+            }
+            fn write(&mut self, x: u32, y: u32, z: f32, texel: [u8; 4], _shade: f32) {
+                self.writes.push((x, y, z.to_bits(), texel));
+            }
+        }
+
+        // 1. Wide target at b = 2^23: (b + 1) as f32 + 0.5 rounds to b + 2,
+        // giving depth 2.0 and u = 0.5 (selecting texel 1 of a 2x1 texture).
+        let b_u32 = 1u32 << 23;
+        let b = b_u32 as f32;
+        let tex = Texture {
+            width: 2,
+            height: 1,
+            rgba: vec![10, 20, 30, 255, 200, 210, 220, 255],
+        };
+        let mut wide_target = RecordingTarget {
+            w: b_u32 + 16,
+            h: 8,
+            writes: Vec::new(),
+        };
+        triangle(
+            &mut wide_target,
+            [
+                Vec3::new(b, 0.0, 0.0),
+                Vec3::new(b + 8.0, 0.0, 8.0),
+                Vec3::new(b, 4.0, 0.0),
+            ],
+            [[0.0, 0.0], [2.0, 0.0], [0.0, 0.0]],
+            [Shade::Grey(1.0); 3],
+            &tex,
+            false,
+        );
+        let hit = wide_target
+            .writes
+            .iter()
+            .find(|&&(x, y, _, _)| x == b_u32 + 1 && y == 0)
+            .expect("pixel (b + 1, 0) must be rasterized");
+        assert_eq!(f32::from_bits(hit.2), 2.0);
+        assert_eq!(hit.3, [200, 210, 220, 255]);
+
+        // 2. Signed-zero edge cancellation: pixel (0, 0) on owned edge must
+        // receive `-0.0` bits (not `+0.0`) when negated edge cancels to `-0.0`.
+        let mut sz_target = RecordingTarget {
+            w: 4,
+            h: 4,
+            writes: Vec::new(),
+        };
+        triangle(
+            &mut sz_target,
+            [
+                Vec3::new(0.0, 0.0, -0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, -0.0),
+            ],
+            [[0.0, 0.0]; 3],
+            [Shade::Grey(1.0); 3],
+            &tex,
+            false,
+        );
+        let sz_hit = sz_target
+            .writes
+            .iter()
+            .find(|&&(x, y, _, _)| x == 0 && y == 0)
+            .expect("pixel (0, 0) must lie on owned edge");
+        assert_eq!(sz_hit.2, (-0.0_f32).to_bits());
     }
 }
