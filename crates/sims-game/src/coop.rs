@@ -2489,7 +2489,6 @@ impl CoopController {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
         let was_attached = lot.coop().is_some();
         let mut restore_mode: Option<sims_vm::PanelMode> = None;
-        let mut clear_coop_pause = false;
         match prev {
             CoopPhase::Starting(mut pending) => {
                 if blocking {
@@ -2501,7 +2500,6 @@ impl CoopController {
             CoopPhase::Active(mut active) => {
                 if was_attached {
                     let session = active.node.session();
-                    let t = &session.time;
                     let local_mode = active
                         .node
                         .local_player_id()
@@ -2517,15 +2515,6 @@ impl CoopController {
                     {
                         restore_mode = Some(mode);
                     }
-                    // Co-op mirrors every pause reason (explicit, focus,
-                    // Buy/Build, and blocking dialogs) into global 17. On
-                    // detach from an attached co-op lot, clear global 17 unless
-                    // a manual explicit pause (`explicit_pause &&
-                    // !explicit_pause_is_focus`) was active so leaving co-op
-                    // from Live, Buy, or Build never strands the offline lot
-                    // paused (while cancelling/failing an unattached join leaves
-                    // the offline lot untouched).
-                    clear_coop_pause = !t.explicit_pause || t.explicit_pause_is_focus;
                 }
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
@@ -2536,12 +2525,13 @@ impl CoopController {
             }
             CoopPhase::Idle | CoopPhase::Failed(_) => {}
         }
+        // `detach_coop` atomically reconciles global 17 to the session's
+        // committed manual pause state (deferring until after dialog replay if
+        // a blocking dialog froze the VM, and leaving an unattached offline lot
+        // completely untouched).
         let _ = lot.detach_coop();
         if let Some(mode) = restore_mode {
             let _ = lot.set_mode(mode);
-        }
-        if clear_coop_pause {
-            let _ = lot.unpause();
         }
     }
 

@@ -10411,6 +10411,159 @@ fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_tear
 }
 
 #[test]
+fn coop_focus_pause_r15_outside_live_refocus_and_uncommitted_mode_disconnect() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport as _};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Blur in Live -> focus pause commits -> switch to Options while
+    //    unfocused -> refocus while in Options -> return to Live. Refocus must
+    //    be forwarded outside Live so both players resume unpaused.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(151);
+        let host_tx = mesh.add_node("mem://r15-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r15-c1-peer");
+        let manifest = ManifestDigest([0xF1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Blur in Live -> focus pause commits on both players.
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        pump(&mut host, &mut peer, 12);
+        assert!(host.paused() && peer.paused());
+        assert!(peer.coop.session().expect("s").time.explicit_pause_is_focus);
+
+        // Switch local HUD to Options while unfocused, then refocus in Options,
+        // then return to Live.
+        peer.set_mode(sims_ui::command::Mode::Options);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Options);
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.set_mode(sims_ui::command::Mode::Live);
+        pump(&mut host, &mut peer, 15);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "refocusing while in Options must release co-op focus pause so returning to Live resumes"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P2 #2: Peer clicks Buy (updating local HUD before `SetMode(Buy)`
+    //    commits) and receives terminal `SessionClosed` before the mode command
+    //    commits. Disconnect must realign `peer.mode()` back to `Mode::Live`
+    //    matching the detached VM's committed `PanelMode::Live`.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(152);
+        let host_tx = mesh.add_node("mem://r15-c2-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r15-c2-peer");
+        let manifest = ManifestDigest([0xF2; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Live);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+
+        // Peer clicks Buy -> local HUD immediately becomes Mode::Buy while VM
+        // has not committed `SetMode(Buy)` yet.
+        peer.set_mode(sims_ui::command::Mode::Buy);
+        assert_eq!(peer.mode(), sims_ui::command::Mode::Buy);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+
+        // Host closes session before `SetMode(Buy)` commits.
+        host.coop.send_session_closed_for_test();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(!peer.coop_active());
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+        assert_eq!(
+            peer.mode(),
+            sims_ui::command::Mode::Live,
+            "disconnect before uncommitted Buy switch must realign offline HUD back to Live"
+        );
+        assert!(!peer.paused());
+        host.leave_coop();
+    }
+}
+
+#[test]
 fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");

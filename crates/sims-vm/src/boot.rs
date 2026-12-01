@@ -456,6 +456,10 @@ pub struct Lot {
     /// Optional co-op multiplayer VM context (`crate::coop`). `None` in
     /// single-player, preserving 100% bit-for-bit identical behavior.
     pub(crate) coop: Option<crate::coop::CoopVmContext>,
+    /// Co-op manual pause state deferred across [`Lot::detach_coop`] when a
+    /// blocking dialog had frozen `self.world`, applied as soon as the
+    /// interrupted dialog tick finishes replaying offline.
+    pub(crate) deferred_offline_pause: Option<bool>,
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
@@ -1900,6 +1904,7 @@ impl Lot {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_pause: None,
             move_objects: false,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
@@ -1960,6 +1965,12 @@ impl Lot {
             self.replay_view = None;
             if result.is_err() {
                 self.halted = true;
+            } else if let Some(paused) = self.deferred_offline_pause.take() {
+                if paused {
+                    self.world.pause();
+                } else {
+                    self.world.unpause();
+                }
             }
             self.sync_active_buy_cursor();
             return result;
@@ -2026,6 +2037,12 @@ impl Lot {
                 let result = result.map_err(Stop::into_step);
                 if result.is_err() {
                     self.halted = true;
+                } else if let Some(paused) = self.deferred_offline_pause.take() {
+                    if paused {
+                        self.world.pause();
+                    } else {
+                        self.world.unpause();
+                    }
                 }
                 self.sync_active_buy_cursor();
                 result
@@ -4817,6 +4834,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_pause: None,
             move_objects: false,
             nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
             deferred_joiners: None,

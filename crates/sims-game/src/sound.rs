@@ -745,14 +745,14 @@ impl Feed {
                 send(Input::Events(enter_live()));
             }
             if game.coop_active() {
-                // Release our focus-owned co-op explicit pause (if still owned
-                // after authoritative batch ordering) without optimistically
-                // unpausing the mixer: `Feed::update` follows the committed
-                // effective pause state so remote Buy/Build or peer pauses stay held.
+                // Always forward refocus to the co-op focus controller even
+                // when the local HUD is outside Live (e.g. Options, Buy, or
+                // Build): a focus pause acquired in Live (or still in flight)
+                // must still be released when the window regains focus.
+                // `Feed::update` follows the committed effective pause state so
+                // Buy/Build or peer pauses stay held.
                 self.paused_for_blur = false;
-                if live_mode {
-                    game.request_coop_focus_pause(false);
-                }
+                game.request_coop_focus_pause(false);
                 false
             } else if !self.paused_for_blur || !live_mode {
                 if live_mode {

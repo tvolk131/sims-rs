@@ -1998,6 +1998,7 @@ impl Lot {
         // continuation of the store revision this `Lot` was opened from.
         self.neighborhood_origin = None;
         self.coop = None;
+        self.deferred_offline_pause = None;
         Ok(())
     }
 }

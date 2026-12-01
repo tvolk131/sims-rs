@@ -152,7 +152,15 @@ impl Game {
     pub fn try_complete_pending_coop_restage(
         &mut self,
     ) -> Result<(), crate::coop::RestageAttemptError> {
-        let note = self.coop.try_complete_pending_restage(&mut self.lot)?;
+        let note = match self.coop.try_complete_pending_restage(&mut self.lot) {
+            Ok(note) => note,
+            Err(err) => {
+                if !self.coop.is_active_or_starting() {
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
+                return Err(err);
+            }
+        };
         self.coop_remote_world = true;
         self.sync_after_coop_snapshot_restore();
         self.note = Some(note);
@@ -163,7 +171,15 @@ impl Game {
     /// `Game`, verifying the snapshot transactionally BEFORE sending the
     /// completion ACK to the host.
     pub fn complete_pending_coop_restage(&mut self) -> Result<(), String> {
-        let note = self.coop.complete_pending_restage(&mut self.lot)?;
+        let note = match self.coop.complete_pending_restage(&mut self.lot) {
+            Ok(note) => note,
+            Err(err) => {
+                if !self.coop.is_active_or_starting() {
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
+                return Err(err);
+            }
+        };
         self.coop_remote_world = true;
         self.sync_after_coop_snapshot_restore();
         self.note = Some(note);
@@ -174,6 +190,7 @@ impl Game {
     pub fn fail_pending_coop_restage(&mut self, reason: String) {
         self.coop
             .fail_pending_restage(&mut self.lot, reason.clone());
+        self.sync_hud_mode_after_coop_disconnect();
         self.note = Some(reason);
     }
 
@@ -395,6 +412,9 @@ impl Game {
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore();
         }
+        if out.ended {
+            self.sync_hud_mode_after_coop_disconnect();
+        }
         out
     }
 
@@ -489,6 +509,7 @@ impl Game {
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop.leave_and_shutdown(&mut self.lot);
+        self.sync_hud_mode_after_coop_disconnect();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -505,12 +526,75 @@ impl Game {
         self.coop_overlay_buttons = CoopOverlayButtons::default();
         self.submitted_coop_special_panel = None;
         self.coop.leave_nonblocking(&mut self.lot);
+        self.sync_hud_mode_after_coop_disconnect();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
         } else {
             "Disconnected from co-op session.".into()
         });
+    }
+
+    /// Realigns the offline HUD mode with the detached VM's actual panel mode
+    /// after co-op teardown (for example, when a locally clicked Buy/Build
+    /// switch had not yet committed before `SessionClosed` or `leave_coop`).
+    fn sync_hud_mode_after_coop_disconnect(&mut self) {
+        let vm_mode = match self.lot.mode() {
+            sims_vm::PanelMode::Live | sims_vm::PanelMode::Camera => Mode::Live,
+            sims_vm::PanelMode::Buy => Mode::Buy,
+            sims_vm::PanelMode::Build => Mode::Build,
+            sims_vm::PanelMode::Options => Mode::Options,
+        };
+        let prev_mode = self.hud.controls.mode;
+        if prev_mode == vm_mode || (prev_mode == Mode::Options && vm_mode == Mode::Live) {
+            return;
+        }
+        self.buy_cursor = None;
+        self.buy_dragging = None;
+        self.buy_grab_offset = [0, 0];
+        self.buy_commit_on_release = false;
+        self.buy_in_house = false;
+        self.buy_selected = None;
+        self.wall_cursor = None;
+        self.build_drag = None;
+        self.build_preview_shape = None;
+        self.terrain_hover_overlay = None;
+        self.water_hover_overlay = None;
+        self.hud.buy_state.reset();
+        self.hud.build_state.reset();
+        self.hud.controls.mode = vm_mode;
+        let was_expanded = self.hud.controls.expanded;
+        let next_expanded = if vm_mode == Mode::Live {
+            self.live_panel_expanded
+        } else {
+            true
+        };
+        self.hud.controls.expanded = next_expanded;
+        if was_expanded != next_expanded {
+            self.sync_view_centre();
+        }
+        if (prev_mode == Mode::Live) != (vm_mode == Mode::Live) {
+            self.mark_audio_pause_boundary();
+        }
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        self.refresh_world();
+        self.hud.relayout_panel(
+            self.view.size,
+            self.lot.world(),
+            self.lot.residential(),
+            self.lot.lot_zoning(),
+            self.lot_visibility(),
+            &self.assets,
+            None,
+        );
+        if vm_mode == Mode::Buy {
+            self.layout_buy();
+        } else if vm_mode == Mode::Build {
+            self.sync_build_roof_ui();
+            self.layout_build();
+        }
     }
 
     /// Builds a read-only [`CoopSnapshot`] for the Co-op Lobby & HUD Overlay.

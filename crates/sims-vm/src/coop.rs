@@ -1334,6 +1334,7 @@ impl Lot {
         self.sanitize_session_selections(&mut ctx.session);
         self.sync_world_from_session(&mut ctx, true)?;
         ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
+        self.deferred_offline_pause = None;
         self.coop = Some(ctx);
         Ok(())
     }
@@ -1381,9 +1382,23 @@ impl Lot {
     }
 
     /// Detaches and returns the active [`CoopVmContext`], restoring
-    /// single-player execution (`coop == None`).
+    /// single-player execution (`coop == None`) and reconciling global 17 to
+    /// the session's committed manual pause state (`explicit_pause &&
+    /// !explicit_pause_is_focus`). When a blocking dialog has frozen the VM,
+    /// global 17 is left unpaused so the interrupted dialog tick replays
+    /// cleanly offline and the manual pause state is applied immediately once
+    /// that tick finishes.
     pub fn detach_coop(&mut self) -> Option<CoopVmContext> {
-        self.coop.take()
+        let ctx = self.coop.take()?;
+        let manual_pause =
+            ctx.session.time.explicit_pause && !ctx.session.time.explicit_pause_is_focus;
+        if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
+            self.deferred_offline_pause = Some(manual_pause);
+        } else {
+            self.deferred_offline_pause = None;
+            sync_pause_global(&mut self.world, manual_pause);
+        }
+        Some(ctx)
     }
 
     /// Read-only access to the attached [`CoopVmContext`], if any.
@@ -3579,6 +3594,7 @@ impl Lot {
                 prompts.sync(&self.non_modal_dialogs());
                 prompts
             });
+            self.deferred_offline_pause = None;
             self.coop = Some(ctx);
 
             // If the snapshot was captured while a blocking dialog or special
@@ -4288,6 +4304,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
+            deferred_offline_pause: None,
             move_objects: false,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
@@ -6789,6 +6806,112 @@ mod tests {
                 );
                 assert_eq!(lot.world().animators[&2].offset, expected_off);
             }
+        }
+    }
+
+    #[test]
+    fn detach_coop_during_blocking_dialog_defers_manual_pause_until_after_replay() {
+        use sims_sim::Dialog;
+
+        for manual_pause in [true, false] {
+            let (mut program, catalog, mut world) = run_expr_world();
+            for chunk in 1..=4 {
+                program
+                    .libraries
+                    .get_mut(&0)
+                    .unwrap()
+                    .definitions
+                    .insert(chunk, [0; crate::DEFINITION_WORDS]);
+            }
+            for obj in world.objects.values_mut() {
+                obj.set_flags(SCHEDULER_READY, false);
+            }
+            world.dialogs.records.push(Dialog {
+                caller: 40,
+                operands: [0, 0, 0, 0, 0, 1, 0, 0],
+                status: 0,
+            });
+
+            let mut lot =
+                synthetic_coop_lot(program, catalog, world, Frames::parse("none").unwrap());
+            let mut session = two_player_session(Some(10), Some(20));
+            let ctx =
+                CoopVmContext::new(session.clone()).with_frames(Frames::parse("none").unwrap());
+            lot.attach_coop_context(ctx).expect("attach");
+
+            // Tick 1 opens the blocking dialog and freezes the VM on pre-tick state.
+            let b1 = TickBatch {
+                epoch: session.epoch,
+                tick: Tick(1),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
+                commands: Vec::new(),
+            };
+            let a1 = session.apply_batch(&b1).unwrap();
+            let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
+            assert!(!r1.stepped);
+            assert!(r1.opened_dialog.is_some());
+            assert!(lot.asking().is_some());
+
+            // Tick 2 commits a manual pause (or an unpaused state) while the
+            // blocking dialog keeps `sync_pause_global` deferred.
+            let b2 = TickBatch {
+                epoch: session.epoch,
+                tick: Tick(2),
+                pacing_hint_ms: 0,
+                host_fingerprint: None,
+                stamped_command_seqs: BTreeMap::new(),
+                stamped_focus_acquire_seqs: BTreeMap::new(),
+                commands: if manual_pause {
+                    vec![StampedCommand {
+                        tick: Tick(2),
+                        sequence: 0,
+                        issuer: PlayerId(1),
+                        command: Command::SetPaused { paused: true },
+                    }]
+                } else {
+                    Vec::new()
+                },
+            };
+            let a2 = session.apply_batch(&b2).unwrap();
+            let _ = lot.apply_coop_batch(&a2, &mut session).unwrap();
+            assert_eq!(session.time.explicit_pause, manual_pause);
+            assert!(
+                !lot.world().paused(),
+                "global 17 must remain deferred while blocking dialog waits"
+            );
+
+            // Detach co-op while the dialog is still unanswered.
+            let _ = lot.detach_coop();
+            assert!(lot.coop().is_none());
+            assert!(
+                !lot.world().paused(),
+                "pre-tick world must stay unpaused so offline dialog replay executes"
+            );
+
+            // Answer the dialog offline and replay the interrupted tick: the
+            // tick must advance cleanly and immediately apply the deferred
+            // manual pause state once replay finishes.
+            lot.answer(crate::Answer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            })
+            .expect("answer dialog offline");
+            let ticks_before = lot.ticks();
+            lot.step().expect("replay answered dialog tick offline");
+            assert_eq!(
+                lot.ticks(),
+                ticks_before + 1,
+                "answered dialog tick must replay cleanly offline"
+            );
+            assert_eq!(
+                lot.world().paused(),
+                manual_pause,
+                "deferred manual pause={manual_pause} must be applied right after dialog replay"
+            );
         }
     }
 }
