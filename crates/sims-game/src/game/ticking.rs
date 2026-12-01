@@ -75,16 +75,31 @@ impl Game {
     /// The sound requests of the steps run since the last call, in
     /// order, for the sound system ([`crate::sound::event`]).
     pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
-        let mut out: Vec<SoundEvent> = self.pre_pause_sounds.drain(..).collect();
+        let mut out: Vec<SoundEvent> = self
+            .pre_pause_audio
+            .drain(..)
+            .filter_map(|item| match item {
+                PrePauseAudio::Sound(s) => Some(s),
+                PrePauseAudio::Pause(_) => None,
+            })
+            .collect();
         out.extend(self.sounds.drain(..));
         out
     }
 
-    /// Sound requests emitted before the most recent pause or Live-mode
-    /// transition (including `0x4cee7f -> 0x4b1bda` pause-refresh callbacks),
-    /// drained ahead of deferred `SoundEvent::Pause` / `Unpause`.
-    pub(crate) fn take_pre_pause_sounds(&mut self) -> Vec<SoundEvent> {
-        self.pre_pause_sounds.drain(..).collect()
+    /// Sound requests and intermediate co-op pause/unpause transitions emitted
+    /// before the final deferred `SoundEvent::Pause` / `Unpause` boundary
+    /// (including `0x4cee7f -> 0x4b1bda` pause-refresh callbacks).
+    pub(crate) fn take_pre_pause_audio(&mut self) -> Vec<PrePauseAudio> {
+        self.pre_pause_audio.drain(..).collect()
+    }
+
+    /// Whether any intermediate `PrePauseAudio::Pause(_)` transition is queued
+    /// ahead of the final deferred pause boundary.
+    pub(crate) fn has_pre_pause_audio_transition(&self) -> bool {
+        self.pre_pause_audio
+            .iter()
+            .any(|item| matches!(item, PrePauseAudio::Pause(_)))
     }
 
     /// Whether a pause toggle, speed unpause, or Live-mode transition recorded
@@ -105,17 +120,36 @@ impl Game {
         self.coop.request_focus_pause(paused);
     }
 
-    /// Moves any queued sounds into [`Game::pre_pause_sounds`] and marks a
+    fn flush_sounds_to_pre_pause(&mut self) {
+        if !self.sounds.is_empty() {
+            let drained = self.sounds.drain(..).map(PrePauseAudio::Sound).collect();
+            keep(&mut self.pre_pause_audio, drained, SOUNDS_KEPT);
+        }
+    }
+
+    /// Moves any queued sounds into [`Game::pre_pause_audio`] and marks a
     /// deferred audio transition boundary so callbacks emitted before the
     /// transition reach the mixer before `SoundEvent::Pause` / `Unpause`,
     /// while subsequent scheduler sounds stay after it — even when the final
     /// effective pause bit matches the previously observed state.
     pub(super) fn mark_audio_pause_boundary(&mut self) {
-        if !self.sounds.is_empty() {
-            let drained = self.sounds.drain(..).collect();
-            keep(&mut self.pre_pause_sounds, drained, SOUNDS_KEPT);
-        }
+        self.flush_sounds_to_pre_pause();
         self.pending_audio_pause = true;
+    }
+
+    /// Records an intermediate co-op audio pause/unpause transition in exact
+    /// chronological order inside [`Game::pre_pause_audio`] so multi-batch
+    /// catch-up (e.g. `paused -> Unpause + running sounds -> Pause`) never
+    /// delivers running-tick sounds to a still-paused mixer, while superseding
+    /// any stale pre-commit `pending_audio_pause` boundary.
+    pub(super) fn record_coop_audio_pause_transition(&mut self, paused: bool) {
+        self.flush_sounds_to_pre_pause();
+        self.pending_audio_pause = false;
+        keep(
+            &mut self.pre_pause_audio,
+            vec![PrePauseAudio::Pause(paused)],
+            SOUNDS_KEPT,
+        );
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)

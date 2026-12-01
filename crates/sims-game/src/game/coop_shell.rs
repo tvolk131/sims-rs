@@ -866,6 +866,13 @@ impl Game {
             // whole 40 s, as after a press (`0x523825`).
             self.hud.clear_vm_dialog();
         }
+        // If this batch resumed from a paused state, emit the `Unpause`
+        // transition BEFORE keeping this batch's running-tick sounds so a later
+        // pause in the same catch-up pass delivers `Unpause -> sounds -> Pause`
+        // rather than sending running sounds to a still-paused mixer.
+        if audio_paused_before && !self.audio_paused() {
+            self.record_coop_audio_pause_transition(false);
+        }
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
             for line in in_order(at, &update.errors, &update.frame_errors) {

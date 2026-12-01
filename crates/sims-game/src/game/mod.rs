@@ -385,6 +385,14 @@ enum OutfitSaveLocation {
     Visit(sims_vm::travel::TravelSession),
 }
 
+/// One pre-boundary audio event queued on [`Game`] ahead of the final deferred
+/// `SoundEvent::Pause` / `Unpause` dispatch.
+#[derive(Debug, Clone)]
+pub(crate) enum PrePauseAudio {
+    Sound(SoundEvent),
+    Pause(bool),
+}
+
 pub struct Game {
     lot: Lot,
     outfit_store: Option<(
@@ -404,10 +412,12 @@ pub struct Game {
     /// Why the lot stopped, once it has.
     stopped: Option<String>,
     errors: Errors,
-    /// Sounds emitted before the most recent pause or Live-mode transition
-    /// (such as `0x4cee7f -> 0x4b1bda` pause-refresh callbacks), drained ahead
-    /// of the deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`).
-    pre_pause_sounds: VecDeque<SoundEvent>,
+    /// Ordered sounds and committed co-op pause/unpause transitions emitted
+    /// ahead of the deferred `SoundEvent::Pause` / `Unpause` boundary
+    /// (`0x4ce5b0..0x4ce5d9`), including `0x4cee7f -> 0x4b1bda` pause-refresh
+    /// callbacks and multi-batch co-op catch-up `Unpause -> sounds -> Pause`
+    /// sequences.
+    pre_pause_audio: VecDeque<PrePauseAudio>,
     /// Whether a Live pause toggle (`0x4cee52`), speed unpause, or Live-mode
     /// transition (`0x4ce4c4..0x4ce4d1`) recorded a deferred audio pause
     /// boundary paired with `pre_pause_sounds`. `Feed::update` / `set_focused`

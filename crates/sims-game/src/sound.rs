@@ -724,12 +724,7 @@ impl Feed {
                 // which runs `0x4b1bda` on visible people even when already
                 // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`).
                 let redraw = game.set_paused(true);
-                let refresh_sounds = game.take_pre_pause_sounds();
-                if !refresh_sounds.is_empty() {
-                    send(Input::Events(
-                        refresh_sounds.into_iter().map(event).collect(),
-                    ));
-                }
+                self.flush_pre_pause_audio(game, &mut send);
                 let _ = game.take_pending_audio_pause();
                 self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
@@ -767,12 +762,7 @@ impl Feed {
                 // `Input::Active(true)` so the still-inactive mixer drops
                 // kind 1 track starts just as native 1.91 does.
                 let redraw = game.set_paused(self.saved_paused);
-                let refresh_sounds = game.take_pre_pause_sounds();
-                if !refresh_sounds.is_empty() {
-                    send(Input::Events(
-                        refresh_sounds.into_iter().map(event).collect(),
-                    ));
-                }
+                self.flush_pre_pause_audio(game, &mut send);
                 let _ = game.take_pending_audio_pause();
                 self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
@@ -800,6 +790,7 @@ impl Feed {
         if first {
             send(Input::Events(enter_live()));
         }
+        self.flush_pre_pause_audio(game, &mut send);
         let sounds = game.take_sounds();
         if !sounds.is_empty() {
             send(Input::Events(sounds.into_iter().map(event).collect()));
@@ -840,12 +831,33 @@ impl Feed {
         }
     }
 
+    fn flush_pre_pause_audio(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
+        let pre_audio = game.take_pre_pause_audio();
+        if pre_audio.is_empty() {
+            return;
+        }
+        let mut batch = Vec::with_capacity(pre_audio.len());
+        for item in pre_audio {
+            match item {
+                crate::game::PrePauseAudio::Sound(s) => batch.push(event(s)),
+                crate::game::PrePauseAudio::Pause(paused) => {
+                    batch.push(pause_event(paused));
+                    self.observed_game_paused = paused;
+                    self.requested_paused = paused;
+                    self.pause_dirty = false;
+                }
+            }
+        }
+        send(Input::Events(batch));
+    }
+
     /// Whether a deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
     /// is pending and should be flushed before the scheduler runs (`0x46d553`).
     pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
         let audio_paused = game.audio_paused();
         self.pause_dirty
             || game.has_pending_audio_pause()
+            || game.has_pre_pause_audio_transition()
             || audio_paused != self.observed_game_paused
     }
 
@@ -872,14 +884,12 @@ impl Feed {
             self.ambience_zone = Some(desired_zone);
         }
         // Drain pre-transition callbacks (including `0x4cee7f -> 0x4b1bda`
-        // pause-refresh sounds) before dispatching deferred
-        // `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`), so any
-        // non-exempt track started during pause is held instead of playing
-        // while paused.
-        let pre_sounds = game.take_pre_pause_sounds();
-        if !pre_sounds.is_empty() {
-            send(Input::Events(pre_sounds.into_iter().map(event).collect()));
-        }
+        // pause-refresh sounds and intermediate co-op catch-up transitions)
+        // before dispatching the final deferred `SoundEvent::Pause` / `Unpause`
+        // (`0x4ce5b0..0x4ce5d9`), so any non-exempt track started during pause
+        // is held instead of playing while paused, and running-tick sounds in a
+        // `paused -> Unpause -> Pause` catch-up arrive after `Unpause` and before `Pause`.
+        self.flush_pre_pause_audio(game, &mut send);
         // `0x4ce4c4..0x4ce4d1` and `0x4cee52..0x4cee5d`: consume any explicit
         // audio pause boundary reconciled against the latest committed
         // effective pause state (so paused Live -> rotate -> Buy and double

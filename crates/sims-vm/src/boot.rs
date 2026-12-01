@@ -4440,8 +4440,9 @@ impl Lot {
         };
         if let Some(mode) = sync.mode
             && self.mode() != mode
+            && self.set_mode(mode).is_err()
         {
-            let _ = self.set_mode(mode);
+            crate::buy::write_mode_global(&mut self.world, mode);
         }
         if sync.manual_pause {
             self.world.pause();

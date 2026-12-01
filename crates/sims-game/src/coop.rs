@@ -16,11 +16,11 @@
 
 use sims_content::Install;
 use sims_net::{
-    Command, CommandSeq, DEFAULT_SNAPSHOT_CHUNK_BYTES, FileManifest, HostStepResult, InviteTicket,
-    IrohConfig, IrohTransport, LeaveReason, LockstepNode, ManifestDigest, ManifestError,
-    MemoryNodeTransport, NodeEvent, PeerAddress, PlayerId, PlayerMode, PlayerRole, RejectReason,
-    ResyncReason, SessionConfig, SimSpeed, SnapshotCompression, Tick, Transport, TransportError,
-    TransportEvent, WireMessage,
+    Command, CommandSeq, DEFAULT_SNAPSHOT_CHUNK_BYTES, Epoch, FileManifest, HostStepResult,
+    InviteTicket, IrohConfig, IrohTransport, LeaveReason, LockstepNode, ManifestDigest,
+    ManifestError, MemoryNodeTransport, NodeEvent, PeerAddress, PlayerId, PlayerMode, PlayerRole,
+    RejectReason, ResyncReason, SessionConfig, SimSpeed, SnapshotCompression, Tick, Transport,
+    TransportError, TransportEvent, WireMessage,
 };
 use sims_ui::coop::{
     ConnectionState, CoopRole, CoopSnapshot, PauseReason, PlayerId as UiPlayerId, PlayerInfo,
@@ -683,13 +683,21 @@ enum FocusPauseGoal {
 enum FocusRollbackRecovery {
     /// Local client had a pending `AcquireFocusPause(seq)` before failover and
     /// is syncing a takeover snapshot: retry only if the winning host did NOT
-    /// already apply `seq` (`last_snapshot_stamped_seq < seq`), honoring any
-    /// later manual resume that already overrode `seq` on the new host.
-    ReacquireIfSeqNotApplied(CommandSeq),
-    /// Local client owned committed focus pause generation `gen` before
+    /// already apply `seq` (`last_snapshot_stamped_seq < seq`) AND did NOT
+    /// apply a newer-epoch manual pause/resume (`explicit_pause_epoch < failover_epoch`).
+    ReacquireIfSeqNotApplied {
+        seq: CommandSeq,
+        failover_epoch: Epoch,
+    },
+    /// Local client owned committed focus pause generation `prev_gen` before
     /// failover: re-acquire only if the restored snapshot rolled back before
-    /// `gen` (`session.time.explicit_pause_gen < gen`).
-    ReacquireIfRolledBackBefore(u64),
+    /// `prev_gen` (`session.time.explicit_pause_gen < prev_gen`) AND no
+    /// explicit pause/resume has applied in `failover_epoch` or later
+    /// (`session.time.explicit_pause_epoch < failover_epoch`).
+    ReacquireIfRolledBackBefore {
+        prev_gen: u64,
+        failover_epoch: Epoch,
+    },
     /// Local window was focused before failover: if the restored snapshot
     /// rolled back into a focus pause owned by this client, release it.
     ReleaseIfOwned,
@@ -784,13 +792,22 @@ impl ActiveCoop {
             return;
         }
         match recovery {
-            FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq) => {
-                if applied_focus_acquire.is_none_or(|applied| applied < seq) {
+            FocusRollbackRecovery::ReacquireIfSeqNotApplied {
+                seq,
+                failover_epoch,
+            } => {
+                if applied_focus_acquire.is_none_or(|applied| applied < seq)
+                    && self.node.session().time.explicit_pause_epoch < failover_epoch
+                {
                     self.focus_goal = FocusPauseGoal::WantAcquire;
                 }
             }
-            FocusRollbackRecovery::ReacquireIfRolledBackBefore(prev_gen) => {
-                if self.node.session().time.explicit_pause_gen < prev_gen {
+            FocusRollbackRecovery::ReacquireIfRolledBackBefore {
+                prev_gen,
+                failover_epoch,
+            } => {
+                let t = &self.node.session().time;
+                if t.explicit_pause_gen < prev_gen && t.explicit_pause_epoch < failover_epoch {
                     self.focus_goal = FocusPauseGoal::WantAcquire;
                 }
             }
@@ -841,7 +858,10 @@ impl ActiveCoop {
                         && let Some(seq) = last.seq
                     {
                         self.focus_rollback_recovery =
-                            Some(FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq));
+                            Some(FocusRollbackRecovery::ReacquireIfSeqNotApplied {
+                                seq,
+                                failover_epoch: self.node.session().epoch,
+                            });
                     } else {
                         self.focus_rollback_recovery = None;
                         self.focus_goal = FocusPauseGoal::WantAcquire;
@@ -854,7 +874,10 @@ impl ActiveCoop {
         } else if self.node.is_syncing() {
             if self.focus_rollback_recovery.is_none() {
                 self.focus_rollback_recovery = if let Some(cur_gen) = owned_gen {
-                    Some(FocusRollbackRecovery::ReacquireIfRolledBackBefore(cur_gen))
+                    Some(FocusRollbackRecovery::ReacquireIfRolledBackBefore {
+                        prev_gen: cur_gen,
+                        failover_epoch: self.node.session().epoch,
+                    })
                 } else if self.window_focused {
                     Some(FocusRollbackRecovery::ReleaseIfOwned)
                 } else {
@@ -1610,8 +1633,8 @@ impl CoopController {
                         if matches!(
                             active.focus_rollback_recovery,
                             Some(
-                                FocusRollbackRecovery::ReacquireIfSeqNotApplied(_)
-                                    | FocusRollbackRecovery::ReacquireIfRolledBackBefore(_)
+                                FocusRollbackRecovery::ReacquireIfSeqNotApplied { .. }
+                                    | FocusRollbackRecovery::ReacquireIfRolledBackBefore { .. }
                             )
                         ) {
                             active.focus_rollback_recovery = None;

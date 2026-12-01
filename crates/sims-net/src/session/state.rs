@@ -54,6 +54,10 @@ pub struct TimeControlState {
     /// snapshot restore so [`Command::ReleaseFocusPause`] only clears the
     /// exact focus pause that created it.
     pub explicit_pause_gen: u64,
+    /// Session epoch in which the most recent explicit pause or unpause
+    /// applied, so focus rollback recovery after host failover never overrides
+    /// a new host's manual pause or resume even if its generation is lower.
+    pub explicit_pause_epoch: Epoch,
     /// Whether the active `explicit_pause` was acquired by
     /// [`Command::AcquireFocusPause`] rather than a manual [`Command::SetPaused`].
     /// Carried in [`SessionState`] so focus-pause ownership survives snapshot
@@ -73,6 +77,7 @@ impl TimeControlState {
             explicit_pause: false,
             explicit_pause_by: None,
             explicit_pause_gen: 0,
+            explicit_pause_epoch: Epoch(0),
             explicit_pause_is_focus: false,
             last_speed_change_by: None,
             host_speed_lock: config.host_speed_lock,
@@ -569,6 +574,7 @@ impl SessionState {
                 self.time.explicit_pause = *paused;
                 self.time.explicit_pause_by = Some(issuer);
                 self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                self.time.explicit_pause_epoch = self.epoch;
                 self.time.explicit_pause_is_focus = false;
                 CommandOutcome::Applied
             }
@@ -583,6 +589,7 @@ impl SessionState {
                     self.time.explicit_pause = true;
                     self.time.explicit_pause_by = Some(issuer);
                     self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_epoch = self.epoch;
                     self.time.explicit_pause_is_focus = true;
                     CommandOutcome::Applied
                 } else {
@@ -605,6 +612,7 @@ impl SessionState {
                     self.time.explicit_pause = false;
                     self.time.explicit_pause_by = Some(issuer);
                     self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    self.time.explicit_pause_epoch = self.epoch;
                     self.time.explicit_pause_is_focus = false;
                     CommandOutcome::Applied
                 } else {
@@ -676,6 +684,7 @@ impl SessionState {
             self.time.explicit_pause = false;
             self.time.explicit_pause_by = None;
             self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+            self.time.explicit_pause_epoch = self.epoch;
             self.time.explicit_pause_is_focus = false;
         }
     }

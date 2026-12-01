@@ -1110,6 +1110,7 @@ fn apply_session_command(
             session.time.explicit_pause = *paused;
             session.time.explicit_pause_by = Some(issuer);
             session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+            session.time.explicit_pause_epoch = session.epoch;
             session.time.explicit_pause_is_focus = false;
             Ok(())
         }
@@ -1128,6 +1129,7 @@ fn apply_session_command(
                 session.time.explicit_pause = true;
                 session.time.explicit_pause_by = Some(issuer);
                 session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_epoch = session.epoch;
                 session.time.explicit_pause_is_focus = true;
                 Ok(())
             } else {
@@ -1150,6 +1152,7 @@ fn apply_session_command(
                 session.time.explicit_pause = false;
                 session.time.explicit_pause_by = Some(issuer);
                 session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                session.time.explicit_pause_epoch = session.epoch;
                 session.time.explicit_pause_is_focus = false;
                 Ok(())
             } else {
@@ -1410,8 +1413,9 @@ impl Lot {
             self.deferred_offline_sync = None;
             if let Some(mode) = local_mode
                 && self.mode() != mode
+                && self.set_mode(mode).is_err()
             {
-                let _ = self.set_mode(mode);
+                crate::buy::write_mode_global(&mut self.world, mode);
             }
             sync_pause_global(&mut self.world, manual_pause);
         }
