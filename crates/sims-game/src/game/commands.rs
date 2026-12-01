@@ -110,6 +110,8 @@ impl Game {
         if let Some(dialog) = &mut self.help_dialog {
             dialog.close();
         }
+        self.budget_dialog = None;
+        self.forget_event_icon();
         self.pending_travel_lot = None;
         self.ui_animating_prev = false;
         self.hud.forget();
@@ -585,6 +587,7 @@ impl Game {
                 Outcome::redraw()
             }
             Command::OpenHelp => self.open_help(),
+            Command::OpenBudget => self.open_budget(),
             Command::SetMode(mode) => {
                 self.set_mode(mode);
                 Outcome::redraw()

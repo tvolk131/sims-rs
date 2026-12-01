@@ -907,7 +907,7 @@ fn clean_room_glyph_5x7(code: u8) -> [u8; 7] {
     }
 }
 
-fn build_clean_room_font(size: u8) -> Font {
+pub(crate) fn build_clean_room_font(size: u8) -> Font {
     let scale_x: usize = if size >= 18 { 2 } else { 1 };
     let scale_y: usize = if size >= 14 { 2 } else { 1 };
     let glyph_w = 5 * scale_x;

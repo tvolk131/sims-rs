@@ -5882,3 +5882,220 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity after natural headline expiry and overhead clear"
     );
 }
+
+#[test]
+fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        game.lot.restore(saved.with_world(world)).expect("restore");
+    }
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    assert!(game.budget_enabled());
+
+    // 0x53a764: global 32 == 1 (the edit budget) never opens it.
+    patch_world(&mut game, |world| world.globals[32] = 1);
+    assert!(!game.budget_enabled());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    patch_world(&mut game, |world| world.globals[32] = 0);
+
+    // 0x53a771: a lot whose zoning is not residential (0x40745f) never
+    // opens it.
+    patch_world(&mut game, |world| world.globals[10] = 30);
+    assert!(!game.lot.residential());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    patch_world(&mut game, |world| world.globals[10] = 0);
+    assert!(game.budget_enabled());
+    let hash = game.lot.world().hash();
+
+    // A Buy or Build drag that still holds the pointer keeps it shut:
+    // ending the drag would change the lot.
+    game.buy_dragging = Some([10, 10]);
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert_eq!(game.buy_dragging, Some([10, 10]));
+    game.buy_dragging = None;
+
+    // Another modal in front keeps it shut; once that closes, it opens,
+    // and a second open while it is up does nothing.
+    game.command(Command::OpenHelp, None);
+    assert!(game.help_dialog().is_some());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+    assert!(game.help_dialog().is_none());
+    assert!(game.open_budget().redraw);
+    assert!(game.budget_open());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(game.close_budget().redraw);
+    assert_eq!(game.close_budget(), Outcome::default());
+    assert_eq!(game.lot.world().hash(), hash);
+}
+
+#[test]
+fn the_event_owners_icon_shows_with_an_owner_gives_way_to_its_dialog_and_takes_presses() {
+    use sims_ui::command::Camera as UiCamera;
+    use sims_ui::frame::Rect;
+
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        game.lot.restore(saved.with_world(world)).expect("restore");
+    }
+    fn pixel(game: &Game, [x, y]: [i32; 2]) -> u32 {
+        game.canvas.color[y as usize * game.canvas.width + x as usize]
+    }
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let phone = *game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|(_, o)| o.guid == 0x7F00_0030)
+        .expect("open-pack phone object")
+        .0;
+    let person = game.lot.world().people[0];
+    // A save round trip first, so the frames compared are drawn alike.
+    patch_world(&mut game, |_| {});
+    game.render();
+    assert_eq!(game.event_icon_rect(), None);
+    let before = game.canvas.color.clone();
+
+    // 0x4ffd1d: an owner shows it at its home, (754, 1) to (799, 46) at
+    // 800 wide. The open pack's objects have no `BMP_` 300, so it is the
+    // three frames over the lot, which shows through inside.
+    patch_world(&mut game, |world| world.event_owner = person);
+    game.render();
+    let home = Rect::new(754, 1, 45, 45);
+    assert_eq!(game.event_icon_rect(), Some(home));
+    assert!(game.event_icon_picture().is_none());
+    let row = home.y + 20;
+    assert_eq!(pixel(&game, [home.x, row]), 0);
+    assert_eq!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
+    assert_eq!(pixel(&game, [home.x + 2, row]), 0);
+    assert_eq!(pixel(&game, [home.x + 44, row]), 0);
+    assert_eq!(pixel(&game, [home.x + 43, row]), 0x00ff_ffff);
+    let at = |x: i32, y: i32| y as usize * 800 + x as usize;
+    for point in [
+        [home.x + 3, row],
+        [home.x + 20, home.y + 20],
+        [home.x - 1, row],
+    ] {
+        assert_eq!(pixel(&game, point), before[at(point[0], point[1])]);
+    }
+    // Nothing outside the icon changed.
+    let changed = (0..before.len())
+        .filter(|&i| game.canvas.color[i] != before[i])
+        .map(|i| [(i % 800) as i32, (i / 800) as i32])
+        .find(|&[x, y]| !home.contains(x, y));
+    assert_eq!(changed, None);
+
+    // Both its mouse handlers return 1: a press on it never reaches the
+    // lot. With the camera strip open, a press on the lot takes a photo
+    // and closes the strip; on the icon it does neither.
+    let camera = game
+        .panel()
+        .iter()
+        .find(|item| item.command == Some(Command::Camera(UiCamera::Photo)))
+        .expect("the Camera button")
+        .rect;
+    let camera = [camera.x + camera.width / 2, camera.y + camera.height / 2];
+    game.press(camera);
+    game.release(camera);
+    game.render();
+    assert!(game.camera_strip_open());
+    let icon = [home.x + 22, home.y + 22];
+    let pressed = game.press(icon);
+    assert!(!pressed.photo);
+    game.release(icon);
+    assert!(game.camera_strip_open());
+    assert!(game.press([400, 200]).photo);
+    game.release([400, 200]);
+    assert!(!game.camera_strip_open());
+
+    // An anchored dialog, its caller the owner, hides the icon while it
+    // is up (0x436d71); the lot under the icon is drawn again.
+    patch_world(&mut game, |world| {
+        world.event_owner = phone;
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0x80],
+            status: 1,
+        });
+    });
+    // On the frame the dialog shows, not one later.
+    game.render();
+    assert!(game.hud.shows_anchored_dialog());
+    assert_eq!(game.event_icon_rect(), None);
+    assert_ne!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
+    assert!(!game.event_icon_takes(icon));
+
+    // Its dialog gone and the owner the same, the icon is back, drawn and
+    // taking presses on the same frame.
+    patch_world(&mut game, |world| world.dialogs.records.clear());
+    game.render();
+    assert!(!game.hud.shows_anchored_dialog());
+    assert_eq!(game.event_icon_rect(), Some(home));
+    assert!(game.event_icon_takes(icon));
+    assert_eq!(pixel(&game, [home.x + 1, row]), 0x00ff_ffff);
+
+    // A pie menu runs modally (0x4f6b95): a press on the icon is the
+    // menu's, and closes it, as any press outside its entries does.
+    game.hud.menu = Some(Menu::new(
+        person,
+        person,
+        vec![menu::Entry {
+            menu: 0,
+            label: "Made up".into(),
+            action: None,
+        }],
+        [300, 300],
+        &game.hud.art,
+        game.view.size,
+    ));
+    assert!(!game.event_icon_takes(icon));
+    game.press(icon);
+    game.release(icon);
+    assert!(game.hud.menu.is_none());
+    game.render();
+    assert!(game.event_icon_takes(icon));
+    // So does a dialog that holds the lot.
+    game.command(Command::OpenBudget, None);
+    assert!(game.budget_open());
+    assert!(!game.event_icon_takes(icon));
+    assert!(game.close_budget().redraw);
+    game.render();
+    assert!(game.event_icon_takes(icon));
+
+    // Presses go by what is on the screen: the owner gone but no frame
+    // drawn since, the icon there still takes them; the next frame, it
+    // does not.
+    patch_world(&mut game, |world| world.event_owner = 0);
+    assert_eq!(game.event_icon_rect(), None);
+    assert!(game.event_icon_takes(icon));
+    game.render();
+    assert!(!game.event_icon_takes(icon));
+    patch_world(&mut game, |world| world.event_owner = person);
+    assert!(!game.event_icon_takes(icon));
+    game.render();
+    assert!(game.event_icon_takes(icon));
+
+    // With no owner the icon is gone and the frame is as before.
+    patch_world(&mut game, |world| {
+        world.event_owner = 0;
+        world.dialogs.records.clear();
+    });
+    game.render();
+    assert!(!game.hud.shows_anchored_dialog());
+    assert_eq!(game.event_icon_rect(), None);
+    assert_eq!(game.canvas.color, before);
+}

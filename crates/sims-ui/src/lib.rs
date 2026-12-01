@@ -32,6 +32,7 @@ pub mod album;
 pub mod art;
 pub mod balloon;
 pub mod book;
+pub mod budget;
 pub mod build;
 pub mod buy;
 pub mod caf;
@@ -65,6 +66,7 @@ pub mod shop;
 pub mod thumbnail;
 pub mod travel;
 pub mod tutorial;
+pub mod tutorial_icon;
 
 /// Why art could not be loaded.
 #[derive(Debug)]

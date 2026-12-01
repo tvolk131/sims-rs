@@ -225,6 +225,10 @@ impl Game {
             self.pointer = in_view.then_some(point);
             return dialog.drag(point, self.view.size, &self.hud.art) || overlay_hover_changed;
         }
+        if let Some(dialog) = self.budget_dialog.as_mut() {
+            self.pointer = in_view.then_some(point);
+            return dialog.drag(point, self.view.size) || overlay_hover_changed;
+        }
         if !in_view {
             return self.leave();
         }
@@ -336,6 +340,9 @@ impl Game {
                 redraw,
                 ..Outcome::default()
             };
+        }
+        if self.budget_dialog.is_some() {
+            return self.budget_press(point);
         }
         // A new press starts clean: a non-modal dialog's capture from a press
         // whose release never came (focus lost, an overlay took it) is
@@ -482,6 +489,15 @@ impl Game {
             let sounds = self.hud.take_sounds();
             self.keep_sounds(sounds);
             return outcome;
+        }
+        // The event owner's icon takes the press (0x4ffefa returns 1). What
+        // it runs then (0x444c73) is not done here.
+        if self.event_icon_takes(point) {
+            self.pointer = Some(point);
+            return Outcome {
+                redraw: cleared,
+                ..Outcome::default()
+            };
         }
         // 0x51f3c5..0x51f3e5, 0x51d312, 0x51d354: pressing outside the live
         // control panel dismisses any open help balloon with `UI_whoosh`.
@@ -677,6 +693,7 @@ impl Game {
     /// Releases any held HUD, co-op overlay, or Buy/Build left-button capture
     /// without activating it — called when an overlay modal (`coop_lobby`,
     /// `shop_dialog`, `phonebook_dialog`, `book_dialog`, `help_dialog`,
+    /// `budget_dialog`,
     /// `destination_picker`, or a shell modal) intercepts input or opens in
     /// front of the lot.
     pub(super) fn release_background_captures(&mut self) -> bool {
@@ -721,6 +738,10 @@ impl Game {
             } else {
                 Outcome::redraw()
             };
+        }
+        if self.budget_dialog.is_some() {
+            let _ = self.release_background_captures();
+            return self.budget_release(Some(point));
         }
         if self.coop_lobby.is_open() {
             let _ = self.release_background_captures();
@@ -1029,6 +1050,9 @@ impl Game {
             dialog.release(None, self.view.size);
             return Outcome::redraw();
         }
+        if self.budget_dialog.is_some() {
+            return self.budget_release(None);
+        }
         let _ = self.coop_overlay_buttons.release(None);
         if let Some(picker) = &mut self.destination_picker {
             let redraw = picker.leave(self.clock_us);
@@ -1111,6 +1135,9 @@ impl Game {
         self.pointer = None;
         self.highlighted = None;
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open()) {
+            return dialog.leave() || modal_or_overlay_changed;
+        }
+        if let Some(dialog) = self.budget_dialog.as_mut() {
             return dialog.leave() || modal_or_overlay_changed;
         }
         if let Some(picker) = &mut self.destination_picker {

@@ -1982,7 +1982,7 @@ impl App {
             let help_open = self
                 .session
                 .game()
-                .is_some_and(|g| g.help_dialog().is_some());
+                .is_some_and(|g| g.help_dialog().is_some() || g.budget_open());
             if was_left_pressed || help_open {
                 let changed = self.session.release_outside_redraw();
                 self.changed(changed, false);
@@ -2105,9 +2105,16 @@ impl App {
             }
             (MouseButton::Right, ElementState::Pressed) => {
                 let reconciled = self.reconcile_camera_drag();
+                // The event owner's icon takes every press (0x4ffefa), the
+                // right button's too: no camera drag starts on it.
                 if self.drag.is_none()
                     && self.camera_drag_allowed()
-                    && let Some(pos) = self.live_point_in(window_size).and(self.cursor)
+                    && let Some(point) = self.live_point_in(window_size)
+                    && !self
+                        .session
+                        .game()
+                        .is_some_and(|game| game.event_icon_takes(point))
+                    && let Some(pos) = self.cursor
                 {
                     self.drag = Some(pos);
                     let started = self
@@ -2174,7 +2181,7 @@ impl App {
             redraw |= self.cancel_camera_drag();
             redraw |= self.session.leave();
             if let Some(game) = self.session.game_mut() {
-                if game.help_dialog().is_some()
+                if (game.help_dialog().is_some() || game.budget_open())
                     && let Some(point) = unclamped
                 {
                     redraw |= game.hover(point);
@@ -2723,6 +2730,25 @@ impl ApplicationHandler for App {
                     && self.ctrl_or_cmd_held
                     && self.shift_held
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
+                // The Budget dialog takes every key while it is open; only
+                // Escape and Enter do anything (0x502cc6).
+                if let Some(game) = self.session.game_mut()
+                    && game.budget_open()
+                {
+                    let changed = match &event.logical_key {
+                        Key::Named(NamedKey::Enter) if !event.repeat => {
+                            game.dialog_confirm_key(sims_game::hud::DialogKey::Enter)
+                                .redraw
+                        }
+                        Key::Named(NamedKey::Escape) if !event.repeat => {
+                            game.dialog_confirm_key(sims_game::hud::DialogKey::Escape)
+                                .redraw
+                        }
+                        _ => false,
+                    };
+                    self.changed(changed, true);
+                    return;
+                }
                 if let Some(game) = self.session.game_mut()
                     && game.help_dialog().is_some()
                 {
@@ -3412,6 +3438,11 @@ impl ApplicationHandler for App {
                 {
                     let redraw = game.help_wheel(y);
                     self.changed(redraw, true);
+                    return;
+                }
+                // Neither the Budget dialog nor its rows take the wheel
+                // (`+0x104` not overridden), and it holds the lot.
+                if self.session.game().is_some_and(Game::budget_open) {
                     return;
                 }
                 if let Some(game) = self.session.game_mut()
