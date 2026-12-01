@@ -648,10 +648,17 @@ impl NeighborhoodShell {
     }
 
     /// Loads the user's saved Options ([`user_files::options_to_load`]) into
-    /// a lot the shell opens, if there are any.
-    pub(super) fn load_saved_options(&self, game: &mut Game) {
+    /// a lot the shell opens, if there are any, keeping `self.options_state`
+    /// synchronized with the loaded lot so shell and lot fade behavior never
+    /// diverge after an earlier write error.
+    pub(super) fn load_saved_options(&mut self, game: &mut Game) {
         if let Some(path) = user_files::options_to_load(&self.saves_path) {
             let _ = game.load_options(&path);
+        }
+        self.options_state = *game.options();
+        if !self.options_state.graphics.interface_effects && self.dialog.is_some() {
+            self.dialog_fade = DialogFadeState::opaque();
+            self.dialog_fade_was_animating = false;
         }
     }
 
@@ -659,9 +666,13 @@ impl NeighborhoodShell {
     /// [`user_files::options_path`] if modified in the live lot.
     pub fn persist_options(&mut self) {
         if let ActiveScreen::Lot(session) = &self.screen {
-            let current = session.game.options().to_optn();
+            self.options_state = *session.game.options();
+            if !self.options_state.graphics.interface_effects && self.dialog.is_some() {
+                self.dialog_fade = DialogFadeState::opaque();
+                self.dialog_fade_was_animating = false;
+            }
+            let current = self.options_state.to_optn();
             if current != self.saved_optn {
-                self.options_state = *session.game.options();
                 let path = user_files::options_path(&self.saves_path);
                 match session.game.save_options(&path) {
                     Ok(()) => self.saved_optn = current,

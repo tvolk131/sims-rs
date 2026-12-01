@@ -1598,7 +1598,13 @@ fn export_html_writes_family_and_index_when_enabled_and_skips_when_disabled() {
     let fam_dir = &family_dirs[0];
     assert!(fam_dir.join("familyhome.html").is_file());
     assert!(fam_dir.join("house.html").is_file());
-    assert!(fam_dir.join("familymember0.html").is_file());
+    assert!(fam_dir.join("familymember1.html").is_file());
+    let exported_home =
+        std::fs::read_to_string(fam_dir.join("familyhome.html")).expect("read familyhome");
+    assert!(
+        !exported_home.contains("^^^^sims_"),
+        "exported native template must not leak unresolved tokens"
+    );
 
     // 2. Disable Export HTML via the Options Play tab checkbox and point at a
     //    fresh export folder: saving must NOT write any HTML files.

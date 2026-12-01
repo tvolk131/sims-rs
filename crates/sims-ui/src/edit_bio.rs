@@ -165,6 +165,14 @@ pub struct Editor {
     scroll_row: usize,
     scroll_follows_caret: bool,
     bar_capture: Option<BarCapture>,
+    /// Stopwatch for a held scrollbar arrow or track (`0x5f6dc8..0x5f6e13`,
+    /// `help::REPEAT_US` = 200 ms). Unset on press so the next [`Editor::tick`]
+    /// starts it from a fresh clock.
+    bar_stepped_us: Option<u64>,
+    /// Most recently computed text-entry rectangle (narrowed by `BAR_WIDTH`
+    /// while the scrollbar is visible), used by [`Editor::double_click`] to
+    /// exclude both the scrollbar and its right-edge gutter.
+    last_text_field: Option<Rect>,
 }
 
 impl Editor {
@@ -196,6 +204,8 @@ impl Editor {
             scroll_row: 0,
             scroll_follows_caret: true,
             bar_capture: None,
+            bar_stepped_us: None,
+            last_text_field: None,
         }
     }
 
@@ -284,11 +294,89 @@ impl Editor {
         }
     }
 
-    fn sync_scroll_to_caret(&mut self, screen: [i32; 2], art: &Art) {
+    fn sync_scroll_to_caret(&mut self, screen: [i32; 2], art: &Art) -> bool {
+        let prev = self.scroll_row;
         self.scroll_follows_caret = true;
         let geom = self.scroll_geometry(screen, art);
         self.scroll_row = geom.scroll_row;
         self.state.scroll_row = Some(geom.scroll_row);
+        self.last_text_field = Some(geom.text_field);
+        self.scroll_row != prev
+    }
+
+    fn held_step(&self, geom: &ScrollGeometry) -> Option<i32> {
+        let [x, y] = self.pointer?;
+        let bar = geom.bar?;
+        let (delta, on) = match self.bar_capture? {
+            BarCapture::Arrow(dir) => {
+                let arrow = if dir < 0 { bar.up } else { bar.down };
+                (dir, arrow.contains(x, y))
+            }
+            BarCapture::Track(dir) => {
+                let side = if dir < 0 {
+                    y < bar.thumb.y
+                } else {
+                    y >= bar.thumb.y + bar.thumb.height
+                };
+                let page = i32::try_from(geom.visible_rows.max(1)).unwrap_or(1);
+                (dir * page, bar.track.contains(x, y) && side)
+            }
+            BarCapture::Thumb { .. } => return None,
+        };
+        on.then_some(delta)
+    }
+
+    fn held_arrow(&self, geom: &ScrollGeometry) -> Option<i32> {
+        let Some(BarCapture::Arrow(dir)) = self.bar_capture else {
+            return None;
+        };
+        let [x, y] = self.pointer?;
+        let bar = geom.bar?;
+        let arrow = if dir < 0 { bar.up } else { bar.down };
+        arrow.contains(x, y).then_some(dir)
+    }
+
+    /// Advances a held scrollbar arrow or track repeat timer (`0x5f6dc8..0x5f6e13`,
+    /// strictly greater than `help::REPEAT_US` = 200 ms). Returns whether the
+    /// visible scroll row changed.
+    pub fn tick(&mut self, now_us: u64, screen: [i32; 2], art: &Art) -> bool {
+        if !matches!(
+            self.bar_capture,
+            Some(BarCapture::Arrow(_) | BarCapture::Track(_))
+        ) {
+            return false;
+        }
+        let Some(stepped) = self.bar_stepped_us else {
+            self.bar_stepped_us = Some(now_us);
+            return false;
+        };
+        if now_us.saturating_sub(stepped) <= help::REPEAT_US {
+            return false;
+        }
+        let geom = self.scroll_geometry(screen, art);
+        let Some(delta) = self.held_step(&geom) else {
+            return false;
+        };
+        self.bar_stepped_us = Some(now_us);
+        let next = geom
+            .scroll_row
+            .saturating_add_signed(delta as isize)
+            .min(geom.max_row);
+        self.scroll_row = next;
+        self.state.scroll_row = Some(next);
+        self.scroll_follows_caret = false;
+        next != geom.scroll_row
+    }
+
+    /// Microseconds from `now_us` until a held scrollbar arrow or track steps
+    /// again, or `None` when nothing is repeating.
+    pub fn next_step_us(&self, now_us: u64, screen: [i32; 2], art: &Art) -> Option<u64> {
+        let geom = self.scroll_geometry(screen, art);
+        self.held_step(&geom)?;
+        let Some(stepped) = self.bar_stepped_us else {
+            return Some(0);
+        };
+        Some((help::REPEAT_US + 1).saturating_sub(now_us.saturating_sub(stepped)))
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -370,8 +458,9 @@ impl Editor {
             Key::Overwrite => self.state.toggle_overwrite(),
             Key::SelectAll => self.state.select_all(message),
         };
-        if changed && key != Key::Overwrite {
-            self.sync_scroll_to_caret(screen, art);
+        if key != Key::Overwrite {
+            let scrolled = self.sync_scroll_to_caret(screen, art);
+            return changed || scrolled;
         }
         changed
     }
@@ -401,6 +490,7 @@ impl Editor {
     pub fn press(&mut self, point: [i32; 2], extend: bool, screen: [i32; 2], art: &Art) -> bool {
         self.pointer = Some(point);
         self.bar_capture = None;
+        self.bar_stepped_us = None;
         let layout = self.layout(screen);
         let held = button_at(&layout, point);
         self.state.pressed_button = held;
@@ -408,6 +498,7 @@ impl Editor {
             return true;
         }
         let geom = self.scroll_geometry(screen, art);
+        self.last_text_field = Some(geom.text_field);
         let [x, y] = point;
         if let Some(bar) = geom.bar {
             if bar.up.contains(x, y) {
@@ -416,6 +507,7 @@ impl Editor {
                 self.state.scroll_row = Some(next);
                 self.scroll_follows_caret = false;
                 self.bar_capture = Some(BarCapture::Arrow(-1));
+                self.bar_stepped_us = None;
                 return false;
             }
             if bar.down.contains(x, y) {
@@ -424,6 +516,7 @@ impl Editor {
                 self.state.scroll_row = Some(next);
                 self.scroll_follows_caret = false;
                 self.bar_capture = Some(BarCapture::Arrow(1));
+                self.bar_stepped_us = None;
                 return false;
             }
             if bar.thumb.contains(x, y) {
@@ -446,6 +539,7 @@ impl Editor {
                 self.state.scroll_row = Some(next);
                 self.scroll_follows_caret = false;
                 self.bar_capture = Some(BarCapture::Track(dir));
+                self.bar_stepped_us = None;
                 return false;
             }
         }
@@ -456,15 +550,18 @@ impl Editor {
             .state
             .click_entry(&fields, &self.message, art, point, extend)
         {
-            self.sync_scroll_to_caret(screen, art);
+            let _ = self.sync_scroll_to_caret(screen, art);
         }
         false
     }
 
     pub fn double_click(&mut self, point: [i32; 2], screen: [i32; 2]) -> bool {
         let [x, y] = point;
+        let text_field = self
+            .last_text_field
+            .unwrap_or_else(|| self.layout(screen).field);
         self.bar_capture.is_none()
-            && self.layout(screen).field.contains(x, y)
+            && text_field.contains(x, y)
             && self.state.select_word(&self.message)
     }
 
@@ -472,6 +569,8 @@ impl Editor {
     /// entry drag selects, and a button under it lights.
     pub fn hover(&mut self, point: Option<[i32; 2]>, screen: [i32; 2], art: &Art) -> bool {
         let layout = self.layout(screen);
+        let geom_before = self.scroll_geometry(screen, art);
+        let arrow_before = self.held_arrow(&geom_before);
         let changed = point.and_then(|p| button_at(&layout, p))
             != self.pointer.and_then(|p| button_at(&layout, p));
         self.pointer = point;
@@ -495,15 +594,17 @@ impl Editor {
                     return changed || moved;
                 }
             }
-            return changed;
+            let arrow_after = self.held_arrow(&geom_before);
+            return changed || arrow_before != arrow_after;
         }
         let geom = self.scroll_geometry(screen, art);
+        self.last_text_field = Some(geom.text_field);
         self.state.scroll_row = Some(geom.scroll_row);
         let fields = self.fields(screen, geom.text_field);
         let dragged =
             point.is_some_and(|point| self.state.drag_entry(&fields, &self.message, art, point));
         if dragged {
-            self.sync_scroll_to_caret(screen, art);
+            let _ = self.sync_scroll_to_caret(screen, art);
         }
         changed || dragged
     }
@@ -518,6 +619,7 @@ impl Editor {
             self.pointer = point;
         }
         self.bar_capture = None;
+        self.bar_stepped_us = None;
         self.state.release_entry();
         let pressed = self.state.pressed_button.take()?;
         let released = button_at(&self.layout(screen), point?)?;
@@ -562,11 +664,7 @@ impl Editor {
             );
         }
         if let Some(bar) = geom.bar {
-            let held = match self.bar_capture {
-                Some(BarCapture::Arrow(dir)) => Some(dir),
-                _ => None,
-            };
-            bar.draw(frame, art, held);
+            bar.draw(frame, art, self.held_arrow(&geom));
         }
         let hot = self.pointer.and_then(|p| button_at(&layout, p));
         for (index, (rect, label)) in layout.buttons.into_iter().zip(&self.labels).enumerate() {
@@ -730,27 +828,39 @@ mod tests {
         assert!(bottom_row > 0, "initial caret at end should scroll down");
         let initial_caret = long_ed.state.caret;
 
-        // Up arrow decrements scroll row by 1 without moving the caret.
+        // Up arrow decrements scroll row by 1 without moving the caret, and
+        // holding it repeats strictly after `help::REPEAT_US` (200 ms, `0x5f6e13`).
         let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
         let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
         assert!(!long_ed.press(centre(bar.up), false, screen, &art));
         assert!(long_ed.dragging_entry(), "held arrow captures pointer");
         assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 1);
         assert_eq!(long_ed.state.caret, initial_caret);
+        assert_eq!(long_ed.next_step_us(1_000_000, screen, &art), Some(0));
+        assert!(!long_ed.tick(1_000_000, screen, &art));
+        assert!(!long_ed.tick(1_000_000 + help::REPEAT_US, screen, &art));
+        assert!(long_ed.tick(1_000_000 + help::REPEAT_US + 1, screen, &art));
+        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 2);
         assert_eq!(long_ed.release(Some(centre(bar.up)), screen), None);
         assert!(!long_ed.dragging_entry());
 
-        // Down arrow increments back to bottom.
+        // Down arrow increments back toward bottom.
         assert!(!long_ed.press(centre(bar.down), false, screen, &art));
-        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row);
+        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 1);
         assert_eq!(long_ed.release(Some(centre(bar.down)), screen), None);
+
+        // Double-clicking the 3 px gutter right of the scrollbar must not
+        // select a word in the text field.
+        let field = long_ed.layout(screen).field;
+        let gutter_pt = [field.x + field.width - 1, field.y + 10];
+        assert!(!long_ed.double_click(gutter_pt, screen));
 
         // Clicking track above thumb pages up; wheel scrolls up/down cleanly.
         let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
         let above_thumb = [bar.track.x + 8, bar.track.y + 2];
         assert!(!long_ed.press(above_thumb, false, screen, &art));
         let after_page = long_ed.scroll_row(screen, &art);
-        assert!(after_page < bottom_row);
+        assert!(after_page < bottom_row - 1);
         assert_eq!(long_ed.release(Some(above_thumb), screen), None);
 
         assert!(long_ed.wheel(-3, screen, &art));
@@ -767,6 +877,20 @@ mod tests {
             long_ed.release(Some([thumb_pt[0], bar.track.y]), screen),
             None
         );
+
+        // Caret is still at the end of text while scrolled to row 0: pressing
+        // Down (which leaves the caret unchanged at the last line) must still
+        // re-follow and scroll back to the caret.
+        assert!(long_ed.key(
+            Key::Vertical {
+                down: true,
+                page: false,
+            },
+            false,
+            screen,
+            &art,
+        ));
+        assert!(long_ed.scroll_row(screen, &art) > 0);
 
         // Typing brings the caret back into view (`scroll_follows_caret`).
         let _ = long_ed.key(

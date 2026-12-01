@@ -891,11 +891,13 @@ impl NeighborhoodShell {
             let label = format_save_label(fam_name, sim_day, hour, minute);
             (report, lot_bytes, nh_id, inst, house, ticks, label)
         };
-        if let Ok(Some(reloaded)) = self.store.load_neighborhood(&nh_id) {
+        let reloaded_ok = if let Ok(Some(reloaded)) = self.store.load_neighborhood(&nh_id) {
             self.stored = reloaded;
+            true
         } else {
             self.stored.revision = report.revision;
-        }
+            false
+        };
         self.sync_neighborhood_iff();
         // Mirror the exact committed `Saved` bytes into the crash-safe manual slot
         // on the background worker so F9 and Save Manager share one source of truth.
@@ -914,7 +916,16 @@ impl NeighborhoodShell {
                 .set_note(format!("Saved lot; manual slot mirror warning: {err}"));
         }
         self.capture_active_lot_thumbnail();
-        self.export_html_after_save(house);
+        if reloaded_ok {
+            self.export_html_after_save(house);
+        } else if self.html_export_root.is_some()
+            && let ActiveScreen::Lot(session) = &mut self.screen
+            && session.game.options().play.export_html
+        {
+            session
+                .game
+                .set_note("Saved lot; HTML export skipped because neighborhood reload failed.");
+        }
         Ok(report)
     }
 
@@ -929,13 +940,177 @@ impl NeighborhoodShell {
         self.html_export_root.as_deref()
     }
 
+    fn resolved_family_name(&self, family_id: u16) -> String {
+        self.stored
+            .family_surnames
+            .get(&family_id)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.family_names.get(&family_id))
+            .cloned()
+            .unwrap_or_else(|| format!("Family {family_id}"))
+    }
+
+    /// Builds the neighborhood summary table for HTML export from the current
+    /// freshly-reloaded `self.stored` neighborhood.
+    fn build_neighborhood_html_export(&self) -> crate::html_export::NeighborhoodExport {
+        let mut families = Vec::new();
+        for (&fid, fam) in &self.stored.families {
+            if !crate::html_export::is_exportable_family_id(fid) {
+                continue;
+            }
+            let fname = self.resolved_family_name(fid);
+            let fam_house = u32::try_from(fam.house).unwrap_or(0);
+            let faddr = if fam_house > 0 {
+                u16::try_from(fam_house)
+                    .ok()
+                    .and_then(|id| self.street_names.address_for(id))
+                    .unwrap_or_else(|| format!("Lot {fam_house}"))
+            } else {
+                String::new()
+            };
+            let fworth = family_net_worth(fam);
+            families.push(crate::html_export::NeighborhoodFamilySummary {
+                family_id: fid,
+                family_name: fname,
+                house: fam_house,
+                lot_address: faddr,
+                member_count: fam.members.len(),
+                net_worth: fworth,
+            });
+        }
+        crate::html_export::NeighborhoodExport {
+            neighborhood_id: self.neighborhood_id.clone(),
+            slot: self.slot,
+            families,
+        }
+    }
+
+    /// Exports an evicted houseless family (`house = 0`, `0x4e29c8` -> `0x4e18b5`
+    /// -> `0x4dde45`) and refreshes the neighborhood HTML directory when
+    /// **Export HTML** is enabled and [`Self::html_export_root`] is configured.
+    pub(super) fn export_html_after_evict(&mut self, family_id: u16) {
+        if !self.options_state.play.export_html {
+            return;
+        }
+        let Some(export_root) = self.html_export_root.clone() else {
+            return;
+        };
+        if !crate::html_export::is_exportable_family_id(family_id) {
+            return;
+        }
+        let Some(stored_family) = self.stored.families.get(&family_id) else {
+            return;
+        };
+        let family_name = self.resolved_family_name(family_id);
+        let members = stored_family
+            .members
+            .iter()
+            .map(|&guid| {
+                let name = self
+                    .faces
+                    .name(guid)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("Sim 0x{guid:08X}"));
+                let bio = self.faces.bio(guid).unwrap_or_default().to_owned();
+                let pdata = self
+                    .stored
+                    .neighbors
+                    .iter()
+                    .flatten()
+                    .find(|n| n.guid == guid)
+                    .map(|n| n.person_data.as_slice())
+                    .unwrap_or_default();
+                let age = pdata.get(58).copied().unwrap_or(27);
+                let is_pet =
+                    sims_ui::household::PetKind::from_kind(pdata.get(65).copied().unwrap_or(0))
+                        .is_some();
+                let is_child = !is_pet && age < 18;
+                const SKILL_NAMES: [&str; 6] = [
+                    "Cooking",
+                    "Mechanical",
+                    "Charisma",
+                    "Body",
+                    "Logic",
+                    "Creativity",
+                ];
+                let skills = std::array::from_fn(|i| {
+                    let raw = pdata
+                        .get(sims_ui::household::SKILLS[i])
+                        .copied()
+                        .unwrap_or(0);
+                    let pts = (raw.max(0) / 100).min(10) as u8;
+                    (SKILL_NAMES[i].to_owned(), pts)
+                });
+                let personality = std::array::from_fn(|i| {
+                    let raw = pdata
+                        .get(sims_ui::household::PERSONALITY[i])
+                        .copied()
+                        .unwrap_or(0);
+                    (raw.max(0) / 100).min(10) as u8
+                });
+                crate::html_export::FamilyMemberExport {
+                    guid,
+                    name,
+                    bio,
+                    is_child,
+                    is_pet,
+                    skills,
+                    personality,
+                }
+            })
+            .collect();
+        let scrapbook = self
+            .store
+            .albums()
+            .list_summaries(&self.neighborhood_id, family_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| crate::html_export::ScrapbookEntryExport {
+                title: s.title,
+                caption: s.caption,
+                sim_day: s.sim_day,
+            })
+            .collect();
+        let fam_export = crate::html_export::FamilyExport {
+            family_id,
+            family_name,
+            house: 0,
+            lot_address: String::new(),
+            lot_name: String::new(),
+            lot_description: String::new(),
+            funds: stored_family.budget,
+            house_value: 0,
+            net_worth: family_net_worth(stored_family),
+            days_existed: 0,
+            friends: u32::try_from(stored_family.friends.max(0)).unwrap_or(0),
+            magic_tokens: lifecycle::family_magic_coins(&self.stored, family_id),
+            members,
+            scrapbook,
+        };
+        let nbhd_export = self.build_neighborhood_html_export();
+        let templates_dir = self
+            .install
+            .file("UserData/Web Templates/English")
+            .ok()
+            .filter(|p| p.is_dir());
+        if let Err(err) = crate::html_export::export_family_and_neighborhood(
+            &export_root,
+            Some(&self.install_root),
+            templates_dir.as_deref(),
+            Some(&fam_export),
+            &nbhd_export,
+        ) {
+            self.note = Some(format!("Evicted family; HTML export warning: {err}"));
+        }
+    }
+
     /// Exports household and neighborhood HTML pages after a successful local
     /// home-lot save when **Export HTML** (`opt+5`, `0x4e6304` -> `0x4f2880`
     /// -> `0x4e2e4c`) is enabled and [`Self::html_export_root`] is configured.
     ///
     /// Strictly fenced off for co-op guests/remote worlds, active travel
     /// visits, destination edit sessions, unoccupied lots, and system/NPC
-    /// family IDs (`0, 2000, 3000..=3010, 4000, 5000, 5500, 6000`).
+    /// family IDs (`0, 2000, 3000..=3009, 4000, 5000, 5500, 6000`).
     fn export_html_after_save(&mut self, house: u32) {
         let Some(export_root) = self.html_export_root.clone() else {
             return;
@@ -959,17 +1134,12 @@ impl NeighborhoodShell {
             return;
         }
         let nh_id = self.neighborhood_id.clone();
-        let family_name = self
-            .family_names
-            .get(&family_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Family {family_id}"));
+        let family_name = self.resolved_family_name(family_id);
         let lot_id_u16 = u16::try_from(house).ok();
         let lot_address = lot_id_u16
             .and_then(|id| self.street_names.address_for(id))
-            .unwrap_or_else(|| format!("{house} Sim Lane"));
-        let meta = lot_id_u16.and_then(|id| self.lot_meta.get(&id));
-        let (lot_name, lot_description, members, funds) = match &self.screen {
+            .unwrap_or_else(|| format!("Lot {house}"));
+        let (lot_name, lot_description, members, funds, days_existed) = match &self.screen {
             ActiveScreen::Lot(session) => {
                 let world = session.game.lot().world();
                 let mut members = Vec::with_capacity(stored_family.members.len());
@@ -987,8 +1157,11 @@ impl NeighborhoodShell {
                     let pdata =
                         sims_ui::household::person_data_for_guid(world, guid).unwrap_or_default();
                     let age = pdata.get(58).copied().unwrap_or(27);
-                    let person_type = pdata.get(3).copied().unwrap_or(0);
-                    let is_pet = matches!(person_type, 1 | 2);
+                    // Species comes from person word 65 (`0x51d5d3..0x51d5e7`),
+                    // bit 1 = dog, bit 2 = cat.
+                    let is_pet =
+                        sims_ui::household::PetKind::from_kind(pdata.get(65).copied().unwrap_or(0))
+                            .is_some();
                     let is_child = !is_pet && age < 18;
                     const SKILL_NAMES: [&str; 6] = [
                         "Cooking",
@@ -1006,34 +1179,38 @@ impl NeighborhoodShell {
                         let pts = (raw.max(0) / 100).min(10) as u8;
                         (SKILL_NAMES[i].to_owned(), pts)
                     });
+                    let personality = std::array::from_fn(|i| {
+                        let raw = pdata
+                            .get(sims_ui::household::PERSONALITY[i])
+                            .copied()
+                            .unwrap_or(0);
+                        (raw.max(0) / 100).min(10) as u8
+                    });
                     members.push(crate::html_export::FamilyMemberExport {
+                        guid,
                         name,
                         bio,
                         is_child,
                         is_pet,
                         skills,
+                        personality,
                     });
                 }
-                let lot_name = if !session.game.lot_name().is_empty() {
-                    session.game.lot_name().to_owned()
-                } else {
-                    meta.map(|m| m.lot_name.clone()).unwrap_or_default()
-                };
-                let lot_desc = if !session.game.lot_description().is_empty() {
-                    session.game.lot_description().to_owned()
-                } else {
-                    meta.map(|m| m.lot_description.clone()).unwrap_or_default()
-                };
-                (lot_name, lot_desc, members, stored_family.budget)
+                // Read committed lot name & description directly from the saved
+                // lot (an intentionally cleared description stays empty instead
+                // of falling back to stale cached `lot_meta`).
+                let lot_name = session.game.lot_name().to_owned();
+                let lot_desc = session.game.lot_description().to_owned();
+                let days =
+                    u32::try_from(world.globals.get(28).copied().unwrap_or(0).max(0)).unwrap_or(0);
+                (lot_name, lot_desc, members, stored_family.budget, days)
             }
             _ => return,
         };
-        let house_value = if stored_family.architecture_value != 0 {
-            stored_family.architecture_value
-        } else {
-            meta.map_or(0, |m| m.house_cost)
-        };
+        let house_value = stored_family.architecture_value;
         let net_worth = family_net_worth(stored_family);
+        let friends = u32::try_from(stored_family.friends.max(0)).unwrap_or(0);
+        let magic_tokens = lifecycle::family_magic_coins(&self.stored, family_id);
         let scrapbook = self
             .store
             .albums()
@@ -1057,44 +1234,14 @@ impl NeighborhoodShell {
             funds,
             house_value,
             net_worth,
+            days_existed,
+            friends,
+            magic_tokens,
             members,
             scrapbook,
         };
 
-        let mut families = Vec::new();
-        for (&fid, fam) in &self.stored.families {
-            if !crate::html_export::is_exportable_family_id(fid) {
-                continue;
-            }
-            let fname = self
-                .family_names
-                .get(&fid)
-                .cloned()
-                .unwrap_or_else(|| format!("Family {fid}"));
-            let fam_house = u32::try_from(fam.house).unwrap_or(0);
-            let faddr = if fam_house > 0 {
-                u16::try_from(fam_house)
-                    .ok()
-                    .and_then(|id| self.street_names.address_for(id))
-                    .unwrap_or_else(|| format!("{fam_house} Sim Lane"))
-            } else {
-                String::new()
-            };
-            let fworth = family_net_worth(fam);
-            families.push(crate::html_export::NeighborhoodFamilySummary {
-                family_id: fid,
-                family_name: fname,
-                house: fam_house,
-                lot_address: faddr,
-                member_count: fam.members.len(),
-                net_worth: fworth,
-            });
-        }
-        let nbhd_export = crate::html_export::NeighborhoodExport {
-            neighborhood_id: nh_id,
-            slot: self.slot,
-            families,
-        };
+        let nbhd_export = self.build_neighborhood_html_export();
 
         // Optional read-only native templates under `<install>/UserData/Web Templates/English`.
         let templates_dir = self
@@ -1105,6 +1252,7 @@ impl NeighborhoodShell {
 
         if let Err(err) = crate::html_export::export_family_and_neighborhood(
             &export_root,
+            Some(&self.install_root),
             templates_dir.as_deref(),
             Some(&fam_export),
             &nbhd_export,

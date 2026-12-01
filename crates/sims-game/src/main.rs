@@ -3609,6 +3609,19 @@ impl ApplicationHandler for App {
                     self.changed(redraw, true);
                     return;
                 }
+                if let Session::Shell(shell) = &self.session
+                    && (shell.travel_dialog_open() || shell.has_dialog())
+                {
+                    return;
+                }
+                if self.session.coop_lobby_open()
+                    || self
+                        .session
+                        .game()
+                        .is_some_and(|game| game.travel_splash().is_some())
+                {
+                    return;
+                }
                 if let Some(game) = self.session.game_mut()
                     && game.edit_bio_dialog().is_some()
                 {
