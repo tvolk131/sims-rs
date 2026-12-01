@@ -739,13 +739,10 @@ impl ActiveCoop {
         let owned_gen = self.committed_owned_focus_gen();
         if self.focus_goal == FocusPauseGoal::Idle
             && let Some(cur_gen) = owned_gen
-            && let Some(last_focus) = self.pending_local_pauses.iter().rev().find(|p| {
-                matches!(
-                    p.kind,
-                    LocalPauseKind::FocusAcquire | LocalPauseKind::FocusRelease(_)
-                )
-            })
-            && last_focus.kind == LocalPauseKind::FocusRelease(cur_gen)
+            && self
+                .pending_local_pauses
+                .back()
+                .is_some_and(|p| p.kind == LocalPauseKind::FocusRelease(cur_gen))
         {
             self.focus_goal = FocusPauseGoal::WantRelease;
         }
@@ -754,18 +751,18 @@ impl ActiveCoop {
     }
 
     fn reconcile_focus_pause_after_snapshot_restore(&mut self) {
-        // Same-epoch snapshot restore reflects everything stamped at `<= at_tick`,
-        // while commands already accepted at host ingress may still commit in a
-        // newer batch (`> at_tick`). Retain unlanded `FocusAcquire` / matching
-        // `FocusRelease` entries and prune entries already superseded by the
-        // restored session; `session.time.explicit_pause_is_focus` independently
-        // guarantees ownership recognition when any newer batch commits.
-        let owned_gen = self.committed_owned_focus_gen();
-        self.pending_local_pauses.retain(|entry| match entry.kind {
-            LocalPauseKind::FocusAcquire => owned_gen.is_none(),
-            LocalPauseKind::FocusRelease(expected_gen) => owned_gen == Some(expected_gen),
-            LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause => false,
-        });
+        // Reconcile pending peer submissions against the exact per-peer highest
+        // `CommandSeq` stamped into the snapshot at `<= at_tick`: prune every
+        // submission already covered by the snapshot (applied, ignored, or
+        // rejected) and retain newer submissions (`seq > cutoff`) in exact FIFO
+        // order so subsequent batches and pre-commit refocuses see exact state.
+        let cutoff_seq = self.node.last_snapshot_stamped_seq();
+        self.pending_local_pauses
+            .retain(|entry| match (entry.seq, cutoff_seq) {
+                (Some(seq), Some(cutoff)) => seq > cutoff,
+                (Some(_), None) => true,
+                (None, _) => false,
+            });
         self.wait_batch_before_focus_retry = false;
     }
 }
@@ -1781,12 +1778,14 @@ impl CoopController {
                             .iter()
                             .position(|pending| pending.seq == Some(seq))
                             && let Some(dropped) = active.pending_local_pauses.remove(pos)
+                            && pos == active.pending_local_pauses.len()
                             && let LocalPauseKind::FocusRelease(expected_gen) = dropped.kind
                             && active.focus_goal == FocusPauseGoal::Idle
                             && active.committed_owned_focus_gen() == Some(expected_gen)
                         {
                             // Preserve refocus resume intent when host ingress
-                            // dropped our release: retry once the next applied
+                            // dropped our release and no newer local pause
+                            // intent superseded it: retry once the next applied
                             // batch drains at least one ingress slot.
                             active.focus_goal = FocusPauseGoal::WantRelease;
                             active.wait_batch_before_focus_retry = true;

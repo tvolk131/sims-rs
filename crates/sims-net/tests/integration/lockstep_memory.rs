@@ -1106,6 +1106,7 @@ fn memory_mesh_latency_reordering_and_snapshot_integrity_guards() {
     let env = SnapshotEnvelope {
         session: host.session().clone(),
         redb_bytes: vec![0xAB; 5000],
+        stamped_command_seqs: std::collections::BTreeMap::new(),
     };
     let sender = SnapshotSender::from_envelope(
         SnapshotId(42),
@@ -1307,6 +1308,7 @@ fn transport_identity_binding_config_validation_and_trailing_byte_rejection() {
     let env = SnapshotEnvelope {
         session: host.session().clone(),
         redb_bytes: vec![1, 2, 3],
+        stamped_command_seqs: std::collections::BTreeMap::new(),
     };
     let mut env_bytes = env.encode().unwrap();
     env_bytes.push(0x00);
