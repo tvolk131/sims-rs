@@ -5797,19 +5797,21 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity (headline + overhead)"
     );
 
-    // 4. Advance 1 tick via the VM so the 1-tick headline expires naturally through
-    // `count_headline` on this exact frame; verify Tier-2 partial restore AND parity.
+    // 4. Advance exactly 1 tick via the VM (without advancing the presentation
+    // clock through `advance`, which could run extra ticks) so the 1-tick
+    // headline expires naturally through `count_headline` on this exact frame;
+    // verify exact 1-tick delta, Tier-2 partial restore, AND pixel parity.
     let ticks_before = partial.lot.ticks();
     for g in [&mut partial, &mut reference] {
         let _ = g.run(1);
-        let _ = g.advance(40_000);
     }
     let p_expired = partial.render().clone();
     reference.invalidate_lot_cache_surface();
     let r_expired = reference.render().clone();
-    assert!(
-        partial.lot.ticks() > ticks_before,
-        "expiry step must advance simulation ticks"
+    assert_eq!(
+        partial.lot.ticks(),
+        ticks_before + 1,
+        "expiry step must advance exactly one simulation tick"
     );
     assert!(
         !partial.lot.world().headlines.contains_key(&person),
@@ -5838,6 +5840,21 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         r_expired.ids(),
         "ids parity on the exact headline expiry frame"
     );
+
+    // 4b. Verify live 3D portrait regeneration produces both native speech sizes
+    // (`SpeechMed2005` 16x16 and `SpeechLarge2006` 32x32) for a Sim on the lot.
+    let person_guid = partial.lot.world().objects[&person].guid;
+    let world_clone = partial.lot.world().clone();
+    let regen_med = partial
+        .people
+        .render_speech_portrait(&world_clone, person_guid, sims_render::Zoom::Medium)
+        .expect("regenerated 16x16 Medium speech portrait");
+    assert_eq!((regen_med.width, regen_med.height), (16, 16));
+    let regen_near = partial
+        .people
+        .render_speech_portrait(&world_clone, person_guid, sims_render::Zoom::Near)
+        .expect("regenerated 32x32 Near speech portrait");
+    assert_eq!((regen_near.width, regen_near.height), (32, 32));
 
     // 5. Clear the remaining overhead box on a steady frame: Tier-2 partial restore must
     // leave zero stale pixels relative to a full repaint.

@@ -646,6 +646,48 @@ impl People {
         ))
     }
 
+    /// Regenerates a kind-7 person headline portrait (`0x438274..0x438298`:
+    /// `SpeechMed2005` 16×16 at Medium zoom or `SpeechLarge2006` 32×32 at Near
+    /// zoom) directly from the loaded 3D body when a character file has no
+    /// stored portrait `BMP_` chunks, quantized through native 5-6-5.
+    pub fn render_speech_portrait(
+        &mut self,
+        world: &World,
+        guid: u32,
+        zoom: sims_render::Zoom,
+    ) -> Option<sims_render::Image> {
+        let kind = match zoom {
+            sims_render::Zoom::Medium => sims_people::caf_preview::PortraitKind::SpeechMed2005,
+            sims_render::Zoom::Near => sims_people::caf_preview::PortraitKind::SpeechLarge2006,
+            sims_render::Zoom::Far => return None,
+        };
+        let target_id = world
+            .objects
+            .values()
+            .find(|o| o.person.is_some() && o.guid == guid)
+            .map(|o| o.id)?;
+        self.refresh(world);
+        let (posed, problems) = self.people.posed(world, 2);
+        let rendered = posed
+            .iter()
+            .find(|p| p.id == target_id)
+            .and_then(|p| sims_people::caf_preview::render_portrait(p.body, kind).ok());
+        self.note(problems);
+        let mut canvas = rendered?;
+        for px in canvas.rgba.as_chunks_mut::<4>().0 {
+            let q = sims_render::canvas::quantize565([px[0], px[1], px[2]]);
+            px[0] = q[0];
+            px[1] = q[1];
+            px[2] = q[2];
+        }
+        Some(sims_render::Image {
+            width: canvas.width as usize,
+            height: canvas.height as usize,
+            rgba: canvas.rgba,
+            depth: None,
+        })
+    }
+
     /// Keeps the problems not kept yet, up to `KEPT` (256).
     pub fn note(&mut self, problems: Vec<String>) {
         for line in problems {

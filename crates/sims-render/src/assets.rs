@@ -501,6 +501,14 @@ impl Assets {
                 .object(guid)
                 .map(|e| (e.resource, e.chunk, e.kind))
                 .and_then(|(resource, chunk, kind)| {
+                    if let Some(iff) = self.file(resource)
+                        && let Some(img) = headline_picture_from_iff(iff, chunk, kind, zoom)
+                    {
+                        return Some(img);
+                    }
+                    // Evict the cached IFF once and re-read from disk so a newly
+                    // written BMP_ chunk recovers immediately.
+                    self.files.remove(&resource);
                     let iff = self.file(resource)?;
                     headline_picture_from_iff(iff, chunk, kind, zoom)
                 });
@@ -1470,7 +1478,8 @@ fn render_dgrp_headline_fallback(
 ) -> Option<Image> {
     let chunk = iff.get(b"DGRP", group)?;
     let dgrp = DrawGroup::parse(iff.data(chunk)).ok()?;
-    let preferred_dir = 1u32 << ((default_dir.rem_euclid(8) / 2) as u32);
+    // Matches `scene::view_direction` at camera rotation 0: facing 0->1, 2->4, 4->16, 6->64.
+    let preferred_dir = 1u32 << (default_dir.rem_euclid(8) as u32);
     let zoom_level = zoom.level();
     let view = dgrp
         .views
@@ -2143,40 +2152,50 @@ pub(crate) mod tests {
             "foreground object pixels must remain opaque"
         );
 
-        // Object fallback 2: when all BMP_ chunks are absent, renders the lead DGRP onto transparent.
+        // Object fallback 2: when all BMP_ chunks are absent, renders the lead DGRP onto transparent
+        // and selects the view matching `DEFAULT_DIRECTION` (`facing = 2 -> direction mask 4`,
+        // not mask 2 or resource-first mask 1).
         let mut obj_dgrp_bytes = iff_header();
         add_iff_chunk(
             &mut obj_dgrp_bytes,
             b"OBJD",
             128,
-            &make_objd(&[(BASE_GRAPHIC, 100), (GRAPHICS_COUNT, 1)]),
+            &make_objd(&[
+                (BASE_GRAPHIC, 100),
+                (GRAPHICS_COUNT, 1),
+                (DEFAULT_DIRECTION, 2),
+            ]),
         );
         add_iff_chunk(
             &mut obj_dgrp_bytes,
             b"PALT",
             1,
-            &synthetic_palt(&[[0, 0, 0], raw_color]),
+            &synthetic_palt(&[[0, 0, 0], [20, 20, 240], raw_color]),
         );
         add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 10, &synthetic_spr2_1x1(1));
+        add_iff_chunk(&mut obj_dgrp_bytes, b"SPR2", 11, &synthetic_spr2_1x1(2));
         let mut dgrp = Vec::new();
         dgrp.extend(20003u16.to_le_bytes());
-        dgrp.extend(1u32.to_le_bytes());
-        dgrp.extend(1u32.to_le_bytes()); // direction
-        dgrp.extend(3u32.to_le_bytes()); // zoom
-        dgrp.extend(1u32.to_le_bytes()); // sprite count
-        dgrp.extend(10u32.to_le_bytes());
-        dgrp.extend(0u32.to_le_bytes());
-        dgrp.extend(0i32.to_le_bytes());
-        dgrp.extend(0i32.to_le_bytes());
-        dgrp.extend(0.0f32.to_le_bytes());
-        dgrp.extend(0u32.to_le_bytes());
+        dgrp.extend(2u32.to_le_bytes()); // 2 views: mask 1 first, mask 4 second
+        for (dir_mask, spr_id) in [(1u32, 10u32), (4u32, 11u32)] {
+            dgrp.extend(dir_mask.to_le_bytes()); // direction
+            dgrp.extend(3u32.to_le_bytes()); // zoom
+            dgrp.extend(1u32.to_le_bytes()); // sprite count
+            dgrp.extend(spr_id.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes());
+            dgrp.extend(0i32.to_le_bytes());
+            dgrp.extend(0i32.to_le_bytes());
+            dgrp.extend(0.0f32.to_le_bytes());
+            dgrp.extend(0u32.to_le_bytes());
+        }
         add_iff_chunk(&mut obj_dgrp_bytes, b"DGRP", 100, &dgrp);
         let obj_dgrp_iff = Iff::parse(obj_dgrp_bytes).expect("obj dgrp fallback");
         let o_dgrp = headline_picture_from_iff(&obj_dgrp_iff, 128, 4, Zoom::Near).expect("dgrp fb");
         assert_eq!((o_dgrp.width, o_dgrp.height), (32, 32));
         assert_eq!(
             &o_dgrp.rgba[0..4],
-            &[q_color[0], q_color[1], q_color[2], 255]
+            &[q_color[0], q_color[1], q_color[2], 255],
+            "facing 2 must select DGRP direction mask 4 (SPR2 11), not mask 1"
         );
     }
 }

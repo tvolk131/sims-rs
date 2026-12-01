@@ -365,12 +365,30 @@ impl Game {
                 &mut self.people_rects,
             );
         } else {
+            // 0x438274..0x438298: before drawing people and their headlines,
+            // regenerate missing kind-7 person portraits (SpeechMed2005 /
+            // SpeechLarge2006) via the 3D portrait renderer when stored BMP_
+            // chunks are absent.
+            let camera = self.view.camera;
+            if camera.zoom != sims_render::Zoom::Far {
+                for &person_id in world.people.iter().chain(world.animators.keys()) {
+                    if let Some(headline) = self
+                        .hud
+                        .person_headline_for_draw(person_id, headline_selected)
+                        && let Some(sims_render::HeadlineIconDraw::Picture(guid)) = headline.icon
+                        && self.assets.headline_picture(guid, camera.zoom).is_none()
+                        && let Some(img) =
+                            self.people.render_speech_portrait(world, guid, camera.zoom)
+                    {
+                        self.assets.set_headline_picture(guid, camera.zoom, img);
+                    }
+                }
+            }
             // What each Sim holds is drawn just before the Sim, at their
             // attach points (a carried plate in the right palm), followed by
             // their active headline at HEAD "Top" (`0x45a07b..0x45a100`), as
             // the person's own draw does (0x459e45..0x45a027, then the Sim at
             // 0x45a131); depth-tested both ways.
-            let camera = self.view.camera;
             let assets = &mut self.assets;
             let hud = &self.hud;
             self.people.draw_in_viewport_tracked_holding(
