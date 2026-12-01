@@ -6836,25 +6836,137 @@ through their public interfaces only; the simulation never depends on it.
     & HUD parity, remaining P2 neighborhood/HUD windows, Track 8 lifter
     speed / structured autofix / builders & stdlib, and unported GSC 39/40
     senders for `cSimulator + 0xe0`).
+- **Done (Batch 49 — P2 neighborhood & HUD windows, Options `Interface Effects` / `Export HTML` & `#609` Edit Bio / Save Card polish, Visual Parity Pass 4, and `sims-antics` v2 Lifter Speed, #617, #618, #619, #620):**
+  - **P2 neighborhood & HUD windows (#617, `51999ad96`,
+    `docs/decisions/20261201-p2-neighborhood-and-hud-windows.md`):**
+    - **Hovered-lot card text (`cWinLotPopup`):** ported the native text
+      builder — expansion-range address templates (with street-name table
+      fallback only for other lots), missing-table/entry description
+      defaults with trailing `"\n "`, both body selectors (including magic
+      residential price checks), tutorial flag (house global 26) checked
+      after Visit for every lot kind, Visit wraps, and destination lots
+      showing only name and description (vacant + two occupied oracle
+      cards match at `0.9816–0.9848`).
+    - **Rezone zoning picker (`cWinRadioDialogBox`, `0x558b1c` →
+      `0x526dda`):** added `Message::radio`, `Layout.choices`,
+      `DialogState.choice`/`pressed_choice`, box-only hit-testing, radio
+      strip art (including clean-room procedural art), Enter/Escape key
+      handling, and the full native Rezone shell flow (same-zone no-op,
+      active-trip refusal, occupied evict question, built-flag global-22
+      bulldoze question, atomic fenced save of lot/neighborhood/removed
+      character files, and stored map thumbnail drop on bulldoze).
+    - **Debug-only windows documented:** binary proof that `cWinTileInfo`
+      (cheat-handler case with hard-coded unlocalized labels) and
+      `cWinSweepMeter` (engine debug console only) are debug-only —
+      **closing all 79 `cWin*` / `cTSWin*` RTTI window classes** from the
+      1.91 VM→UI parity audit (`Saved::FORMAT == 18`,
+      `PROTOCOL_VERSION == 12`).
+  - **Options `Interface Effects`, `Export HTML`, & `#609` Edit Bio / Save
+    Card polish (#618, `7bae875e6`,
+    `docs/decisions/20261201-options-interface-effects-and-html-export.md`):**
+    - **`Interface Effects` (`opt+1`, `0x4e5ff2` / `0x4e5ff6`):** audited
+      all 22 direct callers of `GetInterfaceEffects`; gated modal dialog
+      fades (`0x439f5a`, `0x4f6a09`, `0x4f6b2a`) in `Hud` and
+      `NeighborhoodShell` on `GraphicsOptions::interface_effects`, added
+      `Hud::snap_interface_effects()` for live toggle-off snapping, and
+      kept `NeighborhoodShell::options_state` synchronized with the active
+      lot even after disk write errors.
+    - **`Export HTML` (`opt+5`, `0x4e6304` → `0x4f2880` / `0x4e18b5` →
+      `0x4e2e4c`):** added `crates/sims-game/src/html_export.rs` and
+      `user_files::web_pages_dir`, wired post-save and eviction export
+      hooks behind `NeighborhoodShell::html_export_root`, fenced co-op
+      guests/remote worlds/travel visits/destination edit sessions/disabled
+      option/non-exportable family IDs (`0, 2000, 3000..=3009, 4000, 5000,
+      5500, 6000`), hardened symlink/path-traversal/install-root
+      containment with atomic sibling writes (0 `$TMPDIR` usage), and
+      supported read-only native HTML templates plus clean self-contained
+      HTML5 fallback.
+    - **`#609` residuals & `Anti-Alias` closure:** attached `Scrollbar`
+      (`WinScrol` resource `21`) to `sims_ui::edit_bio::Editor` on
+      overflow (arrows, track page clicks, 200 ms held repeat, thumb drag,
+      modal-fenced mouse wheel, caret re-follow), matched Save Card Lot
+      Description native styling (`0x50db67..0x50dc4a`: font slot `10`,
+      black fill, white text/caret, `outline = false`), and confirmed
+      `Anti-Alias` (`+0x110`) is unconditionally hidden (`0x517493..0x51749b`)
+      — **closing all 16 `cTSOptions` controls** from Complete Collection
+      1.91.
+  - **Visual Parity Pass 4 (#619, `8d1de3e28`,
+    `docs/decisions/20261201-visual-parity-pass4-moving-sprites-and-hud.md`):**
+    - **Unified moving-sprite pass (`0x4aa1d7`) & full-view vs. dirty-rect
+      censor order (`0x4a8de6` / `0x4b3489`):** added
+      `sims_render::draw_moving_pass_highlighted` unifying visible people
+      and non-person holders into one view-tile-sorted `(vx + vy, vx - vy,
+      root_id)` root walk (`0x440397` → `0x4aacb9` → `0x4aa1d7`) with
+      immediate-holder slot guards and `cXPerson::Draw2D` (`0x459da3`)
+      slot order (`0, 2, 3, 4` before headline). Updated `Game::draw` to
+      dispatch on `last_restore_was_partial()`: dirty-rect (`0x4b3489`)
+      censors against static `lot_depth` first; full-view (`0x4a8de6`)
+      runs moving sprites before censoring with exact per-pixel
+      depth-write tracking (`Canvas::begin_depth_write_tracking` /
+      `take_depth_write_mask`) enabled only when a person is censored (0
+      overhead otherwise).
+    - **HUD & camera parity audits:** added `Lot::rotate_view_at_level`
+      matching `[house_view + 0x18]` in `0x4b1bda`, fixed `Game::restore`
+      to rebuild `self.lot_shape` before applying saved camera rotation,
+      verified `NeedsTrend` / `Hud::step_needs_trend` matches 1.91
+      `0x4ce390` / `0x4cee89` (`1000 ms` Normal, `4095 ms` paused, silent
+      on `clock_us == 0` still frames), and documented the 1.91
+      post-return `$0` funds-flash wall-clock I/O race (`0x4fc6cc` →
+      `0x428843` → `0x42833b` → `0x53aeb4..0x53af96`, intentionally
+      preserving real funds).
+    - **Pie-menu shadow & Report Card grade centering:** updated pie-menu
+      label drop shadow to `cTSFont` flag `0x10` (`[0, 0, 0]` at
+      `(+2, +2)`, `0x60b215..0x60b28b`) and aligned Report Card grade
+      centering (`0x532c08..0x532c4a`, `0x5e3f3c..0x5e4017`) via
+      `font.box_width` and `text_box_y`.
+    - **Ratchet (28/28 `ratchet: ok`, 6 raised floors, 0 lowered):**
+      `pie-open-a` `frame` `99.46% -> 99.69%`, `surface` `99.38% ->
+      99.62%`, `objects` `99.13% -> 99.64%`, **`people` `94.05% ->
+      100.00%` (+5.95%)**; `panel-job` `frame` `99.27% -> 99.32%`,
+      **`panel` `99.74% -> 99.99%` (+0.25%)**; `Saved::FORMAT == 18`,
+      `PROTOCOL_VERSION == 12`.
+  - **`sims-antics` v2 Lifter Speed (Track 8, #620, `6abe392b0`,
+    `docs/decisions/20261201-antics-lifter-speed.md`):**
+    - `IncrementalV2Base` per-tree incremental trial compilation with
+      memoized preamble resolution, zero-IFF-encode `bytes_only` trial
+      checks, BHAV chunk splicing, bounded `SPRITE_CHUNK_CACHE`, and
+      unconditional final full-file compile + verify check.
+    - Single-process `sims-antics lift --v2 --batch` mode with shared
+      `InstallArityCatalog`, cached `Arc<LiftV2LibraryInfo>`, validated
+      `CachedFarDir`, LPT scheduling, deterministic manifest-ordered
+      reporting, and strict path/symlink/NFC-NFD collision preflight;
+      eliminated duplicate install detection/indexing on single-file lifts.
+    - `ZeroTempCache` (reusing parsed `V2File` + `SourceIndex` across
+      unchanged sub-passes) and projected `TreeCheckCache` (keyed by
+      direct-callee `LiveContext` entries + precomputed tree/behavioral
+      metadata).
+    - **Benchmarks & parity:** **3.49×** behavioral (`714.2s -> 204.5s`),
+      **2.90×** strict (`647.7s -> 223.0s`), **3.19×** combined speedup
+      across all 1,191 objects (up to **10.13×** on single objects), with
+      **2,382 / 2,382** SHA-256 bit-for-bit identical output and `65 / 65`
+      `open-pack/` files SHA-256 identical.
+  - **Follow-ups:** see Next and the ADRs' Residuals (Visual Parity Pass
+    5, 1.91 Audio & Music Parity, GSC 39/40 auto-save senders & travel
+    parity cleanups, Track 8 Structured Autofix / `lint --fix` + Builders
+    / Stdlib passes, and the remaining interactive-tick rollback/index
+    residuals).
 - **Next (in flight, in order of player impact):**
+  - **1.91 VM→UI parity audit closure:** **100% complete** across all 79
+    `cWin*` / `cTSWin*` RTTI window classes (P0/P1 closed in Batches
+    46–47; P2 closed in #609, #610, #615, #617) and all 16 `cTSOptions`
+    controls (#618).
   - **Active / queued waves:**
-    - **Visual Parity Pass 4 (Track A):** moving-sprite tile-sorted pass
-      (`0x4aa1d7`), full-view censor vs. moving-sprite ordering (`0x4a8de6`
-      / `0x4a8e6c`), translucent 2D sprite layering, and remaining HUD /
-      sub-pixel ratchet residuals (following Pass 3 in #613).
-    - **Remaining P2 neighborhood & HUD windows (1.91 VM→UI audit):** all
-      P0 and P1 audit items are complete (Batch 46 closed #601, #603, #604;
-      Batch 47 closed #606 and #607), four P2 windows landed in #609/#610,
-      and the event owner's icon click + simulator auto-save request drain
-      landed in #615.
-    - **Track 8 `.antics` v2 follow-ups (after Zero-`temp` Phase 2 in
-      #612):** Lifter Speed optimization, Structured Autofix / `lint
-      --fix`, and Builders / Stdlib passes.
-    - **Scenario 3B follow-up (#598, Track A):** route the player's
-      camera rotations in `crates/sims-game/src/game/drawing.rs` through
-      `Lot::rotate_view()` (a stamped command in co-op). (Batch 47, #608,
-      landed the house-view `refresh_visible_people` path and coordinated
-      28-scene ratchet re-pin while keeping `Lot::pause()` pure.)
+    - **Visual Parity Pass 5 (Track A):** translucent 2D sprite layering
+      and remaining capture-backed visual / animation / sub-pixel ratchet
+      residuals (following Pass 4 in #619).
+    - **1.91 Audio & Music Parity:** remaining native audio/music playback,
+      spatial/channel routing, and sound-event parity against Complete
+      Collection 1.91.
+    - **GSC 39/40 auto-save senders & travel parity cleanups:** unported
+      GSC 39/40 senders targeting `cSimulator + 0xe0` (#615) and remaining
+      travel-parity edge cases below.
+    - **Track 8 `.antics` v2 follow-ups (after Lifter Speed in #620):**
+      Structured Autofix / `lint --fix` and Builders / Stdlib passes.
     - **Interactive tick residual (#599, #614):** Batch 48 (#614) closed
       the `World` deep-copy and small-buffer allocation overhead (`World`
       clone `< 0.7 µs`); remaining interactive vs. headless gap is
@@ -6894,8 +7006,10 @@ through their public interfaces only; the simulation never depends on it.
       - a person's animator refresh on leaving the lot (`0x58da12`) is
         unported; a visitor leaving lot 22 after a trip on reaches it
         (#539);
-      - the web page export, which sets family flag bit 3, is not ported
-        (nothing in the simulation reads the bit) (#539);
+      - the web page export's family flag bit 3 is not set on export
+        (nothing in the simulation reads the bit; Batch 49, #618, ported
+        `Export HTML` (`opt+5`) in `crates/sims-game/src/html_export.rs`)
+        (#539);
       - the visit's reset still uses its first port, not the raw
         `0x431be1` form.
       (Batch 31, #546, closed the `GROWN` registration flag, `0x44010d`.)
@@ -7013,8 +7127,9 @@ through their public interfaces only; the simulation never depends on it.
         (724 of 740 pixels) are untraced (#561);
       - whether the original keeps a dark lamp's marks until the room is
         counted again is not compared (#561);
-      - after the return, the original's panel funds read $0
-        (unexplained);
+      - after the return, the original's panel funds read `$0` (explained
+        in Batch 49, #619: wall-clock I/O race in `0x4fc6cc` → `0x428843`
+        → `0x42833b` → `0x53aeb4..0x53af96`; intentionally not emulated);
       - the night scenes (#551):
         - walkers' positions and phases (`panel-job` people 21.76%;
           #561 raised `panel-house` to 99.79%);
