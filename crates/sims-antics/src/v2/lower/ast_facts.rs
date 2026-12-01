@@ -218,7 +218,7 @@ pub(super) fn expr_borrows_ident_in(expr: &V2Expr, target_name: &str, w: &[&str]
         V2Expr::Binary { lhs, rhs, .. } => {
             expr_borrows_ident_in(lhs, target_name, w) || expr_borrows_ident_in(rhs, target_name, w)
         }
-        V2Expr::Tuple(_, elems) => elems
+        V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => elems
             .iter()
             .any(|e| expr_borrows_ident_in(e, target_name, w)),
         V2Expr::Match {
@@ -1093,7 +1093,7 @@ pub(super) fn expr_may_clobber_stack_obj(
             expr_may_clobber_stack_obj(lhs, env, owner_mod, allow_local_fns, sim_name, depth)
                 || expr_may_clobber_stack_obj(rhs, env, owner_mod, allow_local_fns, sim_name, depth)
         }
-        V2Expr::Tuple(_, elems) => elems.iter().any(|e| {
+        V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => elems.iter().any(|e| {
             expr_may_clobber_stack_obj(e, env, owner_mod, allow_local_fns, sim_name, depth)
         }),
         V2Expr::Match {

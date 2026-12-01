@@ -408,7 +408,12 @@ fn finish_finalize_lift(
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
-    let (text, recompiled, mut checks) = model.flip_negations(text, (recompiled, checks), cache);
+    let (text, recompiled, checks) = model.flip_negations(text, (recompiled, checks), cache);
+    if crate::v2::trial_exhausted() {
+        return Err(Error::new("trial build budget exhausted"));
+    }
+    let (text, recompiled, mut checks) =
+        model.behavioral_zero_temp(text, (recompiled, checks), cache);
     if crate::v2::trial_exhausted() {
         return Err(Error::new("trial build budget exhausted"));
     }
@@ -2108,6 +2113,10 @@ type LintCounts = BTreeMap<(&'static str, usize, String), usize>;
 /// The most builds [`Model::polish`] may take, per pass, to find the functions whose locals
 /// can go unpinned, or whose arguments can be named, with the same bytes.
 const POLISH_FRAME_BUILDS: usize = 8;
+/// Build budget for each Phase 1 byte-identical zero-`temp` polish sub-pass.
+const POLISH_ZERO_TEMP_BUILDS: usize = 12;
+/// Build budget for Phase 1 behavioral dead-`temp` elimination (`behavioral_zero_temp`).
+const BEHAVIORAL_ZERO_TEMP_BUILDS: usize = 8;
 
 /// Names a tree is not given even when nothing in its file uses them, so the name it gets
 /// reads as the tree alone: every identifier-like string the v2 lexer, parser and lowering
@@ -4611,7 +4620,7 @@ fn empty_if_calls(text: &str) -> Vec<Rewrite> {
 /// are applied in order of position).
 fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
     let mut sorted: Vec<&Rewrite> = rewrites.iter().collect();
-    sorted.sort_by_key(|r| r.range.start);
+    sorted.sort_by_key(|r| (r.range.start, r.range.end));
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
     for d in sorted {
@@ -7440,6 +7449,10 @@ impl Model {
             let kept_rewrites: Vec<Rewrite> = kept.into_iter().map(|c| c.rewrite).collect();
             text = apply_rewrites(&text, &kept_rewrites);
         }
+        // Phase 1 byte-identical zero-`temp` passes (active in both strict and behavioral modes):
+        // runs after `guard_chain_spellings`, `match_spellings`, and `const_branch_spellings` so
+        // guard chains are already collapsed and unified `const ARM = ...` / `match` arms fold too.
+        text = self.polish_zero_temp(text, recompiled);
         let grouped = group_imports(&text);
         if grouped != text && same(&grouped) {
             text = grouped;
@@ -7523,6 +7536,423 @@ impl Model {
             return likely;
         }
         keep_joint(&likely, &ok, POLISH_FRAME_BUILDS)
+    }
+
+    /// Runs the Phase 1 byte-identical zero-`temp` polish passes (active in both strict and
+    /// behavioral modes). Every rewrite/group is accepted only when the file compiles to the exact
+    /// same IFF bytes as `recompiled` and adds no lint warning.
+    fn polish_zero_temp(&self, mut text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::lint_v2_source;
+        use crate::v2::zero_temp::{
+            TextRewrite, builtin_temp_arg_rewrites, distance_and_if_expr_rewrites,
+            existing_param_call_arg_rewrites, extern_temp_param_groups, private_param_groups,
+            value_return_groups,
+        };
+        if !text.contains("temp[") {
+            return text;
+        }
+        let std_globals: BTreeMap<&'static str, usize> = std_global_table()
+            .values()
+            .map(|g| (g.name, g.params))
+            .collect();
+        let same = |t: &str| {
+            self.compile(t)
+                .is_ok_and(|r| r.iff_bytes == recompiled.iff_bytes)
+        };
+        let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
+            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
+            let mut m = BTreeMap::new();
+            for d in diags {
+                *m.entry(d.rule).or_insert(0) += 1;
+            }
+            Some(m)
+        };
+        let no_new_lints = |before: &Option<BTreeMap<&'static str, usize>>, t: &str| -> bool {
+            let Some(before) = before else {
+                return true;
+            };
+            let Some(after) = lint_counts(t) else {
+                return false;
+            };
+            after
+                .iter()
+                .all(|(rule, &n)| n <= before.get(rule).copied().unwrap_or(0))
+        };
+        let polish_budget = if self.trees.len() > 150 {
+            4
+        } else {
+            POLISH_ZERO_TEMP_BUILDS
+        };
+        let to_rw = |r: TextRewrite| Rewrite {
+            range: r.range,
+            text: r.text,
+        };
+
+        // Fast 1-build prefilter for per-statement rewrites: compile ALL at once; if bytes match,
+        // keep all immediately; else keep only those whose owning tree kept identical bytes.
+        let apply_rewrites_fast = |text: String, mut rws: Vec<Rewrite>| -> String {
+            rws.retain(|r| r.range.start <= r.range.end && r.range.end <= text.len());
+            rws.sort_by_key(|r| (r.range.start, r.range.end));
+            let mut clean: Vec<Rewrite> = Vec::with_capacity(rws.len());
+            for r in rws {
+                if let Some(prev) = clean.last()
+                    && r.range.start < prev.range.end
+                {
+                    continue;
+                }
+                clean.push(r);
+            }
+            let rws = clean;
+            if rws.is_empty() {
+                return text;
+            }
+            let base = text.clone();
+            let all = apply_rewrites(&base, &rws);
+            let likely = match self.compile(&all) {
+                Ok(built) if built.iff_bytes == recompiled.iff_bytes => rws,
+                Ok(built) => rws
+                    .into_iter()
+                    .filter(|r| {
+                        tree_id_at(&base, r.range.start).is_some_and(|id| {
+                            matches!(
+                                (recompiled.trees.get(&id), built.trees.get(&id)),
+                                (Some(a), Some(b)) if same_tree_bytes(a, b)
+                            )
+                        })
+                    })
+                    .collect(),
+                Err(_) => rws,
+            };
+            if likely.is_empty() {
+                return text;
+            }
+            let ok = |rs: &[Rewrite]| same(&apply_rewrites(&base, rs));
+            let kept = if ok(&likely) {
+                likely
+            } else {
+                keep_joint(&likely, &ok, polish_budget)
+            };
+            if kept.is_empty() {
+                return text;
+            }
+            let cand = apply_rewrites(&base, &kept);
+            let base_lints = lint_counts(&base);
+            if no_new_lints(&base_lints, &cand) {
+                cand
+            } else {
+                let ok_lint = |rs: &[Rewrite]| {
+                    let t = apply_rewrites(&base, rs);
+                    same(&t) && no_new_lints(&base_lints, &t)
+                };
+                let kept2 = keep_joint(&kept, &ok_lint, polish_budget);
+                if kept2.is_empty() {
+                    text
+                } else {
+                    apply_rewrites(&base, &kept2)
+                }
+            }
+        };
+
+        let apply_groups_fast = |mut text: String, groups: Vec<Vec<Rewrite>>| -> String {
+            if groups.is_empty() {
+                return text;
+            }
+            // Keep valid, pairwise-disjoint groups so overlapping cross-group rewrites (e.g., two
+            // callees sharing a statement boundary) never collide inside `apply_groups`.
+            let mut disjoint: Vec<Vec<Rewrite>> = Vec::with_capacity(groups.len());
+            for g in groups {
+                if g.is_empty()
+                    || g.iter()
+                        .any(|r| r.range.start > r.range.end || r.range.end > text.len())
+                {
+                    continue;
+                }
+                let overlaps = disjoint.iter().any(|existing| {
+                    existing.iter().any(|a| {
+                        g.iter().any(|b| {
+                            (a.range.start < b.range.end && b.range.start < a.range.end)
+                                || (a.range.is_empty()
+                                    && b.range.is_empty()
+                                    && a.range.start == b.range.start)
+                                || (a.range.is_empty()
+                                    && b.range.start <= a.range.start
+                                    && a.range.start <= b.range.end)
+                                || (b.range.is_empty()
+                                    && a.range.start <= b.range.start
+                                    && b.range.start <= a.range.end)
+                        })
+                    })
+                });
+                if !overlaps {
+                    disjoint.push(g);
+                }
+            }
+            let groups = disjoint;
+            if groups.is_empty() {
+                return text;
+            }
+            let base = text.clone();
+            let all = apply_groups(&base, &groups);
+            let likely = match self.compile(&all) {
+                Ok(built) if built.iff_bytes == recompiled.iff_bytes => groups,
+                Ok(built) => groups
+                    .into_iter()
+                    .filter(|g| {
+                        g.iter().all(|r| {
+                            tree_id_at(&base, r.range.start).is_none_or(|id| {
+                                matches!(
+                                    (recompiled.trees.get(&id), built.trees.get(&id)),
+                                    (Some(a), Some(b)) if same_tree_bytes(a, b)
+                                )
+                            })
+                        })
+                    })
+                    .collect(),
+                Err(_) => groups,
+            };
+            if likely.is_empty() {
+                return text;
+            }
+            let ok = |gs: &[Vec<Rewrite>]| same(&apply_groups(&base, gs));
+            let kept = if ok(&likely) {
+                likely
+            } else {
+                keep_joint(&likely, &ok, polish_budget)
+            };
+            if kept.is_empty() {
+                return text;
+            }
+            let cand = apply_groups(&base, &kept);
+            let base_lints = lint_counts(&base);
+            if no_new_lints(&base_lints, &cand) {
+                text = cand;
+            } else {
+                let ok_lint = |gs: &[Vec<Rewrite>]| {
+                    let t = apply_groups(&base, gs);
+                    same(&t) && no_new_lints(&base_lints, &t)
+                };
+                let kept2 = keep_joint(&kept, &ok_lint, polish_budget);
+                if !kept2.is_empty() {
+                    text = apply_groups(&base, &kept2);
+                }
+            }
+            text
+        };
+
+        // 1E first: compound arithmetic `temp[k] = a; temp[k] <op>= b;` -> `temp[k] = a <op> b;`,
+        // `distance_to` condition folding, and `if/else` temp-assign expression folding.
+        // Running this before call folding lets `temp[0] = a; temp[0] -= 1; f()?;` fold directly
+        // into `f(a - 1)?;`.
+        let rws: Vec<Rewrite> = distance_and_if_expr_rewrites(&text)
+            .into_iter()
+            .map(to_rw)
+            .collect();
+        text = apply_rewrites_fast(text, rws);
+
+        // 1A: Builtin temp-arg folding (`run_tree_by_name`, `generic_call`, `manage_inventory`).
+        let rws: Vec<Rewrite> = builtin_temp_arg_rewrites(&text)
+            .into_iter()
+            .map(to_rw)
+            .collect();
+        text = apply_rewrites_fast(text, rws);
+
+        // 1B-i: Call-site folding for already-parameterized `std::globals` / `extern` / private calls.
+        let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
+            .into_iter()
+            .map(to_rw)
+            .collect();
+        text = apply_rewrites_fast(text, rws);
+
+        // 1B-ii: `extern` 0-param fns -> `#[temp(k)]` params + call-site folding.
+        let groups: Vec<Vec<Rewrite>> = extern_temp_param_groups(&text)
+            .into_iter()
+            .map(|g| g.into_iter().map(to_rw).collect())
+            .collect();
+        text = apply_groups_fast(text, groups);
+
+        // 1C: Private standalone `#[bhav]` `args = 1..=8` & read-only/leading `#[temp(k)]` params.
+        let groups: Vec<Vec<Rewrite>> = private_param_groups(&text)
+            .into_iter()
+            .map(|g| g.into_iter().map(to_rw).collect())
+            .collect();
+        text = apply_groups_fast(text, groups);
+
+        // 1D: Value-returning `#[ret(temp = 0)] -> Option<i16>` / `-> i16` on private & extern fns.
+        let groups: Vec<Vec<Rewrite>> = value_return_groups(&text)
+            .into_iter()
+            .map(|g| g.into_iter().map(to_rw).collect())
+            .collect();
+        text = apply_groups_fast(text, groups);
+
+        // 1B-i (second pass): fold any `temp[k] = ...;` newly exposed by 1C/1D into outer calls.
+        let rws: Vec<Rewrite> = existing_param_call_arg_rewrites(&text, &std_globals)
+            .into_iter()
+            .map(to_rw)
+            .collect();
+        text = apply_rewrites_fast(text, rws);
+
+        text
+    }
+
+    /// Behavioral-mode equivalence-verified dead-`temp` elimination (`random(n)`, dead single-use
+    /// temp folding, `stack_obj` hoisting across temp staging, dead literal positional calls, and
+    /// out-of-order builtin `args: [...]`). Never touches `Identical` trees, requires direct BHAV
+    /// proof (`check_tree` in `{Equivalent, Identical}`) before and after, preserves every
+    /// reported verdict, and adds zero lint warnings.
+    fn behavioral_zero_temp(
+        &self,
+        text: String,
+        (recompiled, checks): (RecompiledFile, BTreeMap<u16, TreeCheck>),
+        cache: &mut BTreeMap<(u16, String, String), TreeCheck>,
+    ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
+        use crate::v2::lint::lint_v2_source;
+        use crate::v2::zero_temp::{BehavioralTempEdit, behavioral_temp_edits};
+        if !self.behavioral || !text.contains("temp[") {
+            return (text, recompiled, checks);
+        }
+        let mut eligible: BTreeSet<u16> = BTreeSet::new();
+        for t in &self.trees {
+            if t.omitted.is_some() {
+                continue;
+            }
+            if matches!(checks.get(&t.id), Some(TreeCheck::Identical) | None) {
+                continue;
+            }
+            if matches!(
+                self.check_tree(t, &recompiled, cache),
+                TreeCheck::Equivalent | TreeCheck::Identical
+            ) {
+                eligible.insert(t.id);
+            }
+        }
+        if eligible.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let std_globals: BTreeMap<&'static str, usize> = std_global_table()
+            .values()
+            .map(|g| (g.name, g.params))
+            .collect();
+        let by_tree = behavioral_temp_edits(&text, &eligible, &std_globals);
+        if by_tree.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let lint_counts = |t: &str| -> Option<BTreeMap<&'static str, usize>> {
+            let diags = lint_v2_source(t, "decompiled.antics").ok()?;
+            let mut m = BTreeMap::new();
+            for d in diags {
+                *m.entry(d.rule).or_insert(0) += 1;
+            }
+            Some(m)
+        };
+        let before_lints = lint_counts(&text);
+
+        let mut todo: BTreeMap<u16, Vec<Vec<BehavioralTempEdit>>> = by_tree
+            .into_iter()
+            .map(|(id, edits)| (id, vec![edits]))
+            .collect();
+
+        let apply_edits = |edits: &[&BehavioralTempEdit]| -> String {
+            let mut sorted: Vec<&BehavioralTempEdit> = edits.to_vec();
+            sorted.sort_by_key(|e| std::cmp::Reverse((e.range.start, e.range.end)));
+            let mut out = text.clone();
+            for e in sorted {
+                out.replace_range(e.range.clone(), &e.text);
+            }
+            out
+        };
+
+        let beh_budget = if self.trees.len() > 150 {
+            4
+        } else {
+            BEHAVIORAL_ZERO_TEMP_BUILDS
+        };
+        let mut kept: BTreeMap<u16, Vec<BehavioralTempEdit>> = BTreeMap::new();
+        for _ in 0..beh_budget {
+            let mut active: Vec<(u16, Vec<BehavioralTempEdit>)> = Vec::new();
+            let ids: Vec<u16> = todo.keys().copied().collect();
+            for id in ids {
+                if let Some(stack) = todo.get_mut(&id) {
+                    if let Some(chunk) = stack.pop() {
+                        active.push((id, chunk));
+                    }
+                    if stack.is_empty() {
+                        todo.remove(&id);
+                    }
+                }
+            }
+            if active.is_empty() {
+                break;
+            }
+            let mut trial: Vec<&BehavioralTempEdit> =
+                kept.values().flat_map(|v| v.iter()).collect();
+            for (_, chunk) in &active {
+                trial.extend(chunk.iter());
+            }
+            let edited = apply_edits(&trial);
+            let Ok(rebuilt) = self.compile(&edited) else {
+                for (id, chunk) in active {
+                    if chunk.len() > 1 {
+                        let mid = chunk.len() / 2;
+                        let (a, b) = chunk.split_at(mid);
+                        let stack = todo.entry(id).or_default();
+                        stack.push(b.to_vec());
+                        stack.push(a.to_vec());
+                    }
+                }
+                continue;
+            };
+            for (id, chunk) in active {
+                let Some(t) = self.tree(id) else {
+                    continue;
+                };
+                let ok = matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                );
+                if ok {
+                    kept.entry(id).or_default().extend(chunk);
+                } else if chunk.len() > 1 {
+                    let mid = chunk.len() / 2;
+                    let (a, b) = chunk.split_at(mid);
+                    let stack = todo.entry(id).or_default();
+                    stack.push(b.to_vec());
+                    stack.push(a.to_vec());
+                }
+            }
+        }
+        let final_edits: Vec<&BehavioralTempEdit> = kept.values().flat_map(|v| v.iter()).collect();
+        if final_edits.is_empty() {
+            return (text, recompiled, checks);
+        }
+        let edited = apply_edits(&final_edits);
+        let lint_ok = match (&before_lints, lint_counts(&edited)) {
+            (Some(before), Some(after)) => after
+                .iter()
+                .all(|(rule, &n)| n <= before.get(rule).copied().unwrap_or(0)),
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        if !lint_ok {
+            return (text, recompiled, checks);
+        }
+        let Ok(rebuilt) = self.compile(&edited) else {
+            return (text, recompiled, checks);
+        };
+        let (new_checks, _) = self.check_all(&rebuilt, cache);
+        let verdicts_preserved = new_checks == checks;
+        let codes_proven = kept.keys().all(|&id| {
+            self.tree(id).is_some_and(|t| {
+                matches!(
+                    self.check_tree(t, &rebuilt, cache),
+                    TreeCheck::Equivalent | TreeCheck::Identical
+                )
+            })
+        });
+        if verdicts_preserved && codes_proven {
+            (edited, rebuilt, new_checks)
+        } else {
+            (text, recompiled, checks)
+        }
     }
 
     /// In behavioral mode, the final `text` with `!(a op b)` tests written as the flipped
@@ -17274,7 +17704,7 @@ object "Fable Lamp" {
     }
 }"#,
         );
-        has(&lifted, &["if !self.ready() {\n            temp[0] = 2;"]);
+        has(&lifted, &["temp[0] = if !self.ready() {\n            2"]);
     }
 
     #[test]

@@ -31,7 +31,9 @@ impl<'a> TreeLowerer<'a> {
                 Some(_) => true,
                 None => self.expr_may_trap_arith(base),
             },
-            V2Expr::Tuple(_, elems) => elems.iter().any(|e| self.expr_may_trap_arith(e)),
+            V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => {
+                elems.iter().any(|e| self.expr_may_trap_arith(e))
+            }
             V2Expr::Call { .. }
             | V2Expr::MethodCall { .. }
             | V2Expr::Try { .. }
@@ -68,7 +70,9 @@ impl<'a> TreeLowerer<'a> {
                 self.expr_may_fault_read(lhs) || self.expr_may_fault_read(rhs)
             }
             V2Expr::Unary { inner, .. } => self.expr_may_fault_read(inner),
-            V2Expr::Tuple(_, elems) => elems.iter().any(|e| self.expr_may_fault_read(e)),
+            V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => {
+                elems.iter().any(|e| self.expr_may_fault_read(e))
+            }
             V2Expr::Field { .. } | V2Expr::Index { .. } => {
                 if matches!(self.bcon_field_ref(expr), Some(Ok((_, Some(_))))) {
                     return false;
@@ -402,7 +406,7 @@ impl<'a> TreeLowerer<'a> {
                 self.expr_may_read_or_clobber_air(lhs, canon_target)
                     || self.expr_may_read_or_clobber_air(rhs, canon_target)
             }
-            V2Expr::Tuple(_, elems) => elems
+            V2Expr::Tuple(_, elems) | V2Expr::Array(_, elems) => elems
                 .iter()
                 .any(|e| self.expr_may_read_or_clobber_air(e, canon_target)),
             // Calls/method calls (and `?`-propagated calls) may have arbitrary side effects.
@@ -1064,6 +1068,15 @@ impl<'a> TreeLowerer<'a> {
                     {
                         return self.lower_distance_to(args, *span);
                     }
+                    if fname == "random"
+                        && self
+                            .env
+                            .lookup_fn(&self.owner_module, fname, self.in_object_scope)
+                            .is_none()
+                        && !self.user_callable_named(callee, *span)?
+                    {
+                        return self.lower_random_expr(args, *span);
+                    }
                     if matches!(
                         fname.as_str(),
                         "can_afford"
@@ -1218,6 +1231,10 @@ impl<'a> TreeLowerer<'a> {
                     "'?' in an expression needs a call to an 'extern mod' fn or '#[bhav] fn' (use 'cond?;' as a statement for plain bool checks)",
                 ))
             }
+            V2Expr::Array(span, _) => Err(Error::at(
+                *span,
+                "array literals '[...]' are only supported in 'args: [...]' on 'run_tree_by_name' and 'generic_call'",
+            )),
             other => Err(Error::at(
                 other.span(),
                 "expression cannot be evaluated as a value",
@@ -1470,7 +1487,41 @@ impl<'a> TreeLowerer<'a> {
         }
         let tmp = self.fresh("dist");
         self.line(format!("let {tmp} = temp[{temp}];"));
+        self.record_option_alias(&tmp);
         Ok((tmp, ValueType::I16))
+    }
+
+    /// `random(n)`: draws a uniform integer in `0..n` into a fresh local (`random(tmp, n)`).
+    pub(super) fn lower_random_expr(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+    ) -> Result<(String, ValueType)> {
+        let [range] = args else {
+            return Err(Error::at(
+                span,
+                "random(n) expects exactly 1 positional argument",
+            ));
+        };
+        if range.name.is_some() {
+            return Err(Error::at(
+                range.span,
+                "random(n) expects 1 positional argument",
+            ));
+        }
+        let (mut range_air, range_ty) = self.lower_value_expr(&range.value)?;
+        if !i16_like(&range_ty) {
+            return Err(Error::at(range.span, "random(n): 'n' must be an i16"));
+        }
+        if range_air.starts_with("global[") {
+            let tmp = self.fresh("rnd_range");
+            self.emit_let(&tmp, &range_air);
+            range_air = tmp;
+        }
+        let dst = self.fresh("rand");
+        self.line(format!("let {dst};"));
+        self.line(format!("random({dst}, {range_air});"));
+        Ok((dst, ValueType::I16))
     }
 
     pub(super) fn lower_distance_handle(&mut self, key: &str, arg: &CallArg) -> Result<String> {

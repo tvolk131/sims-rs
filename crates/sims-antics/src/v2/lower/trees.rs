@@ -234,6 +234,7 @@ pub(super) fn lower_standalone_tree(
             AbiParamSlot::Temp(n) => {
                 let local = ctx.fresh(&format!("p_{}", p.name));
                 ctx.line(format!("let {local} = temp[{n}];"));
+                ctx.record_option_alias(&local);
                 ctx.bind_var(
                     p.name.clone(),
                     Binding::Local {

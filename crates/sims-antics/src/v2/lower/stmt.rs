@@ -178,6 +178,57 @@ impl<'a> TreeLowerer<'a> {
                     };
                     return self.emit_lvalue_assign(&lval, *op, &bit.to_string());
                 }
+                // In-place `temp[k] = if ... { ... } else { ... };` and `temp[k] = match ...`
+                // lowering: `temp[k]` has no dynamic index or stack_obj address, so writing each
+                // branch directly into `temp[k]` is sound with zero scratch locals.
+                if *op == V2AssignOp::Set
+                    && let LValue::Direct { ref air, .. } = lval
+                    && air.starts_with("temp[")
+                {
+                    if let V2Expr::If {
+                        span: ispan,
+                        cond,
+                        then_value,
+                        else_value,
+                    } = value
+                    {
+                        let val_ty = self
+                            .lower_if_expr(*ispan, cond, then_value, else_value, Some(air), false)?
+                            .1;
+                        if !types_compatible_for_assign(&target_ty, &val_ty) {
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "cannot assign '{}' expression to '{}' target",
+                                    self.env.display_value_type(&val_ty),
+                                    self.env.display_value_type(&target_ty)
+                                ),
+                            ));
+                        }
+                        return Ok(());
+                    }
+                    if let V2Expr::Match {
+                        span: mspan,
+                        scrutinee,
+                        arms,
+                    } = value
+                    {
+                        let val_ty = self
+                            .lower_match_expr(*mspan, scrutinee, arms, Some(air), false)?
+                            .1;
+                        if !types_compatible_for_assign(&target_ty, &val_ty) {
+                            return Err(Error::at(
+                                *span,
+                                format!(
+                                    "cannot assign '{}' expression to '{}' target",
+                                    self.env.display_value_type(&val_ty),
+                                    self.env.display_value_type(&target_ty)
+                                ),
+                            ));
+                        }
+                        return Ok(());
+                    }
+                }
                 // Compact in-place compound arithmetic lowering when target is Direct, alias-free,
                 // side-effect-free, and cannot trap partway through! An `as i16` around the
                 // arithmetic adds no node.

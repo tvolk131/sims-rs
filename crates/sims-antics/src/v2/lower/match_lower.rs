@@ -169,16 +169,24 @@ impl<'a> TreeLowerer<'a> {
                 );
                 // A nested chain whose every branch leaves (only in a `let` initializer, where
                 // branches may diverge) gives no value: the enclosing chain's other arms do.
-                // The destination may be a `#[slot(N)]` binding the arm reads as `local[N]`: a
-                // short-circuit chain or an arithmetic chain built in place would overwrite it
-                // before that read.
+                // The destination may be a `#[slot(N)]` binding the arm reads as `local[N]` or a
+                // `temp[k]` cell the arm reads or traps against: a short-circuit chain or an
+                // arithmetic chain built in place would overwrite it before that read or leave a
+                // partial write on trap.
                 // (Any other destination is a fresh local nothing else names.)
-                let reads_dest = slot_word(&dest).is_some()
+                let is_temp_dest = dest.starts_with("temp[");
+                let reads_dest = (slot_word(&dest).is_some() || is_temp_dest)
                     && self.expr_may_read_or_clobber_air(expr, &canonical_air_cell(&dest));
                 let ty = if is_bool_shape && !reads_dest {
                     self.emit_bool_into_local(expr, &dest)?;
                     ValueType::Bool
-                } else if is_compound_arith_or_neg(expr) && !reads_dest {
+                } else if is_compound_arith_or_neg(expr)
+                    && if is_temp_dest {
+                        self.can_lower_arith_in_place(&dest, expr, false)
+                    } else {
+                        !reads_dest
+                    }
+                {
                     self.lower_arith_into_dest(expr, &dest, false)?
                 } else if let V2Expr::Match {
                     span,
