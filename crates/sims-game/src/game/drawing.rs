@@ -379,7 +379,6 @@ impl Game {
         let milliseconds = (self.clock_us / 1000) as u32;
         self.people.set_clock(milliseconds);
         self.people_rects.clear();
-        let mut held_by_people = std::collections::BTreeSet::new();
         // The lot's depth from before the people, which the censor's test
         // reads.
         let pixels = self.canvas.width.saturating_mul(self.canvas.height);
@@ -425,23 +424,16 @@ impl Game {
                     }
                 }
             }
-            // Following the dirty-rect redraw order (`0x4b3489`), all 3D people
-            // and plumb bobs draw and composite first (`0x4a9458` -> `0x4ab56d`,
-            // `0x4b34fd` -> `0x4b017b`), then the censor mosaic (`0x4b3510` ->
-            // `0x4ac707`), then the moving 2D sprite pass (`0x4b3532` ->
-            // `0x4aa1d7`), which invokes `cXPerson::Draw2D` (`0x459da3`) for
-            // held slot objects (`0x459e45`..`0x45a027`) and person headlines
-            // (`0x45a07b`..`0x45a100`) as well as objects holding people
-            // (benches, chairs). Recording each visible Sim's attach points
-            // here and drawing their held sprites and headlines after the 3D
-            // pass lets semi-transparent sprite edges alpha-blend over the
-            // Sim's already-drawn 3D body rather than the background behind
-            // them, while remaining depth-tested both ways.
-            //
-            // Note: full-view `0x4a8de6` (`0x4a9262` -> `0x4a94ab` moving
-            // sprites, then `0x4a8e42` / `0x4a8e6c` censor) runs censor after
-            // `0x4aa1d7`, and native `0x4aa1d7` walks one tile-sorted
-            // moving-object list; both differences are tracked for Pass 4.
+            // All 3D people and plumb bobs draw and composite first
+            // (`0x4a9458` -> `0x4ab56d`), recording each visible Sim's attach
+            // points so the moving 2D sprite pass (`0x4aa1d7`) can walk one
+            // unified view-tile-sorted root list (`0x440397` -> `0x440489` ->
+            // `0x44054c`) for person-held slot objects (`0x459e45`..`0x45a027`),
+            // active headlines (`0x45a07b`..`0x45a100`), and non-person holders
+            // (benches/chairs). Censor ordering follows the active 1.91 path:
+            // dirty-rect redraws (`0x4b3489`) censor before `0x4aa1d7`
+            // (`0x4b3510` then `0x4b3532`), while full-view redraws (`0x4a8de6`)
+            // censor after `0x4aa1d7` (`0x4a94ab` then `0x4a8e42`/`0x4a8e6c`).
             self.people.draw_in_viewport_tracked_holding(
                 world,
                 &camera,
@@ -465,74 +457,88 @@ impl Game {
         // (held objects, headlines, benches) draw over them, captured only
         // within their tight drawn rects (`0x590ebd`..`0x590f84`).
         self.people_ids.take_rects(&self.canvas, &self.people_rects);
-        // The censor mosaic over the people whose censor word is set,
-        // after the 3D people and before the moving 2D sprite pass, matching
-        // the dirty-rect redraw order (`0x4b34fd` -> `0x4b017b`, `0x4b3510` ->
-        // `0x4ac707`, then `0x4b3532` -> `0x4aa1d7`). Open-pack Sims have no
-        // censor boxes. Its depth test reads `lot_depth` (the static lot depth
-        // prior to 3D people and moving sprites).
-        let mut censor_rects = Vec::new();
-        if !self.open_pack_mode {
-            self.people.draw_censor(
-                world,
-                draw_shape,
-                &self.view.camera,
-                viewport,
-                lot_depth,
-                self.restore_generation,
-                &mut self.canvas,
-                &mut censor_rects,
-            );
-        }
-        // Moving 2D sprite pass (`0x4b3532` / `0x4a94ab` -> `0x4aa1d7`): each
-        // Sim's held objects (`0x459e45`..`0x45a027`) and active headline
-        // (`0x45a07b`), followed by objects that hold someone (benches/chairs)
-        // and anything held by a Sim without attach points. Native `0x4aa1d7`
-        // walks a single tile-sorted moving-sprite list; unifying these two
-        // loops into one tile-sorted pass is tracked for Pass 4.
+        let dirty_rect_redraw = self.lot_cache.last_restore_was_partial();
+        let attach = self.held_attach();
         let camera = self.view.camera;
-        for &(person, attach) in &person_moving {
-            let drawn = sims_render::draw_held_by_highlighted(
+        let mut censor_rects = Vec::new();
+        let held_by_people = if dirty_rect_redraw {
+            // Dirty-rect redraw (`0x4b3489`): censor mosaic (`0x4b3510` ->
+            // `0x4ac707`) reads static `lot_depth` before the moving 2D sprite
+            // pass (`0x4b3532` -> `0x4aa1d7`). Open-pack Sims have no censor
+            // boxes.
+            if !self.open_pack_mode {
+                self.people.draw_censor(
+                    world,
+                    draw_shape,
+                    &camera,
+                    viewport,
+                    lot_depth,
+                    self.restore_generation,
+                    &mut self.canvas,
+                    &mut censor_rects,
+                );
+            }
+            sims_render::draw_moving_pass_highlighted(
                 world,
                 draw_shape,
                 &mut self.assets,
                 &camera,
+                viewport,
                 render_options,
-                person,
-                attach,
-                &held_by_people,
+                &person_moving,
+                &attach,
                 &highlights,
                 &mut self.canvas,
+                |person| self.hud.person_headline_for_draw(person, headline_selected),
+                |rect| headline_rects.push(rect),
+            )
+        } else {
+            // Full-view redraw (`0x4a8de6`): `0x4a9262` runs the moving 2D
+            // sprite pass (`0x4a94ab` -> `0x4aa1d7`) first, then returns to
+            // `0x4a8e42` (`0x4b017b` LockBuffers) and `0x4a8e6c` (`0x4ac707`
+            // censor). Because 3D people in 1.91 do not write `[0x6f0c20]`
+            // while moving 2D sprites do, build the censor depth buffer from
+            // `lot_depth` updated wherever the moving 2D pass wrote closer Z.
+            let will_censor = !self.open_pack_mode && self.people.has_censored();
+            let pre_moving_depth = will_censor.then(|| self.canvas.depth.clone());
+            let held_by_people = sims_render::draw_moving_pass_highlighted(
+                world,
+                draw_shape,
+                &mut self.assets,
+                &camera,
+                viewport,
+                render_options,
+                &person_moving,
+                &attach,
+                &highlights,
+                &mut self.canvas,
+                |person| self.hud.person_headline_for_draw(person, headline_selected),
+                |rect| headline_rects.push(rect),
             );
-            held_by_people.extend(drawn);
-            if let Some(headline) = self.hud.person_headline_for_draw(person, headline_selected)
-                && let Some(rect) = sims_render::draw_person_headline(
+            if let Some(pre_moving_depth) = pre_moving_depth {
+                let mut full_view_censor_depth = lot_depth.to_vec();
+                for ((dst, &after), &before) in full_view_censor_depth
+                    .iter_mut()
+                    .zip(self.canvas.depth.iter())
+                    .zip(pre_moving_depth.iter())
+                {
+                    if after < before {
+                        *dst = after.min(*dst);
+                    }
+                }
+                self.people.draw_censor(
                     world,
                     draw_shape,
-                    &mut self.assets,
                     &camera,
                     viewport,
-                    person,
-                    attach,
-                    &headline,
+                    &full_view_censor_depth,
+                    self.restore_generation,
                     &mut self.canvas,
-                )
-            {
-                headline_rects.push(rect);
+                    &mut censor_rects,
+                );
             }
-        }
-        let attach = self.held_attach();
-        sims_render::draw_held_except_highlighted(
-            world,
-            draw_shape,
-            &mut self.assets,
-            &self.view.camera,
-            render_options,
-            &attach,
-            &held_by_people,
-            &highlights,
-            &mut self.canvas,
-        );
+            held_by_people
+        };
         self.highlights.drawn(&self.canvas, self.clock_us);
         // The boxes over the people (what a meal cost), drawn with the
         // people's draws in the original (0x437e68), here over the lot.

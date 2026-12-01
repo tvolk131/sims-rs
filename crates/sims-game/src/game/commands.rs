@@ -158,6 +158,12 @@ impl Game {
         if let Some(speed) = pace::shown(world) {
             self.pace.speed = speed;
         }
+        match sims_render::Lot::from_world(world) {
+            Ok(shape) => self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation()),
+            Err(e) => self
+                .people
+                .note(vec![format!("the lot is not redrawn: {e}")]),
+        }
         // The view turns as the turn keys do, keeping the middle of the
         // screen, until it shows the lot as the saved lot was turned.
         let (w, h) = self.house_viewport_size();
@@ -185,12 +191,6 @@ impl Game {
             // The restored world's people are models built anew.
             self.people.models_rebuilt();
             self.people.refresh(world);
-        }
-        match sims_render::Lot::from_world(world) {
-            Ok(shape) => self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation()),
-            Err(e) => self
-                .people
-                .note(vec![format!("the lot is not redrawn: {e}")]),
         }
         self.hud.relayout_panel(
             self.view.size,

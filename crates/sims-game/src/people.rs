@@ -592,6 +592,12 @@ impl People {
         self.note(drawn.problems);
     }
 
+    /// Whether the last 3D people draw recorded any censored Sim
+    /// (`self.people.censored()` non-empty).
+    pub fn has_censored(&self) -> bool {
+        !self.people.censored().is_empty()
+    }
+
     /// Draws the censor mosaic over the people the last draw drew whose
     /// censor word is set (`sims_render::draw_censor`), into `canvas`,
     /// which holds the lot `lot` and those people drawn with `camera`;

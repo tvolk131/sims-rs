@@ -5229,8 +5229,16 @@ impl Lot {
     /// `0x4a7dfe` (`HouseView::SetRotation` with `force = false`): when the
     /// rotation changes, every visible person's animator is refreshed at the
     /// lot's current tick (`0x4a7f9b` -> `0x4b1bda`,
-    /// `HouseView::RefreshAllPeople`). Returns whether the rotation changed.
+    /// `HouseView::RefreshAllPeople`) using `VIEW_LEVEL`. Returns whether the
+    /// rotation changed.
     pub fn rotate_view(&mut self, rotation: u8) -> Result<bool, OrderError> {
+        self.rotate_view_at_level(rotation, VIEW_LEVEL)
+    }
+
+    /// Like [`Lot::rotate_view`], refreshing visible people against the
+    /// house view's active floor `level` (`[house_view + 0x18]` in `0x4b1bda`,
+    /// clamped to `>= 1`).
+    pub fn rotate_view_at_level(&mut self, rotation: u8, level: i8) -> Result<bool, OrderError> {
         self.ready()?;
         if self.coop.is_some() {
             return Err(OrderError::Refused(crate::Fault {
@@ -5256,7 +5264,7 @@ impl Lot {
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let _ = interpreter
-            .refresh_visible_people(&mut world, VIEW_LEVEL)
+            .refresh_visible_people(&mut world, level.max(1))
             .map_err(|(object, trap)| {
                 OrderError::Refused(crate::Fault {
                     object,
