@@ -1106,7 +1106,33 @@ fn apply_session_command(
             }
             session.time.explicit_pause = *paused;
             session.time.explicit_pause_by = Some(issuer);
+            session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
             Ok(())
+        }
+        Command::ReleaseFocusPause { expected_gen } => {
+            if !session.players.contains_key(&issuer) {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::UnknownIssuer,
+                ));
+            }
+            if session.time.host_speed_lock && issuer != session.host_id {
+                return Err(CoopCommandStatus::RejectedBySession(
+                    CommandRejectReason::SpeedLockedByHost,
+                ));
+            }
+            if session.time.explicit_pause
+                && session.time.explicit_pause_by == Some(issuer)
+                && session.time.explicit_pause_gen == *expected_gen
+            {
+                session.time.explicit_pause = false;
+                session.time.explicit_pause_by = Some(issuer);
+                session.time.explicit_pause_gen = session.time.explicit_pause_gen.wrapping_add(1);
+                Ok(())
+            } else {
+                Err(CoopCommandStatus::IgnoredBySession(
+                    CommandIgnoreReason::StaleFocusPause,
+                ))
+            }
         }
         Command::SetFreeWill { enabled } => {
             if !session.players.contains_key(&issuer) {
@@ -1967,7 +1993,7 @@ impl Lot {
                 }
                 CoopCommandStatus::Applied
             }
-            Command::SetPaused { .. } => {
+            Command::SetPaused { .. } | Command::ReleaseFocusPause { .. } => {
                 if let Err(status) = apply_session_command(session, stamped) {
                     return status;
                 }

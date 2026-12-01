@@ -49,6 +49,11 @@ pub struct TimeControlState {
     pub explicit_pause: bool,
     /// Who last changed explicit pause (for UI attribution).
     pub explicit_pause_by: Option<PlayerId>,
+    /// Monotonic generation incremented on every applied explicit pause or
+    /// unpause command, carried in [`SessionState`] across host promotion and
+    /// snapshot restore so [`Command::ReleaseFocusPause`] only clears the
+    /// exact focus pause that created it.
+    pub explicit_pause_gen: u64,
     /// Who last changed speed (for UI attribution).
     pub last_speed_change_by: Option<PlayerId>,
     /// Optional host lock preventing peers from changing speed or pause.
@@ -62,6 +67,7 @@ impl TimeControlState {
             speed: SimSpeed::NORMAL,
             explicit_pause: false,
             explicit_pause_by: None,
+            explicit_pause_gen: 0,
             last_speed_change_by: None,
             host_speed_lock: config.host_speed_lock,
         }
@@ -116,6 +122,8 @@ pub enum CommandIgnoreReason {
     DialogAlreadyAnswered,
     /// Player ID was already present or already absent.
     RedundantMembershipChange,
+    /// Focus-pause release no longer matches the active explicit pause identity.
+    StaleFocusPause,
 }
 
 /// Outcome of applying one [`StampedCommand`] to [`SessionState`].
@@ -553,7 +561,27 @@ impl SessionState {
                 }
                 self.time.explicit_pause = *paused;
                 self.time.explicit_pause_by = Some(issuer);
+                self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
                 CommandOutcome::Applied
+            }
+            Command::ReleaseFocusPause { expected_gen } => {
+                if !self.players.contains_key(&issuer) {
+                    return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
+                }
+                if self.time.host_speed_lock && issuer != self.host_id {
+                    return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
+                }
+                if self.time.explicit_pause
+                    && self.time.explicit_pause_by == Some(issuer)
+                    && self.time.explicit_pause_gen == *expected_gen
+                {
+                    self.time.explicit_pause = false;
+                    self.time.explicit_pause_by = Some(issuer);
+                    self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+                    CommandOutcome::Applied
+                } else {
+                    CommandOutcome::Ignored(CommandIgnoreReason::StaleFocusPause)
+                }
             }
             Command::SetFreeWill { enabled } => {
                 if !self.players.contains_key(&issuer) {

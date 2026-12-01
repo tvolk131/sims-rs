@@ -644,6 +644,44 @@ impl LockstepNode {
         }
     }
 
+    /// Host-only: whether an immediate [`Self::advance_host_tick`] can
+    /// schedule a batch right now (not waiting on a slow peer) and has per-tick
+    /// quota room to stamp a newly submitted local command into that batch.
+    pub fn host_can_stamp_local_command(&self) -> bool {
+        if self.role != PlayerRole::Host {
+            return false;
+        }
+        let Some(local_id) = self.local_player_id else {
+            return false;
+        };
+        let mut slowest: Option<Tick> = None;
+        for track in self.host_peers_by_addr.values() {
+            if !matches!(track.status, PeerStatus::Ready) {
+                continue;
+            }
+            slowest = Some(match slowest {
+                None => track.last_acked_tick,
+                Some(cur) => cur.min(track.last_acked_tick),
+            });
+        }
+        if let Some(slowest_tick) = slowest {
+            let lead = self
+                .next_schedule_tick
+                .checked_sub(slowest_tick)
+                .unwrap_or(0);
+            if lead > self.session.config.max_ticks_ahead_of_slowest {
+                return false;
+            }
+        }
+        let queued = self
+            .host_peer_queued_counts
+            .get(&local_id)
+            .copied()
+            .unwrap_or(0);
+        let per_peer_cap = self.session.config.max_commands_per_peer_per_tick.max(1);
+        queued < per_peer_cap
+    }
+
     /// Host-only: sequences queued commands into the next [`TickBatch`]
     /// (preserving host receipt order and encoded-frame size limits), queues it
     /// on every connected peer's ordered outbound pipeline, and buffers it
@@ -1508,7 +1546,8 @@ impl LockstepNode {
             return;
         };
         if !matches!(track.status, PeerStatus::Ready) {
-            let _ = transport.send(
+            self.enqueue_peer_message(
+                transport,
                 &from,
                 WireMessage::CommandDropped {
                     epoch: self.session.epoch,
@@ -1524,7 +1563,8 @@ impl LockstepNode {
         }
         let player_id = track.player_id;
         if !self.enqueue_host_command(player_id, command) {
-            let _ = transport.send(
+            self.enqueue_peer_message(
+                transport,
                 &from,
                 WireMessage::CommandDropped {
                     epoch: self.session.epoch,

@@ -420,9 +420,12 @@ impl Game {
             self.apply_coop_batch_side_effects(&report);
         }
 
-        // Flush any coalesced focus pause/release only after already-ready
-        // batches have updated authoritative pause ownership.
-        self.coop.flush_staged_focus_pause()?;
+        // For peers, flush any coalesced focus pause/release onto the wire now
+        // that all ready batches have updated pause ownership; for hosts, keep
+        // it cancellable until `advance_host_tick()` actually schedules a batch.
+        if !self.coop.is_host() {
+            self.coop.flush_staged_focus_pause()?;
+        }
 
         if schedule_host_tick
             && self.coop.is_host()
@@ -649,12 +652,10 @@ impl Game {
                     break;
                 }
             }
-            // All ready batches are now applied: revalidate and submit any
-            // coalesced focus pause/release before scheduling the next tick.
-            if let Err(err) = self.coop.flush_staged_focus_pause() {
-                self.note = Some(err);
-            }
             if is_host {
+                // `schedule_one_host_tick_if_due` flushes any staged focus
+                // pause/release only once a host batch is actually due and can
+                // stamp it, keeping rapid toggles cancellable across wakeups.
                 match self.coop.schedule_one_host_tick_if_due() {
                     Ok(true) => {
                         let hud = &mut self.hud;
@@ -689,6 +690,11 @@ impl Game {
                     }
                 }
             } else {
+                // All received batches are applied: flush any staged peer focus
+                // pause/release onto the wire.
+                if let Err(err) = self.coop.flush_staged_focus_pause() {
+                    self.note = Some(err);
+                }
                 break;
             }
         }

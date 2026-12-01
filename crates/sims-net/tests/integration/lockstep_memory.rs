@@ -1911,3 +1911,170 @@ fn a_hello_from_another_build_is_rejected_with_a_clear_message() {
         "the same build is welcomed"
     );
 }
+
+#[test]
+fn command_dropped_survives_transport_backpressure_and_release_focus_pause_is_gen_guarded() {
+    let mesh = MemoryMesh::new(91);
+    let manifest = sample_manifest(b"cmd-dropped-bp");
+    let mut host_t = mesh.add_node("mem:host-bp");
+    let host_addr = host_t.local_address().clone();
+    let mut peer_t = mesh.add_node("mem:peer-bp");
+    let peer_addr = peer_t.local_address().clone();
+    let mut host = LockstepNode::new_host("Host", None, manifest, SessionConfig::default());
+    peer_t.connect(&host_addr).unwrap();
+    let mut peer = LockstepNode::new_peer("Peer", None, manifest, host_addr.clone());
+
+    for _ in 0..8 {
+        peer.poll(&mut peer_t);
+        host.poll(&mut host_t);
+        mesh.step();
+    }
+    let host_id = host.local_player_id().expect("host id");
+    let peer_id = peer.local_player_id().expect("peer id");
+    // Prime tick 1 so peer is Ready and active in session.
+    host.advance_host_tick(&mut host_t).unwrap();
+    for _ in 0..6 {
+        host.poll(&mut host_t);
+        peer.poll(&mut peer_t);
+        let _ = host.step_next_tick(true).unwrap();
+        let _ = peer.step_next_tick(true).unwrap();
+        mesh.step();
+    }
+    let _ = peer.drain_events();
+
+    // 1. Fill peer's 64-command ingress queue on host.
+    for i in 0..64u8 {
+        peer.submit_command_tracked(
+            &mut peer_t,
+            Command::SetCameraRotation {
+                rotation: CameraRotation::new(i % 4),
+            },
+        )
+        .unwrap();
+    }
+    for _ in 0..4 {
+        mesh.step();
+        host.poll(&mut host_t);
+    }
+
+    // Submit the 65th command (a focus pause) and deliver it into host's inbox,
+    // WITHOUT polling host yet.
+    let dropped_seq = peer
+        .submit_command_tracked(&mut peer_t, Command::SetPaused { paused: true })
+        .unwrap()
+        .expect("peer seq");
+    mesh.step();
+
+    // Cap the host->peer link to 1 in-flight slot and occupy that slot with a
+    // Heartbeat so `CommandDropped` hits TransportError::Backpressure and must
+    // be queued in `track.outbound` rather than discarded.
+    mesh.set_link_config(
+        &host_addr,
+        &peer_addr,
+        LinkConfig {
+            latency_steps: 0,
+            max_in_flight_per_direction: 1,
+            ..LinkConfig::default()
+        },
+    );
+    host_t
+        .send(
+            &peer_addr,
+            WireMessage::Heartbeat {
+                epoch: host.session().epoch,
+                tick: host.session().current_tick,
+                sender: Some(host_id),
+            },
+        )
+        .unwrap();
+
+    // Host polls: processes the 65th command, drops it at full ingress, and
+    // enqueues `CommandDropped` behind the backpressured link.
+    host.poll(&mut host_t);
+
+    // Step transport so the Heartbeat delivers and frees the slot, then poll
+    // host to flush `track.outbound` and step transport again to deliver
+    // `CommandDropped` to peer.
+    let mut received_drop = false;
+    for _ in 0..6 {
+        mesh.step();
+        host.poll(&mut host_t);
+        peer.poll(&mut peer_t);
+        if peer
+            .drain_events()
+            .contains(&NodeEvent::CommandDropped { seq: dropped_seq })
+        {
+            received_drop = true;
+            break;
+        }
+    }
+    assert!(
+        received_drop,
+        "CommandDropped({dropped_seq:?}) must survive host->peer backpressure via track.outbound"
+    );
+
+    // 2. `Command::ReleaseFocusPause { expected_gen }` only clears a pause
+    //    matching `(issuer, expected_gen)` and is ignored when peer supersedes
+    //    it earlier in the same batch.
+    mesh.set_link_config(&host_addr, &peer_addr, LinkConfig::default());
+    // Drain the 64 camera commands first.
+    for _ in 0..8 {
+        host.advance_host_tick(&mut host_t).unwrap();
+        mesh.step();
+        host.poll(&mut host_t);
+        peer.poll(&mut peer_t);
+        while let Some(b) = host.step_next_tick(true).unwrap() {
+            host.report_local_tick(&mut host_t, b.tick, 0, None)
+                .unwrap();
+        }
+        while let Some(b) = peer.step_next_tick(true).unwrap() {
+            peer.report_local_tick(&mut peer_t, b.tick, 0, None)
+                .unwrap();
+        }
+        mesh.step();
+    }
+
+    host.submit_command(&mut host_t, Command::SetPaused { paused: true })
+        .unwrap();
+    host.advance_host_tick(&mut host_t).unwrap();
+    let applied = host.step_next_tick(true).unwrap().expect("pause batch");
+    host.report_local_tick(&mut host_t, applied.tick, 0, None)
+        .unwrap();
+    assert!(host.session().time.explicit_pause);
+    assert_eq!(host.session().time.explicit_pause_by, Some(host_id));
+    let focus_gen = host.session().time.explicit_pause_gen;
+
+    // Peer submits `SetPaused(false)` + `SetPaused(true)` first, then host
+    // appends `ReleaseFocusPause { expected_gen: focus_gen }` into the SAME batch.
+    peer.submit_command(&mut peer_t, Command::SetPaused { paused: false })
+        .unwrap();
+    peer.submit_command(&mut peer_t, Command::SetPaused { paused: true })
+        .unwrap();
+    mesh.step();
+    host.poll(&mut host_t);
+    host.submit_command(
+        &mut host_t,
+        Command::ReleaseFocusPause {
+            expected_gen: focus_gen,
+        },
+    )
+    .unwrap();
+    host.advance_host_tick(&mut host_t).unwrap();
+    let same_batch = host
+        .step_next_tick(true)
+        .unwrap()
+        .expect("same-batch release");
+    assert!(
+        same_batch.commands.iter().any(|c| matches!(
+            (&c.stamped.command, &c.outcome),
+            (
+                Command::ReleaseFocusPause { expected_gen },
+                CommandOutcome::Ignored(sims_net::CommandIgnoreReason::StaleFocusPause)
+            ) if *expected_gen == focus_gen
+        )),
+        "ReleaseFocusPause after peer SetPaused(false)+SetPaused(true) in same batch must be ignored: {:?}",
+        same_batch.commands
+    );
+    assert!(host.session().time.explicit_pause);
+    assert_eq!(host.session().time.explicit_pause_by, Some(peer_id));
+}
