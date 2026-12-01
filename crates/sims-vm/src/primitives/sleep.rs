@@ -29,7 +29,7 @@ impl Machine<'_, '_> {
         let index = usize::try_from(word(operands, 0))
             .ok()
             .filter(|&i| i < frame.parameters.len())
-            .ok_or(Trap::native(8, "invalid Sleep parameter"))?;
+            .ok_or_else(|| Trap::native(8, "invalid Sleep parameter"))?;
         let mut count = frame.parameters[index];
         let me = self.me()?;
         let scheduled = me.countdown();

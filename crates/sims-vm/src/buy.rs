@@ -298,7 +298,7 @@ impl Interpreter<'_> {
         let slot = world.globals.get_mut(MODE_GLOBAL).ok_or_else(|| Fault {
             object: 0,
             at: None,
-            trap: Trap::Invalid(format!("global {MODE_GLOBAL} out of range ({len} globals)")),
+            trap: Trap::invalid(format!("global {MODE_GLOBAL} out of range ({len} globals)")),
         })?;
         *slot = target;
         Ok(())
@@ -1636,7 +1636,7 @@ impl Interpreter<'_> {
             trap,
         };
         if !cursor.valid {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "cannot commit Buy Mode placement at an invalid location".into(),
             )));
         }
@@ -1651,7 +1651,7 @@ impl Interpreter<'_> {
                     .is_some_and(|o| on_lot([o.position[0], o.position[1]]))
             })
         {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "cannot commit Buy Mode placement: held object or surface container is off-lot"
                     .into(),
             )));
@@ -1660,13 +1660,13 @@ impl Interpreter<'_> {
         if !(1..=2).contains(&level)
             || !self.all_parts_within_lot_bounds(world, cursor.held, [x, y], level)?
         {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "cannot commit Buy Mode placement: target position or level is out of bounds"
                     .into(),
             )));
         }
         if cursor.price > 0 && cursor.price > available_funds(world) {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "cannot commit Buy Mode placement: insufficient funds".into(),
             )));
         }
@@ -1693,7 +1693,7 @@ impl Interpreter<'_> {
                 }
             };
             if !still_valid {
-                return Err(fail(Trap::Invalid(
+                return Err(fail(Trap::invalid(
                     "cannot commit Buy Mode placement: preview requires move_objects override"
                         .into(),
                 )));
@@ -1713,7 +1713,7 @@ impl Interpreter<'_> {
         self.run_user_placement(world, held_lead)?;
         if !cursor.is_existing() {
             if cursor.price > 0 && cursor.price > available_funds(world) {
-                return Err(fail(Trap::Invalid(
+                return Err(fail(Trap::invalid(
                     "cannot commit Buy Mode placement: insufficient funds".into(),
                 )));
             }
@@ -2180,7 +2180,7 @@ impl Interpreter<'_> {
                 return Err(Fault {
                     object: cursor.held,
                     at: None,
-                    trap: Trap::Invalid(
+                    trap: Trap::invalid(
                         "cannot restore picked-up object to its original placement".into(),
                     ),
                 });
@@ -2217,7 +2217,7 @@ impl Interpreter<'_> {
         for &part_id in &held_parts {
             let id = (1..=i16::MAX as u16)
                 .find(|id| !world.objects.contains_key(id))
-                .ok_or_else(|| fail(0, Trap::Unsupported("no unused object ID".into())))?;
+                .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
             let tile = if is_group { Some(cursor_lead) } else { None };
             let mut machine = self.machine(world, id, 0, false);
             let words = machine
@@ -2267,7 +2267,7 @@ impl Interpreter<'_> {
         }
         cursor_for_held
             .or(cursor_lead)
-            .ok_or_else(|| fail(held, Trap::Invalid("no tile cursor created".into())))
+            .ok_or_else(|| fail(held, Trap::invalid("no tile cursor created".into())))
     }
 
     /// Rotates `id` (or its whole multi-tile group) toward `target_dir` in
@@ -2795,7 +2795,7 @@ fn tile_blocks_person(world: &World, pos: [i32; 2], level: i32) -> Result<bool, 
     while let Some(id) = current {
         visited += 1;
         if visited > world.objects.len() {
-            return Err(Trap::Invalid("the objects on a tile link in a loop".into()));
+            return Err(Trap::invalid("the objects on a tile link in a loop".into()));
         }
         let Some(obj) = world.objects.get(&id) else {
             break;

@@ -88,11 +88,11 @@ fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
 }
 
 fn unsupported(what: &str) -> Trap {
-    Trap::Unsupported(format!(
+    Trap::unsupported(format!(
         "the planner (0x4823fa): {what}, which is not ported"
     ))
 }
@@ -147,7 +147,7 @@ impl Interpreter<'_> {
             .data
             .get(FLAGS)
             .copied()
-            .ok_or_else(|| fail(Trap::Invalid(format!("object data has no word {FLAGS}"))))?
+            .ok_or_else(|| fail(Trap::invalid(format!("object data has no word {FLAGS}"))))?
             as u16;
         let passable = if flags & 4 != 0 {
             flags & 2 == 0
@@ -157,7 +157,7 @@ impl Interpreter<'_> {
         if passable {
             let cost =
                 object.data.get(COST).copied().ok_or_else(|| {
-                    fail(Trap::Invalid(format!("object data has no word {COST}")))
+                    fail(Trap::invalid(format!("object data has no word {COST}")))
                 })?;
             if cost == 0 {
                 return Ok(IgnoreCheck::Ignored);
@@ -236,13 +236,13 @@ impl Interpreter<'_> {
             .data
             .get(PACE)
             .copied()
-            .ok_or_else(|| fail(Trap::Invalid(format!("object data has no word {PACE}"))))?
+            .ok_or_else(|| fail(Trap::invalid(format!("object data has no word {PACE}"))))?
             == 0;
         let room = me
             .data
             .get(ROOM)
             .copied()
-            .ok_or_else(|| fail(Trap::Invalid(format!("object data has no word {ROOM}"))))?;
+            .ok_or_else(|| fail(Trap::invalid(format!("object data has no word {ROOM}"))))?;
         let actor = me.footprint;
         if !through && datum(world, ctx.target, ROOM).map_err(fail)? != room {
             return Err(fail(unsupported("a slot in another room than the person")));
@@ -285,7 +285,7 @@ impl Interpreter<'_> {
                     continue;
                 };
                 let obj_room = object.data.get(ROOM).copied().ok_or_else(|| {
-                    fail(Trap::Invalid(format!("object data has no word {ROOM}")))
+                    fail(Trap::invalid(format!("object data has no word {ROOM}")))
                 })?;
                 if obj_room != room {
                     continue;
@@ -309,7 +309,7 @@ impl Interpreter<'_> {
                     .ok_or_else(|| fail(Trap::native(10, "missing object")))?;
                 let fp = object.footprint;
                 let cost_word = object.data.get(COST).copied().ok_or_else(|| {
-                    fail(Trap::Invalid(format!("object data has no word {COST}")))
+                    fail(Trap::invalid(format!("object data has no word {COST}")))
                 })?;
                 let mut cost = if cost_word != 0 { 10 } else { HARD };
                 let mut rect = Region([fp[0], fp[1], fp[2], fp[3], cost]);
@@ -322,13 +322,13 @@ impl Interpreter<'_> {
                     // `PADDING` (3); `0x48276f` and `0x48279f` then run on the
                     // resulting rectangle and cost.
                     let mask = i32::from(object.data.get(WALL_MASK).copied().ok_or_else(|| {
-                        fail(Trap::Invalid(format!(
+                        fail(Trap::invalid(format!(
                             "object data has no word {WALL_MASK}"
                         )))
                     })?);
                     if mask != 0 {
                         let dir = (object.data.get(DIRECTION).copied().ok_or_else(|| {
-                            fail(Trap::Invalid(format!(
+                            fail(Trap::invalid(format!(
                                 "object data has no word {DIRECTION}"
                             )))
                         })? as u8

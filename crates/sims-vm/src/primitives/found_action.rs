@@ -68,14 +68,12 @@ impl Machine<'_, '_> {
         let words = &object
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Unsupported("Gosub Found Action on a non-person".into()))?
+            .ok_or_else(|| Trap::unsupported("Gosub Found Action on a non-person".into()))?
             .data;
         let visitor = words.get(person::VISITOR).is_some_and(|&w| w != 0);
         let menu = i32::from(object.data.get(data::CHOSEN).copied().unwrap_or(0));
-        let record = find(table, menu as u32).ok_or(Trap::native(
-            0x16,
-            "no interaction with the found menu number",
-        ))?;
+        let record = find(table, menu as u32)
+            .ok_or_else(|| Trap::native(0x16, "no interaction with the found menu number"))?;
         let constants = self.program.autonomy_constants();
         let action = Interaction {
             join: 0,
@@ -93,7 +91,7 @@ impl Machine<'_, '_> {
         let tree = action.action;
         self.wake(me)?;
         self.enter_on(target, tree, &[0; 4]).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "Gosub Found Action could not push tree {tree:#06x} of object {target}, where \
                  the original yields: {fault}"
             ))

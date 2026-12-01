@@ -95,13 +95,13 @@ pub(crate) fn spend(world: &mut World, category: u8, amount: i32) -> Result<(), 
     }
     let category = usize::from(category);
     if category >= CATEGORIES {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "spending {amount} in budget category {category}, past today's eight entries: the \
              original adds it to the simulator's word at +0x1a4, the head of a list (0x46d933)"
         )));
     }
     if world.globals.len() <= FUNDS_HIGH {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "spending {amount} with only {} globals, before the lot's context is applied \
              (0x46d91c)",
             world.globals.len()
@@ -110,14 +110,14 @@ pub(crate) fn spend(world: &mut World, category: u8, amount: i32) -> Result<(), 
     let today = match world.budget.days.first_mut() {
         Some(Some(today)) => today,
         Some(None) => {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "spending into today's budget entry, which the save marked with flag 0: the \
                  original reads seven words for it (0x46d270)"
                     .into(),
             ));
         }
         None => {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "spending into today's budget entry, which no save gave this lot (simulator \
                  +0x184, read at 0x46d1e4)"
                     .into(),

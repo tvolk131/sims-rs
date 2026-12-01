@@ -83,7 +83,7 @@ impl Machine<'_, '_> {
             self.me_mut()?
                 .person
                 .as_mut()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                 .active
                 .icon = target as i16;
         }
@@ -91,17 +91,17 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&target)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let users = object
             .data
             .get_mut(USERS)
-            .ok_or_else(|| Trap::Invalid("an object without data word 62".into()))?;
+            .ok_or_else(|| Trap::invalid("an object without data word 62".into()))?;
         *users = users.wrapping_add(1);
         let person = self
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         person.object_uses.push(ObjectUse {
             target: target as i16,
             stack_depth: depth,
@@ -150,18 +150,18 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get_mut(&id))
                 .ok_or_else(|| {
-                    Trap::Invalid(format!("the object {target} a person uses is gone"))
+                    Trap::invalid(format!("the object {target} a person uses is gone"))
                 })?;
             let users = object
                 .data
                 .get_mut(USERS)
-                .ok_or_else(|| Trap::Invalid("an object without data word 62".into()))?;
+                .ok_or_else(|| Trap::invalid("an object without data word 62".into()))?;
             *users = users.wrapping_sub(1);
             let person = self
                 .me_mut()?
                 .person
                 .as_mut()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?;
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
             if let Some(icon) = icon {
                 person.active.icon = icon;
             }
@@ -214,12 +214,12 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .clone();
         let wide = data
             .get_mut(person::WIDE)
-            .ok_or_else(|| Trap::Invalid(format!("a person has no data word {}", person::WIDE)))?;
+            .ok_or_else(|| Trap::invalid(format!("a person has no data word {}", person::WIDE)))?;
         let footprint = if *wide != 0 {
             *wide = 0;
             Some(
@@ -240,7 +240,7 @@ impl Machine<'_, '_> {
         let person = object
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         if person.active.target != 0 {
             let mut last = person.active.clone();
             last.flags = (last.flags & !0x20) | (u32::from(last_result) << 5);

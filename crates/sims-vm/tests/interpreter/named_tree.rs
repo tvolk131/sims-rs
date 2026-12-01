@@ -4,7 +4,6 @@
 //! branch. Synthetic; no game data.
 
 use crate::support::*;
-use sims_vm::Trap;
 
 /// The lamp's tree named "Named".
 const NAMED: u16 = 4300;
@@ -113,7 +112,7 @@ fn a_named_tree_run_at_once_cannot_wait() {
         .run_with(SIM, SIM_TREE, LAMP as i16, &[], 1000)
         .unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("mode 0") && m.contains("object 2's thread")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("mode 0") && m.contains("object 2's thread")),
         "{fault}"
     );
 }

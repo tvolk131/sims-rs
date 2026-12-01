@@ -194,7 +194,7 @@ impl Interpreter<'_> {
         let guid = object.guid;
         let definition = self.machine(world, id, 0, false).definition_words(guid)?;
         if definition[DEFINITION_LISTS] & 2 != 0 {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "a person whose type puts it in the house view's second list (definition word \
                  101 bit 1, 0x4aad5a): how that list is drawn is not ported"
                     .into(),
@@ -229,7 +229,7 @@ impl Interpreter<'_> {
             let clock = a.clock;
             self.update_skin(world, id, &mut a, clock, false)?;
         } else if a.skin_dirty || a.skin_clock != a.clock {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "a frame is drawn while person {id}'s skin waits for its update (0x590d26), \
                  which is not ported"
             )));
@@ -238,7 +238,7 @@ impl Interpreter<'_> {
         // 5. Byte +0xda: the placement (0x592132).
         let unset = |v: F32| (v.ext() - UNSET.ext()).single().abs() <= EPSILON.ext();
         if !first && a.position.iter().any(|&v| unset(v)) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "a frame is drawn while person {id}'s animator is not placed and was drawn \
                  before: whether the draw places it (byte +0xda) is not known"
             )));

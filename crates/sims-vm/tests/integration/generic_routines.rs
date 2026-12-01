@@ -10,7 +10,7 @@
 //! (operand word 0). Each number is
 //! then run once on the synthetic lot of the interpreter tests. A routine
 //! the port does not have fails with
-//! `Trap::Unsupported("Generic Sims Call routine N")`; any other result
+//! `sims_vm::TrapKind::Unsupported("Generic Sims Call routine N")`; any other result
 //! means it is ported, though it may still fail on the synthetic lot for
 //! its own reasons. The routines refused must be exactly [`RESIDUALS`]:
 //! port one and take it off, and a new one the trees call shows up here.
@@ -103,7 +103,7 @@ fn refused(routine: u16) -> bool {
     let unsupported = format!("Generic Sims Call routine {routine}");
     matches!(
         fx.run_with(SIM, 4096, 0, &[], 100),
-        Err(fault) if fault.trap == Trap::Unsupported(unsupported)
+        Err(fault) if fault.trap == Trap::unsupported(unsupported)
     )
 }
 

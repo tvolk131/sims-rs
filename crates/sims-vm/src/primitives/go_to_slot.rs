@@ -238,11 +238,11 @@ const NO_ROOM_FLAG: i32 = 0x800;
 
 /// A context's door (+0x68) as an object ID.
 fn portal_id(word: i32) -> Result<u16, Trap> {
-    u16::try_from(word).map_err(|_| Trap::Invalid(format!("a route context names door {word}")))
+    u16::try_from(word).map_err(|_| Trap::invalid(format!("a route context names door {word}")))
 }
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!(
+    Trap::unsupported(format!(
         "a route (Go To Routing Slot or Go To Relative Position) {what} ({at}), which is \
          not ported"
     ))
@@ -308,7 +308,7 @@ pub(crate) fn relative_slot(operands: &[u8; 8]) -> Result<RouteSlot, Trap> {
         0xff => -3,
         facing @ 0..=7 => i32::from(facing),
         other => {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Go To Relative Position facing {other}, an error the original reports \
                  (0x4544dc), which is not ported"
             )));
@@ -329,7 +329,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(target)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x34, "Go To Routing Slot has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x34, "Go To Routing Slot has no stack object"))?;
         // 0x40743b and 0x432595 (through 0x4325b5 and 0x422632) read the
         // stack object's own fields only: its position (+0xf4), its
         // container (+0x66, +0x7e) and +0x110. No animator is read before
@@ -382,7 +382,7 @@ impl Machine<'_, '_> {
                     .routing_slot(definition.resource, definition.chunk, i)
             })
         }
-        .ok_or(Trap::native(0x25, "Go To Routing Slot names no slot"))?;
+        .ok_or_else(|| Trap::native(0x25, "Go To Routing Slot names no slot"))?;
         self.refuse_unsettled_animator(45)?;
         let type_slot = type_slot.clone();
         let key = (owner, index as u16);
@@ -883,7 +883,7 @@ impl Machine<'_, '_> {
                     let Some(tree) = self
                         .program
                         .named_tree(owner, name)
-                        .map_err(Trap::Unsupported)?
+                        .map_err(Trap::unsupported)?
                     else {
                         ctx.time = 0;
                         state = RETRY;
@@ -932,12 +932,12 @@ impl Machine<'_, '_> {
                         let stack = &mut self.me_mut()?.stack;
                         let below = stack.len().checked_sub(2);
                         let below_depth = below.ok_or_else(|| {
-                            Trap::Invalid("no routing frame below the feedback tree".into())
+                            Trap::invalid("no routing frame below the feedback tree".into())
                         })?;
                         stack
                             .get_mut(below_depth)
                             .ok_or_else(|| {
-                                Trap::Invalid("no routing frame below the feedback tree".into())
+                                Trap::invalid("no routing frame below the feedback tree".into())
                             })?
                             .primitive_state = FEEDBACK;
                         let me = self.me;
@@ -1105,7 +1105,7 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .active
             .uid;
         if running != 0 {
@@ -1156,11 +1156,11 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .data
             .get(ROOM)
             .copied()
-            .ok_or_else(|| Trap::Invalid("object data has no word 29".into()))
+            .ok_or_else(|| Trap::invalid("object data has no word 29".into()))
     }
 
     /// The door to go through and its door tree, or None (0x45c7c2).
@@ -1192,7 +1192,7 @@ impl Machine<'_, '_> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
         self.enter_on(door, tree, &temps).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a door tree {tree:#06x} of object {door} that cannot be pushed, where the \
                  original goes on without the door (0x45c827): {fault}"
             ))
@@ -1211,7 +1211,7 @@ impl Machine<'_, '_> {
         let temps = self.me()?.temps.clone();
         self.wake(self.me)?;
         self.enter_on(seat, tree, &temps).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a Sit tree {tree:#06x} of seat {seat} that cannot be pushed, where the \
                  original's route gives result 5 (0x45c4a8): {fault}"
             ))
@@ -1247,7 +1247,7 @@ impl Machine<'_, '_> {
     ) -> Result<(), Trap> {
         self.wake(self.me)?;
         self.enter_on(target, tree, args).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a tree {tree:#06x} of object {target} that cannot be pushed, where the \
                  original's route fails ({address}): {fault}"
             ))
@@ -1267,7 +1267,7 @@ impl Machine<'_, '_> {
         let temps = self.me()?.temps.clone();
         self.wake(me)?;
         self.enter_on(me, tree, &temps).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a route's tree {tree:#06x} that cannot be pushed, where the original goes on \
                  to step 6 (0x45b51e): {fault}"
             ))
@@ -1299,7 +1299,7 @@ impl Machine<'_, '_> {
         let tree = self
             .program
             .named_tree(owner, FEEDBACK_TREE)
-            .map_err(Trap::Unsupported)?;
+            .map_err(Trap::unsupported)?;
         Ok(tree.map(|tree| (object, tree)))
     }
 
@@ -1314,7 +1314,7 @@ impl Machine<'_, '_> {
     fn give_feedback(&mut self, object: u16, tree: u16, args: &[i16; 4]) -> Result<(), Trap> {
         self.wake(self.me)?;
         self.enter_on(object, tree, args).map_err(|fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "a Route failure feedback tree {tree:#06x} of object {object} that cannot be \
                  pushed, where the original goes on to step 7 (0x45afb2): {fault}"
             ))
@@ -1328,10 +1328,10 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get_mut(index)
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))?;
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
         *slot = value;
         let me = self.me;
         self.world.routing.unknown_words.remove(&(me, index));
@@ -1344,7 +1344,7 @@ impl Machine<'_, '_> {
             .data
             .get(index)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))
+            .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
     }
 
     /// Sets object data word `index` of the running object.
@@ -1353,7 +1353,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .data
             .get_mut(index)
-            .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))? = value;
+            .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))? = value;
         Ok(())
     }
 
@@ -1371,11 +1371,11 @@ impl Machine<'_, '_> {
         self.me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(index)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))
     }
 }
 

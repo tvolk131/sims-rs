@@ -161,14 +161,14 @@ fn name_pass(
         return Ok(text);
     }
     let Some(name) = name else {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "{what} `{token}` is replaced by a name that is not known (0x44bf1a, 0x4573d9, \
              {at}), and a name that holds `{token}` past its first character would never end \
              (0x4558a0, 0x455750): not ported"
         )));
     };
     if never_ends(token, name) {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "{what} `{token}` is replaced by the name {name:?}, which holds it past its first \
              character, so the pass never ends (0x44bf1a, {at}, 0x4558a0, 0x455750)"
         )));
@@ -181,7 +181,7 @@ fn name_pass(
 fn not_ported(text: &str, tokens: &[&str], what: &str, passes: &str) -> Result<(), Trap> {
     for token in tokens {
         if text.contains(*token) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{what} text holds `{token}` when its pass runs (0x44bf1a, {passes}): not ported \
                  ({text:?})"
             )));
@@ -219,7 +219,7 @@ fn local_token(
             .take_while(|b| b.is_ascii_digit())
             .count();
         if bytes.get(end + digits).is_some_and(|b| !b.is_ascii()) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{what} `{token}` is read with digits up to a byte above 0x7f, which the \
                  original's digit test (0x636993) reads sign-extended (0x44bf1a, 0x44cb70): not \
                  ported"
@@ -612,7 +612,7 @@ impl Machine<'_, '_> {
                     return Ok(Flow::Branch(true));
                 }
                 _ => {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "Dialog kind {kind} (operand 5) with informs flag (operand 7 bit 0) is \
                          not ported (0x4443ab)"
                     )));
@@ -620,7 +620,7 @@ impl Machine<'_, '_> {
             }
         }
         if kind > 15 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Dialog kind {kind} (operand 5) is unknown, which is not ported (0x451552)"
             )));
         }
@@ -708,7 +708,7 @@ impl Machine<'_, '_> {
         slot: impl FnOnce(&mut SpecialPanels) -> &mut i16,
     ) -> Result<Flow, Trap> {
         let Some(panels) = self.special_panels else {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Dialog kind {kind} (operand 5) requires Interpreter::special_panels (0x451552)"
             )));
         };
@@ -737,7 +737,7 @@ impl Machine<'_, '_> {
             return Err(Trap::native(0x1c, "object is not a person"));
         }
         let Some(panels) = self.special_panels else {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Dialog kind 6 (operand 5) requires Interpreter::special_panels (0x451657)".into(),
             ));
         };
@@ -746,7 +746,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         let outcome = {
             let mut sp = panels.borrow_mut();
             match sp.wardrobe_caller {
@@ -785,7 +785,7 @@ impl Machine<'_, '_> {
             return Err(Trap::native(0x1c, "object is not a person"));
         }
         let Some(panels) = self.special_panels else {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Dialog kind 14 (operand 5) requires Interpreter::special_panels (0x4516f9)".into(),
             ));
         };
@@ -794,7 +794,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         let outcome = {
             let mut sp = panels.borrow_mut();
             match sp.charm_caller {
@@ -832,13 +832,13 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(PERSON_NEIGHBOR)
             .copied()
             .unwrap_or(0);
         let Some(panels) = self.special_panels else {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Dialog kind 10 (operand 5) requires Interpreter::special_panels (0x45179a)".into(),
             ));
         };
@@ -874,9 +874,9 @@ impl Machine<'_, '_> {
                         .get(&id)
                         .is_some_and(|o| o.person.is_some())
             })
-            .ok_or(Trap::native(0x1c, "stack object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "stack object is not a person"))?;
         let Some(panels) = self.special_panels else {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Dialog kind 9 (operand 5) requires Interpreter::special_panels (0x45181c)".into(),
             ));
         };
@@ -917,7 +917,7 @@ impl Machine<'_, '_> {
     /// take the true branch on the same tick.
     fn dialog_reference_book(&mut self, request: SpecialPanelRequest) -> Result<Flow, Trap> {
         if self.in_both_ways {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Dialog kind {} (inline reference book) while an animator refresh is pending \
                  cannot run speculatively in both-ways mode (0x4518e2, 0x451946)",
                 request.kind()
@@ -1092,7 +1092,7 @@ impl Machine<'_, '_> {
         }
         let interpreter = self.interpreter();
         let unsupported = |fault| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "making a person of type 0x{guid:08X} for a dialog's portrait (0x4e9652): \
                  {fault}"
             ))
@@ -1113,7 +1113,7 @@ impl Machine<'_, '_> {
             // cXPerson cast at 0x4e96b7, and stays registered at 0x4e96c3.
             let _ = built.try_create(&mut copy, guid).map_err(unsupported)?;
             if !cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making an object of type 0x{guid:08X} for a dialog's portrait (0x4e9652) \
                      changed the refresh pending, which is not ported"
                 )));
@@ -1133,7 +1133,7 @@ impl Machine<'_, '_> {
             // 0x4e969d: factory returned 0 (e.g. refused pet). Keep any side
             // effects, leave portrait uncached, return.
             if !cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making a person of type 0x{guid:08X} for a dialog's portrait (0x4e9652) \
                      changed the refresh pending, which is not ported"
                 )));
@@ -1195,7 +1195,7 @@ impl Machine<'_, '_> {
             // The refresh pending is the caller's to keep, and a build
             // that changed it is not ported.
             if !run_cells.same_refresh(&crate::both_ways::Cells::of(&interpreter)) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "making a person of type 0x{guid:08X} for a dialog's portrait (0x4e9652) \
                      changed the refresh pending, which is not ported"
                 )));
@@ -1216,7 +1216,7 @@ impl Machine<'_, '_> {
                     if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
                         || !first.1.same(&next.1)
                     {
-                        return Err(Trap::Unsupported(
+                        return Err(Trap::unsupported(
                             "a dialog's portrait puts a person on a tile searched for from the \
                              house view's centre (0x4e96dd, 0x4347f0, 0x4a677c; \
                              `Lot::set_view_centre`), and with no view centre given the placement \
@@ -1228,7 +1228,7 @@ impl Machine<'_, '_> {
                 first
             }
             crate::placement::PortraitPutPlan::Starts { starts, reason } => {
-                let run_start = |from: [i32; 2]| {
+                let run_start = |from: [i32; 2]| -> Result<_, Trap> {
                     let mut lot = copy.clone();
                     let run_cells = cells.copy();
                     let tile = run_cells
@@ -1255,12 +1255,12 @@ impl Machine<'_, '_> {
                 let first_lot = crate::both_ways::LotSnapshot::of(&first.0);
                 for &from in &starts[1..] {
                     let Ok(next) = run_start(from) else {
-                        return Err(Trap::Unsupported(reason));
+                        return Err(Trap::unsupported(reason));
                     };
                     if crate::both_ways::LotSnapshot::of(&next.0) != first_lot
                         || !first.1.same(&next.1)
                     {
-                        return Err(Trap::Unsupported(reason));
+                        return Err(Trap::unsupported(reason));
                     }
                 }
                 first
@@ -1358,12 +1358,12 @@ impl Machine<'_, '_> {
             None => library.strings.get(&table).map(Vec::as_slice),
         };
         if let Some(why) = library.unported_strings.get(&table) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{what} STR# {table} {why}: not ported"
             )));
         }
         if strings.is_none() && library.legacy_strings.contains(&table) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{what} file has no STR# {table} but a legacy CST {table}, which the \
                  original's loader reads instead (0x4702c7, 0x47018e to 0x4701e6): not ported"
             )));
@@ -1405,7 +1405,7 @@ impl Machine<'_, '_> {
             match text {
                 Some(text) => texts.push(text.clone()),
                 None if !self.program.labels_hold_no_token => {
-                    return Err(Trap::Unsupported(
+                    return Err(Trap::unsupported(
                         "a dialog's string is its default (0x4369de, 0x436a21 to 0x436a35), \
                          a button's label from STR# 142 of `GameData/UIText.iff` (0x435fee, \
                          0x43600a), and the labels are not known to hold no token: not ported"
@@ -1485,7 +1485,7 @@ impl Machine<'_, '_> {
             .map(|object| object.guid);
         let neighbor = self.world.neighbors.get(stack_object).map(|r| r.guid);
         if text.contains("$Family") {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "{what} text holds `$FamilyAssets` or `$Family`, whose passes (0x44bf1a, \
                  0x44bf66, 0x44c034) are not ported"
             )));
@@ -1562,7 +1562,7 @@ impl Machine<'_, '_> {
         let master = self
             .program
             .master_definition(definition.resource, definition.chunk)
-            .map_err(Trap::Invalid)?;
+            .map_err(Trap::invalid)?;
         Ok(master.map(|words| {
             u32::from(words[crate::factory::word::GUID] as u16)
                 | u32::from(words[crate::factory::word::GUID + 1] as u16) << 16
@@ -1599,7 +1599,7 @@ impl Machine<'_, '_> {
             return Ok(None);
         }
         if let Some(why) = library.unported_catalog_strings.get(&table) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "catalog string table {table} {why} (0x4061e3, 0x470ca7): not ported"
             )));
         }
@@ -1649,7 +1649,7 @@ impl Machine<'_, '_> {
                 && n < locals.len()
             {
                 self.check_local(n).map_err(|trap| {
-                    Trap::Unsupported(format!("{what} `$Local:{n}` (0x44bf1a, 0x44c240): {trap}"))
+                    Trap::unsupported(format!("{what} `$Local:{n}` (0x44bf1a, 0x44c240): {trap}"))
                 })?;
                 text.replace_range(at..end, &locals[n].to_string());
             }
@@ -1684,7 +1684,7 @@ impl Machine<'_, '_> {
                 && n < locals.len()
             {
                 self.check_local(n).map_err(|trap| {
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "{what} `$NeighborLocal:{n}` (0x44bf1a, 0x44c5f4): {trap}"
                     ))
                 })?;
@@ -1692,7 +1692,7 @@ impl Machine<'_, '_> {
                     if !self.listed_person_type(record.guid)? {
                         break;
                     }
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "{what} `$NeighborLocal:{n}` is replaced by the name of type \
                          0x{:08X} from the interface's table (0x44bf1a, 0x4e9c46, 0x4e893e): \
                          not ported",
@@ -1727,7 +1727,7 @@ impl Machine<'_, '_> {
                 && n < locals.len()
             {
                 self.check_local(n).map_err(|trap| {
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "{what} `$TimeLocal:{n}` (0x44bf1a, 0x44c90b): {trap}"
                     ))
                 })?;
@@ -1763,18 +1763,18 @@ impl Machine<'_, '_> {
                     && n2 < locals.len()
                 {
                     self.check_local(n1).map_err(|trap| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "{what} `{token}:{n1}:{n2}` (0x44bf1a, 0x44c9fc): {trap}"
                         ))
                     })?;
                     self.check_local(n2).map_err(|trap| {
-                        Trap::Unsupported(format!(
+                        Trap::unsupported(format!(
                             "{what} `{token}:{n1}:{n2}` (0x44bf1a, 0x44ca0b): {trap}"
                         ))
                     })?;
                 }
                 if !is_person {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "{what} text holds a career token (`$JobOffer`, `$JobDesc`, `$Job`), \
                          whose pass casts the object running the tree to a person (0x44bf1a, \
                          0x44c9bc) and reads it (0x44ca27): it is not one, so the original \
@@ -1787,13 +1787,13 @@ impl Machine<'_, '_> {
         }
         if matched {
             if exact_text {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "{what} text holds a career token (`$JobOffer`, `$JobDesc`, `$Job`), whose \
                      text formatting (0x44bf1a, 0x44c966) is not ported ({text:?})"
                 )));
             }
             if !self.program.career_texts_end {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "{what} text holds a career token, and the career texts are not known to \
                      hold none past their first character, which would never end its pass \
                      (0x44bf1a, 0x44ca9f to 0x44cad3): not ported ({text:?})"
@@ -1808,7 +1808,7 @@ impl Machine<'_, '_> {
         let slot = object
             .temps
             .get_mut(temp)
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         *slot = value;
         Ok(())
     }

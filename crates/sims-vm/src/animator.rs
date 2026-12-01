@@ -149,7 +149,7 @@ impl Interpreter<'_> {
             .get(1)
             .map(|slot| slot.object != 0)
             .ok_or_else(|| {
-                Trap::Unsupported(
+                Trap::unsupported(
                     "a person with no contained slot: the original's carry test (0x589fce) \
                      reads through a null pointer"
                         .into(),
@@ -274,7 +274,7 @@ impl Interpreter<'_> {
                     continue;
                 }
                 let clip = self.program.animations.clip(&layer.clip).map_err(|e| {
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "person {id}'s skin samples a clip {:?} that cannot be found (0x59dc32): {e}",
                         layer.clip
                     ))
@@ -304,7 +304,7 @@ impl Interpreter<'_> {
                 continue;
             }
             let clip = self.program.animations.clip(&layer.clip).map_err(|e| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "person {id}'s skin samples a clip {:?} that cannot be found (0x59dc32): {e}",
                     layer.clip
                 ))
@@ -337,7 +337,7 @@ impl Interpreter<'_> {
                 continue;
             }
             let clip = self.program.animations.clip(&layer.clip).map_err(|e| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "person {id}'s skin samples a clip {:?} that cannot be found (0x59dc32): {e}",
                     layer.clip
                 ))
@@ -414,7 +414,7 @@ impl Interpreter<'_> {
         };
         pending.left.restore(&mut refreshed, id);
         if !same_lot(&refreshed, world) || !refreshed_cells.same(&cells) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "person {id} left the lot, and its animator's refresh there (0x58da12), \
                  made only if the house view drew it (animator byte +0x109, which is not kept), \
                  would write more than its animator or play a sound"
@@ -448,7 +448,7 @@ impl Interpreter<'_> {
         pending: Pending,
     ) -> Result<(), Trap> {
         let refused = |what: &str| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "person {id} left the lot and {what}, so whether the house view drew \
                  it, which decides its animator's refresh at the take-off (0x58da12, animator \
                  byte +0x109), matters; that is not kept"
@@ -518,7 +518,7 @@ impl Interpreter<'_> {
                 world.base_layers.insert(id, layer);
                 updated
             }
-            (filled, _) => Err(Trap::Invalid(format!(
+            (filled, _) => Err(Trap::invalid(format!(
                 "person {id}'s base slot is {} but its layer is {}",
                 if filled { "filled" } else { "empty" },
                 if filled { "missing" } else { "kept" },
@@ -768,7 +768,7 @@ pub(crate) fn base_selection(posture: i32) -> Option<usize> {
 }
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("the animator {what} ({at}), which is not ported"))
+    Trap::unsupported(format!("the animator {what} ({at}), which is not ported"))
 }
 
 impl Interpreter<'_> {
@@ -790,7 +790,7 @@ impl Interpreter<'_> {
                 0 => {
                     if a.follow_rate {
                         let layer = a.foreground.as_mut().ok_or_else(|| {
-                            Trap::Unsupported(
+                            Trap::unsupported(
                                 "the animator follows its speed with no foreground clip; the \
                                  original reads through a null pointer (0x58f0b6)"
                                     .into(),
@@ -842,7 +842,7 @@ impl Interpreter<'_> {
                 return Ok(());
             }
         }
-        Err(Trap::Unsupported(format!(
+        Err(Trap::unsupported(format!(
             "the animator changed state {REDISPATCH} times in one tick"
         )))
     }
@@ -1576,7 +1576,7 @@ impl Interpreter<'_> {
             .ok_or_else(|| Trap::native(10, "missing object"))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
             .ok_or_else(|| {
-                Trap::Invalid(format!("no definition for GUID 0x{:08X}", object.guid))
+                Trap::invalid(format!("no definition for GUID 0x{:08X}", object.guid))
             })?;
         let lookup = |resource: usize, table: u16| {
             self.program
@@ -1652,6 +1652,117 @@ impl Interpreter<'_> {
             .unwrap_or_default();
         let pace = datum(world, id, PACE)?;
         let count = path.len() as i64;
+        let eps = EPSILON;
+        let half = F32::from_bits(0x3f00_0000);
+        let [x, y] = [a.position[0], a.position[1]];
+        let mut reach: Option<F32> = None;
+        for _ in 0..path.len() + 1 {
+            let segment = a.motion.segment;
+            let point = |i: i32| {
+                usize::try_from(i)
+                    .ok()
+                    .and_then(|i| path.get(i))
+                    .copied()
+                    .ok_or_else(|| unsupported("0x58e519", "follows a path past its end"))
+            };
+            let p = point(segment)?;
+            let q = if segment == 0 { p } else { point(segment - 1)? };
+            let (Some(p0), Some(p1), Some(q0), Some(q1)) = (
+                F32::try_from_i32(p[0]),
+                F32::try_from_i32(p[1]),
+                F32::try_from_i32(q[0]),
+                F32::try_from_i32(q[1]),
+            ) else {
+                // Fallback to 80-bit `Ext` if any coordinate exceeds exact 24-bit integer range.
+                return self.follow_ext(world, id, special, a, now, &path, pace);
+            };
+            let along = p1 - q1;
+            let across = p0 - q0;
+            let length = (across * across + along * along).sqrt();
+            if i64::from(segment) == count - 2 {
+                let last = point(segment + 1)?;
+                return self.end_of_path(world, id, special, a, p, last, now);
+            }
+            if a.foreground.as_ref().is_none_or(|l| l.interruptible != 0) {
+                a.state = if pace == 1 { 10 } else { 9 };
+            }
+            let inverse = if length.abs().to_f32() <= eps.to_f32() {
+                ONE
+            } else {
+                ONE / length
+            };
+            let f1 = q1 - p1;
+            let f0 = q0 - p0;
+            let g1 = x - p1;
+            let g0 = y - p0;
+            let square = f0 * f0 + f1 * f1;
+            let t = if square.to_f32() > 0.0 {
+                let dot = g0 * f0 + g1 * f1;
+                ONE - dot / square
+            } else {
+                F32::ZERO
+            };
+            // A position behind the segment's start, or not a number,
+            // looks from the start (0x58e631); one beyond its end from the
+            // end (0x58e64d).
+            a.motion.progress = if t.is_nan() || t.to_f32() < 0.0 {
+                F32::ZERO
+            } else if t.to_f32() > ONE.to_f32() {
+                ONE
+            } else {
+                t
+            };
+            while length.to_f32() > 0.0 && a.motion.progress.to_f32() < ONE.to_f32() {
+                let t = a.motion.progress;
+                let u = ONE - t;
+                let ahead1 = (p1 * t + q1 * u + half).to_i32_truncate();
+                let ahead0 = (p0 * t + q0 * u + half).to_i32_truncate();
+                let (Some(a1), Some(a0)) = (F32::try_from_i32(ahead1), F32::try_from_i32(ahead0))
+                else {
+                    return self.follow_ext(world, id, special, a, now, &path, pace);
+                };
+                let dx = a1 - x;
+                let dy = a0 - y;
+                let reach = match reach {
+                    Some(reach) => reach,
+                    None => {
+                        let s = self.look_ahead(world, id, pace)?;
+                        *reach.insert((s * s).single().to_f32())
+                    }
+                };
+                let distance = dy * dy + dx * dx;
+                if distance.to_f32() >= reach.to_f32() {
+                    return self.head(
+                        world,
+                        id,
+                        special,
+                        a,
+                        [dx.ext(), dy.ext()],
+                        distance.ext(),
+                        now,
+                    );
+                }
+                a.motion.progress = inverse + t;
+            }
+            a.motion.progress = F32::ZERO;
+            a.motion.segment = segment + 1;
+        }
+        Err(unsupported("0x58e50a", "found no point ahead on its path"))
+    }
+
+    #[cold]
+    #[allow(clippy::too_many_arguments)]
+    fn follow_ext(
+        &self,
+        world: &mut World,
+        id: u16,
+        special: i16,
+        a: &mut Animator,
+        now: i32,
+        path: &[[i32; 2]],
+        pace: i16,
+    ) -> Result<Next, Trap> {
+        let count = path.len() as i64;
         let eps = EPSILON.ext();
         let zero = Ext::ZERO;
         let one_double = Ext::from_f64_bits(ONE_DOUBLE);
@@ -1700,9 +1811,6 @@ impl Interpreter<'_> {
             } else {
                 zero
             };
-            // A position behind the segment's start, or not a number,
-            // looks from the start (0x58e631); one beyond its end from the
-            // end (0x58e64d).
             a.motion.progress = if !at_least(t, zero) {
                 F32::ZERO
             } else if t > ONE.ext() {
@@ -2355,7 +2463,7 @@ impl Interpreter<'_> {
         let a = world
             .animators
             .get(&id)
-            .ok_or_else(|| Trap::Invalid(format!("person {id} has no animator")))?;
+            .ok_or_else(|| Trap::invalid(format!("person {id} has no animator")))?;
         match a.arrival {
             -1 | 1 => return Ok(2),
             2 => {}
@@ -2411,7 +2519,7 @@ impl Interpreter<'_> {
         let a = world
             .animators
             .get_mut(&id)
-            .ok_or_else(|| Trap::Invalid(format!("person {id} has no animator")))?;
+            .ok_or_else(|| Trap::invalid(format!("person {id} has no animator")))?;
         a.position = [UNSET; 3];
         let position = world
             .objects
@@ -2427,7 +2535,7 @@ impl Interpreter<'_> {
             .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get_mut(SPECIAL)
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {SPECIAL}")))?;
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {SPECIAL}")))?;
         *word = i16::from(pool);
         world.routing.unknown_words.remove(&(id, SPECIAL));
         Ok(())
@@ -2937,7 +3045,7 @@ pub(crate) fn ask_stop(world: &mut World, id: u16) -> Result<bool, Trap> {
     let animator = world
         .animators
         .get_mut(&id)
-        .ok_or_else(|| Trap::Invalid(format!("person {id} has no animator")))?;
+        .ok_or_else(|| Trap::invalid(format!("person {id} has no animator")))?;
     let stopped = stop_route(animator);
     if !stopped {
         world.stops_asked.insert(id);
@@ -3156,7 +3264,7 @@ fn datum(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))
 }
 
 fn set_datum(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), Trap> {
@@ -3166,7 +3274,7 @@ fn set_datum(world: &mut World, id: u16, index: usize, value: i16) -> Result<(),
         .ok_or_else(|| Trap::native(10, "missing object"))?
         .data
         .get_mut(index)
-        .ok_or_else(|| Trap::Invalid(format!("object data has no word {index}")))? = value;
+        .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))? = value;
     Ok(())
 }
 
@@ -3179,7 +3287,7 @@ fn person_word(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))
 }
 
 /// Whether `a` is at least `b`: false when either is not a number, as
@@ -3312,7 +3420,10 @@ mod tests {
         assert!(world.stops_asked.is_empty());
         assert_eq!(world.animators[&7].arrival, 0);
         // A person with no animator is an error.
-        assert!(matches!(ask_stop(&mut world, 8), Err(Trap::Invalid(_))));
+        assert!(matches!(
+            ask_stop(&mut world, 8).map_err(|t| t.into_kind()),
+            Err(crate::fault::TrapKind::Invalid(_))
+        ));
     }
 
     fn feet() -> Footfalls {

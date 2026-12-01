@@ -226,69 +226,65 @@ pub fn sample_weighted(
 /// squared length is already within 0.00001 of 1 (or of 0, which gives
 /// no turn).
 pub fn blend(weight: F32, a: [F32; 4], b: [F32; 4], destination: [F32; 4]) -> [F32; 4] {
-    let w = weight.ext();
-    if w >= LARGE.ext() || w <= SMALL.ext() {
-        return if s(w - one()).abs() <= SMALL.ext() {
+    let one = F32::from_bits(0x3f80_0000);
+    if weight.to_f32() >= LARGE.to_f32() || weight.to_f32() <= SMALL.to_f32() {
+        return if (weight - one).abs().to_f32() <= SMALL.to_f32() {
             a
-        } else if w.abs() <= SMALL.ext() {
+        } else if weight.abs().to_f32() <= SMALL.to_f32() {
             b
         } else {
             destination
         };
     }
-    let (a, b) = (a.map(F32::ext), b.map(F32::ext));
-    let dot = s(s(s(s(a[0] * b[0]) + s(a[3] * b[3])) + s(a[2] * b[2])) + s(a[1] * b[1]));
-    let other = if dot < Ext::ZERO {
-        s(w - one())
+    let dot = a[0] * b[0] + a[3] * b[3] + a[2] * b[2] + a[1] * b[1];
+    let other = if dot.to_f32() < 0.0 {
+        weight - one
     } else {
-        s(one() - w)
+        one - weight
     };
-    let out: [Ext; 4] = std::array::from_fn(|i| s(s(w * a[i]) + s(other * b[i])));
-    let norm =
-        s(s(s(s(out[0] * out[0]) + s(out[1] * out[1])) + s(out[2] * out[2])) + s(out[3] * out[3]));
-    if s(norm - one()).abs() <= NORMAL.ext() {
-        return out.map(Ext::to_f32);
+    let out: [F32; 4] = std::array::from_fn(|i| weight * a[i] + other * b[i]);
+    let norm = out[0] * out[0] + out[1] * out[1] + out[2] * out[2] + out[3] * out[3];
+    if (norm - one).abs().to_f32() <= NORMAL.to_f32() {
+        return out;
     }
-    if norm.abs() <= NORMAL.ext() {
+    if norm.abs().to_f32() <= NORMAL.to_f32() {
         return ORIGIN.rotation;
     }
-    let scale = s(one() / s(norm.sqrt()));
-    out.map(|v| s(v * scale).to_f32())
+    let scale = one / norm.sqrt();
+    out.map(|v| v * scale)
 }
 
 /// A bone placed by its parent's placement (0x59615b): the rotations
 /// multiplied, and the bone's offset turned by the parent's rotation
 /// (0x596285) and added to the parent's position.
 pub fn compose(local: Bone, parent: Bone) -> Bone {
-    let [x, y, z, w] = local.rotation.map(F32::ext);
-    let [px, py, pz, pw] = parent.rotation.map(F32::ext);
+    let [x, y, z, w] = local.rotation;
+    let [px, py, pz, pw] = parent.rotation;
     let qw = -pw;
     let rotation = [
-        s(s(s(s(qw * x) + s(w * px)) + s(y * pz)) - s(z * py)),
-        s(s(s(s(w * py) - s(pz * x)) + s(y * qw)) + s(z * px)),
-        s(s(s(s(x * py) + s(w * pz)) - s(y * px)) + s(z * qw)),
-        -s(s(s(s(w * qw) - s(px * x)) - s(y * py)) - s(z * pz)),
+        qw * x + w * px + y * pz - z * py,
+        w * py - pz * x + y * qw + z * px,
+        x * py + w * pz - y * px + z * qw,
+        -(w * qw - px * x - y * py - z * pz),
     ];
-    let [x, y, z, w] = parent.rotation.map(F32::ext);
-    let [vx, vy, vz] = local.translation.map(F32::ext);
-    let two = Ext::from_i32(2);
-    let xy = s(s(y * x) * two);
-    let wz = s(s(w * z) * two);
-    let wx = s(s(w * x) * two);
-    let yz = s(s(z * y) * two);
-    let wy = s(s(w * y) * two);
-    let xz = s(s(z * x) * two);
-    let (ww, xx, yy, zz) = (s(w * w), s(x * x), s(y * y), s(z * z));
+    let [x, y, z, w] = parent.rotation;
+    let [vx, vy, vz] = local.translation;
+    let two = F32::from_bits(0x4000_0000);
+    let xy = y * x * two;
+    let wz = w * z * two;
+    let wx = w * x * two;
+    let yz = z * y * two;
+    let wy = w * y * two;
+    let xz = z * x * two;
+    let (ww, xx, yy, zz) = (w * w, x * x, y * y, z * z);
     let turned = [
-        s(s(s(s(s(xx + ww) - yy) - zz) * vx) + s(s(xz + wy) * vz)) + s(s(xy - wz) * vy),
-        s(s(s(s(s(ww - xx) + yy) - zz) * vy) + s(s(yz - wx) * vz)) + s(s(wz + xy) * vx),
-        s(s(s(s(s(ww - xx) - yy) + zz) * vz) + s(s(xz - wy) * vx)) + s(s(yz + wx) * vy),
+        (xx + ww - yy - zz) * vx + (xz + wy) * vz + (xy - wz) * vy,
+        (ww - xx + yy - zz) * vy + (yz - wx) * vz + (wz + xy) * vx,
+        (ww - xx - yy + zz) * vz + (xz - wy) * vx + (yz + wx) * vy,
     ];
     Bone {
-        translation: std::array::from_fn(|i| {
-            s(s(turned[i]) + parent.translation[i].ext()).to_f32()
-        }),
-        rotation: rotation.map(Ext::to_f32),
+        translation: std::array::from_fn(|i| turned[i] + parent.translation[i]),
+        rotation,
     }
 }
 

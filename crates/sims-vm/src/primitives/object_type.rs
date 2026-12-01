@@ -21,7 +21,7 @@ impl Machine<'_, '_> {
         let object = u16::try_from(id)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x17, "Test Object Type object is missing"))?;
+            .ok_or_else(|| Trap::native(0x17, "Test Object Type object is missing"))?;
         if object.guid == guid {
             return Ok(true);
         }
@@ -34,7 +34,7 @@ impl Machine<'_, '_> {
             .program
             .libraries
             .get(&definition.resource)
-            .ok_or_else(|| Trap::Invalid("the object's file is not linked".into()))?;
+            .ok_or_else(|| Trap::invalid("the object's file is not linked".into()))?;
         let master = library
             .definition_order
             .iter()
@@ -43,7 +43,7 @@ impl Machine<'_, '_> {
             .ok_or_else(|| {
                 // The old prototype failed here too; what the original does
                 // with a group that has no catalog master is unverified.
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "multi-tile group {group} of GUID 0x{:08X} has no catalog master",
                     object.guid
                 ))

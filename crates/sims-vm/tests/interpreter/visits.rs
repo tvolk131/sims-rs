@@ -9,7 +9,7 @@ use sims_content::People;
 use sims_formats::execution::ObjectFunction;
 use sims_formats::saved_objects::Multipart;
 use sims_sim::animator::LOADED;
-use sims_vm::{Asked, INDICATORS, Interpreter, Status, Trap};
+use sims_vm::{Asked, INDICATORS, Interpreter, Status};
 use std::cell::RefCell;
 
 const BUDGET: usize = 1000;
@@ -974,8 +974,10 @@ fn resetting_a_contained_person_refuses_the_pending_refresh() {
     let fault = interpreter
         .visit(&mut fx.world, PERSON, &people)
         .unwrap_err();
-    assert!(matches!(&fault.trap, Trap::Unsupported(message)
-        if message.contains("0x45e8dd") && message.contains("0x58da12")));
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(message)
+        if message.contains("0x45e8dd") && message.contains("0x58da12"))
+    );
     assert_eq!(fx.world.objects[&PERSON].position, position);
     assert_eq!(fx.world.objects[&seat].slots[1].object, PERSON as i16);
     assert_eq!(grid(&fx, [2, 2]), seat);
@@ -998,8 +1000,10 @@ fn resetting_an_off_lot_person_refuses_the_pending_refresh_except_for_deletion()
         let fault = interpreter
             .visit(&mut fx.world, PERSON, &people)
             .unwrap_err();
-        assert!(matches!(&fault.trap, Trap::Unsupported(message)
-            if message.contains("0x45e977") && message.contains("0x58da12")));
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(message)
+            if message.contains("0x45e977") && message.contains("0x58da12"))
+        );
         assert_eq!(fx.world.objects[&PERSON].position, position);
         assert_eq!(grid(&fx, [3, 3]), 0);
         assert_eq!(fx.world.animators[&PERSON], animator);
@@ -1033,7 +1037,7 @@ fn resetting_a_person_on_the_lots_inner_edge_is_not_an_off_lot_reset() {
         fx.world.objects.get_mut(&PERSON).unwrap().position = position;
         if let Err(fault) = interpreter.visit(&mut fx.world, PERSON, &people) {
             assert!(
-                !matches!(&fault.trap, Trap::Unsupported(message) if message.contains("0x45e977")),
+                !matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(message) if message.contains("0x45e977")),
                 "{position:?}: {:?}",
                 fault.trap
             );

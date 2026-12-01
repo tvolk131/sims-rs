@@ -4,7 +4,7 @@
 
 use crate::support::*;
 use sims_formats::behavior::{Interaction, InteractionTable};
-use sims_vm::{Status, Trap};
+use sims_vm::Status;
 
 /// The lamp's interaction table (definition word 7, which counts up from
 /// 1000 in the synthetic definitions).
@@ -155,7 +155,7 @@ fn what_is_missing_is_a_native_error() {
     let mut fx = lot([3, 4, 1, 0, 0, 0, 0, 0]);
     assert!(matches!(
         trap(push(&mut fx, &[LAMP as i16])),
-        sims_vm::Trap::Unsupported(m) if m.contains("0x44cd5a")
+        sims_vm::TrapKind::Unsupported(m) if m.contains("0x44cd5a")
     ));
 }
 
@@ -358,11 +358,10 @@ fn an_order_for_no_entry_or_no_person_is_refused() {
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     for (person, menu) in [(SIM, 9), (LAMP, 3), (999, 3)] {
         assert!(matches!(
-            interpreter.order(&mut fx.world, person, LAMP, menu),
-            Err(sims_vm::Fault {
-                trap: sims_vm::Trap::Invalid(_),
-                ..
-            })
+            interpreter
+                .order(&mut fx.world, person, LAMP, menu)
+                .map_err(|f| f.trap.into_kind()),
+            Err(sims_vm::TrapKind::Invalid(_))
         ));
     }
     assert_eq!(fx.world.action_serial, 0);
@@ -895,7 +894,10 @@ fn a_menu_listed_for_one_not_a_person_fails() {
     let mut fx = menu_lot(vec![entry(3, 0)]);
     let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
     let fault = interpreter.pie_menu(&mut fx.world, LAMP, LAMP).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Invalid(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(_)),
+        "{fault}"
+    );
 }
 
 #[test]
@@ -1369,11 +1371,14 @@ fn an_entrys_string_with_a_token_or_missing_fails_loudly() {
         );
         let interpreter = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
         let fault = interpreter.pie_menu(&mut fx.world, SIM, LAMP).unwrap_err();
-        let matched = match &fault.trap {
-            Trap::CheckTree { fault: inner, .. } => match (&inner.trap, unported) {
-                (Trap::Unsupported(m), true) | (Trap::Invalid(m), false) => m.contains(address),
-                _ => false,
-            },
+        let matched = match fault.trap.kind() {
+            sims_vm::TrapKind::CheckTree { fault: inner, .. } => {
+                match (inner.trap.kind(), unported) {
+                    (sims_vm::TrapKind::Unsupported(m), true)
+                    | (sims_vm::TrapKind::Invalid(m), false) => m.contains(address),
+                    _ => false,
+                }
+            }
             _ => false,
         };
         assert!(matched, "{index}: {fault}");

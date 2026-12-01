@@ -3,7 +3,7 @@
 
 use crate::factory::{WIDGET, widgets};
 use crate::support::*;
-use sims_vm::{Interpreter, Status, Trap};
+use sims_vm::{Interpreter, Status};
 
 const BUDGET: usize = 100;
 
@@ -142,7 +142,10 @@ fn objects_off_the_lot_that_need_more_fail_loudly() {
         fx.add(file, 4200, remover(1, 0));
         prepare(&mut fx, file);
         let fault = fx.run_with(3, 4200, 4, &[], BUDGET).unwrap_err();
-        assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+            "{fault}"
+        );
         assert!(fx.world.removals.is_empty());
     };
     // In a container.
@@ -171,7 +174,7 @@ fn objects_off_the_lot_that_need_more_fail_loudly() {
     // A person: the fixture's Sim, removed by the lamp.
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, remover(1, 0));
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
 }
 
 /// Where an object is on the object grid (array 3, level 1).
@@ -284,7 +287,7 @@ fn a_fault_in_the_removed_objects_callback_keeps_where_it_happened() {
     // The lamp's instruction reports it, and says it happened in the
     // widget's tree 4300.
     assert_eq!(fault.object, LAMP);
-    let Trap::Invalid(message) = &fault.trap else {
+    let sims_vm::TrapKind::Invalid(message) = fault.trap.kind() else {
         panic!("{fault}");
     };
     assert!(
@@ -412,7 +415,10 @@ fn a_tile_of_a_group_fails_loudly() {
             parent: 0,
         });
     let fault = fx.run_with(3, 4200, 4, &[], BUDGET).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
     assert!(fx.world.removals.is_empty());
 }
 

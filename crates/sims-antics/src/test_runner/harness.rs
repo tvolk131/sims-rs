@@ -33,7 +33,7 @@ use sims_sim::{Object, World};
 use sims_vm::orders::MenuEntry;
 use sims_vm::{
     Answers, DEFINITION_WORDS, Interpreter, Library, Program, SoundEvent, Status, Stream,
-    TICK_BUDGET, TickError, Trap, Update,
+    TICK_BUDGET, TickError, Update,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1482,9 +1482,7 @@ fn real_turn(
             ids.who(thread)
         )),
         Err(TickError::Fault(f)) if f.object == thread => match world.objects.get(&thread) {
-            Some(o)
-                if o.stack.is_empty() && matches!(f.trap, Trap::Native { code: RETURNED, .. }) =>
-            {
+            Some(o) if o.stack.is_empty() && f.trap.code() == Some(RETURNED) => {
                 Step::Returned(o.last_result)
             }
             _ => Step::Fault(f.to_string()),

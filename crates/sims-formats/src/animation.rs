@@ -205,6 +205,25 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
     })
 }
 
+const fn compute_sample_deltas() -> [f32; 253] {
+    // 1/252 and 0.1 as the original stores them (0x6720e4, 0x666a38).
+    let step = f32::from_bits(0x3b82_0821);
+    let tenth = f32::from_bits(0x3dcc_cccd);
+    let mut table = [0.0f32; 253];
+    let mut i = 0;
+    while i < 253 {
+        let t = i as f32 * step;
+        let t = t + t - 1.0;
+        let sign = if t < 0.0 { -1.0 } else { 1.0 };
+        table[i] = sign * t * t * t * t * tenth;
+        i += 1;
+    }
+    table
+}
+
+/// Precomputed CFP delta table in static read-only data.
+static SAMPLE_DELTAS: [f32; 253] = compute_sample_deltas();
+
 /// The change each byte below 253 of a sample stream makes, as the
 /// original builds its table (0x5975d4, into 0x6f7188) the first time it
 /// reads a sample file: for byte `i`, `t = 2 * i * (1 / 252) - 1`, and the
@@ -218,15 +237,7 @@ pub(crate) fn read_animation(r: &mut Reader<'_>) -> Result<Animation> {
 /// precision (x the byte less 126), which differs from the original's
 /// in the last bits of every nonzero entry.
 pub fn sample_deltas() -> [f32; 253] {
-    // 1/252 and 0.1 as the original stores them (0x6720e4, 0x666a38).
-    let step = f32::from_bits(0x3b82_0821);
-    let tenth = f32::from_bits(0x3dcc_cccd);
-    std::array::from_fn(|i| {
-        let t = i as f32 * step;
-        let t = t + t - 1.0;
-        let sign = if t < 0.0 { -1.0 } else { 1.0 };
-        sign * t * t * t * t * tenth
-    })
+    SAMPLE_DELTAS
 }
 
 pub fn read_cfp(data: &[u8], translations: u32, rotations: u32) -> Result<Samples> {
@@ -237,7 +248,7 @@ pub fn read_cfp(data: &[u8], translations: u32, rotations: u32) -> Result<Sample
         ));
     }
     let mut r = Reader::new(data);
-    let deltas = sample_deltas();
+    let deltas = &SAMPLE_DELTAS;
     let channel = |r: &mut Reader<'_>, n: usize| -> Result<Vec<f32>> {
         let mut out = Vec::with_capacity(n);
         let mut last = 0.0f32;
@@ -294,4 +305,25 @@ pub fn read_cfp(data: &[u8], translations: u32, rotations: u32) -> Result<Sample
         return r.fail("trailing CFP bytes");
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_sample_deltas_matches_runtime_formula_bit_for_bit() {
+        let step = f32::from_bits(0x3b82_0821);
+        let tenth = f32::from_bits(0x3dcc_cccd);
+        let expected: [f32; 253] = std::array::from_fn(|i| {
+            let t = i as f32 * step;
+            let t = t + t - 1.0;
+            let sign = if t < 0.0 { -1.0 } else { 1.0 };
+            sign * t * t * t * t * tenth
+        });
+        let actual = sample_deltas();
+        for (i, (got, want)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(got.to_bits(), want.to_bits(), "delta mismatch at index {i}");
+        }
+    }
 }

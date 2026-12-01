@@ -88,7 +88,7 @@ fn the_error_branch_faults_where_it_was_taken() {
         tree(vec![compare(1, 0, 1, 1), compare(1, 0, 253, RETURN_TRUE)]),
     );
     let fault = fx.run().unwrap_err();
-    assert_eq!(fault.trap, Trap::ErrorBranch);
+    assert_eq!(fault.trap, Trap::error_branch());
     assert_eq!(fault.object, LAMP);
     assert_eq!(
         fault.at,
@@ -109,7 +109,7 @@ fn branches_past_the_tree_or_into_reserved_targets_fault() {
     fx.add(LAMP_FILE, 4096, tree(vec![compare(1, 0, 5, 5)]));
     assert_eq!(
         trap(fx.run()),
-        Trap::InvalidBranch {
+        sims_vm::TrapKind::InvalidBranch {
             target: 5,
             count: 1
         }
@@ -195,7 +195,7 @@ fn a_semi_global_call_from_a_global_tree_resolves_from_the_owner() {
     );
     assert_eq!(fx.run_with(LAMP, 256, 0, &[], 100), Ok(true));
     let fault = fx.run_with(SIM, 256, 0, &[], 100).unwrap_err();
-    assert_eq!(fault.trap, Trap::MissingTree { id: 8192 });
+    assert_eq!(fault.trap, Trap::missing_tree(8192));
     assert_eq!(fault.at, Some(Location { tree: 256, node: 0 }));
 }
 
@@ -204,7 +204,7 @@ fn missing_trees_fault() {
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![ins(4500, 1, 1, [0; 8])]));
     let fault = fx.run().unwrap_err();
-    assert_eq!(fault.trap, Trap::MissingTree { id: 4500 });
+    assert_eq!(fault.trap, Trap::missing_tree(4500));
     assert_eq!(
         fault.at,
         Some(Location {
@@ -215,7 +215,7 @@ fn missing_trees_fault() {
     assert!(fault.to_string().contains("tree 0x1194 is missing"));
     // Entering a missing tree names it.
     let fault = fx.run_with(LAMP, 4600, 0, &[], 10).unwrap_err();
-    assert_eq!(fault.trap, Trap::MissingTree { id: 4600 });
+    assert_eq!(fault.trap, Trap::missing_tree(4600));
     assert_eq!(
         fault.at,
         Some(Location {
@@ -287,7 +287,7 @@ fn an_argument_read_past_the_end_of_the_tree_is_unsupported() {
             vec![compare(1, 0, RETURN_TRUE, RETURN_TRUE)],
         ),
     );
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn all_0xff_operands_pass_the_temps() {
             vec![compare(1, 0, RETURN_TRUE, RETURN_TRUE)],
         ),
     );
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn indexed_trees_enter_at_their_first_argument() {
     // A negative entry is unsupported.
     assert!(matches!(
         trap(entries(&mut fx, [0xff, 0xff])),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     // run_tree enters at its first argument.
     let mut fx = Fixture::new();
@@ -559,7 +559,7 @@ fn calls_keep_the_stack_object_and_parameters_are_writable() {
 fn deep_recursion_overflows_the_stack() {
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![ins(4096, 1, 1, [0; 8])]));
-    assert_eq!(trap(fx.run()), Trap::StackOverflow);
+    assert_eq!(trap(fx.run()), Trap::stack_overflow());
     assert_eq!(fx.lamp().stack.len(), sims_vm::MAX_STACK);
 }
 
@@ -568,7 +568,7 @@ fn the_budget_bounds_a_run() {
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![compare(1, 0, 0, 0)]));
     let fault = fx.run_with(LAMP, 4096, 0, &[], 50).unwrap_err();
-    assert_eq!(fault.trap, Trap::BudgetExhausted { budget: 50 });
+    assert_eq!(fault.trap, Trap::budget_exhausted(50));
     assert_eq!(
         fault.at,
         Some(Location {
@@ -582,7 +582,7 @@ fn the_budget_bounds_a_run() {
 fn flagged_calls_are_unsupported() {
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![ins(0x9000, 1, 1, [0; 8])]));
-    assert!(matches!(trap(fx.run()), Trap::Unsupported(_)));
+    assert!(matches!(trap(fx.run()), sims_vm::TrapKind::Unsupported(_)));
 }
 
 #[test]
@@ -590,7 +590,7 @@ fn unimplemented_primitives_name_themselves() {
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![ins(38, 1, 1, [0; 8])]));
     let fault = fx.run().unwrap_err();
-    assert_eq!(fault.trap, Trap::Unimplemented { opcode: 38 });
+    assert_eq!(fault.trap, Trap::unimplemented(38));
     let text = fault.to_string();
     assert!(
         text.contains("unimplemented primitive 38 (unknown)"),
@@ -668,7 +668,10 @@ fn saved_primitive_state_is_unsupported() {
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
     let fault = interpreter.step(&mut world, LAMP).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)));
+    assert!(matches!(
+        fault.trap.kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
     // Nor can a run return into such a frame.
     fx.add(LAMP_FILE, 4096, tree(vec![ins(4097, 1, 1, [0; 8])]));
     fx.add(LAMP_FILE, 4097, tree(vec![set_data(40, 1, RETURN_TRUE)]));
@@ -679,7 +682,10 @@ fn saved_primitive_state_is_unsupported() {
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
     let fault = interpreter.step(&mut world, LAMP).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)));
+    assert!(matches!(
+        fault.trap.kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
 }
 
 #[test]
@@ -693,7 +699,7 @@ fn frames_need_a_known_code_owner() {
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
     let fault = interpreter.step(&mut world, LAMP).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Invalid(_)));
+    assert!(matches!(fault.trap.kind(), sims_vm::TrapKind::Invalid(_)));
     // Frames run their code owner's trees, not the running object's.
     let mut fx = Fixture::new();
     fx.add(LAMP_FILE, 4096, tree(vec![set_data(40, 1, RETURN_TRUE)]));
@@ -710,6 +716,6 @@ fn frames_need_a_known_code_owner() {
     fx.world.types.remove(&8);
     assert!(matches!(
         trap(fx.run_with(SIM, 4096, 0, &[], 10)),
-        Trap::Invalid(_)
+        sims_vm::TrapKind::Invalid(_)
     ));
 }

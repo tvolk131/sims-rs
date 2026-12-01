@@ -88,7 +88,7 @@ const LOT: usize = 10;
 impl Machine<'_, '_> {
     pub(crate) fn idle_for_input(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Idle For Input on an object that is not a person: the general primitive table \
                  handles it, which is not ported"
                     .into(),
@@ -99,7 +99,7 @@ impl Machine<'_, '_> {
         let index = usize::try_from(word(operands, 0))
             .ok()
             .filter(|&i| i < frame.parameters.len())
-            .ok_or(Trap::native(8, "invalid Idle For Input parameter"))?;
+            .ok_or_else(|| Trap::native(8, "invalid Idle For Input parameter"))?;
         let count = frame.parameters[index];
         if !interrupt {
             if count != 0 {
@@ -139,7 +139,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .queue
             .remove(0);
         if action.target == 0 {
@@ -149,7 +149,7 @@ impl Machine<'_, '_> {
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "a queued action's target, object {}, is not there",
                     action.target
                 ))
@@ -223,7 +223,7 @@ impl Machine<'_, '_> {
     fn flags_mut(&mut self) -> Result<&mut Vec<i16>, Trap> {
         let data = &mut self.me_mut()?.data;
         if data.len() <= FLAGS {
-            return Err(Trap::Invalid("object data has no word 8".into()));
+            return Err(Trap::invalid("object data has no word 8".into()));
         }
         Ok(data)
     }
@@ -245,13 +245,13 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Invalid("the interrupt test needs a person".into()))?;
+            .ok_or_else(|| Trap::invalid("the interrupt test needs a person".into()))?;
         let data = |i: usize| {
             person
                 .data
                 .get(i)
                 .copied()
-                .ok_or_else(|| Trap::Invalid(format!("person data has no word {i}")))
+                .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))
         };
         if data(WORD_71)? != 0 {
             return Ok(false);

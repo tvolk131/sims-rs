@@ -49,7 +49,7 @@ fn fault(object: u16, trap: Trap) -> Fault {
 }
 
 fn unsupported(object: u16, what: &str) -> Fault {
-    fault(object, Trap::Unsupported(what.into()))
+    fault(object, Trap::unsupported(what.into()))
 }
 
 /// The object a person word names by its ID (0x40743b), if it is on the
@@ -63,7 +63,7 @@ fn object_by_id(world: &World, id: i16) -> Option<u16> {
 fn queued_but_gone(person: u16) -> Fault {
     fault(
         person,
-        Trap::Invalid("a person queued for an indicator refresh is not on the lot".into()),
+        Trap::invalid("a person queued for an indicator refresh is not on the lot".into()),
     )
 }
 
@@ -155,7 +155,7 @@ impl Interpreter<'_> {
     ) -> Result<Option<u16>, Fault> {
         world
             .set_funds(money)
-            .map_err(|error| fault(0, Trap::Invalid(error.to_string())))?;
+            .map_err(|error| fault(0, Trap::invalid(error.to_string())))?;
         if let Some(current) = selected(world)
             && person_word(world, current, person::FAMILY)? != 0
         {
@@ -206,7 +206,7 @@ impl Interpreter<'_> {
         let lot = *world
             .globals
             .get(LOT)
-            .ok_or_else(|| fault(sim, Trap::Invalid("the lot has no globals".into())))?;
+            .ok_or_else(|| fault(sim, Trap::invalid("the lot has no globals".into())))?;
         // Lot 0 is residential (0x42b9e3).
         let zoning = if lot == 0 {
             1
@@ -252,7 +252,7 @@ impl Interpreter<'_> {
             .objects
             .get_mut(&sim)
             .filter(|object| object.person.is_some())
-            .ok_or_else(|| fault(sim, Trap::Invalid("the Sim to select is no person".into())))?;
+            .ok_or_else(|| fault(sim, Trap::invalid("the Sim to select is no person".into())))?;
         if object.multipart.is_some() {
             return Err(unsupported(sim, "selecting a Sim of several tiles"));
         }
@@ -592,7 +592,7 @@ impl Interpreter<'_> {
         self.forget_routes(world).map_err(|trap| fault(0, trap))?;
         world
             .update_statistics()
-            .map_err(|error| fault(0, Trap::Invalid(error.to_string())))?;
+            .map_err(|error| fault(0, Trap::invalid(error.to_string())))?;
         set_global(world, MODE, 0)
     }
 
@@ -684,7 +684,7 @@ fn set_global(world: &mut World, index: usize, value: i16) -> Result<(), Fault> 
     *world
         .globals
         .get_mut(index)
-        .ok_or_else(|| fault(0, Trap::Invalid("the lot has no globals".into())))? = value;
+        .ok_or_else(|| fault(0, Trap::invalid("the lot has no globals".into())))? = value;
     Ok(())
 }
 
@@ -695,7 +695,7 @@ fn person_word(world: &World, id: u16, index: usize) -> Result<i16, Fault> {
         .and_then(|object| object.person.as_ref())
         .and_then(|person| person.data.get(index))
         .copied()
-        .ok_or_else(|| fault(id, Trap::Invalid(format!("no person data word {index}"))))
+        .ok_or_else(|| fault(id, Trap::invalid(format!("no person data word {index}"))))
 }
 
 #[cfg(test)]

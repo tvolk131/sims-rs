@@ -157,7 +157,7 @@ impl Machine<'_, '_> {
                 self.world.animators.insert(self.me, a);
                 Ok(Flow::Branch(step == 2))
             }
-            step => Err(Trap::Unsupported(format!(
+            step => Err(Trap::unsupported(format!(
                 "Reach resumed at step {step}, which it never sets (0x45cba9)"
             ))),
         }
@@ -214,7 +214,7 @@ impl Machine<'_, '_> {
                 let slot = usize::try_from(index)
                     .ok()
                     .and_then(|i| self.frame().ok()?.parameters.get(i).copied())
-                    .ok_or(Trap::native(8, "Reach names no parameter"))?;
+                    .ok_or_else(|| Trap::native(8, "Reach names no parameter"))?;
                 let held = self.me()?.slots.get(1).map_or(0, |s| s.object);
                 (self.registered(held), Some(container), i32::from(slot))
             }
@@ -266,7 +266,7 @@ impl Machine<'_, '_> {
         let mut seen = std::collections::BTreeSet::new();
         loop {
             if !seen.insert(container) {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "the containers above object {container} form a loop"
                 )));
             }
@@ -302,7 +302,7 @@ impl Machine<'_, '_> {
             0
         };
         if entries.len() + own + 1 != object.slots.len() {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "object {container} keeps {} slots, but its SLOT has {} containers and it adds \
                  {own} of its own",
                 object.slots.len(),
@@ -376,7 +376,7 @@ impl Machine<'_, '_> {
             .program
             .animations
             .clip(&name)
-            .map_err(|e| Trap::Unsupported(format!("Reach: {e}")))?;
+            .map_err(|e| Trap::unsupported(format!("Reach: {e}")))?;
         a.events.clear();
         let now = a.clock_at(self.world.ticks as i32);
         let layer = Layer::start(
@@ -425,7 +425,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&container)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let position = [p0, p1];
         let interpreter = self.interpreter();
@@ -468,7 +468,7 @@ impl Machine<'_, '_> {
         let Some(tree) = self
             .program
             .named_tree(owner, name)
-            .map_err(Trap::Unsupported)?
+            .map_err(Trap::unsupported)?
         else {
             return Ok(());
         };

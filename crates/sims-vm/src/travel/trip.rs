@@ -276,7 +276,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&leader)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .guid;
         let Some(leader_record) = self.world.neighbors.first_of(leader_guid).map(|n| n.id) else {
             return Ok(None);
@@ -314,7 +314,7 @@ impl Machine<'_, '_> {
                     .first_of(guid)
                     .map(|n| n.id)
                     .ok_or_else(|| {
-                        Trap::Invalid(format!(
+                        Trap::invalid(format!(
                             "family member 0x{guid:08X} has no neighbor record \
                              (0x45a662 reads through a null record)"
                         ))
@@ -339,7 +339,7 @@ impl Machine<'_, '_> {
                         .first_of(person_guid)
                         .map(|n| n.id)
                         .ok_or_else(|| {
-                            Trap::Invalid(format!(
+                            Trap::invalid(format!(
                                 "the companion 0x{person_guid:08X} has no neighbor record \
                                  (0x45a3c3 reads through a null record)"
                             ))
@@ -414,18 +414,18 @@ impl Machine<'_, '_> {
             .objects
             .get(&person)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let mut counts = [(0u32, 0i16); SAVED_STATE.len()];
         for (slot, &(guid, field)) in counts.iter_mut().zip(SAVED_STATE.iter()) {
             let count =
                 match field {
                     SavedField::Motive(motive) => {
                         ftol_word(data.motives.get(motive).copied().ok_or_else(|| {
-                            Trap::Invalid(format!("a person has no motive {motive}"))
+                            Trap::invalid(format!("a person has no motive {motive}"))
                         })?)
                     }
                     SavedField::Word(word) => data.data.get(word).copied().ok_or_else(|| {
-                        Trap::Invalid(format!("a person has no data word {word}"))
+                        Trap::invalid(format!("a person has no data word {word}"))
                     })?,
                 };
             *slot = (guid, count);
@@ -444,11 +444,11 @@ impl Machine<'_, '_> {
             .objects
             .get(&person)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(word)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("a person has no data word {word}")))
+            .ok_or_else(|| Trap::invalid(format!("a person has no data word {word}")))
     }
 
     /// The family with `id` (0x425d69). The original reads through the null
@@ -459,7 +459,7 @@ impl Machine<'_, '_> {
             .iter()
             .find(|f| f.id == i32::from(id))
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "no family {id} (0x425d69 returns null and 0x45a22d reads through it)"
                 ))
             })

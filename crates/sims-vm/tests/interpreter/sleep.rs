@@ -150,7 +150,7 @@ fn a_turn_is_bounded() {
     let fault = interpreter
         .turn(&mut fx.world.clone(), LAMP, 50)
         .unwrap_err();
-    assert_eq!(fault.trap, Trap::BudgetExhausted { budget: 50 });
+    assert_eq!(fault.trap, Trap::budget_exhausted(50));
 }
 
 /// The Sim's tree 4096: read the stack object's data word 25.

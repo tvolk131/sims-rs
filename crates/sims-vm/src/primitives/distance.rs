@@ -47,7 +47,7 @@ impl Machine<'_, '_> {
         let temp = usize::try_from(word(operands, 0))
             .ok()
             .filter(|&t| t < 8)
-            .ok_or(Trap::native(2, "invalid Get Distance To temp"))?;
+            .ok_or_else(|| Trap::native(2, "invalid Get Distance To temp"))?;
         let (scope, index) = if operands[2] & 1 != 0 {
             (operands[3], word(operands, 4))
         } else {
@@ -58,7 +58,7 @@ impl Machine<'_, '_> {
             u16::try_from(id)
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
-                .ok_or(Trap::native(0x17, "Get Distance To object is missing"))
+                .ok_or_else(|| Trap::native(0x17, "Get Distance To object is missing"))
         };
         let from = object(from)?;
         let to = object(self.frame()?.stack_object)?;

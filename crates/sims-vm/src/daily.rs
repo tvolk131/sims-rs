@@ -119,12 +119,12 @@ pub(crate) fn turn_day(interpreter: &Interpreter<'_>, world: &mut World) -> Resu
             .globals
             .get(index)
             .copied()
-            .ok_or_else(|| fail(0, Trap::Invalid(format!("the lot has no global {index}"))))
+            .ok_or_else(|| fail(0, Trap::invalid(format!("the lot has no global {index}"))))
     };
     let set =
         |world: &mut World, index: usize, value: i16| {
             *world.globals.get_mut(index).ok_or_else(|| {
-                fail(0, Trap::Invalid(format!("the lot has no global {index}")))
+                fail(0, Trap::invalid(format!("the lot has no global {index}")))
             })? = value;
             Ok::<(), Fault>(())
         };
@@ -181,7 +181,7 @@ pub(crate) fn turn_day_play(
             errors,
             tick,
             0,
-            Trap::Invalid(format!("the lot has no global {DAYS_PLAYED}")),
+            Trap::invalid(format!("the lot has no global {DAYS_PLAYED}")),
         );
         return;
     }
@@ -192,7 +192,7 @@ pub(crate) fn turn_day_play(
             errors,
             tick,
             0,
-            Trap::Invalid(format!("the lot has no global {DAY}")),
+            Trap::invalid(format!("the lot has no global {DAY}")),
         );
         return;
     }
@@ -235,7 +235,7 @@ pub(crate) fn turn_day_play(
                 errors,
                 tick,
                 0,
-                Trap::Invalid("the lot has no date globals".into()),
+                Trap::invalid("the lot has no date globals".into()),
             );
         }
     }
@@ -252,15 +252,15 @@ pub(crate) fn age(world: &mut World, id: u16) -> Result<(), Trap> {
     let (Some(&year), Some(&month), Some(&day)) =
         (globals.get(YEAR), globals.get(MONTH), globals.get(DAY))
     else {
-        return Err(Trap::Invalid("the lot has no date globals".into()));
+        return Err(Trap::invalid("the lot has no date globals".into()));
     };
     let data = &mut world
         .objects
         .get_mut(&id)
-        .ok_or_else(|| Trap::Invalid(format!("object {id} on the lot's list is gone")))?
+        .ok_or_else(|| Trap::invalid(format!("object {id} on the lot's list is gone")))?
         .data;
     if data.len() <= data::MONTHS {
-        return Err(Trap::Invalid(format!("object {id} has too few data words")));
+        return Err(Trap::invalid(format!("object {id} has too few data words")));
     }
     let made = [data[data::MADE], data[data::MADE + 1], data[data::MADE + 2]];
     let mut years = year.wrapping_sub(made[0]);
@@ -296,7 +296,7 @@ pub(crate) fn depreciate(
     let object = world
         .objects
         .get(&id)
-        .ok_or_else(|| Trap::Invalid(format!("object {id} on the lot's list is gone")))?;
+        .ok_or_else(|| Trap::invalid(format!("object {id} on the lot's list is gone")))?;
     let own = interpreter.words(world, id)?;
     let words = if own[word::GROUP] == 0 {
         own
@@ -309,11 +309,11 @@ pub(crate) fn depreciate(
         }
         let definition =
             crate::interpreter::object_definition(interpreter.catalog, world, object.guid)
-                .ok_or_else(|| Trap::Invalid("object has no definition".into()))?;
+                .ok_or_else(|| Trap::invalid("object has no definition".into()))?;
         match interpreter
             .program
             .master_definition(definition.resource, definition.chunk)
-            .map_err(Trap::Invalid)?
+            .map_err(Trap::invalid)?
         {
             Some(master) => master,
             None => return Ok(()),
@@ -325,7 +325,7 @@ pub(crate) fn depreciate(
     let value = *object
         .data
         .get(data::VALUE)
-        .ok_or_else(|| Trap::Invalid(format!("object {id} has too few data words")))?;
+        .ok_or_else(|| Trap::invalid(format!("object {id} has too few data words")))?;
     let initial = words[def::INITIAL_DEPRECIATION];
     let mut value = if value == words[word::PRICE] && initial != 0 {
         value.wrapping_sub(initial)
@@ -339,7 +339,7 @@ pub(crate) fn depreciate(
     world
         .objects
         .get_mut(&id)
-        .ok_or_else(|| Trap::Invalid(format!("object {id} on the lot's list is gone")))?
+        .ok_or_else(|| Trap::invalid(format!("object {id} on the lot's list is gone")))?
         .data[data::VALUE] = value;
     Ok(())
 }
@@ -357,13 +357,13 @@ pub(crate) fn depreciate(
 pub(crate) fn shift_budget(world: &mut World) -> Result<(), Trap> {
     let days = &mut world.budget.days;
     if days.len() != 6 {
-        return Err(Trap::Unsupported(format!(
+        return Err(Trap::unsupported(format!(
             "the day turns with {} budget days kept, not 6 (0x46d417)",
             days.len()
         )));
     }
     let (Some(today), Some(yesterday)) = (days[0], days[1]) else {
-        return Err(Trap::Unsupported(
+        return Err(Trap::unsupported(
             "the day turns with today's or yesterday's budget marked as not saved: its \
              contents are not kept (0x46d417)"
                 .into(),
@@ -443,7 +443,7 @@ impl Interpreter<'_> {
         let mut architecture_value = 0i32;
         for id in world.order.clone() {
             let object = world.objects.get(&id).ok_or_else(|| {
-                fail(id, Trap::Invalid("object on the lot's list is gone".into()))
+                fail(id, Trap::invalid("object on the lot's list is gone".into()))
             })?;
             let category = object.data.get(data::CATEGORY).copied().unwrap_or(0);
             let lead = object
@@ -482,11 +482,11 @@ impl Interpreter<'_> {
         built |= self.store_values(world, objects_value, architecture_value);
         world
             .update_statistics()
-            .map_err(|error| fail(0, Trap::Invalid(error.to_string())))?;
+            .map_err(|error| fail(0, Trap::invalid(error.to_string())))?;
         *world
             .globals
             .get_mut(BUILT)
-            .ok_or_else(|| fail(0, Trap::Invalid("the lot has no global 22".into())))? =
+            .ok_or_else(|| fail(0, Trap::invalid("the lot has no global 22".into())))? =
             i16::from(built);
         Ok(())
     }
@@ -518,7 +518,7 @@ impl Interpreter<'_> {
                 let object = world
                     .objects
                     .get(&id)
-                    .ok_or_else(|| Trap::Invalid("object on the lot's list is gone".into()))?;
+                    .ok_or_else(|| Trap::invalid("object on the lot's list is gone".into()))?;
                 let category = object.data.get(data::CATEGORY).copied().unwrap_or(0);
                 let lead = object
                     .multipart
@@ -556,12 +556,12 @@ impl Interpreter<'_> {
         }
         built |= self.store_values(world, objects_value, architecture_value);
         if let Err(error) = world.update_statistics() {
-            record(errors, 0, Trap::Invalid(error.to_string()));
+            record(errors, 0, Trap::invalid(error.to_string()));
         }
         if let Some(slot) = world.globals.get_mut(BUILT) {
             *slot = i16::from(built);
         } else {
-            record(errors, 0, Trap::Invalid("the lot has no global 22".into()));
+            record(errors, 0, Trap::invalid("the lot has no global 22".into()));
         }
     }
 }
@@ -589,15 +589,15 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get(&id)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} on the lot's list is gone")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} on the lot's list is gone")))?;
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} has no definition")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition")))?;
         let master = self
             .program
             .master_definition(definition.resource, definition.chunk)
-            .map_err(Trap::Invalid)?
+            .map_err(Trap::invalid)?
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "object {id} has no catalog master, which 0x4451a4 reads through a null \
                      pointer"
                 ))
@@ -614,7 +614,7 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get(&id)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} on the lot's list is gone")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} on the lot's list is gone")))?;
         let flags = object.data.get(data::FLAGS).copied().unwrap_or(0);
         if flags & NOT_VALUED != 0 {
             return Ok(false);
@@ -623,13 +623,13 @@ impl Interpreter<'_> {
             return Ok(true);
         }
         let definition = crate::interpreter::object_definition(self.catalog, world, object.guid)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} has no definition")))?;
+            .ok_or_else(|| Trap::invalid(format!("object {id} has no definition")))?;
         let master = self
             .program
             .master_definition(definition.resource, definition.chunk)
-            .map_err(Trap::Invalid)?
+            .map_err(Trap::invalid)?
             .ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "object {id} has no catalog master, which 0x4354f9 reads through a null \
                      pointer"
                 ))
@@ -650,7 +650,7 @@ pub(crate) fn value(world: &World, words: &[i16], id: u16) -> Result<i16, Trap> 
         world
             .objects
             .get(&id)
-            .ok_or_else(|| Trap::Invalid(format!("object {id} of a group is gone")))
+            .ok_or_else(|| Trap::invalid(format!("object {id} of a group is gone")))
     };
     let word_of = |id: u16, index: usize| -> Result<i16, Trap> {
         Ok(object(id)?.data.get(index).copied().unwrap_or(0))
@@ -677,7 +677,7 @@ pub(crate) fn value(world: &World, words: &[i16], id: u16) -> Result<i16, Trap> 
             }
             steps += 1;
             if steps > world.objects.len() {
-                return Err(Trap::Invalid(format!("the group of object {id} loops")));
+                return Err(Trap::invalid(format!("the group of object {id} loops")));
             }
             tile = next;
         }

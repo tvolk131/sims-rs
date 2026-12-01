@@ -12,7 +12,6 @@ use crate::person_factory::equip;
 use crate::rooms::{array, build};
 use crate::support::*;
 use sims_core::GameRng;
-use sims_vm::Trap;
 
 /// The GUID of the lot's second indicator type.
 const INDICATOR_GUID: u32 = 0x0baa_71c5;
@@ -351,7 +350,7 @@ fn mode_2_uses_local_reference_with_flag_0_and_ignores_search_flags_and_graphics
     let check_mode_0 = widget(&mut fx);
     assert!(matches!(
         trap(find(&mut fx, 0, check_mode_0, 0)),
-        Trap::Unsupported(m) if m.contains("0x433bb3")
+        sims_vm::TrapKind::Unsupported(m) if m.contains("0x433bb3")
     ));
 
     // Mode 2 with flags = 1 (bit 1 clear: occupied tile still allowed) and
@@ -928,7 +927,7 @@ fn mode_8_with_conflicting_flags_or_a_person_it_cannot_make_fails_loudly() {
     fx.lamp_mut().position = [40, 40, 1];
     fx.words(file)[9] = 2;
     let result = create(&mut fx, 0, 0, SIM as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(m) if m.contains("skeleton")));
+    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(m) if m.contains("skeleton")));
 }
 
 /// The widget as a person type, [`equip`]ped, with records whose words
@@ -1139,7 +1138,9 @@ fn what_placing_a_new_person_does_not_port_fails_loudly() {
         .unwrap()
         .data[81] = 0;
     let result = create(&mut fx, 0, 0, SIM as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x43383f")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x43383f"))
+    );
 }
 
 #[test]
@@ -1162,7 +1163,7 @@ fn mode_1_on_a_person_fails_loudly() {
         FIND_LOCATION,
         [1, 0, 0, 0, 0, 0, 0, 0],
     );
-    assert!(matches!(trap(result), Trap::Unsupported(m) if m.contains("0x58da12")));
+    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(m) if m.contains("0x58da12")));
     assert_eq!(fx.world.objects[&id].position, [40, 40, 1]);
 }
 
@@ -1269,7 +1270,9 @@ fn what_the_selected_sim_coming_onto_the_lot_does_not_port_fails_loudly() {
         }],
     );
     let result = find(&mut fx, 0, id, 0);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x4476a2")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x4476a2"))
+    );
 }
 
 /// Find Location For in mode 5, with the view turned to `rotation`.
@@ -1431,13 +1434,13 @@ fn mode_5_on_a_two_tile_lot_returns_false_from_1_1_and_fails_otherwise() {
 
     assert!(matches!(
         find_random(&mut fx, 0, id, 0, 0),
-        Err(fault) if matches!(fault.trap, Trap::Unsupported(_))
+        Err(fault) if matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_))
     ));
 
     fx.world.size = 0;
     assert!(matches!(
         find_random(&mut fx, LAMP as i16, id, 1, 0),
-        Err(fault) if matches!(fault.trap, Trap::Unsupported(_))
+        Err(fault) if matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_))
     ));
 }
 

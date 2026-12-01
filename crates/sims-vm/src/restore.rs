@@ -213,7 +213,7 @@ impl Interpreter<'_> {
             // name it does not hold; that our content holds no clip
             // the original does is not ruled out, so it fails.
             let clip = self.program.animations.clip(&d.name).map_err(|e| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "person {id}'s saved layer names a clip {:?} that is not found (0x592613, \
                      0x5a03e4): {e}",
                     d.name
@@ -286,7 +286,7 @@ impl Interpreter<'_> {
                 continue;
             };
             let clip = self.program.animations.clip(&d.name).map_err(|e| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "person {id}'s saved layer names a clip {:?} that is not found (0x592613, \
                      0x5a03e4): {e}",
                     d.name
@@ -311,7 +311,7 @@ impl Interpreter<'_> {
         if let Some(base) = &base
             && !base.cursors.is_empty()
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "person {id}'s saved base layer plays {:?}, whose clip has timed events, at the \
                  load's skin update (0x5992b3): the base slot's layer is not ported to handle \
                  them",
@@ -395,7 +395,7 @@ impl Interpreter<'_> {
     /// - Any other key does nothing, as in the live handler.
     fn update_restored(&self, id: u16, layer: &mut Layer, now: i32) -> Result<Vec<i32>, Trap> {
         let mut events = Vec::new();
-        match layer.update(now).map_err(Trap::Unsupported)? {
+        match layer.update(now).map_err(Trap::unsupported)? {
             Advance::Unbound => return Ok(events),
             Advance::Silent => {}
             Advance::Events if layer.cursors.is_empty() => {}
@@ -404,14 +404,14 @@ impl Interpreter<'_> {
                     .program
                     .animations
                     .clip(&layer.clip)
-                    .map_err(|e| Trap::Unsupported(format!("a layer's clip: {e}")))?;
+                    .map_err(|e| Trap::unsupported(format!("a layer's clip: {e}")))?;
                 for (track, motion) in clip.tracks.iter().enumerate() {
                     let times: Vec<(i32, bool)> = motion
                         .events
                         .iter()
                         .map(|e| (e.time, !e.properties.is_empty()))
                         .collect();
-                    for due in layer.due(track, &times).map_err(Trap::Unsupported)? {
+                    for due in layer.due(track, &times).map_err(Trap::unsupported)? {
                         for (key, value) in &motion.events[due].properties {
                             let number = crate::clip_events::atoi(value);
                             match key.as_str() {
@@ -420,7 +420,7 @@ impl Interpreter<'_> {
                                     layer.interruptible = number;
                                 }
                                 "dress" | "undress" => {
-                                    return Err(Trap::Unsupported(format!(
+                                    return Err(Trap::unsupported(format!(
                                         "person {id}'s restored layer {:?} reaches a {key:?} \
                                          event at the load's skin update (0x5992b3): not ported",
                                         layer.clip

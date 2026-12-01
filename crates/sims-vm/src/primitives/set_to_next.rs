@@ -183,7 +183,7 @@ impl Machine<'_, '_> {
             }
             11 => next_lot(NEARBY_LOTS, current),
             _ => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Set To Next mode {mode} is not known"
                 )));
             }
@@ -214,7 +214,7 @@ impl Machine<'_, '_> {
                 if crate::interpreter::object_definition(self.catalog, self.world, record.guid)
                     .is_none()
                 {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "Set To Next mode 7: neighbor {next} has the GUID 0x{:08X}, which no \
                          definition has; the original compares the GUID of the definition the \
                          record is linked to",
@@ -240,7 +240,7 @@ impl Machine<'_, '_> {
             }
             if self.is_duplicate_guid(guid) {
                 // The original lists instances by definition, not GUID.
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "Set To Next mode 4: GUID 0x{guid:08X} names more than one definition"
                 )));
             }
@@ -256,7 +256,7 @@ impl Machine<'_, '_> {
                 1 => {}
                 _ => {
                     // The original lists instances by definition, not GUID.
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "Set To Next mode 4: GUID 0x{guid:08X} names more than one definition"
                     )));
                 }
@@ -280,7 +280,7 @@ impl Machine<'_, '_> {
         let next = start.and_then(|i| list.get(i)).copied().unwrap_or(0);
         i16::try_from(next)
             .map(Some)
-            .map_err(|_| Trap::Invalid(format!("object ID {next} does not fit a script word")))
+            .map_err(|_| Trap::invalid(format!("object ID {next} does not fit a script word")))
     }
 
     /// Modes 0, 1, 2 and 6: the next match after `current` in registration
@@ -290,7 +290,7 @@ impl Machine<'_, '_> {
         let is_people = mode == 1;
         if is_people {
             if let Some(id) = self.making_person {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "a walk of the person vector while the factory makes person {id}; when in \
                      the making the original appends a person is not read"
                 )));
@@ -299,17 +299,17 @@ impl Machine<'_, '_> {
             // `person_order`), without allocating a temporary `Vec`.
             for &raw_id in &self.world.people {
                 let object = self.world.objects.get(&raw_id).ok_or_else(|| {
-                    Trap::Invalid(format!(
+                    Trap::invalid(format!(
                         "person vector names object {raw_id}, which is gone"
                     ))
                 })?;
                 if object.person.is_none() {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "person vector names object {raw_id}, which is not a person"
                     )));
                 }
                 i16::try_from(raw_id).map_err(|_| {
-                    Trap::Invalid(format!("object ID {raw_id} does not fit a script word"))
+                    Trap::invalid(format!("object ID {raw_id} does not fit a script word"))
                 })?;
             }
         } else if !self.order_validated {
@@ -323,12 +323,12 @@ impl Machine<'_, '_> {
             let mut unique = true;
             for &raw_id in &self.world.order {
                 if !self.world.objects.contains_key(&raw_id) {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "registered object {raw_id} does not exist"
                     )));
                 }
                 i16::try_from(raw_id).map_err(|_| {
-                    Trap::Invalid(format!("object ID {raw_id} does not fit a script word"))
+                    Trap::invalid(format!("object ID {raw_id} does not fit a script word"))
                 })?;
                 if unique {
                     let idx = usize::from(raw_id);
@@ -377,25 +377,25 @@ impl Machine<'_, '_> {
             Some(*self.frame()?.parameters.first().ok_or_else(|| {
                 // The old prototype failed here; what the original reads
                 // from a frame with no parameters is unverified.
-                Trap::Unsupported("Set To Next mode 6 needs parameter 0".into())
+                Trap::unsupported("Set To Next mode 6 needs parameter 0".into())
             })?)
         } else {
             None
         };
         for (offset, &raw_id) in remaining.iter().enumerate() {
             let id = i16::try_from(raw_id).map_err(|_| {
-                Trap::Invalid(format!("object ID {raw_id} does not fit a script word"))
+                Trap::invalid(format!("object ID {raw_id} does not fit a script word"))
             })?;
             if is_people {
                 return Ok(Some(id));
             }
             let object = self.world.objects.get(&raw_id).ok_or_else(|| {
-                Trap::Invalid(format!("registered object {raw_id} does not exist"))
+                Trap::invalid(format!("registered object {raw_id} does not exist"))
             })?;
             let matches = match mode {
                 6 => {
                     Some(*object.data.get(CATEGORY).ok_or_else(|| {
-                        Trap::Invalid(format!("object {id} has no data word {CATEGORY}"))
+                        Trap::invalid(format!("object {id} has no data word {CATEGORY}"))
                     })?) == category
                 }
                 2 => self.definition_words(object.guid)?[9] != 2,
@@ -440,7 +440,7 @@ impl Machine<'_, '_> {
             return Ok(0);
         }
         let part = object.multipart.as_ref().ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "Set To Next mode 3: object {id} has definition word 10 set but is no tile; \
                  the original reads its next link through a null cast (0x44ecaa)"
             ))
@@ -461,23 +461,23 @@ impl Machine<'_, '_> {
             object
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "family cursor is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "family cursor is not a person"))?
                 .data
                 .get(FAMILY)
                 .copied()
-                .ok_or_else(|| Trap::Invalid(format!("person data has no word {FAMILY}")))
+                .ok_or_else(|| Trap::invalid(format!("person data has no word {FAMILY}")))
         };
         let cursor = u16::try_from(current)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x1c, "family cursor is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "family cursor is not a person"))?;
         let wanted = family(cursor)?;
         let order = self.person_order()?;
         let offset = order
             .iter()
             .position(|&(id, _)| id == current)
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "family cursor {current} is not in the person vector"
                 ))
             })?;
@@ -493,7 +493,7 @@ impl Machine<'_, '_> {
     /// Set To Next and the search for a person in a route's way walk.
     pub(super) fn person_order(&self) -> Result<Vec<(i16, &Object)>, Trap> {
         if let Some(id) = self.making_person {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "a walk of the person vector while the factory makes person {id}; when in \
                  the making the original appends a person is not read"
             )));
@@ -503,15 +503,15 @@ impl Machine<'_, '_> {
             .iter()
             .map(|&id| {
                 let object = self.world.objects.get(&id).ok_or_else(|| {
-                    Trap::Invalid(format!("person vector names object {id}, which is gone"))
+                    Trap::invalid(format!("person vector names object {id}, which is gone"))
                 })?;
                 if object.person.is_none() {
-                    return Err(Trap::Invalid(format!(
+                    return Err(Trap::invalid(format!(
                         "person vector names object {id}, which is not a person"
                     )));
                 }
                 let id = i16::try_from(id).map_err(|_| {
-                    Trap::Invalid(format!("object ID {id} does not fit a script word"))
+                    Trap::invalid(format!("object ID {id} does not fit a script word"))
                 })?;
                 Ok((id, object))
             })
@@ -541,12 +541,12 @@ impl Machine<'_, '_> {
             .frame()?
             .locals
             .get(local)
-            .ok_or(Trap::native(8, "Set To Next local out of bounds"))?;
+            .ok_or_else(|| Trap::native(8, "Set To Next local out of bounds"))?;
         self.check_local(local)?;
         let object = u16::try_from(reference)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(10, "Set To Next reference object is missing"))?;
+            .ok_or_else(|| Trap::native(10, "Set To Next reference object is missing"))?;
         let origin = sims_sim::World::tile(object.position);
         let cursor = u16::try_from(current)
             .ok()
@@ -582,7 +582,7 @@ impl Machine<'_, '_> {
 }
 
 fn missing(mode: u8, state: &str) -> Trap {
-    Trap::Unsupported(format!(
+    Trap::unsupported(format!(
         "Set To Next mode {mode} needs {state}, which the simulation does not hold"
     ))
 }

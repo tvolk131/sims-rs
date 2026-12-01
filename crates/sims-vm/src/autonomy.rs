@@ -279,19 +279,19 @@ pub fn score(
         let value = motives
             .get(curve.motive)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("no motive {}", curve.motive)))?;
+            .ok_or_else(|| Trap::invalid(format!("no motive {}", curve.motive)))?;
         let value = match ads {
             None => value,
             Some(ads) => {
                 let ad = ads
                     .get(curve.motive)
-                    .ok_or_else(|| Trap::Invalid(format!("no advertisement {}", curve.motive)))?;
+                    .ok_or_else(|| Trap::invalid(format!("no advertisement {}", curve.motive)))?;
                 let amount = if ad.personality != 0 {
                     let &(word, inverted) = usize::try_from(ad.personality)
                         .ok()
                         .and_then(|p| PERSONALITY.get(p.wrapping_sub(1)))
                         .ok_or_else(|| {
-                            Trap::Unsupported(format!(
+                            Trap::unsupported(format!(
                                 "personality number {} lies outside the original's table \
                                  (0x666a68)",
                                 ad.personality
@@ -432,7 +432,7 @@ impl Machine<'_, '_> {
         let person = object
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Unsupported("Find Best Interaction on a non-person".into()))?;
+            .ok_or_else(|| Trap::unsupported("Find Best Interaction on a non-person".into()))?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         let kind = word(person::KIND);
         let (dog, cat) = (kind & 2 != 0, kind & 4 != 0);
@@ -444,7 +444,7 @@ impl Machine<'_, '_> {
                 if !dog && !cat {
                     return Ok(Flow::Branch(false));
                 }
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "Find Best Interaction with free will off for a resident pet, which reads \
                      interface state (0x6e4f68)"
                         .into(),
@@ -457,7 +457,7 @@ impl Machine<'_, '_> {
                 && crate::person_factory::family_zero_members(self.active_family, self.world)
                     .is_none()
             {
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "Find Best Interaction with free will off for a visitor with global 9 at 0, \
                      where the controlled family (game +0x10) is not kept"
                         .into(),
@@ -474,7 +474,7 @@ impl Machine<'_, '_> {
             let Some(members) =
                 crate::person_factory::family_zero_members(self.active_family, self.world)
             else {
-                return Err(Trap::Unsupported(
+                return Err(Trap::unsupported(
                     "Find Best Interaction with no family on the lot, where the original compares \
                      the person with the controlled family's first member (0x4e9608)"
                         .into(),
@@ -521,7 +521,7 @@ impl Machine<'_, '_> {
         let curves = self
             .program
             .score_curves_ref(global_table, resource, table)
-            .map_err(Trap::Unsupported)?;
+            .map_err(Trap::unsupported)?;
         let motives = person.motives.map(F32::from_f32);
         let baseline = score(&curves, &motives, &person.data, None)?.to_f32();
         let constants = self.program.autonomy_constants();
@@ -634,15 +634,19 @@ impl Machine<'_, '_> {
         saved: &mut Option<Vec<i16>>,
         candidates: &mut Vec<Candidate>,
     ) -> Result<(), Trap> {
+        let mut keys_ver = self.world.objects.keys_version();
         let mut maybe_mutated = false;
         for &id in ids {
             if maybe_mutated {
-                if !self.world.objects.keys().copied().eq(ids.iter().copied()) {
-                    return Err(Trap::Unsupported(
-                        "a check tree made or removed an object during Find Best Interaction's \
-                         scan"
-                            .into(),
-                    ));
+                if self.world.objects.keys_version() != keys_ver {
+                    if !self.world.objects.keys().copied().eq(ids.iter().copied()) {
+                        return Err(Trap::unsupported(
+                            "a check tree made or removed an object during Find Best Interaction's \
+                             scan"
+                                .into(),
+                        ));
+                    }
+                    keys_ver = self.world.objects.keys_version();
                 }
                 maybe_mutated = false;
             }
@@ -765,16 +769,16 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let definition = self.definition(object.guid)?;
         let table = self
             .program
             .interactions(definition.resource, definition.chunk)
-            .map_err(Trap::Unsupported)?;
+            .map_err(Trap::unsupported)?;
         if let Some(table) = table
             && table.version < 7
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "an interaction table of version {}, whose advertisements the original's \
                  loader may fill in differently",
                 table.version
@@ -843,7 +847,7 @@ impl Machine<'_, '_> {
                     .checked_person(chooser.me)?
                     .person
                     .as_ref()
-                    .ok_or(Trap::native(0x1c, "object is not a person"))?
+                    .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                     .data
                     .get(person::NEIGHBOR)
                     .copied()
@@ -1047,7 +1051,7 @@ impl Machine<'_, '_> {
                 crate::program::Tree::Missing => false,
                 crate::program::Tree::Behavior(..) => true,
                 crate::program::Tree::Primitive(id) => {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "check tree {id:#06x}, which names a primitive"
                     )));
                 }
@@ -1079,12 +1083,7 @@ impl Machine<'_, '_> {
                     TURN_BUDGET,
                     true,
                 )
-                .map_err(|fault| Trap::CheckTree {
-                    routine: None,
-                    tree,
-                    object: entry.target,
-                    fault: Box::new(fault),
-                })?
+                .map_err(|fault| Trap::check_tree(None, tree, entry.target, fault))?
         } else {
             true
         };
@@ -1097,7 +1096,7 @@ impl Machine<'_, '_> {
                 .get(&id)
                 .map(|o| o.data.get(data::ROOM).copied().unwrap_or(0))
                 .ok_or_else(|| {
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "object {id} deleted by a check tree, whose room 0x45852f reads after it"
                     ))
                 })
@@ -1152,7 +1151,7 @@ impl Machine<'_, '_> {
             .checked_person(me)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         let (kind, age) = (word(person::KIND), word(person::AGE));
         let lot = self.world.globals.get(LOT).copied().unwrap_or(0);
@@ -1263,7 +1262,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     /// Reads `(visitor, age, kind)` live from `caller`'s person data
@@ -1273,7 +1272,7 @@ impl Machine<'_, '_> {
             .checked_person(caller)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         Ok((
             word(person::VISITOR) != 0,
@@ -1322,7 +1321,7 @@ impl Machine<'_, '_> {
             .checked_person(caller)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(person::NEIGHBOR)
             .copied()
@@ -1337,7 +1336,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     /// The action's caller (+4), the person 0x458319 checks: an object of
@@ -1355,7 +1354,7 @@ impl Machine<'_, '_> {
                     .is_some_and(|o| o.person.is_some())
             })
             .ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "an action's caller, object {}, is not a person on the lot",
                     action.caller
                 ))
@@ -1434,7 +1433,7 @@ impl Machine<'_, '_> {
             return Ok(());
         };
         if !self.world.objects.contains_key(&target) {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "a queued action's target, object {target}, is not there"
             )));
         }
@@ -1479,7 +1478,7 @@ impl Machine<'_, '_> {
                     false
                 }
                 crate::program::Tree::Primitive(id) => {
-                    return Err(Trap::Unsupported(format!(
+                    return Err(Trap::unsupported(format!(
                         "check tree {id:#06x}, which names a primitive"
                     )));
                 }
@@ -1520,12 +1519,7 @@ impl Machine<'_, '_> {
                             TURN_BUDGET,
                             true,
                         )
-                        .map_err(|fault| Trap::CheckTree {
-                            routine: None,
-                            tree,
-                            object: target,
-                            fault: Box::new(fault),
-                        })?;
+                        .map_err(|fault| Trap::check_tree(None, tree, target, fault))?;
                     if let (Some(menu), Some(checking)) = (menu, checking) {
                         menu.extend(checking.into_inner().added);
                     }

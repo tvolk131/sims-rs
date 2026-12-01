@@ -25,7 +25,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(self.frame()?.stack_object)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Notify stack object is missing"))?;
+            .ok_or_else(|| Trap::native(0x15, "Notify stack object is missing"))?;
         let object = &self.world.objects[&target];
         let depth = if target == self.me && self.synchronous {
             self.base
@@ -38,12 +38,12 @@ impl Machine<'_, '_> {
         let frame = &object.stack[index];
         let tree = frame.tree_id();
         let Tree::Behavior(_, behavior) = self.program.tree(self.owner(frame)?, tree) else {
-            return Err(Trap::MissingTree { id: tree });
+            return Err(Trap::missing_tree(tree));
         };
         let opcode = behavior
             .instructions
             .get(usize::from(frame.node))
-            .ok_or_else(|| Trap::Invalid("a waiting frame is outside its tree".into()))?
+            .ok_or_else(|| Trap::invalid("a waiting frame is outside its tree".into()))?
             .opcode
             & 0x7fff;
         if opcode == 0 || opcode == 17 {
@@ -51,11 +51,11 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get_mut(&target)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             *object.stack[index]
                 .parameters
                 .first_mut()
-                .ok_or_else(|| Trap::Invalid("a waiting frame has no parameter".into()))? = 0;
+                .ok_or_else(|| Trap::invalid("a waiting frame has no parameter".into()))? = 0;
             if opcode == 0 {
                 object.set_countdown(0);
             }

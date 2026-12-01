@@ -17,7 +17,7 @@ fn apply(lhs: i16, operator: u8, rhs: i16) -> (bool, i16) {
     (result, fx.lamp().temps[0])
 }
 
-fn fails(lhs: i16, operator: u8, rhs: i16) -> Trap {
+fn fails(lhs: i16, operator: u8, rhs: i16) -> sims_vm::TrapKind {
     let mut fx = Fixture::new();
     fx.lamp_mut().temps[0] = lhs;
     trap(fx.expression(TEMPS, 0, operator, LITERAL, rhs))
@@ -126,7 +126,10 @@ fn square_root() {
     assert_eq!(apply(0, 20, 15), (true, 3));
     assert_eq!(apply(0, 20, 16), (true, 4));
     assert_eq!(apply(0, 20, 32767), (true, 181));
-    assert!(matches!(fails(0, 20, -1), Trap::Unsupported(_)));
+    assert!(matches!(
+        fails(0, 20, -1),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
 }
 
 #[test]
@@ -202,8 +205,8 @@ fn integer_only_operators_reject_motives() {
     assert_eq!(motive(1.0, 9, 17).unwrap_err().code(), Some(0x0d));
     for operator in [11, 17] {
         assert!(matches!(
-            motive(1.0, operator, 1),
-            Err(Trap::Unsupported(_))
+            motive(1.0, operator, 1).map_err(|t| t.into_kind()),
+            Err(sims_vm::TrapKind::Unsupported(_))
         ));
     }
 }

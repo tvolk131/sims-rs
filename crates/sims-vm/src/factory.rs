@@ -174,7 +174,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: 0,
                 at: None,
-                trap: Trap::Unsupported(format!(
+                trap: Trap::unsupported(format!(
                     "creating an object of type 0x{guid:08X} inside {MAX_CREATION_DEPTH} \
                      nested creations (each a new object's Init or first turn making the \
                      next); the original's limit is not modeled"
@@ -196,7 +196,7 @@ impl Interpreter<'_> {
         let inner = self.creating(guid)?;
         let id = (1..=i16::MAX as u16)
             .find(|id| !world.objects.contains_key(id))
-            .ok_or_else(|| fail(0, Trap::Unsupported("no unused object ID".into())))?;
+            .ok_or_else(|| fail(0, Trap::unsupported("no unused object ID".into())))?;
         let mut machine = self.machine(world, id, 0, false);
         let words = machine
             .construct(guid, false)
@@ -307,39 +307,39 @@ impl<'a> Machine<'a, '_> {
         let definition = self.definition(guid)?;
         let words = self.definition_words(guid)?;
         if person && words[word::TYPE] != 2 {
-            return Err(Trap::Invalid(format!(
+            return Err(Trap::invalid(format!(
                 "0x{guid:08X} is not a person type (type {})",
                 words[word::TYPE]
             )));
         }
         if tile_cursor {
             if words[word::TYPE] != 9 {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "0x{guid:08X} is not a tile cursor type (type {})",
                     words[word::TYPE]
                 )));
             }
         } else if tile.is_some() {
             if words[word::GROUP] == 0 || words[word::SUB_INDEX] == -1 {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "0x{guid:08X} is not a tile of a multi-tile object"
                 )));
             }
             if words[word::TYPE] == 8 {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "a multi-tile object of type 8 (0x{guid:08X}): the group's cursor \
                      constructor (0x463050, from 0x44099b) is not ported"
                 )));
             }
         } else {
             if !person && matches!(words[word::TYPE], 2 | 8 | 9) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "the factory for object type {} is not ported",
                     words[word::TYPE]
                 )));
             }
             if words[word::GROUP] != 0 {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "0x{guid:08X} belongs to a multi-tile group, whose tiles are made only \
                      through the group's factory (0x440b63)"
                 )));
@@ -349,7 +349,7 @@ impl<'a> Machine<'a, '_> {
         // read as a signed word, and never fewer than 8 (0x43189d).
         let attributes = usize::try_from(words[word::ATTRIBUTES]).unwrap_or(0).max(8);
         let sprites = usize::try_from(words[word::DYNAMIC_SPRITES]).map_err(|_| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "negative dynamic sprite count {}",
                 words[word::DYNAMIC_SPRITES]
             ))
@@ -369,7 +369,7 @@ impl<'a> Machine<'a, '_> {
             // The date stamp: year, month, day, then hour and minute.
             let globals = &self.world.globals;
             if globals.len() < 9 {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "the lot has {} globals; the factory reads its clock from them",
                     globals.len()
                 )));
@@ -428,7 +428,7 @@ impl<'a> Machine<'a, '_> {
             Some(
                 (1..=i16::MAX as u16)
                     .find(|id| !self.world.types.contains_key(id))
-                    .ok_or_else(|| Trap::Unsupported("no unused type ID".into()))?,
+                    .ok_or_else(|| Trap::unsupported("no unused type ID".into()))?,
             )
         };
         if !person && words[word::GRAPHICS] & 1 != 0 {
@@ -454,7 +454,7 @@ impl<'a> Machine<'a, '_> {
                 last = next;
                 steps += 1;
                 if steps > self.world.objects.len() {
-                    return Err(Trap::Invalid("the tiles of a group form a loop".into()));
+                    return Err(Trap::invalid("the tiles of a group form a loop".into()));
                 }
             }
             self.world.next_parts.insert(last, id);
@@ -531,7 +531,7 @@ impl<'a> Machine<'a, '_> {
         let definition = self.definition(self.me()?.guid)?;
         let main = self.program.callback(definition, Callback::Main);
         if main == 0 {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "an object whose definition names no Main tree".into(),
             ));
         }
@@ -590,7 +590,7 @@ impl<'a> Machine<'a, '_> {
         let table = self
             .program
             .interactions(definition.resource, definition.chunk)
-            .map_err(Trap::Unsupported)?;
+            .map_err(Trap::unsupported)?;
         Ok(table.is_some_and(|table| {
             table
                 .interactions
@@ -612,7 +612,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let words = self.definition_words(object.guid)?;
         if words[word::GROUP] != 0 && words[word::TARGET] > 0 && object.multipart.is_some() {
             for part in self.interpreter().parts(self.world, id)? {

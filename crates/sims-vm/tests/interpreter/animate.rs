@@ -8,7 +8,7 @@ use sims_core::F32;
 use sims_formats::saved_objects::Accessory;
 use sims_sim::animator::{Base, LOADED, Layer, UNSET};
 use sims_sim::motives::{Curve, Rates, Tuning};
-use sims_vm::{Interpreter, Status, Trap};
+use sims_vm::{Interpreter, Status};
 
 /// The clip every test plays: 100 ms over 4 frames, one motion, no
 /// events.
@@ -86,8 +86,8 @@ fn turn(fx: &mut Fixture) -> Result<Status, sims_vm::Fault> {
 
 fn unsupported(result: Result<Status, sims_vm::Fault>) -> String {
     match result {
-        Err(fault) => match fault.trap {
-            Trap::Unsupported(message) => message,
+        Err(fault) => match fault.trap.into_kind() {
+            sims_vm::TrapKind::Unsupported(message) => message,
             other => panic!("{other:?}"),
         },
         Ok(status) => panic!("{status:?}"),
@@ -2162,8 +2162,8 @@ fn a_draw_reads_the_appearance_and_clears_the_body_word() {
 
 #[test]
 fn what_a_draw_does_not_port_fails_loudly() {
-    let failed = |fx: &mut Fixture| match draw(fx).unwrap_err().trap {
-        Trap::Unsupported(message) => message,
+    let failed = |fx: &mut Fixture| match draw(fx).unwrap_err().trap.into_kind() {
+        sims_vm::TrapKind::Unsupported(message) => message,
         other => panic!("{other:?}"),
     };
     // The skin waits for its update on a later draw (when byte +0xd9 is not

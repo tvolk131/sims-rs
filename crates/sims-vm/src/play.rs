@@ -39,7 +39,7 @@
 //!
 //! **Approximations**, play mode only (`docs/decisions/`):
 //!
-//! - An unported primitive or service ([`crate::Trap::Unsupported`]) is
+//! - An unported primitive or service ([`crate::TrapKind::Unsupported`]) is
 //!   handled like a SimAntics error, as is a thread that returns from its
 //!   outermost frame (0x3e9) or runs past the instruction budget (0x44d).
 //! - A fault in the rest of the tick (a person's animator, motives or

@@ -110,7 +110,7 @@ pub use coop::{
 pub use dialog_non_modal::{NonModalAnswerError, NonModalDialog};
 pub use error::Error;
 pub use factory::{MAX_CREATION_DEPTH, TURN_BUDGET};
-pub use fault::{Fault, Location, Trap};
+pub use fault::{Fault, Location, Trap, TrapKind};
 pub use frame::PanelMode;
 pub use interpreter::{Asked, Interpreter, MAX_STACK, Status, Stream};
 pub use lifecycle::VmInstallCache;

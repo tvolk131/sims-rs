@@ -5,16 +5,24 @@
 //! Results are rounded to 32 bits only when stored back to memory. Two types
 //! model that split:
 //!
-//! - [`F32`] is the stored form. It is plain bits with NaNs normalized, so it
-//!   compares, hashes and serializes identically on every machine.
+//! - [`F32`] is the stored 32-bit form: plain bits with NaNs normalized, so it
+//!   compares, hashes and serializes identically on every machine. It also
+//!   provides IEEE-754 single-precision arithmetic (`+`, `-`, `*`, `/`, unary
+//!   `-`, [`F32::abs`], [`F32::sqrt`], [`F32::to_i32_truncate`]) that rounds to
+//!   24-bit significand precision after every operation, using hardware `f32`
+//!   instructions with exact NaN canonicalization and [`Ext`] fallback on
+//!   subnormals so every result is bit-exact with `(a.ext() <op> b.ext()).to_f32()`.
 //! - [`Ext`] is an FPU register: a 64-bit significand with round-to-nearest-
 //!   even after every operation, implemented with integer arithmetic only.
 //!
-//! Arithmetic happens on [`Ext`], and conversion back to [`F32`] is explicit
-//! with [`Ext::to_f32`], so every store (and its rounding) is visible in the
-//! code. Whether a particular original routine kept a value in a register or
-//! stored it in between is something the reference oracle decides; this module
-//! is the single place where that behavior is defined.
+//! Use [`F32`] operators when the original routine runs under single-precision
+//! FPU control (rounding after every operation and every operand fits in
+//! 32-bit float); retain [`Ext`] whenever intermediate values stay in 80-bit
+//! FPU registers across multiple operations or exceed 24-bit exact integer
+//! precision, converting back explicitly with [`Ext::to_f32`] or
+//! [`Ext::single`]. Whether a particular original routine kept a value in a
+//! register or rounded it in between is something the reference oracle decides;
+//! this module is the single place where that behavior is defined.
 //!
 //! Exceptions are masked, as in a default Windows process: invalid operations
 //! give NaN, division by zero gives infinity, and overflow gives infinity.
@@ -80,6 +88,135 @@ impl F32 {
     #[inline]
     pub const fn is_nan(self) -> bool {
         self.0 == CANONICAL_NAN_BITS
+    }
+
+    #[inline]
+    const fn is_subnormal(self) -> bool {
+        (self.0 & 0x7f80_0000) == 0 && (self.0 & 0x007f_ffff) != 0
+    }
+
+    /// Exact conversion from an `i32` when `|value| <= 2^24` (lossless in a
+    /// 24-bit significand); returns `None` when `Ext::from_i32` would keep
+    /// more than 24 significant bits.
+    #[inline]
+    pub const fn try_from_i32(value: i32) -> Option<Self> {
+        if value.unsigned_abs() <= (1 << 24) {
+            Some(Self::from_bits((value as f32).to_bits()))
+        } else {
+            None
+        }
+    }
+
+    /// Absolute value matching `self.ext().abs().to_f32()` (NaN stays canonical).
+    #[inline]
+    pub const fn abs(self) -> Self {
+        if self.is_nan() {
+            Self(CANONICAL_NAN_BITS)
+        } else {
+            Self(self.0 & 0x7fff_ffff)
+        }
+    }
+
+    /// Hardware single-precision square root, bit-exact with
+    /// `self.ext().sqrt().to_f32()`.
+    #[inline]
+    pub fn sqrt(self) -> Self {
+        if self.is_subnormal() {
+            return self.ext().sqrt().to_f32();
+        }
+        let res = Self::from_f32(self.to_f32().sqrt());
+        if res.is_subnormal() {
+            return self.ext().sqrt().to_f32();
+        }
+        res
+    }
+
+    /// Truncates toward zero like [`Ext::to_i32_truncate`] (MSVC `__ftol`).
+    #[inline]
+    pub fn to_i32_truncate(self) -> i32 {
+        let f = self.to_f32();
+        if (-2_147_483_648.0..2_147_483_648.0).contains(&f) {
+            f as i32
+        } else {
+            self.ext().to_i32_truncate()
+        }
+    }
+}
+
+impl Neg for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn neg(self) -> Self {
+        if self.is_nan() {
+            Self(CANONICAL_NAN_BITS)
+        } else {
+            Self(self.0 ^ 0x8000_0000)
+        }
+    }
+}
+
+impl Add for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn add(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() + other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() + other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() + other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Sub for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn sub(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() - other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() - other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() - other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Mul for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn mul(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() * other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() * other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() * other.ext()).to_f32();
+        }
+        res
+    }
+}
+
+impl Div for F32 {
+    type Output = Self;
+
+    #[inline]
+    fn div(self, other: Self) -> Self {
+        if self.is_subnormal() || other.is_subnormal() {
+            return (self.ext() / other.ext()).to_f32();
+        }
+        let res = Self::from_f32(self.to_f32() / other.to_f32());
+        if res.is_subnormal() {
+            return (self.ext() / other.ext()).to_f32();
+        }
+        res
     }
 }
 

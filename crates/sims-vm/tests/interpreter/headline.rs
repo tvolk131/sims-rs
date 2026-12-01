@@ -6,7 +6,7 @@ use crate::support::*;
 use sims_formats::execution::Slot;
 use sims_sim::Headline;
 use sims_sim::neighbors::{Neighbor, Neighbors};
-use sims_vm::{Status, Trap};
+use sims_vm::Status;
 use std::collections::BTreeMap;
 
 const HEADLINE: u16 = 41;
@@ -219,7 +219,7 @@ fn what_is_not_ported_fails() {
     let mut fx = Fixture::new();
     let fault = run(&mut fx, SIM, 0, headline(false, 10)).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("Sprites.iff")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("Sprites.iff")),
         "{fault}"
     );
     // Clearing needs no sprite.
@@ -229,7 +229,7 @@ fn what_is_not_ported_fails() {
     fx.sim_mut().temps[0] = -600;
     let fault = run(&mut fx, SIM, 0, icon(false, 5, 0, 10, 0x1000)).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("0x4c8deb")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("0x4c8deb")),
         "{fault}"
     );
 }
@@ -365,7 +365,7 @@ fn a_catalog_picture_of_a_local_left_half_a_pointer_fails_loudly() {
     operands[0] = 3 << 1;
     let fault = run(&mut fx, SIM, 0, operands).unwrap_err();
     assert!(
-        matches!(&fault.trap, Trap::Unsupported(m) if m.contains("half of a pointer")),
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains("half of a pointer")),
         "{fault}"
     );
     assert!(fx.world.headlines.is_empty());

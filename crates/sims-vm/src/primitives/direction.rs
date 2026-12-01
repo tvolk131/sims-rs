@@ -72,13 +72,13 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
                 .map(|o| [o.position[1], o.position[0]])
-                .ok_or(Trap::native(code, "Get Direction To object is missing"))
+                .ok_or_else(|| Trap::native(code, "Get Direction To object is missing"))
         };
         let from = position(from, 0x17)?;
         let to = position(self.frame()?.stack_object, 0x15)?;
         let value = (direction(from, to) as i16).wrapping_add(8) % 8;
         if !writable || matches!(destination, Cell::Motive(..)) {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Get Direction To into a destination with no word behind it, which the \
                  original writes through a null pointer (0x4520c9)"
                     .into(),

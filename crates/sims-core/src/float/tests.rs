@@ -357,3 +357,124 @@ fn floor_matches_f64_floor() {
     assert_eq!(floor(0x8000_0000), 0x8000_0000);
     assert_eq!(floor(0x4000_0000), 0x4000_0000);
 }
+
+#[test]
+fn f32_hardware_ops_match_ext_single_bit_for_bit() {
+    let edges: &[u32] = &[
+        0x0000_0000, // +0.0
+        0x8000_0000, // -0.0
+        0x0000_0001, // smallest +subnormal
+        0x8000_0001, // smallest -subnormal
+        0x0040_0000, // mid +subnormal
+        0x007f_ffff, // largest +subnormal
+        0x807f_ffff, // largest -subnormal
+        0x0080_0000, // smallest +normal
+        0x8080_0000, // smallest -normal
+        0x0080_0001, // smallest +normal + 1 ulp
+        0x3400_0000, // 2^-23 (ulp at 1.0)
+        0x3380_0000, // 2^-24 (half-ulp midpoint at 1.0)
+        0x3300_0000, // 2^-25
+        0x3f7f_ffff, // 1.0 - 0.5 ulp
+        0x3f80_0000, // 1.0
+        0x3f80_0001, // 1.0 + 1 ulp (odd)
+        0x3f80_0002, // 1.0 + 2 ulp (even)
+        0xbf80_0000, // -1.0
+        0x4000_0000, // 2.0
+        0x4040_0000, // 3.0
+        0x4b00_0000, // 2^23
+        0x4b80_0000, // 2^24
+        0x4f00_0000, // 2^31
+        0xcf00_0000, // -2^31
+        0x5f00_0000, // 2^63
+        0xdf00_0000, // -2^63
+        0x7f7f_fffe, // f32::MAX - 1 ulp
+        0x7f7f_ffff, // f32::MAX
+        0xff7f_ffff, // -f32::MAX
+        0x7f80_0000, // +inf
+        0xff80_0000, // -inf
+        0x7f80_0001, // +sNaN
+        0x7fc0_0000, // +qNaN
+        0x7fff_ffff, // +qNaN payload
+        0xff80_0001, // -sNaN
+        0xffc0_0000, // canonical NaN
+    ];
+
+    let check_unary = |bits: u32| {
+        let a = F32::from_bits(bits);
+        assert_eq!(
+            (-a).to_bits(),
+            (-a.ext()).to_f32().to_bits(),
+            "neg({bits:#010x})"
+        );
+        assert_eq!(
+            a.abs().to_bits(),
+            a.ext().abs().to_f32().to_bits(),
+            "abs({bits:#010x})"
+        );
+        assert_eq!(
+            a.sqrt().to_bits(),
+            a.ext().sqrt().to_f32().to_bits(),
+            "sqrt({bits:#010x})"
+        );
+        assert_eq!(
+            a.to_i32_truncate(),
+            a.ext().to_i32_truncate(),
+            "to_i32_truncate({bits:#010x})"
+        );
+    };
+
+    let check_binary = |ab: u32, bb: u32| {
+        let a = F32::from_bits(ab);
+        let b = F32::from_bits(bb);
+        assert_eq!(
+            (a + b).to_bits(),
+            (a.ext() + b.ext()).to_f32().to_bits(),
+            "add({ab:#010x}, {bb:#010x})"
+        );
+        assert_eq!(
+            (a - b).to_bits(),
+            (a.ext() - b.ext()).to_f32().to_bits(),
+            "sub({ab:#010x}, {bb:#010x})"
+        );
+        assert_eq!(
+            (a * b).to_bits(),
+            (a.ext() * b.ext()).to_f32().to_bits(),
+            "mul({ab:#010x}, {bb:#010x})"
+        );
+        assert_eq!(
+            (a / b).to_bits(),
+            (a.ext() / b.ext()).to_f32().to_bits(),
+            "div({ab:#010x}, {bb:#010x})"
+        );
+    };
+
+    // Exhaustive cross-product over all edge cases (signed zeros, subnormals,
+    // tie-to-even midpoints, overflow/underflow boundaries, infinities, sNaN/qNaN).
+    for &ab in edges {
+        check_unary(ab);
+        for &bb in edges {
+            check_binary(ab, bb);
+        }
+    }
+
+    // Randomized property check across 100,000 arbitrary & crafted bit patterns.
+    let mut rng = Inputs(0xf320_a11c);
+    for _ in 0..100_000 {
+        let ab = rng.f32_bits();
+        let bb = rng.f32_bits();
+        check_unary(ab);
+        check_binary(ab, bb);
+    }
+
+    // Verify `try_from_i32` boundary.
+    for v in [0, 1, -1, 1 << 24, -(1 << 24)] {
+        assert_eq!(
+            F32::try_from_i32(v).unwrap().ext(),
+            Ext::from_i32(v),
+            "try_from_i32({v})"
+        );
+    }
+    assert!(F32::try_from_i32((1 << 24) + 1).is_none());
+    assert!(F32::try_from_i32(-(1 << 24) - 1).is_none());
+    assert!(F32::try_from_i32(i32::MIN).is_none());
+}

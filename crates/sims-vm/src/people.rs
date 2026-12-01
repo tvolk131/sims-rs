@@ -83,10 +83,10 @@ pub(crate) fn save_to_record(world: &mut World, id: u16) -> Result<(), Trap> {
     let person = world
         .objects
         .get(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .person
         .as_ref()
-        .ok_or(Trap::native(0x1c, "object is not a person"))?;
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
     let fields = persistent_fields(SAVED_REVISION);
     let mut values = Vec::with_capacity(fields.len());
     for &word in &fields {
@@ -94,7 +94,7 @@ pub(crate) fn save_to_record(world: &mut World, id: u16) -> Result<(), Trap> {
             *person
                 .data
                 .get(word)
-                .ok_or_else(|| Trap::Invalid(format!("the person has no data word {word}")))?,
+                .ok_or_else(|| Trap::invalid(format!("the person has no data word {word}")))?,
         );
     }
     let neighbor = person.data[field::NEIGHBOR];
@@ -104,7 +104,7 @@ pub(crate) fn save_to_record(world: &mut World, id: u16) -> Result<(), Trap> {
     record.revision = SAVED_REVISION;
     for (&word, value) in fields.iter().zip(values) {
         *record.data.get_mut(word).ok_or_else(|| {
-            Trap::Invalid(format!(
+            Trap::invalid(format!(
                 "neighborhood record {} has no person data word {word}",
                 record.id
             ))
@@ -129,7 +129,7 @@ fn age(text: &str) -> Result<i16, Trap> {
             .and_then(|v| v.checked_add(i64::from(digit - b'0')))
             .filter(|v| *v <= i64::from(i32::MAX))
             .ok_or_else(|| {
-                Trap::Unsupported("a body string's age overflows 32 bits; unverified".into())
+                Trap::unsupported("a body string's age overflows 32 bits; unverified".into())
             })?;
     }
     Ok(if negative { -value } else { value } as i32 as i16)
@@ -144,7 +144,7 @@ fn age(text: &str) -> Result<i16, Trap> {
 /// Names are compared without regard to case.
 pub fn reload_profile(data: &mut [i16], profile: &Profile) -> Result<(), Trap> {
     if data.len() <= field::GENDER {
-        return Err(Trap::Invalid(format!(
+        return Err(Trap::invalid(format!(
             "a person with {} data words",
             data.len()
         )));
@@ -195,7 +195,7 @@ pub(crate) fn profile<'p>(
     let made = world.characters.made.get(&guid);
     let template = made.map_or(guid, |made| made.template);
     let profile = people.profiles.get(&template).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "no profile was supplied for the person type 0x{guid:08X}"
         ))
     })?;
@@ -238,7 +238,7 @@ pub(crate) fn skeleton<'p>(
             || people.indexed_skeletons.contains_key(name)
         {
             return lookup_loaded_skeleton_by_name(people, world, name).ok_or_else(|| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "no person type's skeleton is named {name:?}, which the person type \
                      0x{guid:08X} names"
                 ))
@@ -248,14 +248,14 @@ pub(crate) fn skeleton<'p>(
             return Ok(skeleton);
         }
         return lookup_loaded_skeleton_by_name(people, world, name).ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "no person type's skeleton is named {name:?}, which the person type \
                  0x{guid:08X} names"
             ))
         });
     }
     people.skeletons.get(&template).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "no skeleton was supplied for the person type 0x{guid:08X}"
         ))
     })
@@ -378,11 +378,11 @@ fn resolve_skeleton_by_name_into<'p>(
                 .get(loc)
                 .and_then(|(items, _)| items.iter().find(|s| s.name == name))
                 .ok_or_else(|| {
-                    Trap::Unsupported(format!(
+                    Trap::unsupported(format!(
                         "0x5a03c0: loaded catalog {loc} does not define skeleton {name:?}"
                     ))
                 }),
-            None => Err(Trap::Unsupported(format!(
+            None => Err(Trap::unsupported(format!(
                 "0x5a389b: earlier lazy lookup for skeleton {name:?} failed"
             ))),
         };
@@ -393,11 +393,11 @@ fn resolve_skeleton_by_name_into<'p>(
             Err(reason) => {
                 // 0x5a389b: mark failed so later catalog loads cannot overwrite it.
                 reg.loaded_skeletons.insert(name.to_owned(), None);
-                return Err(Trap::Unsupported(reason.clone()));
+                return Err(Trap::unsupported(reason.clone()));
             }
         };
         let (_, decode_error) = people.indexed_catalogs.get(loc).ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "0x5a3810: indexed catalog {loc} for skeleton {name:?} is unavailable"
             ))
         })?;
@@ -420,14 +420,14 @@ fn resolve_skeleton_by_name_into<'p>(
         } else {
             format!("0x5a03c0: {loc} does not define skeleton {name:?}")
         };
-        return Err(Trap::Unsupported(reason));
+        return Err(Trap::unsupported(reason));
     }
     people
         .skeletons
         .values()
         .find(|s| s.name == name)
         .ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "no person type's skeleton is named {name:?}, which the person type \
                  0x{guid:08X} names"
             ))
@@ -479,7 +479,7 @@ pub(crate) fn resolve_skeleton_for_saved<'p>(
         return resolve_skeleton_by_name_into(people, guid, name, reg);
     }
     people.skeletons.get(&guid).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "no skeleton was supplied for the person type 0x{guid:08X}"
         ))
     })
@@ -519,7 +519,7 @@ pub(crate) fn resolve_skeleton<'p>(
         return resolve_skeleton_by_name(people, world, guid, &name);
     }
     people.skeletons.get(&template).ok_or_else(|| {
-        Trap::Unsupported(format!(
+        Trap::unsupported(format!(
             "no skeleton was supplied for the person type 0x{guid:08X}"
         ))
     })
@@ -730,7 +730,7 @@ pub(crate) fn read_appearance_if_stale(
     let guid = world
         .objects
         .get(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .guid;
     // Looked up before mutating so a missing object, non-person, or missing
     // profile still fails cleanly.
@@ -782,7 +782,7 @@ pub(crate) fn read_appearance_if_stale(
         .objects
         .get_mut(&id)
         .and_then(|object| object.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?;
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
     reload_profile(&mut person.data, &profile)?;
     // 5. 0x588cea -> 0x588d11: clear all accessories.
     person.accessories.clear();
@@ -882,20 +882,20 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let guid = object.guid;
         let person = object
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let record = world.neighbors.first_of(guid).ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "the person type 0x{guid:08X} has no neighborhood record; making one \
                  (0x4257a5) is not ported"
             ))
         })?;
         if record.revision < 0 {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "neighborhood record {} has revision {}; which fields it keeps is unknown",
                 record.id, record.revision
             )));
@@ -904,10 +904,10 @@ impl Interpreter<'_> {
         let mut values = Vec::with_capacity(fields.len());
         for &word in &fields {
             if word >= person.data.len() {
-                return Err(Trap::Invalid(format!("the person has no data word {word}")));
+                return Err(Trap::invalid(format!("the person has no data word {word}")));
             }
             values.push(*record.data.get(word).ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "neighborhood record {} has no person data word {word}",
                     record.id
                 ))
@@ -1059,10 +1059,8 @@ impl Interpreter<'_> {
             };
             match outer.reset_person_letting_go(world, id, id) {
                 Ok(()) => return Ok(()),
-                Err(Fault {
-                    trap: Trap::Unsupported(_),
-                    ..
-                }) => {}
+                Err(ref err)
+                    if matches!(err.trap.kind(), crate::fault::TrapKind::Unsupported(_)) => {}
                 Err(err) => return Err(err),
             }
         }
@@ -1196,7 +1194,7 @@ impl Interpreter<'_> {
                 .ok()
                 .filter(|t| *t > 0 && world.objects.contains_key(t))
                 .ok_or_else(|| {
-                    fail(Trap::Invalid(format!(
+                    fail(Trap::invalid(format!(
                         "the object {} person {id} uses is gone",
                         last.target
                     )))
@@ -1207,7 +1205,7 @@ impl Interpreter<'_> {
             }
             if reset_used {
                 if !world.objects.contains_key(&target) {
-                    return Err(fail(Trap::Unsupported(format!(
+                    return Err(fail(Trap::unsupported(format!(
                         "person {id}'s reset: object {target}, which it used, went as its \
                          frames were popped; the original resets it through a stale pointer \
                          (0x45e86e)"
@@ -1223,7 +1221,7 @@ impl Interpreter<'_> {
                 }
             }
             if uses(world)?.0 >= count {
-                return Err(fail(Trap::Unsupported(format!(
+                return Err(fail(Trap::unsupported(format!(
                     "person {id}'s reset: ending its use of object {target} left as many uses, \
                      which the original repeats forever (0x45e814)"
                 ))));
@@ -1245,7 +1243,7 @@ impl Interpreter<'_> {
             trap,
         };
         let unsupported = |what: &str| {
-            fail(Trap::Unsupported(format!(
+            fail(Trap::unsupported(format!(
                 "resetting a person {what} is not ported"
             )))
         };
@@ -1259,7 +1257,7 @@ impl Interpreter<'_> {
             .as_ref()
             .ok_or_else(|| fail(Trap::native(0x1c, "object is not a person")))?;
         if !person.object_uses.is_empty() {
-            return Err(fail(Trap::Invalid(
+            return Err(fail(Trap::invalid(
                 "a person still uses an object after its uses were released".into(),
             )));
         }
@@ -1268,7 +1266,7 @@ impl Interpreter<'_> {
         }
         let profile = profile(people, world, guid).map_err(fail)?;
         if capture(world, id).map_err(fail)?.container.is_some() {
-            return Err(fail(Trap::Unsupported(
+            return Err(fail(Trap::unsupported(
                 "resetting a person inside an object (0x45e8dd: take-off, place test and \
                  searches, with an animator refresh (0x58da12) that can stay pending \
                  beyond the scheduler pass), which is not ported"
@@ -1277,7 +1275,7 @@ impl Interpreter<'_> {
         }
         // 0x45e95d to 0x45e971: the deletion mark skips the lot bounds test.
         if !deleting && !stands_on_lot(world, id).map_err(fail)? {
-            return Err(fail(Trap::Unsupported(
+            return Err(fail(Trap::unsupported(
                 "resetting a person off the lot (0x45e977: take-off, place test, searches \
                  and put, with an animator refresh (0x58da12) that can stay pending \
                  beyond the scheduler pass), which is not ported"
@@ -1294,7 +1292,7 @@ impl Interpreter<'_> {
         // ([`sims_sim::animator::LOADED`]); one that has is reset.
         world
             .reset_animator(id)
-            .map_err(|e| fail(Trap::Unsupported(e)))?;
+            .map_err(|e| fail(Trap::unsupported(e)))?;
         let person = world
             .objects
             .get_mut(&id)
@@ -1314,7 +1312,7 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get_mut(&id)
-            .ok_or_else(|| fail(Trap::Invalid("the person's Reset deleted it".into())))?;
+            .ok_or_else(|| fail(Trap::invalid("the person's Reset deleted it".into())))?;
         object.data[34] = 0;
         object.data[9] = 0;
         let last_result = object.last_result;

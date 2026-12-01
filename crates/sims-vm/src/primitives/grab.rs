@@ -55,7 +55,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&me)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let position = [p0, p1];
         let interpreter = self.interpreter();

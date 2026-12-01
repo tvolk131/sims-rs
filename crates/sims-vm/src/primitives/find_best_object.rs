@@ -160,7 +160,7 @@ impl Machine<'_, '_> {
         let flags = operands[6];
         let origin = if flags & 8 != 0 {
             let scope = u8::try_from(word(operands, 4)).map_err(|_| {
-                Trap::Unsupported(format!(
+                Trap::unsupported(format!(
                     "Find Best Object for Function scope {}",
                     word(operands, 4)
                 ))
@@ -169,10 +169,9 @@ impl Machine<'_, '_> {
             u16::try_from(id)
                 .ok()
                 .filter(|id| self.world.objects.contains_key(id))
-                .ok_or(Trap::native(
-                    0x17,
-                    "Find Best Object for Function object is missing",
-                ))?
+                .ok_or_else(|| {
+                    Trap::native(0x17, "Find Best Object for Function object is missing")
+                })?
         } else {
             self.me
         };
@@ -238,7 +237,7 @@ impl Machine<'_, '_> {
                     if entry.condition != 0 {
                         let passed = self.check(id, definition.resource, entry.condition)?;
                         if self.world.order != order {
-                            return Err(Trap::Unsupported(
+                            return Err(Trap::unsupported(
                                 "a check tree changed the object list Find Best Object for \
                                  Function walks"
                                     .into(),
@@ -255,7 +254,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&origin)
-                .ok_or(Trap::native(10, "missing object"))?
+                .ok_or_else(|| Trap::native(10, "missing object"))?
                 .position;
             let to = &self.world.objects[&id];
             let zero = self.definition_words(to.guid)?[OBJECT_TYPE] == NO_DISTANCE_TYPE;
@@ -295,7 +294,7 @@ impl Machine<'_, '_> {
         };
         let value =
             person.data.get(PERSON_WORD_65).copied().ok_or_else(|| {
-                Trap::Invalid(format!("person has no data word {PERSON_WORD_65}"))
+                Trap::invalid(format!("person has no data word {PERSON_WORD_65}"))
             })?;
         Ok(value <= 1)
     }
@@ -305,7 +304,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .data
             .get_mut(data::SCORE)
-            .ok_or_else(|| Trap::Invalid(format!("object has no data word {}", data::SCORE)))? =
+            .ok_or_else(|| Trap::invalid(format!("object has no data word {}", data::SCORE)))? =
             score;
         Ok(())
     }
@@ -321,7 +320,7 @@ impl Machine<'_, '_> {
                 return Ok(false);
             }
             Tree::Primitive(id) => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "check tree {id:#06x} of object {object}, which names a primitive"
                 )));
             }
@@ -341,11 +340,8 @@ impl Machine<'_, '_> {
                 TURN_BUDGET,
                 false,
             )
-            .map_err(|fault| Trap::CheckTree {
-                routine: Some("Find Best Object for Function"),
-                tree,
-                object,
-                fault: Box::new(fault),
+            .map_err(|fault| {
+                Trap::check_tree(Some("Find Best Object for Function"), tree, object, fault)
             })
     }
 }
@@ -356,9 +352,9 @@ fn object_data(machine: &Machine<'_, '_>, id: u16, index: usize) -> Result<i16, 
         .world
         .objects
         .get(&id)
-        .ok_or_else(|| Trap::Invalid(format!("registered object {id} does not exist")))?
+        .ok_or_else(|| Trap::invalid(format!("registered object {id} does not exist")))?
         .data
         .get(index)
         .copied()
-        .ok_or_else(|| Trap::Invalid(format!("object {id} has no data word {index}")))
+        .ok_or_else(|| Trap::invalid(format!("object {id} has no data word {index}")))
 }

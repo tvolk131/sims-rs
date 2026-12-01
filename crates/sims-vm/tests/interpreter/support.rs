@@ -10,7 +10,7 @@ use sims_formats::behavior::{Behavior, Instruction};
 use sims_formats::execution::ObjectFunction;
 use sims_formats::saved_objects::{Frame, Interaction, Person, Slot};
 use sims_sim::{Object, World};
-use sims_vm::{DEFINITION_WORDS, Fault, Interpreter, Library, Program, Stream, Trap};
+use sims_vm::{DEFINITION_WORDS, Fault, Interpreter, Library, Program, Stream};
 use std::collections::BTreeMap;
 
 pub const GLOBAL: usize = 0;
@@ -491,8 +491,8 @@ impl Fixture {
 }
 
 /// The trap of a failed run.
-pub fn trap(result: Result<bool, Fault>) -> Trap {
-    result.expect_err("expected a fault").trap
+pub fn trap(result: Result<bool, Fault>) -> sims_vm::TrapKind {
+    result.expect_err("expected a fault").trap.into_kind()
 }
 
 /// The native error code of a failed run.

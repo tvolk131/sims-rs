@@ -211,7 +211,7 @@ fn a_miss_with_decode_errors_traps_before_changing_the_list() {
     fx.program.people.suits.remove("hat");
 
     let error = trap(run_change(&mut fx, 2, 2, 0));
-    let sims_vm::Trap::Unsupported(reason) = error else {
+    let sims_vm::TrapKind::Unsupported(reason) = error else {
         panic!("{error}");
     };
     assert!(reason.contains("accessory \"hat\""), "{reason}");

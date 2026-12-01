@@ -319,7 +319,7 @@ fn a_sit_tree_that_cannot_be_pushed_fails_loudly_and_leaves_the_route_as_it_was(
         route_result(&fx, me),
         fx.world.routing.routes[&me].contexts.len()
     );
-    assert!(matches!(trap(result), sims_vm::Trap::Unsupported(m) if m.contains("0x45c4a8")),);
+    assert!(matches!(trap(result), sims_vm::TrapKind::Unsupported(m) if m.contains("0x45c4a8")),);
     let sim = &fx.world.objects[&me];
     assert!(sim.stack.iter().all(|frame| frame.tree != SIT_TREE + 1));
     assert!(sim.stack.iter().all(|frame| frame.primitive_state != 4));
@@ -447,7 +447,7 @@ fn a_feedback_tree_that_cannot_be_pushed_fails_loudly() {
     );
     let fault = trap(go_to(&mut fx, me));
     assert!(
-        matches!(&fault, sims_vm::Trap::Unsupported(m) if m.contains("0x45afb2")),
+        matches!(&fault, sims_vm::TrapKind::Unsupported(m) if m.contains("0x45afb2")),
         "{fault:?}"
     );
     // Nothing was pushed and step 17 was not written: the original
@@ -509,7 +509,9 @@ fn a_pet_looks_for_no_seat() {
         route_result(&fx, me),
         fx.world.routing.routes[&me].contexts.len()
     );
-    assert!(matches!(trap(result), sims_vm::Trap::Unsupported(ref m) if m.contains("0x46de84")),);
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x46de84")),
+    );
     assert!(!sat(&fx));
 }
 

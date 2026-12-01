@@ -59,7 +59,7 @@ impl Machine<'_, '_> {
         let target = frame.stack_object;
         let table = word(operands, 0) as u16;
         if table != TREE_NAMES {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Run Tree By Name from string table {table}"
             )));
         }
@@ -87,12 +87,12 @@ impl Machine<'_, '_> {
         let object = u16::try_from(target)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x15, "Run Tree By Name target is missing"))?;
+            .ok_or_else(|| Trap::native(0x15, "Run Tree By Name target is missing"))?;
         let owner = self.definition(object.guid)?.resource;
         let Some(tree) = self
             .program
             .named_tree(owner, name)
-            .map_err(Trap::Unsupported)?
+            .map_err(Trap::unsupported)?
         else {
             return Ok(Flow::Branch(false));
         };

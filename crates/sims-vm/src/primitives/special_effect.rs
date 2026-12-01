@@ -86,7 +86,7 @@ impl Machine<'_, '_> {
                     .world
                     .globals
                     .get_mut(EFFECT)
-                    .ok_or_else(|| Trap::Invalid("the lot has no globals".into()))? = 1;
+                    .ok_or_else(|| Trap::invalid("the lot has no globals".into()))? = 1;
                 self.frame_mut()?.primitive_state = 1;
                 Ok(Flow::Yield)
             }
@@ -125,7 +125,7 @@ impl Machine<'_, '_> {
                 .globals
                 .get(index)
                 .copied()
-                .ok_or_else(|| Trap::Invalid("the lot has no globals".into()))
+                .ok_or_else(|| Trap::invalid("the lot has no globals".into()))
         };
         let lot = global(LOT)?;
         if lot == 0 || self.program.zoning.get(&lot) == Some(&1) || forced {
@@ -138,7 +138,7 @@ impl Machine<'_, '_> {
             me.data
                 .get(index)
                 .copied()
-                .ok_or_else(|| Trap::Invalid(format!("no person data word {index}")))
+                .ok_or_else(|| Trap::invalid(format!("no person data word {index}")))
         };
         let family = global(FAMILY)?;
         Ok(word(person::FAMILY)? == family || (family == 0 && word(person::DATE)? != 0))

@@ -10,7 +10,7 @@ use sims_vm::play::{Play, Recovery};
 use sims_vm::{
     Answer, Answers, CALL_NEIGHBOR_CANCELLED, Interpreter, Player, ScriptedPlayer, Shown,
     ShownSpecialPanel, SoundEvent, SpecialPanelRequest, SpecialPanelResponse, SpecialPanels,
-    TickError, Trap, Update,
+    TickError, Update,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -811,7 +811,7 @@ fn what_the_day_turn_does_not_port_fails_loudly() {
     let unsupported = |fx: &mut Fixture, what: &str| {
         let result = update(fx, &mut answers(&[]));
         assert!(
-            matches!(&result, Err(TickError::Fault(f)) if matches!(&f.trap, Trap::Unsupported(m) if m.contains(what))),
+            matches!(&result, Err(TickError::Fault(f)) if matches!(f.trap.kind(), sims_vm::TrapKind::Unsupported(m) if m.contains(what))),
             "{result:?}"
         );
     };
@@ -845,8 +845,8 @@ fn a_thread_that_returns_fails_with_error_0x3e9() {
         Err(TickError::Fault(fault)) => {
             assert_eq!(fault.object, LAMP);
             assert!(matches!(
-                fault.trap,
-                sims_vm::Trap::Native { code: 0x3e9, .. }
+                fault.trap.kind(),
+                sims_vm::TrapKind::Native { code: 0x3e9, .. }
             ));
         }
         other => panic!("{other:?}"),
@@ -1242,8 +1242,8 @@ fn play_mode_resets_an_object_after_its_error_and_parks_one_that_repeats_it() {
     };
     assert_eq!((error.object, error.in_thread, error.tick), (LAMP, true, 1));
     assert!(matches!(
-        error.fault.trap,
-        sims_vm::Trap::Native { code: 0x3e9, .. }
+        error.fault.trap.kind(),
+        sims_vm::TrapKind::Native { code: 0x3e9, .. }
     ));
     // The original's handling: the Reset tree ran, and the thread
     // restarted at Main.
@@ -1371,8 +1371,8 @@ fn play_mode_keeps_a_thread_fault_that_a_later_one_follows() {
     };
     assert_eq!((error.object, error.in_thread), (SIM, true));
     assert!(matches!(
-        error.fault.trap,
-        sims_vm::Trap::Native { code: 0x3e9, .. }
+        error.fault.trap.kind(),
+        sims_vm::TrapKind::Native { code: 0x3e9, .. }
     ));
     let then = error.then.as_ref().expect("the later fault is kept");
     assert!(then.to_string().contains("0x4a69aa"), "{then}");
@@ -1624,7 +1624,7 @@ fn special_dialog_wardrobe_kind6_and_charm_kind14() {
         let panels = RefCell::new(SpecialPanels::default());
         let err = update_with_panels(&mut fx, &panels, &mut answers(&[])).unwrap_err();
         assert!(
-            matches!(err, TickError::Fault(f) if matches!(f.trap, Trap::Native { code: 0x1c, .. })),
+            matches!(err, TickError::Fault(f) if matches!(f.trap.kind(), sims_vm::TrapKind::Native { code: 0x1c, .. })),
             "kind {kind} on non-person must throw 0x1c"
         );
     }
@@ -1770,7 +1770,7 @@ fn special_dialog_call_neighbor_kind10_and_pet_picker_kind9() {
     let panels = RefCell::new(SpecialPanels::default());
     let err = update_with_panels(&mut fx, &panels, &mut answers(&[])).unwrap_err();
     assert!(
-        matches!(err, TickError::Fault(f) if matches!(f.trap, Trap::Native { code: 0x1c, .. }))
+        matches!(err, TickError::Fault(f) if matches!(f.trap.kind(), sims_vm::TrapKind::Native { code: 0x1c, .. }))
     );
 }
 
@@ -1941,7 +1941,7 @@ fn special_dialog_reference_book_in_run_tree_by_name_callbacks_and_budget_bounda
     // 2. Instruction-budget boundary: a Spellbook consumes 1 instruction of TICK_BUDGET
     //    (458_605). Run 458_602 instructions before Dialog(12), then 1 instruction + Sleep(1)
     //    (total = 458_605 -> succeeds) vs 2 instructions + Sleep(1) (total = 458_606 ->
-    //    Trap::BudgetExhausted { budget: TICK_BUDGET }).
+    //    sims_vm::TrapKind::BudgetExhausted { budget: TICK_BUDGET }).
     let outer_iters: i16 = 228; // 228 * (1000 * 2 + 3) = 456_684 instructions
     let rem_iters: i16 = 959; // 959 * 2 = 1_918 instructions -> 458_602 before Dialog(12)
     assert_eq!(
@@ -2035,7 +2035,7 @@ fn special_dialog_reference_book_in_run_tree_by_name_callbacks_and_budget_bounda
     let mut player_over = ScriptedPlayer::new(answers(&[]), &[]);
     let err_over = update_with_panels(&mut fx_over, &panels_over, &mut player_over).unwrap_err();
     assert!(
-        matches!(err_over, TickError::Fault(ref f) if matches!(f.trap, Trap::BudgetExhausted { .. })),
+        matches!(err_over, TickError::Fault(ref f) if matches!(f.trap.kind(), sims_vm::TrapKind::BudgetExhausted { .. })),
         "exceeding TICK_BUDGET by 1 instruction past book must trap BudgetExhausted, got {err_over:?}"
     );
 }
@@ -2116,7 +2116,7 @@ fn special_dialog_informs_precheck_kind13_gate_and_pet_picker_speed_hold() {
     let err = update_with_panels(&mut fx, &panels, &mut answers(&[])).unwrap_err();
     assert!(matches!(
         err,
-        TickError::Fault(f) if matches!(f.trap, Trap::Unsupported(_))
+        TickError::Fault(f) if matches!(f.trap.kind(), sims_vm::TrapKind::Unsupported(_))
     ));
     assert_eq!(
         fx.world.dialogs.records[0].status,
@@ -2669,7 +2669,7 @@ fn play_mode_survives_daily_rollover_faults_while_strict_mode_fails() {
     assert!(
         matches!(
             strict_budget_err,
-            TickError::Fault(ref f) if matches!(f.trap, Trap::Unsupported(ref msg) if msg.contains("0x46d417"))
+            TickError::Fault(ref f) if matches!(f.trap.kind(), sims_vm::TrapKind::Unsupported(msg) if msg.contains("0x46d417"))
         ),
         "strict mode must fail on unsaved budget day: {strict_budget_err:?}"
     );
@@ -2678,9 +2678,7 @@ fn play_mode_survives_daily_rollover_faults_while_strict_mode_fails() {
     let ub1 = play_update(&mut played_budget, &mut play_budget);
     assert!(ub1.full);
     assert!(
-        ub1.errors.iter().any(|e| matches!(
-            e.fault.trap,
-            Trap::Unsupported(ref msg) if msg.contains("0x46d417")
+        ub1.errors.iter().any(|e| matches!(e.fault.trap.kind(), sims_vm::TrapKind::Unsupported(msg) if msg.contains("0x46d417")
         ) && e.recovery == Recovery::Reset),
         "expected unsaved budget diagnostic with Recovery::Reset, got {:?}",
         ub1.errors
@@ -2856,7 +2854,7 @@ fn play_mode_forced_removal_preserves_promoted_tile_neighbor_after_move_tree_fau
 
     let mut fx = lot(sleeper());
     // Give LAMP's definition a non-zero inset (word 24 = 4) so `move_tree`
-    // rejects diagonal facing 1 (`Trap::Unsupported`) AFTER `take_off_one` has
+    // rejects diagonal facing 1 (`sims_vm::TrapKind::Unsupported`) AFTER `take_off_one` has
     // already promoted slot-0 neighbor `B` to the grid head of tile (2, 3, 1)!
     fx.program
         .libraries
@@ -3136,11 +3134,9 @@ fn play_mode_cyclic_adjacent_tile_does_not_hang_dynamic_group_removal() {
     assert!(u1.full);
     assert_eq!(u1.removed, vec![LAMP]);
     assert!(
-        u1.errors.iter().any(|e| matches!(
-            e.fault.trap,
-            Trap::Invalid(ref msg) if msg.contains("loop")
+        u1.errors.iter().any(|e| matches!(e.fault.trap.kind(), sims_vm::TrapKind::Invalid(msg) if msg.contains("loop")
         ) && e.recovery == Recovery::Reset),
-        "expected cycle Trap::Invalid with Recovery::Reset, got {:?}",
+        "expected cycle sims_vm::TrapKind::Invalid with Recovery::Reset, got {:?}",
         u1.errors
     );
     assert!(!fx.world.objects.contains_key(&LAMP));

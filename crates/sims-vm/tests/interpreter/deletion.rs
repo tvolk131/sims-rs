@@ -6,7 +6,7 @@ use crate::support::*;
 use sims_formats::execution::ObjectFunction;
 use sims_formats::saved_objects::{Relationship, Slot};
 use sims_sim::neighbors::{Neighbor, Row};
-use sims_vm::{Interpreter, SoundEvent, Trap};
+use sims_vm::{Interpreter, SoundEvent};
 use std::cell::RefCell;
 
 /// The widget's Reset tree.
@@ -226,7 +226,10 @@ fn a_reset_without_a_tree_is_only_ported_for_a_deletion() {
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
     let fault = interpreter.reset(&mut world, 1, false).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
     assert_eq!(world.encode(), fx.world.encode());
     // While deleting, the object leaves the lot and keeps its thread.
     let depth = world.objects[&1].stack.len();
@@ -301,7 +304,10 @@ fn deletions_that_need_more_of_the_lot_fail_loudly() {
         let interpreter = fx.interpreter();
         let mut world = fx.world.clone();
         let fault = interpreter.remove_now(&mut world, 1).unwrap_err();
-        assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+        assert!(
+            matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+            "{fault}"
+        );
         assert_eq!(fault.object, 1);
         assert_eq!(world.encode(), before.encode(), "nothing ran");
     };
@@ -324,7 +330,10 @@ fn deletions_that_need_more_of_the_lot_fail_loudly() {
     let interpreter = fx.interpreter();
     let mut world = fx.world.clone();
     let fault = interpreter.delete(&mut world, 9).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
 }
 
 #[test]

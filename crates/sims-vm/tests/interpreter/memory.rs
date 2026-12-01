@@ -3,7 +3,7 @@
 
 use crate::support::*;
 use sims_formats::career::Level;
-use sims_vm::{Career, Fault, Trap};
+use sims_vm::{Career, Fault};
 
 const EQUAL: u8 = op::EQUAL;
 const ASSIGN: u8 = op::ASSIGN;
@@ -79,11 +79,11 @@ fn object_data() {
     for word in [2, 3, 11] {
         assert!(matches!(
             trap(write(&mut fx, scope::MY_DATA, word, 0)),
-            Trap::Unsupported(_)
+            sims_vm::TrapKind::Unsupported(_)
         ));
         assert!(matches!(
             trap(write(&mut fx, scope::STACK_DATA, word, 0)),
-            Trap::Unsupported(_)
+            sims_vm::TrapKind::Unsupported(_)
         ));
     }
     // Storing the value a word already holds is a plain store that
@@ -98,11 +98,11 @@ fn object_data() {
         let (mine, stack) = (2 * word, 1000 + word);
         assert!(matches!(
             trap(write(&mut fx, scope::MY_DATA, word, stack)),
-            Trap::Unsupported(_)
+            sims_vm::TrapKind::Unsupported(_)
         ));
         assert!(matches!(
             trap(write(&mut fx, scope::STACK_DATA, word, mine)),
-            Trap::Unsupported(_)
+            sims_vm::TrapKind::Unsupported(_)
         ));
         assert_eq!(write(&mut fx, scope::MY_DATA, word, mine), Ok(true));
         assert_eq!(write(&mut fx, scope::STACK_DATA, word, stack), Ok(true));
@@ -127,7 +127,7 @@ fn globals_are_read_only_except_34_and_36() {
     fx.world.globals.truncate(32);
     assert!(matches!(
         trap(read(&mut fx, scope::GLOBAL, 40)),
-        Trap::Invalid(_)
+        sims_vm::TrapKind::Invalid(_)
     ));
 }
 
@@ -242,7 +242,10 @@ fn motives() {
     assert!(reads(&mut fx, 15, 3, 3));
     // A non-finite motive needs an unverified conversion.
     fx.sim_mut().person.as_mut().unwrap().motives[4] = f32::INFINITY;
-    assert!(matches!(trap(read(&mut fx, 15, 4)), Trap::Unsupported(_)));
+    assert!(matches!(
+        trap(read(&mut fx, 15, 4)),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
 }
 
 #[test]
@@ -268,7 +271,10 @@ fn person_data() {
     assert_eq!(code(read(&mut fx, 19, -1)), Some(0x21));
     // An older save keeps 80 words.
     fx.sim_mut().person.as_mut().unwrap().data.truncate(80);
-    assert!(matches!(trap(read(&mut fx, 19, 100)), Trap::Invalid(_)));
+    assert!(matches!(
+        trap(read(&mut fx, 19, 100)),
+        sims_vm::TrapKind::Invalid(_)
+    ));
 }
 
 #[test]
@@ -321,8 +327,14 @@ fn tuning_constants() {
     assert!(reads(&mut fx, 26, 1, -5));
     assert!(reads(&mut fx, 26, 64 << 7, 7));
     assert!(reads(&mut fx, 26, (128 << 7) | 1, 301));
-    assert!(matches!(trap(read(&mut fx, 26, 2)), Trap::Invalid(_)));
-    assert!(matches!(trap(read(&mut fx, 26, -1)), Trap::Invalid(_)));
+    assert!(matches!(
+        trap(read(&mut fx, 26, 2)),
+        sims_vm::TrapKind::Invalid(_)
+    ));
+    assert!(matches!(
+        trap(read(&mut fx, 26, -1)),
+        sims_vm::TrapKind::Invalid(_)
+    ));
     assert_eq!(code(write(&mut fx, 26, 0, 1)), Some(0x13));
 }
 
@@ -526,7 +538,7 @@ fn job_data_errors() {
 fn job_data_without_a_career_table_names_the_loader() {
     // The fixture has no career table.
     let fault = read(&mut Fixture::new(), 33, 0).unwrap_err();
-    let Trap::Unsupported(text) = &fault.trap else {
+    let sims_vm::TrapKind::Unsupported(text) = fault.trap.kind() else {
         panic!("{fault}");
     };
     assert!(
@@ -652,7 +664,7 @@ fn neighbor_definition_reads_words_readonly_and_checks_bounds() {
     });
     assert!(matches!(
         trap(run_read(&mut fx, 1, 12, 777)),
-        Trap::Unsupported(ref m) if m.contains("0x454304")
+        sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x454304")
     ));
     assert_eq!(sims_vm::scope_name(38), "neighbor's definition");
     assert_eq!(sims_vm::scope_name(24), "neighbor in stack object");

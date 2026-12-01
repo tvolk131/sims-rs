@@ -5,7 +5,7 @@
 
 use crate::support::*;
 use sims_formats::behavior::{InteractionTable, MotiveAdvertisement};
-use sims_vm::{Interpreter, Status, Trap};
+use sims_vm::{Interpreter, Status};
 
 /// The Sim's tree: Find Best Interaction, then Gosub Found Action.
 const CHOOSE: u16 = 4096;
@@ -409,12 +409,12 @@ fn a_check_tree_may_change_its_entry_s_advertisements() {
     assert!(fault.to_string().contains("0x1a"), "{fault}");
     // The check's fault keeps its trap: a failure, not something
     // unported.
-    let Trap::CheckTree {
+    let sims_vm::TrapKind::CheckTree {
         routine: None,
         tree: CHECK,
         fault: inner,
         ..
-    } = &fault.trap
+    } = fault.trap.kind()
     else {
         panic!("{fault:?}");
     };
@@ -952,7 +952,7 @@ fn free_will_off_visitor_and_global_9_zero_follow_active_family() {
     let err = Interpreter::new(&fx.program, &fx.catalog, fx.stream)
         .turn(&mut fx.world, SIM, 100)
         .unwrap_err();
-    assert!(matches!(err.trap, Trap::Unsupported(_)));
+    assert!(matches!(err.trap.kind(), sims_vm::TrapKind::Unsupported(_)));
 
     let mut fx = lot(0x100);
     fx.world.globals[9] = 0;

@@ -17,7 +17,7 @@ use crate::interpreter::{Machine, word};
 impl Machine<'_, '_> {
     pub(crate) fn sim_interacting_with(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Test Sim Interacting With on an object that is not a person: the general \
                  primitive table handles it, which is not ported"
                     .into(),
@@ -30,12 +30,12 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
                 .and_then(|object| object.person.as_ref())
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         } else {
             self.me()?
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         };
         Ok(person
             .object_uses

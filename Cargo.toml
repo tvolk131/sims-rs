@@ -55,3 +55,6 @@ unsafe_code = "forbid"
 # audio, the app shell) may allow these explicitly at their crate root.
 disallowed_methods = "deny"
 disallowed_types = "deny"
+
+[profile.release]
+lto = "thin"

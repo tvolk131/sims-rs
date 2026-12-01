@@ -7,7 +7,7 @@ use sims_core::F32;
 use sims_formats::saved_objects::{Frame, Instance, Multipart, Objects, Slot};
 use sims_sim::animator::{Base, LOADED};
 use sims_sim::neighbors::{Neighbor, Neighbors};
-use sims_vm::{Fault, Interpreter, SavedRead, Status, Trap, Update};
+use sims_vm::{Fault, Interpreter, SavedRead, Status, Update};
 use std::collections::BTreeMap;
 
 const CHAIR: u32 = 0x5001;
@@ -101,9 +101,9 @@ fn read(fx: &mut Fixture, saved: &Objects, people: &People) -> Result<SavedRead,
     interpreter.read_objects(&mut fx.world, saved, people)
 }
 
-fn trap(result: Result<SavedRead, Fault>) -> (u16, Trap) {
+fn trap(result: Result<SavedRead, Fault>) -> (u16, sims_vm::TrapKind) {
     let fault = result.unwrap_err();
-    (fault.object, fault.trap)
+    (fault.object, fault.trap.into_kind())
 }
 
 #[test]
@@ -240,12 +240,15 @@ fn a_read_that_cannot_be_done_changes_nothing() {
         &People::default(),
     ));
     assert_eq!(object, 6);
-    assert!(matches!(cause, Trap::Invalid(_)), "{cause:?}");
+    assert!(matches!(cause, sims_vm::TrapKind::Invalid(_)), "{cause:?}");
     // More saved attributes than the constructor allocates.
     let mut long = saved(9, CHAIR);
     long.attributes = vec![1; 13];
     let (_, cause) = trap(read(&mut fx, &file(vec![long]), &People::default()));
-    assert!(matches!(cause, Trap::Unsupported(_)), "{cause:?}");
+    assert!(
+        matches!(cause, sims_vm::TrapKind::Unsupported(_)),
+        "{cause:?}"
+    );
     // An object with graphics of its own.
     fx.words(4)[102] = 1;
     let (_, cause) = trap(read(
@@ -253,7 +256,10 @@ fn a_read_that_cannot_be_done_changes_nothing() {
         &file(vec![saved(9, CHAIR)]),
         &People::default(),
     ));
-    assert!(matches!(cause, Trap::Unsupported(_)), "{cause:?}");
+    assert!(
+        matches!(cause, sims_vm::TrapKind::Unsupported(_)),
+        "{cause:?}"
+    );
     fx.words(4)[102] = 0;
     assert_eq!(fx.world.encode(), before.encode());
     // A lot that still holds objects.
@@ -265,7 +271,10 @@ fn a_read_that_cannot_be_done_changes_nothing() {
         &People::default(),
     ));
     assert_eq!(object, 9);
-    assert!(matches!(cause, Trap::Unsupported(_)), "{cause:?}");
+    assert!(
+        matches!(cause, sims_vm::TrapKind::Unsupported(_)),
+        "{cause:?}"
+    );
     assert_eq!(fx.world.encode(), held.encode());
 }
 
@@ -310,7 +319,7 @@ fn the_types_the_house_read_names_grow_their_attributes() {
     ));
     assert_eq!(object, 6);
     assert!(
-        matches!(&cause, Trap::Unsupported(m) if m.contains("0x4A70DF92")),
+        matches!(&cause, sims_vm::TrapKind::Unsupported(m) if m.contains("0x4A70DF92")),
         "{cause:?}"
     );
     assert_eq!(fx.world.encode(), before);
@@ -351,7 +360,7 @@ fn tiles_join_their_leads_list_in_the_files_order() {
         let objects = file(vec![tile(id, lead), saved(8, CHAIR)]);
         let (object, cause) = trap(read(&mut fx, &objects, &People::default()));
         assert_eq!(object, id);
-        assert!(matches!(cause, Trap::Invalid(_)), "{cause:?}");
+        assert!(matches!(cause, sims_vm::TrapKind::Invalid(_)), "{cause:?}");
         assert!(fx.world.objects.is_empty());
     }
 }
@@ -518,12 +527,18 @@ fn people_the_read_cannot_construct_fail_loudly() {
     let objects = file(vec![sim(3, ADULT), sim(2, CHILD)]);
     let (object, cause) = trap(read(&mut fx, &objects, &missing));
     assert_eq!(object, 2);
-    assert!(matches!(cause, Trap::Unsupported(_)), "{cause:?}");
+    assert!(
+        matches!(cause, sims_vm::TrapKind::Unsupported(_)),
+        "{cause:?}"
+    );
     // No neighborhood record: the original makes one.
     fx.world.neighbors.slots[0] = None;
     let (object, cause) = trap(read(&mut fx, &objects, &people()));
     assert_eq!(object, 3);
-    assert!(matches!(cause, Trap::Unsupported(_)), "{cause:?}");
+    assert!(
+        matches!(cause, sims_vm::TrapKind::Unsupported(_)),
+        "{cause:?}"
+    );
     // A record too short to hold the interests.
     *fx.world.neighbors = records(11);
     fx.world.neighbors.slots[0]
@@ -532,13 +547,13 @@ fn people_the_read_cannot_construct_fail_loudly() {
         .data
         .truncate(50);
     let (_, cause) = trap(read(&mut fx, &objects, &people()));
-    assert!(matches!(cause, Trap::Invalid(_)), "{cause:?}");
+    assert!(matches!(cause, sims_vm::TrapKind::Invalid(_)), "{cause:?}");
     *fx.world.neighbors = records(11);
     // The save says person and the definition does not, or the reverse.
     let (_, cause) = trap(read(&mut fx, &file(vec![sim(3, CHAIR)]), &people()));
-    assert!(matches!(cause, Trap::Invalid(_)), "{cause:?}");
+    assert!(matches!(cause, sims_vm::TrapKind::Invalid(_)), "{cause:?}");
     let (_, cause) = trap(read(&mut fx, &file(vec![saved(3, ADULT)]), &people()));
-    assert!(matches!(cause, Trap::Invalid(_)), "{cause:?}");
+    assert!(matches!(cause, sims_vm::TrapKind::Invalid(_)), "{cause:?}");
     // The stream and the files read are as they were.
     assert_eq!(fx.world.encode(), before.encode());
 }
@@ -705,7 +720,7 @@ fn a_saved_layer_the_restore_cannot_play_fails_loudly() {
     let (object, cause) = trap(read(&mut fx, &objects, &people()));
     assert_eq!(object, 2);
     assert!(
-        matches!(&cause, Trap::Unsupported(text) if text.contains("0x5992b3")),
+        matches!(&cause, sims_vm::TrapKind::Unsupported(text) if text.contains("0x5992b3")),
         "{cause:?}"
     );
     assert_eq!(fx.world.encode(), before.encode());
@@ -717,7 +732,7 @@ fn a_saved_layer_the_restore_cannot_play_fails_loudly() {
     let (object, cause) = trap(read(&mut fx, &file(vec![child]), &people()));
     assert_eq!(object, 2);
     assert!(
-        matches!(&cause, Trap::Unsupported(text) if text.contains("timed events")),
+        matches!(&cause, sims_vm::TrapKind::Unsupported(text) if text.contains("timed events")),
         "{cause:?}"
     );
 
@@ -727,7 +742,7 @@ fn a_saved_layer_the_restore_cannot_play_fails_loudly() {
     child.person.as_mut().unwrap().animations[0] = "no-such-clip;1;1000;0;1000;1;0;0".into();
     let (_, cause) = trap(read(&mut fx, &file(vec![child]), &people()));
     assert!(
-        matches!(&cause, Trap::Unsupported(text) if text.contains("not found")),
+        matches!(&cause, sims_vm::TrapKind::Unsupported(text) if text.contains("not found")),
         "{cause:?}"
     );
 }
@@ -806,7 +821,7 @@ fn a_person_saved_on_a_route_gets_as_many_empty_contexts_as_it_counted() {
     let (object, cause) = trap(read(&mut fx, &file(vec![odd]), &people()));
     assert_eq!(object, 3);
     assert!(
-        matches!(&cause, Trap::Unsupported(text) if text.contains("0x460443")),
+        matches!(&cause, sims_vm::TrapKind::Unsupported(text) if text.contains("0x460443")),
         "{cause:?}"
     );
     assert_eq!(fx.world.encode(), before.encode());

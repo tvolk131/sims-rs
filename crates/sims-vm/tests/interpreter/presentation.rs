@@ -2,7 +2,7 @@
 //! The lamp runs; its stack object is the Sim.
 
 use crate::support::*;
-use sims_vm::{Fault, Interpreter, SoundEvent, Trap};
+use sims_vm::{Fault, Interpreter, SoundEvent};
 use std::cell::RefCell;
 
 fn refresh(fx: &mut Fixture, selector: i16, mode: i16, stack_object: i16) -> Result<bool, Fault> {
@@ -96,7 +96,7 @@ fn refresh_errors() {
     assert_eq!(refresh(&mut fx, 0, 0, SIM as i16), Ok(true));
     assert!(matches!(
         trap(refresh(&mut fx, 0, 2, SIM as i16)),
-        Trap::Invalid(_)
+        sims_vm::TrapKind::Invalid(_)
     ));
 }
 

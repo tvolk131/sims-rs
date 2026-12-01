@@ -40,7 +40,7 @@ const ACCESSORIES: u16 = 0x130;
 impl Machine<'_, '_> {
     pub(crate) fn change_suit(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if self.me()?.person.is_none() {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Change Suit/Accessory on an object that is not a person: the general \
                  primitive table handles it, which is not ported"
                     .into(),
@@ -100,12 +100,12 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data;
         for (i, value) in [(VARIANT, variant), (SUIT, i16::from(index))] {
             *data
                 .get_mut(i)
-                .ok_or_else(|| Trap::Invalid(format!("person data has no word {i}")))? = value;
+                .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))? = value;
         }
         for i in [VARIANT, SUIT] {
             self.world.routing.unknown_words.remove(&(me, i));
@@ -118,18 +118,18 @@ impl Machine<'_, '_> {
     fn known_word(&self, i: usize) -> Result<i16, Trap> {
         let me = self.me;
         if self.world.routing.unknown_words.contains(&(me, i)) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Change Suit reads person {me}'s data word {i}, which is not known"
             )));
         }
         self.me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(i)
             .copied()
-            .ok_or_else(|| Trap::Invalid(format!("person data has no word {i}")))
+            .ok_or_else(|| Trap::invalid(format!("person data has no word {i}")))
     }
 
     /// The accessory named by string `index` of table 304 in the global
@@ -139,16 +139,17 @@ impl Machine<'_, '_> {
             0 => self.program.global,
             _ => self.owner(self.frame()?)?,
         };
-        let library = self.program.libraries.get(&file).ok_or(Trap::native(
-            0x2f,
-            "no file for the accessory's string table",
-        ))?;
+        let library = self
+            .program
+            .libraries
+            .get(&file)
+            .ok_or_else(|| Trap::native(0x2f, "no file for the accessory's string table"))?;
         let name = library
             .strings
             .get(&ACCESSORIES)
             .and_then(|table| table.get(usize::from(index)))
             .filter(|name| !name.is_empty())
-            .ok_or(Trap::native(0x30, "no accessory name"))?;
+            .ok_or_else(|| Trap::native(0x30, "no accessory name"))?;
         Ok(name.to_ascii_lowercase())
     }
 }
@@ -172,7 +173,7 @@ pub(crate) fn put_on(
             crate::people::ResolvedSuit::Missing => None,
             crate::people::ResolvedSuit::Unknown => {
                 let errors = &people.suit_errors;
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "accessory {name:?} is put on, but no decoded avatar file names it. {} avatar \
                      files stopped decoding ({})",
                     errors.len(),
@@ -190,7 +191,7 @@ pub(crate) fn put_on(
         .objects
         .get_mut(&id)
         .and_then(|o| o.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         .accessories;
     dress(accessories, name.clone(), found);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
@@ -217,7 +218,7 @@ pub(crate) fn undress_person(world: &mut sims_sim::World, id: u16, name: &str) -
         .objects
         .get_mut(&id)
         .and_then(|o| o.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         .accessories;
     undress(accessories, name);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {

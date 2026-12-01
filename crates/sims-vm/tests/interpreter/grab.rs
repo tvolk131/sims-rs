@@ -15,7 +15,6 @@ use crate::find_location::{find, widget};
 use crate::support::*;
 use sims_formats::execution::Slot;
 use sims_formats::saved_objects::Multipart;
-use sims_vm::Trap;
 
 const GRAB: u16 = 4;
 /// The simulator's mode (global 19): 0 is live mode.
@@ -186,7 +185,9 @@ fn a_persons_definition_slots_come_before_its_own() {
     let (mut fx, id) = lot(true);
     fx.sim_mut().slots.truncate(3);
     let result = grab(&mut fx, SIM, id as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("keeps 3 slots")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("keeps 3 slots"))
+    );
 }
 
 #[test]
@@ -254,7 +255,9 @@ fn a_grab_whose_put_fails_leaves_the_lot_as_it_was() {
     };
     let before = lot_hash(&fx.world);
     let result = grab(&mut fx, SIM, id as i16);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("facing 10")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("facing 10"))
+    );
     assert_eq!(lot_hash(&fx.world), before);
 }
 
@@ -438,5 +441,7 @@ fn what_drop_onto_cannot_read_fails() {
     let (mut fx, _) = carrying();
     fx.sim_mut().slots[1].object = 99;
     let result = drop_onto(&mut fx, LAMP as i16, [0, 0, 0, 1], &[]);
-    assert!(matches!(trap(result), Trap::Unsupported(ref m) if m.contains("0x44ea78")));
+    assert!(
+        matches!(trap(result), sims_vm::TrapKind::Unsupported(ref m) if m.contains("0x44ea78"))
+    );
 }

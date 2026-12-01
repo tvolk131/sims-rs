@@ -72,7 +72,7 @@ impl Machine<'_, '_> {
         if let Some(person) = pending_for
             && (person != self.me || id != self.me || flags & 1 != 0 || self.synchronous)
         {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Remove Object Instance (opcode 18) of object {id} with flags {flags:#x} on the \
                  thread of object {} after person {person} left the lot and before its \
                  animator's tick: the animator's refresh at the take-off (0x58da12), if the \
@@ -113,7 +113,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let interpreter = self.interpreter();
         let group = interpreter.words(self.world, id)?[GROUP] != 0;
         match (&object.multipart, group) {
@@ -131,11 +131,11 @@ impl Machine<'_, '_> {
                     part.parent as u16
                 })
             }
-            (Some(_), false) => Err(Trap::Unsupported(format!(
+            (Some(_), false) => Err(Trap::unsupported(format!(
                 "removing object {id}, a tile of a group whose definition names no group \
                  (0x442db5), which is not ported"
             ))),
-            (None, true) => Err(Trap::Unsupported(format!(
+            (None, true) => Err(Trap::unsupported(format!(
                 "removing object {id}, whose definition names a group but which is no tile of \
                  one: the original queues nothing (0x442ddd), which is not ported"
             ))),
@@ -174,7 +174,7 @@ impl Machine<'_, '_> {
         let mut holder = id;
         while let Some(container) = capture(self.world, holder)?.container {
             if !seen.insert(container) {
-                return Err(Trap::Invalid(format!(
+                return Err(Trap::invalid(format!(
                     "the objects holding object {id} form a loop"
                 )));
             }
@@ -240,7 +240,7 @@ impl Machine<'_, '_> {
                 Some(refreshing) => {
                     let mut refreshing = refreshing.borrow_mut();
                     if refreshing.pending.is_some() {
-                        return Err(Trap::Unsupported(format!(
+                        return Err(Trap::unsupported(format!(
                             "person {id} queued for removal during its own tick after taking \
                              itself off the lot: two animator refreshes (0x58da12) pending \
                              for one animator tick"
@@ -261,7 +261,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         object.removal_skips_resets = flags & 2 != 0;
         self.world.removals.push(id);
         Ok(())

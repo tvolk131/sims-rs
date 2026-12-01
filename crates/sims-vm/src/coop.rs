@@ -1266,7 +1266,7 @@ impl Lot {
             return Err(OrderError::Refused(crate::Fault {
                 object: 0,
                 at: None,
-                trap: crate::Trap::Invalid(
+                trap: crate::Trap::invalid(
                     "tutorial lots are single-player only and cannot be attached in co-op mode"
                         .into(),
                 ),
@@ -3031,7 +3031,7 @@ impl Lot {
             OrderError::Refused(crate::Fault {
                 object: target,
                 at: None,
-                trap: crate::Trap::Invalid("co-op context is not attached".into()),
+                trap: crate::Trap::invalid("co-op context is not attached".into()),
             })
         })?;
         let sim_id = ctx
@@ -3043,7 +3043,7 @@ impl Lot {
                 OrderError::Refused(crate::Fault {
                     object: target,
                     at: None,
-                    trap: crate::Trap::Invalid(format!("{player} has no selected Sim")),
+                    trap: crate::Trap::invalid(format!("{player} has no selected Sim")),
                 })
             })?;
         self.coop_pie_menu_for_sim(player, sim_id, target)
@@ -3063,7 +3063,7 @@ impl Lot {
             OrderError::Refused(crate::Fault {
                 object: sim_id,
                 at: None,
-                trap: crate::Trap::Invalid("co-op context is not attached".into()),
+                trap: crate::Trap::invalid("co-op context is not attached".into()),
             })
         })?;
         let mut probe_ctx = ctx.clone();

@@ -14471,26 +14471,27 @@ mod tests {
                     for error in &update.errors {
                         let trap = &error.fault.trap;
                         let leaving = matches!(
-                            trap,
-                            crate::Trap::Unsupported(why)
+                            trap.kind(),
+                            crate::TrapKind::Unsupported(why)
                                 if why.contains("left the lot") && why.contains("(0x58da12)")
                         );
-                        let taxi = matches!(trap, crate::Trap::Native { code: 0x15, .. })
-                            && error
-                                .fault
-                                .at
-                                .is_some_and(|at| at.tree == 0x1004 && at.node == 14)
-                            && lot.world.objects.get(&error.object).is_some_and(|o| {
-                                // A taxi whose attribute 3, the object
-                                // Home Main notifies, names nothing on
-                                // the lot.
-                                o.guid == TAXI
-                                    && o.attributes.get(3).is_some_and(|&target| {
-                                        u16::try_from(target).map_or(true, |target| {
-                                            !lot.world.objects.contains_key(&target)
+                        let taxi =
+                            matches!(trap.kind(), crate::TrapKind::Native { code: 0x15, .. })
+                                && error
+                                    .fault
+                                    .at
+                                    .is_some_and(|at| at.tree == 0x1004 && at.node == 14)
+                                && lot.world.objects.get(&error.object).is_some_and(|o| {
+                                    // A taxi whose attribute 3, the object
+                                    // Home Main notifies, names nothing on
+                                    // the lot.
+                                    o.guid == TAXI
+                                        && o.attributes.get(3).is_some_and(|&target| {
+                                            u16::try_from(target).map_or(true, |target| {
+                                                !lot.world.objects.contains_key(&target)
+                                            })
                                         })
-                                    })
-                            });
+                                });
                         let count = if leaving { &left } else { &drive_by };
                         count.set(count.get() + 1);
                         assert!(

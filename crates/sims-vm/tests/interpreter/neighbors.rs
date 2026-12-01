@@ -10,7 +10,7 @@
 
 use crate::support::*;
 use sims_sim::neighbors::{FAMILY, Family, Inventory, Item, KIND, Neighbor, Row};
-use sims_vm::{Interpreter, Status, Trap};
+use sims_vm::{Interpreter, Status};
 
 const BUDGET: usize = 100;
 
@@ -394,7 +394,7 @@ fn scope_24_field_0_is_the_first_person_on_the_lot_of_the_records_type() {
     let fault = fx
         .expression(scope::TEMPS, 0, op::ASSIGN, 24, 0)
         .unwrap_err();
-    let Trap::Unsupported(text) = &fault.trap else {
+    let sims_vm::TrapKind::Unsupported(text) = fault.trap.kind() else {
         panic!("{fault}");
     };
     assert!(text.contains("0x425baa"), "{text}");
@@ -416,7 +416,7 @@ fn scope_24_field_1_is_whether_the_selected_family_has_the_records_type() {
     let fault = fx
         .expression(scope::TEMPS, 0, op::ASSIGN, 24, 1)
         .unwrap_err();
-    let Trap::Unsupported(text) = &fault.trap else {
+    let sims_vm::TrapKind::Unsupported(text) = fault.trap.kind() else {
         panic!("{fault}");
     };
     assert!(text.contains("global 9 at 0"), "{text}");
@@ -430,8 +430,9 @@ fn scope_24_field_1_is_whether_the_selected_family_has_the_records_type() {
     assert!(matches!(
         fx.expression(scope::TEMPS, 0, op::ASSIGN, 24, 1)
             .unwrap_err()
-            .trap,
-        Trap::Invalid(_)
+            .trap
+            .kind(),
+        sims_vm::TrapKind::Invalid(_)
     ));
     // A record of a type with no definition.
     fx.world.globals[9] = 5;
@@ -439,7 +440,7 @@ fn scope_24_field_1_is_whether_the_selected_family_has_the_records_type() {
     let fault = fx
         .expression(scope::TEMPS, 0, op::ASSIGN, 24, 1)
         .unwrap_err();
-    let Trap::Unsupported(text) = &fault.trap else {
+    let sims_vm::TrapKind::Unsupported(text) = fault.trap.kind() else {
         panic!("{fault}");
     };
     assert!(text.contains("0x425be2"), "{text}");
@@ -801,7 +802,7 @@ fn manage_inventory_needs_a_person_and_fails_loudly_elsewhere() {
         ops[0] = op;
         fx.sim_mut().temps[0] = 2; // empty slot
         assert!(
-            matches!(trap(sim_runs(&mut fx, 51, ops, 0)), Trap::Unsupported(m) if m.contains(addr))
+            matches!(trap(sim_runs(&mut fx, 51, ops, 0)), sims_vm::TrapKind::Unsupported(m) if m.contains(addr))
         );
     }
     // Operand GUID 0 resolves the stack object's GUID (0x455397) after
@@ -814,7 +815,7 @@ fn manage_inventory_needs_a_person_and_fails_loudly_elsewhere() {
         assert!(
             matches!(
                 trap(sim_runs(&mut fx, 51, no_guid, 0)),
-                Trap::Unsupported(m) if m.contains("no stack object")
+                sims_vm::TrapKind::Unsupported(m) if m.contains("no stack object")
             ),
             "op {op}"
         );
@@ -831,7 +832,7 @@ fn manage_inventory_needs_a_person_and_fails_loudly_elsewhere() {
     fx.world.neighbors.slots[0] = None;
     assert!(matches!(
         trap(sim_runs(&mut fx, 51, FIND, 0)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -1144,7 +1145,7 @@ fn idle_for_input_needs_a_person_and_a_parameter() {
     );
     assert!(matches!(
         trap(fx.run_with(LAMP, 4096, 0, &[1], BUDGET)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -1284,7 +1285,7 @@ fn get_direction_to_checks_its_objects_and_destination() {
     // A literal destination has no word behind it.
     assert!(matches!(
         trap(direction(&mut fx, [3, 0, scope::LITERAL, 0, 0, 0, 0, 0]).map(|_| true)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -1320,7 +1321,7 @@ fn get_direction_to_into_a_motive_fails_loudly() {
     let before = fx.sim().person.as_ref().unwrap().motives[3];
     assert!(matches!(
         trap(direction(&mut fx, [3, 0, 15, 0, 0, 0, 0, 0]).map(|_| true)),
-        Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
     assert_eq!(fx.sim().person.as_ref().unwrap().motives[3], before);
 }

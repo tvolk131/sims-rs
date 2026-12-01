@@ -75,7 +75,7 @@ impl Machine<'_, '_> {
             return Err(Trap::native(code, "Push Interaction names no such word"));
         }
         let Some(&value) = values.get(index) else {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "Push Interaction reading {what} {index}, one past the frame's last, which the \
                  original's bound lets through (0x44cd5a)"
             )));
@@ -87,37 +87,30 @@ impl Machine<'_, '_> {
         let target = u16::try_from(value)
             .ok()
             .filter(|id| *id > 0 && self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x17, "Push Interaction names no object"))?;
+            .ok_or_else(|| Trap::native(0x17, "Push Interaction names no object"))?;
         let entry = self
             .table(target)?
-            .ok_or(Trap::native(
-                0x1f,
-                "Push Interaction's object has no interaction table",
-            ))
+            .ok_or_else(|| Trap::native(0x1f, "Push Interaction's object has no interaction table"))
             .and_then(|table| {
-                find(table, menu).cloned().ok_or(Trap::native(
-                    0x16,
-                    "Push Interaction names no interaction of the object",
-                ))
+                find(table, menu).cloned().ok_or_else(|| {
+                    Trap::native(0x16, "Push Interaction names no interaction of the object")
+                })
             })?;
         let person = u16::try_from(stack_object)
             .ok()
             .filter(|id| *id > 0 && self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Push Interaction has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x15, "Push Interaction has no stack object"))?;
         let visitor = self.world.objects[&person]
             .person
             .as_ref()
-            .ok_or(Trap::native(
-                0x1c,
-                "Push Interaction's stack object is not a person",
-            ))?
+            .ok_or_else(|| Trap::native(0x1c, "Push Interaction's stack object is not a person"))?
             .data
             .get(person::VISITOR)
             .is_some_and(|&word| word != 0);
         let priority = match operands[2] {
             0 => match &self.me()?.person {
                 Some(me) => i32::from(me.data.get(RUNNING_PRIORITY).copied().ok_or_else(|| {
-                    Trap::Invalid("the running person has no data word 33".into())
+                    Trap::invalid("the running person has no data word 33".into())
                 })?),
                 None => 1,
             },
@@ -154,7 +147,7 @@ impl Machine<'_, '_> {
                 .frame()?
                 .locals
                 .get(icon)
-                .ok_or(Trap::native(0x33, "Push Interaction's icon names no local"))?;
+                .ok_or_else(|| Trap::native(0x33, "Push Interaction's icon names no local"))?;
             self.check_local(icon)?;
             action.icon = u16::try_from(value)
                 .ok()

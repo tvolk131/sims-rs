@@ -111,7 +111,7 @@ impl Interpreter<'_> {
         let fail = |message: &str| Fault {
             object: 0,
             at: None,
-            trap: Trap::Unsupported(message.into()),
+            trap: Trap::unsupported(message.into()),
         };
         if world.globals.len() != 64 {
             return Err(fail("the load context has not been applied"));
@@ -187,13 +187,13 @@ impl Interpreter<'_> {
             }
             let room = world
                 .room_at(position)
-                .map_err(|error| fail(id, Trap::Unsupported(error.to_string())))?;
+                .map_err(|error| fail(id, Trap::unsupported(error.to_string())))?;
             if let Some(object) = world.objects.get_mut(&id) {
                 object.position = position;
                 let word = object
                     .data
                     .get_mut(ROOM)
-                    .ok_or_else(|| fail(id, Trap::Invalid("object has no data word 29".into())))?;
+                    .ok_or_else(|| fail(id, Trap::invalid("object has no data word 29".into())))?;
                 if *word != room {
                     done.moved.push((id, *word, room));
                     *word = room;
@@ -208,7 +208,7 @@ impl Interpreter<'_> {
                 .ok_or_else(|| fail(id, Trap::native(10, "missing object")))?;
             let definition =
                 crate::interpreter::object_definition(self.catalog, world, object.guid)
-                    .ok_or_else(|| fail(id, Trap::Invalid("object has no definition".into())))?;
+                    .ok_or_else(|| fail(id, Trap::invalid("object has no definition".into())))?;
             let tree = self.program.callback(definition, Callback::RoomsChanged);
             let exists =
                 tree != 0 && !matches!(self.program.tree(definition.resource, tree), Tree::Missing);
@@ -221,7 +221,7 @@ impl Interpreter<'_> {
             let place = place.ok_or_else(|| {
                 fail(
                     id,
-                    Trap::Unsupported(
+                    Trap::unsupported(
                         "an object removed itself while it was told the rooms changed".into(),
                     ),
                 )
@@ -294,7 +294,7 @@ impl Interpreter<'_> {
             return Err(Fault {
                 object: id,
                 at: None,
-                trap: Trap::Unsupported(
+                trap: Trap::unsupported(
                     "reading a type table onto a lot that holds objects".into(),
                 ),
             });
@@ -366,7 +366,7 @@ impl Interpreter<'_> {
             self.program
                 .definition(definition.resource, definition.chunk)
                 .ok_or_else(|| {
-                    fail(Trap::Invalid(format!(
+                    fail(Trap::invalid(format!(
                         "the program does not hold the definition of GUID 0x{:08X}; \
                          link the whole catalog",
                         definition.guid
@@ -384,7 +384,7 @@ impl Interpreter<'_> {
             let definition =
                 crate::interpreter::object_definition(self.catalog, world, object.guid)
                     .ok_or_else(|| {
-                        fail(Trap::Invalid(format!(
+                        fail(Trap::invalid(format!(
                             "object {id} has no definition for GUID 0x{:08X}",
                             object.guid
                         )))
@@ -409,7 +409,7 @@ impl Interpreter<'_> {
                     continue;
                 }
                 if world.objects.get(&id).is_none_or(|o| o.guid != guid) {
-                    return Err(fail(Trap::Unsupported(format!(
+                    return Err(fail(Trap::unsupported(format!(
                         "controller {id} was removed by a script while the controllers were \
                          reconciled"
                     ))));
@@ -436,7 +436,7 @@ impl Interpreter<'_> {
                 .object(definition.guid)
                 .is_none_or(|d| (d.resource, d.chunk) != identity)
             {
-                return Err(fail(Trap::Unsupported(format!(
+                return Err(fail(Trap::unsupported(format!(
                     "controller GUID 0x{:08X} names more than one definition",
                     definition.guid
                 ))));

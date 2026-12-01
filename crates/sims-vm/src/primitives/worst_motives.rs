@@ -74,7 +74,7 @@ impl Machine<'_, '_> {
         let motives = &self.world.objects[&id]
             .person
             .as_ref()
-            .ok_or_else(|| Trap::Invalid(format!("person {id} has no person data")))?
+            .ok_or_else(|| Trap::invalid(format!("person {id} has no person data")))?
             .motives;
         let mut sorted = MOTIVES
             .into_iter()
@@ -82,13 +82,13 @@ impl Machine<'_, '_> {
                 motives
                     .get(index)
                     .map(|&value| (index, F32::from_f32(value)))
-                    .ok_or_else(|| Trap::Invalid(format!("person {id} has no motive {index}")))
+                    .ok_or_else(|| Trap::invalid(format!("person {id} has no motive {index}")))
             })
             .collect::<Result<Vec<_>, _>>()?;
         qsort(&mut sorted, &|a, b| compare(a.1, b.1));
         let temps = &mut self.me_mut()?.temps;
         if temps.len() < WORST {
-            return Err(Trap::Invalid("object has fewer than five temps".into()));
+            return Err(Trap::invalid("object has fewer than five temps".into()));
         }
         for (temp, (index, _)) in temps.iter_mut().zip(sorted.into_iter().take(WORST)) {
             // At most 15, so the word holds it.

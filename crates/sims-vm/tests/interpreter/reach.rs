@@ -10,7 +10,7 @@ use crate::create::container;
 use crate::find_location::widget;
 use crate::support::*;
 use sims_content::{Clip, Profile};
-use sims_vm::{Status, Trap};
+use sims_vm::Status;
 
 const REACH: u16 = 47;
 const GRAB: u16 = 4;
@@ -410,5 +410,8 @@ fn reach_naming_no_parameter_is_native_error_8() {
     let (mut fx, _) = lot(reach(1, 1, 3));
     let fault = turn(&mut fx).unwrap_err();
     assert_eq!(fault.trap.code(), Some(8), "{fault:?}");
-    assert!(matches!(fault.trap, Trap::Native { .. }));
+    assert!(matches!(
+        fault.trap.kind(),
+        sims_vm::TrapKind::Native { .. }
+    ));
 }

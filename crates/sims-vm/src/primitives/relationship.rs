@@ -43,7 +43,7 @@ impl Machine<'_, '_> {
     /// 0. Ported from the old prototype's `legacy_relationship`.
     pub(crate) fn old_relationship(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
         if (operands[1] as i8) < 0 {
-            return Err(Trap::Unsupported(
+            return Err(Trap::unsupported(
                 "Old Relationship with a negative column".into(),
             ));
         }
@@ -53,7 +53,7 @@ impl Machine<'_, '_> {
                     .frame()?
                     .parameters
                     .first()
-                    .ok_or(Trap::native(8, "Old Relationship needs parameter 0"))?,
+                    .ok_or_else(|| Trap::native(8, "Old Relationship needs parameter 0"))?,
             )
         } else {
             None
@@ -83,7 +83,7 @@ impl Machine<'_, '_> {
             let value = *frame
                 .locals
                 .get(local)
-                .ok_or(Trap::native(0x33, "Relationship local out of bounds"))?;
+                .ok_or_else(|| Trap::native(0x33, "Relationship local out of bounds"))?;
             self.check_local(local)?;
             value
         } else {
@@ -98,16 +98,16 @@ impl Machine<'_, '_> {
                 let object = u16::try_from(id)
                     .ok()
                     .and_then(|id| self.world.objects.get(&id))
-                    .ok_or(Trap::native(0x15, "missing Relationship object"))?;
+                    .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))?;
                 let person = object
                     .person
                     .as_ref()
-                    .ok_or(Trap::native(0x1c, "Relationship caller is not a person"))?;
+                    .ok_or_else(|| Trap::native(0x1c, "Relationship caller is not a person"))?;
                 person
                     .data
                     .get(NEIGHBOR)
                     .copied()
-                    .ok_or_else(|| Trap::Invalid("the person has no neighbor ID".into()))
+                    .ok_or_else(|| Trap::invalid("the person has no neighbor ID".into()))
             };
             let (source, target) = match direction {
                 0 => (neighbor(me)?, stack_object),
@@ -133,7 +133,7 @@ impl Machine<'_, '_> {
                 u16::try_from(id)
                     .ok()
                     .and_then(|id| self.world.objects.get(&id))
-                    .ok_or(Trap::native(0x15, "missing Relationship object"))
+                    .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))
             };
             let (from, to) = (find(source)?, find(target)?);
             match (&from.person, &to.person) {
@@ -144,7 +144,7 @@ impl Machine<'_, '_> {
                         p.data
                             .get(NEIGHBOR)
                             .copied()
-                            .ok_or_else(|| Trap::Invalid("the person has no neighbor ID".into()))
+                            .ok_or_else(|| Trap::invalid("the person has no neighbor ID".into()))
                     };
                     let (source, target) = (word(from)?, word(to)?);
                     self.records(source, target)?;
@@ -163,7 +163,7 @@ impl Machine<'_, '_> {
             }
             add_row(self.world, table, key)?;
             values(self.world, table, key)
-                .ok_or_else(|| Trap::Invalid("a relationship row vanished".into()))?
+                .ok_or_else(|| Trap::invalid("a relationship row vanished".into()))?
                 .resize(column + 1, 0);
         }
         // 0x44d513: Relationship (opcode 26) binds `[edi + 0x128]` to the
@@ -177,7 +177,7 @@ impl Machine<'_, '_> {
         }
         // The operand is resolved for writing in both directions.
         let (cell, writable) = self.resolve(operands[4], word(operands, 6), true)?;
-        let vanished = || Trap::Invalid("a relationship row vanished".into());
+        let vanished = || Trap::invalid("a relationship row vanished".into());
         if writing {
             let value = self.value(cell)?;
             *values(self.world, table, key)
@@ -259,7 +259,7 @@ fn add_row(world: &mut sims_sim::World, table: Table, key: i32) -> Result<(), Tr
         Table::Object(id) => world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(0x15, "missing Relationship object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))?
             .relationships
             .push(Relationship {
                 present: 1,
@@ -269,7 +269,7 @@ fn add_row(world: &mut sims_sim::World, table: Table, key: i32) -> Result<(), Tr
         Table::Neighbor(id) => world
             .neighbors
             .get_mut(id)
-            .ok_or(Trap::native(0x15, "missing Relationship neighbor"))?
+            .ok_or_else(|| Trap::native(0x15, "missing Relationship neighbor"))?
             .relationships
             .push(Row {
                 target: key,

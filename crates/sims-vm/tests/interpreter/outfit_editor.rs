@@ -406,7 +406,7 @@ fn generic_call_31_counts_a_null_body_list_as_none() {
     // Routine 30 would read through it.
     assert!(matches!(
         trap(on_sim(&mut fx, 30, 0, 9)),
-        sims_vm::Trap::Unsupported(_)
+        sims_vm::TrapKind::Unsupported(_)
     ));
 }
 
@@ -430,7 +430,7 @@ fn generic_call_31_counts_clothing_for_an_unknown_gender() {
         assert!(
             matches!(
                 trap(on_sim(&mut fx, routine, 1, 0)),
-                sims_vm::Trap::Unsupported(_)
+                sims_vm::TrapKind::Unsupported(_)
             ),
             "routine {routine}"
         );

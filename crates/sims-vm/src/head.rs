@@ -101,7 +101,7 @@ const FULL: usize = 64;
 type Bound = (usize, Anchor);
 
 fn unsupported(at: &str, what: &str) -> Trap {
-    Trap::Unsupported(format!("{what} ({at}), which is not ported"))
+    Trap::unsupported(format!("{what} ({at}), which is not ported"))
 }
 
 /// Whether an animator's position component is unset (within
@@ -126,7 +126,7 @@ fn word(data: &[i16], index: usize) -> i16 {
 fn set(data: &mut [i16], index: usize, value: i16) -> Result<(), Trap> {
     *data
         .get_mut(index)
-        .ok_or_else(|| Trap::Invalid(format!("person data has no word {index}")))? = value;
+        .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))? = value;
     Ok(())
 }
 
@@ -191,7 +191,7 @@ impl Interpreter<'_> {
                         a.head.target = Some(world_point(object.position));
                     } else if t == id {
                         if world.removals.contains(&id) {
-                            return Err(Trap::Unsupported(format!(
+                            return Err(Trap::unsupported(format!(
                                 "person {id}, queued for removal, looks at itself: its \
                                  animator's refresh as it left the lot (0x58da12) is not kept"
                             )));
@@ -238,7 +238,7 @@ impl Interpreter<'_> {
             a.head.heading = heading;
         }
         let target = a.head.target.ok_or_else(|| {
-            Trap::Unsupported(format!(
+            Trap::unsupported(format!(
                 "person {id}'s head measures its target before any target was written \
                  (animator +0x21c, 0x5904d2): the original reads what memory held"
             ))
@@ -262,7 +262,7 @@ impl Interpreter<'_> {
     /// differ from the original's.
     fn top_of(&self, world: &World, id: u16) -> Result<Option<[F32; 3]>, Trap> {
         if world.removals.contains(&id) {
-            return Err(Trap::Unsupported(format!(
+            return Err(Trap::unsupported(format!(
                 "a head looks at person {id}, which is queued for removal: its animator's \
                  refresh as it left the lot (0x58da12) depends on whether the view drew it \
                  (animator byte +0x109), which is not kept"
@@ -276,7 +276,7 @@ impl Interpreter<'_> {
             (Some(a), _) => a.clone(),
             (None, Some(_)) => LOADED,
             (None, None) => {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "person {id}'s head is measured before its animator was ever ticked or \
                      drawn, and the load left no pose in its skin: the original reads the \
                      anchor's bone matrices as the skin's construction left them (0x59640d, \
@@ -397,13 +397,13 @@ impl Interpreter<'_> {
             let mut steps = 0;
             while let Some(b) = at {
                 let seen = chain.get_mut(b).ok_or_else(|| {
-                    Trap::Invalid(format!("person {id}'s skeleton has no bone {b}"))
+                    Trap::invalid(format!("person {id}'s skeleton has no bone {b}"))
                 })?;
                 *seen = true;
                 at = parents[b];
                 steps += 1;
                 if steps > parents.len() {
-                    return Err(Trap::Invalid("a skeleton's bones form a loop".into()));
+                    return Err(Trap::invalid("a skeleton's bones form a loop".into()));
                 }
             }
         }
@@ -412,7 +412,7 @@ impl Interpreter<'_> {
         // priority, the base layer (-10) first (0x5991fd).
         let base = if a.base.is_filled() {
             Some(world.base_layers.get(&id).ok_or_else(|| {
-                Trap::Invalid(format!(
+                Trap::invalid(format!(
                     "person {id}'s base slot is filled but has no layer"
                 ))
             })?)
@@ -449,7 +449,7 @@ impl Interpreter<'_> {
             .chain(layers.into_iter().flatten().map(|layer| (layer, false)));
         for (layer, from_load) in sampled {
             if !from_load && (a.skin_dirty || layer.current != a.skin_clock) {
-                return Err(Trap::Unsupported(format!(
+                return Err(Trap::unsupported(format!(
                     "person {id}'s pose is read while its skin waits for its update (0x5992b3)"
                 )));
             }
@@ -611,7 +611,7 @@ impl Interpreter<'_> {
                 .arrays
                 .get(&ALTITUDE)
                 .filter(|a| a.stride == 4 && a.data.len() == FULL * FULL * 4)
-                .ok_or_else(|| Trap::Invalid("the lot's altitude array is missing".into()))?;
+                .ok_or_else(|| Trap::invalid("the lot's altitude array is missing".into()))?;
             let at = (first as usize * FULL + second as usize) * 4;
             let corners = [0, 1, 2, 3].map(|i| altitude.data[at + i]);
             // 0x592242 hands 0x478dfe the rounded second coordinate, then

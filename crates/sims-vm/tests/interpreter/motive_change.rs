@@ -2,7 +2,6 @@
 //! the motives that take one. Synthetic; no game data.
 
 use crate::support::*;
-use sims_vm::Trap;
 
 /// Set Motive Change with the amount and the stop as literals.
 fn change(motive: u8, flags: u8, amount: i16, stop: i16) -> [u8; 8] {
@@ -122,5 +121,8 @@ fn an_object_that_is_not_a_person_fails_loudly() {
         tree(vec![ins(29, RETURN_TRUE, RETURN_FALSE, change(5, 0, 1, 1))]),
     );
     let fault = fx.run_with(LAMP, 4096, SIM as i16, &[], 100).unwrap_err();
-    assert!(matches!(fault.trap, Trap::Unsupported(_)), "{fault}");
+    assert!(
+        matches!(fault.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{fault}"
+    );
 }
