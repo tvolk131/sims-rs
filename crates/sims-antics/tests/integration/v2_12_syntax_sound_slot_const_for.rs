@@ -6,7 +6,7 @@
 //! - Crisp diagnostics for unsupported Rust iterator combinators / non-range iterables in `for`.
 
 use sims_antics::compile_v2_source;
-use sims_antics::v2::lint::lint_v2_source;
+use sims_antics::v2::lint::{LintInput, lint_v2_source, lint_v2_sources};
 use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, decompile_iff_to_v2, expand_v2_source_to_objects,
     format_v2_source,
@@ -923,5 +923,160 @@ object "Child" from Base {
             .iter()
             .any(|d| d.rule == "shadowed_const" && d.message.contains("`X`")),
         "expected shadowed_const for block const shadowing inherited template const: {diags:#?}"
+    );
+}
+
+#[test]
+fn review_round2_regressions() {
+    // Medium 1: `repeat` works as a normal identifier at the start of tail/binary expressions
+    // (`repeat + 1`, `repeat - 1`, `repeat as i16`, etc.), while `repeat 3 { ... }` still errors.
+    let repeat_in_expr = r#"fn next(repeat: i16) -> i16 {
+    repeat + 1
+}
+
+fn prev(repeat: i16) -> i16 {
+    repeat - 1
+}
+
+object "RepeatExpr" {
+    guid: 0x7F90_0050;
+    state total: i16 = 0;
+
+    init {
+        let a: i16 = next(2);
+        let b: i16 = prev(5);
+        self.total = a + b;
+    }
+}
+"#;
+    compile_ok("repeat_in_expr.antics", repeat_in_expr);
+    expect_err(
+        "removed_repeat_expr_count.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0051;
+    init {
+        let n: i16 = 2;
+        repeat n + 1 {
+            sleep(1);
+        }
+    }
+}"#,
+        "the 'repeat' keyword was removed",
+    );
+
+    // Medium 2: untyped template override `const X = 2;` for a template tuning `const X: i16;`
+    // must NOT trigger `unused_decl`, while an unrelated unused `const Y = 3;` still does.
+    let same_file_override = r#"template Base {
+    const X: i16;
+}
+
+object "Probe" from Base {
+    guid: 0x7F90_0052;
+    const X = 2;
+    const UNUSED = 9;
+}
+"#;
+    compile_ok("same_file_override.antics", same_file_override);
+    let diags = lint_v2_source(same_file_override, "same_file_override.antics").expect("lint");
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`X`")),
+        "required template override `X` must not warn unused_decl: {diags:#?}"
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`UNUSED`")),
+        "unrelated unused constant `UNUSED` must still warn unused_decl: {diags:#?}"
+    );
+
+    // Low 1: cross-file template inheritance reports both `unused_decl` on non-override consts
+    // and `shadowed_const` on block consts shadowing inherited template constants when both
+    // files are linted together (while still avoiding false positives on legitimate overrides).
+    let base_src = r#"pub template Base {
+    const Z: i16 = 3;
+}
+"#;
+    let child_src = r#"use crate::base::Base;
+
+object "Probe" from Base {
+    guid: 0x7F90_0053;
+    const UNUSED = 1;
+
+    init {
+        const Z = if true { 1 } else { 2 };
+        self.graphic = Z;
+    }
+}
+"#;
+    let cross_diags = lint_v2_sources(&[
+        LintInput {
+            name: "base.antics".to_owned(),
+            source: base_src.to_owned(),
+            path: None,
+            pack_dir: None,
+        },
+        LintInput {
+            name: "child.antics".to_owned(),
+            source: child_src.to_owned(),
+            path: None,
+            pack_dir: None,
+        },
+    ])
+    .expect("cross-file lint");
+    assert!(
+        cross_diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`UNUSED`")),
+        "expected unused_decl for `UNUSED` in cross-file lint: {cross_diags:#?}"
+    );
+    assert!(
+        cross_diags
+            .iter()
+            .any(|d| d.rule == "shadowed_const" && d.message.contains("`Z`")),
+        "expected shadowed_const for block `Z` shadowing cross-file template `Base`: {cross_diags:#?}"
+    );
+
+    // Low 2: closure adapters in `for` loops report crisp iterator diagnostics rather than
+    // failing with `expected expression, found Pipe`.
+    expect_err(
+        "for_iter_map_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0054;
+    state n: i16 = 0;
+    init {
+        for i in values.iter().map(|x| x) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator method '.iter(...)' is not supported",
+    );
+    expect_err(
+        "for_filter_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0055;
+    state n: i16 = 0;
+    init {
+        for i in values.filter(|x| x > 0) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator method '.filter(...)' is not supported",
+    );
+    expect_err(
+        "for_range_filter_closure.antics",
+        r#"object "Bad" {
+    guid: 0x7F90_0056;
+    state n: i16 = 0;
+    init {
+        for i in 0..5.filter(|x| x > 0) {
+            self.n += i;
+        }
+    }
+}"#,
+        "iterator adapter '.filter(...)' is not supported",
     );
 }

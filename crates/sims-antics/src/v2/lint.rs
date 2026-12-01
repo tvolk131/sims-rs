@@ -424,6 +424,7 @@ fn lint_v2_sources_inner(
             self_attr_indices,
             object: None,
             object_template: None,
+            object_template_params: None,
             foreign_template: false,
             string_tables_by_name: BTreeMap::new(),
             dialog_strings: Vec::new(),
@@ -1123,9 +1124,16 @@ struct Symbols {
     bcon_names: BTreeSet<String>,
     /// The templates the file set declares.
     template_names: BTreeSet<String>,
+    /// Template name -> how many templates of that name the file set declares.
+    template_counts: BTreeMap<String, usize>,
     /// Template name -> the functions and trees it declares: an object that extends it, in
     /// any file, calls them by their bare names.
     template_fns: BTreeMap<String, BTreeSet<String>>,
+    /// Template name -> the `const NAME: i16|bool [= ...];` tuning parameters it declares.
+    template_params: BTreeMap<String, BTreeSet<String>>,
+    /// Template name -> the member constants (`Const`, `Param`, `ParamAssign`, `Sound`, `Slot`)
+    /// it declares.
+    template_consts: BTreeMap<String, BTreeSet<String>>,
     /// Literal `attr[N]` indices (from raw tokens and `raw { }` blocks).
     attr_indices: BTreeSet<i64>,
     /// Identifier-like words in `raw { }` code (not its comments or strings), less the
@@ -1271,7 +1279,10 @@ impl Symbols {
                 V2Item::Object(o) => add_members(&o.members, self),
                 V2Item::Template(t) => {
                     self.template_names.insert(t.name.clone());
+                    *self.template_counts.entry(t.name.clone()).or_insert(0) += 1;
                     let fns = self.template_fns.entry(t.name.clone()).or_default();
+                    let params = self.template_params.entry(t.name.clone()).or_default();
+                    let consts = self.template_consts.entry(t.name.clone()).or_default();
                     for m in &t.members {
                         match m {
                             ObjectMember::Fn(f) => {
@@ -1279,6 +1290,25 @@ impl Symbols {
                             }
                             ObjectMember::Tree(t) => {
                                 fns.insert(t.ident.clone());
+                            }
+                            ObjectMember::Param(p) => {
+                                params.insert(p.name.clone());
+                                consts.insert(p.name.clone());
+                            }
+                            ObjectMember::Const(c) => {
+                                consts.insert(c.name.clone());
+                            }
+                            ObjectMember::ParamAssign(pa) => {
+                                consts.insert(pa.name.clone());
+                            }
+                            ObjectMember::Sound(s) => {
+                                consts.insert(s.name.clone());
+                            }
+                            ObjectMember::Slot(s) => {
+                                consts.insert(s.name.clone());
+                            }
+                            ObjectMember::Strings(s) => {
+                                consts.insert(s.name.clone());
                             }
                             _ => {}
                         }
@@ -1919,6 +1949,9 @@ struct FileLinter<'a> {
     object: Option<String>,
     /// The template it is built `from`, if any.
     object_template: Option<String>,
+    /// The `const NAME: i16|bool [= ...];` parameter names of the template the object extends,
+    /// or `None` when the object extends a foreign template not present in this lint run.
+    object_template_params: Option<BTreeSet<String>>,
     /// Whether that template is declared outside the object's file ([`foreign_template`]).
     foreign_template: bool,
     /// The linted object's `#[strings]` tables by const name: name -> (table_id, entries).
@@ -2085,6 +2118,21 @@ fn foreign_template(file: &V2File, o: &ObjectDecl) -> bool {
             .iter()
             .any(|i| matches!(i, V2Item::Template(d) if &d.name == t))
     })
+}
+
+/// Resolves an imported template alias (`use crate::base::Base as B;`) back to its declared name.
+fn resolve_imported_template_name<'a>(
+    uses: &'a [crate::v2::ast::UseDecl],
+    name: &'a str,
+) -> &'a str {
+    for u in uses {
+        for item in &u.items {
+            if item.alias.as_deref() == Some(name) {
+                return &item.name;
+            }
+        }
+    }
+    name
 }
 
 /// The bare names a call in `file` may resolve to a user function or tree by, which then
@@ -2893,6 +2941,38 @@ impl FileLinter<'_> {
                     self.object = Some(o.name.clone());
                     self.object_template = o.from_template.as_ref().map(|(t, _)| t.clone());
                     self.foreign_template = foreign_template(file, o);
+                    self.object_template_params = match &o.from_template {
+                        None => Some(BTreeSet::new()),
+                        Some((t, _)) => {
+                            if let Some(tpl) = file.items.iter().find_map(|i| match i {
+                                V2Item::Template(d) if d.name == *t => Some(d),
+                                _ => None,
+                            }) {
+                                Some(
+                                    tpl.members
+                                        .iter()
+                                        .filter_map(|m| match m {
+                                            ObjectMember::Param(p) => Some(p.name.clone()),
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                )
+                            } else {
+                                let resolved = resolve_imported_template_name(&file.uses, t);
+                                if self.symbols.template_names.contains(resolved) {
+                                    Some(
+                                        self.symbols
+                                            .template_params
+                                            .get(resolved)
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                    )
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                    };
                     self.body_scope = body_scope(file, o);
                     let file_wide = std::mem::replace(
                         &mut self.callables,
@@ -2932,6 +3012,7 @@ impl FileLinter<'_> {
                     self.callables = file_wide;
                     self.object = None;
                     self.object_template = None;
+                    self.object_template_params = None;
                     self.foreign_template = false;
                     self.body_scope = None;
                     self.string_tables_by_name.clear();
@@ -3135,9 +3216,18 @@ impl FileLinter<'_> {
                     self.lint_body(&i.run_body, BodyCx { sim: true });
                     self.leave_context();
                 }
-                // An untyped `const NAME = val;` in an object inheriting from another file's
-                // template may override a template constant read only in that template.
-                ObjectMember::Const(c) if !template && !c.is_pub && !self.foreign_template => {
+                // An untyped `const NAME = val;` in an inheriting object may override a template
+                // tuning `const NAME: i16|bool [= ...];` (emitting a BCON 4096 slot or fulfilling
+                // an abstract template param). Skip `unused_decl` when it overrides a known
+                // template param or when the foreign template is not part of this lint run.
+                ObjectMember::Const(c)
+                    if !template
+                        && !c.is_pub
+                        && self
+                            .object_template_params
+                            .as_ref()
+                            .is_some_and(|params| !params.contains(&c.name)) =>
+                {
                     self.unused_const(c);
                 }
                 // A template from another file may read the entry; an object-local
@@ -3670,13 +3760,17 @@ impl FileLinter<'_> {
                 template_consts.insert(t.name.clone(), member_consts(&t.members));
             }
         }
+        enum OuterConst {
+            Local(Span),
+            Template(String),
+        }
         struct ConstScope {
             at: Span,
             own: Vec<(String, Span)>,
-            visible: Vec<(String, Span)>,
+            visible: Vec<(String, OuterConst)>,
         }
         // Each object, template and helper by where it starts, with its own and visible
-        // (including same-file inherited template) member constants.
+        // (including same-file and unambiguous cross-file inherited template) member constants.
         let mut scopes: Vec<ConstScope> = Vec::new();
         for item in &file.items {
             match item {
@@ -3685,13 +3779,30 @@ impl FileLinter<'_> {
                 }
                 V2Item::Object(o) => {
                     let own = member_consts(&o.members);
-                    let mut visible = own.clone();
-                    if let Some((tpl_name, _)) = &o.from_template
-                        && let Some(tconsts) = template_consts.get(tpl_name)
-                    {
-                        for (name, at) in tconsts {
-                            if !visible.iter().any(|(n, _)| n == name) {
-                                visible.push((name.clone(), *at));
+                    let mut visible: Vec<(String, OuterConst)> = own
+                        .iter()
+                        .map(|(n, at)| (n.clone(), OuterConst::Local(*at)))
+                        .collect();
+                    if let Some((tpl_name, _)) = &o.from_template {
+                        if let Some(tconsts) = template_consts.get(tpl_name) {
+                            for (name, at) in tconsts {
+                                if !visible.iter().any(|(n, _)| n == name) {
+                                    visible.push((name.clone(), OuterConst::Local(*at)));
+                                }
+                            }
+                        } else {
+                            let resolved = resolve_imported_template_name(&file.uses, tpl_name);
+                            if self.symbols.template_counts.get(resolved) == Some(&1)
+                                && let Some(tconsts) = self.symbols.template_consts.get(resolved)
+                            {
+                                for name in tconsts {
+                                    if !visible.iter().any(|(n, _)| n == name) {
+                                        visible.push((
+                                            name.clone(),
+                                            OuterConst::Template(resolved.to_owned()),
+                                        ));
+                                    }
+                                }
                             }
                         }
                     }
@@ -3703,10 +3814,14 @@ impl FileLinter<'_> {
                 }
                 V2Item::Template(t) => {
                     let own = member_consts(&t.members);
+                    let visible = own
+                        .iter()
+                        .map(|(n, at)| (n.clone(), OuterConst::Local(*at)))
+                        .collect();
                     scopes.push(ConstScope {
                         at: t.span,
-                        visible: own.clone(),
                         own,
+                        visible,
                     });
                 }
                 V2Item::Fn(f) => scopes.push(ConstScope {
@@ -3743,16 +3858,23 @@ impl FileLinter<'_> {
                     continue;
                 }
                 let at = tokens[*i].span;
-                let outer = scope
-                    .and_then(|s| s.visible.iter().find(|(n, _)| n == name).map(|(_, at)| *at))
-                    .or_else(|| top.get(name).copied());
-                if let Some(outer) = outer {
-                    let what = if b.param {
-                        "`const` parameter"
-                    } else {
-                        "block constant"
-                    };
-                    self.shadowed(at, name, what, outer);
+                let outer =
+                    scope.and_then(|s| s.visible.iter().find(|(n, _)| n == name).map(|(_, o)| o));
+                let what = if b.param {
+                    "`const` parameter"
+                } else {
+                    "block constant"
+                };
+                match outer {
+                    Some(OuterConst::Local(span)) => self.shadowed(at, name, what, *span),
+                    Some(OuterConst::Template(tpl)) => {
+                        self.shadowed_template_const(at, name, what, tpl);
+                    }
+                    None => {
+                        if let Some(span) = top.get(name).copied() {
+                            self.shadowed(at, name, what, span);
+                        }
+                    }
                 }
                 if !b.param && !b.diverges && !self.const_used(name, true) {
                     self.emit(
@@ -3781,6 +3903,21 @@ impl FileLinter<'_> {
             format!(
                 "{what} `{name}` shadows the constant `{name}` declared at line {}",
                 outer.line
+            ),
+            Some(format!(
+                "rename one of them: here `{name}` means the inner binding, not the outer constant"
+            )),
+            None,
+            None,
+        );
+    }
+
+    fn shadowed_template_const(&mut self, at: Span, name: &str, what: &str, template: &str) {
+        self.emit(
+            SHADOWED_CONST,
+            at,
+            format!(
+                "{what} `{name}` shadows the constant `{name}` inherited from template `{template}`"
             ),
             Some(format!(
                 "rename one of them: here `{name}` means the inner binding, not the outer constant"

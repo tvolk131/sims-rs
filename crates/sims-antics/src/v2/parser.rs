@@ -3954,26 +3954,12 @@ impl Parser {
 
     /// Distinguishes a removed `repeat <count> [cancel_on_abort] { ... }` loop statement from an
     /// ordinary assignment/call/expression statement starting with a variable or function named
-    /// `repeat` (e.g. `repeat += 1;`, `repeat = 2;`, `repeat(3);`).
+    /// `repeat` (e.g. `repeat += 1;`, `repeat = 2;`, `repeat(3);`, `repeat + 1`).
     fn at_removed_repeat_stmt(&self) -> bool {
         match &self.peek_at(1).kind {
-            TokenKind::Assign
-            | TokenKind::PlusEq
-            | TokenKind::MinusEq
-            | TokenKind::StarEq
-            | TokenKind::SlashEq
-            | TokenKind::PercentEq
-            | TokenKind::AmpEq
-            | TokenKind::PipeEq
-            | TokenKind::CaretEq
-            | TokenKind::Dot
-            | TokenKind::ColonColon
-            | TokenKind::Semicolon
-            | TokenKind::RBrace
-            | TokenKind::LBracket
-            | TokenKind::Question => false,
+            TokenKind::LBrace => true,
             TokenKind::LParen => {
-                // `repeat (n + 1) { ... }` is the removed loop; `repeat(n);` is a call.
+                // `repeat (n + 1) { ... }` is the removed loop; `repeat(n);` or `repeat(n) + 1` is a call.
                 let mut depth = 0usize;
                 let mut off = 1usize;
                 loop {
@@ -3993,7 +3979,83 @@ impl Parser {
                     off += 1;
                 }
             }
-            _ => true,
+            // Tokens that can only continue an expression/statement starting with the identifier
+            // `repeat` (never begin a legacy `repeat <count> { ... }` count expression).
+            TokenKind::Assign
+            | TokenKind::PlusEq
+            | TokenKind::MinusEq
+            | TokenKind::StarEq
+            | TokenKind::SlashEq
+            | TokenKind::PercentEq
+            | TokenKind::AmpEq
+            | TokenKind::PipeEq
+            | TokenKind::CaretEq
+            | TokenKind::Plus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Amp
+            | TokenKind::Pipe
+            | TokenKind::Caret
+            | TokenKind::AndAnd
+            | TokenKind::OrOr
+            | TokenKind::EqEq
+            | TokenKind::BangEq
+            | TokenKind::Lt
+            | TokenKind::LtEq
+            | TokenKind::Gt
+            | TokenKind::GtEq
+            | TokenKind::Dot
+            | TokenKind::DotDot
+            | TokenKind::DotDotEq
+            | TokenKind::Colon
+            | TokenKind::ColonColon
+            | TokenKind::Comma
+            | TokenKind::Semicolon
+            | TokenKind::RBrace
+            | TokenKind::RParen
+            | TokenKind::RBracket
+            | TokenKind::LBracket
+            | TokenKind::Question
+            | TokenKind::Arrow
+            | TokenKind::FatArrow
+            | TokenKind::Eof => false,
+            TokenKind::Ident(s) if s == "as" => false,
+            // Otherwise (e.g. `repeat 3 { ... }`, `repeat n { ... }`, `repeat -1 { ... }`),
+            // require a `{` at depth 0 before any statement boundary (`;`, `}`) or nested
+            // control-flow header (`if`, `match`, `while`, `for`, `loop`), so `repeat - 1` or
+            // `repeat - if c { 1 } else { 2 }` still parses as an ordinary expression.
+            _ => {
+                let mut depth = 0usize;
+                let mut off = 1usize;
+                loop {
+                    match &self.peek_at(off).kind {
+                        TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                        TokenKind::RParen | TokenKind::RBracket => {
+                            if depth == 0 {
+                                return false;
+                            }
+                            depth -= 1;
+                        }
+                        TokenKind::LBrace if depth == 0 => return true,
+                        TokenKind::Semicolon | TokenKind::RBrace | TokenKind::Eof if depth == 0 => {
+                            return false;
+                        }
+                        TokenKind::Ident(s)
+                            if depth == 0
+                                && matches!(
+                                    s.as_str(),
+                                    "if" | "match" | "while" | "for" | "loop"
+                                ) =>
+                        {
+                            return false;
+                        }
+                        TokenKind::Eof => return false,
+                        _ => {}
+                    }
+                    off += 1;
+                }
+            }
         }
     }
 
@@ -4290,8 +4352,71 @@ impl Parser {
         }))
     }
 
+    fn is_unsupported_for_iter_method(name: &str) -> bool {
+        matches!(
+            name,
+            "iter"
+                | "into_iter"
+                | "iter_mut"
+                | "enumerate"
+                | "step_by"
+                | "take"
+                | "skip"
+                | "filter"
+                | "map"
+                | "flat_map"
+                | "filter_map"
+                | "rev"
+                | "zip"
+                | "chain"
+                | "fold"
+                | "cloned"
+                | "copied"
+                | "cycle"
+                | "peekable"
+        )
+    }
+
+    /// Scans tokens starting at `from` up to the next `{`, `;`, or `Eof` for an unsupported Rust
+    /// iterator method/adapter call `.method(`. Used when `parse_expr()` fails on closure syntax
+    /// such as `values.iter().map(|x| x)` or `values.filter(|x| x > 0)`.
+    fn find_unsupported_iter_method_ahead(&self, from: usize) -> Option<(String, Span)> {
+        let mut i = from;
+        while i < self.tokens.len() {
+            match &self.tokens[i].kind {
+                TokenKind::LBrace | TokenKind::Semicolon | TokenKind::Eof => break,
+                TokenKind::Dot => {
+                    if let (Some(mid), Some(lp)) = (self.tokens.get(i + 1), self.tokens.get(i + 2))
+                        && let TokenKind::Ident(m) = &mid.kind
+                        && lp.kind == TokenKind::LParen
+                        && Self::is_unsupported_for_iter_method(m)
+                    {
+                        return Some((m.clone(), mid.span));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
     fn parse_range_bounds(&mut self) -> Result<(V2Expr, V2Expr, bool)> {
-        let start = self.parse_expr()?;
+        let start_pos = self.pos;
+        let start = match self.parse_expr() {
+            Ok(e) => e,
+            Err(e) => {
+                if let Some((method, span)) = self.find_unsupported_iter_method_ahead(start_pos) {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "iterator method '.{method}(...)' is not supported in 'for' loops: use an integer range ('a..b', 'a..=b', '(a..b).rev()') or a built-in object iterator ('objects_of::<T>()', 'objects_by_guid(...)', 'lot.sims()', 'lot.objects()', 'self.parts()')"
+                        ),
+                    ));
+                }
+                return Err(e);
+            }
+        };
         let inclusive = if self.eat(&TokenKind::DotDotEq) {
             true
         } else if self.eat(&TokenKind::DotDot) {
@@ -4299,21 +4424,7 @@ impl Parser {
         } else {
             return Err(match &start {
                 V2Expr::MethodCall { span, method, .. }
-                    if matches!(
-                        method.as_str(),
-                        "iter"
-                            | "into_iter"
-                            | "iter_mut"
-                            | "enumerate"
-                            | "step_by"
-                            | "take"
-                            | "skip"
-                            | "filter"
-                            | "map"
-                            | "rev"
-                            | "zip"
-                            | "chain"
-                    ) =>
+                    if Self::is_unsupported_for_iter_method(method) =>
                 {
                     Error::at(
                         *span,
@@ -4340,7 +4451,16 @@ impl Parser {
                 "open-ended range 'a..' is not supported in 'for' loops: specify an explicit end bound ('for i in a..b { ... }') or use 'loop { ... }' / 'while ... { ... }'",
             ));
         }
-        let end = self.parse_expr()?;
+        let end_pos = self.pos;
+        let end = match self.parse_expr() {
+            Ok(e) => e,
+            Err(e) => {
+                if let Some((method, span)) = self.find_unsupported_iter_method_ahead(end_pos) {
+                    return Err(Self::unsupported_range_adapter_error(&method, span));
+                }
+                return Err(e);
+            }
+        };
         if let V2Expr::MethodCall { span, method, .. } = &end {
             if method == "rev" {
                 return Err(Error::at(
@@ -4348,20 +4468,7 @@ impl Parser {
                     "range adapter '.rev()' requires parentheses around the range: write 'for i in (a..b).rev() { ... }'",
                 ));
             }
-            if matches!(
-                method.as_str(),
-                "step_by"
-                    | "enumerate"
-                    | "take"
-                    | "skip"
-                    | "filter"
-                    | "map"
-                    | "zip"
-                    | "chain"
-                    | "iter"
-                    | "into_iter"
-                    | "iter_mut"
-            ) {
+            if Self::is_unsupported_for_iter_method(method) {
                 return Err(Self::unsupported_range_adapter_error(method, *span));
             }
         }
