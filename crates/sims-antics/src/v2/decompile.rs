@@ -1640,45 +1640,33 @@ fn locals_in_place_stage(
     None
 }
 
-/// Lint `untyped_engine_field`'s suggestion: `(line, column, typed name)`, 1-based, for the
-/// cell spelled from the column through its index's `]` (`global[3]`, `sim.slot[0]`).
-type EngineFieldFix = (usize, usize, String);
-
-/// Every engine cell spelled by number that has a typed name, by lint
-/// `untyped_engine_field`'s own table and rules. Empty when the text does not lint.
-fn engine_field_fixes(text: &str) -> Vec<EngineFieldFix> {
-    let Ok(diags) = crate::v2::lint::lint_v2_engine_fields(text, "decompiled.antics") else {
-        return Vec::new();
-    };
-    diags
-        .into_iter()
-        .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD)
-        .filter_map(|d| Some((d.line, d.column, d.suggestion?)))
-        .collect()
-}
-
-/// `text` with `fixes` applied. `None` when one does not fit the text.
-fn apply_engine_field_fixes(text: &str, fixes: &[EngineFieldFix]) -> Option<String> {
-    let mut sorted: Vec<&EngineFieldFix> = fixes.iter().collect();
-    // Right to left, so earlier columns on a line stay put.
-    sorted.sort_unstable_by(|a, b| b.cmp(a));
-    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-    for (line, column, typed) in sorted {
-        let l = lines.get_mut(line.checked_sub(1)?)?;
-        let start = column.checked_sub(1)?;
-        let end = start + l.get(start..)?.find(']')? + 1;
-        l.replace_range(start..end, typed);
+/// Applies the structured [`crate::v2::lint::LintFix`]es attached to `diags` without
+/// reformatting. Returns `None` when no non-overlapping fix applies or an edit is invalid.
+fn apply_lint_fixes(text: &str, diags: &[crate::v2::lint::LintDiagnostic]) -> Option<String> {
+    let fixes: Vec<&crate::v2::lint::LintFix> =
+        diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+    if fixes.is_empty() {
+        return None;
     }
-    Some(lines.join("\n"))
+    let selected = crate::v2::lint::select_non_overlapping_fixes(&fixes);
+    if selected.is_empty() {
+        return None;
+    }
+    crate::v2::lint::apply_fix_plan_raw(text, &selected)
+        .ok()
+        .map(|p| p.source)
 }
 
 /// `text` with an `allow(untyped_engine_field)` line above each line holding a cell of
 /// `left` (whose typed name builds other nodes that are not proven the same).
-fn allow_engine_fields(text: &str, left: &[EngineFieldFix]) -> String {
+fn allow_engine_fields(text: &str, left: &[crate::v2::lint::LintDiagnostic]) -> String {
     let mut by_line: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-    for (line, _, typed) in left {
-        let names = by_line.entry(*line).or_default();
-        if !names.contains(&typed.as_str()) {
+    for d in left {
+        let Some(typed) = d.suggestion.as_deref() else {
+            continue;
+        };
+        let names = by_line.entry(d.line).or_default();
+        if !names.contains(&typed) {
             names.push(typed);
         }
     }
@@ -1702,10 +1690,7 @@ fn allow_engine_fields(text: &str, left: &[EngineFieldFix]) -> String {
 
 /// The fixes `ok` accepts, found by halving: a set `ok` refuses is split until each part is
 /// accepted or is one fix (which is dropped).
-fn keep_fixes(
-    fixes: &[EngineFieldFix],
-    ok: &dyn Fn(&[EngineFieldFix]) -> bool,
-) -> Vec<EngineFieldFix> {
+fn keep_fixes<T: Clone>(fixes: &[T], ok: &dyn Fn(&[T]) -> bool) -> Vec<T> {
     if fixes.is_empty() || ok(fixes) {
         return fixes.to_vec();
     }
@@ -1716,224 +1701,6 @@ fn keep_fixes(
     let mut kept = keep_fixes(a, ok);
     kept.extend(keep_fixes(b, ok));
     kept
-}
-
-/// A lint wave 3 suggestion (`untyped_engine_constant`, `prefer_method_syntax`,
-/// `prefer_question_mark`): bytes `start..end` of the text become `text`, with the `use`
-/// line it needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LintSpelling {
-    start: usize,
-    end: usize,
-    text: String,
-    import: Option<String>,
-}
-
-/// The lint's suggestions for the three spelling rules in `text`, each with the source range
-/// it replaces, read back from where the finding points. A finding whose range does not read
-/// back as the rule's shape is left out. Empty when the text does not lint.
-fn lint_spellings(text: &str) -> Vec<LintSpelling> {
-    use crate::v2::lint::{PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK, UNTYPED_ENGINE_CONSTANT};
-    let Ok(diags) = crate::v2::lint::lint_v2_spellings(text, "decompiled.antics") else {
-        return Vec::new();
-    };
-    let mut line_starts = vec![0];
-    line_starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
-    let mut out = Vec::new();
-    for d in diags {
-        let Some(suggestion) = d.suggestion.clone() else {
-            continue;
-        };
-        let Some(start) = d
-            .line
-            .checked_sub(1)
-            .and_then(|l| line_starts.get(l))
-            .and_then(|&l| Some(l + d.column.checked_sub(1)?))
-            .filter(|&s| text.is_char_boundary(s))
-        else {
-            continue;
-        };
-        let rest = &text[start..];
-        let end = match d.rule {
-            UNTYPED_ENGINE_CONSTANT => {
-                // The message quotes the literal: `3` is bit 3 of ..
-                let quoted = d.message.split('`').nth(1).unwrap_or_default();
-                let len = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                if quoted.is_empty()
-                    || &rest[..len] != quoted
-                    || !quoted.starts_with(|c: char| c.is_ascii_digit())
-                {
-                    continue;
-                }
-                start + len
-            }
-            PREFER_METHOD_SYNTAX => {
-                let name = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                if name == 0 || !rest[name..].starts_with('(') {
-                    continue;
-                }
-                let Some(end) = group_end(text, start + name) else {
-                    continue;
-                };
-                end
-            }
-            PREFER_QUESTION_MARK => {
-                let Some(end) = question_mark_end(text, start, &suggestion) else {
-                    continue;
-                };
-                end
-            }
-            _ => continue,
-        };
-        // `.. and add `use std::flags::ObjectFlags;`; it builds ..`
-        let import = d.help.as_deref().and_then(|h| {
-            let (_, after) = h.split_once("add `")?;
-            let line = after.split('`').next()?;
-            line.starts_with("use std::").then(|| line.to_owned())
-        });
-        out.push(LintSpelling {
-            start,
-            end,
-            text: suggestion,
-            import,
-        });
-    }
-    out.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-    // Overlapping edits (a `refresh` constant inside the call's method form): the outer one
-    // first; the inner one is found again on the next pass.
-    let mut last_end = 0;
-    out.retain(|f| {
-        let keep = f.start >= last_end;
-        if keep {
-            last_end = f.end;
-        }
-        keep
-    });
-    out
-}
-
-/// The end of the `if` statement at `start` that lint `prefer_question_mark` rewrites to
-/// `suggestion` (`f(..)?;`): `if !f(..) { panic!(); }`, or
-/// `if f(..) {} else { panic!(); }`. `None` when the text is not that statement.
-fn question_mark_end(text: &str, start: usize, suggestion: &str) -> Option<usize> {
-    let call = suggestion.strip_suffix("?;")?;
-    let rest = text.get(start..)?.strip_prefix("if ")?;
-    let (negated, rest) = match rest.strip_prefix('!') {
-        Some(r) => (true, r),
-        None => (false, rest),
-    };
-    let rest = rest.strip_prefix(call)?;
-    let mut at = text.len() - rest.len();
-    at += rest.len() - rest.trim_start().len();
-    if !text[at..].starts_with('{') {
-        return None;
-    }
-    let then_end = group_end(text, at)?;
-    let then_body = text[at + 1..then_end - 1].trim();
-    if negated {
-        return is_error_exit(then_body).then_some(then_end);
-    }
-    if !then_body.is_empty() {
-        return None;
-    }
-    let after = &text[then_end..];
-    let at = then_end + (after.len() - after.trim_start().len());
-    let rest = text[at..].strip_prefix("else")?;
-    let at = text.len() - rest.len();
-    let at = at + (rest.len() - rest.trim_start().len());
-    if !text[at..].starts_with('{') {
-        return None;
-    }
-    let end = group_end(text, at)?;
-    is_error_exit(text[at + 1..end - 1].trim()).then_some(end)
-}
-
-/// Whether `body` (trimmed) is just the error exit, `panic!()`.
-fn is_error_exit(body: &str) -> bool {
-    matches!(body, "panic!();" | "panic!()")
-}
-
-/// The end of the bracketed group opening at `open` (`(`, `[` or `{`), past string literals.
-/// `None` when it does not close, or a comment is inside.
-fn group_end(text: &str, open: usize) -> Option<usize> {
-    let b = text.as_bytes();
-    let mut depth = 0usize;
-    let mut i = open;
-    while i < b.len() {
-        match b[i] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(i + 1);
-                }
-            }
-            b'"' => {
-                i += 1;
-                while i < b.len() && b[i] != b'"' {
-                    i += usize::from(b[i] == b'\\') + 1;
-                }
-            }
-            b'/' if matches!(b.get(i + 1), Some(b'/' | b'*')) => return None,
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// `text` with `fixes` applied (right to left) and their `use` lines added at the top.
-fn apply_lint_spellings(text: &str, fixes: &[LintSpelling]) -> String {
-    let mut out = text.to_owned();
-    let mut sorted: Vec<&LintSpelling> = fixes.iter().collect();
-    sorted.sort_by_key(|f| std::cmp::Reverse(f.start));
-    for f in sorted {
-        out.replace_range(f.start..f.end, &f.text);
-    }
-    let imports: BTreeSet<&str> = fixes.iter().filter_map(|f| f.import.as_deref()).collect();
-    if imports.is_empty() {
-        return out;
-    }
-    insert_imports(&out, imports)
-}
-
-/// `text` with `imports` joined to its `use` block: the one after the header comments, made
-/// when there is none. The block is sorted and holds each line once.
-fn insert_imports(text: &str, imports: BTreeSet<&str>) -> String {
-    let header: usize = text
-        .split_inclusive('\n')
-        .take_while(|l| l.starts_with("//"))
-        .map(str::len)
-        .sum();
-    let rest = &text[header..];
-    let block = header + rest.len() - rest.trim_start_matches('\n').len();
-    let mut uses: BTreeSet<&str> = imports;
-    let mut end = block;
-    for line in text[block..].split_inclusive('\n') {
-        let l = line.trim_end();
-        if !(l.starts_with("use ") && l.ends_with(';')) {
-            break;
-        }
-        uses.insert(l);
-        end += line.len();
-    }
-    let mut out = text[..header].to_owned();
-    if header > 0 {
-        out.push('\n');
-    }
-    for line in uses {
-        out.push_str(line);
-        out.push('\n');
-    }
-    if !text[end..].starts_with('\n') {
-        out.push('\n');
-    }
-    out.push_str(&text[end..]);
-    out
 }
 
 /// The largest run of `fixes` found to pass `ok` together: each part joins what is kept only
@@ -2288,10 +2055,14 @@ impl<'a> TokenOffsets<'a> {
     }
 
     fn of(&self, t: &crate::v2::lexer::Token) -> Option<usize> {
-        let start = *self.line_starts.get(t.span.line.checked_sub(1)?)?;
+        self.of_span(t.span)
+    }
+
+    fn of_span(&self, span: crate::error::Span) -> Option<usize> {
+        let start = *self.line_starts.get(span.line.checked_sub(1)?)?;
         let line = self.text[start..].split('\n').next()?;
-        (line.is_ascii() && t.span.column >= 1 && t.span.column - 1 <= line.len())
-            .then(|| start + t.span.column - 1)
+        (line.is_ascii() && span.column >= 1 && span.column - 1 <= line.len())
+            .then(|| start + span.column - 1)
     }
 }
 
@@ -2502,115 +2273,6 @@ fn match_spellings(text: &str, rejected: &BTreeSet<String>) -> Vec<Rewrite> {
         i = end + 1;
     }
     out
-}
-
-/// `text` with every `else { if .. }` whose block holds the `if` chain alone (no other
-/// statement, no comment) written `else if ..`, and `None` when there is none. Only an
-/// `if`'s `else` is joined (not a `for` loop's), and `raw { }` bodies are one token, so
-/// `.air` is never touched. The parser reads both forms as the same statement.
-fn collapse_else_if(text: &str) -> Option<String> {
-    use crate::v2::lexer::{TokenKind as K, tokenize};
-    let tokens = tokenize(text).ok()?;
-    let line_starts: Vec<usize> = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
-        .collect();
-    let offset = |t: &crate::v2::lexer::Token| line_starts[t.span.line - 1] + t.span.column - 1;
-    let is = |i: usize, word: &str| matches!(&tokens.get(i).map(|t| &t.kind), Some(K::Ident(w)) if w == word);
-    // The matching brace of each brace.
-    let mut pair = vec![usize::MAX; tokens.len()];
-    let mut open = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
-        match t.kind {
-            K::LBrace => open.push(i),
-            K::RBrace => {
-                let o = open.pop()?;
-                pair[o] = i;
-                pair[i] = o;
-            }
-            _ => {}
-        }
-    }
-    // The `{` that opens the body of the `if` / `while` / `for` whose header starts at
-    // token `start`: the first `{` outside parentheses and brackets.
-    let body_open = |start: usize| {
-        let mut depth = 0i32;
-        for (k, t) in tokens.iter().enumerate().skip(start + 1) {
-            match t.kind {
-                K::LParen | K::LBracket => depth += 1,
-                K::RParen | K::RBracket => depth -= 1,
-                K::LBrace if depth == 0 => return Some(k),
-                K::RBrace | K::Semicolon | K::Eof => return None,
-                _ => {}
-            }
-        }
-        None
-    };
-    // The keyword that heads the block whose `{` is token `open`.
-    let head = |open: usize| {
-        let mut depth = 0i32;
-        for k in (0..open).rev() {
-            match &tokens[k].kind {
-                K::RParen | K::RBracket => depth += 1,
-                K::LParen | K::LBracket => depth -= 1,
-                K::LBrace | K::RBrace | K::Semicolon if depth == 0 => return None,
-                K::Ident(w)
-                    if depth == 0
-                        && matches!(w.as_str(), "if" | "for" | "while" | "loop" | "match") =>
-                {
-                    return Some(w.as_str());
-                }
-                _ => {}
-            }
-        }
-        None
-    };
-    let blank = |a: usize, b: usize| text[a..b].trim().is_empty();
-    let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
-    for i in 1..tokens.len() {
-        if !(is(i, "else") && matches!(tokens[i - 1].kind, K::RBrace) && is(i + 2, "if")) {
-            continue;
-        }
-        if !matches!(tokens[i + 1].kind, K::LBrace) || head(pair[i - 1]) != Some("if") {
-            continue;
-        }
-        let close = pair[i + 1];
-        // The chain inside: `if .. { } (else if .. { })* (else { })?`, then the `}`.
-        let mut j = i + 2;
-        let end = loop {
-            let Some(body) = body_open(j) else { break None };
-            let body_end = pair[body];
-            if !is(body_end + 1, "else") {
-                break Some(body_end);
-            }
-            if is(body_end + 2, "if") {
-                j = body_end + 2;
-            } else if matches!(tokens.get(body_end + 2).map(|t| &t.kind), Some(K::LBrace)) {
-                break Some(pair[body_end + 2]);
-            } else {
-                break None;
-            }
-        };
-        let Some(end) = end else { continue };
-        if end + 1 != close {
-            continue;
-        }
-        let (brace, first) = (offset(&tokens[i + 1]), offset(&tokens[i + 2]));
-        let (last, closing) = (offset(&tokens[end]) + 1, offset(&tokens[close]));
-        if !(blank(brace + 1, first) && blank(last, closing)) {
-            continue;
-        }
-        cuts.push(brace..first);
-        cuts.push(last..closing + 1);
-    }
-    if cuts.is_empty() {
-        return None;
-    }
-    cuts.sort_by_key(|r| std::cmp::Reverse(r.start));
-    let mut out = text.to_owned();
-    for r in cuts {
-        out.replace_range(r, "");
-    }
-    Some(out)
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -6059,55 +5721,19 @@ fn negated_comparisons(text: &str) -> Vec<Flip> {
         };
         let mut j = i + 1;
         while j + 2 < header_end {
-            if tokens[j].kind != K::Bang || tokens[j + 1].kind != K::LParen {
-                j += 1;
-                continue;
-            }
             let prev_ok =
                 j == i + 1 || matches!(tokens[j - 1].kind, K::AndAnd | K::OrOr | K::LParen);
             if !prev_ok {
                 j += 1;
                 continue;
             }
-            let mut depth = 0i32;
-            let mut op: Option<(usize, &'static str)> = None;
-            let mut close = None;
-            let mut plain = true;
-            for (k, t) in tokens.iter().enumerate().take(header_end).skip(j + 2) {
-                match &t.kind {
-                    K::LParen | K::LBracket => depth += 1,
-                    K::RParen if depth == 0 => {
-                        close = Some(k);
-                        break;
-                    }
-                    K::RParen | K::RBracket => depth -= 1,
-                    K::EqEq | K::BangEq | K::Lt | K::Gt | K::LtEq | K::GtEq if depth == 0 => {
-                        let flipped = match t.kind {
-                            K::EqEq => "!=",
-                            K::BangEq => "==",
-                            K::Lt => ">=",
-                            K::Gt => "<=",
-                            K::LtEq => ">",
-                            _ => "<",
-                        };
-                        plain &= op.is_none();
-                        op = Some((k, flipped));
-                    }
-                    K::AndAnd
-                    | K::OrOr
-                    | K::Bang
-                    | K::LBrace
-                    | K::RBrace
-                    | K::Semicolon
-                    | K::Eof
-                        if depth == 0 =>
-                    {
-                        plain = false;
-                    }
-                    _ => {}
-                }
-            }
-            let (Some(close), Some((at, flipped))) = (close, op) else {
+            let Some((edit, close)) = crate::v2::lint::find_negated_comparison_edit(
+                text,
+                &tokens,
+                &|span| offsets.of_span(span),
+                j,
+                header_end,
+            ) else {
                 j += 1;
                 continue;
             };
@@ -6115,26 +5741,13 @@ fn negated_comparisons(text: &str) -> Vec<Flip> {
                 tokens.get(close + 1).map(|t| &t.kind),
                 Some(K::LBrace | K::AndAnd | K::OrOr | K::RParen)
             );
-            if !plain || !next_ok {
+            if !next_ok {
                 j += 1;
                 continue;
             }
-            let at_of = |k: usize| offsets.of(&tokens[k]);
-            let (Some(bang), Some(lhs_start), Some(op_start), Some(op_end), Some(close_at)) = (
-                at_of(j),
-                at_of(j + 2),
-                at_of(at),
-                at_of(at + 1),
-                at_of(close),
-            ) else {
-                j = close + 1;
-                continue;
-            };
-            let lhs = text[lhs_start..op_start].trim();
-            let rhs = text[op_end..close_at].trim();
             out.push(Flip {
-                range: bang..close_at + 1,
-                text: format!("{lhs} {flipped} {rhs}"),
+                range: edit.start..edit.end,
+                text: edit.replacement,
                 tree,
             });
             j = close + 1;
@@ -7420,21 +7033,27 @@ impl Model {
     }
 
     /// The final `text` with engine cells that have a typed name written by it (lint
-    /// `untyped_engine_field`'s suggestions), with what it compiles to and its checks.
-    /// - Every suggestion is taken when the object builds to the same bytes, or when every
-    ///   tree proven with the numbers is still proven (a typed name may lower to other
-    ///   nodes: `stack_obj = self.id` is not a copy of data word 11).
-    /// - Otherwise the suggestions that keep the bytes are taken, and each cell left by
-    ///   number carries an `allow` saying why.
+    /// `untyped_engine_field`'s structured [`crate::v2::lint::LintFix`]es), with what it
+    /// compiles to and its checks.
+    /// - Every fix is taken when the object builds to the same bytes, or when every tree
+    ///   proven with the numbers is still proven (a typed name may lower to other nodes:
+    ///   `stack_obj = self.id` is not a copy of data word 11).
+    /// - Otherwise the fixes that keep the bytes are taken, and each cell left by number
+    ///   carries an `allow` saying why.
     fn type_engine_fields(
         &self,
         text: &str,
         (recompiled, checks, unproven): (RecompiledFile, BTreeMap<u16, TreeCheck>, &[u16]),
         cache: &mut TreeCheckCache,
     ) -> (String, RecompiledFile, BTreeMap<u16, TreeCheck>) {
-        let fixes = engine_field_fixes(text);
-        let typed = |fixes: &[EngineFieldFix]| {
-            let t = apply_engine_field_fixes(text, fixes)?;
+        let fixes: Vec<crate::v2::lint::LintDiagnostic> =
+            crate::v2::lint::lint_v2_engine_fields(text, "decompiled.antics")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD && d.fix.is_some())
+                .collect();
+        let typed = |fixes: &[crate::v2::lint::LintDiagnostic]| {
+            let t = apply_lint_fixes(text, fixes)?;
             let r = self.compile(&t).ok()?;
             Some((t, r))
         };
@@ -7448,7 +7067,7 @@ impl Model {
         if all_unproven.iter().all(|id| unproven.contains(id)) {
             return (all, all_compiled, all_checks);
         }
-        let same = |fixes: &[EngineFieldFix]| {
+        let same = |fixes: &[crate::v2::lint::LintDiagnostic]| {
             typed(fixes).is_some_and(|(_, r)| r.iff_bytes == recompiled.iff_bytes)
         };
         let mut kept = keep_fixes(&fixes, &same);
@@ -7459,32 +7078,94 @@ impl Model {
                 text.to_owned()
             }
         };
-        let left: Vec<EngineFieldFix> = fixes.into_iter().filter(|f| !kept.contains(f)).collect();
+        let left: Vec<crate::v2::lint::LintDiagnostic> =
+            fixes.into_iter().filter(|f| !kept.contains(f)).collect();
         (allow_engine_fields(&base, &left), recompiled, checks)
+    }
+
+    /// Unified verified `LintFix` application engine backed by `IncrementalV2Base`
+    /// (`self.same_bytes`): finds machine-applicable structured fixes via `find`, selects a
+    /// non-overlapping pass batch, bisects with [`keep_joint`] under `build_budget`, and
+    /// applies verified edits via [`crate::v2::lint::apply_fix_plan_raw`] up to `max_passes`.
+    fn apply_verified_lint_fixes(
+        &self,
+        mut text: String,
+        recompiled: &RecompiledFile,
+        find: impl Fn(&str) -> Vec<crate::v2::lint::LintDiagnostic>,
+        max_passes: usize,
+        build_budget: usize,
+    ) -> String {
+        for _ in 0..max_passes {
+            let diags: Vec<crate::v2::lint::LintDiagnostic> = find(&text)
+                .into_iter()
+                .filter(|d| {
+                    d.fix.as_ref().is_some_and(|f| {
+                        f.applicability == crate::v2::lint::Applicability::MachineApplicable
+                    })
+                })
+                .collect();
+            if diags.is_empty() {
+                break;
+            }
+            let fix_refs: Vec<&crate::v2::lint::LintFix> =
+                diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+            let pass_fixes: Vec<crate::v2::lint::LintFix> =
+                crate::v2::lint::select_non_overlapping_fixes(&fix_refs)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            if pass_fixes.is_empty() {
+                break;
+            }
+            let base = text.clone();
+            let same = |batch: &[crate::v2::lint::LintFix]| {
+                let refs: Vec<&crate::v2::lint::LintFix> = batch.iter().collect();
+                crate::v2::lint::apply_fix_plan_raw(&base, &refs)
+                    .ok()
+                    .is_some_and(|p| self.same_bytes(&p.source, &recompiled.iff_bytes))
+            };
+            let kept = keep_joint(&pass_fixes, &same, build_budget);
+            if kept.is_empty() {
+                break;
+            }
+            let refs: Vec<&crate::v2::lint::LintFix> = kept.iter().collect();
+            let Ok(applied) = crate::v2::lint::apply_fix_plan_raw(&text, &refs) else {
+                break;
+            };
+            if applied.source == text {
+                break;
+            }
+            text = applied.source;
+        }
+        text
     }
 
     /// The final `text` with lint wave 3's spellings written: typed `std` constants
     /// (`untyped_engine_constant`), method forms (`prefer_method_syntax`) and `?`
-    /// (`prefer_question_mark`). The lint proposes each only when the file builds to the same
-    /// bytes with it; they are taken together only when the object still builds to the
-    /// bytes of `recompiled`, so every check stands. A pass may uncover more (a constant
-    /// inside a call written as a method), so it runs again, a few times at most.
-    fn lint_spellings(&self, mut text: String, recompiled: &RecompiledFile) -> String {
-        for _ in 0..LINT_SPELLING_PASSES {
-            let fixes = lint_spellings(&text);
-            if fixes.is_empty() {
-                break;
-            }
-            let same = |fixes: &[LintSpelling]| {
-                self.same_bytes(&apply_lint_spellings(&text, fixes), &recompiled.iff_bytes)
-            };
-            let kept = keep_joint(&fixes, &same, LINT_SPELLING_BUILDS);
-            if kept.is_empty() {
-                break;
-            }
-            text = apply_lint_spellings(&text, &kept);
-        }
-        text
+    /// (`prefer_question_mark`), applied through the unified structured [`crate::v2::lint::LintFix`]
+    /// engine and verified against `recompiled`'s exact bytes.
+    fn lint_spellings(&self, text: String, recompiled: &RecompiledFile) -> String {
+        use crate::v2::lint::{
+            PREFER_METHOD_SYNTAX, PREFER_QUESTION_MARK, UNTYPED_ENGINE_CONSTANT,
+        };
+        self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_spellings(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| {
+                        matches!(
+                            d.rule,
+                            UNTYPED_ENGINE_CONSTANT | PREFER_METHOD_SYNTAX | PREFER_QUESTION_MARK
+                        )
+                    })
+                    .collect()
+            },
+            LINT_SPELLING_PASSES,
+            LINT_SPELLING_BUILDS,
+        )
     }
 
     /// The final `text` in plainer Rust, where the object still builds to the bytes of
@@ -7580,16 +7261,19 @@ impl Model {
         // Engine cells lint `untyped_engine_field` names only once lint wave 3 typed what they
         // are used with (a flag test against an `ObjectFlags` constant), where the name keeps
         // the bytes.
-        let fields = engine_field_fixes(&text);
-        if !fields.is_empty() {
-            let base = text.clone();
-            let ok =
-                |f: &[EngineFieldFix]| apply_engine_field_fixes(&base, f).is_some_and(|t| same(&t));
-            let kept = keep_joint(&fields, &ok, POLISH_CELL_BUILDS);
-            if let Some(typed) = apply_engine_field_fixes(&text, &kept) {
-                text = typed;
-            }
-        }
+        text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_engine_fields(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::UNTYPED_ENGINE_FIELD)
+                    .collect()
+            },
+            1,
+            POLISH_CELL_BUILDS,
+        );
         let renames = self.tree_renames(&text);
         if !renames.is_empty() {
             let base = text.clone();
@@ -7684,9 +7368,19 @@ impl Model {
                 text = apply_rewrites(&text, &rewrites);
             }
         }
-        if let Some(joined) = collapse_else_if(&text).filter(|t| same(t)) {
-            text = joined;
-        }
+        text = self.apply_verified_lint_fixes(
+            text,
+            recompiled,
+            |t| {
+                crate::v2::lint::lint_v2_ast_only(t, "decompiled.antics")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_ELSE_IF)
+                    .collect()
+            },
+            1,
+            1,
+        );
         // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
         // Return guards run before loop jumps so an ineligible `break`/`continue` chain cannot
         // exhaust `keep_joint`'s build budget and drop return guard collapses in the same file.
@@ -17156,9 +16850,17 @@ mod tests {
 
     #[test]
     fn an_else_joins_its_if_only_when_the_if_chain_is_all_it_holds() {
+        let collapse = |src: &str| {
+            let diags: Vec<_> = crate::v2::lint::lint_v2_ast_only(src, "test.antics")
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|d| d.rule == crate::v2::lint::COLLAPSIBLE_ELSE_IF)
+                .collect();
+            apply_lint_fixes(src, &diags)
+        };
         let text = "fn f() {\n    if a {\n        x = 1;\n    } else {\n        if b {\n            x = 2;\n        } else {\n            if c {\n                x = 3;\n            }\n        }\n    }\n}\n";
         assert_eq!(
-            collapse_else_if(text).as_deref(),
+            collapse(text).as_deref(),
             Some(
                 "fn f() {\n    if a {\n        x = 1;\n    } else if b {\n            x = 2;\n        } else if c {\n                x = 3;\n            }\n}\n"
             )
@@ -17170,7 +16872,7 @@ mod tests {
             "fn f() {\n    for p in lot.sims() {\n    } else {\n        if b {\n        }\n    }\n}\n",
             "fn f() {\n    raw {\n        if a {\n        } else {\n            if b {\n            }\n        }\n    }\n}\n",
         ] {
-            assert_eq!(collapse_else_if(kept), None, "{kept}");
+            assert_eq!(collapse(kept), None, "{kept}");
         }
     }
 
@@ -17305,22 +17007,6 @@ mod tests {
                 "4300 3..=6: \"\"=>\", _p0: i16, p1: i16\" \"param[1]\"=>\"p1\"",
                 "4304 23..=26: \"\"=>\", p0: i16\" \"param[0]\"=>\"p0\"",
             ]
-        );
-    }
-
-    #[test]
-    fn the_question_mark_matches_the_error_exit() {
-        for exit in ["panic!();", "panic!()"] {
-            let text = format!("if !f(1) {{\n    {exit}\n}}\nx");
-            assert_eq!(question_mark_end(&text, 0, "f(1)?;"), Some(text.len() - 2));
-            let text = format!("if f(1) {{}} else {{\n    {exit}\n}}\nx");
-            assert_eq!(question_mark_end(&text, 0, "f(1)?;"), Some(text.len() - 2));
-        }
-        assert_eq!(question_mark_end("if !f(1) { g(); }", 0, "f(1)?;"), None);
-        // `return error;` returns a value named `error`: not the exit.
-        assert_eq!(
-            question_mark_end("if !f(1) { return error; }", 0, "f(1)?;"),
-            None
         );
     }
 
@@ -17956,9 +17642,13 @@ object "Fable Lamp" {
     #[test]
     fn lint_spellings_rewrite_both_question_mark_shapes_to_the_same_bytes() {
         let text = "use std::globals::*;\n\nobject \"Fable Wave3 Query\" {\n    guid: 0x7E00_016B;\n    #[bhav(id = 4300)]\n    fn t(&mut self) {\n        if !globals::set_up_object() {\n            panic!();\n        }\n        if globals::set_up_object() {\n        } else {\n            panic!();\n        }\n        return true;\n    }\n}\n";
-        let fixes = lint_spellings(text);
-        assert_eq!(fixes.len(), 2, "{text}");
-        let rewritten = apply_lint_spellings(text, &fixes);
+        let diags: Vec<_> = crate::v2::lint::lint_v2_spellings(text, "decompiled.antics")
+            .unwrap()
+            .into_iter()
+            .filter(|d| d.rule == crate::v2::lint::PREFER_QUESTION_MARK)
+            .collect();
+        assert_eq!(diags.len(), 2, "{text}");
+        let rewritten = apply_lint_fixes(text, &diags).expect("apply question mark fixes");
         assert_eq!(
             rewritten.matches("globals::set_up_object()?;").count(),
             2,
@@ -18341,19 +18031,45 @@ object "Fable Lamp" {
 
     #[test]
     fn typed_engine_fields_keep_what_builds_the_same_and_allow_the_rest() {
+        use crate::v2::lint::{Applicability, LintDiagnostic, LintFix, Severity, TextEdit};
         let text = "fn f() {\n    stack_obj = self.data[11];\n    x = sim.slot[0] + global[0];\n}";
-        let fix = |line, column, typed: &str| (line, column, typed.to_owned());
+        let mk_diag = |line, column, needle: &str, typed: &str| {
+            let start = text.find(needle).unwrap();
+            LintDiagnostic {
+                rule: crate::v2::lint::UNTYPED_ENGINE_FIELD,
+                severity: Severity::Warning,
+                file: "test.antics".to_owned(),
+                line,
+                column,
+                message: format!("`{needle}` is `{typed}`"),
+                help: None,
+                suggestion: Some(typed.to_owned()),
+                note: None,
+                fix: Some(LintFix {
+                    edits: vec![TextEdit {
+                        start,
+                        end: start + needle.len(),
+                        replacement: typed.to_owned(),
+                    }],
+                    imports: Vec::new(),
+                    applicability: Applicability::MachineApplicable,
+                }),
+            }
+        };
         let fixes = vec![
-            fix(2, 17, "self.id"),
-            fix(3, 9, "sim.hand"),
-            fix(3, 23, "world.hour"),
+            mk_diag(2, 17, "self.data[11]", "self.id"),
+            mk_diag(3, 9, "sim.slot[0]", "sim.hand"),
+            mk_diag(3, 23, "global[0]", "world.hour"),
         ];
         assert_eq!(
-            apply_engine_field_fixes(text, &fixes).as_deref(),
+            apply_lint_fixes(text, &fixes).as_deref(),
             Some("fn f() {\n    stack_obj = self.id;\n    x = sim.hand + world.hour;\n}")
         );
         // Halving keeps every fix the check accepts and drops only the one it refuses.
-        let ok = |fs: &[EngineFieldFix]| fs.iter().all(|f| f.2 != "self.id");
+        let ok = |fs: &[LintDiagnostic]| {
+            fs.iter()
+                .all(|f| f.suggestion.as_deref() != Some("self.id"))
+        };
         assert_eq!(keep_fixes(&fixes, &ok), fixes[1..].to_vec());
         assert_eq!(
             allow_engine_fields(text, &fixes[..1]),
