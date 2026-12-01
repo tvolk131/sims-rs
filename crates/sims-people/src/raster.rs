@@ -7,6 +7,7 @@
 use crate::appearance::{Body, Part};
 use crate::math::{Transform, Vec3};
 use crate::skin::{Skinned, skin};
+use crate::texture::Texture;
 
 /// The direction the light comes from in the offscreen renders: above,
 /// a little to the side and behind the viewer of the house view. This is
@@ -441,7 +442,31 @@ pub(crate) fn draw_shaded_culled_scratch<T: Target + ?Sized>(
     project: impl Fn(Vec3) -> Vec3,
     screen: &mut Vec<Vec3>,
 ) {
-    draw_shaded_with_cull_scratch(target, part, skinned, shade, project, true, screen);
+    draw_shaded_with_cull_scratch(
+        target,
+        part,
+        &part.texture,
+        skinned,
+        shade,
+        project,
+        true,
+        screen,
+    );
+}
+
+/// Like [`draw_shaded_culled_scratch`], sampling `texture` instead of
+/// `part.texture` (e.g. a pre-expanded 5-6-5 lot texture).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_shaded_culled_with_texture_scratch<T: Target + ?Sized>(
+    target: &mut T,
+    part: &Part,
+    texture: &Texture,
+    skinned: &Skinned,
+    shade: &[Shade],
+    project: impl Fn(Vec3) -> Vec3,
+    screen: &mut Vec<Vec3>,
+) {
+    draw_shaded_with_cull_scratch(target, part, texture, skinned, shade, project, true, screen);
 }
 
 fn draw_shaded_with_cull<T: Target + ?Sized>(
@@ -453,12 +478,23 @@ fn draw_shaded_with_cull<T: Target + ?Sized>(
     cull_ccw: bool,
 ) {
     let mut screen = Vec::new();
-    draw_shaded_with_cull_scratch(target, part, skinned, shade, project, cull_ccw, &mut screen);
+    draw_shaded_with_cull_scratch(
+        target,
+        part,
+        &part.texture,
+        skinned,
+        shade,
+        project,
+        cull_ccw,
+        &mut screen,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_shaded_with_cull_scratch<T: Target + ?Sized>(
     target: &mut T,
     part: &Part,
+    texture: &Texture,
     skinned: &Skinned,
     shade: &[Shade],
     project: impl Fn(Vec3) -> Vec3,
@@ -487,7 +523,7 @@ fn draw_shaded_with_cull_scratch<T: Target + ?Sized>(
             [pa, pb, pc],
             [va.uv, vb.uv, vc.uv],
             [a, b, c].map(|i| shade.get(i).copied().unwrap_or(Shade::Grey(1.0))),
-            part,
+            texture,
             cull_ccw,
         );
     }
@@ -562,7 +598,7 @@ fn triangle<T: Target + ?Sized>(
     mut p: [Vec3; 3],
     mut uv: [[f32; 2]; 3],
     mut shade: [Shade; 3],
-    part: &Part,
+    texture: &Texture,
     cull_ccw: bool,
 ) {
     let grey = shade.iter().all(|s| matches!(s, Shade::Grey(_)));
@@ -625,6 +661,12 @@ fn triangle<T: Target + ?Sized>(
     let e0 = Edge::new(p[1], p[2]);
     let e1 = Edge::new(p[2], p[0]);
     let e2 = Edge::new(p[0], p[1]);
+    // Pre-negated edge slopes eliminate per-pixel `if self.negate` branches
+    // while keeping IEEE-754 evaluation bit-identical (`(-r) - (-dy) * (qx - ax)`
+    // equals `-(r - dy * (qx - ax))` to the last bit).
+    let sdy0 = if e0.negate { -e0.dy } else { e0.dy };
+    let sdy1 = if e1.negate { -e1.dy } else { e1.dy };
+    let sdy2 = if e2.negate { -e2.dy } else { e2.dy };
     let wide = max_x - min_x > 12;
     let (inv_dy0, inv_dy1, inv_dy2) = if wide {
         (
@@ -647,6 +689,21 @@ fn triangle<T: Target + ?Sized>(
     } else {
         (0.0, 0.0, 0.0)
     };
+    let tex_w = texture.width;
+    let tex_h = texture.height;
+    let tex_w_f = tex_w as f32;
+    let tex_h_f = tex_h as f32;
+    let tex_w_max = tex_w - 1;
+    let tex_h_max = tex_h - 1;
+    let tex_pixels = texture.rgba.as_chunks::<4>().0;
+    let sample_tex = |u: f32, v: f32| -> [u8; 4] {
+        let tu = u - u.floor();
+        let tv = v - v.floor();
+        let tx = ((tu * tex_w_f) as u32).min(tex_w_max);
+        let ty = ((tv * tex_h_f) as u32).min(tex_h_max);
+        tex_pixels[(ty * tex_w + tx) as usize]
+    };
+
     for y in min_y..=max_y {
         let qy = y as f32 + 0.5;
         let r0 = e0.row(qy);
@@ -663,44 +720,83 @@ fn triangle<T: Target + ?Sized>(
         }
         let yu = y as u32;
         let row = target.row_index(yu);
-        for x in x_start..=x_end {
-            let qx = x as f32 + 0.5;
-            let v0 = e0.eval(r0, qx);
-            if outside(v0, owns[0]) {
-                continue;
-            }
-            let v1 = e1.eval(r1, qx);
-            if outside(v1, owns[1]) {
-                continue;
-            }
-            let v2 = e2.eval(r2, qx);
-            if outside(v2, owns[2]) {
-                continue;
-            }
-            // Preserve exact division by `area` (do NOT replace with `inv_area`
-            // multiplication) so boundary texels stay bit-for-bit identical.
-            let w0 = v0 / area;
-            let w1 = v1 / area;
-            let w2 = v2 / area;
-            let z = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z;
-            let xu = x as u32;
-            if !target.passes_at(row, xu, yu, z) {
-                continue;
-            }
-            let u = w0 * uv[0][0] + w1 * uv[1][0] + w2 * uv[2][0];
-            let v = w0 * uv[0][1] + w1 * uv[1][1] + w2 * uv[2][1];
-            let texel = part.texture.sample(u, v);
-            // A transparent texel (such as one a run-length bitmap skips)
-            // draws nothing and hides nothing.
-            if texel[3] == 0 {
-                continue;
-            }
-            if grey {
-                let s0 = w0 * channels[0][0] + w1 * channels[1][0] + w2 * channels[2][0];
+        let sr0 = if e0.negate { -r0 } else { r0 };
+        let sr1 = if e1.negate { -r1 } else { r1 };
+        let sr2 = if e2.negate { -r2 } else { r2 };
+        let mut qx_cur = x_start as f32 + 0.5;
+        if grey {
+            let c0 = channels[0][0];
+            let c1 = channels[1][0];
+            let c2 = channels[2][0];
+            for x in x_start..=x_end {
+                let qx = qx_cur;
+                qx_cur += 1.0;
+                let v0 = sr0 - sdy0 * (qx - e0.ax);
+                if outside(v0, owns[0]) {
+                    continue;
+                }
+                let v1 = sr1 - sdy1 * (qx - e1.ax);
+                if outside(v1, owns[1]) {
+                    continue;
+                }
+                let v2 = sr2 - sdy2 * (qx - e2.ax);
+                if outside(v2, owns[2]) {
+                    continue;
+                }
+                // Preserve exact division by `area` (do NOT replace with `inv_area`
+                // multiplication) so boundary texels stay bit-for-bit identical.
+                let w0 = v0 / area;
+                let w1 = v1 / area;
+                let w2 = v2 / area;
+                let z = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z;
+                let xu = x as u32;
+                if !target.passes_at(row, xu, yu, z) {
+                    continue;
+                }
+                let u = w0 * uv[0][0] + w1 * uv[1][0] + w2 * uv[2][0];
+                let v = w0 * uv[0][1] + w1 * uv[1][1] + w2 * uv[2][1];
+                let texel = sample_tex(u, v);
+                if texel[3] == 0 {
+                    continue;
+                }
+                let s0 = w0 * c0 + w1 * c1 + w2 * c2;
                 target.write_passed_at(row, xu, yu, z, texel, s0);
-            } else {
-                let s = [0, 1, 2]
-                    .map(|k| w0 * channels[0][k] + w1 * channels[1][k] + w2 * channels[2][k]);
+            }
+        } else {
+            for x in x_start..=x_end {
+                let qx = qx_cur;
+                qx_cur += 1.0;
+                let v0 = sr0 - sdy0 * (qx - e0.ax);
+                if outside(v0, owns[0]) {
+                    continue;
+                }
+                let v1 = sr1 - sdy1 * (qx - e1.ax);
+                if outside(v1, owns[1]) {
+                    continue;
+                }
+                let v2 = sr2 - sdy2 * (qx - e2.ax);
+                if outside(v2, owns[2]) {
+                    continue;
+                }
+                let w0 = v0 / area;
+                let w1 = v1 / area;
+                let w2 = v2 / area;
+                let z = w0 * p[0].z + w1 * p[1].z + w2 * p[2].z;
+                let xu = x as u32;
+                if !target.passes_at(row, xu, yu, z) {
+                    continue;
+                }
+                let u = w0 * uv[0][0] + w1 * uv[1][0] + w2 * uv[2][0];
+                let v = w0 * uv[0][1] + w1 * uv[1][1] + w2 * uv[2][1];
+                let texel = sample_tex(u, v);
+                if texel[3] == 0 {
+                    continue;
+                }
+                let s = [
+                    w0 * channels[0][0] + w1 * channels[1][0] + w2 * channels[2][0],
+                    w0 * channels[0][1] + w1 * channels[1][1] + w2 * channels[2][1],
+                    w0 * channels[0][2] + w1 * channels[1][2] + w2 * channels[2][2],
+                ];
                 target.write_coloured_passed_at(row, xu, yu, z, texel, s);
             }
         }
@@ -976,7 +1072,7 @@ mod tests {
                 *t,
                 [[0.5; 2]; 3],
                 [Shade::Grey(1.0); 3],
-                &glass.parts[0],
+                &glass.parts[0].texture,
                 false,
             );
         }

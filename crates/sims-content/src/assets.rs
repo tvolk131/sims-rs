@@ -19,11 +19,11 @@
 //! copies (see the gated tests). Appearance catalogs are loaded in the
 //! original's own order instead (see sims-people's `load_appearance`).
 
-use crate::pool::worker_count;
+use crate::pool::{ArchivePool, worker_count};
 use crate::{Member, Resource};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Where person files are searched, in order, relative to the install.
 /// A directory is listed (with its subdirectories); every FAR archive in
@@ -76,6 +76,9 @@ pub struct Assets {
     /// catalog's file name and source. Built on first use
     /// (sims-people's `load_appearance`).
     appearances: OnceLock<BTreeMap<String, (String, Resource)>>,
+    /// Shared open-archive descriptor pool reused across catalog, mesh,
+    /// texture, and animation reads.
+    pool: Arc<ArchivePool>,
 }
 
 impl Assets {
@@ -178,12 +181,18 @@ impl Assets {
         self.files.get(&key(name)).and_then(|all| all.first())
     }
 
+    /// Shared open-archive handle pool for reading FAR members without
+    /// reopening archives on every lookup.
+    pub fn pool(&self) -> &ArchivePool {
+        &self.pool
+    }
+
     /// Reads the file chosen for `name`.
     pub fn read(&self, name: &str) -> Result<Vec<u8>, String> {
         let resource = self
             .find(name)
             .ok_or_else(|| format!("no person file is named {name:?}"))?;
-        resource.read().map_err(|e| e.to_string())
+        resource.read_with(&self.pool).map_err(|e| e.to_string())
     }
 
     /// Every source of `name`, in search order.
@@ -212,7 +221,9 @@ impl Assets {
     /// root for VM-mounted provider directories outside `SOURCES`.
     pub fn read_location(&self, location: &str) -> Result<Vec<u8>, String> {
         if let Some(resource) = self.find_location(location) {
-            return resource.read().map_err(|e| format!("{location}: {e}"));
+            return resource
+                .read_with(&self.pool)
+                .map_err(|e| format!("{location}: {e}"));
         }
         let want = crate::canonical_catalog_location(location);
         if self.root.as_os_str().is_empty() || want.is_empty() {
@@ -298,7 +309,7 @@ impl Assets {
     pub fn conflicts(&self, name: &str) -> Result<bool, String> {
         let mut first: Option<Vec<u8>> = None;
         for resource in self.sources(name) {
-            let bytes = resource.read().map_err(|e| e.to_string())?;
+            let bytes = resource.read_with(&self.pool).map_err(|e| e.to_string())?;
             match &first {
                 Some(f) if *f != bytes => return Ok(true),
                 Some(_) => {}

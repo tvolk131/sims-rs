@@ -10,11 +10,11 @@
 //! addition, product, quotient and square root rounds to single
 //! precision.
 
-use super::regions::{HARD, Region, Space, SpatialGrid};
+use super::regions::{HARD, ObstacleGrid, Region, RegionGrid, Space};
 use crate::fault::Trap;
 use sims_core::{Ext, F32};
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::BinaryHeap;
 
 /// A point: the first coordinate (object +0xf8) and the second (+0xf4).
 pub(crate) type Point = [i32; 2];
@@ -93,15 +93,20 @@ pub(crate) struct Found {
     pub iterations: usize,
 }
 
+const EMPTY_NODE: u32 = u32::MAX;
+
 struct Graph<'a> {
     query: Query<'a>,
     regions: Vec<Region>,
-    obstacle_grid: SpatialGrid,
-    region_grid: SpatialGrid,
+    obstacle_grid: &'a ObstacleGrid,
+    region_grid: RegionGrid,
     nodes: Vec<Node>,
-    /// First node index registered for `(goal, region)` — preserves exact
-    /// `nodes.iter().position(...)` first-match semantics via `.or_insert`.
-    node_by_goal_region: BTreeMap<(Option<usize>, usize), usize>,
+    /// Number of goal slots (`query.goals.len() + 1`: `0` for `None`, `g + 1` for `Some(g)`).
+    goal_slots: usize,
+    /// Flat lookup table indexed by `region * goal_slots + goal_slot`, storing
+    /// the first node index registered for `(goal, region)` (`EMPTY_NODE` if unset).
+    /// Preserves exact `nodes.iter().position(...)` first-match semantics.
+    node_by_goal_region: Vec<u32>,
     goal_nodes: Vec<usize>,
     start_nodes: Vec<usize>,
 }
@@ -149,7 +154,7 @@ impl Graph<'_> {
             fixed: self.query.fixed,
             regions: &self.regions,
             maximum: self.query.maximum,
-            obstacle_grid: Some(&self.obstacle_grid),
+            obstacle_grid: Some(self.obstacle_grid),
             region_grid: Some(&self.region_grid),
         }
     }
@@ -167,15 +172,27 @@ impl Graph<'_> {
         let id = self.regions.len();
         self.regions.push(rect);
         self.region_grid.insert(id, rect);
+        self.node_by_goal_region
+            .extend(std::iter::repeat_n(EMPTY_NODE, self.goal_slots));
         id
+    }
+
+    #[inline]
+    fn goal_region_slot(&self, goal: Option<usize>, region: usize) -> usize {
+        region * self.goal_slots + goal.map_or(0, |g| g + 1)
     }
 
     fn push_node(&mut self, node: Node) -> usize {
         let id = self.nodes.len();
         if let Some(region) = node.region {
-            self.node_by_goal_region
-                .entry((node.goal, region))
-                .or_insert(id);
+            let slot = self.goal_region_slot(node.goal, region);
+            if slot >= self.node_by_goal_region.len() {
+                self.node_by_goal_region
+                    .resize((region + 1) * self.goal_slots, EMPTY_NODE);
+            }
+            if self.node_by_goal_region[slot] == EMPTY_NODE {
+                self.node_by_goal_region[slot] = id as u32;
+            }
         }
         self.nodes.push(node);
         id
@@ -259,11 +276,16 @@ impl Graph<'_> {
                         self.push_region(r)
                     };
                     let goal = self.nodes[id].goal;
-                    let node = match self.node_by_goal_region.get(&(goal, region)).copied() {
-                        Some(existing) => existing,
-                        None => {
-                            self.push_node(Node::new(goal, Some(region), self.regions[region].0[4]))
-                        }
+                    let slot = self.goal_region_slot(goal, region);
+                    let existing = self
+                        .node_by_goal_region
+                        .get(slot)
+                        .copied()
+                        .unwrap_or(EMPTY_NODE);
+                    let node = if existing != EMPTY_NODE {
+                        existing as usize
+                    } else {
+                        self.push_node(Node::new(goal, Some(region), self.regions[region].0[4]))
                     };
                     neighbors.push(node);
                     self.regions[region]
@@ -333,15 +355,26 @@ impl Graph<'_> {
 }
 
 /// Runs a search to its end or its step limit.
+#[cfg(test)]
 pub(crate) fn search(query: Query<'_>) -> Result<Found, Trap> {
-    let obstacle_grid = SpatialGrid::from_obstacles(query.dynamic, query.fixed);
+    let obstacle_grid = ObstacleGrid::from_obstacles(query.dynamic, query.fixed);
+    search_with_grid(query, &obstacle_grid)
+}
+
+/// Runs a search reusing a pre-built [`ObstacleGrid`] over `query.dynamic ++ query.fixed`.
+pub(crate) fn search_with_grid(
+    query: Query<'_>,
+    obstacle_grid: &ObstacleGrid,
+) -> Result<Found, Trap> {
+    let goal_slots = query.goals.len() + 1;
     let mut graph = Graph {
         query,
         regions: vec![],
         obstacle_grid,
-        region_grid: SpatialGrid::new(),
+        region_grid: RegionGrid::new(),
         nodes: vec![],
-        node_by_goal_region: BTreeMap::new(),
+        goal_slots,
+        node_by_goal_region: Vec::with_capacity(goal_slots * 16),
         goal_nodes: vec![],
         start_nodes: vec![],
     };

@@ -63,7 +63,7 @@ fn scan_loose_iff(
     location: &str,
     scratch: &mut Vec<u8>,
 ) -> Result<ScannedIff> {
-    const SINGLE_READ_THRESHOLD: u64 = 256 * 1024;
+    const SINGLE_READ_THRESHOLD: u64 = 32 * 1024;
     let io = |e| Error::io(&resource.path, e);
     let invalid = |message: String| {
         Error::io(
@@ -212,7 +212,7 @@ impl Catalog {
         let global = index
             .resources
             .iter()
-            .position(|r| r.mount == 0 && r.name().eq_ignore_ascii_case("Global.iff"))
+            .position(|r| r.mount == 0 && r.name_cow().eq_ignore_ascii_case("Global.iff"))
             .ok_or_else(|| Error::Missing {
                 root: index.root.clone(),
                 path: "GameData/Global/Global.iff".into(),
@@ -222,7 +222,7 @@ impl Catalog {
             .iter()
             .enumerate()
             .filter_map(|(number, resource)| {
-                let name = resource.name();
+                let name = resource.name_cow();
                 let bytes = name.as_bytes();
                 (bytes.len() >= 4 && bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".iff"))
                     .then_some(number)

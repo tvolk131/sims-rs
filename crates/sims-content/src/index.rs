@@ -3,6 +3,7 @@ use crate::install::resolve;
 use crate::pool::{ArchivePool, worker_count};
 use crate::{Error, Install, Mount, Result};
 use sims_formats::far;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -41,26 +42,43 @@ pub struct Resource {
 }
 
 impl Resource {
-    /// The resource's own file name: the member name for archive members.
-    pub fn name(&self) -> String {
+    /// Borrows [`Resource::name`] without allocating for archive members or
+    /// valid UTF-8 disk paths.
+    pub fn name_cow(&self) -> Cow<'_, str> {
         match &self.member {
-            Some(member) => member.name.clone(),
+            Some(member) => Cow::Borrowed(member.name.as_str()),
             None => self
                 .path
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map(|n| n.to_string_lossy())
+                .unwrap_or(Cow::Borrowed("")),
+        }
+    }
+
+    /// The resource's own file name: the member name for archive members.
+    pub fn name(&self) -> String {
+        self.name_cow().into_owned()
+    }
+
+    /// Borrows [`Resource::file_name`] without allocating for archive members
+    /// or valid UTF-8 disk paths.
+    pub fn file_name_cow(&self) -> Cow<'_, str> {
+        match self.name_cow() {
+            Cow::Borrowed(name) => match name.rfind(['\\', '/']) {
+                Some(at) => Cow::Borrowed(&name[at + 1..]),
+                None => Cow::Borrowed(name),
+            },
+            Cow::Owned(name) => match name.rfind(['\\', '/']) {
+                Some(at) => Cow::Owned(name[at + 1..].to_owned()),
+                None => Cow::Owned(name),
+            },
         }
     }
 
     /// The last component of [`Resource::name`]: an archive member's name
     /// may hold directories, separated by `\\` or `/`.
     pub fn file_name(&self) -> String {
-        let name = self.name();
-        match name.rfind(['\\', '/']) {
-            Some(at) => name[at + 1..].to_owned(),
-            None => name,
-        }
+        self.file_name_cow().into_owned()
     }
 
     /// A readable location: the path relative to `root`, with `/member`
@@ -286,12 +304,14 @@ impl Index {
     /// matching index in [`Index::resources`], matching `index.named(name).next()`
     /// for unqualified file names in O(log N).
     pub fn first_by_file_name(&self) -> BTreeMap<String, usize> {
-        let mut map = BTreeMap::new();
+        let mut entries: Vec<(String, usize)> = Vec::with_capacity(self.resources.len());
         for (i, resource) in self.resources.iter().enumerate() {
-            map.entry(resource.file_name().to_ascii_lowercase())
-                .or_insert(i);
+            let raw = resource.file_name_cow();
+            entries.push((raw.to_ascii_lowercase(), i));
         }
-        map
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        entries.dedup_by(|a, b| a.0 == b.0);
+        entries.into_iter().collect()
     }
 
     /// The mount number a neighborhood's `Characters` directory takes when it is
@@ -467,9 +487,9 @@ impl Index {
         let qualified = name.contains(['\\', '/']);
         self.resources.iter().enumerate().filter(move |(_, r)| {
             if qualified {
-                r.name().eq_ignore_ascii_case(name)
+                r.name_cow().eq_ignore_ascii_case(name)
             } else {
-                r.file_name().eq_ignore_ascii_case(name)
+                r.file_name_cow().eq_ignore_ascii_case(name)
             }
         })
     }

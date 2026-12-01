@@ -37,7 +37,7 @@ impl Library {
     /// file's bytes are the first source's ([`Assets::read`]); which copy
     /// the original reads when two sources differ is **unverified**.
     pub fn scan(assets: &Assets) -> Result<Self, String> {
-        Self::scan_with_pool(assets, &ArchivePool::new())
+        Self::scan_with_pool(assets, assets.pool())
     }
 
     /// Like [`Library::scan`], reusing open archive handles from `pool` and

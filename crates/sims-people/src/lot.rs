@@ -109,10 +109,14 @@ use crate::bob::{self, Bob};
 use crate::house::Cast;
 use crate::math::{Transform, Vec3};
 use crate::person::{Player, UNITS_PER_TILE, placement};
-use crate::raster::{Lamp, Lighting, Shade, Target, draw_shaded_culled_scratch};
+use crate::raster::{
+    Lamp, Lighting, Shade, Target, draw_shaded_culled_scratch,
+    draw_shaded_culled_with_texture_scratch,
+};
 use crate::rig;
 use crate::skin::{Skinned, skin_into};
 use crate::suit::{AGE, Clothes, GENDER, JOB, JOB_LEVEL, SUIT, Wardrobe, dress};
+use crate::texture::Texture;
 use crate::tint::{Blended, Tint};
 use sims_core::F32;
 use sims_formats::saved_objects::Person;
@@ -649,39 +653,65 @@ impl Target for sims_render::Canvas {
             .then(|| self.pixel_rgb(x, y))
     }
 
-    #[inline]
+    #[inline(always)]
     fn row_index(&self, y: u32) -> usize {
         (y as usize).saturating_mul(self.width)
     }
 
-    #[inline]
-    fn passes_at(&self, row: usize, x: u32, y: u32, z: f32) -> bool {
-        (y as usize) < self.height && self.depth_passes_at(row, x as usize, z as i32)
+    #[inline(always)]
+    fn passes_at(&self, row: usize, x: u32, _y: u32, z: f32) -> bool {
+        let xu = x as usize;
+        xu < self.width
+            && self
+                .depth
+                .get(row + xu)
+                .is_some_and(|&cur| (z as i32) <= i32::from(cur))
     }
 
-    #[inline]
-    fn write_passed_at(&mut self, row: usize, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
-        self.write_coloured_passed_at(row, x, y, z, texel, [shade; 3]);
+    #[inline(always)]
+    fn write_passed_at(&mut self, row: usize, x: u32, _y: u32, z: f32, texel: [u8; 4], shade: f32) {
+        let xu = x as usize;
+        if xu >= self.width {
+            return;
+        }
+        let [r, g, b, a] = texel;
+        // Rust's saturating `f32 as u8` matches `.clamp(0.0, 255.0) as u8` bit-for-bit
+        // across all finite, infinite, and NaN inputs without extra clamp instructions.
+        self.put_passed_at(
+            row + xu,
+            [
+                (f32::from(r) * shade + 0.5) as u8,
+                (f32::from(g) * shade + 0.5) as u8,
+                (f32::from(b) * shade + 0.5) as u8,
+                a,
+            ],
+            z as i32,
+        );
     }
 
-    #[inline]
+    #[inline(always)]
     fn write_coloured_passed_at(
         &mut self,
         row: usize,
         x: u32,
-        y: u32,
+        _y: u32,
         z: f32,
         texel: [u8; 4],
         shade: [f32; 3],
     ) {
-        if (x as usize) >= self.width || (y as usize) >= self.height {
+        let xu = x as usize;
+        if xu >= self.width {
             return;
         }
-        let lit = |c: u8, s: f32| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
         let [r, g, b, a] = texel;
         self.put_passed_at(
-            row.saturating_add(x as usize),
-            [lit(r, shade[0]), lit(g, shade[1]), lit(b, shade[2]), a],
+            row + xu,
+            [
+                (f32::from(r) * shade[0] + 0.5) as u8,
+                (f32::from(g) * shade[1] + 0.5) as u8,
+                (f32::from(b) * shade[2] + 0.5) as u8,
+                a,
+            ],
             z as i32,
         );
     }
@@ -783,22 +813,44 @@ impl Target for TrackedLotCanvas<'_> {
         Target::read(&*self.canvas, x, y)
     }
 
-    #[inline]
+    #[inline(always)]
     fn row_index(&self, y: u32) -> usize {
         (y as usize).saturating_mul(self.canvas.width)
     }
 
-    #[inline]
-    fn passes_at(&self, row: usize, x: u32, y: u32, z: f32) -> bool {
-        (y as usize) < self.canvas.height && self.canvas.depth_passes_at(row, x as usize, z as i32)
+    #[inline(always)]
+    fn passes_at(&self, row: usize, x: u32, _y: u32, z: f32) -> bool {
+        let xu = x as usize;
+        xu < self.canvas.width
+            && self
+                .canvas
+                .depth
+                .get(row + xu)
+                .is_some_and(|&cur| (z as i32) <= i32::from(cur))
     }
 
-    #[inline]
+    #[inline(always)]
     fn write_passed_at(&mut self, row: usize, x: u32, y: u32, z: f32, texel: [u8; 4], shade: f32) {
-        self.write_coloured_passed_at(row, x, y, z, texel, [shade; 3]);
+        let xu = x as usize;
+        if xu >= self.canvas.width {
+            return;
+        }
+        let [r, g, b, a] = texel;
+        if self.canvas.put_passed_at(
+            row + xu,
+            [
+                (f32::from(r) * shade + 0.5) as u8,
+                (f32::from(g) * shade + 0.5) as u8,
+                (f32::from(b) * shade + 0.5) as u8,
+                a,
+            ],
+            z as i32,
+        ) {
+            self.expand(x as i32, y as i32);
+        }
     }
 
-    #[inline]
+    #[inline(always)]
     fn write_coloured_passed_at(
         &mut self,
         row: usize,
@@ -808,14 +860,19 @@ impl Target for TrackedLotCanvas<'_> {
         texel: [u8; 4],
         shade: [f32; 3],
     ) {
-        if (x as usize) >= self.canvas.width || (y as usize) >= self.canvas.height {
+        let xu = x as usize;
+        if xu >= self.canvas.width {
             return;
         }
-        let lit = |c: u8, s: f32| (f32::from(c) * s + 0.5).clamp(0.0, 255.0) as u8;
         let [r, g, b, a] = texel;
         if self.canvas.put_passed_at(
-            row.saturating_add(x as usize),
-            [lit(r, shade[0]), lit(g, shade[1]), lit(b, shade[2]), a],
+            row + xu,
+            [
+                (f32::from(r) * shade[0] + 0.5) as u8,
+                (f32::from(g) * shade[1] + 0.5) as u8,
+                (f32::from(b) * shade[2] + 0.5) as u8,
+                a,
+            ],
             z as i32,
         ) {
             self.expand(x as i32, y as i32);
@@ -922,6 +979,7 @@ impl<T: Target + ?Sized> Target for Packed565<'_, T> {
 fn draw_lot_part_scratch<T: Target + ?Sized>(
     target: &mut T,
     part: &crate::appearance::Part,
+    texture: &Texture,
     skinned: &crate::skin::Skinned,
     lighting: Lighting,
     lamps: &[Lamp],
@@ -956,16 +1014,20 @@ fn draw_lot_part_scratch<T: Target + ?Sized>(
                 .map(|&n| lighting.shade_with_unit(n, towards, lamps)),
         );
     }
-    draw_shaded_culled_scratch(target, part, skinned, shades, project, screen);
+    draw_shaded_culled_with_texture_scratch(
+        target, part, texture, skinned, shades, project, screen,
+    );
 }
 
-/// [`draw_lot_part_scratch`] for one part of a person's body: a textured
-/// part's texels quantized to 5-6-5 ([`Packed565`]) and, when the tint
-/// blends, blended over what is drawn ([`Blended`]) after.
+/// [`draw_lot_part_scratch`] for one part of a person's body: uses a
+/// pre-expanded 5-6-5 [`Texture`] when `part` is textured (avoiding per-pixel
+/// [`Packed565`] bit-unpacking/repacking) and wraps `target` in [`Blended`]
+/// when the tint blends.
 #[allow(clippy::too_many_arguments)]
 fn draw_person_part<T: Target + ?Sized>(
     target: &mut T,
     part: &crate::appearance::Part,
+    texture: &Texture,
     skinned: &crate::skin::Skinned,
     lighting: Lighting,
     lamps: &[Lamp],
@@ -974,33 +1036,11 @@ fn draw_person_part<T: Target + ?Sized>(
     shades: &mut Vec<Shade>,
     screen: &mut Vec<Vec3>,
 ) {
-    let textured = part.texture_name.is_some();
-    match (textured, tint.blends()) {
-        (true, true) => draw_lot_part_scratch(
-            &mut Packed565(&mut Blended(target)),
-            part,
-            skinned,
-            lighting,
-            lamps,
-            tint,
-            project,
-            shades,
-            screen,
-        ),
-        (true, false) => draw_lot_part_scratch(
-            &mut Packed565(target),
-            part,
-            skinned,
-            lighting,
-            lamps,
-            tint,
-            project,
-            shades,
-            screen,
-        ),
-        (false, true) => draw_lot_part_scratch(
+    if tint.blends() {
+        draw_lot_part_scratch(
             &mut Blended(target),
             part,
+            texture,
             skinned,
             lighting,
             lamps,
@@ -1008,10 +1048,11 @@ fn draw_person_part<T: Target + ?Sized>(
             project,
             shades,
             screen,
-        ),
-        (false, false) => draw_lot_part_scratch(
-            target, part, skinned, lighting, lamps, tint, project, shades, screen,
-        ),
+        );
+    } else {
+        draw_lot_part_scratch(
+            target, part, texture, skinned, lighting, lamps, tint, project, shades, screen,
+        );
     }
 }
 
@@ -1029,6 +1070,7 @@ fn draw_lot_part<T: Target + ?Sized>(
     draw_lot_part_scratch(
         target,
         part,
+        &part.texture,
         skinned,
         lighting,
         lamps,
@@ -1525,6 +1567,10 @@ struct PeopleScratch {
 struct Loaded {
     key: Key,
     body: Result<(Body, String), String>,
+    /// Pre-expanded 5-6-5 textures aligned 1:1 with `body.parts` for textured
+    /// parts (`part.texture_name.is_some()`), preserving full 8-bit textures
+    /// on `body.parts` for offscreen callers like `People::posed`.
+    textures_565: Vec<Option<Texture>>,
     cached_pose: Option<CachedPose>,
 }
 
@@ -1739,11 +1785,20 @@ impl People {
             if let Err(e) = &body {
                 problems.push(e.clone());
             }
+            let textures_565 = match &body {
+                Ok((b, _)) => b
+                    .parts
+                    .iter()
+                    .map(|p| p.texture_name.is_some().then(|| p.texture.expanded_565()))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
             self.people.insert(
                 id,
                 Loaded {
                     key,
                     body,
+                    textures_565,
                     cached_pose: None,
                 },
             );
@@ -2245,15 +2300,18 @@ impl People {
                 );
                 // The material their words tint them with (0x590c20..0x590c61).
                 let tint = Tint::of_person(words);
-                for (part, skinned) in body
+                for ((part, tex_565), skinned) in body
                     .parts
                     .iter()
-                    .filter(|p| p.censor == 0)
+                    .zip(&loaded.textures_565)
+                    .filter(|(p, _)| p.censor == 0)
                     .zip(&cached.skinned_parts)
                 {
+                    let texture = tex_565.as_ref().unwrap_or(&part.texture);
                     draw_person_part(
                         target,
                         part,
+                        texture,
                         skinned,
                         lighting,
                         &scratch.lamps,

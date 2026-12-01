@@ -21,6 +21,7 @@ impl Texture {
 
     /// The texel at `u`, `v` (0 to 1, `v` from the top), nearest, with
     /// the coordinates wrapped.
+    #[inline(always)]
     pub fn sample(&self, u: f32, v: f32) -> [u8; 4] {
         let wrap = |t: f32, n: u32| {
             let t = t - t.floor();
@@ -35,6 +36,27 @@ impl Texture {
             self.rgba[i + 2],
             self.rgba[i + 3],
         ]
+    }
+
+    /// Pre-quantizes every texel's RGB channels to 16-bit 5-6-5 and expands
+    /// back to 8-bit unorm by MSB bit-replication (matching [`crate::lot::Packed565`]),
+    /// preserving alpha identically so lot rendering avoids per-pixel bit
+    /// unpacking/repacking.
+    pub(crate) fn expanded_565(&self) -> Self {
+        let mut rgba = self.rgba.clone();
+        for px in rgba.as_chunks_mut::<4>().0 {
+            let r5 = px[0] >> 3;
+            let g6 = px[1] >> 2;
+            let b5 = px[2] >> 3;
+            px[0] = (r5 << 3) | (r5 >> 2);
+            px[1] = (g6 << 2) | (g6 >> 4);
+            px[2] = (b5 << 3) | (b5 >> 2);
+        }
+        Self {
+            width: self.width,
+            height: self.height,
+            rgba,
+        }
     }
 }
 

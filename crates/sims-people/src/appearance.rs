@@ -646,7 +646,9 @@ pub fn load_appearance(assets: &Assets, name: &str) -> Result<Appearance, String
     let (file, resource) = appearance_index(assets)
         .get(&name.to_ascii_lowercase())
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
-    let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
+    let bytes = resource
+        .read_with(assets.pool())
+        .map_err(|e| format!("{file}: {e}"))?;
     parse_catalog(file, &bytes)?
         .appearances
         .into_iter()
@@ -676,7 +678,9 @@ pub fn load_appearance_live(
     let (file, resource) = appearance_index(assets)
         .get(name)
         .ok_or_else(|| format!("no catalog holds the appearance {name:?}"))?;
-    let bytes = resource.read().map_err(|e| format!("{file}: {e}"))?;
+    let bytes = resource
+        .read_with(assets.pool())
+        .map_err(|e| format!("{file}: {e}"))?;
     parse_vm_appearances(file, &bytes)?
         .into_iter()
         .find(|a| a.name == name)
@@ -756,7 +760,9 @@ pub fn appearance_names(assets: &Assets) -> impl Iterator<Item = &str> {
     appearance_index(assets).keys().map(String::as_str)
 }
 
-/// Where each appearance is loaded from, built on first use.
+/// Where each appearance is loaded from, built on first use using a shared
+/// [`sims_content::ArchivePool`] and parallel worker threads while preserving
+/// exact deterministic [`load_order`] precedence (first-seen wins).
 fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content::Resource)> {
     assets.appearances(|| {
         let mut files = Vec::new();
@@ -765,13 +771,84 @@ fn appearance_index(assets: &Assets) -> &BTreeMap<String, (String, sims_content:
                 files.push((file.to_owned(), assets.folder(resource), resource.clone()));
             }
         }
-        index(load_order(files).into_iter().map(|(file, resource)| {
-            let catalog = resource
-                .read()
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| parse_catalog(&file, &bytes));
-            ((file, resource), catalog)
-        }))
+        let ordered = load_order(files);
+        let pool = assets.pool();
+        let decode_one = |(file, resource): &(String, sims_content::Resource)| -> Vec<String> {
+            // Binary catalogs whose first 8 bytes are all zero hold 0 skeletons
+            // and 0 appearances (typically pure-animation `.cmx.bcf` files), so
+            // they contribute no entries to the appearance index. Small archive
+            // members (<= 512 B, covering nearly all appearance `.cmx.bcf` files)
+            // are read in one `pread` to avoid a second syscall.
+            let bytes = if file.ends_with(".bcf") {
+                if resource.member.as_ref().is_some_and(|m| m.size <= 512) {
+                    let Ok(bytes) = resource.read_with(pool) else {
+                        return Vec::new();
+                    };
+                    if bytes.len() < 8 || bytes[..8] == [0; 8] {
+                        return Vec::new();
+                    }
+                    bytes
+                } else {
+                    let Ok(head) = resource.read_head_with(pool, 8) else {
+                        return Vec::new();
+                    };
+                    if head.len() < 8 || head == [0; 8] {
+                        return Vec::new();
+                    }
+                    let Ok(bytes) = resource.read_with(pool) else {
+                        return Vec::new();
+                    };
+                    bytes
+                }
+            } else {
+                let Ok(bytes) = resource.read_with(pool) else {
+                    return Vec::new();
+                };
+                bytes
+            };
+            let Ok(catalog) = parse_catalog(file, &bytes) else {
+                return Vec::new();
+            };
+            catalog
+                .appearances
+                .into_iter()
+                .map(|a| a.name.to_ascii_lowercase())
+                .collect()
+        };
+        let workers = if ordered.len() <= 1 {
+            1
+        } else {
+            std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(1)
+                .clamp(1, 8)
+                .min(ordered.len())
+        };
+        let names_per_file: Vec<Vec<String>> = if workers <= 1 {
+            ordered.iter().map(decode_one).collect()
+        } else {
+            let chunk_size = ordered.len().div_ceil(workers);
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = ordered
+                    .chunks(chunk_size)
+                    .map(|chunk| {
+                        scope.spawn(move || chunk.iter().map(decode_one).collect::<Vec<_>>())
+                    })
+                    .collect();
+                let mut out = Vec::with_capacity(ordered.len());
+                for handle in handles {
+                    out.extend(handle.join().expect("appearance index worker panicked"));
+                }
+                out
+            })
+        };
+        let mut map = BTreeMap::new();
+        for (location, names) in ordered.into_iter().zip(names_per_file) {
+            for name in names {
+                map.entry(name).or_insert_with(|| location.clone());
+            }
+        }
+        map
     })
 }
 
@@ -800,6 +877,7 @@ fn load_order<T>(mut files: Vec<(String, String, T)>) -> Vec<(String, T)> {
 /// For each appearance name (lowercase), the first catalog in `catalogs`
 /// that holds it. A catalog that could not be read is skipped, as the
 /// original goes on after a file it cannot read.
+#[cfg(test)]
 fn index<T>(catalogs: impl IntoIterator<Item = (T, Result<Catalog, String>)>) -> BTreeMap<String, T>
 where
     T: Clone,
