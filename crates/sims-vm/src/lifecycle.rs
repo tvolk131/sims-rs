@@ -3739,8 +3739,8 @@ fn boot_from_base_house(
 /// The neighborhood characters a lot save deletes (0x428687,
 /// 0x4287b9..0x428809), as `(record ID, GUID)` in slot order: each record
 /// whose type is a character (registered with kind 1: bits 2 and 3 of the
-/// type's +0xb4 are 1 and 0, 0x4287cf..0x4287de; [`Program::characters`]
-/// or a character made while the game ran) and whose words 61 (the
+/// type's +0xb4 are 1 and 0, 0x4287cf..0x4287de; [`Program::characters`],
+/// less those made in play) and whose words 61 (the
 /// family, +0xee) and 67 (the home, +0xfa) are both 0.
 ///
 /// The deletion (0x426fcd) refuses a character a family lists
@@ -3752,20 +3752,24 @@ fn orphan_characters(
     world: &World,
     stored: &StoredNeighborhood,
 ) -> Vec<(i16, u32)> {
-    let listed: BTreeSet<u32> = stored
+    let spared: BTreeSet<u32> = stored
         .families
         .values()
         .flat_map(|family| family.members.iter().copied())
+        .chain(stored.made_characters.made.keys().copied())
         .collect();
-    orphans_of(&program.characters, world, &listed)
+    orphans_of(&program.characters, world, &spared)
 }
 
-/// [`orphan_characters`] with the stored families' members in `listed`;
-/// the live lot's families count too.
+/// [`orphan_characters`] with the stored families' members and the stored
+/// characters made in play in `spared`; the live lot's families and its
+/// characters made in play are spared too. A character made in play is
+/// left alone: what the port writes in its record's words 61 and 67 is
+/// not checked against the original.
 fn orphans_of(
     characters: &BTreeSet<u32>,
     world: &World,
-    listed: &BTreeSet<u32>,
+    spared: &BTreeSet<u32>,
 ) -> Vec<(i16, u32)> {
     let live: BTreeSet<u32> = world
         .families
@@ -3773,10 +3777,11 @@ fn orphans_of(
         .flat_map(|family| family.members.iter().copied())
         .collect();
     let orphaned = |record: &sims_sim::neighbors::Neighbor| {
-        (characters.contains(&record.guid) || world.characters.made.contains_key(&record.guid))
+        characters.contains(&record.guid)
+            && !world.characters.made.contains_key(&record.guid)
             && record.data.get(PERSON_FAMILY).copied().unwrap_or(0) == 0
             && record.data.get(PERSON_HOME).copied().unwrap_or(0) == 0
-            && !listed.contains(&record.guid)
+            && !spared.contains(&record.guid)
             && !live.contains(&record.guid)
     };
     // (slot number, record): the deletion empties the slot its ID names.
@@ -3806,7 +3811,7 @@ fn orphans_of(
 
 /// Deletes orphaned character `guid`, record `id`, from `world` as 0x426fcd
 /// does: every person of its type on the lot (0x4408d4, 0x44123f), then
-/// its record (0x4259a2), and the character made while the game ran.
+/// its record (0x4259a2).
 fn delete_orphan_character(
     interpreter: &Interpreter<'_>,
     world: &mut World,
@@ -3823,7 +3828,6 @@ fn delete_orphan_character(
         remove_person_cleanly(interpreter, world, person)?;
     }
     world.neighbors.remove_record(id);
-    world.characters.made.remove(&guid);
     Ok(())
 }
 
@@ -4142,7 +4146,6 @@ fn save_and_leave_lot_inner(
         stored.deletion_epoch = stored.deletion_epoch.saturating_add(1);
         let epoch = stored.deletion_epoch;
         for &(_, guid) in &orphans {
-            stored.made_characters.made.remove(&guid);
             stored.deleted_characters.insert(guid);
             stored.deleted_at_epoch.insert(guid, epoch);
         }
@@ -4836,8 +4839,18 @@ mod tests {
             Some(record(6, 0x50, 0, 0)),
             Some(record(7, 0x60, 0, 0)),
         ];
-        // 0x20 is no character; 0x50 a stored family lists; 0x60 the lot's.
-        let characters = BTreeSet::from([0x10, 0x30, 0x40, 0x50, 0x60]);
+        // 0x20 is no character; 0x50 a stored family lists; 0x60 the lot's;
+        // 0x70 was made in play.
+        world.neighbors.slots.push(Some(record(8, 0x70, 0, 0)));
+        world.characters.made.insert(
+            0x70,
+            sims_sim::characters::Character {
+                template: 0x10,
+                file: 1,
+                strings: BTreeMap::new(),
+            },
+        );
+        let characters = BTreeSet::from([0x10, 0x30, 0x40, 0x50, 0x60, 0x70]);
         world.families.push(sims_sim::neighbors::Family {
             id: 1,
             house: 0,
@@ -4850,15 +4863,15 @@ mod tests {
         // A GUID goes whole: with a second record of 0x10 that has a home,
         // neither goes (the tombstone would orphan it); with a second
         // orphaned one, both go.
-        world.neighbors.slots.push(Some(record(8, 0x10, 0, 2)));
+        world.neighbors.slots.push(Some(record(9, 0x10, 0, 2)));
         assert!(orphans_of(&characters, &world, &listed).is_empty());
-        world.neighbors.slots[7] = Some(record(8, 0x10, 0, 0));
+        world.neighbors.slots[8] = Some(record(9, 0x10, 0, 0));
         assert_eq!(
             orphans_of(&characters, &world, &listed),
-            vec![(1, 0x10), (8, 0x10)]
+            vec![(1, 0x10), (9, 0x10)]
         );
         // A record whose ID names another slot keeps its GUID.
-        world.neighbors.slots[7] = Some(record(9, 0x10, 0, 0));
+        world.neighbors.slots[8] = Some(record(10, 0x10, 0, 0));
         assert!(orphans_of(&characters, &world, &listed).is_empty());
         // Files: only a loose file all of whose definitions go.
         assert!(

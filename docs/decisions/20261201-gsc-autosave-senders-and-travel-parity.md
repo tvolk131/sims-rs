@@ -138,14 +138,14 @@ empty there. `World::hash` and every replay are unchanged.
 now does the same in its single checked transaction:
 
 1. `orphan_characters` picks the records: a GUID in `Program::characters`
-   or a character made in play, words 61 and 67 both 0, and listed by no
+   that was not made in play, words 61 and 67 both 0, and listed by no
    stored or live family. The commit tombstones whole GUIDs, and a load
    refuses a record whose GUID is tombstoned. So a GUID is deleted only
    when every record of it matches and sits in the slot its ID names (the
    deletion empties that slot), and then all of its records go.
 2. `delete_orphan_character` takes their people off the saved world with
-   `remove_person_cleanly`, removes the record (`Neighbors::remove_record`)
-   and drops the made character.
+   `remove_person_cleanly` and removes the record
+   (`Neighbors::remove_record`).
 3. The deleted GUIDs get a `deleted_characters`/`deleted_at_epoch`
    tombstone under a new `deletion_epoch`, as the bulldoze path's port of
    `0x426fcd` already does.
@@ -238,6 +238,10 @@ now does the same in its single checked transaction:
   resets it. The original does the same: its frames are in the house file
   and its queue is not. A request that ages out at 100 strands its frame
   in the same way.
+- Characters made in play (`World::characters::made`, the stored made
+  characters) are never deleted. What the port writes in their records'
+  words 61 and 67 has not been checked against the original, and an
+  existing test keeps such a character with neither word set.
 - A co-op host's save and the staged saves keep the orphaned characters,
   which the original (with no co-op) would delete. They go on the next
   ordinary save.
@@ -257,6 +261,8 @@ now does the same in its single checked transaction:
   - strict mode halts, and play mode catches.
 - `interpreter::services` (4): routines 39 and 40 queue and yield, collect
   a done or a failed request, and the queue is neither encoded nor hashed.
+- `generic_routines`: routines 39 and 40 leave the install's list of
+  refused routines.
 - `lifecycle::tests::a_lot_save_deletes_characters_of_no_family_and_no_home_that_no_family_lists`,
   including a GUID with two records and a record whose ID names another
   slot.
