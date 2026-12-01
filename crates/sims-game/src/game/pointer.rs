@@ -38,6 +38,9 @@ impl Game {
     /// ([`Game::floor_up_enabled`]): the original's panel puts the view
     /// back on the ground floor at its next update (`0x53ad12..0x53ad31`).
     pub fn apply(&mut self, command: Move) -> bool {
+        if self.travel_splash.is_some() {
+            return false;
+        }
         if command == Move::LevelUp && !self.floor_up_enabled() {
             return false;
         }
@@ -98,7 +101,8 @@ impl Game {
 
     /// Whether the panel takes presses at `point`.
     pub fn over_panel(&self, point: [i32; 2]) -> bool {
-        self.coop_lobby.is_open()
+        self.travel_splash.is_some()
+            || self.coop_lobby.is_open()
             || self.coop_overlay_buttons.contains(point)
             || self.has_dialog()
             || self.hud.covers(point)
@@ -154,7 +158,8 @@ impl Game {
     /// right-click camera drag (no modal dialog, shop, co-op lobby, shell
     /// overlay, cheat console, open pie menu, or active left-button capture).
     pub fn can_camera_drag(&self) -> bool {
-        !self.has_dialog()
+        self.travel_splash.is_none()
+            && !self.has_dialog()
             && !self.shop_dialog.is_open()
             && !self.coop_lobby.is_open()
             && !self.shell_modal
@@ -177,6 +182,9 @@ impl Game {
     /// flag; the host should follow with [`Game::hover`] or [`Game::leave`] at
     /// the release position.
     pub fn set_camera_dragging(&mut self, dragging: bool) -> bool {
+        if dragging && self.travel_splash.is_some() {
+            return false;
+        }
         if self.camera_dragging == dragging {
             return false;
         }
@@ -218,6 +226,9 @@ impl Game {
     /// panel hides it (`0x487d4e`). A point outside the canvas is treated as
     /// [`Game::leave`].
     pub fn hover(&mut self, point: [i32; 2]) -> bool {
+        if self.travel_splash.is_some() {
+            return false;
+        }
         if self.camera_dragging {
             return false;
         }
@@ -333,6 +344,9 @@ impl Game {
     /// (0x5eb3d1 with `+0x170` clear); the entry is chosen, or the menu
     /// closed, on the matching [`Game::release`] (0x5eb433).
     pub fn press(&mut self, point: [i32; 2]) -> Outcome {
+        if self.travel_splash.is_some() {
+            return Outcome::default();
+        }
         // Only a press that reaches the panel's portraits names one for a
         // double-click ([`Game::double_click`]).
         self.hud.forget_pressed_portrait();
@@ -457,21 +471,28 @@ impl Game {
             return Outcome::redraw();
         }
         if self.hud.covers(point) {
-            // Native `0x50d04d` → `0x4cf97a` → `0x487e18`: clicking the Buy
-            // catalog strip while holding a picked-up existing object sells
-            // it; clicking empty strip background while holding an unpaid
-            // preview cancels it.
+            // Native `0x50d047` → `0x4cf97a` → `0x487e18`: clicking
+            // `cWinDisposePopup` (`0x66b25c`) while holding a picked-up
+            // existing object in Buy or Build Mode sells/disposes it; clicking
+            // empty Buy strip background while holding an unpaid preview
+            // cancels it.
             let over_camera_strip = self
                 .hud
                 .camera_strip_rect()
                 .is_some_and(|r| r.contains(point[0], point[1]));
+            let holding_existing = self.buy_cursor.as_ref().is_some_and(BuyCursor::is_existing)
+                || self
+                    .coop_buy_preview
+                    .as_ref()
+                    .is_some_and(|p| p.existing_object_id.is_some());
             if !self.dialog_takes(point)
                 && !over_camera_strip
-                && self.hud.controls.mode == Mode::Buy
-                && self.hud.over_buy_catalog(self.view.size, point)
-                && self.buy_cursor.is_some()
-                && (self.buy_cursor.as_ref().is_some_and(BuyCursor::is_existing)
-                    || self.hud.buy_layout().press(point).is_none())
+                && ((holding_existing && self.hud.over_dispose_popup(self.view.size, point))
+                    || (!holding_existing
+                        && self.hud.controls.mode == Mode::Buy
+                        && self.hud.over_buy_catalog(self.view.size, point)
+                        && (self.buy_cursor.is_some() || self.coop_buy_preview.is_some())
+                        && self.hud.buy_layout().press(point).is_none()))
             {
                 self.sell_held();
                 return Outcome::redraw();
@@ -750,6 +771,9 @@ impl Game {
     ///   it only when `point` is still inside that button.
     /// - Commits a Buy Mode drag or updates/chooses an open pie menu entry.
     pub fn release(&mut self, point: [i32; 2]) -> Outcome {
+        if self.travel_splash.is_some() {
+            return Outcome::default();
+        }
         if self.help_dialog.as_ref().is_some_and(|d| d.is_open()) {
             let _ = self.release_background_captures();
             self.pointer = Some(point);
@@ -974,13 +998,23 @@ impl Game {
                 self.buy_commit_on_release = false;
                 return Outcome::redraw();
             }
-            // Dropping a held object onto the Buy catalog strip sells it
-            // (`0x50d04d` → `0x4cf97a` → `0x487e18`).
-            if self.hud.controls.mode == Mode::Buy
-                && !self.hud.camera_strip_open()
-                && self.hud.over_buy_catalog(self.view.size, point)
-                && (self.buy_cursor.is_some() || self.coop_buy_preview.is_some())
-            {
+            // Dropping a held existing object onto the visible `cWinDisposePopup`
+            // (`0x66b25c`) in Buy or Build Mode sells/disposes it (`0x50d047` →
+            // `0x4cf97a` → `0x487e18`). Dropping an unpaid Buy catalog preview
+            // onto the Buy catalog strip cancels it without charging.
+            let holding_existing = self.buy_cursor.as_ref().is_some_and(BuyCursor::is_existing)
+                || self
+                    .coop_buy_preview
+                    .as_ref()
+                    .is_some_and(|p| p.existing_object_id.is_some());
+            let over_dispose = !self.hud.camera_strip_open()
+                && if holding_existing {
+                    self.hud.over_dispose_popup(self.view.size, point)
+                } else {
+                    self.hud.controls.mode == Mode::Buy
+                        && self.hud.over_buy_catalog(self.view.size, point)
+                };
+            if over_dispose && (self.buy_cursor.is_some() || self.coop_buy_preview.is_some()) {
                 self.buy_dragging = None;
                 self.buy_commit_on_release = false;
                 self.sell_held();

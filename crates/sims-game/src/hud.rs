@@ -438,6 +438,12 @@ pub struct Hud {
     pub buy_state: BuyState,
     /// The Buy Mode strip widgets and popup card as last laid out.
     buy_layout: BuyLayout,
+    /// Active `cWinDisposePopup` (`0x66b25c`) shown over either the Buy or
+    /// Build Mode catalog strip while holding a picked-up existing lot object.
+    dispose_popup: Option<sims_ui::buy::SellPrompt>,
+    /// Vertical slide-up animation state for `cWinDisposePopup`
+    /// (`0x50cf8b..0x50d031`).
+    dispose_slide: sims_ui::buy::DisposeSlideState,
     /// Install handle retained for lazy Build Mode catalog loading.
     install: Install,
     /// The Build Mode catalog, loaded lazily on first Build Mode entry.
@@ -920,6 +926,8 @@ impl Hud {
             category_labels: static_part.category_labels,
             buy_state: BuyState::default(),
             buy_layout: BuyLayout::default(),
+            dispose_popup: None,
+            dispose_slide: sims_ui::buy::DisposeSlideState::default(),
             install: install.clone(),
             build_catalog: None,
             build_swatches: BuildSwatches::default(),
@@ -998,6 +1006,8 @@ impl Hud {
         self.controls.ultra_lit = false;
         self.buy_state.reset();
         self.buy_layout = BuyLayout::default();
+        self.dispose_popup = None;
+        self.dispose_slide.reset();
         self.build_state.reset();
         self.build_layout = BuildLayout::default();
         // A restored or newly entered lot gets a new live panel, so its
@@ -1027,21 +1037,114 @@ impl Hud {
         &self.buy_layout
     }
 
-    /// Whether `point` lies over the expanded Buy Mode catalog / sell strip
-    /// (`cWinCatalog`, `x >= 240` and `y >= height - STRIP`), where clicking or
-    /// dropping a held object sells it (`0x50d04d` → `0x4cf97a` → `0x487e18`).
-    /// Uses the 100 px strip height (`hud::STRIP`), NOT the 150 px left-cluster
-    /// container (`hud::TALL_STRIP`), so releasing in the house viewport above
-    /// `y = height - 100` never triggers a sale.
-    pub fn over_buy_catalog(&self, size: [i32; 2], point: [i32; 2]) -> bool {
-        if self.controls.mode != Mode::Buy || !self.controls.expanded {
+    /// The active `cWinDisposePopup` (`0x66b25c`) as last laid out in Buy or
+    /// Build Mode, if any.
+    pub fn dispose_popup(&self) -> Option<&sims_ui::buy::SellPrompt> {
+        self.dispose_popup.as_ref()
+    }
+
+    /// Loads the `UIGraphics` splash bitmaps for `kind` (`0x4fc416`) on demand
+    /// from the active install archive (returns empty [`Art`] if unavailable).
+    pub fn load_travel_splash_art(&self, kind: sims_ui::loading::TravelSplashKind) -> Art {
+        let mut art = Art::default();
+        if let Some(ui) = &self.ui {
+            let (std_id, big_id) = kind.bitmap_ids();
+            art.load_optional(ui, US_ENGLISH, std_id);
+            if big_id != std_id {
+                art.load_optional(ui, US_ENGLISH, big_id);
+            }
+        }
+        art
+    }
+
+    /// Updates the cached `cWinDisposePopup` (`0x66b25c`) layout for the
+    /// current Buy or Build Mode strip (`x = 220`, `y = height - 100`).
+    pub fn layout_dispose_popup(&mut self, size: [i32; 2], sell: Option<&SellInfo>) {
+        if matches!(self.controls.mode, Mode::Buy | Mode::Build)
+            && self.controls.expanded
+            && let Some(info) = sell
+        {
+            self.dispose_popup = Some(buy::layout_dispose_popup(size, &self.sell_labels, info));
+            if self.controls.options.graphics.interface_effects {
+                let _ = self
+                    .dispose_slide
+                    .offset_y(true, self.last_clock_us, hud::STRIP);
+            } else {
+                self.dispose_slide.snap(true);
+            }
+        } else {
+            self.dispose_popup = None;
+            self.dispose_slide.reset();
+        }
+    }
+
+    /// Returns the currently visible screen rectangle of `prompt`, clipped by
+    /// the active vertical slide-up offset (`0x50cf8b..0x50d031`) when
+    /// `GraphicsOptions::interface_effects` is enabled. Returns `None` while
+    /// the popup has 0 visible rows so clicks/drops on an empty strip cannot
+    /// prematurely sell the held object.
+    fn dispose_popup_visible_rect(&self, prompt: &buy::SellPrompt) -> Option<Rect> {
+        let offset = if self.controls.options.graphics.interface_effects {
+            self.dispose_slide
+                .current_offset_y(self.last_clock_us, prompt.rect.height)
+        } else {
+            0
+        };
+        let visible_h = prompt.rect.height - offset;
+        (visible_h > 0).then(|| {
+            Rect::new(
+                prompt.rect.x,
+                prompt.rect.y + offset,
+                prompt.rect.width,
+                visible_h,
+            )
+        })
+    }
+
+    /// Whether `point` lies over the visible `cWinDisposePopup` (`0x66b25c`,
+    /// `x >= 220` and `y >= height - STRIP + slide_offset`) in expanded Buy or
+    /// Build Mode, where clicking or dropping a held existing object sells it
+    /// (`0x50d047` → `0x4cf97a` → `0x487e18`). Requires an actually laid-out,
+    /// visible popup (never falls back to an unrendered strip).
+    pub fn over_dispose_popup(&self, _size: [i32; 2], point: [i32; 2]) -> bool {
+        if !matches!(self.controls.mode, Mode::Buy | Mode::Build)
+            || !self.controls.expanded
+            || self.camera_strip_open
+        {
             return false;
         }
-        if let Some(prompt) = &self.buy_layout.sell_prompt {
-            return prompt.rect.contains(point[0], point[1]);
+        self.dispose_popup
+            .as_ref()
+            .and_then(|prompt| self.dispose_popup_visible_rect(prompt))
+            .is_some_and(|r| r.contains(point[0], point[1]))
+    }
+
+    /// Whether `point` lies over the expanded Buy Mode catalog / visible sell
+    /// strip (`cWinCatalog` / `cWinDisposePopup`, `x >= 220` and
+    /// `y >= height - STRIP`), where clicking or dropping a held object sells
+    /// it (`0x50d047` → `0x4cf97a` → `0x487e18`). Uses the 100 px strip height
+    /// (`hud::STRIP`), NOT the 150 px left-cluster container (`hud::TALL_STRIP`),
+    /// so releasing in the house viewport above `y = height - 100` never
+    /// triggers a sale.
+    pub fn over_buy_catalog(&self, size: [i32; 2], point: [i32; 2]) -> bool {
+        if self.controls.mode != Mode::Buy || !self.controls.expanded || self.camera_strip_open {
+            return false;
+        }
+        if let Some(prompt) = self
+            .buy_layout
+            .sell_prompt
+            .as_ref()
+            .or(self.dispose_popup.as_ref())
+        {
+            return self
+                .dispose_popup_visible_rect(prompt)
+                .is_some_and(|r| r.contains(point[0], point[1]));
         }
         let top = size[1] - hud::STRIP;
-        point[0] >= 240 && point[0] < size[0] && point[1] >= top && point[1] < size[1]
+        point[0] >= buy::DISPOSE_POPUP_X
+            && point[0] < size[0]
+            && point[1] >= top
+            && point[1] < size[1]
     }
 
     /// Lays out the Buy Mode catalog strip (or active Hand Tool sell prompt)
@@ -1087,12 +1190,26 @@ impl Hud {
         let funds = sims_vm::available_funds(world);
         let layout = buy::layout_with_sell(size, catalog, &self.buy_state, &self.art, funds, sell);
         self.buy_state.page = layout.page;
+        self.dispose_popup = layout.sell_prompt.clone();
+        if self.dispose_popup.is_some() {
+            if self.controls.options.graphics.interface_effects {
+                let _ = self
+                    .dispose_slide
+                    .offset_y(true, self.last_clock_us, hud::STRIP);
+            } else {
+                self.dispose_slide.snap(true);
+            }
+        } else {
+            self.dispose_slide.reset();
+        }
         self.buy_layout = layout;
     }
 
     /// Clears the cached Buy Mode strip layout (e.g. when leaving Buy Mode).
     pub fn clear_buy_layout(&mut self) {
         self.buy_layout = BuyLayout::default();
+        self.dispose_popup = None;
+        self.dispose_slide.reset();
     }
 
     /// Loads the Build Mode catalog on first use and returns it.
@@ -1403,6 +1520,8 @@ impl Hud {
         self.balloon_fade.is_animating(now_ms)
             || self.dialog_fade.is_animating(now_ms)
             || self.queue_slide.is_animating(now_ms)
+            || (self.controls.options.graphics.interface_effects
+                && self.dispose_slide.is_animating(clock_us))
             || (self.needs_trend_shown
                 && self
                     .needs_trend
@@ -2173,6 +2292,7 @@ impl Hud {
         self.sync_options_extra_button_rects(size);
         self.layout_buy_for_lot(size, world, lot_zoning, assets, sell);
         self.layout_build(size, world, assets, false, false);
+        self.layout_dispose_popup(size, sell);
         self.layout_camera_strip(size);
     }
 
@@ -3763,6 +3883,17 @@ impl Hud {
         if let Some(rect) = self.coop_button_rect {
             self.draw_options_strip_button(&mut frame, rect, "Co-op", self.pressed_coop_button);
         }
+        let dispose_active = matches!(self.controls.mode, Mode::Buy | Mode::Build)
+            && self.controls.expanded
+            && sell.is_some();
+        let dispose_slide_offset = if self.controls.options.graphics.interface_effects {
+            self.dispose_slide
+                .offset_y(dispose_active, clock_us, hud::STRIP)
+        } else {
+            // `0x50a7b2..0x50a7df`: Interface Effects off snaps immediately.
+            self.dispose_slide.snap(dispose_active);
+            0
+        };
         if self.controls.mode == Mode::Buy && self.controls.expanded {
             self.layout_buy_for_lot(view.size, world, lot_zoning, assets, sell);
             let mut guids: Vec<u32> = self
@@ -3786,48 +3917,71 @@ impl Hud {
             for guid in guids {
                 let _ = self.thumbnails.read(assets.index(), assets.catalog(), guid);
             }
-            buy::draw(
+            buy::draw_with_slide(
                 &mut frame,
                 &self.art,
                 &self.thumbnails,
                 &self.buy_layout,
                 self.controls.pointer,
+                dispose_slide_offset,
             );
         } else {
             self.buy_layout = BuyLayout::default();
         }
         if self.controls.mode == Mode::Build && self.controls.expanded {
-            let mut guids: Vec<u32> = self
-                .build_layout
-                .widgets
-                .iter()
-                .filter_map(|w| match w.kind {
-                    BuildWidgetKind::Slot {
-                        item: BuildItemId::Object(guid),
-                        ..
-                    } => Some(guid),
-                    _ => None,
-                })
-                .collect();
-            if let Some(card) = &self.build_layout.popup
-                && let BuildItemId::Object(guid) = card.item
-            {
-                guids.push(guid);
+            if let Some(info) = sell {
+                let prompt = buy::layout_dispose_popup(view.size, &self.sell_labels, info);
+                let _ = self
+                    .thumbnails
+                    .read_balloon(assets.index(), assets.catalog(), prompt.guid);
+                let _ = self
+                    .thumbnails
+                    .read(assets.index(), assets.catalog(), prompt.guid);
+                buy::draw_dispose_popup(
+                    &mut frame,
+                    &self.art,
+                    &self.thumbnails,
+                    &prompt,
+                    dispose_slide_offset,
+                );
+                self.dispose_popup = Some(prompt);
+            } else {
+                self.dispose_popup = None;
+                let mut guids: Vec<u32> = self
+                    .build_layout
+                    .widgets
+                    .iter()
+                    .filter_map(|w| match w.kind {
+                        BuildWidgetKind::Slot {
+                            item: BuildItemId::Object(guid),
+                            ..
+                        } => Some(guid),
+                        _ => None,
+                    })
+                    .collect();
+                if let Some(card) = &self.build_layout.popup
+                    && let BuildItemId::Object(guid) = card.item
+                {
+                    guids.push(guid);
+                }
+                for guid in guids {
+                    let _ = self.thumbnails.read(assets.index(), assets.catalog(), guid);
+                }
+                build::draw_with_catalog(
+                    &mut frame,
+                    &self.art,
+                    &self.thumbnails,
+                    &self.build_swatches,
+                    self.build_catalog.as_ref(),
+                    &self.build_layout,
+                    self.controls.pointer,
+                );
             }
-            for guid in guids {
-                let _ = self.thumbnails.read(assets.index(), assets.catalog(), guid);
-            }
-            build::draw_with_catalog(
-                &mut frame,
-                &self.art,
-                &self.thumbnails,
-                &self.build_swatches,
-                self.build_catalog.as_ref(),
-                &self.build_layout,
-                self.controls.pointer,
-            );
         } else {
             self.build_layout = BuildLayout::default();
+            if self.controls.mode != Mode::Buy {
+                self.dispose_popup = None;
+            }
         }
         self.layout_camera_strip(view.size);
         if self.camera_strip_open {
@@ -4183,7 +4337,11 @@ impl Hud {
                 && self.buy_layout.covers(point))
             || (self.controls.mode == Mode::Build
                 && self.controls.expanded
-                && self.build_layout.covers(point))
+                && (self.build_layout.covers(point)
+                    || self
+                        .dispose_popup
+                        .as_ref()
+                        .is_some_and(|p| p.rect.contains(point[0], point[1]))))
             || (self.controls.mode == Mode::Live && self.queue.at(point).is_some())
     }
 

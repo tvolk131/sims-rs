@@ -148,6 +148,12 @@ pub enum UiEffectEvent {
     /// shows it (0x4d2db4 -> 0x525390). Noted for every object, the tiles
     /// of a group and the objects a deleted object holds included.
     Removed { object: u16 },
+    /// Not from UI Effect: Generic Sims Call 3 (`0x44fb41` → `0x4fc3ca`)
+    /// dismissed the interface's full-screen travel splash dialog
+    /// (`cWinPictureSplashDialog`, `0x66d074`) once an arriving family was
+    /// placed on the destination lot. Pure presentation; does not mutate
+    /// `World` or simulation hashes.
+    DismissTravelSplash,
 }
 
 /// What a shown Special Effect hands the lot view (`0x44ac86..0x44acd3`,
