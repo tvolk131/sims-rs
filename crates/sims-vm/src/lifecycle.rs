@@ -3180,6 +3180,11 @@ fn boot_from_saved_lot(
     } else {
         saved.deferred_joiners
     };
+    let deferred_offline_sync = if family_id == 0 {
+        None
+    } else {
+        saved.deferred_offline_sync
+    };
     Ok(Lot {
         program,
         fast,
@@ -3230,7 +3235,7 @@ fn boot_from_saved_lot(
         }),
         committed_outfits: std::collections::BTreeMap::new(),
         coop: None,
-        deferred_offline_sync: None,
+        deferred_offline_sync,
         move_objects: false,
         nonzero_low_pointer_checks: BTreeSet::new(),
         deferred_joiners,
@@ -6927,6 +6932,33 @@ mod tests {
                 .map(String::as_str),
             Some(edited_outfit.as_str()),
             "persisted outfit must still load on subsequent lot entry"
+        );
+    }
+
+    #[test]
+    fn boot_from_saved_lot_preserves_deferred_offline_sync_for_occupied_lot() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            return;
+        };
+        let db = TempDb::new("deferred-offline-sync-reload");
+        let store = NeighborhoodStore::open(&db.0).unwrap();
+        store
+            .import_directory("UserData", &root.join("UserData"), 0xff)
+            .unwrap();
+        let no_frames = Frames::parse("none").unwrap();
+        let mut lot5 = enter_lot(&root, &store, "UserData", 5, &[3], no_frames.clone()).unwrap();
+        let pending = crate::boot::DeferredOfflineSync {
+            manual_pause: true,
+            mode: Some(crate::PanelMode::Buy),
+        };
+        lot5.deferred_offline_sync = Some(pending);
+        save_and_leave_lot(&root, &store, "UserData", &mut lot5).unwrap();
+
+        let reopened = enter_lot(&root, &store, "UserData", 5, &[3], no_frames).unwrap();
+        assert_eq!(
+            reopened.deferred_offline_sync,
+            Some(pending),
+            "neighborhood reload via boot_from_saved_lot must preserve deferred_offline_sync"
         );
     }
 }

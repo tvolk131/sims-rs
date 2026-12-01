@@ -843,7 +843,7 @@ impl Feed {
     /// Whether a deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
     /// is pending and should be flushed before the scheduler runs (`0x46d553`).
     pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
-        let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
+        let audio_paused = game.audio_paused();
         self.pause_dirty
             || game.has_pending_audio_pause()
             || audio_paused != self.observed_game_paused
@@ -886,7 +886,7 @@ impl Feed {
         // Live pause toggle still emit their transition, while a co-op peer
         // unpause committing before `update` emits `Unpause` rather than a
         // stale pre-commit `Pause`).
-        let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
+        let audio_paused = game.audio_paused();
         if game.take_pending_audio_pause() || audio_paused != self.observed_game_paused {
             self.observed_game_paused = audio_paused;
             self.requested_paused = audio_paused;

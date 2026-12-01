@@ -11304,4 +11304,69 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
         peer.leave_coop();
         host.leave_coop();
     }
+
+    // 6. Co-op blocking-dialog audio pause boundary (both ordinary batch and
+    //    host prime tick): opening a blocking dialog pauses the session even
+    //    though the frozen pre-tick world keeps global 17 unpaused, so prior
+    //    unpaused sounds must reach the mixer BEFORE `SoundEvent::Pause`.
+    for use_prime_tick in [false, true] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        inject_dialogs(&mut host, 1);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        let mesh = MemoryMesh::new(196 + u64::from(use_prime_tick));
+        let host_tx = mesh.add_node("mem://r19-c6-host");
+        host.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "coop_dialog_pre_pause_sfx".into(),
+        }]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0x96; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: use_prime_tick,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        if !use_prime_tick {
+            let _ = host.coop_pump(true, true).expect("open dialog batch");
+        }
+        assert!(host.asking().is_some(), "blocking dialog must be active");
+        assert!(
+            !host.paused(),
+            "frozen pre-tick world keeps global 17 unpaused"
+        );
+        assert!(
+            host.audio_paused(),
+            "co-op blocking dialog must pause mixer audio"
+        );
+
+        let mut events = Vec::new();
+        feed.update(&mut host, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                events.extend(batch);
+            }
+        });
+        let sfx_pos = events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "coop_dialog_pre_pause_sfx")
+            })
+            .expect("pre-dialog sound must be emitted");
+        let pause_pos = events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("blocking dialog must emit SoundEvent::Pause");
+        assert!(
+            sfx_pos < pause_pos,
+            "sounds before co-op blocking dialog (prime={use_prime_tick}) must arrive BEFORE SoundEvent::Pause (sfx={sfx_pos}, pause={pause_pos})"
+        );
+        host.leave_coop();
+    }
 }

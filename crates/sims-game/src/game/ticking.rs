@@ -219,6 +219,16 @@ impl Game {
         self.lot.world().paused()
     }
 
+    /// Whether the sound mixer should currently be paused: global 17 is
+    /// paused, the HUD is outside Live mode, or an active co-op session is
+    /// effectively paused (including a blocking dialog whose frozen pre-tick
+    /// world keeps global 17 unpaused).
+    pub(crate) fn audio_paused(&self) -> bool {
+        self.paused()
+            || self.mode() != sims_ui::command::Mode::Live
+            || self.coop.session().is_some_and(|s| s.is_paused())
+    }
+
     /// Pauses the game, or runs it again, as the panel's pause button
     /// does. A paused lot goes on ticking, with its clock standing
     /// ([`Lot::pause`]). When Live Mode pauses in single-player, refreshes

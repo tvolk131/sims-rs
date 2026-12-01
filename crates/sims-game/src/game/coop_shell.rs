@@ -343,6 +343,7 @@ impl Game {
         let _ = self.close_budget();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
+        let audio_paused_before = self.audio_paused();
         self.coop.start_host_with_transport(
             &mut self.lot,
             &install,
@@ -352,7 +353,7 @@ impl Game {
             manifest,
             options,
         )?;
-        self.apply_coop_prime_report();
+        self.apply_coop_prime_report(audio_paused_before);
         self.refresh_world();
         Ok(())
     }
@@ -360,10 +361,9 @@ impl Game {
     /// Applies the side effects of the prime tick a starting host ran
     /// ([`crate::coop::CoopController::take_prime_report`]), as for any
     /// batch: a non-modal dialog it showed is read from that tick.
-    fn apply_coop_prime_report(&mut self) {
+    fn apply_coop_prime_report(&mut self, audio_paused_before: bool) {
         if let Some(report) = self.coop.take_prime_report() {
-            let paused_before = self.paused();
-            self.apply_coop_batch_side_effects(&report, paused_before);
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
         }
     }
 
@@ -411,6 +411,7 @@ impl Game {
         self.close_budget_for_coop();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
+        let audio_paused_before = self.audio_paused();
         let out = self
             .coop
             .poll_and_handle(&mut self.lot, &install, self.play, frames);
@@ -418,7 +419,7 @@ impl Game {
             self.note = Some(note.clone());
         }
         // An `iroh` host that finished starting ran its prime tick here.
-        self.apply_coop_prime_report();
+        self.apply_coop_prime_report(audio_paused_before);
         if out.snapshot_restored {
             self.sync_after_coop_snapshot_restore();
         }
@@ -446,7 +447,7 @@ impl Game {
 
         let flush = self.coop.is_host() || flush_peer;
         loop {
-            let paused_before = self.paused();
+            let audio_paused_before = self.audio_paused();
             let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
                 break;
             };
@@ -454,7 +455,7 @@ impl Game {
             if report.stepped {
                 stats.sim_ticks_stepped += 1;
             }
-            self.apply_coop_batch_side_effects(&report, paused_before);
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
         }
 
         // For peers, flush any coalesced focus pause/release onto the wire now
@@ -472,7 +473,7 @@ impl Game {
         }
 
         loop {
-            let paused_before = self.paused();
+            let audio_paused_before = self.audio_paused();
             let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? else {
                 break;
             };
@@ -480,7 +481,7 @@ impl Game {
             if report.stepped {
                 stats.sim_ticks_stepped += 1;
             }
-            self.apply_coop_batch_side_effects(&report, paused_before);
+            self.apply_coop_batch_side_effects(&report, audio_paused_before);
         }
 
         let poll2 = self.coop_poll();
@@ -740,7 +741,7 @@ impl Game {
                 break;
             }
             self.sync_do_modal();
-            let paused_before = self.paused();
+            let audio_paused_before = self.audio_paused();
             let hud = &mut self.hud;
             match self
                 .coop
@@ -758,7 +759,7 @@ impl Game {
                     if report.stepped {
                         ran += 1;
                     }
-                    self.apply_coop_batch_side_effects(&report, paused_before);
+                    self.apply_coop_batch_side_effects(&report, audio_paused_before);
                     continue;
                 }
                 Ok(None) => {}
@@ -773,7 +774,7 @@ impl Game {
                 // stamp it, keeping rapid toggles cancellable across wakeups.
                 match self.coop.schedule_one_host_tick_if_due() {
                     Ok(true) => {
-                        let paused_before = self.paused();
+                        let audio_paused_before = self.audio_paused();
                         let hud = &mut self.hud;
                         match self.coop.step_next_batch_with(&mut self.lot, true, |lot| {
                             if clock_us > 0 {
@@ -789,7 +790,7 @@ impl Game {
                                 if report.stepped {
                                     ran += 1;
                                 }
-                                self.apply_coop_batch_side_effects(&report, paused_before);
+                                self.apply_coop_batch_side_effects(&report, audio_paused_before);
                                 continue;
                             }
                             Ok(None) => break,
@@ -831,7 +832,7 @@ impl Game {
     pub(super) fn apply_coop_batch_side_effects(
         &mut self,
         report: &sims_vm::coop::CoopBatchReport,
-        paused_before: bool,
+        audio_paused_before: bool,
     ) {
         // A non-modal answer applied closes its widget on every peer, as
         // `0x4370be` destroys it: the text read for it goes, so the
@@ -887,7 +888,7 @@ impl Game {
         // pause, manual pause, remote Buy/Build, or blocking dialog), move any
         // sounds already queued in this catch-up pass into `pre_pause_sounds`
         // so `Feed::update` delivers them before `SoundEvent::Pause`.
-        if self.paused() && !paused_before {
+        if self.audio_paused() && !audio_paused_before {
             self.mark_audio_pause_boundary();
         }
         if (answered_non_modal || (answered_modal && report.stepped)) && self.lot.asking().is_none()
@@ -1018,7 +1019,7 @@ impl Game {
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
         }
-        if self.paused() && !self.sounds.is_empty() {
+        if self.audio_paused() && !self.sounds.is_empty() {
             self.mark_audio_pause_boundary();
         }
         self.clear_lot_cache();

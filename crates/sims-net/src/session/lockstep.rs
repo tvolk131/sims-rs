@@ -2500,8 +2500,6 @@ impl LockstepNode {
         };
         let pid = track.player_id;
         self.host_pending_commands.retain(|(p, _, _)| *p != pid);
-        self.applied_peer_seqs.remove(&pid);
-        self.applied_peer_focus_acquire_seqs.remove(&pid);
         self.host_peer_queued_counts.remove(&pid);
         self.pending_snapshots.retain(|_, req| req.peer != peer);
         self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);
@@ -2509,15 +2507,23 @@ impl LockstepNode {
         match track.join_lifecycle {
             JoinLifecycle::PendingSnapshot { .. } => {
                 // `PlayerJoined` was never queued; clean drop with zero ghost player.
+                self.applied_peer_seqs.remove(&pid);
+                self.applied_peer_focus_acquire_seqs.remove(&pid);
             }
             JoinLifecycle::JoinQueued => {
                 // Cancel the unscheduled `PlayerJoined` in `host_system_commands`.
                 self.host_system_commands.retain(|cmd| {
                     !matches!(cmd, Command::PlayerJoined { player_id, .. } if *player_id == pid)
                 });
+                self.applied_peer_seqs.remove(&pid);
+                self.applied_peer_focus_acquire_seqs.remove(&pid);
             }
             JoinLifecycle::JoinStamped | JoinLifecycle::Active => {
-                // Already stamped or active: sequence `PlayerLeft` after it.
+                // Already stamped or active: keep `applied_peer_seqs` and
+                // `applied_peer_focus_acquire_seqs` intact until `PlayerLeft`
+                // commits in `step_next_tick`, so any snapshot captured while
+                // `pid` is still in `session.players` preserves their sequence
+                // history across host failover.
                 self.host_system_commands.push_back(Command::PlayerLeft {
                     player_id: pid,
                     reason,
@@ -2945,13 +2951,29 @@ mod tests {
         assert!(n2.applied_peer_seqs.contains_key(&p3_id));
         assert!(n2.applied_peer_focus_acquire_seqs.contains_key(&p3_id));
 
-        // P3 leaves gracefully -> host stamps `PlayerLeft` -> P2 applies it
-        // and must prune P3 from both sequence tracking maps.
+        // P3 leaves gracefully -> host processes Goodbye (`remove_host_peer`)
+        // and queues `PlayerLeft`, but before `PlayerLeft` commits in a batch
+        // the host must retain P3's sequence history for any interim snapshot.
         n3.leave_gracefully(&mut t3).unwrap();
         for _ in 0..6 {
             mesh.step();
             n1.poll(&mut t1);
         }
+        assert!(
+            n1.session().players.contains_key(&p3_id),
+            "P3 is still in session.players until PlayerLeft commits"
+        );
+        assert!(
+            n1.applied_peer_seqs.contains_key(&p3_id),
+            "host must keep departed peer seq history until PlayerLeft commits"
+        );
+        assert!(
+            n1.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "host must keep departed peer focus-acquire seq history until PlayerLeft commits"
+        );
+
+        // Once the batch carrying `PlayerLeft` commits, both host and surviving
+        // peer prune P3 from both sequence tracking maps.
         n1.advance_host_tick(&mut t1).unwrap();
         for _ in 0..6 {
             n1.poll(&mut t1);
@@ -2960,6 +2982,15 @@ mod tests {
             let _ = n2.step_next_tick(true).unwrap();
             mesh.step();
         }
+        assert!(!n1.session().players.contains_key(&p3_id));
+        assert!(
+            !n1.applied_peer_seqs.contains_key(&p3_id),
+            "host must prune departed player from applied_peer_seqs once PlayerLeft commits"
+        );
+        assert!(
+            !n1.applied_peer_focus_acquire_seqs.contains_key(&p3_id),
+            "host must prune departed player from applied_peer_focus_acquire_seqs once PlayerLeft commits"
+        );
         assert!(!n2.session().players.contains_key(&p3_id));
         assert!(
             !n2.applied_peer_seqs.contains_key(&p3_id),
