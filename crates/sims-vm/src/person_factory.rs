@@ -376,11 +376,11 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let person = object
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         if !interests_low(&person.data) {
             return Ok(());
         }

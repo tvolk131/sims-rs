@@ -72,10 +72,8 @@ impl Machine<'_, '_> {
             .data;
         let visitor = words.get(person::VISITOR).is_some_and(|&w| w != 0);
         let menu = i32::from(object.data.get(data::CHOSEN).copied().unwrap_or(0));
-        let record = find(table, menu as u32).ok_or(Trap::native(
-            0x16,
-            "no interaction with the found menu number",
-        ))?;
+        let record = find(table, menu as u32)
+            .ok_or_else(|| Trap::native(0x16, "no interaction with the found menu number"))?;
         let constants = self.program.autonomy_constants();
         let action = Interaction {
             join: 0,

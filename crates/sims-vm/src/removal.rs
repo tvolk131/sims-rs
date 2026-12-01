@@ -75,7 +75,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let definition = self.definition(object.guid)?;
         // Taking it off the lot works its footprint out again (0x433e50),
         // which changes one the factory left otherwise.
@@ -107,7 +107,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         object.footprint = footprint;
         // Detached: no container, no slot, no room.
         for (word, value) in [(2, 0), (3, -1), (14, -1), (26, 0), (29, -5)] {

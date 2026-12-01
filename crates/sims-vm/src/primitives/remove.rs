@@ -113,7 +113,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let interpreter = self.interpreter();
         let group = interpreter.words(self.world, id)?[GROUP] != 0;
         match (&object.multipart, group) {
@@ -261,7 +261,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         object.removal_skips_resets = flags & 2 != 0;
         self.world.removals.push(id);
         Ok(())

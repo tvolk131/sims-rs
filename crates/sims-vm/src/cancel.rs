@@ -56,7 +56,7 @@ impl Interpreter<'_> {
                 .me()?
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                 .active
                 .uid;
             if running == uid {
@@ -78,7 +78,7 @@ pub(crate) fn cancel_running(machine: &mut Machine<'_, '_>, person: u16) -> Resu
         .me_mut()?
         .person
         .as_mut()
-        .ok_or(Trap::native(0x1c, "object is not a person"))?;
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
     let priority = me
         .data
         .get_mut(PRIORITY)

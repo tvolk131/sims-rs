@@ -248,7 +248,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(self.frame()?.stack_object)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Snap has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x15, "Snap has no stack object"))?;
         let mode = word(operands, 2);
         let spot = match mode {
             // 0x454a1d: into the object's container slot 0, from my own
@@ -396,7 +396,7 @@ impl Machine<'_, '_> {
                     .ok()
                     .and_then(|parameter| frame.parameters.get(parameter))
                     .copied()
-                    .ok_or(Trap::native(8, "Snap names no parameter"))?;
+                    .ok_or_else(|| Trap::native(8, "Snap names no parameter"))?;
                 (target, number)
             }
             SLOT => (target, word(operands, 0)),
@@ -414,7 +414,7 @@ impl Machine<'_, '_> {
                     .routing_slot(definition.resource, definition.chunk, i)
             })
         }
-        .ok_or(Trap::native(0x1b, "Snap names no slot"))?;
+        .ok_or_else(|| Trap::native(0x1b, "Snap names no slot"))?;
         let key = (owner, number as u16);
         let slot = match self.world.routing.slots.get(&key) {
             Some(record) => *record,
@@ -492,7 +492,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&target)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let ours = self
             .interpreter()

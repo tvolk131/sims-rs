@@ -169,10 +169,9 @@ impl Machine<'_, '_> {
             u16::try_from(id)
                 .ok()
                 .filter(|id| self.world.objects.contains_key(id))
-                .ok_or(Trap::native(
-                    0x17,
-                    "Find Best Object for Function object is missing",
-                ))?
+                .ok_or_else(|| {
+                    Trap::native(0x17, "Find Best Object for Function object is missing")
+                })?
         } else {
             self.me
         };
@@ -255,7 +254,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&origin)
-                .ok_or(Trap::native(10, "missing object"))?
+                .ok_or_else(|| Trap::native(10, "missing object"))?
                 .position;
             let to = &self.world.objects[&id];
             let zero = self.definition_words(to.guid)?[OBJECT_TYPE] == NO_DISTANCE_TYPE;

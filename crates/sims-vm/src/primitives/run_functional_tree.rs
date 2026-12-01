@@ -66,10 +66,7 @@ impl Machine<'_, '_> {
         let object = u16::try_from(target)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(
-                0x15,
-                "Run Functional Tree stack object is missing",
-            ))?;
+            .ok_or_else(|| Trap::native(0x15, "Run Functional Tree stack object is missing"))?;
         let guid = object.guid;
         let target = target as u16;
         let function = word(operands, 0);

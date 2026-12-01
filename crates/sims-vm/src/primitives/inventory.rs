@@ -107,7 +107,7 @@ impl Machine<'_, '_> {
         let owner = owner
             .and_then(|id| self.world.objects.get(&id))
             .filter(|o| o.person.is_some())
-            .ok_or(Trap::native(0x1c, "Manage Inventory owner is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "Manage Inventory owner is not a person"))?
             .guid;
         let neighbor = self.linked_record(owner)?.ok_or_else(|| {
             Trap::unsupported(format!(
@@ -229,7 +229,7 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get_mut(&self.me)
-                    .ok_or(Trap::native(10, "missing object"))?
+                    .ok_or_else(|| Trap::native(10, "missing object"))?
                     .temps;
                 temps[usize::from((flags >> 5) & 3)] = count as i16;
                 temps[usize::from((flags >> 11) & 3)] = index as i16;
@@ -243,7 +243,7 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get_mut(&self.me)
-                    .ok_or(Trap::native(10, "missing object"))?
+                    .ok_or_else(|| Trap::native(10, "missing object"))?
                     .temps;
                 let guid = if flags & MATCH_GUID != 0 { guid } else { 0 };
                 let after = temps[usize::from((flags >> 8) & 3)];

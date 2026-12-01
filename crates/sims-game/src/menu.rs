@@ -140,7 +140,7 @@ pub fn coop_entries(
 
 /// Whether `trap` is something the simulation has not ported, rather
 /// than a failure of the script or a wrong caller. A check tree's fault
-/// keeps its trap ([`Trap::CheckTree`]), and is what that trap is: a
+/// keeps its trap ([`sims_vm::TrapKind::CheckTree`]), and is what that trap is: a
 /// check that takes its error branch or runs out of instructions is not
 /// something unported.
 fn unported(trap: &Trap) -> bool {

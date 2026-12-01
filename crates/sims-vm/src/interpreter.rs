@@ -748,7 +748,7 @@ impl<'a> Machine<'a, '_> {
             Some(TreeScope::SemiGlobal) => owner.semi_lib.map(|(_, l)| l),
         };
         lib.and_then(|l| l.behaviors.get(&id))
-            .ok_or(Trap::missing_tree(id))
+            .ok_or_else(|| Trap::missing_tree(id))
     }
 
     /// Reads a BCON constant for `frame` using cached library references when
@@ -871,14 +871,14 @@ impl<'a> Machine<'a, '_> {
         self.world
             .objects
             .get(&self.me)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     pub(crate) fn me_mut(&mut self) -> Result<&mut Object, Trap> {
         self.world
             .objects
             .get_mut(&self.me)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     /// The frame operands resolve against.
@@ -985,7 +985,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .objects
             .get(&owner)
-            .ok_or(Trap::native(0x15, "missing object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?
             .guid;
         let owner_type = self.world.type_id_for_guid(guid).ok_or_else(|| {
             Trap::invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
@@ -1040,7 +1040,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .objects
             .get(&target)
-            .ok_or(Trap::native(0x15, "missing object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?
             .guid;
         let owner = self.definition(guid)?.resource;
         let behavior = match self.program.tree(owner, tree) {
@@ -1068,7 +1068,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .objects
             .get(&target)
-            .ok_or(Trap::native(0x15, "missing object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?
             .guid;
         let owner_type = self.world.type_id_for_guid(guid).ok_or_else(|| {
             Trap::invalid(format!("GUID 0x{guid:08X} is not in the lot's type table"))
@@ -1113,7 +1113,7 @@ impl<'a> Machine<'a, '_> {
             .world
             .objects
             .get(&me)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let storage = self.world.frame_storage.entry(me).or_insert_with(|| {
             let mut storage = sims_sim::FrameStorage::default();
             let mut at = 0;

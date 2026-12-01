@@ -127,7 +127,7 @@ impl Machine<'_, '_> {
             id = usize::try_from(id)
                 .ok()
                 .and_then(|i| parameters.get(i).copied())
-                .ok_or(Trap::native(8, "invalid Animate Sim parameter"))?;
+                .ok_or_else(|| Trap::native(8, "invalid Animate Sim parameter"))?;
         }
         let slot = (flags & 0x01) | if flags & 0x10 != 0 { 2 } else { 0 };
         if slot == 1 {
@@ -243,7 +243,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&me)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data;
         *words
             .get_mut(PICKUP_WORD)
@@ -274,7 +274,7 @@ impl Machine<'_, '_> {
             let slot = frame
                 .locals
                 .get_mut(local)
-                .ok_or(Trap::native(8, "invalid Animate Sim local"))?;
+                .ok_or_else(|| Trap::native(8, "invalid Animate Sim local"))?;
             *slot = value;
             self.wrote_local(local);
         } else {
@@ -282,7 +282,7 @@ impl Machine<'_, '_> {
             let slot = frame
                 .parameters
                 .first_mut()
-                .ok_or(Trap::native(8, "Animate Sim has no parameter to store in"))?;
+                .ok_or_else(|| Trap::native(8, "Animate Sim has no parameter to store in"))?;
             *slot = value;
         }
         Ok(())
@@ -500,10 +500,9 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get(&object)
-                    .ok_or(Trap::native(
-                        0x17,
-                        "Animate Sim has no object to name its clip",
-                    ))?
+                    .ok_or_else(|| {
+                        Trap::native(0x17, "Animate Sim has no object to name its clip")
+                    })?
                     .guid;
                 (self.definition(guid)?.resource, table)
             }
@@ -555,16 +554,13 @@ impl Machine<'_, '_> {
             return u16::try_from(object)
                 .ok()
                 .filter(|id| self.world.objects.contains_key(id))
-                .ok_or(Trap::native(
-                    0x17,
-                    "Animate Sim has no object to name its clip",
-                ));
+                .ok_or_else(|| Trap::native(0x17, "Animate Sim has no object to name its clip"));
         }
         let person = self
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         Ok(match person.object_uses.last() {
             Some(last) => u16::try_from(last.target)
                 .map_err(|_| Trap::invalid(format!("an object use of object {}", last.target)))?,

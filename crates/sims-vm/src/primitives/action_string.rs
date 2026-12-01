@@ -60,7 +60,7 @@
 //! Any other tree run at once fails loudly: the original drops the string
 //! there too, but which of the port's runs at once are the original's
 //! synchronous run has not been checked one by one. A string the file
-//! lacks faults as [`Trap::Invalid`]: `0x4704fa` returns null, which
+//! lacks faults as [`crate::TrapKind::Invalid`]: `0x4704fa` returns null, which
 //! `0x44cc07` passes to `0x5b882d` (`strlen`), whereas a present empty
 //! string is valid. The old prototype's `change_action_string`
 //! (legacy/crates/sims-vm/src/person.rs) reads the code the same way.

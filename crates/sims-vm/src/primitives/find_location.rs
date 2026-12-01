@@ -75,10 +75,8 @@ impl Machine<'_, '_> {
                 .filter(|id| *id > 0)
                 .filter(|id| self.world.objects.contains_key(id))
         };
-        let target = object(self.frame()?.stack_object).ok_or(Trap::native(
-            0x15,
-            "Find Location For has no object to place",
-        ))?;
+        let target = object(self.frame()?.stack_object)
+            .ok_or_else(|| Trap::native(0x15, "Find Location For has no object to place"))?;
         let mut from = [16, 16];
         let mut level = 1;
         let mut reference = None;
@@ -91,10 +89,9 @@ impl Machine<'_, '_> {
                 ));
             }
             self.check_local(local)?;
-            let r = object(self.frame()?.locals[local]).ok_or(Trap::native(
-                0x17,
-                "Find Location For has no object to search from",
-            ))?;
+            let r = object(self.frame()?.locals[local]).ok_or_else(|| {
+                Trap::native(0x17, "Find Location For has no object to search from")
+            })?;
             let p = self.world.objects[&r].position;
             from = [p[0], p[1]];
             level = p[2];
@@ -318,10 +315,9 @@ impl Machine<'_, '_> {
             self.world
                 .objects
                 .get(&reference)
-                .ok_or(Trap::native(
-                    0x17,
-                    "Find Location For has no object to search from",
-                ))?
+                .ok_or_else(|| {
+                    Trap::native(0x17, "Find Location For has no object to search from")
+                })?
                 .data[1],
         );
         let direction = if mode == 4 { (facing + 2) % 8 } else { facing };

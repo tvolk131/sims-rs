@@ -99,7 +99,7 @@ impl Machine<'_, '_> {
         let index = usize::try_from(word(operands, 0))
             .ok()
             .filter(|&i| i < frame.parameters.len())
-            .ok_or(Trap::native(8, "invalid Idle For Input parameter"))?;
+            .ok_or_else(|| Trap::native(8, "invalid Idle For Input parameter"))?;
         let count = frame.parameters[index];
         if !interrupt {
             if count != 0 {
@@ -139,7 +139,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .queue
             .remove(0);
         if action.target == 0 {

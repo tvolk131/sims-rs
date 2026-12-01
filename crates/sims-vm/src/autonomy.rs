@@ -769,7 +769,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let definition = self.definition(object.guid)?;
         let table = self
             .program
@@ -847,7 +847,7 @@ impl Machine<'_, '_> {
                     .checked_person(chooser.me)?
                     .person
                     .as_ref()
-                    .ok_or(Trap::native(0x1c, "object is not a person"))?
+                    .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                     .data
                     .get(person::NEIGHBOR)
                     .copied()
@@ -1151,7 +1151,7 @@ impl Machine<'_, '_> {
             .checked_person(me)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         let (kind, age) = (word(person::KIND), word(person::AGE));
         let lot = self.world.globals.get(LOT).copied().unwrap_or(0);
@@ -1262,7 +1262,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     /// Reads `(visitor, age, kind)` live from `caller`'s person data
@@ -1272,7 +1272,7 @@ impl Machine<'_, '_> {
             .checked_person(caller)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let word = |index: usize| person.data.get(index).copied().unwrap_or(0);
         Ok((
             word(person::VISITOR) != 0,
@@ -1321,7 +1321,7 @@ impl Machine<'_, '_> {
             .checked_person(caller)?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(person::NEIGHBOR)
             .copied()
@@ -1336,7 +1336,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 
     /// The action's caller (+4), the person 0x458319 checks: an object of

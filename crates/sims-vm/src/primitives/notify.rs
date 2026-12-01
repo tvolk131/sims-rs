@@ -25,7 +25,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(self.frame()?.stack_object)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Notify stack object is missing"))?;
+            .ok_or_else(|| Trap::native(0x15, "Notify stack object is missing"))?;
         let object = &self.world.objects[&target];
         let depth = if target == self.me && self.synchronous {
             self.base
@@ -51,7 +51,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get_mut(&target)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             *object.stack[index]
                 .parameters
                 .first_mut()

@@ -112,10 +112,7 @@ impl Machine<'_, '_> {
             u16::try_from(self.frame()?.stack_object)
                 .ok()
                 .filter(|id| self.world.objects.contains_key(id))
-                .ok_or(Trap::native(
-                    0x15,
-                    "Set Balloon/Headline has no stack object",
-                ))?
+                .ok_or_else(|| Trap::native(0x15, "Set Balloon/Headline has no stack object"))?
         } else {
             self.me
         };

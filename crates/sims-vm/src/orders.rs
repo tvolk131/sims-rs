@@ -361,7 +361,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&object)
-            .ok_or(Trap::native(0x15, "missing object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?
             .position;
         // The walk reads the tile's links again after each listing, so a
         // check tree that moves or deletes an object changes what follows.
@@ -372,7 +372,7 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get(&other)
-                    .ok_or(Trap::native(0x15, "missing object"))?
+                    .ok_or_else(|| Trap::native(0x15, "missing object"))?
                     .guid;
                 let words = self.definition_words(guid)?;
                 if words[TYPE] != TILE_SKIPPED && words[MENU_WORD] & ON_TILE != 0 {

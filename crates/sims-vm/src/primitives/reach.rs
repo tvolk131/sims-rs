@@ -214,7 +214,7 @@ impl Machine<'_, '_> {
                 let slot = usize::try_from(index)
                     .ok()
                     .and_then(|i| self.frame().ok()?.parameters.get(i).copied())
-                    .ok_or(Trap::native(8, "Reach names no parameter"))?;
+                    .ok_or_else(|| Trap::native(8, "Reach names no parameter"))?;
                 let held = self.me()?.slots.get(1).map_or(0, |s| s.object);
                 (self.registered(held), Some(container), i32::from(slot))
             }
@@ -425,7 +425,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&container)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let position = [p0, p1];
         let interpreter = self.interpreter();

@@ -30,12 +30,12 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
                 .and_then(|object| object.person.as_ref())
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         } else {
             self.me()?
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         };
         Ok(person
             .object_uses

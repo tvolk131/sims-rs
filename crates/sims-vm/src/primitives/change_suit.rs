@@ -100,7 +100,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data;
         for (i, value) in [(VARIANT, variant), (SUIT, i16::from(index))] {
             *data
@@ -125,7 +125,7 @@ impl Machine<'_, '_> {
         self.me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(i)
             .copied()
@@ -139,16 +139,17 @@ impl Machine<'_, '_> {
             0 => self.program.global,
             _ => self.owner(self.frame()?)?,
         };
-        let library = self.program.libraries.get(&file).ok_or(Trap::native(
-            0x2f,
-            "no file for the accessory's string table",
-        ))?;
+        let library = self
+            .program
+            .libraries
+            .get(&file)
+            .ok_or_else(|| Trap::native(0x2f, "no file for the accessory's string table"))?;
         let name = library
             .strings
             .get(&ACCESSORIES)
             .and_then(|table| table.get(usize::from(index)))
             .filter(|name| !name.is_empty())
-            .ok_or(Trap::native(0x30, "no accessory name"))?;
+            .ok_or_else(|| Trap::native(0x30, "no accessory name"))?;
         Ok(name.to_ascii_lowercase())
     }
 }
@@ -190,7 +191,7 @@ pub(crate) fn put_on(
         .objects
         .get_mut(&id)
         .and_then(|o| o.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         .accessories;
     dress(accessories, name.clone(), found);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {
@@ -217,7 +218,7 @@ pub(crate) fn undress_person(world: &mut sims_sim::World, id: u16, name: &str) -
         .objects
         .get_mut(&id)
         .and_then(|o| o.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
         .accessories;
     undress(accessories, name);
     if let Some(outfit) = world.person_outfits.get_mut(&id) {

@@ -307,7 +307,7 @@ impl Machine<'_, '_> {
             .world
             .neighbors
             .get(id)
-            .ok_or(Trap::native(0x37, "the stack object names no neighbor"))?;
+            .ok_or_else(|| Trap::native(0x37, "the stack object names no neighbor"))?;
         let guid = record.guid;
         let family = i32::from(record.data[FAMILY]);
         if family == 0 {
@@ -486,7 +486,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .active;
         if action.uid != 0 {
             action.icon = stack_object;
@@ -550,7 +550,7 @@ impl Machine<'_, '_> {
         let mut data = object
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .clone();
         for (word, value) in [(COPIED, temp), (CLEARED, 0)] {
@@ -768,7 +768,7 @@ impl Machine<'_, '_> {
     fn read_arrival_clock(&mut self) -> Result<(), Trap> {
         let me = self.me;
         let neighbor = trip::person_neighbor(self.world, me)
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let inventory = self.inventory_slot(neighbor);
         for (guid, temp) in [(trip::ARRIVAL_HOUR_GUID, 0), (trip::ARRIVAL_MINUTE_GUID, 1)] {
             let items = &self.world.neighbors.inventories[inventory].items;

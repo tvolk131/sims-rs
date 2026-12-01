@@ -461,7 +461,7 @@ impl Machine<'_, '_> {
             object
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "family cursor is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "family cursor is not a person"))?
                 .data
                 .get(FAMILY)
                 .copied()
@@ -470,7 +470,7 @@ impl Machine<'_, '_> {
         let cursor = u16::try_from(current)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x1c, "family cursor is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "family cursor is not a person"))?;
         let wanted = family(cursor)?;
         let order = self.person_order()?;
         let offset = order
@@ -541,12 +541,12 @@ impl Machine<'_, '_> {
             .frame()?
             .locals
             .get(local)
-            .ok_or(Trap::native(8, "Set To Next local out of bounds"))?;
+            .ok_or_else(|| Trap::native(8, "Set To Next local out of bounds"))?;
         self.check_local(local)?;
         let object = u16::try_from(reference)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(10, "Set To Next reference object is missing"))?;
+            .ok_or_else(|| Trap::native(10, "Set To Next reference object is missing"))?;
         let origin = sims_sim::World::tile(object.position);
         let cursor = u16::try_from(current)
             .ok()

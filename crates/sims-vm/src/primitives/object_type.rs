@@ -21,7 +21,7 @@ impl Machine<'_, '_> {
         let object = u16::try_from(id)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x17, "Test Object Type object is missing"))?;
+            .ok_or_else(|| Trap::native(0x17, "Test Object Type object is missing"))?;
         if object.guid == guid {
             return Ok(true);
         }

@@ -121,7 +121,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(source)
             .ok()
             .filter(|id| *id > 0 && self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Burn has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x15, "Burn has no stack object"))?;
         if !stands_on_lot(self.world, target)? {
             return Ok(false);
         }
@@ -461,7 +461,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))
+            .ok_or_else(|| Trap::native(10, "missing object"))
     }
 }
 

@@ -28,7 +28,7 @@ impl Machine<'_, '_> {
             1 => u16::try_from(self.frame()?.stack_object)
                 .ok()
                 .filter(|id| self.world.objects.contains_key(id))
-                .ok_or(Trap::native(0x15, "Refresh stack object is missing"))?,
+                .ok_or_else(|| Trap::native(0x15, "Refresh stack object is missing"))?,
             _ => return Err(Trap::native(3, "invalid Refresh object selector")),
         };
         match mode {
@@ -45,7 +45,7 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get(&id)
-                    .ok_or(Trap::native(10, "missing object"))?;
+                    .ok_or_else(|| Trap::native(10, "missing object"))?;
                 let room = *object.data.get(ROOM).ok_or_else(|| {
                     Trap::invalid(format!("object {id} has {} data words", object.data.len()))
                 })?;

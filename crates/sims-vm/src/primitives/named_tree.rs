@@ -87,7 +87,7 @@ impl Machine<'_, '_> {
         let object = u16::try_from(target)
             .ok()
             .and_then(|id| self.world.objects.get(&id))
-            .ok_or(Trap::native(0x15, "Run Tree By Name target is missing"))?;
+            .ok_or_else(|| Trap::native(0x15, "Run Tree By Name target is missing"))?;
         let owner = self.definition(object.guid)?.resource;
         let Some(tree) = self
             .program

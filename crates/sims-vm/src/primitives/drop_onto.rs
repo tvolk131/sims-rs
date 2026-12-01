@@ -56,13 +56,13 @@ impl Machine<'_, '_> {
         let slot = usize::try_from(mine)
             .ok()
             .and_then(|slot| object.slots.get(slot + 1))
-            .ok_or(Trap::native(0x1b, "Drop Onto names no slot of mine"))?;
+            .ok_or_else(|| Trap::native(0x1b, "Drop Onto names no slot of mine"))?;
         let held = slot.object;
         let target = self.frame()?.stack_object;
         let target = u16::try_from(target)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x15, "Drop Onto has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x15, "Drop Onto has no stack object"))?;
         if held == 0 {
             return Ok(false);
         }
@@ -79,7 +79,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&target)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let interpreter = self.interpreter();
         let unsupported = |fault: crate::fault::Fault| {
@@ -125,6 +125,6 @@ impl Machine<'_, '_> {
             .ok()
             .and_then(|parameter| frame.parameters.get(parameter))
             .map(|&v| i32::from(v))
-            .ok_or(Trap::native(8, "Drop Onto names no parameter"))
+            .ok_or_else(|| Trap::native(8, "Drop Onto names no parameter"))
     }
 }

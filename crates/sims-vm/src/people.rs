@@ -83,10 +83,10 @@ pub(crate) fn save_to_record(world: &mut World, id: u16) -> Result<(), Trap> {
     let person = world
         .objects
         .get(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .person
         .as_ref()
-        .ok_or(Trap::native(0x1c, "object is not a person"))?;
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
     let fields = persistent_fields(SAVED_REVISION);
     let mut values = Vec::with_capacity(fields.len());
     for &word in &fields {
@@ -730,7 +730,7 @@ pub(crate) fn read_appearance_if_stale(
     let guid = world
         .objects
         .get(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .guid;
     // Looked up before mutating so a missing object, non-person, or missing
     // profile still fails cleanly.
@@ -782,7 +782,7 @@ pub(crate) fn read_appearance_if_stale(
         .objects
         .get_mut(&id)
         .and_then(|object| object.person.as_mut())
-        .ok_or(Trap::native(0x1c, "object is not a person"))?;
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
     reload_profile(&mut person.data, &profile)?;
     // 5. 0x588cea -> 0x588d11: clear all accessories.
     person.accessories.clear();
@@ -882,12 +882,12 @@ impl Interpreter<'_> {
         let object = world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let guid = object.guid;
         let person = object
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let record = world.neighbors.first_of(guid).ok_or_else(|| {
             Trap::unsupported(format!(
                 "the person type 0x{guid:08X} has no neighborhood record; making one \

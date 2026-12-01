@@ -329,7 +329,7 @@ impl Machine<'_, '_> {
         let target = u16::try_from(target)
             .ok()
             .filter(|id| self.world.objects.contains_key(id))
-            .ok_or(Trap::native(0x34, "Go To Routing Slot has no stack object"))?;
+            .ok_or_else(|| Trap::native(0x34, "Go To Routing Slot has no stack object"))?;
         // 0x40743b and 0x432595 (through 0x4325b5 and 0x422632) read the
         // stack object's own fields only: its position (+0xf4), its
         // container (+0x66, +0x7e) and +0x110. No animator is read before
@@ -382,7 +382,7 @@ impl Machine<'_, '_> {
                     .routing_slot(definition.resource, definition.chunk, i)
             })
         }
-        .ok_or(Trap::native(0x25, "Go To Routing Slot names no slot"))?;
+        .ok_or_else(|| Trap::native(0x25, "Go To Routing Slot names no slot"))?;
         self.refuse_unsettled_animator(45)?;
         let type_slot = type_slot.clone();
         let key = (owner, index as u16);
@@ -1105,7 +1105,7 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .active
             .uid;
         if running != 0 {
@@ -1156,7 +1156,7 @@ impl Machine<'_, '_> {
         self.world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .data
             .get(ROOM)
             .copied()
@@ -1328,7 +1328,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get_mut(index)
             .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
@@ -1371,7 +1371,7 @@ impl Machine<'_, '_> {
         self.me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(index)
             .copied()

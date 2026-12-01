@@ -72,7 +72,7 @@ impl Machine<'_, '_> {
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
                 .map(|o| [o.position[1], o.position[0]])
-                .ok_or(Trap::native(code, "Get Direction To object is missing"))
+                .ok_or_else(|| Trap::native(code, "Get Direction To object is missing"))
         };
         let from = position(from, 0x17)?;
         let to = position(self.frame()?.stack_object, 0x15)?;

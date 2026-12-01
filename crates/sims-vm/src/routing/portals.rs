@@ -77,7 +77,7 @@ fn word(world: &World, id: u16, index: usize) -> Result<i16, Trap> {
     world
         .objects
         .get(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .data
         .get(index)
         .copied()
@@ -88,7 +88,7 @@ fn set_word(world: &mut World, id: u16, index: usize, value: i16) -> Result<(), 
     let slot = world
         .objects
         .get_mut(&id)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .data
         .get_mut(index)
         .ok_or_else(|| Trap::invalid(format!("object data has no word {index}")))?;
@@ -102,7 +102,7 @@ fn column(world: &World, portal: u16, ordinal: i16) -> Result<Ext, Trap> {
     let costs = world
         .objects
         .get(&portal)
-        .ok_or(Trap::native(10, "missing object"))?
+        .ok_or_else(|| Trap::native(10, "missing object"))?
         .portal
         .as_deref()
         .unwrap_or(&[]);
@@ -133,7 +133,7 @@ fn set_column(world: &mut World, portal: u16, ordinal: i16, cost: Ext) -> Result
     let object = world
         .objects
         .get_mut(&portal)
-        .ok_or(Trap::native(10, "missing object"))?;
+        .ok_or_else(|| Trap::native(10, "missing object"))?;
     let costs = object.portal.get_or_insert_with(Vec::new);
     while costs.len() < index {
         costs.push(F32::from_bits(UNKNOWN).to_f32());
@@ -306,11 +306,11 @@ impl Interpreter<'_> {
         let a = world
             .objects
             .get(&from)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let b = world
             .objects
             .get(&to)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let zero = self.kind(world, to)? == NO_DISTANCE;
         Ok(distance(a.position, b.position, zero))
     }

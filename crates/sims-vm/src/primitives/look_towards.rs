@@ -72,7 +72,7 @@ impl Machine<'_, '_> {
                     .me_mut()?
                     .person
                     .as_mut()
-                    .ok_or(Trap::native(0x1c, "object is not a person"))?
+                    .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                     .data;
                 let slots = data
                     .get_mut(HEAD_TARGET..HEAD_TARGET + words.len())
@@ -111,7 +111,7 @@ impl Machine<'_, '_> {
             let target = u16::try_from(target)
                 .ok()
                 .and_then(|id| self.world.objects.get(&id))
-                .ok_or(Trap::native(0x15, "Look Towards has no stack object"))?
+                .ok_or_else(|| Trap::native(0x15, "Look Towards has no stack object"))?
                 .position;
             let own = self.me()?.position;
             // Path points hold the second coordinate first.

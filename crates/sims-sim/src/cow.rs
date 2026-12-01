@@ -21,6 +21,20 @@ use std::collections::btree_map::{self, Entry};
 use std::fmt;
 use std::ops::{Deref, DerefMut, Index, RangeInclusive};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Process-wide monotonic generator for [`CowMap::keys_version`] identities.
+///
+/// Unchanged clones share the same identity, while every fresh map and every
+/// key-set mutation mints a distinct ID. Equal `keys_version` values across
+/// any two maps therefore guarantee identical key sets even across clone
+/// divergence or whole-map replacement.
+static NEXT_KEYS_VERSION: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_keys_version() -> u64 {
+    NEXT_KEYS_VERSION.fetch_add(1, Ordering::Relaxed)
+}
 
 const PAGE_SHIFT: usize = 6;
 const PAGE_SIZE: usize = 1 << PAGE_SHIFT;
@@ -196,8 +210,9 @@ struct CowMapInner<K, V> {
     pages: Vec<Option<Arc<Page<V>>>>,
     overflow: BTreeMap<K, Arc<V>>,
     len: usize,
-    /// Monotonic counter incremented whenever a key is added or removed.
-    /// Excluded from `PartialEq`, `Eq`, serialization, and world hashes.
+    /// Unique key-set identity shared across unchanged clones and renewed on
+    /// every key addition or removal. Excluded from `PartialEq`, `Eq`,
+    /// serialization, and world hashes.
     keys_version: u64,
 }
 
@@ -208,7 +223,7 @@ impl<K, V> CowMapInner<K, V> {
             pages: Vec::new(),
             overflow: BTreeMap::new(),
             len: 0,
-            keys_version: 0,
+            keys_version: next_keys_version(),
         }
     }
 
@@ -256,9 +271,12 @@ impl<K, V> CowMap<K, V> {
         self.0.len == 0
     }
 
-    /// Returns a monotonic version counter that advances whenever a new key is
-    /// inserted or an existing key is removed (value-only updates do not change
-    /// it). Excluded from equality, hashing, and serialization.
+    /// Returns a globally unique key-set identity shared across unchanged
+    /// clones and renewed whenever a new key is inserted or an existing key is
+    /// removed (value-only updates preserve it). Equal values across any two
+    /// maps guarantee identical key sets even after clone divergence or
+    /// whole-map replacement. Excluded from equality, hashing, and
+    /// serialization.
     #[inline]
     pub fn keys_version(&self) -> u64 {
         self.0.keys_version
@@ -893,13 +911,10 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
     #[inline(never)]
     fn get_mut_overflow(&mut self, key: &K) -> Option<&mut V> {
         if is_unique(&self.0) {
-            let inner = Arc::get_mut(&mut self.0)?;
-            let slot = inner.overflow.get_mut(key)?;
-            return if is_unique(slot) {
-                Arc::get_mut(slot)
-            } else {
-                Some(clone_arc_mut(slot))
-            };
+            return Arc::get_mut(&mut self.0)?
+                .overflow
+                .get_mut(key)
+                .map(Arc::make_mut);
         }
         if !self.0.overflow.contains_key(key) {
             return None;
@@ -925,14 +940,14 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
             if prev.is_none() {
                 page.present |= 1u64 << s;
                 inner.len += 1;
-                inner.keys_version = inner.keys_version.wrapping_add(1);
+                inner.keys_version = next_keys_version();
             }
             prev.map(Arc::unwrap_or_clone)
         } else {
             let prev = inner.overflow.insert(key, Arc::new(value));
             if prev.is_none() {
                 inner.len += 1;
-                inner.keys_version = inner.keys_version.wrapping_add(1);
+                inner.keys_version = next_keys_version();
             }
             prev.map(Arc::unwrap_or_clone)
         }
@@ -952,7 +967,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
             let prev = page.slots[s].take()?;
             page.present &= !(1u64 << s);
             inner.len -= 1;
-            inner.keys_version = inner.keys_version.wrapping_add(1);
+            inner.keys_version = next_keys_version();
             if page.present == 0 {
                 inner.pages[p] = None;
                 inner.trim_pages();
@@ -961,7 +976,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
         } else {
             let prev = inner.overflow.remove(key)?;
             inner.len -= 1;
-            inner.keys_version = inner.keys_version.wrapping_add(1);
+            inner.keys_version = next_keys_version();
             Some(Arc::unwrap_or_clone(prev))
         }
     }
@@ -970,14 +985,14 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
     pub fn clear(&mut self) {
         if self.0.len != 0 {
             if let Some(inner) = Arc::get_mut(&mut self.0) {
-                inner.pages.clear();
-                inner.overflow.clear();
+                let pages = std::mem::take(&mut inner.pages);
+                let overflow = std::mem::take(&mut inner.overflow);
                 inner.len = 0;
-                inner.keys_version = inner.keys_version.wrapping_add(1);
+                inner.keys_version = next_keys_version();
+                drop(pages);
+                drop(overflow);
             } else {
-                let mut empty = CowMapInner::new();
-                empty.keys_version = self.0.keys_version.wrapping_add(1);
-                self.0 = Arc::new(empty);
+                self.0 = Arc::new(CowMapInner::new());
             }
         }
     }
@@ -991,6 +1006,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
         }
         let inner = Arc::make_mut(&mut self.0);
         for (p, page_opt) in inner.pages.iter_mut().enumerate() {
+            let mut last_removed = None;
             if let Some(page_arc) = page_opt
                 && page_arc.present != 0
             {
@@ -1005,16 +1021,22 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
                         f(K::key_ref(idx), Arc::make_mut(arc))
                     };
                     if !keep {
-                        page.slots[s] = None;
+                        let removed = page.slots[s].take();
                         page.present &= !(1u64 << s);
                         inner.len -= 1;
-                        inner.keys_version = inner.keys_version.wrapping_add(1);
+                        inner.keys_version = next_keys_version();
+                        if page.present == 0 {
+                            last_removed = removed;
+                            break;
+                        }
+                        drop(removed);
                     }
                 }
                 if page.present == 0 {
                     *page_opt = None;
                 }
             }
+            drop(last_removed);
         }
         inner.trim_pages();
         struct OverflowLenGuard<'a, K, V> {
@@ -1026,7 +1048,7 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
                 let removed = self.before - self.inner.overflow.len();
                 if removed != 0 {
                     self.inner.len -= removed;
-                    self.inner.keys_version = self.inner.keys_version.wrapping_add(1);
+                    self.inner.keys_version = next_keys_version();
                 }
             }
         }
@@ -1058,23 +1080,25 @@ impl<K: CowKey, V: Clone> CowMap<K, V> {
     #[inline]
     pub fn entry(&mut self, key: K) -> CowEntry<'_, K, V> {
         if let Some(idx) = key.dense_index() {
-            CowEntry::Dense {
+            CowEntry(CowEntryInner::Dense {
                 map: self,
                 index: idx,
-            }
+            })
         } else {
             let inner = Arc::make_mut(&mut self.0);
-            CowEntry::Overflow {
+            CowEntry(CowEntryInner::Overflow {
                 len: &mut inner.len,
                 keys_version: &mut inner.keys_version,
                 entry: inner.overflow.entry(key),
-            }
+            })
         }
     }
 }
 
 /// Entry handle returned by [`CowMap::entry`].
-pub enum CowEntry<'a, K: 'a, V: 'a> {
+pub struct CowEntry<'a, K: 'a, V: 'a>(CowEntryInner<'a, K, V>);
+
+enum CowEntryInner<'a, K: 'a, V: 'a> {
     Dense {
         map: &'a mut CowMap<K, V>,
         index: usize,
@@ -1094,8 +1118,8 @@ impl<'a, K: CowKey, V: Clone> CowEntry<'a, K, V> {
 
     #[inline]
     pub fn or_insert_with<F: FnOnce() -> V>(self, default: F) -> &'a mut V {
-        match self {
-            CowEntry::Dense { map, index } => {
+        match self.0 {
+            CowEntryInner::Dense { map, index } => {
                 let p = index >> PAGE_SHIFT;
                 let s = index & (PAGE_SIZE - 1);
                 let inner = Arc::make_mut(&mut map.0);
@@ -1105,23 +1129,25 @@ impl<'a, K: CowKey, V: Clone> CowEntry<'a, K, V> {
                 let page_arc = inner.pages[p].get_or_insert_with(|| Arc::new(Page::new()));
                 let page = Arc::make_mut(page_arc);
                 if page.slots[s].is_none() {
-                    page.slots[s] = Some(Arc::new(default()));
+                    let value = Arc::new(default());
+                    page.slots[s] = Some(value);
                     page.present |= 1u64 << s;
                     inner.len += 1;
-                    inner.keys_version = inner.keys_version.wrapping_add(1);
+                    inner.keys_version = next_keys_version();
                 }
                 Arc::make_mut(page.slots[s].as_mut().expect("just inserted"))
             }
-            CowEntry::Overflow {
+            CowEntryInner::Overflow {
                 len,
                 keys_version,
                 entry,
             } => match entry {
                 Entry::Occupied(o) => Arc::make_mut(o.into_mut()),
                 Entry::Vacant(v) => {
+                    let value = Arc::new(default());
                     *len += 1;
-                    *keys_version = keys_version.wrapping_add(1);
-                    Arc::make_mut(v.insert(Arc::new(default())))
+                    *keys_version = next_keys_version();
+                    Arc::make_mut(v.insert(value))
                 }
             },
         }
@@ -1490,5 +1516,112 @@ mod tests {
         let after_clear = map.keys_version();
         map.clear();
         assert_eq!(map.keys_version(), after_clear);
+
+        // Two fresh maps have distinct key-set identities, and two clones that
+        // each insert a different key diverge to distinct identities too.
+        let empty_a: CowMap<u16, i32> = CowMap::new();
+        let empty_b: CowMap<u16, i32> = CowMap::new();
+        assert_ne!(empty_a.keys_version(), empty_b.keys_version());
+
+        let base: CowMap<u16, i32> = CowMap::from([(1, 10)]);
+        let mut clone_a = base.clone();
+        let mut clone_b = base.clone();
+        let mut clone_val = base.clone();
+        *clone_val.get_mut(&1).unwrap() = 99;
+        assert_eq!(clone_val.keys_version(), base.keys_version());
+        clone_a.insert(2, 20);
+        clone_b.insert(3, 30);
+        assert_ne!(clone_a.keys_version(), base.keys_version());
+        assert_ne!(clone_b.keys_version(), base.keys_version());
+        assert_ne!(clone_a.keys_version(), clone_b.keys_version());
+    }
+
+    #[test]
+    fn cow_map_bookkeeping_stays_consistent_across_unwind() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        use std::sync::atomic::AtomicBool;
+
+        #[derive(Clone)]
+        struct PanicOnDrop {
+            armed: Arc<AtomicBool>,
+        }
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                if self.armed.load(Ordering::Relaxed) {
+                    panic!("drop boom");
+                }
+            }
+        }
+
+        // 1. Panicking overflow entry default must not increment len or keys_version.
+        let mut map: CowMap<u16, i32> = CowMap::from([(1, 10)]);
+        let ver_before = map.keys_version();
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            map.entry(5000).or_insert_with(|| panic!("default boom"));
+        }));
+        assert!(res.is_err());
+        assert_eq!(map.len(), 1);
+        assert_eq!(map.keys_version(), ver_before);
+        assert!(!map.contains_key(&5000));
+        assert_eq!(map.iter().count(), 1);
+
+        // 2. Panicking value destructor during dense retain must leave bitmask,
+        //    len, and keys_version consistent.
+        let armed = Arc::new(AtomicBool::new(false));
+        let mut retain_map: CowMap<u16, PanicOnDrop> = CowMap::from([
+            (
+                1,
+                PanicOnDrop {
+                    armed: Arc::clone(&armed),
+                },
+            ),
+            (
+                2,
+                PanicOnDrop {
+                    armed: Arc::new(AtomicBool::new(false)),
+                },
+            ),
+        ]);
+        let ver_before = retain_map.keys_version();
+        armed.store(true, Ordering::Relaxed);
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            retain_map.retain(|&k, _| k != 1);
+        }));
+        armed.store(false, Ordering::Relaxed);
+        assert!(res.is_err());
+        assert_eq!(retain_map.len(), 1);
+        assert_ne!(retain_map.keys_version(), ver_before);
+        assert!(!retain_map.contains_key(&1));
+        assert!(retain_map.contains_key(&2));
+        assert_eq!(retain_map.keys().copied().collect::<Vec<_>>(), vec![2]);
+
+        // 3. Panicking value destructor during unique clear must leave map empty
+        //    with len == 0 and bumped keys_version.
+        let armed_clear = Arc::new(AtomicBool::new(false));
+        let mut clear_map: CowMap<u16, PanicOnDrop> = CowMap::from([
+            (
+                1,
+                PanicOnDrop {
+                    armed: Arc::clone(&armed_clear),
+                },
+            ),
+            (
+                5000,
+                PanicOnDrop {
+                    armed: Arc::new(AtomicBool::new(false)),
+                },
+            ),
+        ]);
+        let ver_before = clear_map.keys_version();
+        armed_clear.store(true, Ordering::Relaxed);
+        let res = catch_unwind(AssertUnwindSafe(|| {
+            clear_map.clear();
+        }));
+        armed_clear.store(false, Ordering::Relaxed);
+        assert!(res.is_err());
+        assert_eq!(clear_map.len(), 0);
+        assert!(clear_map.is_empty());
+        assert_ne!(clear_map.keys_version(), ver_before);
+        assert_eq!(clear_map.iter().count(), 0);
     }
 }

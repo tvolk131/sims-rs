@@ -1634,11 +1634,14 @@ fn apply_cell_diffs(
     }
     let level_idx = usize::from(level - 1);
     if !wall_changes.is_empty() {
-        let walls = world.arrays.get_mut(&WALLS[level_idx]).ok_or(Fault {
-            object: 0,
-            at: None,
-            trap: Trap::invalid("missing wall array".into()),
-        })?;
+        let walls = world
+            .arrays
+            .get_mut(&WALLS[level_idx])
+            .ok_or_else(|| Fault {
+                object: 0,
+                at: None,
+                trap: Trap::invalid("missing wall array".into()),
+            })?;
         for &(idx, before, after) in wall_changes {
             let off = idx * WALL_CELL;
             let bytes = if forward { &after } else { &before };
@@ -1648,11 +1651,14 @@ fn apply_cell_diffs(
         }
     }
     if !floor_changes.is_empty() {
-        let floors = world.arrays.get_mut(&FLOORS[level_idx]).ok_or(Fault {
-            object: 0,
-            at: None,
-            trap: Trap::invalid("missing floor array".into()),
-        })?;
+        let floors = world
+            .arrays
+            .get_mut(&FLOORS[level_idx])
+            .ok_or_else(|| Fault {
+                object: 0,
+                at: None,
+                trap: Trap::invalid("missing floor array".into()),
+            })?;
         for &(idx, before, after) in floor_changes {
             let off = idx * 2;
             let val = if forward { after } else { before };
@@ -4109,7 +4115,7 @@ fn apply_terrain_diffs(
     forward: bool,
 ) -> Result<(), Fault> {
     if !height_changes.is_empty() {
-        let heights = world.arrays.get_mut(&HEIGHTS_ARRAY).ok_or(Fault {
+        let heights = world.arrays.get_mut(&HEIGHTS_ARRAY).ok_or_else(|| Fault {
             object: 0,
             at: None,
             trap: Trap::invalid("missing terrain heights array".into()),
@@ -4123,7 +4129,7 @@ fn apply_terrain_diffs(
         }
     }
     if !grass_changes.is_empty() {
-        let grass = world.arrays.get_mut(&GRASS_ARRAY).ok_or(Fault {
+        let grass = world.arrays.get_mut(&GRASS_ARRAY).ok_or_else(|| Fault {
             object: 0,
             at: None,
             trap: Trap::invalid("missing grass array".into()),
@@ -4278,7 +4284,7 @@ fn apply_byte_array_diffs(
         world.arrays.remove(&array_id);
         return Ok(());
     }
-    let arr = world.arrays.get_mut(&array_id).ok_or(Fault {
+    let arr = world.arrays.get_mut(&array_id).ok_or_else(|| Fault {
         object: 0,
         at: None,
         trap: Trap::invalid(format!("missing lot array {array_id}")),

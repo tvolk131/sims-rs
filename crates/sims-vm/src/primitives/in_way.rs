@@ -266,7 +266,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&asked)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let (footprint, position) = (object.footprint, object.position);
         let mut phase = 0;
         let (mut enter, mut exit) = ([0; 2], [0; 2]);
@@ -379,7 +379,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&asked)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .position;
         let interpreter = self.interpreter();
         let wrap = |fault: Fault| {
@@ -461,7 +461,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let moving = |action: &Interaction| {
             u16::try_from(action.target)
                 .ok()
@@ -544,7 +544,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .queue;
         // While the person's action runs at once, the new action is copied
         // over it, number and all, and is queued as well (0x45d5a5).
@@ -571,7 +571,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .queue)
     }
 
@@ -615,7 +615,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .queue = saved;
         Ok(())
     }
@@ -646,7 +646,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         if action.flags & NAME_FROM_RUNNING != 0 {
             person.active.flags &= !NAMED;
             // Taking the running action's name sets the new action's flag
@@ -793,7 +793,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(index)
             .copied()
@@ -807,7 +807,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get_mut(index)
             .ok_or_else(|| Trap::invalid(format!("person data has no word {index}")))?;
@@ -842,7 +842,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&id)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         if person.active.uid == uid {
             // 0x45d617: the person's own method, so it reads the person's
             // data, not the caller's.
@@ -878,7 +878,7 @@ impl Machine<'_, '_> {
             .objects
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let key = |q: &[Interaction]| -> Vec<(i32, i16, i32)> {
             q.iter().map(|a| (a.uid, a.target, a.table_index)).collect()
         };

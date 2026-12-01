@@ -612,7 +612,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let words = self.definition_words(object.guid)?;
         if words[word::GROUP] != 0 && words[word::TARGET] > 0 && object.multipart.is_some() {
             for part in self.interpreter().parts(self.world, id)? {

@@ -260,10 +260,9 @@ impl Machine<'_, '_> {
             }
             // Mode 7 (0x44e3fd): where the object named by parameter 0 stands.
             7 => {
-                let param = *self.frame()?.parameters.first().ok_or(Trap::native(
-                    8,
-                    "Create New Object Instance names a missing parameter",
-                ))?;
+                let param = *self.frame()?.parameters.first().ok_or_else(|| {
+                    Trap::native(8, "Create New Object Instance names a missing parameter")
+                })?;
                 let Some(reference) = self.object_by_i16(param) else {
                     return Ok(None);
                 };
@@ -277,10 +276,9 @@ impl Machine<'_, '_> {
                 let local = usize::try_from(local)
                     .ok()
                     .filter(|&l| l < frame.locals.len())
-                    .ok_or(Trap::native(
-                        8,
-                        "Create New Object Instance names a missing local",
-                    ))?;
+                    .ok_or_else(|| {
+                        Trap::native(8, "Create New Object Instance names a missing local")
+                    })?;
                 self.check_local(local)?;
                 let reference = self.frame()?.locals[local];
                 let Some(reference) = self.object_by_i16(reference) else {
@@ -484,7 +482,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&created)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             let visitor = object
                 .person
                 .as_ref()
@@ -555,7 +553,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get_mut(&created)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             if let Some(bottom) = object.stack.first_mut() {
                 let word = match bottom.parameters.first_mut() {
                     Some(word) => word,
@@ -576,12 +574,12 @@ impl Machine<'_, '_> {
                 .me()?
                 .temps
                 .first()
-                .ok_or(Trap::invalid("an object with no temps".into()))?;
+                .ok_or_else(|| Trap::invalid("an object with no temps".into()))?;
             let object = self
                 .world
                 .objects
                 .get_mut(&created)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             if let Some(bottom) = object.stack.first_mut() {
                 // The frame's data is its arguments, then its locals
                 // (0x47518b, 0x47518f).
@@ -676,7 +674,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&id)
-                .ok_or(Trap::native(10, "missing object"))?;
+                .ok_or_else(|| Trap::native(10, "missing object"))?;
             if object.guid == guid {
                 return Ok(true);
             }
@@ -735,7 +733,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&created)
-                .ok_or(Trap::native(10, "missing object"))?
+                .ok_or_else(|| Trap::native(10, "missing object"))?
                 .multipart
                 .is_some()
             && interpreter.has_function(self.world, created, function::DYNAMIC_GROUP))
@@ -760,7 +758,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&created)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         if person {
             object.data[1] = facing;
             return Ok(());
@@ -774,7 +772,7 @@ impl Machine<'_, '_> {
                     .world
                     .objects
                     .get(&created)
-                    .ok_or(Trap::native(10, "missing object"))?
+                    .ok_or_else(|| Trap::native(10, "missing object"))?
                     .data[1];
                 if now == wanted {
                     break;
@@ -797,7 +795,7 @@ impl Machine<'_, '_> {
                 .world
                 .objects
                 .get(&created)
-                .ok_or(Trap::native(10, "missing object"))?
+                .ok_or_else(|| Trap::native(10, "missing object"))?
                 .data[1];
             if now == wanted {
                 break;

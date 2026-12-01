@@ -1,6 +1,6 @@
 //! Primitives: the instructions below opcode 256, built into the
 //! interpreter. Each returns which branch to take. A primitive with no
-//! implementation fails with [`Trap::Unimplemented`], which names it.
+//! implementation fails with [`crate::TrapKind::Unimplemented`], which names it.
 
 pub(crate) mod action_string;
 mod animate;

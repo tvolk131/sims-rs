@@ -7,7 +7,7 @@
 //! take a write. Ported from the old prototype's `resolve_memory`,
 //! `cell_value` and `write_cell` (legacy/crates/sims-vm/src/memory.rs:137-746),
 //! keeping its native error codes. Scopes over state the simulation does
-//! not hold yet fail with [`Trap::UnsupportedScope`].
+//! not hold yet fail with [`crate::TrapKind::UnsupportedScope`].
 
 use crate::fault::Trap;
 use crate::interpreter::Machine;
@@ -104,7 +104,7 @@ fn bounded(index: i16, count: usize, code: u16) -> Result<usize, Trap> {
     usize::try_from(index)
         .ok()
         .filter(|&i| i < count)
-        .ok_or(Trap::native(code, "memory index out of bounds"))
+        .ok_or_else(|| Trap::native(code, "memory index out of bounds"))
 }
 
 impl Machine<'_, '_> {
@@ -114,7 +114,7 @@ impl Machine<'_, '_> {
             .ok()
             .and_then(|id| self.world.objects.get_key_value(&id))
             .map(|(&id, object)| (id, object))
-            .ok_or(Trap::native(code, "missing object"))
+            .ok_or_else(|| Trap::native(code, "missing object"))
     }
 
     /// Resolves an operand. `write` is the caller's write intent, which
@@ -187,7 +187,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(10, "missing object"))?;
+            .ok_or_else(|| Trap::native(10, "missing object"))?;
         let Some(countdown) = object.countdown() else {
             return Ok(());
         };
@@ -418,7 +418,7 @@ impl Machine<'_, '_> {
             let person = object
                 .person
                 .as_ref()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?;
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
             let index = bounded(index, 256, 0x21)?;
             if index >= person.data.len() {
                 // Older saves keep 80 person data words, not 256.
@@ -524,7 +524,7 @@ impl Machine<'_, '_> {
                             .rooms
                             .rooms
                             .get(&id)
-                            .ok_or(Trap::native(0x28, "missing room"))?,
+                            .ok_or_else(|| Trap::native(0x28, "missing room"))?,
                     ),
                 };
                 Cell::Literal(match index {
@@ -618,7 +618,7 @@ impl Machine<'_, '_> {
                     .world
                     .neighbors
                     .get(stack_object)
-                    .ok_or(Trap::native(0x37, "missing neighbor"))?;
+                    .ok_or_else(|| Trap::native(0x37, "missing neighbor"))?;
                 let index = bounded(index, 256, 0x21)?;
                 Cell::Literal(*record.data.get(index).ok_or_else(|| {
                     Trap::invalid(format!(
@@ -662,11 +662,11 @@ impl Machine<'_, '_> {
                 let career = careers
                     .iter()
                     .find(|career| career.id == i32::from(id))
-                    .ok_or(Trap::native(0x39, "job data names no career"))?;
+                    .ok_or_else(|| Trap::native(0x39, "job data names no career"))?;
                 let level = if id == -1 { 0 } else { temp(1)? };
                 Cell::Literal(
                     job_field(career, level, index)
-                        .ok_or(Trap::native(0x3a, "job data names no level or field"))?,
+                        .ok_or_else(|| Trap::native(0x3a, "job data names no level or field"))?,
                 )
             }
             NEIGHBOR => {
@@ -682,7 +682,7 @@ impl Machine<'_, '_> {
                 let i = usize::try_from(index)
                     .ok()
                     .filter(|&i| (1..16).contains(&i))
-                    .ok_or(Trap::native(0x3c, "neighborhood data index out of bounds"))?;
+                    .ok_or_else(|| Trap::native(0x3c, "neighborhood data index out of bounds"))?;
                 Cell::Literal(self.world.neighborhood_data[i])
             }
             // Neighbor's object definition as words (0x454304): the neighbor
@@ -695,7 +695,7 @@ impl Machine<'_, '_> {
                     .world
                     .neighbors
                     .get(stack_object)
-                    .ok_or(Trap::native(0x37, "missing neighbor"))?;
+                    .ok_or_else(|| Trap::native(0x37, "missing neighbor"))?;
                 let index = bounded(index, DEFINITION_WORDS, 0x23)?;
                 if self.is_duplicate_guid(record.guid) {
                     return Err(Trap::unsupported(format!(
@@ -728,7 +728,7 @@ impl Machine<'_, '_> {
             self.world
                 .objects
                 .get(&id)
-                .ok_or(Trap::native(10, "missing object"))
+                .ok_or_else(|| Trap::native(10, "missing object"))
         };
         let get = |words: &[i16], i: usize| {
             words
@@ -806,12 +806,12 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&id)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         person_data(object)?
             .motives
             .get(index)
             .map(|&m| F32::from_f32(m))
-            .ok_or(Trap::native(0x1a, "memory index out of bounds"))
+            .ok_or_else(|| Trap::native(0x1a, "memory index out of bounds"))
     }
 
     pub(crate) fn set_motive(&mut self, id: u16, index: usize, value: F32) -> Result<(), Trap> {
@@ -821,7 +821,7 @@ impl Machine<'_, '_> {
             .get_mut(&id)
             .and_then(|o| o.person.as_mut())
             .and_then(|p| p.motives.get_mut(index))
-            .ok_or(Trap::native(0x15, "missing person"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing person"))?;
         *motive = value.to_f32();
         Ok(())
     }
@@ -913,7 +913,7 @@ impl Machine<'_, '_> {
                 object_mut(world, id)?
                     .person
                     .as_mut()
-                    .ok_or(Trap::native(0x1c, "object is not a person"))?
+                    .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                     .data
                     .get_mut(i)
             }
@@ -983,7 +983,7 @@ fn object_mut(world: &mut World, id: u16) -> Result<&mut Object, Trap> {
     world
         .objects
         .get_mut(&id)
-        .ok_or(Trap::native(10, "missing object"))
+        .ok_or_else(|| Trap::native(10, "missing object"))
 }
 
 fn top_mut(world: &mut World, me: u16) -> Result<&mut Frame, Trap> {
@@ -997,7 +997,7 @@ fn person_data(object: &Object) -> Result<&sims_formats::saved_objects::Person, 
     object
         .person
         .as_ref()
-        .ok_or(Trap::native(0x1c, "object is not a person"))
+        .ok_or_else(|| Trap::native(0x1c, "object is not a person"))
 }
 
 /// The fault for a store that changes object data word 2, 3 or 11.

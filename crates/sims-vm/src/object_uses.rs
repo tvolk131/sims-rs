@@ -83,7 +83,7 @@ impl Machine<'_, '_> {
             self.me_mut()?
                 .person
                 .as_mut()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
                 .active
                 .icon = target as i16;
         }
@@ -91,7 +91,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get_mut(&target)
-            .ok_or(Trap::native(0x15, "missing object"))?;
+            .ok_or_else(|| Trap::native(0x15, "missing object"))?;
         let users = object
             .data
             .get_mut(USERS)
@@ -101,7 +101,7 @@ impl Machine<'_, '_> {
             .me_mut()?
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         person.object_uses.push(ObjectUse {
             target: target as i16,
             stack_depth: depth,
@@ -161,7 +161,7 @@ impl Machine<'_, '_> {
                 .me_mut()?
                 .person
                 .as_mut()
-                .ok_or(Trap::native(0x1c, "object is not a person"))?;
+                .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
             if let Some(icon) = icon {
                 person.active.icon = icon;
             }
@@ -214,7 +214,7 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .clone();
         let wide = data
@@ -240,7 +240,7 @@ impl Machine<'_, '_> {
         let person = object
             .person
             .as_mut()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         if person.active.target != 0 {
             let mut last = person.active.clone();
             last.flags = (last.flags & !0x20) | (u32::from(last_result) << 5);

@@ -53,7 +53,7 @@ impl Machine<'_, '_> {
                     .frame()?
                     .parameters
                     .first()
-                    .ok_or(Trap::native(8, "Old Relationship needs parameter 0"))?,
+                    .ok_or_else(|| Trap::native(8, "Old Relationship needs parameter 0"))?,
             )
         } else {
             None
@@ -83,7 +83,7 @@ impl Machine<'_, '_> {
             let value = *frame
                 .locals
                 .get(local)
-                .ok_or(Trap::native(0x33, "Relationship local out of bounds"))?;
+                .ok_or_else(|| Trap::native(0x33, "Relationship local out of bounds"))?;
             self.check_local(local)?;
             value
         } else {
@@ -98,11 +98,11 @@ impl Machine<'_, '_> {
                 let object = u16::try_from(id)
                     .ok()
                     .and_then(|id| self.world.objects.get(&id))
-                    .ok_or(Trap::native(0x15, "missing Relationship object"))?;
+                    .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))?;
                 let person = object
                     .person
                     .as_ref()
-                    .ok_or(Trap::native(0x1c, "Relationship caller is not a person"))?;
+                    .ok_or_else(|| Trap::native(0x1c, "Relationship caller is not a person"))?;
                 person
                     .data
                     .get(NEIGHBOR)
@@ -133,7 +133,7 @@ impl Machine<'_, '_> {
                 u16::try_from(id)
                     .ok()
                     .and_then(|id| self.world.objects.get(&id))
-                    .ok_or(Trap::native(0x15, "missing Relationship object"))
+                    .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))
             };
             let (from, to) = (find(source)?, find(target)?);
             match (&from.person, &to.person) {
@@ -259,7 +259,7 @@ fn add_row(world: &mut sims_sim::World, table: Table, key: i32) -> Result<(), Tr
         Table::Object(id) => world
             .objects
             .get_mut(&id)
-            .ok_or(Trap::native(0x15, "missing Relationship object"))?
+            .ok_or_else(|| Trap::native(0x15, "missing Relationship object"))?
             .relationships
             .push(Relationship {
                 present: 1,
@@ -269,7 +269,7 @@ fn add_row(world: &mut sims_sim::World, table: Table, key: i32) -> Result<(), Tr
         Table::Neighbor(id) => world
             .neighbors
             .get_mut(id)
-            .ok_or(Trap::native(0x15, "missing Relationship neighbor"))?
+            .ok_or_else(|| Trap::native(0x15, "missing Relationship neighbor"))?
             .relationships
             .push(Row {
                 target: key,

@@ -746,7 +746,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         let outcome = {
             let mut sp = panels.borrow_mut();
             match sp.wardrobe_caller {
@@ -794,7 +794,7 @@ impl Machine<'_, '_> {
             .me()?
             .temps
             .first()
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         let outcome = {
             let mut sp = panels.borrow_mut();
             match sp.charm_caller {
@@ -832,7 +832,7 @@ impl Machine<'_, '_> {
             .me()?
             .person
             .as_ref()
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(PERSON_NEIGHBOR)
             .copied()
@@ -874,7 +874,7 @@ impl Machine<'_, '_> {
                         .get(&id)
                         .is_some_and(|o| o.person.is_some())
             })
-            .ok_or(Trap::native(0x1c, "stack object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "stack object is not a person"))?;
         let Some(panels) = self.special_panels else {
             return Err(Trap::unsupported(
                 "Dialog kind 9 (operand 5) requires Interpreter::special_panels (0x45181c)".into(),
@@ -1808,7 +1808,7 @@ impl Machine<'_, '_> {
         let slot = object
             .temps
             .get_mut(temp)
-            .ok_or(Trap::native(2, "temp out of range"))?;
+            .ok_or_else(|| Trap::native(2, "temp out of range"))?;
         *slot = value;
         Ok(())
     }

@@ -276,7 +276,7 @@ impl Machine<'_, '_> {
             .world
             .objects
             .get(&leader)
-            .ok_or(Trap::native(10, "missing object"))?
+            .ok_or_else(|| Trap::native(10, "missing object"))?
             .guid;
         let Some(leader_record) = self.world.neighbors.first_of(leader_guid).map(|n| n.id) else {
             return Ok(None);
@@ -414,7 +414,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&person)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?;
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?;
         let mut counts = [(0u32, 0i16); SAVED_STATE.len()];
         for (slot, &(guid, field)) in counts.iter_mut().zip(SAVED_STATE.iter()) {
             let count =
@@ -444,7 +444,7 @@ impl Machine<'_, '_> {
             .objects
             .get(&person)
             .and_then(|o| o.person.as_ref())
-            .ok_or(Trap::native(0x1c, "object is not a person"))?
+            .ok_or_else(|| Trap::native(0x1c, "object is not a person"))?
             .data
             .get(word)
             .copied()

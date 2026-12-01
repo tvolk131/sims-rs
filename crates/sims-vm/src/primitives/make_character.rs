@@ -130,7 +130,7 @@ impl Machine<'_, '_> {
                 .locals
                 .get(index)
                 .copied()
-                .ok_or(Trap::native(8, "Make New Character local out of range"))?;
+                .ok_or_else(|| Trap::native(8, "Make New Character local out of range"))?;
             self.check_local(index)
                 .map_err(|trap| match trap.into_kind() {
                     crate::fault::TrapKind::Unsupported(message) => {
@@ -162,10 +162,7 @@ impl Machine<'_, '_> {
             .get(usize::try_from(skin).unwrap_or(usize::MAX))
             .map(|tone| truncate_skin_tone(tone))
             .filter(|tone| !tone.is_empty())
-            .ok_or(Trap::native(
-                0x3b,
-                "Make New Character skin tone has no name",
-            ))?;
+            .ok_or_else(|| Trap::native(0x3b, "Make New Character skin tone has no name"))?;
         let female = sex != 0;
         let gender_code = match species {
             0 => usize::from(female),
@@ -192,7 +189,7 @@ impl Machine<'_, '_> {
             .characters
             .made
             .get_mut(&guid)
-            .ok_or(Trap::invalid("a made person type went missing".into()))?;
+            .ok_or_else(|| Trap::invalid("a made person type went missing".into()))?;
         // 0x40cc2a: writes age, and writes skeleton only when dst is not
         // already a pet (0x40cee4). Then 0x40d02f writes skin tone, and
         // 0x40ce41 writes gender (and overwrites skeleton for codes 2..=5).
@@ -437,7 +434,7 @@ impl Machine<'_, '_> {
             .characters
             .made
             .get_mut(&guid)
-            .ok_or(Trap::invalid("a made person type went missing".into()))?;
+            .ok_or_else(|| Trap::invalid("a made person type went missing".into()))?;
         made.strings.insert(
             characters::AGE,
             if src_child { "9" } else { "27" }.to_owned(),
