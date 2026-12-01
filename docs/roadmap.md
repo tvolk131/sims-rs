@@ -6432,18 +6432,98 @@ through their public interfaces only; the simulation never depends on it.
       syntax hits outside `raw { }`, **`100%`** (`1,191/1,191`) `fmt
       --check` canonical, and **`0`** per-file lint diffs.
   - **Follow-ups:** see Next.
+- **Done (Batch 44 — Performance optimization wave PRs 1–3 and `.antics`
+  v2 Breaking Syntax Modernization PR B, #590, #592, #593, #594):**
+  - **Optimization PR 1 — VM hot-path, compile-time tables, boxed `Trap`,
+    and thin LTO (`sims-core`, `sims-formats`, `sims-content`, `sims-sim`,
+    `sims-vm`, `sims-render`, `sims-ui`, `Cargo.toml`, #590,
+    `2a5f5f52d`):**
+    - `CowMap::keys_version` O(1) autonomy guard + `get_mut` unique-owner
+      fast path; pre-resolved `Animations::clip`; hardware
+      single-precision `F32` arithmetic for `.single()` paths (`pose`,
+      `routing::search::length`, `animator::follow`, with `Ext` fallback
+      on subnormals/out-of-range integers); compile-time `.rodata`
+      `BLEND_TABLE` & `SAMPLE_DELTAS`; boxed `Trap(Box<TrapKind>)` with
+      lazy `.ok_or_else` callsites; workspace `[profile.release] lto =
+      "thin"`.
+    - **Benchmarks (100% bit-exact):** `TICK_43200` **`-30.0%`** wall
+      (`1.524 s → 1.066 s`, **`1.43×`**); 852-object community lot (5,000
+      ticks) **`-31.6%`** wall (`1.808 s → 1.237 s`, **`1.46×`**);
+      cold `blend_table` init `28.14 ms → 0.00 ms`; `sample_deltas`
+      **`~172×`** (`1.143 ms → 0.0067 ms`).
+  - **Optimization PR 2 — Renderer, steady-frame & safe `wide` portable
+    SIMD (`sims-render`, `sims-game`, `sims-ui`, #592, `01bc87fc5`):**
+    - 8-byte `Blade` + grass band-culling + pre-packed `u32` palette +
+      `wide` 4-pixel grass span; persistent `rayon::ThreadPool` for
+      `Painter::flush_commands`; `Depth::stand` row hoisting + 8-pixel
+      `wide` NEON opaque sprite blitters; dirty-rect Tier-2 restore +
+      deferred pan snapshots + exact `Frame::from_packed_tracked`;
+      steady-state `Game::draw_frame` & HUD/modal dirty-skips.
+    - **Benchmarks (100% bit-exact, 28/28 `SIMS_RATCHET` `ok`):**
+      **`10.9×–15.6×`** faster residential pan (`13.7–22.5 ms →
+      1.2–1.4 ms/frame` at `1024×768`), **`3.25×–3.51×`** faster steady
+      `Game::draw_frame` (`2.18 ms → 0.62–0.67 ms/frame`),
+      **`11.9×–13.14×`** faster uncached pan (`21.2 ms →
+      1.61–1.78 ms/frame`), and **`2.81×–3.86×`** faster 36-view
+      community lot renders.
+  - **`.antics` v2 Breaking Syntax Modernization — PR B (Track 8, #593,
+    `dcd0356eb`,
+    `docs/decisions/20261130-antics-syntax-sound-slot-const-for.md`):**
+    - **Single-path breaking Rust-idiomatic syntax (zero legacy parser
+      aliases):** `const ...: Sound`, `const ...: Slot`, overridable
+      template `const ...: i16|bool`, `for _ in 0..N [cancel_on_abort]`
+      and `for i in a..b` range loops (with hardened bound snapshotting),
+      unified 6-kind object/template `const` namespace, cross-file
+      `shadowed_const` / template-override lint tracking, and crisp
+      unsupported-iterator diagnostics.
+    - **Verification:** **1,728** `sims-antics` tests passing;
+      `open-pack/` **65/65** files SHA-256 identical, `fmt --check`
+      clean, `lint --deny-warnings` 0 warnings, and **156/156** tests
+      passing; full 1,191-object behavioral & strict relift across 26,206
+      trees with **`0 DIFFERENT`**, **`0`** verdict diffs, **`0`** raw
+      regressions, **`100%`** (`1,191/1,191`) `fmt --check` canonical,
+      and **`0`** per-file lint diffs.
+  - **Optimization PR 3 — Startup scanning, `.cfp` sample caching,
+    routing flat CSR/dense grids, and 3D software rasterizer/skinning
+    (`sims-people`, `sims-content`, `sims-formats`, `sims-vm`, #594,
+    `91d6a9e29`):**
+    - Pooled + parallel `appearance_index`; flat byte-arena
+      `Index::first_by_file_name` + `.iff`-scoped strict
+      `Catalog::build_with_pool` (`SINGLE_READ_THRESHOLD = 1 MiB`);
+      revision-validated memoized `Arc<Samples>` `.cfp` decoding; flat
+      CSR `ObstacleGrid` + flat-pool `RegionGrid` + bounded dense
+      `GoalRegionIndex`; pre-expanded 5-6-5 body textures, branchless
+      NaN-exact `Edge::eval`, hoisted `grey` + `as_chunks::<4>()`
+      sampling, and bone-run hoisted `skin_into`.
+    - **Benchmarks (100% bit-exact, 28/28 `SIMS_RATCHET` `ok`):**
+      `appearance_index` **`3.79×`** (`-73.6%`, `56.39 ms → 14.87 ms`),
+      `Catalog::build_with_pool` **`1.88×`** (`-46.8%`, `27.62 ms →
+      14.69 ms`), `Index::first_by_file_name` **`1.31×`** (`6.71 ms →
+      5.13 ms`), 3D lot draw **`1.20×`** (`0.199 ms → 0.166 ms`) /
+      skinning **`1.40×`** (`0.014 ms → 0.010 ms`), and 852-object
+      community lot **`-14.0%`** on top of #590 (**`1.82×`** cumulative
+      wall speedup vs `bb4b432db`; `TICK_43200` **`1.66×`** cumulative
+      wall speedup).
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
   - **Active / queued waves:**
-    - **Performance optimization wave:** hot-path VM stepping,
-      cold-start loading, and rendering throughput quick wins (in
-      flight).
-    - **Scenario 3B parity:** capture-backed simulation and visual
-      parity for the Old Town community-lot visit following Scenario 3
-      (lot 69).
-    - **`.antics` v2 Breaking Syntax Modernization (PR B):** next
-      single-path breaking Rust-idiomatic syntax cut following PR A
-      (#589), verified with full 1,191-object relift and `open-pack/`
-      byte-identity.
+    - **Visual parity wave (Track A):** continued capture-backed pixel
+      ratchet and presentation parity across remaining scene residuals.
+    - **Scenario 3B parity (Track B):** capture-backed simulation and
+      visual parity for the Old Town community-lot visit following
+      Scenario 3 (lot 69).
+    - **`.antics` v2 Breaking Syntax Modernization (PR C, Track 8):**
+      next single-path breaking Rust-idiomatic syntax cut following PR A
+      (#589) and PR B (#593), verified with full 1,191-object relift and
+      `open-pack/` byte-identity.
+    - **Performance optimization PR 4 (pending user sign-off):** final
+      targeted wave identified by the post-PR-3 `samply` re-profile on
+      `91d6a9e29` — interactive `asks == true` per-tick `World::clone()`
+      elimination (measured `6.1×` interactive tick tax), `VmInstallCache`
+      `Arc<Library>` / `Arc<Animations>` sharing + `splice_character_catalog`
+      redundant full-index scan removal (`55.4%` of warm `enter_lot`), and
+      table/SIMD `crc32fast` + buffered `sims_render::png::encode`
+      (`51.6%` of `render_house`).
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
       original most likely strands too.
@@ -6725,9 +6805,11 @@ through their public interfaces only; the simulation never depends on it.
   - **The `.antics` v2 toolchain:**
     - Breaking Syntax Modernization: Batch 43 (#589) completed PR A
       (`#[bcon] mod`, `#[bcon] extern mod`, `#[strings] const`,
-      `.has_bit`/`.set_bit`/`.clear_bit`) with zero legacy parser
-      compatibility aliases and full 1,191-object relift + `open-pack/`
-      byte-identity. PR B is queued next.
+      `.has_bit`/`.set_bit`/`.clear_bit`) and Batch 44 (#593) completed
+      PR B (`const ...: Sound`, `const ...: Slot`, overridable template
+      `const`, `for _ in 0..N` / `for i in a..b`), both with zero legacy
+      parser compatibility aliases and full 1,191-object relift +
+      `open-pack/` byte-identity. PR C is queued next.
     - v2.8 is done (#541–#544, Batch 30): behavioral inline raw 3,009,
       `padN:` 527 and lint 22; strict inline raw 28,205; 0 DIFFERENT.
       #542 closed #534's re-lift under #533's lint, and gave behavioral
