@@ -9,6 +9,7 @@ use sims_sim::rooms::Tuning;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Precomputed immutable tuning constants and parsed score curves attached to
 /// a linked [`Library`] during [`Program::link_with_pool`].
@@ -67,9 +68,10 @@ const ROUTING_SLOT: u16 = 3;
 /// (0x440630).
 const GLOBAL_SLOT_CHUNK: u16 = 100;
 
-/// The code and constants one IFF file provides.
+/// The code and constants one IFF file provides, shared between the
+/// programs that link it ([`Library`]).
 #[derive(Debug, Clone, Default)]
-pub struct Library {
+pub struct LibraryData {
     /// BHAV trees by chunk ID.
     pub behaviors: BTreeMap<u16, Behavior>,
     /// BCON constant tables by chunk ID.
@@ -112,14 +114,14 @@ pub struct Library {
     /// reads in a way not ported, by ID, each with why ([`unported_strings`]).
     pub unported_catalog_strings: BTreeMap<u16, &'static str>,
     /// The string tables (STR#) as the original's loader finds them
-    /// (0x46feac), by ID, where that differs from [`Library::strings`]
+    /// (0x46feac), by ID, where that differs from [`LibraryData::strings`]
     /// (the chunks in file order, the last of an ID kept, each table's
     /// first-language entries in file order): the resource of the ID
     /// ([`Iff::get`]: deleted chunks skipped, 0x41c542), with its
     /// first-language entries in the loader's order ([`loaded_order`]), or
     /// None when the file has chunks of the ID but no resource. Dialogs
     /// (0x43601c) and Add/Change Action String (0x44cc07) read it through
-    /// 0x47028b; whether the other readers of [`Library::strings`] load
+    /// 0x47028b; whether the other readers of [`LibraryData::strings`] load
     /// through the same loader is **unverified**.
     pub loaded_strings: BTreeMap<u16, Option<Vec<String>>>,
     /// The string tables (STR#) whose resource the loader (0x46feac, the
@@ -155,10 +157,53 @@ pub struct Library {
     /// files from other mounts (`0x43aa03`) are read-only.
     pub writable: bool,
     /// Precomputed tuning constants and parsed score curves populated by
-    /// [`Program::link_with_pool`]. Left `None` by [`Library::default`] so
+    /// [`Program::link_with_pool`]. Left `None` by [`LibraryData::default`] so
     /// synthetic test fixtures that mutate `tuning`/`strings` always read live.
     #[doc(hidden)]
     pub cached_tuning: Option<LibraryTuningCache>,
+}
+
+/// One IFF file's code and constants ([`LibraryData`]), held behind an
+/// [`Arc`]: cloning a library (a program cloned from an install's base
+/// program, or [`Program::link_with_base_cache`] keeping the libraries it does
+/// not read again) shares it instead of copying every tree, string and
+/// table. Reads see the [`LibraryData`] through `Deref`; a write copies a
+/// shared library first (`Arc::make_mut`), so no other holder sees it.
+#[derive(Clone, Default)]
+pub struct Library(Arc<LibraryData>);
+
+impl Library {
+    /// Whether `self` and `other` share one library.
+    #[must_use]
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl From<LibraryData> for Library {
+    fn from(data: LibraryData) -> Self {
+        Self(Arc::new(data))
+    }
+}
+
+impl std::ops::Deref for Library {
+    type Target = LibraryData;
+
+    fn deref(&self) -> &LibraryData {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Library {
+    fn deref_mut(&mut self) -> &mut LibraryData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// The `BMP_` chunk ID of a person file's portrait faces (`0x4e9260`).
@@ -1520,7 +1565,7 @@ fn english_fallback(entries: &[sims_formats::strings::TextEntry]) -> bool {
 /// therefore goes in front of the earlier ones. An entry with language 0
 /// counts as the wanted language (0x46fffc), as the reader gives it 1
 /// ([`sims_formats::strings::StringTable`]). The wanted language is US
-/// English (see [`Library::strings`]); its fallback to the English entries
+/// English (see [`LibraryData::strings`]); its fallback to the English entries
 /// when it has none (0x47006b to 0x4700d0) adds nothing for it.
 pub fn loaded_order(entries: &[sims_formats::strings::TextEntry]) -> Vec<String> {
     let mut loaded: Vec<String> = Vec::new();
@@ -2006,7 +2051,28 @@ fn is_native_portrait_bmp(data: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFINITION_WORDS, definition_words, loaded_order, string_table};
+    use super::{
+        DEFINITION_WORDS, Library, LibraryData, definition_words, loaded_order, string_table,
+    };
+
+    #[test]
+    fn a_cloned_library_is_shared_until_one_side_changes_it() {
+        let mut data = LibraryData::default();
+        data.names.insert(4096, "tree".into());
+        let original = Library::from(data);
+        let mut clone = original.clone();
+        assert!(clone.ptr_eq(&original));
+        assert_eq!(format!("{clone:?}"), format!("{:?}", *original));
+        // A write copies the shared library first; the original stays.
+        clone.names.insert(4097, "other".into());
+        assert!(!clone.ptr_eq(&original));
+        assert_eq!(original.names.len(), 1);
+        assert_eq!(clone.names.len(), 2);
+        // A library nobody shares is written in place.
+        let before = std::ptr::from_ref::<LibraryData>(&clone);
+        clone.names.remove(&4097);
+        assert_eq!(std::ptr::from_ref::<LibraryData>(&clone), before);
+    }
 
     #[test]
     fn a_later_run_of_the_language_goes_in_front() {

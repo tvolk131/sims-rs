@@ -977,7 +977,7 @@ impl Machine<'_, '_> {
     /// by [`crate::Interpreter::put_person`] when the tile is uniquely known or
     /// all reachable candidate tiles produce identical post-removal state.
     /// When the winning definition's file holds an embedded or persisted
-    /// `BMP_` 2002 (`0x4e9338`, [`crate::program::Library::has_portrait_bitmap`]
+    /// `BMP_` 2002 (`0x4e9338`, [`crate::program::LibraryData::has_portrait_bitmap`]
     /// / [`sims_sim::World::generated_portrait_2002`] /
     /// [`sims_sim::World::saved_portraits`]) or the character was made during
     /// the session (`Make New Character`), `dialog_portrait` delegates directly
@@ -1328,21 +1328,21 @@ impl Machine<'_, '_> {
     /// language byte is the interface's +0x64 less one (0x4702b1 to
     /// 0x4702bb), and 0x4704fa reads that language's strings, with no
     /// other to fall back on. The port reads US English (language 1,
-    /// [`crate::program::Library::strings`]), the recorded install's (its
+    /// [`crate::program::LibraryData::strings`]), the recorded install's (its
     /// registry has `SIMS_LANGUAGE` USEnglish, which 0x4f2ddc to 0x4f2df8
     /// read after `SIMS_OTHERLANGUAGE`; the interface's +0x64 for it is
     /// **unverified**). An install in another language is not supported:
     /// its strings may hold other tokens.
     ///
     /// The table is the one the original's loader finds
-    /// ([`crate::program::Library::loaded_strings`]): the resource of the
+    /// ([`crate::program::LibraryData::loaded_strings`]): the resource of the
     /// ID, its entries in the loader's order. The loader's other ways are
     /// not ported, and fail loudly when the dialog names a string: a
     /// table it reads otherwise, such as one whose entries have a language
     /// and none is US English, which it reads again for English (0x47006b
-    /// to 0x4700d0; [`crate::program::Library::unported_strings`]), and a
+    /// to 0x4700d0; [`crate::program::LibraryData::unported_strings`]), and a
     /// file with no STR# 301 but a legacy CST 301, which it reads instead
-    /// (0x4702c7; [`crate::program::Library::legacy_strings`]).
+    /// (0x4702c7; [`crate::program::LibraryData::legacy_strings`]).
     /// Loads string table `table` of the running code's file as `0x47028b`
     /// with argument 3 zero loads it (`loaded_strings`, falling back to
     /// `strings`), failing loudly when the table uses an unported loader

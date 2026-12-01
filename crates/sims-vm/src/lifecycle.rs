@@ -2098,6 +2098,48 @@ struct StoreRuntime {
     stored: StoredNeighborhood,
 }
 
+/// What `index.first_by_file_name().get(lower)` gives, without scanning and
+/// sorting every resource of the install again: `index` is the base index
+/// whose [`Index::first_by_file_name`] is `base_first_by_name`, with
+/// `inserted` resources spliced in ([`Index::add_character_files`] adds them
+/// at `inserted.start` and moves every later resource up by
+/// `inserted.len()`), and `inserted_first` is [`inserted_first_by_file_name`]
+/// of them. A name's first resource is the base's first when that comes
+/// before the splice, else the first inserted resource of the name, else the
+/// base's first moved up past the splice. `lower` is ASCII lowercase.
+fn spliced_first_by_file_name(
+    base_first_by_name: &BTreeMap<String, usize>,
+    inserted_first: &BTreeMap<String, usize>,
+    inserted: &std::ops::Range<usize>,
+    lower: &str,
+) -> Option<usize> {
+    let base = base_first_by_name.get(lower).copied();
+    if let Some(found) = base
+        && found < inserted.start
+    {
+        return Some(found);
+    }
+    inserted_first
+        .get(lower)
+        .copied()
+        .or(base.map(|found| found + inserted.len()))
+}
+
+/// The first of the `inserted` resources of `index` with each file name,
+/// by the name in ASCII lowercase.
+fn inserted_first_by_file_name(
+    index: &Index,
+    inserted: &std::ops::Range<usize>,
+) -> BTreeMap<String, usize> {
+    let mut first = BTreeMap::new();
+    for at in inserted.clone() {
+        first
+            .entry(index.resources[at].file_name_cow().to_ascii_lowercase())
+            .or_insert(at);
+    }
+    first
+}
+
 /// Incrementally splices `inserted_range` (neighborhood `Characters` files)
 /// into `base_catalog` when no inserted filename collides with any base file
 /// name, base qualified path, or unresolved base semi-global name; otherwise
@@ -2115,6 +2157,7 @@ fn splice_character_catalog(
 ) -> Result<(Catalog, bool), LifecycleError> {
     let start = inserted_range.start;
     let delta = inserted_range.len();
+    let inserted = inserted_range.clone();
     let mut safe_to_splice = base_catalog.global < start;
     if safe_to_splice {
         for resource in &index.resources[inserted_range.clone()] {
@@ -2243,7 +2286,7 @@ fn splice_character_catalog(
         semi_globals.insert(shift(res_idx), target.map(shift));
     }
     if !inserted_globs.is_empty() {
-        let first_by_name = index.first_by_file_name();
+        let inserted_first = inserted_first_by_file_name(index, &inserted);
         for (res_idx, location, glob) in inserted_globs {
             match glob {
                 None => {
@@ -2254,7 +2297,12 @@ fn splice_character_catalog(
                     let found = if file.contains(['\\', '/']) {
                         index.named(&file).next().map(|(target, _)| target)
                     } else {
-                        first_by_name.get(&file.to_ascii_lowercase()).copied()
+                        spliced_first_by_file_name(
+                            base_first_by_name,
+                            &inserted_first,
+                            &inserted,
+                            &file.to_ascii_lowercase(),
+                        )
                     };
                     match found {
                         Some(target) => {
@@ -4442,6 +4490,108 @@ mod tests {
     use sims_sim::neighbors::Row;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// [`spliced_first_by_file_name`]'s precedence without an install:
+    /// base resources 0..10 with 3 files spliced in at 6, so base resources
+    /// from 6 on move up by 3.
+    #[test]
+    fn a_spliced_name_lookup_prefers_earlier_base_then_inserted_then_later_base() {
+        let base: BTreeMap<String, usize> = [
+            ("early.iff", 2),
+            ("late.iff", 8),
+            ("early-only.iff", 5),
+            ("late-only.iff", 6),
+        ]
+        .into_iter()
+        .map(|(name, at)| (name.to_owned(), at))
+        .collect();
+        let inserted_first: BTreeMap<String, usize> =
+            [("early.iff", 6), ("late.iff", 7), ("new.iff", 6)]
+                .into_iter()
+                .map(|(name, at)| (name.to_owned(), at))
+                .collect();
+        let inserted = 6..9;
+        let find = |name: &str| spliced_first_by_file_name(&base, &inserted_first, &inserted, name);
+        // The base's first comes before the splice: it stays first.
+        assert_eq!(find("early.iff"), Some(2));
+        assert_eq!(find("early-only.iff"), Some(5));
+        // The base's first comes at or after the splice: an inserted file of
+        // the name comes first, else the base's moved up past the splice.
+        assert_eq!(find("late.iff"), Some(7));
+        assert_eq!(find("late-only.iff"), Some(9));
+        assert_eq!(find("new.iff"), Some(6));
+        assert_eq!(find("missing.iff"), None);
+    }
+
+    /// [`spliced_first_by_file_name`] gives what a fresh
+    /// [`Index::first_by_file_name`] of the spliced index gives, for every
+    /// file name in it, whether the base or the inserted files hold the name
+    /// (and whether the base's first comes before or after the splice), and
+    /// for a name nobody holds.
+    #[test]
+    fn a_spliced_name_lookup_matches_a_fresh_first_by_file_name() {
+        let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+            eprintln!("SIMS_INSTALL not set; skipping");
+            return;
+        };
+        let install = Install::detect(&root).unwrap();
+        let base = Index::build(&install).unwrap();
+        let base_first_by_name = base.first_by_file_name();
+        let char_mount = base.characters_mount();
+        let start = base
+            .resources
+            .iter()
+            .position(|r| r.mount >= char_mount)
+            .unwrap_or(base.resources.len());
+        // Character files whose names collide with a base name whose first
+        // resource comes before the splice and (when the install has one) one
+        // whose first comes after it, and names of their own (one twice, in
+        // two folders).
+        let name_where = |after_splice: bool| {
+            base_first_by_name
+                .iter()
+                .find(|&(_, &first)| (first >= start) == after_splice)
+                .map(|(name, _)| name.clone())
+        };
+        let mut files: BTreeMap<String, Vec<u8>> = [
+            ("User09990.iff".to_owned(), vec![2]),
+            ("Sub/User09991.IFF".to_owned(), vec![3]),
+            ("Sub2/user09991.iff".to_owned(), vec![4]),
+        ]
+        .into_iter()
+        .collect();
+        let before = name_where(false).expect("a base name before the splice");
+        files.insert(format!("A/{before}"), vec![0]);
+        match name_where(true) {
+            Some(after) => {
+                files.insert(format!("B/{after}"), vec![1]);
+            }
+            None => eprintln!("no base name after the splice; that case is not run"),
+        }
+        let mut index = base.clone();
+        let before_len = index.resources.len();
+        index.add_character_files(&files).unwrap();
+        let inserted = start..start + (index.resources.len() - before_len);
+        assert_eq!(inserted.len(), files.len());
+        let fresh = index.first_by_file_name();
+        let inserted_first = inserted_first_by_file_name(&index, &inserted);
+        for (name, &first) in &fresh {
+            assert_eq!(
+                spliced_first_by_file_name(&base_first_by_name, &inserted_first, &inserted, name),
+                Some(first),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            spliced_first_by_file_name(
+                &base_first_by_name,
+                &inserted_first,
+                &inserted,
+                "no-such-file.iff"
+            ),
+            None
+        );
+    }
+
     static TEST_DB_ID: AtomicU64 = AtomicU64::new(0);
 
     struct TempDb(PathBuf);
@@ -4472,10 +4622,10 @@ mod tests {
             global: 0,
             libraries: BTreeMap::from([(
                 0,
-                crate::program::Library {
+                crate::Library::from(crate::LibraryData {
                     definitions: BTreeMap::from([(1, words)]),
                     ..Default::default()
-                },
+                }),
             )]),
             semi_globals: BTreeMap::new(),
             careers: None,
