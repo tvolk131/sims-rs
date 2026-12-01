@@ -541,10 +541,10 @@ impl Game {
         origin[1] += rise;
         camera.origin = origin;
         let viewport = (side as u32, side as u32);
-        let options = sims_render::RenderOptions {
-            shadows: self.hud.controls.options.graphics.shadows,
-            lighting: self.hud.controls.options.graphics.lighting,
-        };
+        // The picture-in-picture draws the lot with the house view's own
+        // terrain (one grass renderer, `[[0x6e48bc]+0x20]`), so at the
+        // Options panel's Terrain Detail too.
+        let options = self.render_options();
         sims_render::draw_lot_in_viewport_with_options(
             world,
             &self.lot_shape,

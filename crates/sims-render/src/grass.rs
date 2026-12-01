@@ -159,16 +159,54 @@ const JITTER: u32 = 3;
 /// Shades added along a wall.
 const WALL_SHADE: i32 = 64;
 
-/// Blades scattered over a tile shape, and the thresholds that set how
-/// many a tile draws.
-const BLADES: i32 = 4800;
 const BLADE_SEED: u32 = 0x4aa4_7b44;
 /// Grass values at and below which the fewest blades grow, and at and
 /// above which the most do; brown grass's blades are a pixel shorter.
 const SPARSE: i32 = -73;
 const DENSE: i32 = 85;
+/// The fewest and most blades a tile draws at High terrain detail
+/// ([`TerrainDetail::High`]), and the blades scattered over a tile shape
+/// (`max(most × 4, 500)`, 0x49dfbd).
 const FEWEST: i32 = 500;
 const MOST: i32 = 1200;
+const BLADES: i32 = 4800;
+
+/// The Options panel's Terrain Detail (`0x4e6025` → `0x4c4243` /
+/// `0x4c425a` / `0x4c4271` → the grass renderer's `0x49c314`). It sets
+/// only the grass blades: how many a tile draws and how many the scatter
+/// holds. High is the grass renderer's own default (its constructor
+/// `0x49c0e3` calls `0x49c314(2)`).
+///
+/// | level | blades on (`+0x80`) | fewest (`+0xd0`) | most (`+0xd4`) | scatter (`+0xdc`) |
+/// | --- | --- | --- | --- | --- |
+/// | High (2) | yes | 500 | 1200 | 4800 |
+/// | Medium (1) | yes | 300 | 800 | 3200 |
+/// | Low (0) | no | 0 | 0 | 500 |
+///
+/// A tile's start is its random offset modulo `scatter − count`
+/// (0x49d1ff), so at Medium every blade drawn ranks below 3200: the
+/// scatter the original builds for Medium is the first 3200 blades of
+/// High's, drawn from the same seed in rank order, and the High scatter
+/// serves both. At Low no tile draws a blade (0x49d0e0: `+0x80` clear).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum TerrainDetail {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+impl TerrainDetail {
+    /// The fewest and most blades a tile draws and the blades scattered
+    /// over a tile shape, or None when no blades are drawn.
+    const fn blades(self) -> Option<(i32, i32, i32)> {
+        match self {
+            Self::High => Some((FEWEST, MOST, BLADES)),
+            Self::Medium => Some((300, 800, 3200)),
+            Self::Low => None,
+        }
+    }
+}
 /// Tallest blade at each zoom (index 1 far to 3 near), in pixels.
 const BLADE_HEIGHT: [i32; 4] = [0, 1, 1, 4];
 /// Blade shades relative to the ground: 30 more, plus or minus up to 30.
@@ -400,8 +438,15 @@ impl Blade {
     }
 }
 
-/// The blades scattered over one tile shape at a zoom (0x49dfbd).
+/// The blades scattered over one tile shape at a zoom (0x49dfbd), as many
+/// as High terrain detail scatters.
 fn scatter(zoom: u32) -> Vec<Vec<Blade>> {
+    scatter_of(zoom, (MOST * 4).max(FEWEST))
+}
+
+/// The first `total` blades scattered over one tile shape at a zoom
+/// (0x49dfbd builds `+0xdc` of them).
+fn scatter_of(zoom: u32, total: i32) -> Vec<Vec<Blade>> {
     let zoom = zoom.clamp(1, 3);
     let columns = (8i32 << zoom) / 4;
     // Pixels in half a tile: columns of 8, 24, 40, ... pixels.
@@ -409,7 +454,7 @@ fn scatter(zoom: u32) -> Vec<Vec<Blade>> {
     let mut lists = vec![Vec::new(); (2 * columns) as usize];
     let mut random = Random(BLADE_SEED);
     let tallest = BLADE_HEIGHT[zoom as usize];
-    for rank in 0..(MOST * 4).max(FEWEST) {
+    for rank in 0..total {
         let r = random.next() % (2 * half) as u32;
         let left = (r as i32) < half;
         let mut rest = r as i32 % half;
@@ -472,7 +517,14 @@ fn select(blades: &[Blade], threshold: i32, start: usize) -> usize {
 const N: usize = ARRAY_SIZE as usize;
 
 impl Grass {
+    /// The grass at High terrain detail ([`Grass::with_detail`]).
     pub fn new(lot: &Lot, camera: &Camera) -> Self {
+        Self::with_detail(lot, camera, TerrainDetail::High)
+    }
+
+    /// The grass of `lot` as `camera` sees it, its blades as `detail` sets
+    /// them ([`TerrainDetail`]).
+    pub fn with_detail(lot: &Lot, camera: &Camera, detail: TerrainDetail) -> Self {
         let rotation = camera.rotation & 3;
         let inside = |v: i32| v.clamp(0, ARRAY_SIZE - 1);
         // A view tile's terrain heights, corners in view order
@@ -568,6 +620,17 @@ impl Grass {
         // along each (0x4ad4bd, 0x4ad8ac), so that is the order here.
         let inner = 1..lot.size as i32 - 1;
         let mut carried = (0, false);
+        // Low draws no blade (0x49d0e0), so no tile needs a count.
+        let Some((fewest, most, scattered)) = detail.blades() else {
+            return Self {
+                shades,
+                colors,
+                blades,
+                short,
+                scatter: cached_scatter(zoom),
+                ground,
+            };
+        };
         for k in 0..2 * ARRAY_SIZE - 1 {
             for x in (k - (ARRAY_SIZE - 1)).max(0)..=k.min(ARRAY_SIZE - 1) {
                 let y = k - x;
@@ -590,11 +653,11 @@ impl Grass {
                 let (count, sparse) = if level.floors[cell] == 0 {
                     let value = grass(x, y);
                     let (count, sparse) = if value >= DENSE {
-                        (MOST, false)
+                        (most, false)
                     } else if value <= SPARSE {
-                        (FEWEST, true)
+                        (fewest, true)
                     } else {
-                        let count = (MOST - FEWEST) * (value - SPARSE) / (DENSE - SPARSE) + FEWEST;
+                        let count = (most - fewest) * (value - SPARSE) / (DENSE - SPARSE) + fewest;
                         (count, false)
                     };
                     (if zoom == 1 { count / 4 } else { count }, sparse)
@@ -612,7 +675,8 @@ impl Grass {
                 if !(0..side as i32).contains(&vx) || !(0..side as i32).contains(&vy) {
                     continue;
                 }
-                let start = variation[vx as usize * side + vy as usize] % (BLADES - count) as u32;
+                let start =
+                    variation[vx as usize * side + vy as usize] % (scattered - count) as u32;
                 blades[i] = (count, start as i32);
             }
         }
@@ -1229,6 +1293,85 @@ mod tests {
         floored.levels[0].floors[Lot::cell(10, 10)] = 1;
         let floored = Grass::new(&floored, &camera(crate::Zoom::Near));
         assert_eq!(floored.blades[10 * N + 10].0, 0);
+    }
+
+    #[test]
+    fn high_terrain_detail_is_the_grass_as_it_was() {
+        for zoom in [crate::Zoom::Far, crate::Zoom::Medium, crate::Zoom::Near] {
+            for value in [100, 6, -100] {
+                let lot = lot(64, value);
+                let old = Grass::new(&lot, &camera(zoom));
+                let high = Grass::with_detail(&lot, &camera(zoom), TerrainDetail::High);
+                assert_eq!(old.blades, high.blades);
+                assert_eq!(old.short, high.short);
+                assert_eq!(old.shades, high.shades);
+                assert_eq!(old.colors, high.colors);
+            }
+        }
+        assert_eq!(TerrainDetail::default(), TerrainDetail::High);
+    }
+
+    #[test]
+    fn medium_terrain_detail_grows_fewer_blades_from_highs_first_3200() {
+        // 300 to 800 a tile (0x49c314 with 1), a quarter at far zoom.
+        let tile = 10 * N + 10;
+        let near = |value| {
+            let lot = lot(64, value);
+            Grass::with_detail(&lot, &camera(crate::Zoom::Near), TerrainDetail::Medium)
+        };
+        assert_eq!(near(100).blades[tile].0, 800);
+        assert_eq!(near(-100).blades[tile].0, 300);
+        assert!(near(-100).short[tile]);
+        assert_eq!(near(6).blades[tile].0, 550);
+        let far = Grass::with_detail(
+            &lot(64, 100),
+            &camera(crate::Zoom::Far),
+            TerrainDetail::Medium,
+        );
+        assert_eq!(far.blades[tile].0, 200);
+        // Every tile starts its blades within the 3200 the original
+        // scatters at Medium (0x49dfbd: max(800 × 4, 500)), and those are
+        // High's first 3200, so the High scatter draws them.
+        for value in [100, 6, -100] {
+            let grass = near(value);
+            for &(count, start) in &grass.blades {
+                assert!(count == 0 || (start >= 0 && start + count < 3200));
+            }
+        }
+        for zoom in 1..=3 {
+            let medium = scatter_of(zoom, 3200);
+            let high = scatter(zoom);
+            assert_eq!(medium.len(), high.len());
+            for (m, h) in medium.iter().zip(&high) {
+                let prefix: Vec<Blade> = h.iter().copied().filter(|b| b.rank < 3200).collect();
+                assert_eq!(m, &prefix);
+            }
+        }
+        // And the same random offsets as High: only the modulus differs.
+        let high = Grass::new(&lot(64, 100), &camera(crate::Zoom::Near));
+        let medium = near(100);
+        assert_ne!(high.blades[tile], medium.blades[tile]);
+    }
+
+    #[test]
+    fn low_terrain_detail_grows_no_blades() {
+        for zoom in [crate::Zoom::Far, crate::Zoom::Medium, crate::Zoom::Near] {
+            let lot = lot(64, 100);
+            let low = Grass::with_detail(&lot, &camera(zoom), TerrainDetail::Low);
+            let high = Grass::new(&lot, &camera(zoom));
+            assert!(low.blades.iter().all(|&(count, _)| count == 0));
+            assert_eq!(low.shades, high.shades);
+            assert_eq!(low.colors, high.colors);
+            let column = Column {
+                x: 0,
+                y: 0,
+                height: 8,
+                shade: [0, 0],
+                color: [0, 0],
+            };
+            assert!(low.blades([10, 10], &column, 0).is_empty());
+            assert!(low.tile_blade_info([10, 10], zoom.level()).is_none());
+        }
     }
 
     #[test]

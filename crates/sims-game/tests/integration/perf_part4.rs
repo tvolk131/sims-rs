@@ -619,6 +619,7 @@ fn wave_b_picking_parity_and_steady_present_damage_completeness() {
     let render_options = sims_render::RenderOptions {
         shadows: game.options().graphics.shadows,
         lighting: game.options().graphics.lighting,
+        ..sims_render::RenderOptions::default()
     };
     let mut ref_canvas = sims_render::Canvas::new(cw, ch, [0, 0, 0]);
     sims_render::draw_lot_with_preview_and_options(

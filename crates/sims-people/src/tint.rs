@@ -177,6 +177,115 @@ impl Tint {
     }
 }
 
+/// A mesh's detail (`RenderMesh` `+0x110`, read and set by `0x5d1651` and
+/// `0x5d1658`), which the Options panel's Character Detail sets
+/// ([`Meshes::set`]). The mesh draw (`0x5d357c`, `0x5d399d`) lights only
+/// meshes at Medium or High: at Low the texture stage selects the texel
+/// alone (`D3DTOP_SELECTARG1` of `D3DTA_TEXTURE`, `0x5d3588` to
+/// `0x5d359c`), so the light, the lamps and the tint's colour play no
+/// part. Medium and High modulate it by the lit vertex colour
+/// (`0x5d35db` to `0x5d3608`) alike; only High blends a tint
+/// ([`Meshes::blends`]).
+///
+/// New meshes take the level `[0x6d6390]` holds (`0x5d0e4d`), which the
+/// setter writes last (`0x5d166b`); it starts at High.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub enum MeshDetail {
+    Low,
+    Medium,
+    #[default]
+    High,
+}
+
+/// The meshes of one person's model: their [`MeshDetail`] and the two
+/// copies of the tint flags the original keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meshes {
+    /// The detail every mesh of the model is at.
+    pub detail: MeshDetail,
+    /// The flags the model's material was last tinted with (`+0xac` to
+    /// `+0xae`, written by `0x5a1a8f` and read by `0x5a1a1c`).
+    material: Tint,
+    /// The flags the person's draw last passed (the graphic's `+0xf4` to
+    /// `+0xf6`), which it compares its own against (`0x590ed1` to
+    /// `0x590ef2`).
+    drawn: Tint,
+}
+
+impl Meshes {
+    /// A model just built: its meshes at `default` (`0x5d0e4d`), no tint.
+    pub fn new(default: MeshDetail) -> Self {
+        Self {
+            detail: default,
+            material: Tint::default(),
+            drawn: Tint::default(),
+        }
+    }
+
+    /// The model built again (a person's clothes changed): new meshes at
+    /// `default` (`0x5d0e4d`), tinted again with the flags the person's
+    /// draw last passed (`0x5857b0` to `0x5857d1`, `0x58d75e` to
+    /// `0x58d776`).
+    pub fn rebuild(&mut self, default: MeshDetail) {
+        self.detail = default;
+        self.tint(self.drawn, default);
+    }
+
+    /// `0x5a1a8f(a, b, c)` on the model's meshes. With no flag, each mesh
+    /// goes back to `default` (`0x5a1b0b` to `0x5a1b13`). With one, a
+    /// mesh at Low goes to Medium (`0x5a1c59` to `0x5a1c66`) and the rest
+    /// keep their detail.
+    fn tint(&mut self, tint: Tint, default: MeshDetail) {
+        if tint == Tint::default() {
+            self.detail = default;
+        } else if self.detail == MeshDetail::Low {
+            self.detail = MeshDetail::Medium;
+        }
+        self.material = tint;
+    }
+
+    /// The person's draw with their flags `tint` (`0x590c20` to
+    /// `0x590f14`): tints the model again only when the flags differ from
+    /// the ones it last passed.
+    pub fn draw(&mut self, tint: Tint, default: MeshDetail) {
+        if tint != self.drawn {
+            self.drawn = tint;
+            self.tint(tint, default);
+        }
+    }
+
+    /// The Character Detail setter's step for one person (`0x4e60f6` to
+    /// `0x4e6120`): `0x5a1a1c(level)` puts every mesh at `level`, Medium
+    /// for Low when the material's `a` or `c` is set (`0x5a1a33` to
+    /// `0x5a1a49`), then `0x5a1a8f` tints it with the person's flags
+    /// `tint` as they are now. The meshes' default is still the old level
+    /// `default`: the setter writes the new one only after every person
+    /// (`0x4e6131`). So a person with no flag set goes back to the old
+    /// level, and keeps it until their model is built again or tinted.
+    /// The draw's copy of the flags is left as it was.
+    pub fn set(&mut self, level: MeshDetail, tint: Tint, default: MeshDetail) {
+        self.detail = if level == MeshDetail::Low && (self.material.a || self.material.c) {
+            MeshDetail::Medium
+        } else {
+            level
+        };
+        self.tint(tint, default);
+    }
+
+    /// The flags the model's material was last tinted with, which give
+    /// its colour ([`Tint::colour`]).
+    pub fn material(&self) -> Tint {
+        self.material
+    }
+
+    /// Whether the model's meshes blend (`+0xc4` bit 1): set when the
+    /// material is tinted with `a` or `b` ([`Tint::blends`]) and the
+    /// mesh is at High (`0x5a1c6b` to `0x5a1c90`).
+    pub fn blends(&self) -> bool {
+        self.detail == MeshDetail::High && self.material.blends()
+    }
+}
+
 /// A target that blends what a mesh draws over what is there, as a mesh
 /// with `+0xc4` bit 1 draws ([`blend`]): each pixel that passes takes
 /// [`blend`] of the texel lit by its shade and the colour the target
@@ -273,6 +382,98 @@ pub fn blend(source: [f32; 3], under: [f32; 3]) -> [f32; 3] {
 
 #[cfg(test)]
 mod tests {
+    use super::{MeshDetail, Meshes};
+
+    const NONE: Tint = Tint {
+        a: false,
+        b: false,
+        c: false,
+    };
+    const A: Tint = Tint {
+        a: true,
+        b: false,
+        c: false,
+    };
+    const B: Tint = Tint {
+        a: false,
+        b: true,
+        c: false,
+    };
+    const C: Tint = Tint {
+        a: false,
+        b: false,
+        c: true,
+    };
+
+    /// The setter (`0x4e6085`) puts an untinted model back at the old
+    /// default: it keeps the old detail until it is built again.
+    #[test]
+    fn an_untinted_model_keeps_the_old_detail_until_it_is_built_again() {
+        let mut meshes = Meshes::new(MeshDetail::High);
+        meshes.draw(NONE, MeshDetail::High);
+        meshes.set(MeshDetail::Low, NONE, MeshDetail::High);
+        assert_eq!(meshes.detail, MeshDetail::High);
+        // The draw passes the same flags: nothing is tinted again.
+        meshes.draw(NONE, MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::High);
+        // Built again (new clothes): new meshes take the new default.
+        meshes.rebuild(MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::Low);
+        // A tint and its end: Medium while tinted, then the default.
+        meshes.draw(A, MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::Medium);
+        meshes.draw(NONE, MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::Low);
+        // A new model takes the default.
+        assert_eq!(Meshes::new(MeshDetail::Medium).detail, MeshDetail::Medium);
+    }
+
+    /// A tinted model takes the new level at once, Medium for Low
+    /// (`0x5a1a33`, `0x5a1c59`), and blends only at High (`0x5a1c72`).
+    #[test]
+    fn a_tinted_model_takes_the_new_level_at_once_and_blends_only_at_high() {
+        for flags in [A, B, C] {
+            let mut meshes = Meshes::new(MeshDetail::High);
+            meshes.draw(flags, MeshDetail::High);
+            assert_eq!(meshes.blends(), flags.blends());
+            meshes.set(MeshDetail::Low, flags, MeshDetail::High);
+            assert_eq!(meshes.detail, MeshDetail::Medium);
+            assert!(!meshes.blends());
+            meshes.set(MeshDetail::Medium, flags, MeshDetail::Low);
+            assert_eq!(meshes.detail, MeshDetail::Medium);
+            assert!(!meshes.blends());
+            meshes.set(MeshDetail::High, flags, MeshDetail::Medium);
+            assert_eq!(meshes.detail, MeshDetail::High);
+            assert_eq!(meshes.blends(), flags.blends());
+            assert_eq!(meshes.material(), flags);
+        }
+        // A model tinted with `a` before and untinted now: `0x5a1a1c`
+        // makes Low Medium by the old flags, then the untinted material
+        // goes back to the old default.
+        let mut meshes = Meshes::new(MeshDetail::Low);
+        meshes.draw(A, MeshDetail::Low);
+        meshes.set(MeshDetail::High, NONE, MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::Low);
+        assert_eq!(meshes.material(), NONE);
+        // The draw still holds `a`, so it tints again with no flag: the
+        // default.
+        meshes.draw(NONE, MeshDetail::High);
+        assert_eq!(meshes.detail, MeshDetail::High);
+    }
+
+    /// Built again, a model takes the default and is tinted again with
+    /// the flags the draw last passed (`0x5857d1`, `0x58d776`).
+    #[test]
+    fn a_rebuilt_model_is_tinted_again_with_the_drawn_flags() {
+        let mut meshes = Meshes::new(MeshDetail::Low);
+        meshes.draw(B, MeshDetail::Low);
+        meshes.rebuild(MeshDetail::Low);
+        assert_eq!(meshes.detail, MeshDetail::Medium);
+        meshes.rebuild(MeshDetail::High);
+        assert_eq!(meshes.detail, MeshDetail::High);
+        assert!(meshes.blends());
+    }
+
     use super::*;
 
     #[test]
