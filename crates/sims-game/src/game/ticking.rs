@@ -90,44 +90,32 @@ impl Game {
     /// Whether a pause toggle, speed unpause, or Live-mode transition recorded
     /// a deferred audio `Pause`/`Unpause` boundary awaiting `Feed::update`.
     pub(crate) fn has_pending_audio_pause(&self) -> bool {
-        self.pending_audio_pause.is_some()
+        self.pending_audio_pause
     }
 
     /// Consumes any deferred audio `Pause`/`Unpause` boundary recorded on
     /// `self` since the last feed sync.
-    pub(crate) fn take_pending_audio_pause(&mut self) -> Option<bool> {
-        self.pending_audio_pause.take()
+    pub(crate) fn take_pending_audio_pause(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_audio_pause, false)
     }
 
-    /// Expected co-op `explicit_pause` once all locally submitted in-flight
-    /// `SetPaused` commands commit.
-    pub(crate) fn coop_expected_explicit_pause(&self) -> bool {
-        self.coop.expected_explicit_pause()
+    /// Stages a focus-driven co-op pause (`true`) or release (`false`) for
+    /// coalescing and revalidated submission before the next batch.
+    pub(crate) fn request_coop_focus_pause(&mut self, paused: bool) {
+        self.coop.request_focus_pause(paused);
     }
 
-    /// Whether any non-explicit co-op pause reason (a player in Buy/Build or
-    /// an open blocking dialog) currently holds the lot paused.
-    pub(crate) fn coop_has_non_explicit_pause(&self) -> bool {
-        self.coop.has_non_explicit_pause()
-    }
-
-    /// Whether any locally submitted co-op `SetPaused` is still awaiting
-    /// lockstep commit.
-    pub(crate) fn coop_has_pending_local_pause(&self) -> bool {
-        self.coop.has_pending_local_pause()
-    }
-
-    /// Moves any queued sounds into [`Game::pre_pause_sounds`] and records the
-    /// deferred audio transition at a pause or Live-mode boundary so callbacks
-    /// emitted before the transition reach the mixer before `SoundEvent::Pause`
-    /// / `Unpause`, while subsequent scheduler sounds stay after it — even
-    /// when the final effective pause bit matches the previously observed state.
-    pub(super) fn mark_audio_pause_boundary(&mut self, audio_paused: bool) {
+    /// Moves any queued sounds into [`Game::pre_pause_sounds`] and marks a
+    /// deferred audio transition boundary so callbacks emitted before the
+    /// transition reach the mixer before `SoundEvent::Pause` / `Unpause`,
+    /// while subsequent scheduler sounds stay after it — even when the final
+    /// effective pause bit matches the previously observed state.
+    pub(super) fn mark_audio_pause_boundary(&mut self) {
         if !self.sounds.is_empty() {
             let drained = self.sounds.drain(..).collect();
             keep(&mut self.pre_pause_sounds, drained, SOUNDS_KEPT);
         }
-        self.pending_audio_pause = Some(audio_paused);
+        self.pending_audio_pause = true;
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)
@@ -209,9 +197,7 @@ impl Game {
         match result {
             Ok(()) => {
                 if was_paused && !self.paused() {
-                    self.mark_audio_pause_boundary(
-                        self.paused() || self.mode() != sims_ui::command::Mode::Live,
-                    );
+                    self.mark_audio_pause_boundary();
                 }
                 // 0x53a5e3, 0x53a661..0x53a666, 0x53a6dc..0x53a6e1: manual
                 // speed presses in Live mode clear `[control_panel + 0x1ec]`.
@@ -301,7 +287,7 @@ impl Game {
             if paused && live {
                 refreshed = self.refresh_visible_people_for_view();
             }
-            self.mark_audio_pause_boundary(self.paused() || !live);
+            self.mark_audio_pause_boundary();
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;

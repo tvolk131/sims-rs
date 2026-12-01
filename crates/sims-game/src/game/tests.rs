@@ -7157,3 +7157,331 @@ fn coop_focus_loss_while_remote_in_buy_mode_does_not_set_explicit_pause() {
         vec![sims_audio::SoundEvent::Unpause]
     );
 }
+
+#[test]
+fn coop_focus_pause_edge_cases_quota_ownership_drop_and_mode_boundary() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // 1. `max_commands_per_peer_per_tick = 1`: host blur commits, then refocus
+    //    and immediate re-blur before the next batch must coalesce to zero
+    //    commands so neither the simulation ticks nor the mixer unpauses across
+    //    any intervening batch.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(23);
+        let host_tx = mesh.add_node("mem://host-quota");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://peer-quota");
+        let manifest = ManifestDigest([0x71; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    max_commands_per_peer_per_tick: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump_one = |host: &mut Game, peer: &mut Game| {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        };
+        for _ in 0..25 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(host.coop_active() && peer.coop_active());
+        assert!(!host.paused());
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut host, |_| {});
+
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+        for _ in 0..8 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(host.paused());
+        assert!(
+            host.coop
+                .session()
+                .expect("coop session")
+                .time
+                .explicit_pause
+        );
+        feed.update(&mut host, |_| {});
+
+        let paused_ticks = host.lot.world().ticks;
+        // Refocus then immediately re-blur before the next batch.
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        assert!(!feed.set_focused(false, &mut host, |_| {}));
+
+        for batch_idx in 0..10 {
+            pump_one(&mut host, &mut peer);
+            let mut batch_inputs = Vec::new();
+            feed.update(&mut host, |input| batch_inputs.push(input));
+            assert_eq!(
+                host.lot.world().ticks,
+                paused_ticks,
+                "batch {batch_idx}: coalesced refocus+re-blur must not advance simulation ticks"
+            );
+            assert!(
+                host.paused(),
+                "batch {batch_idx}: unfocused lot must stay paused"
+            );
+            assert!(
+                host.coop
+                    .session()
+                    .expect("coop session")
+                    .time
+                    .explicit_pause,
+                "batch {batch_idx}: explicit_pause must stay set"
+            );
+            assert!(
+                !collect_pause_events(&batch_inputs)
+                    .iter()
+                    .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+                "batch {batch_idx}: coalesced refocus+re-blur must not emit mixer Unpause: {batch_inputs:?}"
+            );
+        }
+
+        // Final refocus still releases the blur pause cleanly.
+        assert!(!feed.set_focused(true, &mut host, |_| {}));
+        for _ in 0..8 {
+            pump_one(&mut host, &mut peer);
+        }
+        assert!(!host.paused());
+        let mut resume_inputs = Vec::new();
+        feed.update(&mut host, |input| resume_inputs.push(input));
+        assert_eq!(
+            collect_pause_events(&resume_inputs),
+            vec![sims_audio::SoundEvent::Unpause]
+        );
+    }
+
+    // 2, 3, 4 on a standard 2-peer `MemoryMesh` session (`max_commands_per_peer_per_tick = 16`).
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(29);
+    let host_tx = mesh.add_node("mem://host-edge");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-edge");
+    let manifest = ManifestDigest([0x72; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump_ticks = |host: &mut Game, peer: &mut Game, n: usize| {
+        for _ in 0..n {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+    };
+    pump_ticks(&mut host, &mut peer, 25);
+    assert!(host.coop_active() && peer.coop_active());
+
+    let mut host_feed = crate::sound::Feed::default();
+    let mut peer_feed = crate::sound::Feed::default();
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 2. Peer submits `SetPaused(false)` then `SetPaused(true)` in ONE batch
+    //    while host's blur pause is committed: host must lose blur ownership
+    //    and refocusing host must NOT clear the peer's manual pause.
+    assert!(!host_feed.set_focused(false, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(host.paused());
+    host_feed.update(&mut host, |_| {});
+
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer unpause");
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer re-pause");
+    // Deliver both peer commands before host schedules one batch containing both.
+    let _ = mesh.step_n(8);
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(host.paused());
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    host_feed.update(&mut host, |_| {});
+
+    assert!(!host_feed.set_focused(true, &mut host, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "refocusing host must not clear a peer's manual pause established after SetPaused(false)+SetPaused(true) in one batch"
+    );
+    assert!(host.paused());
+
+    // Clear the peer's manual pause before probe 3.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer clear manual pause");
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused());
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 3. Fill the host's 64-command ingress queue for peer, then blur peer so
+    //    its `SetPaused(true)` is dropped at host ingress (`CommandDropped`).
+    //    After the queue drains, `has_pending_local_pause()` must be false and
+    //    subsequent focus cycling must still pause and resume the lot.
+    for i in 0..64u8 {
+        peer.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(i % 4),
+            })
+            .expect("fill ingress queue");
+    }
+    // Deliver all 64 commands to host ingress WITHOUT scheduling host ticks yet.
+    for _ in 0..16 {
+        let _ = mesh.step_n(16);
+        let _ = host.coop_poll();
+    }
+    // Blur peer and flush its staged focus pause onto the wire; host drops it
+    // because peer's ingress queue is full (64/64) and sends `CommandDropped`.
+    assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+    let _ = peer.coop_pump(false, true).expect("peer flush blur");
+    for _ in 0..8 {
+        let _ = mesh.step_n(8);
+        let _ = host.coop_poll();
+        let _ = mesh.step_n(8);
+        let _ = peer.coop_poll();
+    }
+    // Drain all 64 queued commands.
+    pump_ticks(&mut host, &mut peer, 12);
+    assert!(
+        !peer.coop.has_pending_local_pause(),
+        "host ingress drop (CommandDropped) must clear peer's pending local pause"
+    );
+    assert!(!peer.coop.expected_explicit_pause());
+    assert!(!host.paused());
+    assert!(!peer.paused());
+
+    // Subsequent focus cycling on peer must pause and resume the lot cleanly.
+    assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "peer blur after recovering from ingress drop must pause the lot"
+    );
+    assert!(host.paused() && peer.paused());
+    assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused() && !peer.paused());
+    host_feed.update(&mut host, |_| {});
+    peer_feed.update(&mut peer, |_| {});
+
+    // 4. Co-op mode boundary reconciliation: return from Buy to Live while the
+    //    lot is explicitly paused, then commit both the mode change and a peer
+    //    unpause BEFORE `Feed::update()`. The feed must reconcile its pending
+    //    boundary with the latest committed effective state (`Unpause`, not a
+    //    stale pre-commit `Pause`) and leave no stale pause pending.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: true })
+        .expect("peer explicit pause");
+    host.set_mode(Mode::Buy);
+    pump_ticks(&mut host, &mut peer, 8);
+    assert_eq!(host.mode(), Mode::Buy);
+    assert!(host.paused());
+    host_feed.update(&mut host, |_| {});
+
+    // Host returns to Live while explicitly paused (sets `pending_audio_pause`).
+    host.set_mode(Mode::Live);
+    assert_eq!(host.mode(), Mode::Live);
+    // Peer unpauses and both changes commit before `host_feed.update()`.
+    peer.coop
+        .submit_command(Command::SetPaused { paused: false })
+        .expect("peer unpause before host feed update");
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused());
+
+    let mut mode_reconcile_inputs = Vec::new();
+    host_feed.update(&mut host, |input| mode_reconcile_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&mode_reconcile_inputs),
+        vec![sims_audio::SoundEvent::Unpause],
+        "pending Buy->Live boundary must reconcile to Unpause after peer unpause commits: {mode_reconcile_inputs:?}"
+    );
+    assert!(!host_feed.has_pending_pause(&host));
+}

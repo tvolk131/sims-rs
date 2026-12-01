@@ -123,6 +123,9 @@ pub enum NodeEvent {
         player_id: PlayerId,
         name: String,
     },
+    /// Host dropped a peer-submitted command at ingress before stamping it
+    /// into any tick batch.
+    CommandDropped { seq: CommandSeq },
     /// A peer disconnected from the host.
     PeerDisconnected {
         peer: PeerAddress,
@@ -469,6 +472,17 @@ impl LockstepNode {
         transport: &mut T,
         command: Command,
     ) -> Result<(), SessionError> {
+        self.submit_command_tracked(transport, command).map(|_| ())
+    }
+
+    /// Like [`Self::submit_command`], returning the peer [`CommandSeq`] assigned
+    /// to a peer submission (`None` on host, where ingress enqueue is immediate)
+    /// so callers can reconcile [`NodeEvent::CommandDropped`].
+    pub fn submit_command_tracked<T: Transport>(
+        &mut self,
+        transport: &mut T,
+        command: Command,
+    ) -> Result<Option<CommandSeq>, SessionError> {
         if command.is_system_membership() {
             return Err(SessionError::NotHost);
         }
@@ -480,7 +494,7 @@ impl LockstepNode {
                         TransportError::Backpressure(format!("host queue full for {id}")).into(),
                     );
                 }
-                Ok(())
+                Ok(None)
             }
             PlayerRole::Peer => {
                 if self.local_player_id.is_none() {
@@ -495,7 +509,8 @@ impl LockstepNode {
                         seq,
                         command,
                     },
-                )
+                )?;
+                Ok(Some(seq))
             }
         }
     }
@@ -1183,7 +1198,7 @@ impl LockstepNode {
                 epoch,
                 seq,
                 command,
-            } => self.on_submit_command(from, epoch, seq, command),
+            } => self.on_submit_command(transport, from, epoch, seq, command),
             WireMessage::TickBatch(batch) => self.on_tick_batch(transport, from, batch),
             WireMessage::TickAck {
                 epoch,
@@ -1227,6 +1242,15 @@ impl LockstepNode {
             } => self.on_heartbeat(transport, from, epoch, tick, sender),
             WireMessage::Goodbye { epoch, reason } => {
                 self.on_goodbye(transport, from, epoch, reason);
+            }
+            WireMessage::CommandDropped { epoch, seq } => {
+                if self.role == PlayerRole::Peer
+                    && self.peer_phase == PeerConnectionPhase::Joined
+                    && self.host_addr.as_ref() == Some(&from)
+                    && epoch == self.session.epoch
+                {
+                    self.events.push_back(NodeEvent::CommandDropped { seq });
+                }
             }
         }
     }
@@ -1466,8 +1490,9 @@ impl LockstepNode {
         });
     }
 
-    fn on_submit_command(
+    fn on_submit_command<T: Transport>(
         &mut self,
+        transport: &mut T,
         from: PeerAddress,
         epoch: Epoch,
         seq: CommandSeq,
@@ -1483,6 +1508,13 @@ impl LockstepNode {
             return;
         };
         if !matches!(track.status, PeerStatus::Ready) {
+            let _ = transport.send(
+                &from,
+                WireMessage::CommandDropped {
+                    epoch: self.session.epoch,
+                    seq,
+                },
+            );
             return;
         }
         if let Some(prev) = track.last_command_seq
@@ -1492,6 +1524,13 @@ impl LockstepNode {
         }
         let player_id = track.player_id;
         if !self.enqueue_host_command(player_id, command) {
+            let _ = transport.send(
+                &from,
+                WireMessage::CommandDropped {
+                    epoch: self.session.epoch,
+                    seq,
+                },
+            );
             return;
         }
         if let Some(track) = self.host_peers_by_addr.get_mut(&from) {

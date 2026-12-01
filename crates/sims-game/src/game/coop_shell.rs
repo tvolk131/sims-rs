@@ -411,6 +411,19 @@ impl Game {
         }
         stats.drift_events += poll.drift_events as u32;
 
+        let flush = self.coop.is_host() || flush_peer;
+        while let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? {
+            stats.batches_applied += 1;
+            if report.stepped {
+                stats.sim_ticks_stepped += 1;
+            }
+            self.apply_coop_batch_side_effects(&report);
+        }
+
+        // Flush any coalesced focus pause/release only after already-ready
+        // batches have updated authoritative pause ownership.
+        self.coop.flush_staged_focus_pause()?;
+
         if schedule_host_tick
             && self.coop.is_host()
             && let Some(sims_net::HostStepResult::Scheduled(_)) = self.coop.advance_host_tick()?
@@ -418,7 +431,6 @@ impl Game {
             stats.host_scheduled = true;
         }
 
-        let flush = self.coop.is_host() || flush_peer;
         while let Some(report) = self.coop.step_next_batch(&mut self.lot, flush)? {
             stats.batches_applied += 1;
             if report.stepped {
@@ -636,6 +648,11 @@ impl Game {
                     self.note = Some(err);
                     break;
                 }
+            }
+            // All ready batches are now applied: revalidate and submit any
+            // coalesced focus pause/release before scheduling the next tick.
+            if let Err(err) = self.coop.flush_staged_focus_pause() {
+                self.note = Some(err);
             }
             if is_host {
                 match self.coop.schedule_one_host_tick_if_due() {

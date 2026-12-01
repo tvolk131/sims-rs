@@ -407,11 +407,13 @@ pub struct Game {
     /// (such as `0x4cee7f -> 0x4b1bda` pause-refresh callbacks), drained ahead
     /// of the deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`).
     pre_pause_sounds: VecDeque<SoundEvent>,
-    /// Deferred audio pause/unpause requested by a Live pause toggle
-    /// (`0x4cee52`), speed unpause, or Live-mode transition (`0x4ce4c4..0x4ce4d1`),
-    /// paired with `pre_pause_sounds` so `Feed::update` still emits the boundary
-    /// even when the final effective pause bit matches the previously observed state.
-    pending_audio_pause: Option<bool>,
+    /// Whether a Live pause toggle (`0x4cee52`), speed unpause, or Live-mode
+    /// transition (`0x4ce4c4..0x4ce4d1`) recorded a deferred audio pause
+    /// boundary paired with `pre_pause_sounds`. `Feed::update` / `set_focused`
+    /// reconciles this boundary against the latest committed effective pause
+    /// state so it is still emitted even when that state matches the previously
+    /// observed bit, without ever dispatching a stale pre-commit pause value.
+    pending_audio_pause: bool,
     /// The steps' sound requests after the last pause boundary, in order,
     /// until the host takes them.
     sounds: VecDeque<SoundEvent>,
