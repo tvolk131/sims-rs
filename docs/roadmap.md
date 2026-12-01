@@ -6642,27 +6642,133 @@ through their public interfaces only; the simulation never depends on it.
     co-op and press-vs-click; the icon's press action, zoom outline and
     hover; PiP Esc, show/hide transition and album format; levelling flat
     ground, the stalker camera and object animators for `0x85`/`0x87`).
+- **Done (Batch 47 — Terrain & Character Detail Options, emergency
+  Buy/Build lock & away-at-school travel parity, Visual Parity Pass 2,
+  editable biography & timed Credits roll, travel splash & Buy/Build
+  dispose popup, #606, #607, #608, #609, #610):**
+  - **1.91 VM→UI parity milestone:** all P0 and P1 gaps from the 1.91
+    VM→UI parity audit are now complete (#606 and #607 closed the last P1
+    and P0 items), and #609 and #610 land the first four P2 UI parity
+    windows.
+  - **Terrain Detail and Character Detail Options radios (P1, #606,
+    `be5832c31`,
+    `docs/decisions/20261201-terrain-and-character-detail-options.md`):**
+    - Local rendering-only wiring for the Options panel's Terrain Detail
+      (`0x4e6025`) and Character Detail (`0x4e6085`) radios.
+    - `sims_render::TerrainDetail`, `RenderOptions::terrain_detail`, and
+      `Grass::with_detail` match the native blade-density tiers (High:
+      500–1,200 blades from 4,800 scatter positions; Medium: 300–800 from
+      the first 3,200; Low: none) across the main view, second viewport,
+      and picture-in-picture, keyed in both lot cache tiers.
+    - Character Detail updates shading and lighting across existing and
+      new character meshes and roofs and triggers a redraw. At the default
+      High level, all 28 `SIMS_RATCHET` scenes remain pinned;
+      `Saved::FORMAT`, `PROTOCOL_VERSION`, `ratchet.txt`, and every pinned
+      hash are unchanged.
+  - **Emergency Buy/Build lock and away-at-school travel parity (P0, #607,
+    `4e3582414`):**
+    - **Emergency / fire Buy & Build lock (`0x108` / `iface+0x64`):**
+      `Lot::has_active_emergency()` covers committed `world.fires`,
+      suspended dialog and special-panel worlds, and deferred
+      answered-dialog replay (`Lot::probe_answered_emergency()`), locking
+      Buy/Build mode switches, placement/edit tools, and undo/redo while
+      keeping Live and Options actions (Save, Neighborhood, Quit) enabled.
+      Threaded through `sims-ui` (`Snapshot::emergency_active`, disabled
+      button state) and `sims-game` (`Game::mode_enabled`, hotkeys,
+      `restore_from`), with strictly authoritative co-op HUD mode syncing
+      and per-tick same-mode deduplication (`coop_last_submitted_mode`).
+    - **Away-at-school travel parity (`person.data[87]`):** enforces
+      `person_available_on_lot` (`Object Data[29] >= 0`) in
+      `validate_plan`, prefers on-lot eligible leaders in the travel
+      dialog, and clears `person.data[87] = 0` while recovering off-lot
+      household members on return and home-lot reconciliation.
+    - `Saved::FORMAT`, `PROTOCOL_VERSION`, `crates/sims-net/`, and
+      `ratchet.txt` unchanged.
+  - **Visual Parity Pass 2 — house-view visible-person refresh, per-layer
+    interpolation, and co-op focus-pause/audio ordering (Track A, #608,
+    `98cd6c567`,
+    `docs/decisions/20261130-people-base-walk-layer-clock.md`):**
+    - Ports house-view visible-person animator refresh (`0x4b1bda` →
+      `0x58da12(0)`) via `Lot::refresh_visible_people_at_level` on Live
+      Mode pause (`0x4cee4f`/`0x4cee7f`), focus pause/regain
+      (`0x4f7655`/`0x4f7666`), and camera rotation (`0x4a7f20`/`0x4a7f9b`)
+      while keeping `Lot::pause()` pure so strict VM replay hashes remain
+      bit-exact.
+    - Honors per-layer intra-frame interpolation (`Layer::interpolate()`,
+      `0x597f1b`..`0x597f38`) in `Player::pose` and `PoseCacheKey`.
+    - Bumps `Saved::FORMAT` `17 → 18` (`deferred_offline_sync`) and
+      `PROTOCOL_VERSION` `10 → 11` (authoritative focus-pause identity via
+      `AcquireFocusPause`/`ReleaseFocusPause`, `stamped_command_seqs` /
+      `stamped_focus_acquire_seqs`, and chronological `PrePauseAudio`
+      pause boundaries).
+    - Raises **56 visual ratchet floors across 19 of 28 scenes** with **0
+      lowered floors** (including +10% to +87% `people` gains across
+      paused, interior, panel, vendor, and pet scenes).
+  - **Editable biography window and timed Credits roll (P2, #609,
+    `a50f07691`,
+    `docs/decisions/20261201-edit-bio-and-credits-windows.md`):**
+    - **Timed rising Credits roll (`sims_ui::credits`):** replaces the
+      paginated credits book with the original's timed rising roll read at
+      run time from installed edition tables (no credit text in the
+      repository), 30/s frame cadence, fade-in/mid-climb glow/fade-out
+      through the 16-bit table blend, immediate resize tracking, and
+      same-frame map music restoration on Escape, Enter, OK, or roll end.
+    - **Editable biography window (`sims_ui::edit_bio`):** Ctrl-click on a
+      live roster portrait opens the 2048-character multiline editor,
+      holding the simulation modally; OK rewrites the character file's US
+      English biography row and retires obsolete legacy catalog tables
+      with revision-checked neighborhood-store writes (staged and replayed
+      for shell-opened lots, refusing unsafe table layouts), fenced off in
+      co-op, read-only host worlds, and visits.
+    - `Saved::FORMAT` (`18`), `PROTOCOL_VERSION` (`11`), and `ratchet.txt`
+      unchanged.
+  - **Travel splash picture dialog and Buy/Build dispose popup (P2, #610,
+    `68bccdfe2`,
+    `docs/decisions/20261201-travel-splash-and-dispose-popup.md`):**
+    - **Travel splash picture (`0x4fc416` & Generic Sims Call 3 `0x44fb41`
+      → `0x4fc3ca`):** emits presentation-only
+      `UiEffectEvent::DismissTravelSplash` without mutating `World` or
+      world hashes; supports all 8 native splash bitmap pairs (`0..=7`)
+      plus direct `Resource(i32)` lookup with width `> 800` selection
+      (`0x4fc4aa`) and 1:1 signed-offset centering (`0x525b41` →
+      `0x5dc247`) loaded dynamically from `UIGraphics`; persists
+      `origin_is_residential` in backward-compatible REDB `TRVL` envelope
+      v12 (v1..=11 default `true`); preserves first-frame
+      `save_selected_sign()` timing, blocks input while open, and provides
+      Escape plus safe auto-dismiss fallbacks (90 ticks, 4 s, modal/stop/
+      co-op/restore).
+    - **Buy/Build dispose popup (`0x66b25c`):** implements the native
+      right-hand sell strip (`x = 220`, `height = 100`) on its own `4910`
+      backdrop with `(0, 0, 168, 100)` isometric thumbnail, `(178, 12,
+      568, 52)` text rect, 6-entry `STR# 136` Buy (`0..=2`) vs Build
+      (`3..=5`) selection driven by the held tile's `OBJD + 0x8a != 0`,
+      `DisposeSlideState` gated on `GraphicsOptions::interface_effects`,
+      visible-rect clipped hit-testing, and click/drop-to-sell across Buy
+      Mode and Build Mode (single-player and co-op).
+    - `Saved::FORMAT` (`18`), `PROTOCOL_VERSION` (`11`), `crates/sims-net/`,
+      and `ratchet.txt` unchanged.
+  - **Follow-ups:** see Next and the ADRs' Residuals (remaining P2 UI
+    parity windows, same-tick dropped co-op `SetMode` retry edge case in
+    #607, CST credits fallback, and native renderer frame-pace word during
+    travel splash).
 - **Next (in flight, in order of player impact):**
   - **Active / queued waves:**
-    - **Visual parity wave (Track A):** continued capture-backed pixel
-      ratchet and presentation parity across remaining scene residuals.
-    - **Terrain Detail and Character Detail Options radios (P1):** the
-      next code PR, and the last P1 item from the 1.91 VM→UI audit.
-      (Batch 46 closed the Budget dialog and the event owner's icon, #601;
-      the Special Effect presentation, #603; and the `0x87` / `0x85` /
-      `0x106` signal parity, #604.)
-    - **P0 emergency Buy/Build lock and the school badge.**
-    - **Visual Parity Pass 2 (Track A).**
+    - **Visual parity wave (Track A):** Visual Parity Pass 3 and continued
+      capture-backed pixel ratchet and presentation parity across
+      remaining scene residuals (after Pass 2 in #608).
+    - **Remaining P2 UI parity windows (1.91 VM→UI audit):** all P0 and P1
+      audit items are complete (Batch 46 closed #601, #603, #604; Batch 47
+      closed #606 and #607), and the first four P2 windows landed in #609
+      and #610.
     - **`.antics` Zero-`temp` Phase 2 (after #602):** dead
       live-out `temp[N]` masking in `verify/live.rs`, symbolic `random` /
       `relationship` / `distance_to` destinations, and inter-procedural
       `#[temp(k)]` / `#[ret(temp = k)]` lifting (the ADR's section 5).
-    - **Scenario 3B follow-ups (#598, Track A):** route the player's
+    - **Scenario 3B follow-up (#598, Track A):** route the player's
       camera rotations in `crates/sims-game/src/game/drawing.rs` through
-      `Lot::rotate_view()` (a stamped command in co-op), and consider
-      `Lot::refresh_visible_people()` inside `Lot::pause()` with a
-      coordinated ratchet re-pin (in testing it raised 13 paused scenes'
-      `people` scores by +25%–+42%, to 99.5%–100.00%).
+      `Lot::rotate_view()` (a stamped command in co-op). (Batch 47, #608,
+      landed the house-view `refresh_visible_people` path and coordinated
+      28-scene ratchet re-pin while keeping `Lot::pause()` pure.)
     - **Interactive tick follow-up (#599):** an interactive tick still
       clones and drops the non-object `World` state (person outfits,
       rooms, animators, routing, frame storage, families), most of the
