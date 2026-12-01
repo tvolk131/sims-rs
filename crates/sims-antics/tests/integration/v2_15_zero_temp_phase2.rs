@@ -44,12 +44,12 @@ use sims_antics::v2::{
     DecompileV2Options, PackResolverConfig, TreeCheck, decompile_iff_to_v2_report,
     format_v2_source, is_v2_formatted,
 };
-use sims_antics::verify::library_temp_effects_from_iff;
+use sims_antics::verify::{library_private_callers_from_iff, library_temp_effects_from_iff};
 use sims_antics::{
     EquivResult, IffEquivOptions, IffVerdict, LiveContext, LiveOptions, check_bhav_live_equivalent,
     check_iff_equivalent,
 };
-use sims_formats::behavior::Instruction;
+use sims_formats::behavior::{Instruction, InteractionTable};
 use sims_formats::iff::{ChunkData, DELETED, Iff, write as write_iff};
 use std::collections::BTreeMap;
 
@@ -252,11 +252,11 @@ fn str_chunk(id: u16, strings: &[&str]) -> ChunkData {
     }
 }
 
-/// Minimal `TTAB` chunk (version 3) with `(action, guard)` entries.
+/// Minimal `TTAB` chunk (version 7) with `(action, guard)` entries.
 fn ttab_chunk(id: u16, entries: &[(u16, u16)]) -> ChunkData {
     let mut data = Vec::new();
     data.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    data.extend_from_slice(&3u16.to_le_bytes()); // version 3
+    data.extend_from_slice(&7u16.to_le_bytes()); // version 7
     for (idx, &(action, guard)) in entries.iter().enumerate() {
         data.extend_from_slice(&action.to_le_bytes());
         data.extend_from_slice(&guard.to_le_bytes());
@@ -268,6 +268,10 @@ fn ttab_chunk(id: u16, entries: &[(u16, u16)]) -> ChunkData {
         data.extend_from_slice(&0u32.to_le_bytes()); // autonomy_threshold
         data.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes()); // joining_index
     }
+    assert!(
+        InteractionTable::parse(&data).is_ok(),
+        "synthetic TTAB chunk must parse cleanly"
+    );
     ChunkData {
         tag: *b"TTAB",
         id,
@@ -628,7 +632,9 @@ fn iff_external_entry_points_pin_live_out_temps() {
         IffVerdict::Different
     );
 
-    // 3. TTAB guard pins 4097 -> MUST reject!
+    // 3a. TTAB guard 4097 whose paired action (4096) kills temp[0] without reading it and
+    //     with no sibling guard reading temp[0] -> temp[0] is dead in behavioral mode (still
+    //     rejected in strict mode).
     let ttab_guard = ttab_chunk(128, &[(4096, 4097)]);
     let iff_a = build_iff(vec![
         objd_chunk(128, 4096, 0, 4),
@@ -644,7 +650,37 @@ fn iff_external_entry_points_pin_live_out_temps() {
     ]);
     assert_eq!(
         check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
-            .expect("ttab guard pin")
+            .expect("ttab guard dead temp[0]")
+            .verdict(),
+        IffVerdict::Equivalent
+    );
+    assert_eq!(
+        check_iff_equivalent(&iff_a, &iff_b, &IffEquivOptions::default())
+            .expect("ttab guard strict")
+            .verdict(),
+        IffVerdict::Different
+    );
+
+    // 3b. Sibling TTAB guard 4098 reading temp[0] pins temp[0] across all guards -> MUST reject!
+    let guard_reader = tree(4098, 0, 0, vec![expr((TEMP, 0), EQ, (LIT, 42), T, F)]);
+    let ttab_two_guards = ttab_chunk(128, &[(4096, 4097), (4096, 4098)]);
+    let iff_a = build_iff(vec![
+        objd_chunk(128, 4096, 0, 4),
+        ttab_two_guards.clone(),
+        bhav_chunk(&main_overwrite),
+        bhav_chunk(&helper_a),
+        bhav_chunk(&guard_reader),
+    ]);
+    let iff_b = build_iff(vec![
+        objd_chunk(128, 4096, 0, 4),
+        ttab_two_guards,
+        bhav_chunk(&main_overwrite),
+        bhav_chunk(&helper_b),
+        bhav_chunk(&guard_reader),
+    ]);
+    assert_eq!(
+        check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+            .expect("sibling ttab guard reads temp[0]")
             .verdict(),
         IffVerdict::Different
     );
@@ -752,9 +788,18 @@ fn iff_external_call_and_library_temp_effects_soundness() {
     let mut opts_kill = beh_iff_opts();
     opts_kill.extra_arities = BTreeMap::from([(300, 0)]);
     opts_kill.extra_temp_effects = eff_kill;
+    // Without auditing Global.iff for private callers, global #300 could call #4097 back -> reject!
     assert_eq!(
         check_iff_equivalent(&iff_a, &iff_b, &opts_kill)
-            .expect("known kill global")
+            .expect("unaudited global library stays conservative")
+            .verdict(),
+        IffVerdict::Different
+    );
+    opts_kill.library_private_callers =
+        library_private_callers_from_iff(&lib_kill, true).expect("audit lib_kill");
+    assert_eq!(
+        check_iff_equivalent(&iff_a, &iff_b, &opts_kill)
+            .expect("known kill global with audited library")
             .verdict(),
         IffVerdict::Equivalent
     );
@@ -2032,4 +2077,248 @@ fn iff_lockout_data_and_unwritten_local_reads_pin_live_out_temps() {
         IffVerdict::Equivalent,
         "definitely-written local cannot fault in check_local -> dead temp[0] soundly masked"
     );
+}
+
+#[test]
+fn iff_round1_review_soundness_regressions() {
+    const PARAM: u8 = 9;
+    let helper_a = tree(4098, 0, 0, vec![expr((TEMP, 7), SET, (LIT, 1), T, ERR)]);
+    let helper_b = tree(4098, 0, 0, vec![expr((TEMP, 7), SET, (LIT, 2), T, ERR)]);
+
+    // H1: Format 0x8001 caps args at 4 (`frame_dims`). A 0x8001 caller declaring header
+    // `args = 6` that reads `param[5]` after calling helper 4098 WILL fault (native 0x8)
+    // and observe `temp[7]`! Must reject (`Different`), not `Equivalent`.
+    {
+        let main_t = tree(4096, 0, 0, vec![call_tree(4097, T, F)]);
+        let mut caller_8001 = tree(
+            4097,
+            6,
+            0,
+            vec![
+                call_tree(4098, 1, F),
+                expr((TEMP, 0), SET, (PARAM, 5), T, ERR),
+            ],
+        );
+        caller_8001.format = 0x8001;
+        let objd = objd_chunk(16401, 4096, 0, 8);
+        let iff_a = build_iff(vec![
+            objd.clone(),
+            bhav_chunk(&main_t),
+            bhav_chunk(&caller_8001),
+            bhav_chunk(&helper_a),
+        ]);
+        let iff_b = build_iff(vec![
+            objd,
+            bhav_chunk(&main_t),
+            bhav_chunk(&caller_8001),
+            bhav_chunk(&helper_b),
+        ]);
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+                .expect("H1 0x8001 param[5] fault")
+                .verdict(),
+            IffVerdict::Different,
+            "H1: 0x8001 tree reading param[5] faults and observes callee's temp[7]"
+        );
+    }
+
+    // H2: A semi-global tree calling private tree P (4098) and reading temp[7] afterward
+    // must keep P pinned to 0xFF BOTH without `--semiglobal` (unaudited library scope)
+    // AND with `--semiglobal` (audited library records `called_private_ids` containing 4098).
+    {
+        let main_t = tree(
+            4096,
+            0,
+            0,
+            vec![
+                call_tree(4098, 1, F),
+                expr((TEMP, 7), SET, (LIT, 0), 2, ERR),
+                call_tree(8192, T, F),
+            ],
+        );
+        let objd = objd_chunk(16402, 4096, 0, 8);
+        let mut h_a = helper_a.clone();
+        let mut h_b = helper_b.clone();
+        h_a.label.clear();
+        h_b.label.clear();
+        let iff_a = build_iff(vec![objd.clone(), bhav_chunk(&main_t), bhav_chunk(&h_a)]);
+        let iff_b = build_iff(vec![objd, bhav_chunk(&main_t), bhav_chunk(&h_b)]);
+
+        // Without semi-global audit: must reject!
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+                .expect("H2 without semiglobal")
+                .verdict(),
+            IffVerdict::Different,
+            "H2: calling unaudited semi-global must conservatively pin private trees"
+        );
+
+        // With semi-global that calls 4098 and reads temp[7]: must STILL reject!
+        let semi_calls_p = build_iff(vec![bhav_chunk(&tree(
+            8192,
+            0,
+            0,
+            vec![call_tree(4098, 1, F), expr((TEMP, 7), EQ, (LIT, 1), T, F)],
+        ))]);
+        let mut opts_semi = beh_iff_opts();
+        opts_semi.extra_arities = BTreeMap::from([(8192, 0)]);
+        opts_semi.extra_temp_effects = library_temp_effects_from_iff(
+            &semi_calls_p,
+            &opts_semi.extra_arities,
+            &BTreeMap::new(),
+            false,
+        )
+        .expect("semi effects");
+        opts_semi.library_private_callers =
+            library_private_callers_from_iff(&semi_calls_p, false).expect("semi audit");
+        assert!(
+            opts_semi
+                .library_private_callers
+                .called_private_ids
+                .contains(&4098)
+        );
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &opts_semi)
+                .expect("H2 with semiglobal calling 4098")
+                .verdict(),
+            IffVerdict::Different,
+            "H2: audited semi-global calling private 4098 must pin 4098 to 0xFF"
+        );
+
+        // Positive control: audited semi-global that does NOT call 4098 and kills temp[7]
+        // safely allows masking 4098's dead temp[7]!
+        let semi_safe = build_iff(vec![bhav_chunk(&tree(
+            8192,
+            0,
+            0,
+            vec![expr((TEMP, 7), SET, (LIT, 9), T, ERR)],
+        ))]);
+        let mut opts_safe = beh_iff_opts();
+        opts_safe.extra_arities = BTreeMap::from([(8192, 0)]);
+        opts_safe.extra_temp_effects = library_temp_effects_from_iff(
+            &semi_safe,
+            &opts_safe.extra_arities,
+            &BTreeMap::new(),
+            false,
+        )
+        .expect("semi safe effects");
+        opts_safe.library_private_callers =
+            library_private_callers_from_iff(&semi_safe, false).expect("semi safe audit");
+        let rep = check_iff_equivalent(&iff_a, &iff_b, &opts_safe).expect("H2 safe semi");
+        assert_eq!(rep.verdict(), IffVerdict::Equivalent);
+        // M1: assumption disclosure MUST appear even when BHAV #4098 has an empty label!
+        assert!(
+            rep.assumptions
+                .iter()
+                .any(|line| line.contains("BHAV #4098 dead live-out temp mask")),
+            "M1: empty-label masked tree must still emit assumption line, got: {:?}",
+            rep.assumptions
+        );
+    }
+
+    // H3: TTAB guard (4097) paired with action (4098) reading temp[7] at entry.
+    // Run-at-once runs the action BEFORE restoring temps (`in_way.rs:697-715`), so the
+    // guard's live-out MUST include the action's live-in!
+    {
+        let guard_a = tree(4097, 0, 0, vec![expr((TEMP, 7), SET, (LIT, 1), T, ERR)]);
+        let guard_b = tree(4097, 0, 0, vec![expr((TEMP, 7), SET, (LIT, 2), T, ERR)]);
+        let action_reads_t7 = tree(4098, 0, 0, vec![expr((TEMP, 7), EQ, (LIT, 1), T, F)]);
+        let main_noop = tree(4096, 0, 0, vec![expr((LIT, 1), EQ, (LIT, 1), T, F)]);
+        let objd = objd_chunk(16403, 4096, 0, 8);
+        let ttab = ttab_chunk(128, &[(4098, 4097)]);
+        let iff_a = build_iff(vec![
+            objd.clone(),
+            ttab.clone(),
+            bhav_chunk(&main_noop),
+            bhav_chunk(&guard_a),
+            bhav_chunk(&action_reads_t7),
+        ]);
+        let iff_b = build_iff(vec![
+            objd,
+            ttab,
+            bhav_chunk(&main_noop),
+            bhav_chunk(&guard_b),
+            bhav_chunk(&action_reads_t7),
+        ]);
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+                .expect("H3 TTAB guard->action")
+                .verdict(),
+            IffVerdict::Different,
+            "H3: TTAB guard must preserve temp[7] read by its paired action"
+        );
+    }
+
+    // H4: Kind-4 (indexed) tree calling helper 4098 and reading temp[7] afterward must pin
+    // 4098 to 0xFF, BOTH when 4098 has only the kind-4 caller AND when Main also calls 4098.
+    {
+        let main_ignores = tree(
+            4096,
+            0,
+            0,
+            vec![
+                call_tree(4098, 1, F),
+                expr((TEMP, 7), SET, (LIT, 0), T, ERR),
+            ],
+        );
+        let mut kind4_caller = tree(
+            4097,
+            1,
+            0,
+            vec![call_tree(4098, 1, F), expr((TEMP, 7), EQ, (LIT, 1), T, F)],
+        );
+        kind4_caller.kind = 4;
+        let objd = objd_chunk(16404, 4096, 0, 8);
+        let iff_a = build_iff(vec![
+            objd.clone(),
+            bhav_chunk(&main_ignores),
+            bhav_chunk(&kind4_caller),
+            bhav_chunk(&helper_a),
+        ]);
+        let iff_b = build_iff(vec![
+            objd,
+            bhav_chunk(&main_ignores),
+            bhav_chunk(&kind4_caller),
+            bhav_chunk(&helper_b),
+        ]);
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+                .expect("H4 kind-4 caller")
+                .verdict(),
+            IffVerdict::Different,
+            "H4: helper called by a kind-4 tree must stay pinned to 0xFF even if Main also calls it"
+        );
+    }
+
+    // L2: Hard-coded engine tree name (`init visitor`) must stay pinned to 0xFF even when
+    // also called locally from Main.
+    {
+        let main_ignores = tree(
+            4096,
+            0,
+            0,
+            vec![
+                call_tree(4098, 1, F),
+                expr((TEMP, 7), SET, (LIT, 0), T, ERR),
+            ],
+        );
+        let mut init_a = helper_a;
+        let mut init_b = helper_b;
+        init_a.label = "Init Visitor".to_owned();
+        init_b.label = "Init Visitor".to_owned();
+        let objd = objd_chunk(16405, 4096, 0, 8);
+        let iff_a = build_iff(vec![
+            objd.clone(),
+            bhav_chunk(&main_ignores),
+            bhav_chunk(&init_a),
+        ]);
+        let iff_b = build_iff(vec![objd, bhav_chunk(&main_ignores), bhav_chunk(&init_b)]);
+        assert_eq!(
+            check_iff_equivalent(&iff_a, &iff_b, &beh_iff_opts())
+                .expect("L2 engine tree name")
+                .verdict(),
+            IffVerdict::Different,
+            "L2: engine-called tree name 'Init Visitor' must be pinned to 0xFF"
+        );
+    }
 }

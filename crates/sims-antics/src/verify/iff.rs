@@ -12,7 +12,7 @@
 
 use super::domains::{ParamDomain, ParamDomains};
 use super::live::{
-    MY_DATA_LOCKOUT, MY_DATA_WORDS, arity_temp_mask, builtin_temp_reads_no_write,
+    MY_DATA_LOCKOUT, MY_DATA_WORDS, arity_temp_mask, builtin_temp_reads_no_write, frame_dims,
     overwrites_last_result_first, params_written_first, scope_reads_temps,
 };
 use super::text::TextLocals;
@@ -31,6 +31,45 @@ use sims_formats::execution::{ObjectFunctions, constants};
 use sims_formats::iff::{Chunk, DELETED, Iff};
 use sims_formats::strings::StringTable;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Audit of trusted global (`256..=4095`) and semi-global (`8192..`) libraries for calls
+/// back into an object's private trees (`4096..=8191`, `sims-vm/src/interpreter.rs:781`).
+///
+/// Used only in behavioral mode (`LiveOptions::behavioral`) to prove no external library
+/// tree calls a private tree whose dead live-out temps are masked. When an object
+/// references globals or semi-globals whose scope was not audited here, dead live-out temp
+/// masking conservatively falls back to `0xFF` across the file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryPrivateCallers {
+    /// `Global.iff` (`256..=4095`) was audited.
+    pub globals_audited: bool,
+    /// The object's semi-global library (`8192..`) was audited.
+    pub semiglobal_audited: bool,
+    /// Private BHAV IDs (`4096..=8191`) called directly by any audited library tree.
+    pub called_private_ids: BTreeSet<u16>,
+    /// Lowercased (untrimmed) tree names from `Global.iff`'s `STR# 303` table, which any
+    /// `RunTreeByName` using the global string table may invoke.
+    pub global_named_trees: BTreeSet<String>,
+    /// Whether any audited semi-global tree calls a global tree (`256..=4095`) or uses the
+    /// global `STR# 303` table, requiring `globals_audited` to rule out transitive calls.
+    pub calls_globals: bool,
+    /// Whether any audited library had an unparseable BHAV or `STR# 303` chunk
+    /// (conservatively pins all private trees to `0xFF`).
+    pub incomplete: bool,
+}
+
+impl LibraryPrivateCallers {
+    /// Unions `other` into `self` (preserving conservative audit flags and callee sets).
+    pub fn merge(&mut self, other: &Self) {
+        self.globals_audited |= other.globals_audited;
+        self.semiglobal_audited |= other.semiglobal_audited;
+        self.called_private_ids.extend(&other.called_private_ids);
+        self.global_named_trees
+            .extend(other.global_named_trees.iter().cloned());
+        self.calls_globals |= other.calls_globals;
+        self.incomplete |= other.incomplete;
+    }
+}
 
 /// Options for [`check_iff_equivalent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +107,9 @@ pub struct IffEquivOptions {
     /// ([`library_temp_effects_from_iff`]). Used only in behavioral mode (`live.behavioral`).
     /// Entries for private IDs (`4096..=8191`) are ignored: those come from the file.
     pub extra_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// ([`library_private_callers_from_iff`]). Used only in behavioral mode.
+    pub library_private_callers: LibraryPrivateCallers,
 }
 
 impl Default for IffEquivOptions {
@@ -82,6 +124,7 @@ impl Default for IffEquivOptions {
             param_domains: ParamDomains::new(),
             assume_equiv: BTreeSet::new(),
             extra_temp_effects: BTreeMap::new(),
+            library_private_callers: LibraryPrivateCallers::default(),
         }
     }
 }
@@ -269,6 +312,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
             &trees_a,
             &arities_a,
             &lib_effects,
+            &opts.library_private_callers,
             opts.my_attribute_count,
         );
         let b_map = compute_live_out_temps(
@@ -276,6 +320,7 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
             &trees_b,
             &arities_b,
             &lib_effects,
+            &opts.library_private_callers,
             opts.my_attribute_count,
         );
         let mut merged = BTreeMap::new();
@@ -382,7 +427,6 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
             }
             if let Some(&mask) = masks.get(&ca.id)
                 && mask != 0xFF
-                && !ca.label.trim().is_empty()
             {
                 report.assumptions.push(format!(
                     "BHAV #{} dead live-out temp mask ({mask:#04x}): assumes no external \
@@ -921,22 +965,81 @@ pub fn library_temp_effects_from_iff(
     ))
 }
 
-/// Frame local count as `sims-vm` allocates it (`interpreter.rs:1770`, `verify/live.rs:frame_dims`).
-fn bhav_local_count(bhav: &BhavChunk) -> usize {
-    if bhav.format >= 0x8002 {
-        usize::from(bhav.locals & 0xFF)
-    } else {
-        0
+/// Audits a trusted global (`is_global == true`: `256..=4095`) or semi-global
+/// (`is_global == false`: `8192..=65535`) library IFF for any direct calls back into an
+/// object's private trees (`4096..=8191`, `sims-vm/src/interpreter.rs:781`) and, for
+/// `Global.iff`, for all tree names in `STR# 303`.
+///
+/// Scans every non-deleted BHAV chunk in range (including kind-4 trees and duplicate IDs)
+/// so no private callee can be missed. If any non-deleted BHAV in range fails to lift, or
+/// a global `STR# 303` fails to parse, sets `incomplete = true` so callers conservatively
+/// pin all private trees to `0xFF`.
+pub fn library_private_callers_from_iff(
+    iff_bytes: &[u8],
+    is_global: bool,
+) -> Result<LibraryPrivateCallers> {
+    let iff = Iff::parse(iff_bytes.to_vec())?;
+    let in_range = |id: u16| {
+        if is_global {
+            (256..=4095).contains(&id)
+        } else {
+            id >= 8192
+        }
+    };
+    let mut out = LibraryPrivateCallers {
+        globals_audited: is_global,
+        semiglobal_audited: !is_global,
+        ..LibraryPrivateCallers::default()
+    };
+    for c in &iff.chunks {
+        if &c.tag != b"BHAV" || !in_range(c.id) || (c.flags & DELETED) != 0 {
+            continue;
+        }
+        let Ok(bhav) = lift(&iff, c) else {
+            out.incomplete = true;
+            continue;
+        };
+        for ins in &bhav.instructions {
+            if runs_from_own_file(ins.opcode) {
+                out.called_private_ids.insert(ins.opcode);
+            } else if !is_global
+                && ((256..=4095).contains(&ins.opcode)
+                    || (ins.opcode == 28 && (ins.operands[2] & 1 != 0)))
+            {
+                out.calls_globals = true;
+            }
+        }
     }
+    if is_global {
+        for c in &iff.chunks {
+            if &c.tag != b"STR#" || c.id != 303 || (c.flags & DELETED) != 0 {
+                continue;
+            }
+            let Ok(table) = StringTable::parse_chunk(iff.data(c), c.flags) else {
+                out.incomplete = true;
+                continue;
+            };
+            for entry in &table.entries {
+                if !entry.text.is_empty() {
+                    out.global_named_trees
+                        .insert(entry.text.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
-/// Frame parameter count as `sims-vm` allocates it (`interpreter.rs:1770`, `verify/live.rs:frame_dims`).
+/// Frame local count as `sims-vm` allocates it (`sims-formats/src/behavior.rs:157`,
+/// [`super::live::frame_dims`]).
+fn bhav_local_count(bhav: &BhavChunk) -> usize {
+    frame_dims(bhav).1
+}
+
+/// Frame parameter count as `sims-vm` allocates it (`sims-formats/src/behavior.rs:157`,
+/// [`super::live::frame_dims`]).
 fn bhav_arg_count(bhav: &BhavChunk) -> usize {
-    if bhav.format >= 0x8001 {
-        usize::from(bhav.args)
-    } else {
-        0
-    }
+    frame_dims(bhav).0
 }
 
 /// Forward must-analysis: for each node `pc` in `bhav`, returns the bitmask of local
@@ -1410,19 +1513,39 @@ pub(crate) fn main_callback_trees(iff: &Iff) -> Option<BTreeSet<u16>> {
     Some(mains)
 }
 
+/// Hard-coded engine tree names that `sims-vm` looks up via `Program::named_tree`
+/// (`create.rs:125`, `lifecycle.rs:888`, `:4210`, `go_to_slot.rs:220-224`, `reach.rs:76-77`).
+/// Any private tree whose lowercased (untrimmed) label matches one of these is pinned to `0xFF`.
+const ENGINE_NAMED_TREES: &[&str] = &[
+    "init visitor",
+    "reset lot",
+    "evict lot",
+    "route failure feedback",
+    "route ask to move animation",
+    "route waiting animation",
+    "ct - grab",
+    "ct - put",
+];
+
 /// Computes conservative per-tree `live_out_temps` bitmasks (`0..8`, bit `k` = `temp[k]`)
 /// for private BHAVs (`4096..=8191`) of `iff` via inter-procedural backward liveness over
 /// the object's call graph and VM-verified entry points:
 ///
-/// - Kind-4 indexed trees, `OBJD`/`OBJf` callbacks (other than slot 1 `Main`), `TTAB`
-///   action trees, trees whose label matches `STR# 303` or `CT*` cross-tree conventions,
-///   and private trees with no local callers (other than `Main` and `TTAB` guards) stay
-///   pinned to `0xFF`.
+/// - Kind-4 indexed trees (and every private callee referenced by any instruction of a
+///   kind-4 tree), `OBJD`/`OBJf` callbacks (other than slot 1 `Main`), `TTAB` action trees,
+///   trees whose label matches `STR# 303`, `Global.iff`'s `STR# 303`, `ENGINE_NAMED_TREES`,
+///   or `CT*` cross-tree conventions, private IDs called directly by audited libraries, and
+///   private trees with no non-kind-4 local callers (other than `Main` and `TTAB` guards)
+///   stay pinned to `0xFF`.
+/// - If the object references globals (`256..=4095`) or semi-globals (`8192..` / `GLOB`)
+///   whose library scope was not audited in `library_callers` (or if `library_callers.incomplete`),
+///   conservatively returns `0xFF` for all private trees.
 /// - `Main` (slot 1 when not also pinned) seeds `live_out[Main] |= live_in[Main]`.
-/// - `TTAB` guards (`record.test`, when not also pinned) seed `live_out` with the union of
-///   `live_in` across all `TTAB` guards in the file (because `sims-vm` saves/restores
-///   `me.temps` around guard scans in `autonomy.rs:566`, `:1381` and `idle.rs:161`; if any
-///   guard is non-private or unparsed, all guards pin to `0xFF`).
+/// - `TTAB` guards (`record.test`, when not also pinned) seed `live_out` with both the
+///   union of `live_in` across all `TTAB` guards in the file (because `sims-vm` saves/restores
+///   `me.temps` around guard scans in `autonomy.rs:566`, `:1381` and `idle.rs:161`) and the
+///   `live_in` of each paired `TTAB` action (because `in_way.rs:697-715` runs the guard and
+///   run-at-once action before restoring `me.temps`).
 /// - Internal private helpers accumulate `live_after_call` from every reachable intra-IFF
 ///   call site (across branches, loops, and recursive cycles) until fixed point.
 /// - Any `RunTreeByName` using the global string table (`ops[2] & 1 != 0`) or a non-303
@@ -1432,6 +1555,7 @@ pub(crate) fn compute_live_out_temps(
     trees: &BTreeMap<u16, BhavChunk>,
     arities: &BTreeMap<u16, usize>,
     known_effects: &BTreeMap<u16, (u8, u8)>,
+    library_callers: &LibraryPrivateCallers,
     my_attribute_count: usize,
 ) -> BTreeMap<u16, u8> {
     let all_ff = || -> BTreeMap<u16, u8> {
@@ -1441,6 +1565,9 @@ pub(crate) fn compute_live_out_temps(
             .map(|&id| (id, 0xFFu8))
             .collect()
     };
+    if library_callers.incomplete {
+        return all_ff();
+    }
     // If any private BHAV chunk in the file failed to lift, fall back to 0xFF everywhere.
     for c in vm_kept_bhavs(iff).chunks {
         if runs_from_own_file(c.id) && !trees.contains_key(&c.id) {
@@ -1448,10 +1575,20 @@ pub(crate) fn compute_live_out_temps(
         }
     }
 
-    let mut pinned_ff: BTreeSet<u16> = BTreeSet::new();
+    let mut pinned_ff: BTreeSet<u16> = library_callers.called_private_ids.clone();
     let mut main_trees: BTreeSet<u16> = BTreeSet::new();
     let mut guard_trees: BTreeSet<u16> = BTreeSet::new();
+    let mut guard_actions: BTreeMap<u16, BTreeSet<u16>> = BTreeMap::new();
     let mut foreign_guard = false;
+    let mut uses_globals = false;
+    let mut uses_semiglobal = iff.chunks.iter().any(|c| &c.tag == b"GLOB");
+    let mut note_ref = |tid: u16| {
+        if (256..=4095).contains(&tid) {
+            uses_globals = true;
+        } else if tid >= 8192 {
+            uses_semiglobal = true;
+        }
+    };
 
     // 1. OBJD + OBJf callbacks: slot 1 (Main) goes to `main_trees`; every other slot pins 0xFF.
     for objd in iff.chunks.iter().filter(|c| &c.tag == b"OBJD") {
@@ -1460,6 +1597,8 @@ pub(crate) fn compute_live_out_temps(
                 return all_ff();
             };
             for (slot, entry) in objf.entries.iter().enumerate() {
+                note_ref(entry.action);
+                note_ref(entry.condition);
                 if slot == 1 {
                     if runs_from_own_file(entry.action) {
                         main_trees.insert(entry.action);
@@ -1483,6 +1622,7 @@ pub(crate) fn compute_live_out_temps(
                     continue;
                 };
                 let tid = u16::from_le_bytes([bytes[0], bytes[1]]);
+                note_ref(tid);
                 if !runs_from_own_file(tid) {
                     continue;
                 }
@@ -1500,6 +1640,8 @@ pub(crate) fn compute_live_out_temps(
             return all_ff();
         };
         for (slot, entry) in objf.entries.iter().enumerate() {
+            note_ref(entry.action);
+            note_ref(entry.condition);
             if slot == 1 {
                 if runs_from_own_file(entry.action) {
                     main_trees.insert(entry.action);
@@ -1518,18 +1660,27 @@ pub(crate) fn compute_live_out_temps(
         }
     }
 
-    // 2. TTAB interactions: actions pin 0xFF; guards go to `guard_trees`.
+    // 2. TTAB interactions: actions pin 0xFF; guards go to `guard_trees` and track their
+    //    paired actions (run-at-once runs the action before restoring temps, `in_way.rs:697`).
     for ttab_chunk in iff.chunks.iter().filter(|c| &c.tag == b"TTAB") {
         let Ok(table) = InteractionTable::parse(iff.data(ttab_chunk)) else {
             return all_ff();
         };
         for entry in &table.interactions {
+            note_ref(entry.action);
+            note_ref(entry.test);
             if runs_from_own_file(entry.action) {
                 pinned_ff.insert(entry.action);
             }
             if entry.test != 0 {
                 if runs_from_own_file(entry.test) && trees.contains_key(&entry.test) {
                     guard_trees.insert(entry.test);
+                    if entry.action != 0 {
+                        guard_actions
+                            .entry(entry.test)
+                            .or_default()
+                            .insert(entry.action);
+                    }
                 } else {
                     foreign_guard = true;
                 }
@@ -1537,7 +1688,8 @@ pub(crate) fn compute_live_out_temps(
         }
     }
 
-    // 3. STR# 303 tree names + CT* labels + kind-4 trees.
+    // 3. STR# 303 tree names (exact untrimmed case-insensitive match per `program.rs:1279`),
+    //    global STR# 303 names, hard-coded engine names, CT* labels, and kind-4 trees.
     let mut str303_names: BTreeSet<String> = BTreeSet::new();
     for str_chunk in iff
         .chunks
@@ -1548,9 +1700,8 @@ pub(crate) fn compute_live_out_temps(
             return all_ff();
         };
         for entry in &table.entries {
-            let s = entry.text.trim().to_ascii_lowercase();
-            if !s.is_empty() {
-                str303_names.insert(s);
+            if !entry.text.is_empty() {
+                str303_names.insert(entry.text.to_ascii_lowercase());
             }
         }
     }
@@ -1562,29 +1713,62 @@ pub(crate) fn compute_live_out_temps(
         if !runs_from_own_file(id) {
             continue;
         }
+        for ins in &bhav.instructions {
+            note_ref(ins.opcode);
+            if ins.opcode == 28 && (ins.operands[2] & 1 != 0) {
+                note_ref(256);
+            }
+        }
         let runs = runnable_chunk_nodes(bhav);
-        for (pc, ins) in bhav.instructions.iter().enumerate() {
-            if runs[pc] && runs_from_own_file(ins.opcode) {
-                has_local_caller.insert(ins.opcode);
+        if bhav.kind == 4 {
+            // Kind-4 trees can enter at any node and are skipped by the fixed-point loop;
+            // pin both the kind-4 tree and every private callee referenced anywhere inside it.
+            pinned_ff.insert(id);
+            for ins in &bhav.instructions {
+                if runs_from_own_file(ins.opcode) {
+                    pinned_ff.insert(ins.opcode);
+                }
+            }
+        } else {
+            if bhav.instructions.is_empty() || !(0x8000..=0x8002).contains(&bhav.format) {
+                pinned_ff.insert(id);
+            }
+            for (pc, ins) in bhav.instructions.iter().enumerate() {
+                if runs[pc] && runs_from_own_file(ins.opcode) {
+                    has_local_caller.insert(ins.opcode);
+                }
             }
         }
         runnable.insert(id, runs);
-        if bhav.kind == 4 {
-            pinned_ff.insert(id);
-        }
-        let lbl = bhav.label.trim().to_ascii_lowercase();
-        if !lbl.is_empty() {
+        if !bhav.label.is_empty() {
             non_empty_label_trees.push(id);
+            let lbl = bhav.label.to_ascii_lowercase();
+            let trimmed = lbl.trim_start();
+            let is_ct = |s: &str| {
+                s == "ct" || s.starts_with("ct ") || s.starts_with("ct-") || s.starts_with("ct_")
+            };
             if str303_names.contains(&lbl)
-                || lbl == "ct"
-                || lbl.starts_with("ct ")
-                || lbl.starts_with("ct-")
-                || lbl.starts_with("ct_")
+                || library_callers.global_named_trees.contains(&lbl)
+                || ENGINE_NAMED_TREES.contains(&lbl.as_str())
+                || is_ct(&lbl)
+                || is_ct(trimmed)
             {
                 pinned_ff.insert(id);
             }
         }
     }
+
+    // If this object can execute global or semi-global trees whose library scope was not
+    // audited for calls back into private trees (`interpreter.rs:781`), stay conservative.
+    if uses_semiglobal && !library_callers.semiglobal_audited {
+        return all_ff();
+    }
+    if (uses_globals || (uses_semiglobal && library_callers.calls_globals))
+        && !library_callers.globals_audited
+    {
+        return all_ff();
+    }
+
     for &id in trees.keys() {
         if runs_from_own_file(id)
             && !has_local_caller.contains(&id)
@@ -1603,7 +1787,15 @@ pub(crate) fn compute_live_out_temps(
             continue;
         }
         live_out.insert(id, if pinned_ff.contains(&id) { 0xFF } else { 0x00 });
-        live_in.insert(id, if bhav.kind == 4 { 0xFF } else { 0x00 });
+        let init_in = if bhav.kind == 4
+            || bhav.instructions.is_empty()
+            || !(0x8000..=0x8002).contains(&bhav.format)
+        {
+            0xFF
+        } else {
+            0x00
+        };
+        live_in.insert(id, init_in);
     }
 
     let temp_bit_or_all = |idx: i16| -> u8 {
@@ -1794,7 +1986,10 @@ pub(crate) fn compute_live_out_temps(
                 }
             }
         }
-        // Seed Main trees with their own `live_in`.
+        // Seed Main trees with their own `live_in`. In `sims-vm/src/tick.rs:891` an
+        // outermost return from `Main` raises fault 0x3e9 and recovery resets the object
+        // (clearing temps), so seeding with `live_in` is extra-conservative (covering any
+        // caller that loops or re-enters `Main` without resetting temps).
         for &id in &main_trees {
             if !pinned_ff.contains(&id)
                 && let (Some(&lin), Some(slot)) = (live_in.get(&id), live_out.get_mut(&id))
@@ -1806,7 +2001,10 @@ pub(crate) fn compute_live_out_temps(
                 }
             }
         }
-        // Seed TTAB guards with the union of `live_in` across all TTAB guards.
+        // Seed TTAB guards with the union of `live_in` across all TTAB guards (autonomy
+        // and pie-menu scans run consecutive guards before restoring `me.temps`) PLUS the
+        // `live_in` of each paired TTAB action (`in_way.rs:697-715` runs the guard and then
+        // runs a run-at-once action before restoring `me.temps`).
         let all_guard_in: u8 = if foreign_guard {
             0xFF
         } else {
@@ -1818,7 +2016,22 @@ pub(crate) fn compute_live_out_temps(
             if !pinned_ff.contains(&id)
                 && let Some(slot) = live_out.get_mut(&id)
             {
-                let next = *slot | all_guard_in;
+                let mut need = all_guard_in;
+                if let Some(actions) = guard_actions.get(&id) {
+                    for &action_id in actions {
+                        let action_in = if runs_from_own_file(action_id) {
+                            live_in.get(&action_id).copied().unwrap_or(0xFF)
+                        } else if let Some(&(cr, _)) = known_effects.get(&action_id)
+                            && arities.get(&action_id).is_some_and(|&a| a <= 4)
+                        {
+                            cr
+                        } else {
+                            0xFF
+                        };
+                        need |= action_in;
+                    }
+                }
+                let next = *slot | need;
                 if next != *slot {
                     *slot = next;
                     changed = true;

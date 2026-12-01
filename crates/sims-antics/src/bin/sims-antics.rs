@@ -43,9 +43,10 @@ use sims_antics::{
     structured_lift_header_check,
     v2::{DecompileV2Options, TreeCheck, decompile_iff_to_v2_report, is_v2_source},
     verify::{
-        ParamDomain, check_tree_with_callees, extract_bhav_from_iff, library_argless_from_iff,
-        library_arities_from_iff, library_temp_effects_from_iff, parse_param_domain_arg,
-        single_file_problem, v2_enum_param_domains,
+        LibraryPrivateCallers, ParamDomain, check_tree_with_callees, extract_bhav_from_iff,
+        library_argless_from_iff, library_arities_from_iff, library_private_callers_from_iff,
+        library_temp_effects_from_iff, parse_param_domain_arg, single_file_problem,
+        v2_enum_param_domains,
     },
     verify_object_safety, verify_pack_safety,
 };
@@ -2268,12 +2269,12 @@ fn lift_v2(
                 .collect()
         })
         .unwrap_or_default();
-    let (library_names, library_temp_effects) =
-        lift_v2_library_info(arity_opts, resolved, &library_arities, behavioral);
+    let lib_info = lift_v2_library_info(arity_opts, resolved, &library_arities, behavioral);
     let options = DecompileV2Options {
         library_arities,
-        library_names,
-        library_temp_effects,
+        library_names: lib_info.names,
+        library_temp_effects: lib_info.temp_effects,
+        library_private_callers: lib_info.private_callers,
         behavioral,
         ..DecompileV2Options::default()
     };
@@ -2339,16 +2340,18 @@ fn lift_v2(
     Ok(())
 }
 
-#[allow(clippy::type_complexity)]
+struct LiftV2LibraryInfo {
+    names: std::collections::BTreeMap<u16, String>,
+    temp_effects: std::collections::BTreeMap<u16, (u8, u8)>,
+    private_callers: LibraryPrivateCallers,
+}
+
 fn lift_v2_library_info(
     opts: &ArityOptions,
     resolved: Option<&FileArities>,
     library_arities: &std::collections::BTreeMap<u16, usize>,
     behavioral: bool,
-) -> (
-    std::collections::BTreeMap<u16, String>,
-    std::collections::BTreeMap<u16, (u8, u8)>,
-) {
+) -> LiftV2LibraryInfo {
     let mut names = std::collections::BTreeMap::new();
     let mut global_iff: Option<Iff> = None;
     let mut semi_iff: Option<Iff> = None;
@@ -2425,20 +2428,35 @@ fn lift_v2_library_info(
     let _ = resolved;
 
     let mut effects = std::collections::BTreeMap::new();
+    let mut private_callers = LibraryPrivateCallers::default();
     if behavioral {
-        if let Some(g) = &global_iff
-            && let Ok(ge) = library_temp_effects_from_iff(&g.bytes, library_arities, &effects, true)
-        {
-            effects.extend(ge);
+        if let Some(g) = &global_iff {
+            if let Ok(ge) = library_temp_effects_from_iff(&g.bytes, library_arities, &effects, true)
+            {
+                effects.extend(ge);
+            }
+            match library_private_callers_from_iff(&g.bytes, true) {
+                Ok(audit) => private_callers.merge(&audit),
+                Err(_) => private_callers.incomplete = true,
+            }
         }
-        if let Some(s) = &semi_iff
-            && let Ok(se) =
+        if let Some(s) = &semi_iff {
+            if let Ok(se) =
                 library_temp_effects_from_iff(&s.bytes, library_arities, &effects, false)
-        {
-            effects.extend(se);
+            {
+                effects.extend(se);
+            }
+            match library_private_callers_from_iff(&s.bytes, false) {
+                Ok(audit) => private_callers.merge(&audit),
+                Err(_) => private_callers.incomplete = true,
+            }
         }
     }
-    (names, effects)
+    LiftV2LibraryInfo {
+        names,
+        temp_effects: effects,
+        private_callers,
+    }
 }
 
 fn cmd_fmt(args: &[OsString]) -> Result<(), CliError> {
@@ -2984,6 +3002,10 @@ fn cmd_verify_equiv(args: &[OsString]) -> Result<(), CliError> {
                             opts.extra_temp_effects.insert(id, (r, w));
                         }
                     }
+                }
+                match library_private_callers_from_iff(bytes, !is_semi) {
+                    Ok(audit) => opts.library_private_callers.merge(&audit),
+                    Err(_) => opts.library_private_callers.incomplete = true,
                 }
             }
             for &id in &ambiguous_ids {

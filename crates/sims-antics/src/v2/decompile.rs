@@ -30,7 +30,7 @@ use crate::v2::fmt::format_v2_source;
 use crate::v2::parser::snake_case_ident;
 use crate::v2::{PackResolverConfig, compile_expanded_v2_object, expand_v2_source_to_objects};
 use crate::verify::{
-    EquivOptions, EquivResult, LiveContext, LiveOptions, apply_operand_pad,
+    EquivOptions, EquivResult, LibraryPrivateCallers, LiveContext, LiveOptions, apply_operand_pad,
     canonicalize_primitive_operands, check_bhav_equivalent_combined, common_callee_temp_effects,
     compute_callee_temp_effects, compute_live_out_temps, main_callback_trees, same_tree_bytes,
 };
@@ -122,6 +122,9 @@ pub struct DecompileV2Options {
     /// Conservative `(may_read_temps, may_write_temps)` bitmasks for trusted global
     /// (`256..=4095`) and semi-global (`8192+`) library trees (behavioral mode only).
     pub library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// (behavioral mode only).
+    pub library_private_callers: LibraryPrivateCallers,
     /// Compile the generated source and check every tree against the original, falling
     /// back to `raw` where needed (default `true`). Without it the output is the most
     /// readable translation, unchecked.
@@ -141,6 +144,7 @@ impl Default for DecompileV2Options {
             library_arities: BTreeMap::new(),
             library_names: BTreeMap::new(),
             library_temp_effects: BTreeMap::new(),
+            library_private_callers: LibraryPrivateCallers::default(),
             validate: true,
             behavioral: false,
         }
@@ -6356,6 +6360,9 @@ struct Model {
     /// Conservative `(may_read, may_write)` temp effects for trusted global and semi-global
     /// library trees (behavioral only).
     library_temp_effects: BTreeMap<u16, (u8, u8)>,
+    /// Audit of external global/semi-global libraries for calls back into private trees
+    /// (behavioral only).
+    library_private_callers: LibraryPrivateCallers,
     /// Private BHAV IDs registered as `Callback::Main` (slot 1) in the original IFF, or
     /// `None` if an `OBJf` failed to parse (behavioral only).
     main_trees: Option<BTreeSet<u16>>,
@@ -6839,6 +6846,7 @@ impl Model {
                     &orig_trees,
                     &lift_arities,
                     &library_temp_effects,
+                    &options.library_private_callers,
                     ctx_original.my_attribute_count,
                 ),
                 compute_callee_temp_effects(&orig_trees, &lift_arities, &library_temp_effects),
@@ -6884,6 +6892,7 @@ impl Model {
             live_out_temps,
             callee_temp_effects,
             library_temp_effects,
+            library_private_callers: options.library_private_callers.clone(),
             main_trees,
         })
     }
@@ -7081,6 +7090,7 @@ impl Model {
                     &recompiled.trees,
                     arities,
                     &self.library_temp_effects,
+                    &self.library_private_callers,
                     recompiled.ctx.my_attribute_count,
                 ),
                 callee_temp_effects: compute_callee_temp_effects(
