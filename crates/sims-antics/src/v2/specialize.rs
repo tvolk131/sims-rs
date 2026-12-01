@@ -533,7 +533,9 @@ pub(super) fn visit_expr(e: &V2Expr, f: &mut dyn FnMut(&V2Expr)) {
         | V2Expr::Str(..)
         | V2Expr::Ident(..)
         | V2Expr::Path(..) => {}
-        V2Expr::Tuple(_, items) => items.iter().for_each(|i| visit_expr(i, f)),
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+            items.iter().for_each(|i| visit_expr(i, f))
+        }
         V2Expr::Field { base, .. } => visit_expr(base, f),
         V2Expr::Index { base, index, .. } => {
             visit_expr(base, f);
@@ -886,7 +888,7 @@ fn subst_expr(e: &mut V2Expr, pairs: &[(String, V2Expr)]) -> Result<()> {
         | V2Expr::Str(..)
         | V2Expr::Ident(..)
         | V2Expr::Path(..) => {}
-        V2Expr::Tuple(_, items) => {
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
             for i in items {
                 subst_expr(i, pairs)?;
             }

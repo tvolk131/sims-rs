@@ -2313,7 +2313,9 @@ pub(super) fn validate_helper_self_usage(fn_decl: &FnDecl, in_object_scope: bool
                 arms.iter()
                     .find_map(|a| find_self_in_expr(&a.value, shadowed))
             }),
-            V2Expr::Tuple(_, items) => items.iter().find_map(|e| find_self_in_expr(e, shadowed)),
+            V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => {
+                items.iter().find_map(|e| find_self_in_expr(e, shadowed))
+            }
             V2Expr::Block { body, .. } => find_self_in_stmts(body, shadowed),
         }
     }

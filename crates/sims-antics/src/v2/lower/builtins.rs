@@ -731,8 +731,9 @@ impl<'a> TreeLowerer<'a> {
             _ => {}
         }
         if fname == "generic_call" {
-            // Generic Sims Call: the routine number is the whole operand.
-            let bound = self.bind_builtin_args(fname, args, &["routine"], &[])?;
+            // Generic Sims Call: the routine number is the whole operand; optional `args: [...]`
+            // stages `temp[0..k]` immediately before the primitive.
+            let bound = self.bind_builtin_args(fname, args, &["routine"], &["args"])?;
             let Some(r) = bound.get("routine") else {
                 return Err(Error::at(
                     span,
@@ -740,6 +741,9 @@ impl<'a> TreeLowerer<'a> {
                 ));
             };
             let routine = self.eval_builtin_int(&r.value, "generic_call routine", 0, 65535)?;
+            if let Some(targs) = bound.get("args") {
+                self.stage_builtin_array_temps(fname, targs)?;
+            }
             return Ok(Some(format!("generic_call({routine})")));
         }
         let Some(spec) = PRIM_BUILTINS.iter().find(|b| b.v2 == fname) else {
@@ -747,7 +751,12 @@ impl<'a> TreeLowerer<'a> {
         };
         // `push_interaction(.., padN: V)` fills an operand byte no argument spells: byte 4
         // (the icon local) when no `icon:` is given and the read flag is clear.
+        // `run_tree_by_name(.., args: [...])` and `manage_inventory(.., owner:, count:, index:,
+        // neighbor:)` stage temp-register inputs immediately before the primitive.
         let padded;
+        let mut temp_arg_list: Option<&CallArg> = None;
+        let mut inv_temp_args: Vec<(&str, &CallArg)> = Vec::new();
+        let filtered_args: Vec<CallArg>;
         let (args, pad) = if fname == "push_interaction" {
             let icon = args.iter().any(|a| a.name.as_deref() == Some("icon"));
             let spelled: &[u8] = if icon {
@@ -757,10 +766,50 @@ impl<'a> TreeLowerer<'a> {
             };
             padded = self.split_pad_args(fname, args, spelled)?;
             (padded.0.as_slice(), padded.1.as_str())
+        } else if fname == "run_tree_by_name" {
+            let mut rest = Vec::with_capacity(args.len());
+            for a in args {
+                if a.name.as_deref() == Some("args") {
+                    if temp_arg_list.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "duplicate 'args:' argument in 'run_tree_by_name()'",
+                        ));
+                    }
+                    temp_arg_list = Some(a);
+                } else {
+                    rest.push(a.clone());
+                }
+            }
+            filtered_args = rest;
+            (filtered_args.as_slice(), "")
+        } else if fname == "manage_inventory" {
+            let mut rest = Vec::with_capacity(args.len());
+            for a in args {
+                match a.name.as_deref() {
+                    Some(k @ ("owner" | "count" | "index" | "neighbor")) => {
+                        if inv_temp_args.iter().any(|(prev, _)| *prev == k) {
+                            return Err(Error::at(
+                                a.span,
+                                format!("duplicate '{k}:' argument in 'manage_inventory()'"),
+                            ));
+                        }
+                        inv_temp_args.push((k, a));
+                    }
+                    _ => rest.push(a.clone()),
+                }
+            }
+            filtered_args = rest;
+            (filtered_args.as_slice(), "")
         } else {
             (args, "")
         };
-        let allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
+        let mut allowed: Vec<&str> = spec.keys.iter().map(|(k, _, _)| *k).collect();
+        if fname == "run_tree_by_name" {
+            allowed.push("args");
+        } else if fname == "manage_inventory" {
+            allowed.extend(["owner", "count", "index", "neighbor"]);
+        }
         let named = self.builtin_named_args(fname, args, &allowed)?;
         let required: &[&str] = match fname {
             "relationship" => &["value"],
@@ -1044,7 +1093,219 @@ impl<'a> TreeLowerer<'a> {
             };
             parts.push(format!("{air_key}: {text}"));
         }
+        if let Some(targs) = temp_arg_list {
+            self.stage_builtin_array_temps(fname, targs)?;
+        }
+        if !inv_temp_args.is_empty() {
+            let op = match named.get("op") {
+                Some(a) => self.eval_builtin_int(&a.value, "manage_inventory op", 0, 255)?,
+                None => 0,
+            };
+            let flags = match named.get("flags") {
+                Some(a) => self.eval_builtin_int(&a.value, "manage_inventory flags", 0, 65535)?,
+                None => 0,
+            };
+            let mut pairs: Vec<(usize, &V2Expr, Span)> = Vec::with_capacity(inv_temp_args.len());
+            for &(key, arg) in &inv_temp_args {
+                let dst: usize = match key {
+                    "owner" => {
+                        if flags & 0x2000 == 0 {
+                            return Err(Error::at(
+                                arg.span,
+                                "manage_inventory(owner:) requires flags bit 0x2000 (OWNER_IN_TEMP_4)",
+                            ));
+                        }
+                        4
+                    }
+                    "count" => {
+                        if op > 2 || flags & 0x0002 == 0 {
+                            return Err(Error::at(
+                                arg.span,
+                                "manage_inventory(count:) requires op 0..=2 and flags bit 0x0002 (COUNT_IN_TEMP)",
+                            ));
+                        }
+                        usize::try_from((flags >> 2) & 3).unwrap_or(0)
+                    }
+                    "index" => {
+                        if op != 2 && op != 4 {
+                            return Err(Error::at(
+                                arg.span,
+                                "manage_inventory(index:) is only read by op 2 (remove at index) and op 4 (next token)",
+                            ));
+                        }
+                        usize::try_from((flags >> 8) & 3).unwrap_or(0)
+                    }
+                    "neighbor" => {
+                        if op != 5 && op != 6 {
+                            return Err(Error::at(
+                                arg.span,
+                                "manage_inventory(neighbor:) is only read by op 5 and op 6",
+                            ));
+                        }
+                        0
+                    }
+                    _ => unreachable!(),
+                };
+                if pairs.iter().any(|(prev, _, _)| *prev == dst) {
+                    return Err(Error::at(
+                        arg.span,
+                        format!(
+                            "manage_inventory({key}:) writes temp[{dst}], which is already targeted by another argument"
+                        ),
+                    ));
+                }
+                pairs.push((dst, &arg.value, arg.span));
+            }
+            self.stage_builtin_temp_pairs(fname, &pairs)?;
+        }
         Ok(Some(format!("{}({}){pad}", spec.air, parts.join(", "))))
+    }
+
+    fn stage_builtin_array_temps(&mut self, fname: &str, arg: &CallArg) -> Result<()> {
+        let V2Expr::Array(_, elems) = &arg.value else {
+            return Err(Error::at(
+                arg.span,
+                format!("{fname}(args:) expects a bracketed list '[e0, e1, ...]'"),
+            ));
+        };
+        if elems.is_empty() || elems.len() > 8 {
+            return Err(Error::at(
+                arg.span,
+                format!(
+                    "{fname}(args:) expects 1 to 8 arguments (temp[0]..temp[7]), found {}",
+                    elems.len()
+                ),
+            ));
+        }
+        let pairs: Vec<(usize, &V2Expr, Span)> = elems
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (i, e, e.span()))
+            .collect();
+        self.stage_builtin_temp_pairs(fname, &pairs)
+    }
+
+    fn stage_builtin_temp_pairs(
+        &mut self,
+        fname: &str,
+        pairs: &[(usize, &V2Expr, Span)],
+    ) -> Result<()> {
+        // Single-temp builtin arg: stage arithmetic chains, `if`, and `match` directly into
+        // `temp[dst]` with zero scratch locals when layout is not observable (`!copy_staging()`).
+        if !self.copy_staging()
+            && let &[(dst, expr, espan)] = pairs
+        {
+            let dst_air = format!("temp[{dst}]");
+            let staged_ty = if self.can_stage_arith_in_place(expr)
+                && self
+                    .try_const_i16_air_operand(expr)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                Some(self.lower_arith_into_dest(expr, &dst_air, false)?)
+            } else if let V2Expr::If {
+                span: ispan,
+                cond,
+                then_value,
+                else_value,
+            } = expr
+            {
+                Some(
+                    self.lower_if_expr(
+                        *ispan,
+                        cond,
+                        then_value,
+                        else_value,
+                        Some(&dst_air),
+                        false,
+                    )?
+                    .1,
+                )
+            } else if let V2Expr::Match {
+                span: mspan,
+                scrutinee,
+                arms,
+            } = expr
+            {
+                Some(
+                    self.lower_match_expr(*mspan, scrutinee, arms, Some(&dst_air), false)?
+                        .1,
+                )
+            } else {
+                None
+            };
+            if let Some(ty) = staged_ty {
+                if !i16_like(&ty) && !ty.is_object_handle() {
+                    return Err(Error::at(
+                        espan,
+                        format!(
+                            "{fname}() temp[{dst}] argument must be an i16 or object handle, found '{}'",
+                            self.env.display_value_type(&ty)
+                        ),
+                    ));
+                }
+                self.staged_in_place = true;
+                return Ok(());
+            }
+        }
+        let in_place =
+            !self.copy_staging() && pairs.iter().all(|(_, e, _)| self.stages_in_place(e));
+        let mut moves: Vec<(usize, String)> = Vec::with_capacity(pairs.len());
+        let expr_mentions_temp = |e: &V2Expr| -> bool {
+            fn walk(e: &V2Expr) -> bool {
+                match e {
+                    V2Expr::Ident(_, n) => n == "temp",
+                    V2Expr::Field { base, .. } => walk(base),
+                    V2Expr::Index { base, index, .. } => walk(base) || walk(index),
+                    V2Expr::Unary { inner, .. }
+                    | V2Expr::Deref { inner, .. }
+                    | V2Expr::MutRef { inner, .. }
+                    | V2Expr::Try { inner, .. } => walk(inner),
+                    V2Expr::Binary { lhs, rhs, .. } => walk(lhs) || walk(rhs),
+                    V2Expr::Tuple(_, xs) | V2Expr::Array(_, xs) => xs.iter().any(walk),
+                    _ => false,
+                }
+            }
+            walk(e)
+        };
+        for (k, &(dst, expr, espan)) in pairs.iter().enumerate() {
+            let (air, ty) = self.lower_value_expr(expr)?;
+            if !i16_like(&ty) && !ty.is_object_handle() {
+                return Err(Error::at(
+                    espan,
+                    format!(
+                        "{fname}() temp[{dst}] argument must be an i16 or object handle, found '{}'",
+                        self.env.display_value_type(&ty)
+                    ),
+                ));
+            }
+            let const_i16_op = self.try_const_i16_air_operand(expr).ok().flatten();
+            let is_local_bcon = air.starts_with("bcon[") && const_i16_op.is_some();
+            let is_const = air.parse::<i16>().is_ok() || (!is_local_bcon && const_i16_op.is_some());
+            let later_impure = pairs[k + 1..]
+                .iter()
+                .any(|(_, next, _)| !self.is_pure_single_operand(next));
+            let later_may_emit = later_impure
+                || pairs[k + 1..].iter().any(|(_, next, _)| {
+                    (!in_place && expr_mentions_temp(next)) || self.expr_may_fault_read(next)
+                });
+            let may_fault = (air.starts_with("bcon[") && !is_local_bcon)
+                || (self.expr_may_fault_read(expr) && later_may_emit);
+            let read_at_store = in_place && bare_temp(&air).is_some();
+            let staged = if !is_const
+                && ((reads_temps(&air) && !read_at_store) || later_impure || may_fault)
+            {
+                let snap = self.fresh("arg");
+                self.emit_let(&snap, &air);
+                snap
+            } else {
+                air
+            };
+            moves.push((dst, staged));
+        }
+        self.emit_temp_moves(moves, in_place);
+        Ok(())
     }
 
     /// `x.is_type(GUID)` on an object handle: `test_object_type(guid, object: x)`.

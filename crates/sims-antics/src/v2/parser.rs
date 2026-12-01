@@ -5659,7 +5659,15 @@ impl Parser {
                 match self.expect_ident("argument name") {
                     Ok((n, _)) => {
                         self.bump(); // ':'
-                        self.parse_expr().map(|v| (Some(n), v))
+                        if n == "args" && self.peek().kind == TokenKind::LBracket {
+                            let bspan = self.bump().span;
+                            self.enter_nesting(bspan)?;
+                            let arr = self.parse_array_expr(bspan);
+                            self.leave_nesting();
+                            arr.map(|v| (Some(n), v))
+                        } else {
+                            self.parse_expr().map(|v| (Some(n), v))
+                        }
                     }
                     Err(e) => Err(e),
                 }
@@ -5760,6 +5768,18 @@ impl Parser {
             self.expect(&TokenKind::RParen, "')'")?;
             Ok(first)
         }
+    }
+
+    fn parse_array_expr(&mut self, span: Span) -> Result<V2Expr> {
+        let mut elems = Vec::new();
+        while !self.eat(&TokenKind::RBracket) {
+            elems.push(self.parse_expr()?);
+            if !self.eat(&TokenKind::Comma) {
+                self.expect(&TokenKind::RBracket, "']'")?;
+                break;
+            }
+        }
+        Ok(V2Expr::Array(span, elems))
     }
 }
 

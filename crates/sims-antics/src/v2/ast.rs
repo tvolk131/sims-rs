@@ -977,6 +977,8 @@ pub enum V2Expr {
     Path(Span, Vec<String>),
     /// Parenthesized tuple like `("Order Groceries", "Chat", "Info")`.
     Tuple(Span, Vec<V2Expr>),
+    /// Bracketed list like `[a, b, c]` (used in `args: [...]` on temp-taking builtins).
+    Array(Span, Vec<V2Expr>),
     Field {
         span: Span,
         base: Box<V2Expr>,
@@ -1056,6 +1058,7 @@ impl V2Expr {
             | Self::Ident(s, _)
             | Self::Path(s, _)
             | Self::Tuple(s, _)
+            | Self::Array(s, _)
             | Self::Field { span: s, .. }
             | Self::Index { span: s, .. }
             | Self::Deref { span: s, .. }

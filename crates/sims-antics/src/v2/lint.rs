@@ -1587,7 +1587,7 @@ fn args_exprs(args: &[CallArg]) -> impl Iterator<Item = &V2Expr> {
 
 fn subexprs(e: &V2Expr) -> Vec<&V2Expr> {
     match e {
-        V2Expr::Tuple(_, items) => items.iter().collect(),
+        V2Expr::Tuple(_, items) | V2Expr::Array(_, items) => items.iter().collect(),
         V2Expr::Field { base, .. } => vec![base],
         V2Expr::Index { base, index, .. } => vec![base, index],
         V2Expr::Deref { inner, .. }
@@ -1722,6 +1722,13 @@ fn print_expr(e: &V2Expr) -> Option<String> {
         V2Expr::Str(_, s) => v2_string(s)?,
         V2Expr::Ident(_, n) => n.clone(),
         V2Expr::Path(_, segs) => segs.join("::"),
+        V2Expr::Array(_, items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(print_expr(item)?);
+            }
+            format!("[{}]", out.join(", "))
+        }
         V2Expr::Field { base, field, .. } => format!("{}.{field}", child(base)?),
         V2Expr::Index { base, index, .. } => format!("{}[{}]", child(base)?, print_expr(index)?),
         V2Expr::Deref { inner, .. } => format!("*{}", child(inner)?),

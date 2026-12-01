@@ -7194,9 +7194,12 @@ object "Sparse Holes" {
         !air.contains("my.attr[0] := 0;"),
         "explicit uninitialized slot untouched:\n{air}"
     );
-    // Temp-bound params are snapshotted at entry; positional params read `param[i]`.
+    // Read-only temp-bound params alias their temp in place (0 locals); positional params read
+    // `param[i]`.
     assert!(
-        air.contains("tree 4098 \"Sum\" (args: 1) {\n    let __p_y_0 = temp[5];"),
+        air.contains(
+            "tree 4098 \"Sum\" (args: 1) {\n    temp[0] := param[0];\n    temp[0] += temp[5];"
+        ),
         "{air}"
     );
     // Mixed signature with a non-constant positional arg: positional -> temp[0], bound -> temp[5].
