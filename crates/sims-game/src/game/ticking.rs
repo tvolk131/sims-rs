@@ -120,10 +120,48 @@ impl Game {
         self.coop.request_focus_pause(paused);
     }
 
+    fn trim_pre_pause_audio(&mut self) {
+        let sound_count = self
+            .pre_pause_audio
+            .iter()
+            .filter(|item| matches!(item, PrePauseAudio::Sound(_)))
+            .count();
+        let mut drop_sounds = sound_count.saturating_sub(SOUNDS_KEPT);
+        if drop_sounds == 0 {
+            let has_adjacent_pause = self
+                .pre_pause_audio
+                .iter()
+                .zip(self.pre_pause_audio.iter().skip(1))
+                .any(|(a, b)| {
+                    matches!(a, PrePauseAudio::Pause(_)) && matches!(b, PrePauseAudio::Pause(_))
+                });
+            if !has_adjacent_pause {
+                return;
+            }
+        }
+        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(SOUNDS_KEPT + 8));
+        for item in self.pre_pause_audio.drain(..) {
+            match item {
+                PrePauseAudio::Sound(_) if drop_sounds > 0 => {
+                    drop_sounds -= 1;
+                }
+                PrePauseAudio::Pause(paused) => {
+                    if matches!(trimmed.back(), Some(PrePauseAudio::Pause(_))) {
+                        trimmed.pop_back();
+                    }
+                    trimmed.push_back(PrePauseAudio::Pause(paused));
+                }
+                sound => trimmed.push_back(sound),
+            }
+        }
+        self.pre_pause_audio = trimmed;
+    }
+
     fn flush_sounds_to_pre_pause(&mut self) {
         if !self.sounds.is_empty() {
-            let drained = self.sounds.drain(..).map(PrePauseAudio::Sound).collect();
-            keep(&mut self.pre_pause_audio, drained, SOUNDS_KEPT);
+            self.pre_pause_audio
+                .extend(self.sounds.drain(..).map(PrePauseAudio::Sound));
+            self.trim_pre_pause_audio();
         }
     }
 
@@ -145,11 +183,10 @@ impl Game {
     pub(super) fn record_coop_audio_pause_transition(&mut self, paused: bool) {
         self.flush_sounds_to_pre_pause();
         self.pending_audio_pause = false;
-        keep(
-            &mut self.pre_pause_audio,
-            vec![PrePauseAudio::Pause(paused)],
-            SOUNDS_KEPT,
-        );
+        if matches!(self.pre_pause_audio.back(), Some(PrePauseAudio::Pause(_))) {
+            self.pre_pause_audio.pop_back();
+        }
+        self.pre_pause_audio.push_back(PrePauseAudio::Pause(paused));
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)

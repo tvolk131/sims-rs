@@ -653,7 +653,7 @@ impl Drop for PendingIrohStart {
 enum LocalPauseKind {
     ManualPause,
     ManualUnpause,
-    FocusAcquire,
+    FocusAcquire { failover_epoch: Option<Epoch> },
     FocusRelease(u64),
 }
 
@@ -668,8 +668,11 @@ enum FocusPauseGoal {
     /// No staged focus-driven pause/release action pending.
     #[default]
     Idle,
-    /// Blur occurred while unpaused: acquire a focus pause once.
-    WantAcquire,
+    /// Blur occurred while unpaused: acquire a focus pause once. When
+    /// `failover_epoch` is `Some(epoch)`, this goal originated from pre-failover
+    /// state and must be cancelled if the new host has already recorded any
+    /// explicit pause/resume in `>= epoch`.
+    WantAcquire { failover_epoch: Option<Epoch> },
     /// Refocus occurred while a focus pause was owned or acquiring: keep
     /// releasing our committed focus pause generation until it clears.
     WantRelease,
@@ -799,7 +802,9 @@ impl ActiveCoop {
                 if applied_focus_acquire.is_none_or(|applied| applied < seq)
                     && self.node.session().time.explicit_pause_epoch < failover_epoch
                 {
-                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                    self.focus_goal = FocusPauseGoal::WantAcquire {
+                        failover_epoch: Some(failover_epoch),
+                    };
                 }
             }
             FocusRollbackRecovery::ReacquireIfRolledBackBefore {
@@ -808,7 +813,9 @@ impl ActiveCoop {
             } => {
                 let t = &self.node.session().time;
                 if t.explicit_pause_gen < prev_gen && t.explicit_pause_epoch < failover_epoch {
-                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                    self.focus_goal = FocusPauseGoal::WantAcquire {
+                        failover_epoch: Some(failover_epoch),
+                    };
                 }
             }
             FocusRollbackRecovery::ReleaseIfOwned => {
@@ -830,6 +837,9 @@ impl ActiveCoop {
         // directly against the local authoritative session rather than dropping it.
         let owned_gen = self.committed_owned_focus_gen();
         if self.focus_goal != FocusPauseGoal::Idle {
+            if let FocusPauseGoal::WantAcquire { failover_epoch } = &mut self.focus_goal {
+                failover_epoch.get_or_insert(self.node.session().epoch);
+            }
             self.focus_rollback_recovery = None;
         } else if let Some(last) = self.pending_local_pauses.back() {
             match last.kind {
@@ -853,18 +863,21 @@ impl ActiveCoop {
                         self.focus_rollback_recovery = None;
                     }
                 }
-                LocalPauseKind::FocusAcquire => {
+                LocalPauseKind::FocusAcquire { failover_epoch } => {
+                    let epoch = failover_epoch.unwrap_or(self.node.session().epoch);
                     if self.node.is_syncing()
                         && let Some(seq) = last.seq
                     {
                         self.focus_rollback_recovery =
                             Some(FocusRollbackRecovery::ReacquireIfSeqNotApplied {
                                 seq,
-                                failover_epoch: self.node.session().epoch,
+                                failover_epoch: epoch,
                             });
                     } else {
                         self.focus_rollback_recovery = None;
-                        self.focus_goal = FocusPauseGoal::WantAcquire;
+                        self.focus_goal = FocusPauseGoal::WantAcquire {
+                            failover_epoch: Some(epoch),
+                        };
                     }
                 }
                 _ => {
@@ -910,10 +923,10 @@ impl ActiveCoop {
             // `> seq` was stamped, yet the focus command itself was dropped at
             // host ingress before its `CommandDropped` arrived: restage it.
             match last.kind {
-                LocalPauseKind::FocusAcquire
+                LocalPauseKind::FocusAcquire { failover_epoch }
                     if focus_acquire_cutoff.is_none_or(|applied| applied < seq) =>
                 {
-                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                    self.focus_goal = FocusPauseGoal::WantAcquire { failover_epoch };
                 }
                 LocalPauseKind::FocusRelease(expected_gen)
                     if self.committed_owned_focus_gen() == Some(expected_gen) =>
@@ -1070,7 +1083,7 @@ impl CoopController {
             return false;
         };
         match active.focus_goal {
-            FocusPauseGoal::WantAcquire => true,
+            FocusPauseGoal::WantAcquire { .. } => true,
             FocusPauseGoal::WantRelease => false,
             FocusPauseGoal::Idle => Self::in_flight_explicit_pause(active),
         }
@@ -1081,7 +1094,7 @@ impl CoopController {
         let mut owned_gen = active.committed_owned_focus_gen();
         for entry in &active.pending_local_pauses {
             match entry.kind {
-                LocalPauseKind::ManualPause | LocalPauseKind::FocusAcquire => {
+                LocalPauseKind::ManualPause | LocalPauseKind::FocusAcquire { .. } => {
                     paused = true;
                     owned_gen = None;
                 }
@@ -1109,7 +1122,7 @@ impl CoopController {
         let mut pending_focus_acquire = false;
         for entry in &active.pending_local_pauses {
             match entry.kind {
-                LocalPauseKind::FocusAcquire => {
+                LocalPauseKind::FocusAcquire { .. } => {
                     // Track an in-flight `AcquireFocusPause` even while the
                     // local view still sees `host_speed_lock`: the host may
                     // unlock before executing it, so a refocus before commit
@@ -1178,7 +1191,9 @@ impl CoopController {
             // `session` state is not yet authoritative: record the latest focus
             // intent verbatim and evaluate it once ready / post-snapshot.
             active.focus_goal = if paused {
-                FocusPauseGoal::WantAcquire
+                FocusPauseGoal::WantAcquire {
+                    failover_epoch: None,
+                }
             } else {
                 FocusPauseGoal::WantRelease
             };
@@ -1194,15 +1209,17 @@ impl CoopController {
                 }
             }
             let expected_explicit = match active.focus_goal {
-                FocusPauseGoal::WantAcquire => true,
+                FocusPauseGoal::WantAcquire { .. } => true,
                 FocusPauseGoal::WantRelease => false,
                 FocusPauseGoal::Idle => Self::in_flight_explicit_pause(active),
             };
             if !expected_explicit && !Self::active_has_non_explicit_pause(active) {
-                active.focus_goal = FocusPauseGoal::WantAcquire;
+                active.focus_goal = FocusPauseGoal::WantAcquire {
+                    failover_epoch: None,
+                };
             }
         } else {
-            if active.focus_goal == FocusPauseGoal::WantAcquire {
+            if matches!(active.focus_goal, FocusPauseGoal::WantAcquire { .. }) {
                 // Cancel an unstamped blur pause before it ever hits the wire,
                 // then still fall through to check whether we already own or
                 // have an in-flight blur pause that needs releasing.
@@ -1226,14 +1243,20 @@ impl CoopController {
         }
         match active.focus_goal {
             FocusPauseGoal::Idle => None,
-            FocusPauseGoal::WantAcquire => {
+            FocusPauseGoal::WantAcquire { failover_epoch } => {
                 if Self::in_flight_explicit_pause(active)
                     || Self::active_has_non_explicit_pause(active)
+                    || failover_epoch.is_some_and(|epoch| {
+                        active.node.session().time.explicit_pause_epoch >= epoch
+                    })
                 {
                     active.focus_goal = FocusPauseGoal::Idle;
                     None
                 } else {
-                    Some((Command::AcquireFocusPause, LocalPauseKind::FocusAcquire))
+                    Some((
+                        Command::AcquireFocusPause,
+                        LocalPauseKind::FocusAcquire { failover_epoch },
+                    ))
                 }
             }
             FocusPauseGoal::WantRelease => {
@@ -1602,7 +1625,9 @@ impl CoopController {
         let pause_kind = match command {
             Command::SetPaused { paused: true } => Some(LocalPauseKind::ManualPause),
             Command::SetPaused { paused: false } => Some(LocalPauseKind::ManualUnpause),
-            Command::AcquireFocusPause => Some(LocalPauseKind::FocusAcquire),
+            Command::AcquireFocusPause => Some(LocalPauseKind::FocusAcquire {
+                failover_epoch: None,
+            }),
             Command::ReleaseFocusPause { expected_gen } => {
                 Some(LocalPauseKind::FocusRelease(expected_gen))
             }
@@ -1627,7 +1652,7 @@ impl CoopController {
                         active.wait_batch_before_focus_retry = false;
                     }
                     LocalPauseKind::ManualUnpause => {
-                        if active.focus_goal == FocusPauseGoal::WantAcquire {
+                        if matches!(active.focus_goal, FocusPauseGoal::WantAcquire { .. }) {
                             active.focus_goal = FocusPauseGoal::Idle;
                         }
                         if matches!(
@@ -1641,7 +1666,7 @@ impl CoopController {
                         }
                         active.wait_batch_before_focus_retry = false;
                     }
-                    LocalPauseKind::FocusAcquire | LocalPauseKind::FocusRelease(_) => {}
+                    LocalPauseKind::FocusAcquire { .. } | LocalPauseKind::FocusRelease(_) => {}
                 }
             }
             active
@@ -2081,13 +2106,14 @@ impl CoopController {
                                         active.wait_batch_before_focus_retry = owned_gen.is_some();
                                     }
                                 }
-                                LocalPauseKind::FocusAcquire => {
+                                LocalPauseKind::FocusAcquire { failover_epoch } => {
                                     // Preserve blur pause intent when host dropped
                                     // our acquire (e.g. peer entered Syncing on
                                     // host or ingress was full) and no newer local
                                     // pause intent superseded it: retry after the
                                     // next applied batch or snapshot restore.
-                                    active.focus_goal = FocusPauseGoal::WantAcquire;
+                                    active.focus_goal =
+                                        FocusPauseGoal::WantAcquire { failover_epoch };
                                     active.wait_batch_before_focus_retry = true;
                                 }
                                 _ => {}
@@ -2440,10 +2466,11 @@ impl CoopController {
                         .pending_local_pauses
                         .iter()
                         .position(|pending| matches!(pending.kind, LocalPauseKind::ManualUnpause)),
-                    Command::AcquireFocusPause => active
-                        .pending_local_pauses
-                        .iter()
-                        .position(|pending| matches!(pending.kind, LocalPauseKind::FocusAcquire)),
+                    Command::AcquireFocusPause => {
+                        active.pending_local_pauses.iter().position(|pending| {
+                            matches!(pending.kind, LocalPauseKind::FocusAcquire { .. })
+                        })
+                    }
                     Command::ReleaseFocusPause { expected_gen } => {
                         active.pending_local_pauses.iter().position(|pending| {
                             pending.kind == LocalPauseKind::FocusRelease(expected_gen)

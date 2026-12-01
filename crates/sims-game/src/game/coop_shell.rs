@@ -152,6 +152,7 @@ impl Game {
     pub fn try_complete_pending_coop_restage(
         &mut self,
     ) -> Result<(), crate::coop::RestageAttemptError> {
+        let audio_paused_before = self.audio_paused();
         let (res, detached_lot) = self
             .coop
             .try_complete_pending_restage_tracking_detach(&mut self.lot);
@@ -165,7 +166,7 @@ impl Game {
             }
         };
         self.coop_remote_world = true;
-        self.sync_after_coop_snapshot_restore();
+        self.sync_after_coop_snapshot_restore(audio_paused_before);
         self.note = Some(note);
         Ok(())
     }
@@ -174,6 +175,7 @@ impl Game {
     /// `Game`, verifying the snapshot transactionally BEFORE sending the
     /// completion ACK to the host.
     pub fn complete_pending_coop_restage(&mut self) -> Result<(), String> {
+        let audio_paused_before = self.audio_paused();
         let (res, detached_lot) = self
             .coop
             .complete_pending_restage_tracking_detach(&mut self.lot);
@@ -187,7 +189,7 @@ impl Game {
             }
         };
         self.coop_remote_world = true;
-        self.sync_after_coop_snapshot_restore();
+        self.sync_after_coop_snapshot_restore(audio_paused_before);
         self.note = Some(note);
         Ok(())
     }
@@ -421,7 +423,7 @@ impl Game {
         // An `iroh` host that finished starting ran its prime tick here.
         self.apply_coop_prime_report(audio_paused_before);
         if out.snapshot_restored {
-            self.sync_after_coop_snapshot_restore();
+            self.sync_after_coop_snapshot_restore(audio_paused_before);
         }
         if out.detached_lot {
             self.sync_hud_mode_after_coop_disconnect();
@@ -972,7 +974,7 @@ impl Game {
         }
     }
 
-    pub(super) fn sync_after_coop_snapshot_restore(&mut self) {
+    pub(super) fn sync_after_coop_snapshot_restore(&mut self, audio_paused_before: bool) {
         let _ = self.close_budget();
         self.forget_event_icon();
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
@@ -1026,7 +1028,9 @@ impl Game {
         if let Ok(shape) = sims_render::Lot::from_world(self.lot.world()) {
             self.lot_shape = shape.with_floor_rotation(self.lot.floor_rotation());
         }
-        if self.audio_paused() && !self.sounds.is_empty() {
+        if audio_paused_before && !self.audio_paused() {
+            self.record_coop_audio_pause_transition(false);
+        } else if self.audio_paused() && (!audio_paused_before || !self.sounds.is_empty()) {
             self.mark_audio_pause_boundary();
         }
         self.clear_lot_cache();
