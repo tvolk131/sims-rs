@@ -1191,7 +1191,7 @@ fn coop_refuses_a_peer_pick_on_an_object_parked_off_the_lot() {
 #[test]
 fn live_pip_is_a_single_player_input_and_on_in_coop() {
     // Special Effect reads the Options panel's live picture-in-picture box
-    // (options +4, 0x4cfe18, at 0x44ab49). Turned off, the Goth day's
+    // (options +4, 0x4cfe18, at 0x44ab49). Turned off, the reference day's
     // effects without flag 8 (tick 2747, flags 0x43) are not shown, so
     // their scripts wait a turn less. A co-op lot runs with it on whatever
     // it is given, so every player's lot stays the same.
@@ -1200,7 +1200,7 @@ fn live_pip_is_a_single_player_input_and_on_in_coop() {
     };
     const TICKS: usize = 2760;
     let single = |live_pip: bool| {
-        // The answers are the Goth day's first two dialogs'.
+        // The answers are the reference day's first two dialogs'.
         let mut lot = Lot::load(&root, &house, &[3, 3], Frames::default()).expect("load");
         lot.set_live_pip(live_pip);
         let mut effects = 0;
@@ -1218,7 +1218,7 @@ fn live_pip_is_a_single_player_input_and_on_in_coop() {
     let (off, off_effects) = single(false);
     assert!(
         on_effects > 0,
-        "the Goth day shows an effect by tick {TICKS}"
+        "the reference day shows an effect by tick {TICKS}"
     );
     assert!(off_effects < on_effects, "{off_effects} vs {on_effects}");
     assert_ne!(on, off, "the input changes the single-player lot");
