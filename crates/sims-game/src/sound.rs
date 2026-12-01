@@ -432,6 +432,11 @@ pub struct Feed {
     /// Whether the most recent focus loss auto-paused the lot (true when
     /// `Sim In Background` was off at blur time, `[0x6c9fa1] == 1`).
     paused_for_blur: bool,
+    /// Whether [`Self::reset_for_lot`] cleared lot-scoped state and the next
+    /// [`Self::update`] must explicitly re-sync both the HIT player's pause bit
+    /// (which `StopAll` preserves) and the streaming mixer's pause state (which
+    /// `StopAll` clears).
+    needs_pause_sync: bool,
     /// The last `[fx, music, vox]` volume steps (`0..=10`) sent to the mixer
     /// (matching `Player::new`'s `[10, 10, 10]` startup defaults).
     volumes: [u8; 3],
@@ -457,6 +462,7 @@ impl Default for Feed {
             focused: true,
             saved_paused: false,
             paused_for_blur: false,
+            needs_pause_sync: false,
             volumes: [sims_ui::options::VOLUME_MAX; 3],
             music_mode: None,
             ambience_zone: None,
@@ -580,6 +586,7 @@ impl Feed {
         self.pause_dirty = false;
         self.saved_paused = false;
         self.paused_for_blur = false;
+        self.needs_pause_sync = true;
         self.music_mode = None;
         self.ambience_zone = None;
         self.zoom = None;
@@ -701,7 +708,11 @@ impl Feed {
             // the latest requested pause state, reconciled against the latest
             // committed effective pause state.
             let current_audio_paused = game.audio_paused();
-            if game.take_pending_audio_pause() || current_audio_paused != self.observed_game_paused
+            let needs_pause_sync = std::mem::replace(&mut self.needs_pause_sync, false);
+            let pending_audio_pause = game.take_pending_audio_pause();
+            if needs_pause_sync
+                || pending_audio_pause
+                || current_audio_paused != self.observed_game_paused
             {
                 self.observed_game_paused = current_audio_paused;
                 self.requested_paused = current_audio_paused;
@@ -807,7 +818,7 @@ impl Feed {
         // boundary is still waiting for the next `Feed::update`, so blur never
         // delivers post-transition sounds (e.g. after entering Options) ahead
         // of the deferred `Pause` that must precede them.
-        if !game.has_pending_audio_pause() && !self.pause_dirty {
+        if !game.has_pending_audio_pause() && !self.pause_dirty && !self.needs_pause_sync {
             let sounds = game.take_sounds();
             if !sounds.is_empty() {
                 send(Input::Events(sounds.into_iter().map(event).collect()));
@@ -863,6 +874,7 @@ impl Feed {
                     self.observed_game_paused = paused;
                     self.requested_paused = paused;
                     self.pause_dirty = false;
+                    self.needs_pause_sync = false;
                 }
             }
         }
@@ -874,6 +886,7 @@ impl Feed {
     pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
         let audio_paused = game.audio_paused();
         self.pause_dirty
+            || self.needs_pause_sync
             || game.has_pending_audio_pause()
             || game.has_pre_pause_audio_transition()
             || audio_paused != self.observed_game_paused
@@ -915,7 +928,9 @@ impl Feed {
         // unpause committing before `update` emits `Unpause` rather than a
         // stale pre-commit `Pause`).
         let audio_paused = game.audio_paused();
-        if game.take_pending_audio_pause() || audio_paused != self.observed_game_paused {
+        let needs_pause_sync = std::mem::replace(&mut self.needs_pause_sync, false);
+        let pending_audio_pause = game.take_pending_audio_pause();
+        if needs_pause_sync || pending_audio_pause || audio_paused != self.observed_game_paused {
             self.observed_game_paused = audio_paused;
             self.requested_paused = audio_paused;
             self.pause_dirty = true;

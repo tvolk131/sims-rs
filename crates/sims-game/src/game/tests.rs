@@ -12703,4 +12703,191 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             "closing shell_modal must allow advance_while to replay the answered dialog in {test_mode:?}"
         );
     }
+
+    // 9. A co-op disconnect delivered during `advance_while` must honor
+    //    `keep_going(0)` when an answered blocking dialog is queued, and
+    //    return `(1, false)` (not `(0, false)`) when replay runs.
+    for decline_first in [true, false] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let phone = *host
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone")
+            .0;
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(237 + u64::from(decline_first));
+        let host_tx = mesh.add_node("mem://r30-c9-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r30-c9-peer");
+        let manifest = ManifestDigest([0xD1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host tick");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer tick");
+            if host.asking().is_some() && peer.asking().is_some() {
+                break;
+            }
+        }
+        assert!(
+            host.asking().is_some() && peer.asking().is_some(),
+            "blocking dialog must open on both host and peer"
+        );
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        for _ in 0..8 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host commit");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer commit");
+            if peer.lot.has_answered_dialog() {
+                break;
+            }
+        }
+        assert!(peer.lot.has_answered_dialog());
+
+        // Host sends terminal `SessionClosed`; deliver it to peer and let
+        // peer's `advance_while` detach the lot.
+        host.coop.send_session_closed_for_test();
+        let _ = mesh.step_n(12);
+        if decline_first {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| false);
+            assert!(!peer.coop_active());
+            assert_eq!(
+                (ran, capped),
+                (0, true),
+                "disconnect during advance_while must honor keep_going(0)"
+            );
+            assert!(
+                peer.lot.has_answered_dialog(),
+                "declining keep_going(0) on disconnect must keep replay queued"
+            );
+            let (ran2, capped2) = peer.advance_while(116_000, 16_000, |_| true);
+            assert_eq!((ran2, capped2), (1, false));
+            assert!(!peer.lot.has_answered_dialog());
+        } else {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| true);
+            assert!(!peer.coop_active());
+            assert_eq!(
+                (ran, capped),
+                (1, false),
+                "disconnect replay inside advance_while must report ran=1"
+            );
+            assert!(!peer.lot.has_answered_dialog());
+        }
+        host.leave_coop();
+    }
+
+    // 10. `Feed::reset_for_lot()` must explicitly re-sync mixer pause state on
+    //     the first `Feed::update` of the replacement lot — emitting `Unpause`
+    //     when transitioning from a paused lot to a running lot (since
+    //     `StopAll` preserves the HIT player's pause bit) and `Pause` when
+    //     transitioning to a paused lot (since `StopAll` clears streaming
+    //     `paused_by_game`).
+    {
+        let mut paused_lot = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g1");
+        let mut running_lot =
+            Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g2");
+        let mut paused_lot2 =
+            Game::open_open_pack(&pack, &[], true, Frames::default()).expect("g3");
+        for g in [&mut paused_lot, &mut running_lot, &mut paused_lot2] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        paused_lot.set_paused(true);
+        paused_lot2.set_paused(true);
+
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut paused_lot, |_| {});
+
+        // Paused lot -> reset_for_lot -> running replacement lot must emit Unpause.
+        feed.reset_for_lot();
+        assert!(feed.has_pending_pause(&running_lot));
+        let mut running_events = Vec::new();
+        feed.update(&mut running_lot, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                running_events.extend(batch);
+            }
+        });
+        assert!(
+            running_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+            "reset_for_lot into a running lot must emit SoundEvent::Unpause: {running_events:?}"
+        );
+        assert!(!feed.has_pending_pause(&running_lot));
+
+        // Reset into a paused replacement lot must emit Pause.
+        feed.reset_for_lot();
+        assert!(feed.has_pending_pause(&paused_lot2));
+        let mut paused_events = Vec::new();
+        feed.update(&mut paused_lot2, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                paused_events.extend(batch);
+            }
+        });
+        assert!(
+            paused_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "reset_for_lot into a paused lot must emit SoundEvent::Pause: {paused_events:?}"
+        );
+        assert!(!feed.has_pending_pause(&paused_lot2));
+    }
 }

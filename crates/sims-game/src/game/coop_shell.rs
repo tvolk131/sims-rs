@@ -405,6 +405,10 @@ impl Game {
 
     /// Polls pending async co-op startup and network/snapshot events.
     pub fn coop_poll(&mut self) -> CoopPollOutput {
+        self.coop_poll_with_replay(true)
+    }
+
+    fn coop_poll_with_replay(&mut self, allow_disconnect_replay: bool) -> CoopPollOutput {
         // Ensure no lingering VM Buy/Build cursors (e.g. Wall Cursor) survive
         // into the moment async startup finishes and attaches co-op to `Lot`.
         if self.coop.is_starting() && (self.wall_cursor.is_some() || self.buy_cursor.is_some()) {
@@ -426,7 +430,7 @@ impl Game {
             self.sync_after_coop_snapshot_restore(audio_paused_before);
         }
         if out.detached_lot {
-            self.sync_hud_mode_after_coop_disconnect();
+            self.sync_hud_mode_after_coop_disconnect_with_replay(allow_disconnect_replay);
         }
         out
     }
@@ -565,7 +569,12 @@ impl Game {
     /// held behind a pause (once no modal reader covers it) so disconnecting
     /// in Options never strands the lot with `Lot::ready() == Err(Asking)`.
     pub(super) fn sync_hud_mode_after_coop_disconnect(&mut self) {
-        if self.lot.has_answered_dialog()
+        self.sync_hud_mode_after_coop_disconnect_with_replay(true);
+    }
+
+    fn sync_hud_mode_after_coop_disconnect_with_replay(&mut self, allow_replay: bool) {
+        if allow_replay
+            && self.lot.has_answered_dialog()
             && !self.hud.has_ui_dialog()
             && !self.modal_reader_open()
             && !self.shell_modal
@@ -718,11 +727,29 @@ impl Game {
         if toast_expired {
             self.blink_dirty = true;
         }
-        let poll = self.coop_poll();
+        let poll = self.coop_poll_with_replay(false);
         if poll.redraw {
             self.blink_dirty = true;
         }
         if !self.coop.is_active() {
+            if poll.detached_lot
+                && self.lot.has_answered_dialog()
+                && !self.hud.has_ui_dialog()
+                && !self.modal_reader_open()
+                && !self.shell_modal
+                && self.trip_request().is_none()
+            {
+                if !keep_going(0) {
+                    self.pace.restart();
+                    return (0, true);
+                }
+                let ran = self.run(1);
+                self.pace.restart();
+                if ran > 0 {
+                    self.sync_hud_mode_after_coop_disconnect_with_replay(false);
+                }
+                return (ran, false);
+            }
             return (0, false);
         }
 

@@ -1947,9 +1947,6 @@ impl App {
             || game.spin_due()
             || game.blink_due()
             || game.moving_due();
-        let sound_rc = Rc::clone(&self.sound);
-        self.sound_feed
-            .update(game, |input| sound_rc.borrow().send(input));
         let start = self.printed.min(game.errors().len());
         for error in &game.errors()[start..] {
             eprintln!("sims-game: error caught: {error}");
@@ -1994,6 +1991,16 @@ impl App {
             game.fail_pending_coop_restage(msg.clone());
             game.show_notice("Co-op", msg);
             redraw = true;
+        }
+        // Reconcile any lot/restore generation change (e.g. a co-op snapshot
+        // restore or restage) BEFORE dispatching the new lot's audio so
+        // `StopAll` + `reset_for_lot()` never immediately clears sounds just
+        // emitted for the restored world.
+        self.drain_shell_audio();
+        if let Some(game) = self.session.game_mut() {
+            let sound_rc = Rc::clone(&self.sound);
+            self.sound_feed
+                .update(game, |input| sound_rc.borrow().send(input));
         }
         redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations
