@@ -1358,12 +1358,46 @@ impl Game {
         store: &sims_sim::neighborhood_store::NeighborhoodStore,
         neighborhood_id: &str,
     ) -> Result<sims_vm::lifecycle::SaveReport, String> {
+        // A host's guests share its world: its save leaves the orphaned
+        // characters an ordinary save deletes, which would change it.
+        let shared = self.coop_active();
+        self.save_to_neighborhood_with(install_root, store, neighborhood_id, shared)
+    }
+
+    /// [`Self::save_to_neighborhood`] that leaves the orphaned characters
+    /// an ordinary save deletes
+    /// ([`sims_vm::lifecycle::save_and_leave_shared_lot`]): for a save
+    /// into a staging store, whose deletions would not reach the store it
+    /// is committed to.
+    pub(crate) fn save_to_neighborhood_keeping_orphans(
+        &mut self,
+        install_root: &Path,
+        store: &sims_sim::neighborhood_store::NeighborhoodStore,
+        neighborhood_id: &str,
+    ) -> Result<sims_vm::lifecycle::SaveReport, String> {
+        self.save_to_neighborhood_with(install_root, store, neighborhood_id, true)
+    }
+
+    fn save_to_neighborhood_with(
+        &mut self,
+        install_root: &Path,
+        store: &sims_sim::neighborhood_store::NeighborhoodStore,
+        neighborhood_id: &str,
+        shared: bool,
+    ) -> Result<sims_vm::lifecycle::SaveReport, String> {
         if self.coop_blocks_local_save() {
             let msg = "Only the co-op host can save a local lot (remote guest lots are read-only).";
             self.note = Some(msg.into());
             return Err(msg.into());
         }
         let result = match self.buy_cursor.as_ref() {
+            cursor if shared => sims_vm::lifecycle::save_and_leave_shared_lot(
+                install_root,
+                store,
+                neighborhood_id,
+                &mut self.lot,
+                cursor,
+            ),
             Some(cursor) => sims_vm::lifecycle::save_and_leave_lot_without_buy_cursor(
                 install_root,
                 store,

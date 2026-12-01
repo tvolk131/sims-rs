@@ -2289,8 +2289,67 @@ impl Lot {
         // the draw timer's to say, which the input schedule's frames stand
         // for, so no draw is added (unverified). See
         // docs/decisions/20261115-snap-offset-order.md.
-        if let Some(effect) = self.world.globals.get_mut(EFFECT_SHOWN) {
-            *effect = 0;
+        let effect_shown = self
+            .world
+            .globals
+            .get_mut(EFFECT_SHOWN)
+            .is_some_and(|effect| std::mem::replace(effect, 0) != 0);
+        // Otherwise the idle call serves the simulator's neighborhood
+        // requests (0x46daa0, [`crate::neighborhood_requests`]); one that
+        // succeeds sets the auto-save request (0x46dc55) the idle call then
+        // drains (0x46daa5, [`Lot::take_auto_save_requested`]). In play
+        // mode a request the port cannot serve fails instead of halting
+        // the lot, and its trap is noted in [`Update::errors`].
+        if !effect_shown {
+            let mut caught = Vec::new();
+            let served = crate::neighborhood_requests::serve(&mut self.world, |world, request| {
+                match crate::neighborhood_requests::native_service(world, request) {
+                    Err(trap) if play => {
+                        caught.push((request.object, trap));
+                        Ok(false)
+                    }
+                    result => result,
+                }
+            });
+            match served {
+                Ok(succeeded) => {
+                    if succeeded {
+                        self.auto_save_requested = true;
+                    }
+                }
+                Err(trap) => {
+                    return Err(StepError::Tick {
+                        tick,
+                        start: self.start.wrapping_add(tick - 1),
+                        error: TickError::from(crate::fault::Fault {
+                            object: 0,
+                            at: None,
+                            trap,
+                        })
+                        .to_string(),
+                        update: None,
+                    }
+                    .into());
+                }
+            }
+            update
+                .errors
+                .extend(
+                    caught
+                        .into_iter()
+                        .map(|(object, trap)| crate::play::ScriptError {
+                            tick,
+                            object,
+                            fault: crate::fault::Fault {
+                                object,
+                                at: None,
+                                trap,
+                            },
+                            in_thread: false,
+                            then: None,
+                            recovery: crate::play::Recovery::Reset,
+                        }),
+                );
         }
         if self.deferred_joiners.is_some()
             && let Err(error) = crate::travel::reconcile_deferred_joiners(
@@ -5537,6 +5596,80 @@ mod tests {
         // A halted lot takes none.
         lot.halted = true;
         assert_eq!(lot.idle_speed(), Err(OrderError::Halted));
+    }
+
+    #[test]
+    fn the_idle_loop_serves_and_ages_neighborhood_requests_after_each_update() {
+        use sims_sim::{NeighborhoodRequest, NeighborhoodRequestKind, NeighborhoodRequestStatus};
+        let request = |subject: i16| NeighborhoodRequest {
+            object: 3,
+            subject,
+            answer: 0,
+            kind: NeighborhoodRequestKind::Remake,
+            status: NeighborhoodRequestStatus::Pending,
+            age: 0,
+        };
+        let fresh = || {
+            let mut world = World::empty();
+            world.globals[16] = 760;
+            world.globals[18] = -1;
+            world.people.push(5);
+            let mut lot = lot(world, true, Frames::default());
+            lot.tuning = Some(tuning());
+            lot
+        };
+        // A subject that names no person fails (0x42db7c, 0x46dc61), is
+        // aged (0x46dbab), and asks for no auto-save.
+        let mut lot = fresh();
+        let hash = lot.world.hash();
+        lot.world.neighborhood_requests.push(request(4));
+        assert_eq!(lot.world.hash(), hash);
+        lot.step().unwrap();
+        assert_eq!(
+            lot.world.neighborhood_requests,
+            vec![NeighborhoodRequest {
+                status: NeighborhoodRequestStatus::Failed,
+                age: 1,
+                ..request(4)
+            }]
+        );
+        assert!(!lot.auto_save_requested());
+        // After an update that showed a special effect the idle call
+        // clears global 11 and returns before the pass (0x46da98, 0x46dacc).
+        lot.world.globals[super::EFFECT_SHOWN] = 1;
+        lot.step().unwrap();
+        assert_eq!(lot.world.globals[super::EFFECT_SHOWN], 0);
+        assert_eq!(lot.world.neighborhood_requests[0].age, 1);
+        lot.step().unwrap();
+        assert_eq!(lot.world.neighborhood_requests[0].age, 2);
+        // Dropped at age 100, served or not.
+        lot.world.neighborhood_requests[0].age = 99;
+        lot.world.neighborhood_requests.push(request(-1));
+        lot.step().unwrap();
+        assert_eq!(lot.world.neighborhood_requests.len(), 1);
+        assert_eq!(lot.world.neighborhood_requests[0].age, 1);
+
+        // A person's request needs a service the port lacks: strict mode
+        // halts the lot.
+        let mut lot = fresh();
+        lot.world.neighborhood_requests.push(request(5));
+        let Err(StepError::Tick { tick: 1, error, .. }) = lot.step() else {
+            panic!("the unported service should stop the tick");
+        };
+        assert!(error.contains("0x42db51"), "{error}");
+        assert_eq!(lot.step().unwrap_err(), StepError::Halted);
+
+        // Play mode fails the request and notes the trap.
+        let mut lot = fresh();
+        lot.world.neighborhood_requests.push(request(5));
+        let update = lot.step_play().unwrap();
+        assert_eq!(update.errors.len(), 1);
+        assert_eq!(update.errors[0].object, 3);
+        assert_eq!(
+            lot.world.neighborhood_requests[0].status,
+            NeighborhoodRequestStatus::Failed
+        );
+        assert!(!lot.auto_save_requested());
     }
 
     #[test]

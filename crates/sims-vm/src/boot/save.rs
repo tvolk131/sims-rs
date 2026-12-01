@@ -1683,6 +1683,14 @@ impl Saved {
             .retain(|&guid, rows| keep(guid, rows));
     }
 
+    /// Keeps only the people's outfits (object ID → outfit) `keep` is
+    /// true for, in the save and in its world.
+    pub(crate) fn retain_person_outfits(&mut self, keep: impl Fn(u16) -> bool) {
+        self.person_outfits.retain(|&id, _| keep(id));
+        self.person_outfit_meta.retain(|&id, _| keep(id));
+        self.world.person_outfits.retain(|&id, _| keep(id));
+    }
+
     /// Runs `change` on the outfit rows in the save and on those in its
     /// world.
     pub(crate) fn change_made_outfits(

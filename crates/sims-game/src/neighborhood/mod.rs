@@ -1099,7 +1099,10 @@ fn save_staged_lot_to_store(
         ));
     }
     let before = character_files(staging_store, neighborhood_id)?;
-    let mut report = game.save_to_neighborhood(install_root, staging_store, neighborhood_id)?;
+    // The orphaned characters a save deletes stay: the real store and the
+    // live game would not see the staging store's deletion.
+    let mut report =
+        game.save_to_neighborhood_keeping_orphans(install_root, staging_store, neighborhood_id)?;
     let lot_bytes = staging_store
         .load_saved_lot(neighborhood_id, house)
         .map_err(|e| e.to_string())?
@@ -1286,11 +1289,14 @@ fn save_cheat_mutated_lot_to_store(
     }
     .map_err(|e| format!("staging cheat save boot failed: {e}"))?;
     let before = character_files(&staging_store, neighborhood_id)?;
-    let mut report = lifecycle::save_and_leave_lot(
+    // The orphaned characters a save deletes stay: the real store and the
+    // live game would not see the staging store's deletion.
+    let mut report = lifecycle::save_and_leave_shared_lot(
         install_root,
         &staging_store,
         neighborhood_id,
         &mut staged_lot,
+        None,
     )
     .map_err(|e| format!("staging cheat save writeback failed: {e}"))?;
     let lot_bytes = staging_store

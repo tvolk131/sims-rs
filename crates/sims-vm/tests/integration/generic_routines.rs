@@ -30,8 +30,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use support::*;
 
-/// The routines the install's trees call that the port refuses.
-const RESIDUALS: &[u16] = &[0, 1, 5, 13, 27, 33, 34, 36, 38, 39, 40, 41];
+/// The routines the install's trees call that the port refuses. Routines
+/// 39 and 40 queue a request and wait for it; only serving one for a
+/// person on the lot is refused.
+const RESIDUALS: &[u16] = &[0, 1, 5, 13, 27, 33, 34, 36, 38, 41];
 
 /// The paths in `dir`, sorted, so the scan never depends on the order the
 /// filesystem lists them in. An entry that cannot be read is an error:

@@ -114,15 +114,79 @@
 //!   global 9) not currently on the lot, restore its kind-2 saved-state
 //!   tokens, and place it near the running object. See
 //!   [`Machine::bring_missing_family_members`].
+//! - 39 and 40 (0x4512ff): ask the neighborhood about the person temp 0
+//!   names and wait for the answer. The first run queues a request of
+//!   kind 0 (39) or 1 (40) on the simulator and yields; later runs yield
+//!   until the idle loop has served it, then put its subject back in
+//!   temp 0 and its answer, or 0 when it failed, in temp 1, and take the
+//!   true branch. See [`Machine::neighborhood_request`] and
+//!   [`crate::neighborhood_requests`].
 
 mod outfit_editor;
 
 use crate::fault::Trap;
-use crate::interpreter::{Machine, word};
+use crate::interpreter::{Flow, Machine, word};
+use crate::neighborhood_requests;
 use crate::placement::{Place, Rules, on_lot};
 use crate::travel::trip::{self, SavedField};
 use sims_core::F32;
-use sims_sim::World;
+use sims_sim::{NeighborhoodRequestKind, NeighborhoodRequestStatus, World};
+
+impl Machine<'_, '_> {
+    /// Runs Generic Sims Call, routines 39 and 40 included, whose waiting
+    /// on the neighborhood yields ([`Machine::neighborhood_request`]).
+    pub(crate) fn generic_call_flow(&mut self, operands: &[u8; 8]) -> Result<Flow, Trap> {
+        match word(operands, 0) {
+            39 => self.neighborhood_request(NeighborhoodRequestKind::Remake),
+            40 => self.neighborhood_request(NeighborhoodRequestKind::Promote),
+            _ => Ok(self.generic_call(operands)?.into()),
+        }
+    }
+
+    /// Routines 39 and 40 (0x4512ff). The frame's primitive state
+    /// (`[edi + 8]`) says whether the request is queued.
+    ///
+    /// 1. Not queued: the running object's ID (+0xf0) and temp 0 (+0x3a)
+    ///    go on the simulator's request list with the routine's kind
+    ///    (0x451310 to 0x451348), the state becomes 1 (0x45134d), and the
+    ///    primitive yields (0x451370).
+    /// 2. Queued: the first request of the running object
+    ///    ([`neighborhood_requests::take_served`], 0x46db56). Until it has
+    ///    been served the primitive yields again. Then temp 0 becomes its
+    ///    subject (0x451386), temp 1 its answer when it is done (0x451397)
+    ///    or 0 when it failed (0x450771), and the primitive takes the true
+    ///    branch (0x44f7f0).
+    pub(crate) fn neighborhood_request(
+        &mut self,
+        kind: NeighborhoodRequestKind,
+    ) -> Result<Flow, Trap> {
+        const QUEUED: i32 = 1;
+        let object = self.me;
+        if self.frame()?.primitive_state == 0 {
+            let subject = *self
+                .me()?
+                .temps
+                .first()
+                .ok_or_else(|| Trap::invalid("object has no temps".into()))?;
+            neighborhood_requests::enqueue(self.world, object, subject, kind);
+            self.frame_mut()?.primitive_state = QUEUED;
+            return Ok(Flow::Yield);
+        }
+        let Some(request) = neighborhood_requests::take_served(self.world, object) else {
+            return Ok(Flow::Yield);
+        };
+        let temps = &mut self.me_mut()?.temps;
+        if temps.len() < 2 {
+            return Err(Trap::invalid("object has fewer than two temps".into()));
+        }
+        temps[0] = request.subject;
+        temps[1] = match request.status {
+            NeighborhoodRequestStatus::Done => request.answer,
+            _ => 0,
+        };
+        Ok(Flow::Branch(true))
+    }
+}
 
 impl Machine<'_, '_> {
     pub(crate) fn generic_call(&mut self, operands: &[u8; 8]) -> Result<bool, Trap> {
