@@ -159,8 +159,9 @@ One independent cross-model review round found no P0/P1. Its five P2/P3 findings
 bulldoze-on-rezone thumbnail was deleted under the staging instance (and so never deleted);
 `execute_rezone` to the lot's own zoning could bulldoze; the bulldoze question followed object
 value rather than the built flag; a row press released outside the window swallowed the next
-button click; the tutorial flag was dropped for the magic and community lots. The integration test
-still accepts either path for lot 2, whose built flag depends on the install's house.
+button click; the tutorial flag was dropped for the magic and community lots.
+
+A second round found no P0/P1; its P2/P3 findings are recorded as residuals 10–14 below.
 
 ## 7. Residuals
 
@@ -188,3 +189,15 @@ Radio dialog:
    and destination endpoints.
 8. The 200 ms button flash on Enter/Escape is not modelled.
 9. Interface Effects (`0x526fdd`) gates the dialog's fade; the shell already fades all dialogs.
+10. The picker itself carries no fence: if the neighborhood is re-imported while it is open, OK
+    takes its fence from the replacement, and a stale evict/bulldoze fence is not checked before
+    the same-zone early return. The shell is the only writer while the picker is modal.
+11. `execute_rezone` (the direct, non-dialog entry) reads the built flag from the shell's cached
+    lot data rather than from the snapshot that supplies the commit fence.
+12. The stored map thumbnail is deleted in its own transaction right after the fenced rezone
+    commit, not inside it: a crash between the two leaves the old house's thumbnail.
+13. An explicitly emptied saved lot name or description still falls back to the description file's
+    text on the card (pre-existing `build_lot_meta` behavior).
+14. The integration test accepts either branch for lot 2 (bulldoze question or none), since its
+    built flag comes from the install's house; the built-flag-only rule is covered by the code path
+    and the ADR's address proof, not by a dedicated fixture.
