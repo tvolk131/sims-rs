@@ -792,8 +792,8 @@ object "Nested State" {
         "missing_param.antics",
         r#"
 template BedBase {
-    param energy_step: i16;
-    param cycles: i16 = 3;
+    const energy_step: i16;
+    const cycles: i16 = 3;
 }
 object "Incomplete Cot" from BedBase {
     guid: 0x7F10_0003;
@@ -805,7 +805,7 @@ object "Incomplete Cot" from BedBase {
     assert!(err.span.is_some(), "{err}");
     assert!(
         err.message
-            .contains("missing required parameter 'energy_step'"),
+            .contains("missing required constant 'energy_step'"),
         "{err}"
     );
 
@@ -814,11 +814,11 @@ object "Incomplete Cot" from BedBase {
         "unknown_param.antics",
         r#"
 template BedBase {
-    param cycles: i16 = 3;
+    const cycles: i16 = 3;
 }
 object "Bad Param Cot" from BedBase {
     guid: 0x7F10_0004;
-    bogus_param: 42;
+    const bogus_param = true;
 }
 "#,
         &empty_cfg,
@@ -826,7 +826,8 @@ object "Bad Param Cot" from BedBase {
     .expect_err("unknown param must fail");
     assert!(err.span.is_some(), "{err}");
     assert!(
-        err.message.contains("unknown parameter 'bogus_param'"),
+        err.message
+            .contains("unknown template constant 'bogus_param'"),
         "{err}"
     );
 
@@ -1048,22 +1049,22 @@ object "Semantics Probe" {
     description: "Exercises LIFO defer, short-circuit &&/||, and &mut helpers.";
     sprite: Sprite::procedural("box", primary: #6688AA, accent: #99BBDD, trim: #334455);
 
-    param enable_bonus: bool = true;
-    param skip_branch: bool = false;
+    const enable_bonus: bool = true;
+    const skip_branch: bool = false;
 
     state occupied: bool = false;
     state trace: i16 = 0;
     state side_effects: i16 = 0;
     state flag: bool = false;
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
+    };
 
     // LIFO defer test: pushes 1 (defer A), then 2 (defer B) -> executes B (*10+2), then A (*10+1) = 21!
     interaction "Test LIFO Defer" {
@@ -1177,7 +1178,7 @@ pub fn restore_motive_loop(
     cap: i16,
     completed: &mut i16,
 ) {
-    repeat cycles cancel_on_abort {
+    for _ in 0..cycles cancel_on_abort {
         sleep(ticks);
         sim.motive[motive] += step;
         *completed += 1;
@@ -1192,27 +1193,27 @@ const REST_TEMPLATE_V2: &str = r#"
 use proto_pack::common::restore_motive_loop;
 
 pub template RestFurniture {
-    param nap_cycles: i16 = 3;
-    param nap_ticks: i16 = 2;
-    param energy_step: i16;
-    param comfort_step: i16 = 5;
-    param max_energy: i16 = 80;
-    param energy_ad: i16 = 60;
-    param comfort_ad: i16 = 20;
+    const nap_cycles: i16 = 3;
+    const nap_ticks: i16 = 2;
+    const energy_step: i16;
+    const comfort_step: i16 = 5;
+    const max_energy: i16 = 80;
+    const energy_ad: i16 = 60;
+    const comfort_ad: i16 = 20;
 
     state occupied: bool = false;
     state total_cycles: i16 = 0;
 
-    sound settle = preset("soft_thud");
+    const settle: Sound = Sound::preset("soft_thud");
 
-    slot side_entry {
+    const side_entry: Slot = Slot {
         kind: routing,
         offset: [0.75, 0.0, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: east,
-    }
+    };
 
     interaction "Take a Nap" {
         autonomy: 65,
@@ -1225,7 +1226,7 @@ pub template RestFurniture {
         run(sim) {
             with lock(self.occupied) {
                 play_sound(settle, self);
-                repeat nap_cycles cancel_on_abort {
+                for _ in 0..nap_cycles cancel_on_abort {
                     sleep(nap_ticks);
                     sim.motive.energy += energy_step;
                     sim.motive.comfort += comfort_step;
@@ -1248,7 +1249,7 @@ object "Open Camp Cot V2" from RestFurniture {
     description: "A v2 clean-room folding camp cot instantiated from RestFurniture.";
     sprite: Sprite::procedural("cot", primary: #587C60, accent: #E4E0D2, trim: #404844);
 
-    energy_step: 20;
+    const energy_step: i16 = 20;
 
     // Extra interaction added directly on top of the template!
     interaction "Quick Power Nap" {
@@ -1281,26 +1282,26 @@ object "Open Retro Television V2" {
     description: "A v2 cabinet television with power state, helper watch loop, and cancel-safe lock.";
     sprite: Sprite::procedural("television", primary: #765438, accent: #364856, trim: #423022);
 
-    param watch_ticks: i16 = 2;
-    param max_cycles: i16 = 4;
-    param fun_step: i16 = 24;
-    param max_entry_fun: i16 = 95;
+    const watch_ticks: i16 = 2;
+    const max_cycles: i16 = 4;
+    const fun_step: i16 = 24;
+    const max_entry_fun: i16 = 95;
 
     state occupied: bool = false;
     state power: bool = false;
     state watch_cycles: i16 = 0;
 
-    sound switch_click = preset("ui_click");
-    sound jingle = preset("chime");
+    const switch_click: Sound = Sound::preset("ui_click");
+    const jingle: Sound = Sound::preset("chime");
 
-    slot viewer {
+    const viewer: Slot = Slot {
         kind: routing,
         offset: [0.0, -1.25, 0.0],
         standing: true,
         sitting: true,
         ground: true,
         facing: north,
-    }
+    };
 
     interaction "Turn On" {
         autonomy: 30,
@@ -1365,22 +1366,22 @@ object "Open Floor Lamp V2" {
         Sprite::procedural("floor_lamp", primary: #F2E0AE, accent: #FCF0CE, trim: #745E3E),
     ];
 
-    param room_boost: i16 = 35;
-    param enjoy_ticks: i16 = 1;
+    const room_boost: i16 = 35;
+    const enjoy_ticks: i16 = 1;
 
     state occupied: bool = false;
     state lit: bool = true;
 
-    sound lamp_switch = preset("ui_click");
+    const lamp_switch: Sound = Sound::preset("ui_click");
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.65, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
+    };
 
     init {
         set_graphic(1);
@@ -1436,31 +1437,31 @@ object "Open Oak Counter V2" {
     description: "A v2 kitchen prep counter advertising functional prep.";
     sprite: Sprite::procedural("counter", primary: #A67A4E, accent: #E8E4DA, trim: #583E2A);
 
-    param prep_score: i16 = 50;
-    param prep_nutrition_bonus: i16 = 10;
+    const prep_score: i16 = 50;
+    const prep_nutrition_bonus: i16 = 10;
 
     state meals_prepped: i16 = 0;
     state occupied: bool = false;
 
-    sound chop = preset("wood_creak");
+    const chop: Sound = Sound::preset("wood_creak");
 
-    slot top_surface {
+    const top_surface: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.64],
         standing: false,
         sitting: false,
         ground: false,
         facing: north,
-    }
+    };
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
+    };
 
     functional prep {
         score: prep_score,
@@ -1483,26 +1484,26 @@ object "Open Hearth Stove V2" {
     description: "A v2 kitchen range scaling nutrition with Cooking skill and spawning Meal Plate.";
     sprite: Sprite::procedural("stove", primary: #DADEE4, accent: #949CA6, trim: #2E343C);
 
-    param cook_score: i16 = 60;
-    param cook_ticks: i16 = 2;
-    param base_hunger_value: i16 = 30;
-    param skill_divisor: i16 = 20;
-    param max_nutrition: i16 = 95;
+    const cook_score: i16 = 60;
+    const cook_ticks: i16 = 2;
+    const base_hunger_value: i16 = 30;
+    const skill_divisor: i16 = 20;
+    const max_nutrition: i16 = 95;
 
     state meals_cooked: i16 = 0;
     state occupied: bool = false;
     state force_fail: bool = false;
 
-    sound sizzle = preset("sizzle");
+    const sizzle: Sound = Sound::preset("sizzle");
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
+    };
 
     functional cook(cooking_skill: i16, sim_id: ObjectId, plate_slot: i16, prep_bonus: i16) {
         score: cook_score,
@@ -1539,29 +1540,29 @@ object "Open Meal Plate V2" {
     description: "A v2 cooked meal plate spawned on-lot by the stove.";
     sprite: Sprite::procedural("meal_plate", primary: #F2F0EA, accent: #C48044, trim: #58924C);
 
-    param default_nutrition: i16 = 40;
-    param bite_ticks: i16 = 1;
-    param bites: i16 = 2;
+    const default_nutrition: i16 = 40;
+    const bite_ticks: i16 = 1;
+    const bites: i16 = 2;
 
     state nutrition: i16 = default_nutrition;
     state is_full: bool = true;
 
-    sound eat_sfx = preset("chime");
-    sound dispose_sfx = preset("ui_click");
+    const eat_sfx: Sound = Sound::preset("chime");
+    const dispose_sfx: Sound = Sound::preset("ui_click");
 
     init {
         self.data[4] = 1;
         self.data[42] = 3;
     }
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.55, 0.0],
         standing: true,
         sitting: true,
         ground: true,
         facing: north,
-    }
+    };
 
     interaction "Eat Meal" {
         autonomy: 40,
@@ -1571,7 +1572,7 @@ object "Open Meal Plate V2" {
         run(sim) {
             let per_bite = self.nutrition / bites;
             let remainder = self.nutrition % bites;
-            repeat bites {
+            for _ in 0..bites {
                 sleep(bite_ticks);
                 sim.motive.hunger += per_bite;
             }
@@ -1594,25 +1595,25 @@ object "Open Frost Fridge V2" {
     description: "A v2 fridge coordinating Counter + Stove with defer rollback and auto stack_obj safety.";
     sprite: Sprite::procedural("fridge", primary: #E4EAEE, accent: #B0BCC6, trim: #5C6670);
 
-    param initial_stock: i16 = 5;
-    param meal_cost: i16 = 15;
-    param max_entry_hunger: i16 = 90;
-    param cooking_xp: i16 = 20;
+    const initial_stock: i16 = 5;
+    const meal_cost: i16 = 15;
+    const max_entry_hunger: i16 = 90;
+    const cooking_xp: i16 = 20;
 
     state stock: i16 = initial_stock;
     state meals_cooked: i16 = 0;
     state last_plate: ObjectId = 0;
 
-    sound door = preset("soft_thud");
+    const door: Sound = Sound::preset("soft_thud");
 
-    slot front {
+    const front: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
+    };
 
     interaction "Cook Meal" {
         autonomy: 55,
@@ -2125,7 +2126,7 @@ pub fn call_module_private(out: &mut i16) {
 
 pub fn nested_sleep_helper(sim: Sim, inner_lock: &mut bool, after_sleep: &mut i16) {
     with lock(*inner_lock) {
-        repeat 2 {
+        for _ in 0..2 {
             sleep(2);
             *after_sleep += 1;
             sim.motive.fun += 1;
@@ -2210,30 +2211,30 @@ object "R1 Probe" from InitBase {
     state counter: i16 = 10;          // attr[10]
 
     // Mixed SLOT table: container first, then two routing slots (P1-9).
-    slot top {
+    const top: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.5],
         standing: false,
         sitting: false,
         ground: false,
         facing: north,
-    }
-    slot route_a {
+    };
+    const route_a: Slot = Slot {
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }
-    slot route_b {
+    };
+    const route_b: Slot = Slot {
         kind: routing,
         offset: [0.75, 0.0, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: east,
-    }
+    };
 
     // Object init has its own `let x` and top-level `defer` (P1-6).
     init {
@@ -2279,7 +2280,7 @@ object "R1 Probe" from InitBase {
     interaction "Cancel Nested Helper" {
         guard(sim) => !self.outer_lock && !self.inner_lock,
         run(sim) {
-            repeat 3 cancel_on_abort {
+            for _ in 0..3 cancel_on_abort {
                 with lock(self.outer_lock) {
                     defer {
                         sleep(1);
@@ -2406,14 +2407,14 @@ fn sol_r1_safety_validation_and_cli_regressions() {
         r#"
 object "Bad Slot" {
     guid: 0x7F31_0001;
-    slot surface {
+    const surface: Slot = Slot {
         kind: container,
         offset: [0.0, 0.0, 0.5],
         standing: false,
         sitting: false,
         ground: false,
         facing: north,
-    }
+    };
     interaction "Go" { run(sim) { route_to(surface); return true; } }
 }
 "#,
@@ -2648,7 +2649,7 @@ object "Multi Gfx Tile" {
         r#"
 object "Bad Wav" {
     guid: 0x7F31_000F;
-    sound evil = preset("ui_click", wav: "../escape");
+    const evil: Sound = Sound::preset("ui_click", wav: "../escape");
 }
 "#,
         &empty_cfg,
@@ -2781,7 +2782,7 @@ object "Break Escape" {
     state count: i16 = 0;
     interaction "Go" {
         run(sim) {
-            repeat 2 cancel_on_abort {
+            for _ in 0..2 cancel_on_abort {
                 defer { self.count += 1; }
                 stop();
             }
@@ -3617,7 +3618,7 @@ fn store_id(v: i16, out: &mut i16) {
 
 object "Self Shadow Probe" {
     guid: 0x7F34_0002;
-    param self: i16 = 7;
+    const self: i16 = 7;
     state captured: i16 = 0;
 
     interaction "Capture" {
@@ -3650,7 +3651,7 @@ fn write_at(index: i16, val: i16) {
 
 object "Index Shadow Ok" {
     guid: 0x7F34_0003;
-    param index: i16 = 0;
+    const index: i16 = 0;
     state a0: i16 = 0;
     state a1: i16 = 0;
 
@@ -3681,7 +3682,7 @@ object "Index Shadow Ok" {
     let idx_shadow_runtime_err = r#"
 object "Index Shadow Runtime" {
     guid: 0x7F34_0004;
-    param index: i16 = 0;
+    const index: i16 = 0;
     state a0: i16 = 0;
 
     interaction "Bad Dynamic Index" {
@@ -3771,7 +3772,7 @@ object "Forward Option Probe" {
     let renamed_sim_src = r#"
 object "Renamed Sim Param" {
     guid: 0x7F34_0007;
-    param sim: i16 = 1;
+    const sim: i16 = 1;
     state a0: i16 = 0;
     state a1: i16 = 0;
 
@@ -3814,11 +3815,11 @@ object "Compact Defaults Probe" {
     state uses: i16 = 0;
     state flag: bool = false;
 
-    sound ding = preset("chime", wav: "compact_ding");
+    const ding: Sound = Sound::preset("chime", wav: "compact_ding");
 
-    slot front = routing([0.0, -0.75, 0.0]);
-    slot side = routing([0.5, 0.25, 0.0], facing: east, sitting: true, standing: false, ground: false, min_dist: 16, max_dist: 48, optimal_dist: 32);
-    slot top = container([0.0, 0.0, 0.64]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
+    const side: Slot = Slot::routing([0.5, 0.25, 0.0], facing: east, sitting: true, standing: false, ground: false, min_dist: 16, max_dist: 48, optimal_dist: 32);
+    const top: Slot = Slot::container([0.0, 0.0, 0.64]);
 
     interaction "Ping" {
         autonomy: 60,
@@ -3951,7 +3952,7 @@ object "Declarative Lock Probe" {
             if self.fail_early {
                 return false;
             }
-            repeat 3 cancel_on_abort {
+            for _ in 0..3 cancel_on_abort {
                 sleep(2);
                 self.completed += 1;
             }
@@ -4097,16 +4098,16 @@ pub fn add_bonus(sim: Sim, amount: i16) {
 }
 
 pub template SmartGadget {
-    param initial_power: bool = false;
-    param boost: i16 = 10;
-    param unused_default: i16 = 99;
+    const initial_power: bool = false;
+    const boost: i16 = 10;
+    const unused_default: i16 = 99;
 
     state occupied: bool = false;
     state power: bool = initial_power;
     state hook_calls: i16 = 0;
 
-    sound click = preset("ui_click");
-    slot front = routing([0.0, -0.75, 0.0]);
+    const click: Sound = Sound::preset("ui_click");
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     fn on_power_changed(sim: Sim, on: bool) {}
 
@@ -4152,9 +4153,9 @@ fn record_hook(counter: &mut i16) {
 object "Custom Lamp" from SmartGadget {
     guid: 0x7F40_0020;
     // Minimal overrides: omit `initial_power` (defaults false) and `unused_default` (defaults 99)!
-    boost: 25;
+    const boost: i16 = 25;
 
-    sound click = preset("chime", wav: "custom_lamp_click");
+    const click: Sound = Sound::preset("chime", wav: "custom_lamp_click");
 
     // Override inherited hook (calling local module helper + reading overridden param `boost`)!
     fn on_power_changed(sim: Sim, on: bool) {
@@ -4239,7 +4240,7 @@ pub fn add_scaled(base: i16, step: i16 = 10, mult: i16 = 2) -> i16 {
 
 pub fn count_cycles(limit: i16, ticks: i16 = 2) -> i16 {
     let mut done: i16 = 0;
-    repeat limit cancel_on_abort {
+    for _ in 0..limit cancel_on_abort {
         sleep(ticks);
         done += 1;
     }
@@ -4256,7 +4257,7 @@ pub fn return_before_defer(val: &mut i16) -> i16 {
 
 object "Fn I16 And Named Args Probe" {
     guid: 0x7F40_0030;
-    param default_step: i16 = 7;
+    const default_step: i16 = 7;
 
     state r0: i16 = 0;
     state r1: i16 = 0;
@@ -4557,10 +4558,10 @@ object "Shadow Skill" {
             r#"
 object "Bad Slot Ctor" {
     guid: 0x7F41_0011;
-    slot front = magic([0.0, 0.0, 0.0]);
+    const front: Slot = Slot::magic([0.0, 0.0, 0.0]);
 }
 "#,
-            "unknown slot constructor 'magic'",
+            "unknown Slot constructor 'Slot::magic'",
         ),
     ];
 
@@ -4685,7 +4686,7 @@ object "Bool Default" {
         r#"
 fn compute_cleanup() -> i16 {
     let mut n: i16 = 0;
-    repeat 5 {
+    for _ in 0..5 {
         n += 1;
         if n == 3 {
             break;
@@ -4742,7 +4743,7 @@ object "Defer Escape Loop" {
     guid: 0x7F42_0009;
     interaction "Go" {
         run(sim) {
-            repeat 2 {
+            for _ in 0..2 {
                 defer { break; }
             }
         }
@@ -4785,7 +4786,7 @@ object "State Room" {
         r#"
 object "Param Skill Shadow" {
     guid: 0x7F42_000B;
-    param cooking: i16 = 5;
+    const cooking: i16 = 5;
     interaction "Go" { run(sim) { sim.skill[cooking] += 10; } }
 }
 "#,
@@ -4804,7 +4805,7 @@ object "Param Skill Shadow" {
         r#"
 object "Param Motive Shadow" {
     guid: 0x7F42_000C;
-    param energy: i16 = 5;
+    const energy: i16 = 5;
     interaction "Go" { run(sim) { sim.motive[energy] += 10; } }
 }
 "#,
@@ -4823,8 +4824,8 @@ object "Param Motive Shadow" {
         r#"
 object "Explicit Enum Shadow" {
     guid: 0x7F42_000D;
-    param cooking: i16 = 5;
-    param energy: i16 = 7;
+    const cooking: i16 = 5;
+    const energy: i16 = 7;
     interaction "Go" {
         run(sim) {
             sim.skill[Skill::Cooking] += cooking;
@@ -6098,7 +6099,7 @@ object "Dialog Edge" {
 
     interaction "Loop Defer Break" {
         run(sim) {
-            repeat 3 {
+            for _ in 0..3 {
                 defer { self.loop_defers += 1; }
                 match dialog(
                     kind: yes_no,
@@ -6267,7 +6268,7 @@ object "Full Coverage" from OrderedLoadBase {
 
     interaction "Slow Action" {
         run(sim) {
-            repeat 5 {
+            for _ in 0..5 {
                 sleep(2);
             }
         }
@@ -7424,7 +7425,7 @@ fn maxis_interop_negative_diagnostics() {
     expect_err(
         "bcon_4096.antics",
         &obj(
-            "    param power: i16 = 3;\n    #[bcon(id = 4096, label = \"Mine\")] mod Mine { const a: i16 = 1; }",
+            "    const power: i16 = 3;\n    #[bcon(id = 4096, label = \"Mine\")] mod Mine { const a: i16 = 1; }",
         ),
         "reserved for this object's i16 params",
     );
@@ -8456,7 +8457,7 @@ fn shadowed_builtins_folded_checks_and_local_slots() {
     expect_err(
         "rev_missing_end.antics",
         &obj("    init { for i in (1..).rev() { } }"),
-        "expected expression",
+        "open-ended range 'a..' is not supported",
     );
 }
 
@@ -9083,7 +9084,7 @@ fn pick(value: i16) -> i16 {
 }
 
 template Tuned {
-    param cycles: i16 = 3;
+    const cycles: i16 = 3;
     state n: i16;
     init {
         self.n = pick(cycles);
@@ -9334,9 +9335,9 @@ object "Shelf F" {
 const PR_F_GAPS_V2: &str = r#"
 object "Gap Probe F" {
     guid: 0x7F40_0220;
-    sound tick = preset("ui_click", id: 0, wav: "probe_tick");
-    sound tock = preset("ui_click", id: 7, wav: "probe_tick");
-    sound bell = preset("chime");
+    const tick: Sound = Sound::preset("ui_click", id: 0, wav: "probe_tick");
+    const tock: Sound = Sound::preset("ui_click", id: 7, wav: "probe_tick");
+    const bell: Sound = Sound::preset("chime");
     state shelves: i16;
     state vk: i16;
     state ran: i16;
@@ -9682,21 +9683,21 @@ fn pr_f_negative_diagnostics() {
     expect_err(
         "sound_no_id.antics",
         &obj(
-            "    sound a = preset(\"ui_click\", wav: \"same\");\n    sound b = preset(\"ui_click\", wav: \"same\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", wav: \"same\");\n    const b: Sound = Sound::preset(\"ui_click\", wav: \"same\");",
         ),
         "give it an explicit 'id:'",
     );
     expect_err(
         "sound_preset.antics",
         &obj(
-            "    sound a = preset(\"ui_click\", id: 1, wav: \"same\");\n    sound b = preset(\"chime\", id: 2, wav: \"same\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", id: 1, wav: \"same\");\n    const b: Sound = Sound::preset(\"chime\", id: 2, wav: \"same\");",
         ),
         "has a different preset",
     );
     expect_err(
         "sound_reserved.antics",
         &obj(
-            "    sound a = preset(\"ui_click\", id: 1, wav: \"same\");\n    sound b = preset(\"ui_click\", id: 2, wav: \"same\");\n    sound c = preset(\"chime\", id: 3, wav: \"v2-shared-sound-2\");",
+            "    const a: Sound = Sound::preset(\"ui_click\", id: 1, wav: \"same\");\n    const b: Sound = Sound::preset(\"ui_click\", id: 2, wav: \"same\");\n    const c: Sound = Sound::preset(\"chime\", id: 3, wav: \"v2-shared-sound-2\");",
         ),
         "reserved for shared sound names",
     );

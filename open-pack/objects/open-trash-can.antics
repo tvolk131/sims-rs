@@ -10,18 +10,18 @@ object "Open Pedal Trash Can" {
     description: "A clean-room kitchen pedal bin with dispose and cancel-safe empty loops to keep rooms tidy.";
     sprite: Sprite::procedural("trash_can", primary: #A4AEB6, accent: #C4CED4, trim: #585E66);
 
-    param max_trash: i16 = 5;
-    param empty_ticks: i16 = 1;
+    const max_trash: i16 = 5;
+    const empty_ticks: i16 = 1;
     /// The room impact (object data word 7) each bag in the can adds: the room score counts it.
-    param bag_room_impact: i16 = -1;
+    const bag_room_impact: i16 = -1;
 
     state occupied: bool = false;
     state trash_count: i16 = 1;
     state times_emptied: i16 = 0;
 
-    sound lid = preset("soft_thud", wav: "open_trash_lid");
+    const lid: Sound = Sound::preset("soft_thud", wav: "open_trash_lid");
 
-    slot front = routing([0.0, -0.60, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.60, 0.0]);
 
     init {
         self.room_impact = self.trash_count * bag_room_impact;

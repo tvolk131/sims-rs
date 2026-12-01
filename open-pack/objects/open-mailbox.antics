@@ -11,21 +11,21 @@ object "Open Street Mailbox" {
     description: "A clean-room curbside mailbox for receiving and paying household bills via alter_budget.";
     sprite: Sprite::procedural("mailbox", primary: #486C94, accent: #D0403A, trim: #765638);
 
-    param initial_bills: i16 = 1;
-    param bill_amount: i16 = 75;
-    param pay_ticks: i16 = 1;
+    const initial_bills: i16 = 1;
+    const bill_amount: i16 = 75;
+    const pay_ticks: i16 = 1;
     /// The room impact (object data word 7) while any bill is unpaid: the room score counts it.
-    param unpaid_room_impact: i16 = -4;
-    param check_fun_gain: i16 = 8;
+    const unpaid_room_impact: i16 = -4;
+    const check_fun_gain: i16 = 8;
 
     state occupied: bool = false;
     state unpaid_bills: i16 = initial_bills;
     state paid_bills: i16 = 0;
 
-    sound latch = preset("ui_click", wav: "open_mailbox_latch");
-    sound paid_chime = preset("chime", wav: "open_bills_paid");
+    const latch: Sound = Sound::preset("ui_click", wav: "open_mailbox_latch");
+    const paid_chime: Sound = Sound::preset("chime", wav: "open_bills_paid");
 
-    slot front = routing([0.0, -0.75, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     init {
         if self.unpaid_bills > 0 {

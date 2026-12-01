@@ -330,7 +330,7 @@ fn copies_of_a_caller_arm_share_its_locals_and_bind_in_the_caller() {
 fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
     let inner_loop = source(
         r#"fn choose() -> bool {
-            repeat 2 { if temp[0] > 0 { return true; } }
+            for _ in 0..2 { if temp[0] > 0 { return true; } }
             return false;
         }"#,
         "",
@@ -352,7 +352,7 @@ fn return_through_a_loop_and_cancellation_keep_their_fallbacks() {
             return false;
         }"#,
         "(sim: Sim)",
-        "repeat 2 cancel_on_abort { if choose() { self.n = 1; } } return true;",
+        "for _ in 0..2 cancel_on_abort { if choose() { self.n = 1; } } return true;",
     );
     let air = expand(&cancel);
     assert!(

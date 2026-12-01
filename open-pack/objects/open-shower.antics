@@ -9,16 +9,16 @@ object "Open Privacy Shower" from PlumbingFixture {
     description: "A clean-room tiled shower stall with privacy occupancy guards, wear-to-broken state transitions, and Mechanic-scaled repair.";
     sprite: Sprite::procedural("shower", primary: #DEE8EE, accent: #A4CEE0, trim: #84909A);
 
-    param repair_goal: i16 = 100;
-    param base_repair_step: i16 = 20;
-    param mechanic_divisor: i16 = 20;
+    const repair_goal: i16 = 100;
+    const base_repair_step: i16 = 20;
+    const mechanic_divisor: i16 = 20;
 
     state reserved: i16 = 0; // antics-lint: allow(unused_decl) keeps the attribute layout of saved lots
     state last_repair_cycles: i16 = 0;
 
-    sound spray = preset("shower_spray", wav: "open_shower_spray");
-    sound wrench = preset("wrench_clank", wav: "open_shower_wrench");
-    sound fixed = preset("chime", wav: "open_shower_fixed");
+    const spray: Sound = Sound::preset("shower_spray", wav: "open_shower_spray");
+    const wrench: Sound = Sound::preset("wrench_clank", wav: "open_shower_wrench");
+    const fixed: Sound = Sound::preset("chime", wav: "open_shower_fixed");
 
     interaction "Take Shower" {
         autonomy: 55,

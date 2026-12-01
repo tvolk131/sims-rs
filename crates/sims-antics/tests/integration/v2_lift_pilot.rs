@@ -174,8 +174,8 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
     mod Dial { const first: i16 = 2; const second: i16 = 5; const third: i16 = 8; }
     #[bcon(id = 4101, label = "Range")]
     mod Range { const chosen: i16 = 13; }
-    sound original = preset("ui_click", wav: "Fable-Ping", id: 6);
-    sound other = preset("ui_click", wav: "Fable_Ping", id: 8);
+    const original: Sound = Sound::preset("ui_click", wav: "Fable-Ping", id: 6);
+    const other: Sound = Sound::preset("ui_click", wav: "Fable_Ping", id: 8);
     #[bhav(id = 4300)]
     fn ring() {
         temp[0] = Dial.first;
@@ -219,8 +219,8 @@ fn bcon_and_sound_identifiers_follow_resource_labels() {
         "temp[1] = Dial::e1;",
         "temp[2] = Dial::e2;",
         "temp[3] = Range::upper_band;",
-        "sound fable_ping = fwav(6, wav: \"Fable-Ping\");",
-        "sound fable_ping_8 = fwav(8, wav: \"Fable_Ping\");",
+        "const fable_ping: Sound = Sound::fwav(6, wav: \"Fable-Ping\");",
+        "const fable_ping_8: Sound = Sound::fwav(8, wav: \"Fable_Ping\");",
         "play_sound(fable_ping);",
         "play_sound(fable_ping_8);",
     ] {
@@ -725,7 +725,7 @@ fn lifts_flagged_sound_and_keeps_the_reserved_flags_byte_raw() {
     let iff = compile(
         r#"object "Fable Bell Cabinet" {
     guid: 0x7E00_00B4;
-    sound trill = preset("ui_click", wav: "Fable-Trill", id: 6);
+    const trill: Sound = Sound::preset("ui_click", wav: "Fable-Trill", id: 6);
     #[bhav(id = 4300)]
     fn ring() {
         play_sound(trill, stack_obj, flags: 5);

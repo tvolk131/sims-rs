@@ -1115,7 +1115,7 @@ fn exhaustion_restores_skip_reads_unreachable_code_and_calls() {
 fn raw_loop_exits_are_judged_per_edge() {
     expand(
         "repeat_break.antics",
-        &obj("    #[bhav] fn a() { repeat 2 { raw { break; } } temp[0] = 1; }"),
+        &obj("    #[bhav] fn a() { for _ in 0..2 { raw { break; } } temp[0] = 1; }"),
     );
     assert!(restore_before(
         r#"    #[bhav]
@@ -1127,14 +1127,14 @@ fn raw_loop_exits_are_judged_per_edge() {
     ));
     expect_err(
         "repeat_continue.antics",
-        &obj("    #[bhav] fn a() { repeat 2 { raw { temp[0] := 1; continue; } } }"),
+        &obj("    #[bhav] fn a() { for _ in 0..2 { raw { temp[0] := 1; continue; } } }"),
         "cannot break/continue out of a loop whose exits do work",
     );
     expand(
         "repeat_inner.antics",
         &obj(r#"    #[bhav]
     fn a() {
-        repeat 2 {
+        for _ in 0..2 {
             raw { const K = 0; while temp[K] != 0 { break; } }
         }
     }"#),

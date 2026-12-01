@@ -30,14 +30,14 @@ fn obj(members: &str) -> String {
     guid: 0x7F40_0250;
     state n: i16;
 
-    slot front {{
+    const front: Slot = Slot {{
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }}
+    }};
 {members}
 }}
 "#

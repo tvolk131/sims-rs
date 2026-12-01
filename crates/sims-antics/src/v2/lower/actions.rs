@@ -433,7 +433,7 @@ impl<'a> TreeLowerer<'a> {
                 .map_err(|_| Error::at(expr.span(), "sound id out of range")),
             other => Err(Error::at(
                 other.span(),
-                "expected typed sound identifier (declared with 'sound name = preset(...);') or an FWAV id",
+                "expected typed sound identifier (declared with 'const name: Sound = Sound::preset(...);') or an FWAV id",
             )),
         }
     }

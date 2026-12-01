@@ -240,7 +240,7 @@ fn inherit_check_compares_after_canonical_local_names() {
 fn inherit_check_points_at_the_differing_statement() {
     let src = r#"object "Round Three" {
     guid: 0x7F40_0902;
-    sound ding = preset("ui_click");
+    const ding: Sound = Sound::preset("ui_click");
     #[bhav(context = inherit)]
     fn beep() {
         me.data[3] = 1;

@@ -1426,7 +1426,6 @@ fn value_reads(list: &[V2Stmt], temp: u8) -> Vec<&V2Expr> {
             keeps &= match st {
                 V2Stmt::RawAir { .. }
                 | V2Stmt::While { .. }
-                | V2Stmt::Repeat { .. }
                 | V2Stmt::ForEach { .. }
                 | V2Stmt::Block { .. }
                 | V2Stmt::Animate { .. }
@@ -1499,7 +1498,6 @@ fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         }
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
-        V2Stmt::Repeat { count, .. } => vec![count],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => match iter {
             ForEachIter::ObjectsByGuid(e) => vec![e],
@@ -1525,7 +1523,6 @@ fn stmt_blocks(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         } => vec![then_body, else_body],
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
-        | V2Stmt::Repeat { body, .. }
         | V2Stmt::While { body, .. }
         | V2Stmt::Block { body, .. }
         | V2Stmt::Animate { body, .. } => vec![body],
@@ -3138,7 +3135,11 @@ impl FileLinter<'_> {
                     self.lint_body(&i.run_body, BodyCx { sim: true });
                     self.leave_context();
                 }
-                ObjectMember::Const(c) if !template && !c.is_pub => self.unused_const(c),
+                // An untyped `const NAME = val;` in an object inheriting from another file's
+                // template may override a template constant read only in that template.
+                ObjectMember::Const(c) if !template && !c.is_pub && !self.foreign_template => {
+                    self.unused_const(c);
+                }
                 // A template from another file may read the entry; an object-local
                 // `#[bcon] extern mod` cannot be imported even if marked `pub`.
                 ObjectMember::ExternBcon(b) if !template && !self.foreign_template => {
@@ -3654,6 +3655,10 @@ impl FileLinter<'_> {
                 .filter_map(|m| match m {
                     ObjectMember::Const(c) => Some((c.name.clone(), c.span)),
                     ObjectMember::Strings(s) => Some((s.name.clone(), s.span)),
+                    ObjectMember::Param(p) => Some((p.name.clone(), p.span)),
+                    ObjectMember::ParamAssign(pa) => Some((pa.name.clone(), pa.span)),
+                    ObjectMember::Sound(s) => Some((s.name.clone(), s.span)),
+                    ObjectMember::Slot(s) => Some((s.name.clone(), s.span)),
                     _ => None,
                 })
                 .collect()
@@ -4208,13 +4213,16 @@ impl FileLinter<'_> {
                 V2Stmt::ForEach {
                     binding,
                     iter,
+                    cancel_on_abort,
                     body,
                     else_body,
                     ..
                 } => {
                     let before = self.scope();
+                    self.in_cancel_loop += usize::from(*cancel_on_abort);
                     self.bind_name(binding, matches!(iter, ForEachIter::LotObjects));
                     self.lint_list(body, false, true);
+                    self.in_cancel_loop -= usize::from(*cancel_on_abort);
                     self.restore_scope(before);
                     if let Some(else_body) = else_body {
                         self.lint_list(else_body, false, after);
@@ -4222,20 +4230,14 @@ impl FileLinter<'_> {
                 }
                 other => {
                     // A loop body goes back to its test.
-                    let looped = matches!(
-                        other,
-                        V2Stmt::While { .. } | V2Stmt::Repeat { .. } | V2Stmt::ForEach { .. }
-                    );
+                    let looped = matches!(other, V2Stmt::While { .. } | V2Stmt::ForEach { .. });
                     let block = matches!(
                         other,
                         V2Stmt::WithLock { .. } | V2Stmt::Defer { .. } | V2Stmt::Animate { .. }
                     );
                     let cancel_loop = matches!(
                         other,
-                        V2Stmt::Repeat {
-                            cancel_on_abort: true,
-                            ..
-                        } | V2Stmt::While {
+                        V2Stmt::While {
                             cancel_on_abort: true,
                             ..
                         }
@@ -6345,12 +6347,6 @@ impl FileLinter<'_> {
             V2Stmt::Block { label, body, .. } => (label, body, None),
             // A `for` loop's `else` block cannot name the loop (#532 refuses a jump there).
             V2Stmt::While {
-                label: Some(label),
-                body,
-                span,
-                ..
-            }
-            | V2Stmt::Repeat {
                 label: Some(label),
                 body,
                 span,
@@ -9167,9 +9163,9 @@ fn jumps_out(list: &[V2Stmt]) -> bool {
             V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
             _ => {
                 let (is_loop, label) = match s {
-                    V2Stmt::While { label, .. }
-                    | V2Stmt::Repeat { label, .. }
-                    | V2Stmt::ForEach { label, .. } => (true, label.as_deref()),
+                    V2Stmt::While { label, .. } | V2Stmt::ForEach { label, .. } => {
+                        (true, label.as_deref())
+                    }
                     V2Stmt::Block { label, .. } => (false, Some(label.as_str())),
                     _ => (false, None),
                 };
@@ -9504,9 +9500,7 @@ fn jumps_to(list: &[V2Stmt], label: &str) -> bool {
         }
         V2Stmt::Defer { .. } | V2Stmt::Animate { .. } => false,
         V2Stmt::Block { label: l, .. } if l == label => false,
-        V2Stmt::While { label: Some(l), .. }
-        | V2Stmt::Repeat { label: Some(l), .. }
-        | V2Stmt::ForEach { label: Some(l), .. }
+        V2Stmt::While { label: Some(l), .. } | V2Stmt::ForEach { label: Some(l), .. }
             if l == label =>
         {
             false
@@ -9558,7 +9552,7 @@ fn jumps_out_of_loop(body: &[V2Stmt], own: Option<&str>, raw_edges: bool) -> boo
                 V2Stmt::Continue { label: None, .. }
                 | V2Stmt::Defer { .. }
                 | V2Stmt::Animate { .. } => false,
-                V2Stmt::While { label, body, .. } | V2Stmt::Repeat { label, body, .. } => {
+                V2Stmt::While { label, body, .. } => {
                     inner.extend(label.iter().cloned());
                     let out = walk(body, own, true, raw_edges, inner);
                     inner.truncate(inner.len() - usize::from(label.is_some()));
@@ -10231,7 +10225,6 @@ fn stmt_span(s: &V2Stmt) -> Span {
             | V2Stmt::Assign { span, .. }
             | V2Stmt::WithLock { span, .. }
             | V2Stmt::Defer { span, .. }
-            | V2Stmt::Repeat { span, .. }
             | V2Stmt::While { span, .. }
             | V2Stmt::ForEach { span, .. }
             | V2Stmt::If { span, .. }

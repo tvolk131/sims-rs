@@ -1442,7 +1442,7 @@ object "Pr I4 Tail" {
                 (
                     "repeat",
                     format!(
-                        "    #[bhav] fn t(p: ObjectId, o: ObjectId) {{ repeat 2 {{ {body} }} }}"
+                        "    #[bhav] fn t(p: ObjectId, o: ObjectId) {{ for _ in 0..2 {{ {body} }} }}"
                     ),
                 ),
                 (

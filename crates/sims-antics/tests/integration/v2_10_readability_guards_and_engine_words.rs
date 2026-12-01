@@ -446,7 +446,7 @@ object "V2.10 Cancel Loop Pinned" {
     guid: 0x7E00_0308;
     #[bhav(id = 4300, label = "CancelGuards", locals = 1)]
     fn cancel_guards(sim: Sim) {
-        repeat 4 cancel_on_abort {
+        for _ in 0..4 cancel_on_abort {
             if temp[0] == 1 {
                 break;
             }

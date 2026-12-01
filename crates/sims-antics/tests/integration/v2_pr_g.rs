@@ -30,14 +30,14 @@ fn obj(members: &str) -> String {
     guid: 0x7F40_0240;
     state n: i16;
 
-    slot front {{
+    const front: Slot = Slot {{
         kind: routing,
         offset: [0.0, -0.75, 0.0],
         standing: true,
         sitting: false,
         ground: true,
         facing: north,
-    }}
+    }};
 {members}
 }}
 "#
@@ -259,7 +259,7 @@ fn empty_frame_tree_has_zero_nodes_and_plain_braces_still_return_true() {
 fn tier2_primitives_lower_to_their_opcodes() {
     let cfg = PackResolverConfig::default();
     let src = obj(r#"    const LIBRARY_SOUND = 0x0123;
-    sound chime = preset("chime");
+    const chime: Sound = Sound::preset("chime");
     #[bhav(id = 4210, label = "Prims")]
     fn prims(sim: Sim) {
         let other = 0;

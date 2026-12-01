@@ -212,7 +212,29 @@ fn lower_object_with(
                     {
                         return Err(Error::at(c.span, format!("duplicate const '{}'", c.name)));
                     }
-                    local_consts.insert(c.name.clone(), c.value);
+                    if is_override && let Some(slot) = declared_params.get(&c.name) {
+                        if slot.ty != ParamType::I16 {
+                            return Err(Error::at(
+                                c.span,
+                                format!("const '{}' expects bool, found integer", c.name),
+                            ));
+                        }
+                        let v = i16::try_from(c.value).map_err(|_| {
+                            Error::at(
+                                c.span,
+                                format!(
+                                    "const '{}' expects i16, value {} is out of range",
+                                    c.name, c.value
+                                ),
+                            )
+                        })?;
+                        param_assigns.insert(c.name.clone(), (c.span, ParamValue::I16(v)));
+                    } else {
+                        if declared_params.contains_key(&c.name) {
+                            return Err(Error::at(c.span, format!("duplicate const '{}'", c.name)));
+                        }
+                        local_consts.insert(c.name.clone(), c.value);
+                    }
                 }
                 ObjectMember::Meta(MetaField { span, kind }) => match kind {
                     MetaFieldKind::Guid(v) => guid = Some((owner_mod.to_owned(), *span, v.clone())),
@@ -242,36 +264,82 @@ fn lower_object_with(
                     MetaFieldKind::Tiles(t) => tiles = t.clone(),
                 },
                 ObjectMember::Param(p) => {
-                    if declared_params.contains_key(&p.name) {
-                        return Err(Error::at(
-                            p.span,
-                            format!("duplicate parameter declaration '{}'", p.name),
-                        ));
+                    let ty_str = match p.ty {
+                        ParamType::I16 => "i16",
+                        ParamType::Bool => "bool",
+                    };
+                    if !seen_consts_here.insert(p.name.clone())
+                        || string_const_tables.contains_key(&p.name)
+                    {
+                        return Err(Error::at(p.span, format!("duplicate const '{}'", p.name)));
                     }
-                    param_order.push(p.name.clone());
-                    declared_params.insert(
-                        p.name.clone(),
-                        ParamSlot {
-                            span: p.span,
-                            ty: p.ty,
-                            default: p.default,
-                        },
-                    );
+                    if let Some(existing) = declared_params.get(&p.name) {
+                        if !is_override {
+                            return Err(Error::at(p.span, format!("duplicate const '{}'", p.name)));
+                        }
+                        if existing.ty != p.ty {
+                            let expected = match existing.ty {
+                                ParamType::I16 => "i16",
+                                ParamType::Bool => "bool",
+                            };
+                            return Err(Error::at(
+                                p.span,
+                                format!("const '{}' expects {expected}, found {ty_str}", p.name),
+                            ));
+                        }
+                        let val = p.default.ok_or_else(|| {
+                            Error::at(
+                                p.span,
+                                format!(
+                                    "const override '{}' in object '{}' must provide a value ('= ...')",
+                                    p.name, obj.name
+                                ),
+                            )
+                        })?;
+                        param_assigns.insert(p.name.clone(), (p.span, val));
+                    } else {
+                        if local_consts.contains_key(&p.name) {
+                            return Err(Error::at(p.span, format!("duplicate const '{}'", p.name)));
+                        }
+                        if is_override && p.default.is_none() {
+                            return Err(Error::at(
+                                p.span,
+                                format!(
+                                    "abstract 'const {}: {ty_str};' without a value is only allowed in a 'template'",
+                                    p.name
+                                ),
+                            ));
+                        }
+                        param_order.push(p.name.clone());
+                        declared_params.insert(
+                            p.name.clone(),
+                            ParamSlot {
+                                span: p.span,
+                                ty: p.ty,
+                                default: p.default,
+                            },
+                        );
+                    }
                 }
                 ObjectMember::ParamAssign(pa) => {
+                    if !seen_consts_here.insert(pa.name.clone())
+                        || string_const_tables.contains_key(&pa.name)
+                    {
+                        return Err(Error::at(pa.span, format!("duplicate const '{}'", pa.name)));
+                    }
                     if !is_override {
                         return Err(Error::at(
                             pa.span,
                             format!(
-                                "template cannot assign parameter '{}' directly; declare 'param {}: ... = ...;' instead",
+                                "template const '{}' with a boolean value requires type annotation ': bool' ('const {}: bool = ...;')",
                                 pa.name, pa.name
                             ),
                         ));
                     }
-                    if param_assigns.contains_key(&pa.name) {
+                    if local_consts.contains_key(&pa.name) {
                         return Err(Error::at(
                             pa.span,
-                            format!("duplicate parameter assignment '{}'", pa.name),
+                            format!("const '{}' expects i16, found bool", pa.name),
                         ));
                     }
                     param_assigns.insert(pa.name.clone(), (pa.span, pa.value));
@@ -374,6 +442,7 @@ fn lower_object_with(
                     if !seen_consts_here.insert(st.name.clone())
                         || string_const_tables.contains_key(&st.name)
                         || local_consts.contains_key(&st.name)
+                        || declared_params.contains_key(&st.name)
                     {
                         return Err(Error::at(st.span, format!("duplicate const '{}'", st.name)));
                     }
@@ -630,7 +699,10 @@ fn lower_object_with(
         let Some(slot) = declared_params.get(aname) else {
             return Err(Error::at(
                 *aspan,
-                format!("unknown parameter '{aname}' in object '{}'", obj.name),
+                format!(
+                    "unknown template constant '{aname}' in object '{}' (for a new boolean constant, add ': bool')",
+                    obj.name
+                ),
             ));
         };
         match (slot.ty, aval) {
@@ -638,13 +710,13 @@ fn lower_object_with(
             (ParamType::I16, ParamValue::Bool(_)) => {
                 return Err(Error::at(
                     *aspan,
-                    format!("parameter '{aname}' expects i16, found bool"),
+                    format!("const '{aname}' expects i16, found bool"),
                 ));
             }
             (ParamType::Bool, ParamValue::I16(_)) => {
                 return Err(Error::at(
                     *aspan,
-                    format!("parameter '{aname}' expects bool, found integer"),
+                    format!("const '{aname}' expects bool, found integer"),
                 ));
             }
         }
@@ -661,7 +733,7 @@ fn lower_object_with(
                 Error::at(
                     obj.span,
                     format!(
-                        "object '{}' is missing required parameter '{}' (declared at {})",
+                        "object '{}' is missing required constant '{}' (declared at {})",
                         obj.name, pname, slot.span
                     ),
                 )

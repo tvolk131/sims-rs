@@ -118,7 +118,7 @@ fn a_tree_playing_a_sound_v2_cannot_name_keeps_its_idioms() {
         "object \"V2.7 Lift Sound Gap\" {
     guid: 0x7E00_0272;
     state n: i16;
-    sound chime = fwav(0, wav: \"fable_chime\");
+    const chime: Sound = Sound::fwav(0, wav: \"fable_chime\");
     #[bhav(id = 4200)] fn t(sim: Sim) {
         if self.n > 2 {
             play_sound(chime);

@@ -7,9 +7,9 @@
 //!   `lift`/`structure_lift`/`verify`.
 //! - **`.antics` v2 (this module):** High-level Rust-flavored object authoring language with
 //!   `use` imports, `pub fn` helpers, `pub template`, `object "Name" [from Template]`, flat
-//!   `param`/`state`/`sound`/`slot` declarations, `self`/`sim` context safety, `with lock(...)`,
-//!   `defer { ... }`, `repeat N cancel_on_abort { ... }`, and short-circuit boolean expressions,
-//!   lowering cleanly to `.air` + IFF metadata.
+//!   `const`/`state` declarations (`Sound`, `Slot`, overridable `i16`/`bool`), `self`/`sim`
+//!   context safety, `with lock(...)`, `defer { ... }`, `for _ in 0..N cancel_on_abort { ... }`,
+//!   and short-circuit boolean expressions, lowering cleanly to `.air` + IFF metadata.
 //!
 //! Object `for` loops accept an `else { ... }` block on exhaustion, including when
 //! `self.parts()` wraps to its starting part. A `break` in the loop bypasses the block.

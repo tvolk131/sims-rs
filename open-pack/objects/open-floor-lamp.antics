@@ -16,16 +16,16 @@ object "Open Floor Lamp" from ToggleablePower {
         Sprite::procedural("floor_lamp", primary: #988C74, accent: #B4A890, trim: #604E34),
     ];
 
-    initial_power: true;
+    const initial_power: bool = true;
     /// The room impact (object data word 7) while lit: the room score counts it.
-    param lit_room_impact: i16 = 5;
+    const lit_room_impact: i16 = 5;
     /// The light (object data word 51) while lit: the room count adds it to the room's lamp
     /// light.
-    param lit_light: i16 = 50;
+    const lit_light: i16 = 50;
 
-    sound switch_click = preset("ui_click", wav: "open_lamp_switch");
+    const switch_click: Sound = Sound::preset("ui_click", wav: "open_lamp_switch");
 
-    slot front = routing([0.0, -0.65, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.65, 0.0]);
 
     init {
         // A light source: the room count adds its light to the room's lamp light, and with

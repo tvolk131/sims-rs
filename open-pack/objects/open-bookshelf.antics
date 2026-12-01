@@ -9,26 +9,26 @@ object "Open Timber Bookshelf" {
     description: "A clean-room hardwood bookcase for reading novels (Fun) and studying Cooking or Mechanical skills.";
     sprite: Sprite::procedural("bookshelf", primary: #845A38, accent: #AE5848, trim: #4A3422);
 
-    param read_ticks: i16 = 2;
-    param read_cycles: i16 = 3;
-    param novel_fun_step: i16 = 20;
-    param study_cycles: i16 = 3;
-    param study_skill_step: i16 = 25;
-    param study_fun_step: i16 = 6;
-    param max_skill: i16 = 1000;
+    const read_ticks: i16 = 2;
+    const read_cycles: i16 = 3;
+    const novel_fun_step: i16 = 20;
+    const study_cycles: i16 = 3;
+    const study_skill_step: i16 = 25;
+    const study_fun_step: i16 = 6;
+    const max_skill: i16 = 1000;
 
     state occupied: bool = false;
     state sessions: i16 = 0;
 
-    sound page_turn = preset("ui_click", wav: "open_book_turn");
-    sound skill_chime = preset("chime", wav: "open_skill_chime");
+    const page_turn: Sound = Sound::preset("ui_click", wav: "open_book_turn");
+    const skill_chime: Sound = Sound::preset("chime", wav: "open_skill_chime");
 
-    slot front = routing([0.0, -0.75, 0.0]);
+    const front: Slot = Slot::routing([0.0, -0.75, 0.0]);
 
     fn study_skill(sim: Sim, skill: Skill) {
         play_sound(page_turn);
         let mut cycles: i16 = 0;
-        repeat study_cycles cancel_on_abort {
+        for _ in 0..study_cycles cancel_on_abort {
             sleep(read_ticks);
             gain_skill(sim, skill, study_skill_step, max: max_skill);
             sim.motive.fun += study_fun_step;

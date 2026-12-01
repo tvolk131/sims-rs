@@ -12,7 +12,7 @@ pub fn restore_motive_tracked(
     ticks: i16 = 2,
     cap: i16 = 100,
 ) {
-    repeat cycles cancel_on_abort {
+    for _ in 0..cycles cancel_on_abort {
         sleep(ticks);
         sim.motive[motive] += step;
         *completed += 1;
@@ -56,7 +56,7 @@ pub fn restore_two_motives_tracked(
     ticks: i16 = 2,
     primary_cap: i16 = 100,
 ) {
-    repeat cycles cancel_on_abort {
+    for _ in 0..cycles cancel_on_abort {
         sleep(ticks);
         sim.motive[primary] += primary_step;
         sim.motive[secondary] += secondary_step;

@@ -8,9 +8,9 @@ object "Open Dining Chair" from SeatBase {
     description: "A clean-room timber dining chair with cancel-safe Comfort seating.";
     sprite: Sprite::procedural("chair", primary: #AC7C4E, accent: #D0AE84, trim: #583C24);
 
-    sound creak = preset("wood_creak", wav: "open_chair_creak");
+    const creak: Sound = Sound::preset("wood_creak", wav: "open_chair_creak");
 
-    slot seat_entry = routing([0.0, -0.65, 0.0], sitting: true);
+    const seat_entry: Slot = Slot::routing([0.0, -0.65, 0.0], sitting: true);
 
     interaction "Sit" {
         autonomy: 45,

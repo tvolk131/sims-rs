@@ -10,17 +10,17 @@ object "Open Retro Television" from ToggleableDevice {
     description: "A clean-room cabinet television with on/off power state and a cancel-safe Fun watch loop.";
     sprite: Sprite::procedural("television", primary: #765438, accent: #364856, trim: #423022);
 
-    param watch_ticks: i16 = 2;
-    param max_cycles: i16 = 4;
-    param fun_step: i16 = 24;
-    param max_entry_fun: i16 = 95;
+    const watch_ticks: i16 = 2;
+    const max_cycles: i16 = 4;
+    const fun_step: i16 = 24;
+    const max_entry_fun: i16 = 95;
 
     state watch_cycles: i16 = 0;
 
-    sound switch_click = preset("ui_click", wav: "open_tv_click");
-    sound jingle = preset("chime", wav: "open_tv_jingle");
+    const switch_click: Sound = Sound::preset("ui_click", wav: "open_tv_click");
+    const jingle: Sound = Sound::preset("chime", wav: "open_tv_jingle");
 
-    slot viewer = routing([0.0, -1.25, 0.0], sitting: true);
+    const viewer: Slot = Slot::routing([0.0, -1.25, 0.0], sitting: true);
 
     interaction "Watch TV" {
         autonomy: 60,

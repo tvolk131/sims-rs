@@ -368,7 +368,6 @@ pub(super) fn stmt_span(s: &V2Stmt) -> Span {
         | V2Stmt::Assign { span, .. }
         | V2Stmt::WithLock { span, .. }
         | V2Stmt::Defer { span, .. }
-        | V2Stmt::Repeat { span, .. }
         | V2Stmt::While { span, .. }
         | V2Stmt::ForEach { span, .. }
         | V2Stmt::If { span, .. }
@@ -397,7 +396,6 @@ pub(super) fn stmt_exprs(s: &V2Stmt) -> Vec<&V2Expr> {
         | V2Stmt::IfLetSome { init, .. } => vec![init],
         V2Stmt::Assign { target, value, .. } => vec![target, value],
         V2Stmt::WithLock { lock_expr, .. } => vec![lock_expr],
-        V2Stmt::Repeat { count, .. } => vec![count],
         V2Stmt::While { cond, .. } | V2Stmt::If { cond, .. } => vec![cond],
         V2Stmt::ForEach { iter, .. } => match iter {
             ForEachIter::ObjectsByGuid(e) => vec![e],
@@ -433,7 +431,6 @@ pub(super) fn stmt_bodies(s: &V2Stmt) -> Vec<&[V2Stmt]> {
         V2Stmt::WithLock { body, .. }
         | V2Stmt::Defer { body, .. }
         | V2Stmt::Block { body, .. }
-        | V2Stmt::Repeat { body, .. }
         | V2Stmt::While { body, .. }
         | V2Stmt::Animate { body, .. } => vec![body],
         V2Stmt::If {
@@ -761,10 +758,6 @@ fn subst_stmt(s: &mut V2Stmt, pairs: &[(String, V2Expr)]) -> Result<()> {
             subst_stmts(body, pairs)?;
         }
         V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => subst_stmts(body, pairs)?,
-        V2Stmt::Repeat { count, body, .. } => {
-            subst_expr(count, pairs)?;
-            subst_stmts(body, pairs)?;
-        }
         V2Stmt::While { cond, body, .. } => {
             subst_expr(cond, pairs)?;
             subst_stmts(body, pairs)?;

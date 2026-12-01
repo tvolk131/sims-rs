@@ -626,8 +626,8 @@ object "V2.8 Refusals" {{
     #[test]
     fn an_object_param_named_temps_is_an_argument() {
         for (param, ty) in [
-            ("param temps: i16 = 42;", "i16"),
-            ("param temps: bool = true;", "bool"),
+            ("const temps: i16 = 42;", "i16"),
+            ("const temps: bool = true;", "bool"),
         ] {
             let src = object(
                 "",
