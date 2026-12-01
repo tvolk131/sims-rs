@@ -7,8 +7,8 @@
 //! 3. Native paginated Spellbook (`Dialog` kind 12) & Cookbook (`Dialog` kind 15)
 //!    reference modal (`ReferenceBookDialog`) loaded from `GameData/magic.iff` with
 //!    held-ingredient/token highlighting.
-//! 4. Neighborhood top-bar secondary actions: `ToggleRezone` (vacant + occupied lot
-//!    confirmation & eviction), `ImportFamily` (`.FAM` scan + picker + REDB import),
+//! 4. Neighborhood top-bar secondary actions: `ToggleRezone` (zoning radio picker,
+//!    eviction and bulldoze questions), `ImportFamily` (`.FAM` scan + picker + REDB import),
 //!    `OpenCredits` (paginated `Credits.iff` modal), and `OpenWeb` (offline notice).
 //! 5. Track 1 UX polish: chained Save & Quit failure notice
 //!    (`OptionsDialog::Notice` -> `OptionsDialog::ConfirmSaveBeforeQuit`) and exact
@@ -41,6 +41,34 @@ fn temp_dir_and_redb(tag: &str) -> (TempDir, PathBuf) {
     let dir = TempDir::new(&format!("sims-game-polish-lane-{tag}"));
     let redb = dir.join("saves.redb");
     (dir, redb)
+}
+
+/// Presses `lot` in Rezone mode and checks the zoning radio picker opened:
+/// two rows, the first checked, OK and Cancel.
+fn open_zone_picker(shell: &mut NeighborhoodShell, lot: [i32; 2]) {
+    shell.press(lot);
+    shell.release(lot);
+    let message = shell.shell_dialog_message().expect("zoning picker");
+    assert_eq!(message.choices.len(), 2, "one row per zoning");
+    assert_eq!(message.buttons.len(), 2, "OK and Cancel");
+    let layout = shell.dialog_layout().expect("picker layout");
+    assert_eq!(layout.choices.len(), 2);
+}
+
+/// Clicks radio row `row`'s box in the open picker.
+fn check_zone_row(shell: &mut NeighborhoodShell, row: usize) {
+    let (rect, _) = shell.dialog_layout().expect("picker layout").choices[row];
+    let at = [rect.x + rect.width / 2, rect.y + rect.height / 2];
+    shell.press(at);
+    shell.release(at);
+    assert!(shell.has_dialog(), "checking a row keeps the picker open");
+}
+
+/// Asserts a Yes/No question (no radio rows) is open.
+fn assert_question(shell: &NeighborhoodShell, what: &str) {
+    let message = shell.shell_dialog_message().expect(what);
+    assert!(message.choices.is_empty(), "{what}");
+    assert_eq!(message.buttons.len(), 2, "{what}");
 }
 
 fn find_lot_hit_point(shell: &NeighborhoodShell, lot_id: u16) -> Option<[i32; 2]> {
@@ -629,21 +657,39 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
     assert_eq!(shell.screen(), ScreenKind::Neighborhood);
 
     // 1. ToggleRezone: activate Rezone mode, verify hovered lot highlight activates,
-    //    rezone vacant lot 2 (Residential -> Community) and occupied lot 5 (Goth -> Community,
-    //    confirming eviction back to Family Bin).
+    //    rezone lot 2 (Residential -> Community) through the zoning radio picker and occupied
+    //    lot 5 (-> Community, confirming eviction back to Family Bin and the bulldoze).
     click_top_bar_button(&mut shell, BarButton::Rezone);
     assert_eq!(shell.neighborhood_state().mode, NeighborhoodMode::Rezone);
     assert!(shell.should_highlight_hovered_lot());
 
-    // Rezone vacant lot 2 via map click -> confirmation dialog -> Enter (Yes).
+    // Rezone lot 2 via map click: the zoning radio picker opens with its
+    // first row (Residential) checked, so OK on it leaves the lot as it is.
     let lot2_pt = find_lot_hit_point(&shell, 2).expect("lot 2 hit point");
-    shell.press(lot2_pt);
-    shell.release(lot2_pt);
+    open_zone_picker(&mut shell, lot2_pt);
+    // A row press let go outside the window neither checks the row nor
+    // swallows the next button click.
+    let (row1, _) = shell.dialog_layout().expect("picker layout").choices[1];
+    shell.press([row1.x + 2, row1.y + 2]);
+    shell.release_outside();
+    let ok = shell.dialog_layout().expect("picker layout").buttons[0];
+    let ok_pt = [ok.x + ok.width / 2, ok.y + ok.height / 2];
+    shell.press(ok_pt);
+    shell.release(ok_pt);
     assert!(
-        shell.has_dialog(),
-        "clicking lot 2 in Rezone mode opens confirmation"
+        !shell.has_dialog(),
+        "OK on the lot's own zoning does nothing"
     );
+    assert_ne!(load_ud1(&shell).zoning.get(&2), Some(&2));
+    // Check Community, OK, and say Yes to bulldozing a house if asked.
+    open_zone_picker(&mut shell, lot2_pt);
+    check_zone_row(&mut shell, 1);
     shell.key_dialog(DialogKey::Enter);
+    if shell.has_dialog() {
+        assert_question(&shell, "a house on lot 2 is bulldozed first");
+        shell.key_dialog(DialogKey::Enter);
+    }
+    assert!(!shell.has_dialog());
     assert_eq!(load_ud1(&shell).zoning.get(&2), Some(&2));
     assert_eq!(
         shell.map().lot(2).expect("lot 2").zoning,
@@ -654,21 +700,20 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         LotStatus::Community { .. }
     ));
 
-    // Rezone occupied lot 5 (Goth household): must show confirmation & evict Goth to Family Bin!
+    // Rezone occupied lot 5: the picker, then the eviction
+    // question, then the bulldoze question for its house.
     let goth_fam_id = load_ud1(&shell)
         .family_in(5)
         .expect("Goth occupies lot 5 initially")
         .0;
     // Rezone confirmation fence regression (Sol P1): if the neighborhood revision
-    // changes between opening the Rezone confirmation and pressing Enter, the
-    // stale confirmation must be rejected cleanly without evicting or rezoning!
+    // changes between asking and the last Yes, the stale answer must be
+    // rejected cleanly without evicting or rezoning!
     let lot5_pt = find_lot_hit_point(&shell, 5).expect("lot 5 hit point");
-    shell.press(lot5_pt);
-    shell.release(lot5_pt);
-    assert!(
-        shell.has_dialog(),
-        "rezoning occupied lot 5 must open confirmation dialog"
-    );
+    open_zone_picker(&mut shell, lot5_pt);
+    check_zone_row(&mut shell, 1);
+    shell.key_dialog(DialogKey::Enter);
+    assert_question(&shell, "rezoning occupied lot 5 asks to evict");
     {
         let mut bumped = load_ud1(&shell);
         let inst = bumped.instance_id;
@@ -681,9 +726,16 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
             .expect("revision bump succeeds");
     }
     shell.key_dialog(DialogKey::Enter);
+    assert_question(&shell, "lot 5's house is bulldozed with the eviction");
+    shell.key_dialog(DialogKey::Enter);
     assert!(
         shell.has_dialog(),
         "stale Rezone confirmation must open an error notice instead of committing"
+    );
+    assert_eq!(
+        shell.shell_dialog_message().map(|m| m.buttons.len()),
+        Some(1),
+        "the failure is a notice"
     );
     shell.key_dialog(DialogKey::Enter);
     let after_stale = load_ud1(&shell);
@@ -696,6 +748,17 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         after_stale.family_in(5).is_some(),
         "stale confirmation must not evict lot 5"
     );
+
+    // Saying No to the bulldoze question leaves the lot and its family alone.
+    open_zone_picker(&mut shell, lot5_pt);
+    check_zone_row(&mut shell, 1);
+    shell.key_dialog(DialogKey::Enter);
+    shell.key_dialog(DialogKey::Enter);
+    assert_question(&shell, "the bulldoze question follows the eviction one");
+    shell.key_dialog(DialogKey::Escape);
+    assert!(!shell.has_dialog());
+    assert!(load_ud1(&shell).family_in(5).is_some());
+    assert_ne!(load_ud1(&shell).zoning.get(&5), Some(&2));
 
     // Sol P2 active-trip regression: rezoning either endpoint (home or secondary
     // destination) of an active Old Town trip must be refused cleanly!
@@ -746,15 +809,54 @@ fn neighborhood_rezone_import_family_credits_and_web_actions_work_end_to_end() {
         shell.refresh_from_store().expect("refresh cleared trip");
     }
 
-    // Rezone occupied lot 5 (Goth household): must show confirmation & atomically
-    // evict Goth to Family Bin + commit Community zoning under the confirmation fence!
-    shell.press(lot5_pt);
-    shell.release(lot5_pt);
+    // Asking for the lot's own zoning changes nothing, even with a house.
+    assert_eq!(shell.execute_rezone(5, 1), Ok(1));
     assert!(
-        shell.has_dialog(),
-        "rezoning occupied lot 5 must open confirmation dialog"
+        load_ud1(&shell).family_in(5).is_some(),
+        "the lot's own zoning must not evict or bulldoze"
     );
+
+    // A custom map thumbnail goes with the bulldozed house.
+    {
+        let inst = load_ud1(&shell).instance_id;
+        let surface = sims_sim::neighborhood_store::ThumbnailSurface565 {
+            width: 2,
+            height: 2,
+            pixels: vec![0x1234; 4],
+        };
+        shell
+            .store()
+            .save_lot_thumbnail_checked(
+                "UserData",
+                inst,
+                5,
+                &sims_sim::neighborhood_store::StoredLotThumbnail {
+                    normal: surface,
+                    roofs_off: None,
+                },
+            )
+            .expect("save thumbnail")
+            .expect("thumbnail commit succeeds");
+    }
+
+    // Rezone occupied lot 5: evict, bulldoze and commit
+    // Community zoning under the fence taken when the questions were asked!
+    open_zone_picker(&mut shell, lot5_pt);
+    check_zone_row(&mut shell, 1);
     shell.key_dialog(DialogKey::Enter);
+    assert_question(&shell, "rezoning occupied lot 5 asks to evict");
+    shell.key_dialog(DialogKey::Enter);
+    assert_question(&shell, "then to bulldoze its house");
+    shell.key_dialog(DialogKey::Enter);
+    assert!(!shell.has_dialog(), "the rezone commits");
+    assert!(
+        shell
+            .store()
+            .load_lot_thumbnail("UserData", 5)
+            .expect("load thumbnail")
+            .is_none(),
+        "bulldozing on rezone removes the lot's stored thumbnail"
+    );
     let after_rezone = load_ud1(&shell);
     assert_eq!(after_rezone.zoning.get(&5), Some(&2));
     assert!(

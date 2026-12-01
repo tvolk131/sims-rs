@@ -586,7 +586,9 @@ impl Game {
                 }
             }
             Command::ToggleOption(toggle) => {
-                if toggle == OptionsToggle::FreeWill {
+                if toggle == OptionsToggle::InterfaceEffects {
+                    self.hud.snap_interface_effects();
+                } else if toggle == OptionsToggle::FreeWill {
                     // `0x432220..0x432242` -> `0x46d9c4(0x1e, al)`: write global 30.
                     let enabled = self.hud.controls.options.play.free_will;
                     if self.coop.is_active() {

@@ -64,8 +64,25 @@ pub const DISMISS: i32 = 31;
 /// corner it sits (the old prototype's `Card::layout`).
 pub const DISMISS_SIZE: [i32; 2] = [12, 11];
 const DISMISS_MARGIN: i32 = 5;
+/// A radio dialog's unchecked row (`kNewOptionRadio`, `NewRadio.bmp`,
+/// 80×20: four 20×20 cells, normal, selected, hover, disabled, as
+/// [`BUTTON`]'s), which every row starts with (`cWinRadioDialogBox`,
+/// `0x527257..0x527305`).
+pub const RADIO: i32 = 4820;
+/// The checked row's art (`kNewOptionRadioSelected`, `NewRadioSelected.bmp`,
+/// 80×20), swapped in for the first row at `0x527400` and for a clicked
+/// row at `0x527874`.
+pub const RADIO_SELECTED: i32 = 4821;
 /// The art a dialog needs besides the fonts.
-pub const RESOURCES: [i32; 5] = [BUTTON, BACKGROUND, GENERIC_FRAME, ICON_STUB, DISMISS];
+pub const RESOURCES: [i32; 7] = [
+    BUTTON,
+    BACKGROUND,
+    GENERIC_FRAME,
+    ICON_STUB,
+    DISMISS,
+    RADIO,
+    RADIO_SELECTED,
+];
 /// The tutorial controller's GUID: the original compares a dialog's
 /// caller with it and shows that caller's dialogs without a title (the
 /// old prototype's `Presentation::capture`; the same controller
@@ -205,6 +222,10 @@ pub struct Message {
     /// Whether this dialog uses the edit-mode Save Card layout (`0x50d68a..0x50de10`,
     /// centered around `SAVE_CARD` 4994 with Lot Name and Lot Description fields).
     pub save_card: bool,
+    /// The rows of a radio dialog (`cWinRadioDialogBox`, `0x526dda`), one
+    /// per option, above its OK and Cancel buttons; empty for any other
+    /// dialog. The first row starts checked (`0x527400..0x527422`).
+    pub choices: Vec<String>,
     /// Modal or not, anchored, title hidden, large ([`Presentation`]).
     pub presentation: Presentation,
 }
@@ -1331,6 +1352,7 @@ impl Message {
             secondary_entry: None,
             frame: FrameStyle::Popup,
             save_card: false,
+            choices: Vec::new(),
             presentation: Presentation::default(),
         }
     }
@@ -1353,6 +1375,7 @@ impl Message {
             secondary_entry: None,
             frame: FrameStyle::Popup,
             save_card: false,
+            choices: Vec::new(),
             presentation: Presentation::default(),
         }
     }
@@ -1378,6 +1401,7 @@ impl Message {
             secondary_entry: None,
             frame: FrameStyle::Popup,
             save_card: false,
+            choices: Vec::new(),
             presentation: Presentation::default(),
         }
     }
@@ -1412,7 +1436,28 @@ impl Message {
             secondary_entry: Some(desc),
             frame: FrameStyle::Popup,
             save_card: true,
+            choices: Vec::new(),
             presentation: Presentation::default(),
+        }
+    }
+
+    /// Builds a modal radio dialog (`cWinRadioDialogBox`, made by
+    /// `cSimsApp` slot `0x3c` at `0x4f6a71`): `text` over one radio row per
+    /// entry of `choices`, then `ok` and `cancel`. Answering with the first
+    /// button gives the checked row; the second gives none (`0x5278b0`).
+    /// It lays out as the generic confirmation does (the same text calls
+    /// as `0x5e542f`), framed by slot 5 ([`BACKGROUND`], `0x52700e`).
+    pub fn radio(
+        title: impl Into<String>,
+        text: impl Into<String>,
+        choices: Vec<String>,
+        ok: impl Into<String>,
+        cancel: impl Into<String>,
+    ) -> Self {
+        Self {
+            choices,
+            ..Self::confirm(title, text, vec![ok.into(), cancel.into()])
+                .with_frame(FrameStyle::Generic)
         }
     }
 
@@ -1677,6 +1722,7 @@ impl Message {
             secondary_entry: None,
             frame: FrameStyle::Popup,
             save_card: false,
+            choices: Vec::new(),
             presentation: Presentation::from_operands(operands),
         }))
     }
@@ -1734,6 +1780,9 @@ pub struct Layout {
     pub entry: Option<Rect>,
     /// The Lot Description field of an edit-mode Save Card (`0x50dbb2..0x50dc50`).
     pub secondary_entry: Option<Rect>,
+    /// A radio dialog's rows: each row's [`RADIO`] box (the only part a
+    /// press checks) and where its label starts.
+    pub choices: Vec<(Rect, [i32; 2])>,
 }
 
 /// The message box at `width` (0x535266): the lines beside the icon,
@@ -1826,7 +1875,14 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         return Some(layout_save_card(size, message, body));
     }
     if message.frame == FrameStyle::Generic {
-        return Some(layout_generic(size, message, body));
+        // A radio row's box is one cell of [`RADIO`] (20×20).
+        let radio = art.cell(RADIO, 4, 0).map_or([20, 20], |cell| {
+            [
+                i32::try_from(cell.width).unwrap_or(20),
+                i32::try_from(cell.height).unwrap_or(20),
+            ]
+        });
+        return Some(layout_generic(size, message, body, radio));
     }
     // 0x524a31 / 0x5e8f6a: frame inset is (frame_bmp.width / 3, frame_bmp.height / 3):
     // (12, 12) for `PopupInfoTiles.bmp` (3008, 36×36), (10, 10) for `GenDlg.bmp` (22, 30×30).
@@ -2071,6 +2127,7 @@ pub fn layout(size: [i32; 2], message: &Message, art: &Art) -> Option<Layout> {
         title: [rect.x + title_x, rect.y + top_y],
         lines,
         buttons,
+        choices: Vec::new(),
     })
 }
 
@@ -2189,6 +2246,7 @@ fn layout_save_card(size: [i32; 2], message: &Message, font: &Font) -> Layout {
         buttons,
         entry: message.entry.as_ref().map(|_| name_rect),
         secondary_entry: message.secondary_entry.as_ref().map(|_| desc_rect),
+        choices: Vec::new(),
     }
 }
 
@@ -2198,7 +2256,7 @@ fn layout_save_card(size: [i32; 2], message: &Message, font: &Font) -> Layout {
 /// - horizontally centered body starting at `16 + title_h + 8`,
 /// - width `>= 200`, `>= (16 + btn_w) * count + 48` (`396` for 3×100 buttons),
 /// - height `btn_h + title_h + body_h + 56` (`135` for 1-line title + 1-line body).
-fn layout_generic(size: [i32; 2], message: &Message, font: &Font) -> Layout {
+fn layout_generic(size: [i32; 2], message: &Message, font: &Font, radio: [i32; 2]) -> Layout {
     let line = font.line_height.clamp(1, 1024);
     let title_w = if message.title.is_empty() {
         0
@@ -2240,8 +2298,16 @@ fn layout_generic(size: [i32; 2], message: &Message, font: &Font) -> Layout {
         body_lines = split(font, &chars, inner, usize::MAX).0;
     }
     let body_h = line * i32::try_from(body_lines.len()).unwrap_or(0);
-    // `0x5e579d`: height = btn_h + title_h + body_h + 0x38 (56).
-    let height = BUTTON_SIZE[1] + title_h + body_h + 56;
+    // `0x5e579d`: height = btn_h + title_h + body_h + 0x38 (56). A radio
+    // dialog adds a row as tall as its box or its label, and 8, for each
+    // choice, and 8 more (`0x52747a..0x527505`: 0x40 in place of 0x38).
+    let rows = i32::try_from(message.choices.len()).unwrap_or(0);
+    let row_h = radio[1].max(line);
+    let height = if rows > 0 {
+        BUTTON_SIZE[1] + title_h + body_h + 64 + rows * (row_h + 8)
+    } else {
+        BUTTON_SIZE[1] + title_h + body_h + 56
+    };
     let rect = Rect::new(
         (size[0] - width) / 2,
         ((size[1] - height) / 2).min(size[1] - height),
@@ -2265,6 +2331,26 @@ fn layout_generic(size: [i32; 2], message: &Message, font: &Font) -> Layout {
     } else {
         16
     };
+    // `0x5279dc`: the rows sit right above the buttons, 32 up from the
+    // bottom, one row height apart (without the 8 the height allows), and
+    // each box and its label, 8 apart, are centered together across the
+    // dialog by the widest label. The labels do not widen the dialog.
+    let label_w = message
+        .choices
+        .iter()
+        .map(|label| font.width(label))
+        .max()
+        .unwrap_or(0);
+    let row_x = rect.x + (width - radio[0] - label_w - 8) / 2;
+    let choices = (0..rows)
+        .map(|i| {
+            let y = rect.y + height - 32 - BUTTON_SIZE[1] - (rows - i) * row_h;
+            (
+                Rect::new(row_x, y, radio[0], radio[1]),
+                [row_x + radio[0] + 8, y],
+            )
+        })
+        .collect();
     let btn_y = rect.y + height - 16 - BUTTON_SIZE[1];
     let buttons = (0..count_i)
         .map(|i| {
@@ -2285,6 +2371,7 @@ fn layout_generic(size: [i32; 2], message: &Message, font: &Font) -> Layout {
         buttons,
         entry: None,
         secondary_entry: None,
+        choices,
     }
 }
 
@@ -2359,7 +2446,24 @@ pub struct DialogState {
     primary_multiline_limit: Option<usize>,
     /// The font size the fields wrap and hit-test in.
     entry_font: u8,
+    /// A radio dialog's checked row: the first when it opens
+    /// (`0x527400..0x527422`), then the last one clicked (`0x52780f`).
+    pub choice: usize,
+    /// The radio row whose box is held down, checked when the press is
+    /// let go over it.
+    pub pressed_choice: Option<usize>,
+    /// Optional explicit top visual row for multiline text fields equipped with
+    /// a vertical scrollbar (`cWinEditBio`, `0x50d2b0` -> `0x5f4afa(1)`). When
+    /// `None`, vertical scrolling follows the caret row automatically.
+    pub(crate) scroll_row: Option<usize>,
 }
+
+/// Save Card multiline Lot Description styling (`0x50db67..0x50dc4a`):
+/// font slot 10 (`[0x6f2aec]`), black fill (`0`), white text/caret (`[0x6f2a98]`),
+/// and no focus outline (`0x5f44ef(0)`, `0x5f44fc(0)`).
+const SAVE_CARD_DESC_FONT: u8 = 10;
+const SAVE_CARD_DESC_FILL: [u8; 3] = [0, 0, 0];
+const SAVE_CARD_DESC_INK: [u8; 3] = [255, 255, 255];
 
 impl Default for DialogState {
     fn default() -> Self {
@@ -2378,6 +2482,9 @@ impl Default for DialogState {
             overwrite: [false; 2],
             primary_multiline_limit: None,
             entry_font: BODY_FONT,
+            choice: 0,
+            pressed_choice: None,
+            scroll_row: None,
         }
     }
 }
@@ -2476,15 +2583,25 @@ impl DialogState {
         self.blink_since = None;
     }
 
+    fn font_for_field(&self, field_idx: u8, save_card: bool) -> u8 {
+        if field_idx == 1 && save_card {
+            SAVE_CARD_DESC_FONT
+        } else {
+            self.entry_font
+        }
+    }
+
     /// Computes wrapped visual `(char_start, char_end)` line ranges for a
     /// multiline entry field using `layout` + `art` when available, or explicit
     /// `'\n'` line boundaries as fallback.
     fn multiline_lines(
         &self,
         text: &str,
+        save_card: bool,
         layout: Option<&Layout>,
         art: Option<&Art>,
     ) -> Vec<(usize, usize)> {
+        let font_size = self.font_for_field(self.active_field, save_card);
         if let (Some(field), Some(font)) = (
             layout.and_then(|l| {
                 if self.active_field == 1 {
@@ -2493,7 +2610,7 @@ impl DialogState {
                     l.entry
                 }
             }),
-            art.and_then(|a| a.font(self.entry_font)),
+            art.and_then(|a| a.font(font_size).or_else(|| a.font(self.entry_font))),
         ) {
             let wrap_w = (field.width - 8).max(16);
             return wrap_multiline_ranges(font, text, wrap_w);
@@ -2953,7 +3070,7 @@ impl DialogState {
             return false;
         };
         self.dragging_entry = None;
-        let lines = self.multiline_lines(text, layout, Some(art));
+        let lines = self.multiline_lines(text, message.save_card, layout, Some(art));
         let cur = self.caret_in(text);
         let row = multiline_caret_line(&lines, cur, self.caret_line);
         let target_row = row.saturating_add_signed(delta).min(lines.len() - 1);
@@ -2983,7 +3100,7 @@ impl DialogState {
         };
         let len = text.chars().count();
         if self.is_multiline(message) {
-            let lines = self.multiline_lines(text, layout, art);
+            let lines = self.multiline_lines(text, message.save_card, layout, art);
             let cur = self.caret_in(text);
             let row = multiline_caret_line(&lines, cur, self.caret_line);
             return self.place_caret(len, lines[row].0, Some(row), extend);
@@ -3012,7 +3129,7 @@ impl DialogState {
         };
         let len = text.chars().count();
         if self.is_multiline(message) {
-            let lines = self.multiline_lines(text, layout, art);
+            let lines = self.multiline_lines(text, message.save_card, layout, art);
             let cur = self.caret_in(text);
             let row = multiline_caret_line(&lines, cur, self.caret_line);
             return self.place_caret(len, lines[row].1, Some(row), extend);
@@ -3039,7 +3156,8 @@ impl DialogState {
         point: [i32; 2],
         switched: bool,
     ) -> (usize, Option<usize>) {
-        let Some(font) = art.font(self.entry_font) else {
+        let font_size = self.font_for_field(field_idx, message.save_card);
+        let Some(font) = art.font(font_size).or_else(|| art.font(self.entry_font)) else {
             return (self.caret_in(text), None);
         };
         let inside_w = (field.width - 2).max(0);
@@ -3060,7 +3178,8 @@ impl DialogState {
                 old_caret,
                 if switched { None } else { self.caret_line },
             );
-            let scroll_y = ((caret_line as i32 + 1) * line_h + 2 - inside_h).max(0);
+            let scroll_y =
+                multiline_scroll_y(lines.len(), caret_line, line_h, inside_h, self.scroll_row);
             let rel_y = point[1] - (field.y + 1 + 2) + scroll_y;
             // `0x5f2825..0x5f2878`: dragging above the first row clamps to
             // index 0; dragging below the last row clamps to the end of text.
@@ -3619,6 +3738,16 @@ pub fn draw_with_state_alpha(
             .collect(),
         entry: layout.entry.map(|e| e.offset(dx, dy)),
         secondary_entry: layout.secondary_entry.map(|e| e.offset(dx, dy)),
+        choices: layout
+            .choices
+            .iter()
+            .map(|(r, [x, y])| {
+                (
+                    r.offset(dx, dy),
+                    [x.saturating_add(dx), y.saturating_add(dy)],
+                )
+            })
+            .collect(),
         buttons: layout.buttons.iter().map(|b| b.offset(dx, dy)).collect(),
     };
     let shifted_ptr = pointer.map(|[x, y]| [x.saturating_add(dx), y.saturating_add(dy)]);
@@ -3712,6 +3841,12 @@ pub fn draw_with_state(
             font.draw(frame, text, *at, LABEL);
         }
     }
+    for (idx, ((rect, at), label)) in layout.choices.iter().zip(&message.choices).enumerate() {
+        draw_choice(frame, art, *rect, idx == state.choice, pointer);
+        if let Some(font) = art.font(BODY_FONT) {
+            font.draw(frame, label, *at, LABEL);
+        }
+    }
     if let Some(font) = art.font(BODY_FONT) {
         let unfocused = DialogState {
             focused: false,
@@ -3734,14 +3869,17 @@ pub fn draw_with_state(
                 &unfocused
             };
             if message.save_card {
+                // `0x50db67..0x50dc4a`: font 10, black fill (`0`), white text
+                // (`[0x6f2a98]`), and no focus outline (`0x5f44ef(0)` / `0x5f44fc(0)`).
+                let desc_font = art.font(SAVE_CARD_DESC_FONT).unwrap_or(font);
                 draw_multiline_entry(
                     frame,
-                    font,
+                    desc_font,
                     field,
                     text,
                     field_state,
-                    [ENTRY_FILL, LABEL],
-                    true,
+                    [SAVE_CARD_DESC_FILL, SAVE_CARD_DESC_INK],
+                    false,
                 );
             } else {
                 draw_entry(frame, font, field, text, field_state);
@@ -3809,6 +3947,43 @@ pub(crate) fn draw_button(
         let x = (i64::from(rect.x) + offset).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
         font.draw(frame, label, [x as i32, rect.y.saturating_add(5)], rgb);
     }
+}
+
+/// Draws a radio row's box at `rect`: [`RADIO_SELECTED`] when `checked`,
+/// [`RADIO`] otherwise, in the hover cell while the pointer is over it;
+/// without the art, a square outline, filled when checked.
+fn draw_choice(frame: &mut Frame, art: &Art, rect: Rect, checked: bool, pointer: Option<[i32; 2]>) {
+    let hover = pointer.is_some_and(|[x, y]| rect.contains(x, y));
+    let id = if checked { RADIO_SELECTED } else { RADIO };
+    if let Some(image) = art.cell(id, 4, if hover { 2 } else { 0 }) {
+        frame.draw_all(&image, [rect.x, rect.y]);
+        return;
+    }
+    for y in rect.y..rect.y.saturating_add(rect.height) {
+        for x in rect.x..rect.x.saturating_add(rect.width) {
+            let edge = x == rect.x
+                || y == rect.y
+                || x == rect.x + rect.width - 1
+                || y == rect.y + rect.height - 1;
+            if edge
+                || (checked
+                    && (x - rect.x - 4).min(y - rect.y - 4) >= 0
+                    && x < rect.x + rect.width - 4
+                    && y < rect.y + rect.height - 4)
+            {
+                frame.blend(x, y, LABEL, 255);
+            }
+        }
+    }
+}
+
+/// The radio row whose box is under `point`, if any: only the box takes
+/// a press (`0x52780f`), not its label.
+pub fn choice_at(layout: &Layout, point: [i32; 2]) -> Option<usize> {
+    layout
+        .choices
+        .iter()
+        .position(|(r, _)| r.contains(point[0], point[1]))
 }
 
 /// Draws a non-modal dialog's dismiss box at `rect`: the [`DISMISS`] cell
@@ -4017,6 +4192,44 @@ fn multiline_caret_line(lines: &[(usize, usize)], caret: usize, preferred: Optio
     lines.len().saturating_sub(1)
 }
 
+/// Computes the vertical pixel scroll offset for a multiline field given total
+/// wrapped lines, caret row, line height, interior height, and optional
+/// explicit top visual row (`scroll_row`).
+fn multiline_scroll_y(
+    total_lines: usize,
+    caret_line: usize,
+    line_h: i32,
+    inside_h: i32,
+    scroll_row: Option<usize>,
+) -> i32 {
+    if let Some(row) = scroll_row {
+        let visible_rows = ((inside_h - 2) / line_h.max(1)).max(1) as usize;
+        let max_row = total_lines.saturating_sub(visible_rows);
+        (row.min(max_row) as i32).saturating_mul(line_h.max(1))
+    } else {
+        ((caret_line as i32 + 1) * line_h + 2 - inside_h).max(0)
+    }
+}
+
+/// Returns `(caret_line, total_lines, visible_rows)` for a multiline field,
+/// using the exact same interior wrap geometry as [`draw_multiline_entry`].
+pub(crate) fn multiline_caret_metrics(
+    font: &Font,
+    text: &str,
+    field: Rect,
+    state: &DialogState,
+) -> (usize, usize, usize) {
+    let inside_w = (field.width - 2).max(0);
+    let inside_h = (field.height - 2).max(0);
+    let line_h = font.line_height.max(1);
+    let wrap_w = (inside_w - 6).max(16);
+    let lines = wrap_multiline_ranges(font, text, wrap_w);
+    let caret_chars = state.caret_in(text);
+    let caret_line = multiline_caret_line(&lines, caret_chars, state.caret_line);
+    let visible_rows = ((inside_h - 2) / line_h).max(1) as usize;
+    (caret_line, lines.len(), visible_rows)
+}
+
 /// Draws a multiline `cTSWinTextEdit2` field (Lot Description on the edit-mode
 /// Save Card, `0x50db98..0x50dc50`, `0x5f28b6..0x5f28f9`), wrapping lines
 /// vertically inside `field` with vertical scrolling, selection highlighting,
@@ -4071,7 +4284,13 @@ pub(crate) fn draw_multiline_entry(
     let len = text.chars().count();
     let caret_chars = state.caret_in(text);
     let caret_line = multiline_caret_line(&lines, caret_chars, state.caret_line);
-    let scroll_y = ((caret_line as i32 + 1) * line_h + 2 - inside.height).max(0);
+    let scroll_y = multiline_scroll_y(
+        lines.len(),
+        caret_line,
+        line_h,
+        inside.height,
+        state.scroll_row,
+    );
     let [ox, oy] = [inside.x.saturating_sub(left), inside.y.saturating_sub(top)];
     let selection = state.selection_in(len);
     for (idx, &(c0, c1)) in lines.iter().enumerate() {
@@ -4269,6 +4488,84 @@ mod tests {
         art
     }
 
+    /// An 80 by 20 strip of four 20 by 20 cells, cell `k` filled with
+    /// `[base, 40 * k, 0]`.
+    fn radio_strip(base: u8) -> Image {
+        let mut rgba = Vec::with_capacity(80 * 20 * 4);
+        for _ in 0..20 {
+            for x in 0..80u8 {
+                rgba.extend_from_slice(&[base, 40 * (x / 20), 0, 255]);
+            }
+        }
+        Image {
+            width: 80,
+            height: 20,
+            rgba,
+        }
+    }
+
+    /// `0x52747a..0x527505` and `0x5279dc`: a radio dialog is the generic
+    /// confirmation plus one row per choice above its OK and Cancel, the
+    /// first row checked; only a box takes a press, and the checked row
+    /// draws from the selected strip, a hovered one from cell 2.
+    #[test]
+    fn a_radio_dialog_stacks_its_rows_above_ok_and_cancel() {
+        let mut art = art();
+        art.insert(RADIO, radio_strip(100));
+        art.insert(RADIO_SELECTED, radio_strip(200));
+        let choices = vec!["Aa".to_string(), "Bbbbbb".to_string()];
+        let m = Message::radio("T", "B", choices, "OK", "Cancel");
+        assert_eq!(m.buttons, ["OK", "Cancel"]);
+        assert_eq!(m.frame, FrameStyle::Generic);
+        let plain = Message::confirm("T", "B", vec!["OK".into(), "Cancel".into()])
+            .with_frame(FrameStyle::Generic);
+        let laid = layout([800, 600], &m, &art).unwrap();
+        let base = layout([800, 600], &plain, &art).unwrap();
+        assert!(base.choices.is_empty());
+        let font = art.font(BODY_FONT).unwrap();
+        let row_h = 20.max(font.line_height);
+        // 0x40 in place of 0x38, and a row plus 8 per choice.
+        assert_eq!(laid.rect.height, base.rect.height + 8 + 2 * (row_h + 8));
+        assert_eq!(laid.rect.width, base.rect.width, "labels do not widen it");
+        assert_eq!(laid.choices.len(), 2);
+        let btn_y = laid.buttons[0].y;
+        let (first, first_label) = laid.choices[0];
+        let (second, second_label) = laid.choices[1];
+        assert_eq!(second.y + row_h + 16, btn_y, "32 up from the bottom");
+        assert_eq!(second.y - first.y, row_h, "one row apart");
+        assert_eq!((first.width, first.height), (20, 20));
+        assert_eq!(first.x, second.x);
+        assert_eq!(first_label, [first.x + 28, first.y]);
+        assert_eq!(second_label[0], first_label[0]);
+        // The box and the widest label are centered together.
+        let label_w = font.width("Aa").max(font.width("Bbbbbb"));
+        assert_eq!(
+            first.x - laid.rect.x,
+            (laid.rect.width - 20 - label_w - 8) / 2
+        );
+        assert_eq!(choice_at(&laid, [first.x + 3, first.y + 3]), Some(0));
+        assert_eq!(choice_at(&laid, [second.x + 19, second.y + 19]), Some(1));
+        assert_eq!(choice_at(&laid, [first_label[0] + 2, first.y + 3]), None);
+        assert_eq!(choice_at(&laid, [first.x - 1, first.y + 3]), None);
+        assert_eq!(choice_at(&base, [first.x + 3, first.y + 3]), None);
+
+        let state = DialogState::default();
+        assert_eq!(state.choice, 0);
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        let hover = [second.x + 10, second.y + 10];
+        draw_with_state(&mut frame, &art, &m, &laid, Some(hover), &state);
+        assert_eq!(frame.pixel(first.x + 10, first.y + 10), Some([200, 0, 0]));
+        assert_eq!(frame.pixel(hover[0], hover[1]), Some([100, 80, 0]));
+        let state = DialogState {
+            choice: 1,
+            ..DialogState::default()
+        };
+        let mut frame = Frame::new(800, 600, [0, 0, 0]);
+        draw_with_state(&mut frame, &art, &m, &laid, None, &state);
+        assert_eq!(frame.pixel(first.x + 10, first.y + 10), Some([100, 0, 0]));
+        assert_eq!(frame.pixel(second.x + 10, second.y + 10), Some([200, 0, 0]));
+    }
+
     fn message(text: &str, buttons: usize) -> Message {
         Message {
             caller: 7,
@@ -4280,6 +4577,7 @@ mod tests {
             secondary_entry: None,
             frame: FrameStyle::Popup,
             save_card: false,
+            choices: Vec::new(),
             presentation: Presentation::default(),
         }
     }
@@ -5094,6 +5392,7 @@ mod tests {
             lines: Vec::new(),
             entry: None,
             secondary_entry: None,
+            choices: Vec::new(),
             buttons: vec![
                 Rect::new(i32::MAX - 5, i32::MAX - 2, i32::MAX, 33),
                 Rect::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX),
@@ -5128,6 +5427,7 @@ mod tests {
             lines: Vec::new(),
             entry: None,
             secondary_entry: None,
+            choices: Vec::new(),
             buttons: vec![Rect::new(10, 150, 100, 33), Rect::new(128, 150, 100, 33)],
         };
         assert_eq!(
@@ -5348,6 +5648,49 @@ mod tests {
         assert_eq!(
             replace_token_safe("Hi $Me and $Me!", "$Me", "$Me$"),
             "Hi $Me$ and $Me$!"
+        );
+    }
+
+    #[test]
+    fn save_card_description_uses_black_fill_white_text_and_no_focus_outline() {
+        let msg = Message::save_card(
+            "Maple House",
+            "A bright cottage",
+            None,
+            vec!["OK".into()],
+            None,
+        );
+        let art = Art::clean_room_procedural();
+        let laid = layout([800, 600], &msg, &art).expect("save card layout");
+        let desc_rect = laid.secondary_entry.expect("description field");
+        let mut state = DialogState::for_message(&msg);
+        assert!(state.switch_field(&msg));
+        assert_eq!(state.active_field, 1);
+        state.selection = None;
+        state.focused = true;
+        state.caret_visible = true;
+
+        let mut frame = Frame::new(800, 600, [10, 20, 30]);
+        draw_with_state(&mut frame, &art, &msg, &laid, None, &state);
+
+        // Native `0x50db85` + `0x50dc29` + `0x50dc45`: black fill `[0, 0, 0]`
+        // and no focus outline (`outline = false`), so border pixels stay black.
+        assert_eq!(frame.pixel(desc_rect.x, desc_rect.y), Some([0, 0, 0]));
+        assert_eq!(
+            frame.pixel(
+                desc_rect.x + desc_rect.width - 1,
+                desc_rect.y + desc_rect.height - 1
+            ),
+            Some([0, 0, 0])
+        );
+        // White text/caret pixels `[255, 255, 255]` (`[0x6f2a98]`) drawn inside.
+        let white_pixels = (desc_rect.y..desc_rect.y + desc_rect.height)
+            .flat_map(|y| (desc_rect.x..desc_rect.x + desc_rect.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame.pixel(x, y) == Some([255, 255, 255]))
+            .count();
+        assert!(
+            white_pixels > 10,
+            "Save Card description should draw white ink on black fill"
         );
     }
 }

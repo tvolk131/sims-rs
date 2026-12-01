@@ -25,14 +25,15 @@ use crate::{
         Layout as Fields, Message,
     },
     frame::{Frame, Rect},
+    help,
     hud::LABEL,
 };
 use sims_content::ui_graphics::UiGraphics;
 
 /// The inset art the field sits on (`0x137f`, read at `0x50d149`).
 pub const INSET: i32 = 4991;
-/// The art the window reads.
-pub const RESOURCES: [i32; 3] = [dialog::BACKGROUND, dialog::BUTTON, INSET];
+/// The art the window reads (`0x50d2b0` -> `0x5f4afa(1)` attaches `WinScrol`).
+pub const RESOURCES: [i32; 4] = [dialog::BACKGROUND, dialog::BUTTON, INSET, help::SCROLLBAR];
 /// The field's font size (`[0x6f2aec]`, the `0x6f2ac4 + 4 * size` table).
 pub const FONT: u8 = 10;
 /// The field's most bytes (`0x5f45ba(0x800)` at `0x50d345`).
@@ -116,6 +117,42 @@ pub enum Key {
     SelectAll,
 }
 
+/// Captured vertical scrollbar interaction (`cTSWinScrollbar`, `0x50d2b0` -> `0x5f4afa(1)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarCapture {
+    Arrow(i32),
+    Track(i32),
+    Thumb { grab_y: i32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScrollGeometry {
+    text_field: Rect,
+    bar: Option<help::Scrollbar>,
+    scroll_row: usize,
+    max_row: usize,
+    visible_rows: usize,
+}
+
+fn follow_caret_row(
+    current_row: usize,
+    caret_line: usize,
+    visible_rows: usize,
+    max_row: usize,
+    follow: bool,
+) -> usize {
+    let mut row = current_row.min(max_row);
+    if follow {
+        let vis = visible_rows.max(1);
+        if caret_line < row {
+            row = caret_line;
+        } else if caret_line >= row.saturating_add(vis) {
+            row = caret_line + 1 - vis;
+        }
+    }
+    row.min(max_row)
+}
+
 /// The open window.
 #[derive(Debug, Clone)]
 pub struct Editor {
@@ -125,6 +162,17 @@ pub struct Editor {
     labels: [String; 2],
     inset: [i32; 2],
     pointer: Option<[i32; 2]>,
+    scroll_row: usize,
+    scroll_follows_caret: bool,
+    bar_capture: Option<BarCapture>,
+    /// Stopwatch for a held scrollbar arrow or track (`0x5f6dc8..0x5f6e13`,
+    /// `help::REPEAT_US` = 200 ms). Unset on press so the next [`Editor::tick`]
+    /// starts it from a fresh clock.
+    bar_stepped_us: Option<u64>,
+    /// Most recently computed text-entry rectangle (narrowed by `BAR_WIDTH`
+    /// while the scrollbar is visible), used by [`Editor::double_click`] to
+    /// exclude both the scrollbar and its right-edge gutter.
+    last_text_field: Option<Rect>,
 }
 
 impl Editor {
@@ -141,6 +189,7 @@ impl Editor {
             secondary_entry: None,
             frame: FrameStyle::default(),
             save_card: false,
+            choices: Vec::new(),
             presentation: Default::default(),
         };
         let inset = art.image(INSET).map_or(DEFAULT_INSET, |image| {
@@ -152,6 +201,11 @@ impl Editor {
             labels,
             inset,
             pointer: None,
+            scroll_row: 0,
+            scroll_follows_caret: true,
+            bar_capture: None,
+            bar_stepped_us: None,
+            last_text_field: None,
         }
     }
 
@@ -163,7 +217,69 @@ impl Editor {
         Layout::new(screen, self.inset)
     }
 
-    fn fields(&self, screen: [i32; 2]) -> Fields {
+    fn scroll_geometry(&self, screen: [i32; 2], art: &Art) -> ScrollGeometry {
+        let layout = self.layout(screen);
+        let field = layout.field;
+        let Some(font) = art.font(FONT) else {
+            return ScrollGeometry {
+                text_field: field,
+                bar: None,
+                scroll_row: 0,
+                max_row: 0,
+                visible_rows: 1,
+            };
+        };
+        let (_caret_line, total_lines, visible_rows) =
+            dialog::multiline_caret_metrics(font, self.text(), field, &self.state);
+        let needs_bar = total_lines > visible_rows
+            && field.width >= help::BAR_WIDTH + 24
+            && field.height >= help::BAR_CELL * 3;
+        if !needs_bar {
+            return ScrollGeometry {
+                text_field: field,
+                bar: None,
+                scroll_row: 0,
+                max_row: 0,
+                visible_rows,
+            };
+        }
+        let text_field = Rect::new(
+            field.x,
+            field.y,
+            (field.width - help::BAR_WIDTH).max(16),
+            field.height,
+        );
+        let (caret_line, total_lines, visible_rows) =
+            dialog::multiline_caret_metrics(font, self.text(), text_field, &self.state);
+        let max_row = total_lines.saturating_sub(visible_rows);
+        let scroll_row = follow_caret_row(
+            self.scroll_row,
+            caret_line,
+            visible_rows,
+            max_row,
+            self.scroll_follows_caret,
+        );
+        let bar = help::Scrollbar::new(field, scroll_row as i32, max_row as i32);
+        ScrollGeometry {
+            text_field,
+            bar,
+            scroll_row,
+            max_row,
+            visible_rows,
+        }
+    }
+
+    /// Whether the vertical scrollbar is currently shown for `screen` and `art`.
+    pub fn has_scrollbar(&self, screen: [i32; 2], art: &Art) -> bool {
+        self.scroll_geometry(screen, art).bar.is_some()
+    }
+
+    /// Current top visible wrapped row in the field for `screen` and `art`.
+    pub fn scroll_row(&self, screen: [i32; 2], art: &Art) -> usize {
+        self.scroll_geometry(screen, art).scroll_row
+    }
+
+    fn fields(&self, screen: [i32; 2], text_field: Rect) -> Fields {
         let layout = self.layout(screen);
         Fields {
             caller: 0,
@@ -172,9 +288,95 @@ impl Editor {
             icon: None,
             lines: Vec::new(),
             buttons: layout.buttons.to_vec(),
-            entry: Some(layout.field),
+            entry: Some(text_field),
             secondary_entry: None,
+            choices: Vec::new(),
         }
+    }
+
+    fn sync_scroll_to_caret(&mut self, screen: [i32; 2], art: &Art) -> bool {
+        let prev = self.scroll_row;
+        self.scroll_follows_caret = true;
+        let geom = self.scroll_geometry(screen, art);
+        self.scroll_row = geom.scroll_row;
+        self.state.scroll_row = Some(geom.scroll_row);
+        self.last_text_field = Some(geom.text_field);
+        self.scroll_row != prev
+    }
+
+    fn held_step(&self, geom: &ScrollGeometry) -> Option<i32> {
+        let [x, y] = self.pointer?;
+        let bar = geom.bar?;
+        let (delta, on) = match self.bar_capture? {
+            BarCapture::Arrow(dir) => {
+                let arrow = if dir < 0 { bar.up } else { bar.down };
+                (dir, arrow.contains(x, y))
+            }
+            BarCapture::Track(dir) => {
+                let side = if dir < 0 {
+                    y < bar.thumb.y
+                } else {
+                    y >= bar.thumb.y + bar.thumb.height
+                };
+                let page = i32::try_from(geom.visible_rows.max(1)).unwrap_or(1);
+                (dir * page, bar.track.contains(x, y) && side)
+            }
+            BarCapture::Thumb { .. } => return None,
+        };
+        on.then_some(delta)
+    }
+
+    fn held_arrow(&self, geom: &ScrollGeometry) -> Option<i32> {
+        let Some(BarCapture::Arrow(dir)) = self.bar_capture else {
+            return None;
+        };
+        let [x, y] = self.pointer?;
+        let bar = geom.bar?;
+        let arrow = if dir < 0 { bar.up } else { bar.down };
+        arrow.contains(x, y).then_some(dir)
+    }
+
+    /// Advances a held scrollbar arrow or track repeat timer (`0x5f6dc8..0x5f6e13`,
+    /// strictly greater than `help::REPEAT_US` = 200 ms). Returns whether the
+    /// visible scroll row changed.
+    pub fn tick(&mut self, now_us: u64, screen: [i32; 2], art: &Art) -> bool {
+        if !matches!(
+            self.bar_capture,
+            Some(BarCapture::Arrow(_) | BarCapture::Track(_))
+        ) {
+            return false;
+        }
+        let Some(stepped) = self.bar_stepped_us else {
+            self.bar_stepped_us = Some(now_us);
+            return false;
+        };
+        if now_us.saturating_sub(stepped) <= help::REPEAT_US {
+            return false;
+        }
+        let geom = self.scroll_geometry(screen, art);
+        let Some(delta) = self.held_step(&geom) else {
+            return false;
+        };
+        self.bar_stepped_us = Some(now_us);
+        let next = geom
+            .scroll_row
+            .saturating_add_signed(delta as isize)
+            .min(geom.max_row);
+        self.scroll_row = next;
+        self.state.scroll_row = Some(next);
+        self.scroll_follows_caret = false;
+        next != geom.scroll_row
+    }
+
+    /// Microseconds from `now_us` until a held scrollbar arrow or track steps
+    /// again, or `None` when nothing is repeating.
+    pub fn next_step_us(&self, now_us: u64, screen: [i32; 2], art: &Art) -> Option<u64> {
+        let geom = self.scroll_geometry(screen, art);
+        self.held_step(&geom)?;
+        let Some(stepped) = self.bar_stepped_us else {
+            return Some(0);
+        };
+        Some((help::REPEAT_US + 1).saturating_sub(now_us.saturating_sub(stepped)))
     }
 
     pub fn selected_text(&self) -> Option<String> {
@@ -182,21 +384,35 @@ impl Editor {
     }
 
     pub fn cut(&mut self) -> Option<String> {
-        self.state.cut(&mut self.message)
+        let out = self.state.cut(&mut self.message);
+        if out.is_some() {
+            self.scroll_follows_caret = true;
+        }
+        out
     }
 
     pub fn insert(&mut self, ch: char) -> bool {
-        self.state.insert(&mut self.message, ch)
+        let changed = self.state.insert(&mut self.message, ch);
+        if changed {
+            self.scroll_follows_caret = true;
+        }
+        changed
     }
 
     pub fn paste(&mut self, text: &str) -> bool {
-        self.state.paste(&mut self.message, text)
+        let changed = self.state.paste(&mut self.message, text);
+        if changed {
+            self.scroll_follows_caret = true;
+        }
+        changed
     }
 
     pub fn key(&mut self, key: Key, extend: bool, screen: [i32; 2], art: &Art) -> bool {
-        let fields = self.fields(screen);
+        let geom = self.scroll_geometry(screen, art);
+        self.state.scroll_row = Some(geom.scroll_row);
+        let fields = self.fields(screen, geom.text_field);
         let message = &self.message;
-        match key {
+        let changed = match key {
             Key::Backspace => self.state.backspace(&mut self.message),
             Key::Delete => self.state.delete(&mut self.message),
             Key::Horizontal { right, word: true } => {
@@ -207,10 +423,7 @@ impl Editor {
             Key::Horizontal { right: false, .. } => self.state.move_left(message, extend),
             Key::Vertical { down, page } => {
                 let step = if page {
-                    let field = self.layout(screen).field;
-                    art.font(FONT).map_or(1, |font| {
-                        ((field.height - 4) / font.line_height.max(1)).max(1)
-                    }) as isize
+                    geom.visible_rows.max(1) as isize
                 } else {
                     1
                 };
@@ -244,43 +457,160 @@ impl Editor {
             } => self.state.text_end(message, extend),
             Key::Overwrite => self.state.toggle_overwrite(),
             Key::SelectAll => self.state.select_all(message),
+        };
+        if key != Key::Overwrite {
+            let scrolled = self.sync_scroll_to_caret(screen, art);
+            return changed || scrolled;
         }
+        changed
     }
 
-    /// A press: a button is held, or the caret moves in the field.
-    /// Returns whether it held a button (which clicks).
+    /// Scrolls the text viewport by `delta_lines` (positive scrolls down,
+    /// negative scrolls up) without moving the caret.
+    pub fn wheel(&mut self, delta_lines: i32, screen: [i32; 2], art: &Art) -> bool {
+        if delta_lines == 0 {
+            return false;
+        }
+        let geom = self.scroll_geometry(screen, art);
+        if geom.max_row == 0 {
+            return false;
+        }
+        let next = geom
+            .scroll_row
+            .saturating_add_signed(delta_lines as isize)
+            .min(geom.max_row);
+        self.scroll_row = next;
+        self.state.scroll_row = Some(next);
+        self.scroll_follows_caret = false;
+        next != geom.scroll_row
+    }
+
+    /// A press: a button is held, a scrollbar part acts, or the caret moves in
+    /// the field. Returns whether it held a button (which clicks).
     pub fn press(&mut self, point: [i32; 2], extend: bool, screen: [i32; 2], art: &Art) -> bool {
         self.pointer = Some(point);
-        let fields = self.fields(screen);
-        let held = button_at(&self.layout(screen), point);
+        self.bar_capture = None;
+        self.bar_stepped_us = None;
+        let layout = self.layout(screen);
+        let held = button_at(&layout, point);
         self.state.pressed_button = held;
-        if held.is_none() {
-            self.state
-                .click_entry(&fields, &self.message, art, point, extend);
+        if held.is_some() {
+            return true;
         }
-        held.is_some()
+        let geom = self.scroll_geometry(screen, art);
+        self.last_text_field = Some(geom.text_field);
+        let [x, y] = point;
+        if let Some(bar) = geom.bar {
+            if bar.up.contains(x, y) {
+                let next = geom.scroll_row.saturating_sub(1);
+                self.scroll_row = next;
+                self.state.scroll_row = Some(next);
+                self.scroll_follows_caret = false;
+                self.bar_capture = Some(BarCapture::Arrow(-1));
+                self.bar_stepped_us = None;
+                return false;
+            }
+            if bar.down.contains(x, y) {
+                let next = (geom.scroll_row + 1).min(geom.max_row);
+                self.scroll_row = next;
+                self.state.scroll_row = Some(next);
+                self.scroll_follows_caret = false;
+                self.bar_capture = Some(BarCapture::Arrow(1));
+                self.bar_stepped_us = None;
+                return false;
+            }
+            if bar.thumb.contains(x, y) {
+                self.scroll_row = geom.scroll_row;
+                self.state.scroll_row = Some(geom.scroll_row);
+                self.scroll_follows_caret = false;
+                self.bar_capture = Some(BarCapture::Thumb {
+                    grab_y: y - bar.thumb.y,
+                });
+                return false;
+            }
+            if bar.track.contains(x, y) {
+                let page = geom.visible_rows.max(1);
+                let (next, dir) = if y < bar.thumb.y {
+                    (geom.scroll_row.saturating_sub(page), -1)
+                } else {
+                    ((geom.scroll_row + page).min(geom.max_row), 1)
+                };
+                self.scroll_row = next;
+                self.state.scroll_row = Some(next);
+                self.scroll_follows_caret = false;
+                self.bar_capture = Some(BarCapture::Track(dir));
+                self.bar_stepped_us = None;
+                return false;
+            }
+        }
+        self.scroll_row = geom.scroll_row;
+        self.state.scroll_row = Some(geom.scroll_row);
+        let fields = self.fields(screen, geom.text_field);
+        if self
+            .state
+            .click_entry(&fields, &self.message, art, point, extend)
+        {
+            let _ = self.sync_scroll_to_caret(screen, art);
+        }
+        false
     }
 
     pub fn double_click(&mut self, point: [i32; 2], screen: [i32; 2]) -> bool {
         let [x, y] = point;
-        self.layout(screen).field.contains(x, y) && self.state.select_word(&self.message)
+        let text_field = self
+            .last_text_field
+            .unwrap_or_else(|| self.layout(screen).field);
+        self.bar_capture.is_none()
+            && text_field.contains(x, y)
+            && self.state.select_word(&self.message)
     }
 
-    /// The pointer moved to `point` (or left): a held drag selects, and a
-    /// button under it lights.
+    /// The pointer moved to `point` (or left): a held thumb scrolls, a held
+    /// entry drag selects, and a button under it lights.
     pub fn hover(&mut self, point: Option<[i32; 2]>, screen: [i32; 2], art: &Art) -> bool {
         let layout = self.layout(screen);
+        let geom_before = self.scroll_geometry(screen, art);
+        let arrow_before = self.held_arrow(&geom_before);
         let changed = point.and_then(|p| button_at(&layout, p))
             != self.pointer.and_then(|p| button_at(&layout, p));
         self.pointer = point;
-        let fields = self.fields(screen);
+        if let Some(capture) = self.bar_capture {
+            if let (BarCapture::Thumb { grab_y }, Some([_, y])) = (capture, point) {
+                let geom = self.scroll_geometry(screen, art);
+                if let Some(bar) = geom.bar
+                    && geom.max_row > 0
+                {
+                    let travel = (bar.track.height - help::BAR_CELL).max(1);
+                    let thumb_top = (y - grab_y - bar.track.y).clamp(0, travel);
+                    let next = ((i64::from(thumb_top) * i64::from(geom.max_row as i32)
+                        + i64::from(travel) / 2)
+                        / i64::from(travel))
+                    .clamp(0, i64::from(geom.max_row as i32))
+                        as usize;
+                    let moved = next != self.scroll_row;
+                    self.scroll_row = next;
+                    self.state.scroll_row = Some(next);
+                    self.scroll_follows_caret = false;
+                    return changed || moved;
+                }
+            }
+            let arrow_after = self.held_arrow(&geom_before);
+            return changed || arrow_before != arrow_after;
+        }
+        let geom = self.scroll_geometry(screen, art);
+        self.last_text_field = Some(geom.text_field);
+        self.state.scroll_row = Some(geom.scroll_row);
+        let fields = self.fields(screen, geom.text_field);
         let dragged =
             point.is_some_and(|point| self.state.drag_entry(&fields, &self.message, art, point));
+        if dragged {
+            let _ = self.sync_scroll_to_caret(screen, art);
+        }
         changed || dragged
     }
 
     pub fn dragging_entry(&self) -> bool {
-        self.state.dragging_entry.is_some()
+        self.state.dragging_entry.is_some() || self.bar_capture.is_some()
     }
 
     /// A release: the button it lets go of over itself acts.
@@ -288,6 +618,8 @@ impl Editor {
         if point.is_some() {
             self.pointer = point;
         }
+        self.bar_capture = None;
+        self.bar_stepped_us = None;
         self.state.release_entry();
         let pressed = self.state.pressed_button.take()?;
         let released = button_at(&self.layout(screen), point?)?;
@@ -302,7 +634,8 @@ impl Editor {
         self.state.next_blink_us(clock_us)
     }
 
-    /// `0x50d4d4`: the frame, the inset, the field, then the buttons.
+    /// `0x50d4d4`: the frame, the inset, the field (and scrollbar when
+    /// overflowing), then the buttons.
     pub fn draw(&self, frame: &mut Frame, screen: [i32; 2], art: &Art) {
         let layout = self.layout(screen);
         match art.image(dialog::BACKGROUND) {
@@ -313,16 +646,25 @@ impl Editor {
             let source = Rect::new(0, 0, inset.width as i32, inset.height as i32);
             frame.draw(inset, source, [layout.inset.x, layout.inset.y]);
         }
+        let geom = self.scroll_geometry(screen, art);
         if let Some(font) = art.font(FONT) {
+            if geom.bar.is_some() {
+                frame.fill(layout.field, FILL);
+            }
+            let mut draw_state = self.state.clone();
+            draw_state.scroll_row = Some(geom.scroll_row);
             dialog::draw_multiline_entry(
                 frame,
                 font,
-                layout.field,
+                geom.text_field,
                 self.text(),
-                &self.state,
+                &draw_state,
                 [FILL, INK],
                 false,
             );
+        }
+        if let Some(bar) = geom.bar {
+            bar.draw(frame, art, self.held_arrow(&geom));
         }
         let hot = self.pointer.and_then(|p| button_at(&layout, p));
         for (index, (rect, label)) in layout.buttons.into_iter().zip(&self.labels).enumerate() {
@@ -466,5 +808,113 @@ mod tests {
             .filter(|&(x, y)| frame.pixel(x, y) != Some([1, 2, 3]))
             .count();
         assert_eq!(drawn, (w.width * w.height) as usize);
+    }
+
+    #[test]
+    fn scrollbar_appears_on_overflow_and_scrolls_via_arrows_track_thumb_and_wheel() {
+        let screen = [800, 600];
+        let (short_ed, art) = editor("Short bio");
+        assert!(!short_ed.has_scrollbar(screen, &art));
+        assert_eq!(short_ed.scroll_row(screen, &art), 0);
+
+        // Long text overflows the 156 px field height and attaches the native
+        // vertical scrollbar (`0x50d2b0` -> `0x5f4afa(1)`).
+        let long_text: String = (1..=45)
+            .map(|i| format!("Line {i:02} biography text\n"))
+            .collect();
+        let (mut long_ed, art) = editor(&long_text);
+        assert!(long_ed.has_scrollbar(screen, &art));
+        let bottom_row = long_ed.scroll_row(screen, &art);
+        assert!(bottom_row > 0, "initial caret at end should scroll down");
+        let initial_caret = long_ed.state.caret;
+
+        // Up arrow decrements scroll row by 1 without moving the caret, and
+        // holding it repeats strictly after `help::REPEAT_US` (200 ms, `0x5f6e13`).
+        let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
+        let centre = |r: Rect| [r.x + r.width / 2, r.y + r.height / 2];
+        assert!(!long_ed.press(centre(bar.up), false, screen, &art));
+        assert!(long_ed.dragging_entry(), "held arrow captures pointer");
+        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 1);
+        assert_eq!(long_ed.state.caret, initial_caret);
+        assert_eq!(long_ed.next_step_us(1_000_000, screen, &art), Some(0));
+        assert!(!long_ed.tick(1_000_000, screen, &art));
+        assert!(!long_ed.tick(1_000_000 + help::REPEAT_US, screen, &art));
+        assert!(long_ed.tick(1_000_000 + help::REPEAT_US + 1, screen, &art));
+        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 2);
+        assert_eq!(long_ed.release(Some(centre(bar.up)), screen), None);
+        assert!(!long_ed.dragging_entry());
+
+        // Down arrow increments back toward bottom.
+        assert!(!long_ed.press(centre(bar.down), false, screen, &art));
+        assert_eq!(long_ed.scroll_row(screen, &art), bottom_row - 1);
+        assert_eq!(long_ed.release(Some(centre(bar.down)), screen), None);
+
+        // Double-clicking the 3 px gutter right of the scrollbar must not
+        // select a word in the text field.
+        let field = long_ed.layout(screen).field;
+        let gutter_pt = [field.x + field.width - 1, field.y + 10];
+        assert!(!long_ed.double_click(gutter_pt, screen));
+
+        // Clicking track above thumb pages up; wheel scrolls up/down cleanly.
+        let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
+        let above_thumb = [bar.track.x + 8, bar.track.y + 2];
+        assert!(!long_ed.press(above_thumb, false, screen, &art));
+        let after_page = long_ed.scroll_row(screen, &art);
+        assert!(after_page < bottom_row - 1);
+        assert_eq!(long_ed.release(Some(above_thumb), screen), None);
+
+        assert!(long_ed.wheel(-3, screen, &art));
+        assert!(long_ed.scroll_row(screen, &art) < after_page);
+
+        // Dragging thumb to top of track scrolls to row 0 and keeps capture.
+        let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
+        let thumb_pt = centre(bar.thumb);
+        assert!(!long_ed.press(thumb_pt, false, screen, &art));
+        assert!(long_ed.dragging_entry());
+        let _ = long_ed.hover(Some([thumb_pt[0], bar.track.y]), screen, &art);
+        assert_eq!(long_ed.scroll_row(screen, &art), 0);
+        assert_eq!(
+            long_ed.release(Some([thumb_pt[0], bar.track.y]), screen),
+            None
+        );
+
+        // Caret is still at the end of text while scrolled to row 0: pressing
+        // Down (which leaves the caret unchanged at the last line) must still
+        // re-follow and scroll back to the caret.
+        assert!(long_ed.key(
+            Key::Vertical {
+                down: true,
+                page: false,
+            },
+            false,
+            screen,
+            &art,
+        ));
+        assert!(long_ed.scroll_row(screen, &art) > 0);
+
+        // Typing brings the caret back into view (`scroll_follows_caret`).
+        let _ = long_ed.key(
+            Key::Edge {
+                end: true,
+                whole: true,
+            },
+            false,
+            screen,
+            &art,
+        );
+        assert!(long_ed.insert('!'));
+        assert!(long_ed.scroll_row(screen, &art) > 0);
+
+        // Drawing with scrollbar paints cleanly inside the window rect.
+        let mut frame = Frame::new(800, 600, [1, 2, 3]);
+        long_ed.draw(&mut frame, screen, &art);
+        let w = long_ed.layout(screen).window;
+        assert_eq!(frame.pixel(w.x - 1, w.y), Some([1, 2, 3]));
+        let bar = long_ed.scroll_geometry(screen, &art).bar.expect("bar");
+        assert_ne!(
+            frame.pixel(bar.up.x + 8, bar.up.y + 8),
+            Some(FILL),
+            "scrollbar up arrow should draw over the black field"
+        );
     }
 }

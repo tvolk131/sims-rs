@@ -282,6 +282,19 @@ impl Game {
         self.edit_bio_key(Key::Vertical { down, page: true }, extend)
     }
 
+    /// Scrolls the open Edit Bio field by mouse wheel (`delta > 0` scrolls up,
+    /// `delta < 0` scrolls down, matching `help_wheel` and `book_wheel`).
+    pub fn edit_bio_wheel(&mut self, delta: f64) -> bool {
+        if delta == 0.0 {
+            return false;
+        }
+        let lines = if delta > 0.0 { -3 } else { 3 };
+        self.edit_bio_dialog
+            .as_mut()
+            .zip(self.edit_bio_art.as_ref())
+            .is_some_and(|((_, editor), art)| editor.wheel(lines, self.view.size, art))
+    }
+
     pub fn dialog_select_all(&mut self) -> bool {
         self.edit_bio_key(Key::SelectAll, false)
     }

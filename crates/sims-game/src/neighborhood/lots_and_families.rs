@@ -519,6 +519,7 @@ impl NeighborhoodShell {
         )
         .map_err(|e| e.to_string())?;
         self.refresh_from_store()?;
+        self.export_html_after_evict(report.family);
         Ok(report)
     }
 
@@ -745,6 +746,7 @@ impl NeighborhoodShell {
             house_name: meta.map_or_else(String::new, |m| m.lot_name.clone()),
             house_description: meta.map_or_else(String::new, |m| m.lot_description.clone()),
             kind,
+            tutorial: meta.is_some_and(|m| m.tutorial),
             has_house: meta.is_some_and(|m| m.has_house),
             house_cost: meta.map_or(0, |m| m.house_cost),
             magic_cost: self.magic_cost_for_lot(lot_id),

@@ -333,6 +333,14 @@ impl NeighborhoodShell {
                 dlg.state.pressed_button = Some(usize::from(button));
                 return ShellOutcome::redraw();
             }
+            if let Some(row) = dlg
+                .layout
+                .as_ref()
+                .and_then(|layout| dialog::choice_at(layout, point))
+            {
+                dlg.state.pressed_choice = Some(row);
+                return ShellOutcome::redraw();
+            }
             return ShellOutcome::default();
         }
         self.note = None;
@@ -541,6 +549,19 @@ impl NeighborhoodShell {
             return self.handle_lot_outcome(out);
         }
         if let Some(dlg) = &mut self.dialog {
+            // A radio row is checked when the press on its box is let go
+            // over it (`0x52780f`), the others unchecked.
+            if let Some(row) = dlg.state.pressed_choice.take() {
+                if dlg
+                    .layout
+                    .as_ref()
+                    .and_then(|layout| dialog::choice_at(layout, point))
+                    == Some(row)
+                {
+                    dlg.state.choice = row;
+                }
+                return ShellOutcome::redraw();
+            }
             let pressed = dlg.state.pressed_button.take();
             if let (Some(pressed_idx), Some(layout)) = (pressed, &dlg.layout)
                 && let Some(Command::AnswerDialog { button, .. }) =
@@ -654,7 +675,8 @@ impl NeighborhoodShell {
             return self.handle_lot_outcome(out);
         }
         if let Some(dlg) = &mut self.dialog {
-            let had = dlg.state.pressed_button.take().is_some();
+            let row = dlg.state.pressed_choice.take().is_some();
+            let had = dlg.state.pressed_button.take().is_some() || row;
             return ShellOutcome {
                 redraw: had,
                 ..ShellOutcome::default()

@@ -239,7 +239,8 @@ fn native_dialog_chrome_loads_nine_slice_and_sim_stub_art() {
     );
     let wrap_layout = dialog::layout([800, 600], &wrap_card, &art_with_card).unwrap();
     let desc_rect = wrap_layout.secondary_entry.unwrap();
-    let line_h = art_with_card.font(12).unwrap().line_height;
+    // `0x50db67`: Save Card Lot Description uses font slot 10 (`[0x6f2aec]`).
+    let line_h = art_with_card.font(10).unwrap().line_height;
     let mut wrap_state = dialog::DialogState::for_message(&wrap_card);
     // Click near the left edge of row 1 (second visual wrapped row).
     let row1_click = [desc_rect.x + 2, desc_rect.y + 3 + line_h + 2];

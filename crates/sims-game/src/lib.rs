@@ -27,6 +27,7 @@ pub mod caf_screen;
 pub mod coop;
 pub mod destination_picker;
 pub mod game;
+pub mod html_export;
 pub mod hud;
 pub mod menu;
 pub mod neighborhood;

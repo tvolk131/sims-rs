@@ -1517,11 +1517,16 @@ impl Hud {
             return false;
         }
         let now_ms = (clock_us / 1_000) as u32;
+        let effects = self.controls.options.graphics.interface_effects;
+        // `cWinHelpBalloon::Draw` (`0x50f915`) animates over 250 ms in both
+        // modes (alpha fade when Interface Effects is on, vertical reveal slide
+        // when off). `cWinActionQueueIcon` (`0x4cb190`) never checks
+        // `GetInterfaceEffects`. Modal dialog fade (`0x439f5a`, `0x4f6a09`,
+        // `0x4f6b2a`) and the dispose popup (`0x50a7b2`) snap when off.
         self.balloon_fade.is_animating(now_ms)
-            || self.dialog_fade.is_animating(now_ms)
+            || (effects && self.dialog_fade.is_animating(now_ms))
             || self.queue_slide.is_animating(now_ms)
-            || (self.controls.options.graphics.interface_effects
-                && self.dispose_slide.is_animating(clock_us))
+            || (effects && self.dispose_slide.is_animating(clock_us))
             || (self.needs_trend_shown
                 && self
                     .needs_trend
@@ -2117,13 +2122,32 @@ impl Hud {
     }
 
     fn start_dialog_fade(&mut self) {
-        if self.last_clock_us > 0 {
+        // `0x439f5a`, `0x4f6a09`, `0x4f6b2a`: `GetInterfaceEffects()` off
+        // skips `Fade(1, 0, 0)` and calls `Show` immediately at full opacity.
+        if self.last_clock_us > 0 && self.controls.options.graphics.interface_effects {
             let now_ms = (self.last_clock_us / 1_000) as u32;
             self.dialog_fade = DialogFadeState::hidden();
             self.dialog_fade
                 .fade_to(1.0, now_ms, DIALOG_FADE_DURATION_MS);
         } else {
             self.dialog_fade = DialogFadeState::opaque();
+        }
+    }
+
+    /// Snaps in-flight `Interface Effects`-gated transitions (`dialog_fade`,
+    /// `dispose_slide`) immediately when `GraphicsOptions::interface_effects`
+    /// is disabled (`0x4f6a09`, `0x50a7b2`).
+    pub(crate) fn snap_interface_effects(&mut self) {
+        if !self.controls.options.graphics.interface_effects {
+            self.dialog_fade = if self.active_message().is_some() {
+                DialogFadeState::opaque()
+            } else {
+                DialogFadeState::hidden()
+            };
+            let dispose_active = matches!(self.controls.mode, Mode::Buy | Mode::Build)
+                && self.controls.expanded
+                && (self.buy_layout.sell_prompt.is_some() || self.dispose_popup.is_some());
+            self.dispose_slide.snap(dispose_active);
         }
     }
 
@@ -4033,8 +4057,11 @@ impl Hud {
             menu.layout(&self.art, view.size);
             menu.draw_labels(&mut frame, &self.art, self.controls.pointer);
         }
+        if self.dialog.is_some() && !self.controls.options.graphics.interface_effects {
+            self.dialog_fade = DialogFadeState::opaque();
+        }
         if let (Some(message), Some(layout)) = (self.active_message(), &self.dialog) {
-            let alpha = if clock_us == 0 {
+            let alpha = if clock_us == 0 || !self.controls.options.graphics.interface_effects {
                 255
             } else {
                 self.dialog_fade.alpha(now_ms)
@@ -5225,6 +5252,9 @@ impl Hud {
         let open = self.controls.help.is_some() || self.controls.options.help.is_some();
         let needs_was_open = self.controls.panel == Some(UiPanel::Needs);
         self.controls.apply(&command);
+        if command == Command::ToggleOption(sims_ui::command::OptionsToggle::InterfaceEffects) {
+            self.snap_interface_effects();
+        }
         if command == Command::OpenPanel(UiPanel::Needs)
             && !needs_was_open
             && self.controls.mode == Mode::Live

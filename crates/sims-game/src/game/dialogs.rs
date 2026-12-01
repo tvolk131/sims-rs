@@ -112,6 +112,7 @@ impl Game {
         loaded.help = self.hud.controls.options.help;
         let free_will = loaded.play.free_will;
         self.hud.controls.options = loaded;
+        self.hud.snap_interface_effects();
         // The preference reader runs the setter whatever the level was
         // (0x4e6633 -> 0x4e6085).
         self.apply_character_detail();

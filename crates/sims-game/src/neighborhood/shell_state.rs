@@ -229,7 +229,8 @@ impl NeighborhoodShell {
                 dlg.layout = dialog::layout(self.size, &dlg.message, &self.dialog_art);
             }
             if let Some(layout) = &dlg.layout {
-                let alpha = if self.clock_us == 0 {
+                let alpha = if self.clock_us == 0 || !self.options_state.graphics.interface_effects
+                {
                     255
                 } else {
                     self.dialog_fade.alpha((self.clock_us / 1_000) as u32)
@@ -477,6 +478,13 @@ impl NeighborhoodShell {
         in_action_mode || has_active_filter
     }
 
+    /// Whether a shell-level modal confirmation/notice dialog (`self.dialog`)
+    /// is open directly on `NeighborhoodShell` (distinct from in-lot dialogs
+    /// such as Edit Bio, Help, Book, or Shop).
+    pub fn has_shell_dialog(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub fn has_dialog(&self) -> bool {
         if self.save_manager.is_open()
             || self.album_dialog.is_open()
@@ -492,6 +500,11 @@ impl NeighborhoodShell {
             ActiveScreen::CreateFamily(caf) => caf.controller().confirm().is_some(),
             _ => self.dialog.is_some(),
         }
+    }
+
+    /// The shell's own dialog (not a lot's), if one is open.
+    pub fn shell_dialog_message(&self) -> Option<&Message> {
+        self.dialog.as_ref().map(|d| &d.message)
     }
 
     /// Whether the Neighborhood Family Import picker modal is currently open.
@@ -593,7 +606,9 @@ impl NeighborhoodShell {
             ActiveScreen::Neighborhood => {
                 self.dialog.is_some()
                     || self.has_active_fades()
-                    || (self.clock_us > 0 && self.dialog_fade.is_animating(self.now_ms() as u32))
+                    || (self.clock_us > 0
+                        && self.options_state.graphics.interface_effects
+                        && self.dialog_fade.is_animating(self.now_ms() as u32))
                     || !matches!(self.nbhd_state.mode, NeighborhoodMode::Normal)
                     || self.pressed_lot_id.is_some()
             }
@@ -640,10 +655,17 @@ impl NeighborhoodShell {
     }
 
     /// Loads the user's saved Options ([`user_files::options_to_load`]) into
-    /// a lot the shell opens, if there are any.
-    pub(super) fn load_saved_options(&self, game: &mut Game) {
+    /// a lot the shell opens, if there are any, keeping `self.options_state`
+    /// synchronized with the loaded lot so shell and lot fade behavior never
+    /// diverge after an earlier write error.
+    pub(super) fn load_saved_options(&mut self, game: &mut Game) {
         if let Some(path) = user_files::options_to_load(&self.saves_path) {
             let _ = game.load_options(&path);
+        }
+        self.options_state = *game.options();
+        if !self.options_state.graphics.interface_effects && self.dialog.is_some() {
+            self.dialog_fade = DialogFadeState::opaque();
+            self.dialog_fade_was_animating = false;
         }
     }
 
@@ -651,9 +673,13 @@ impl NeighborhoodShell {
     /// [`user_files::options_path`] if modified in the live lot.
     pub fn persist_options(&mut self) {
         if let ActiveScreen::Lot(session) = &self.screen {
-            let current = session.game.options().to_optn();
+            self.options_state = *session.game.options();
+            if !self.options_state.graphics.interface_effects && self.dialog.is_some() {
+                self.dialog_fade = DialogFadeState::opaque();
+                self.dialog_fade_was_animating = false;
+            }
+            let current = self.options_state.to_optn();
             if current != self.saved_optn {
-                self.options_state = *session.game.options();
                 let path = user_files::options_path(&self.saves_path);
                 match session.game.save_options(&path) {
                     Ok(()) => self.saved_optn = current,

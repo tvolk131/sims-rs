@@ -95,9 +95,16 @@ const MOVE_IN_DIALOG_STRINGS: u16 = 132;
 const IMPORT_DIALOG_STRINGS: u16 = 143;
 const REZONE_DIALOG_STRINGS: u16 = 250;
 const ZONING_TYPES_STRINGS: u16 = 251;
+/// The radio dialog's button labels, entries 1 (OK) and 2 (Cancel), which
+/// `0x4f359d..0x4f3673` copies into `0x6f3b8c` and `0x6f3b80`.
+const RADIO_BUTTON_STRINGS: u16 = 152;
 const STREET_NAMES_TABLE: u16 = 2000;
 const LOT_ASSIGNMENTS_TABLE: u16 = 2001;
 const LOT_DESC_BASE_TABLE: u16 = 2000;
+/// The house global holding its tutorial flag (`0x427ec9`).
+const TUTORIAL_GLOBAL: usize = 26;
+/// The lot card's strings in `GameData/UIText.iff`.
+const LOT_POPUP_STRINGS: u16 = 134;
 /// Water wave animation cadence on the neighborhood map (200 ms per step, 5 Hz).
 pub const WATER_STEP_US: u64 = 200_000;
 /// Steady-hover debounce delay before popping the neighborhood House Info card (275 ms).
@@ -175,14 +182,35 @@ enum ShellDialogKind {
         home_house: u32,
         destination_house: u32,
     },
-    ConfirmRezone {
+    /// Rezone mode's zoning picker (`0x558b1c`, a `cWinRadioDialogBox`).
+    ChooseZone {
+        lot_id: u16,
+    },
+    /// The eviction question before rezoning an occupied lot (`0x558d50`).
+    ConfirmRezoneEvict {
         lot_id: u16,
         target_zone: i32,
-        expected_instance_id: u128,
-        expected_revision: u64,
-        expected_occupant: Option<u16>,
+        built: bool,
+        fence: RezoneFence,
+    },
+    /// The bulldoze question before rezoning a lot with a house (`0x558c8e`,
+    /// `0x558dc6`).
+    ConfirmRezoneBulldoze {
+        lot_id: u16,
+        target_zone: i32,
+        fence: RezoneFence,
     },
     Notice,
+}
+
+/// The neighborhood state a Rezone question was asked against: answering
+/// it commits only while the neighborhood and the lot's household are
+/// unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RezoneFence {
+    instance_id: u128,
+    revision: u64,
+    occupant: Option<u16>,
 }
 
 /// Discovered `.FAM` family archive eligible for importing into the Family Bin.
@@ -234,10 +262,16 @@ struct ShellDialog {
 struct LotMeta {
     house_cost: i32,
     has_house: bool,
+    /// The house's built flag alone (global 22, the lot record's `+0x18`),
+    /// which Rezone's bulldoze question follows (`0x558c64`, `0x558dc1`).
+    built: bool,
     from_saved_lot: bool,
     lot_name: String,
     lot_description: String,
     filter_mask: Option<u16>,
+    /// The house's tutorial flag, SIMI global 26 (the lot record's `+0x14`
+    /// that `0x427ec9` fills), which gives the lot the tutorial card.
+    tutorial: bool,
 }
 
 /// Cached custom thumbnail cells captured after Save & Leave or Bulldoze.
@@ -323,9 +357,23 @@ impl StreetNames {
 /// Each existing `*Desc.iff` file is read and parsed at most once on load and
 /// cached by file and table ID, eliminating 40+ redundant disk reads during
 /// [`build_lot_meta`].
+///
+/// A lot whose table, or whose entry, is missing takes `STR# 134` entries 22
+/// and 23 instead (`0x550144..0x550165`); an entry that is present but empty
+/// stays empty.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NeighborhoodDescriptions {
-    by_file: BTreeMap<&'static str, BTreeMap<u16, (String, String)>>,
+    by_file: BTreeMap<&'static str, BTreeMap<u16, LotDescription>>,
+    /// `STR# 134` entries 22 and 23 of `GameData/UIText.iff`.
+    defaults: (String, String),
+}
+
+/// One lot's `*Desc.iff` table: its name and description entries, `None`
+/// where the table has no such entry.
+#[derive(Debug, Clone, Default)]
+struct LotDescription {
+    name: Option<String>,
+    description: Option<String>,
 }
 
 impl NeighborhoodDescriptions {
@@ -355,7 +403,7 @@ impl NeighborhoodDescriptions {
         }
         let mut by_file = BTreeMap::new();
         for &desc_file in &Self::DESC_FILES {
-            let mut entries: BTreeMap<u16, (String, String)> = BTreeMap::new();
+            let mut entries: BTreeMap<u16, LotDescription> = BTreeMap::new();
             for houses_dir in &houses_dirs {
                 let Some(path) = resolve_child_case_insensitive(houses_dir, desc_file) else {
                     continue;
@@ -377,24 +425,27 @@ impl NeighborhoodDescriptions {
                     let Ok(table) = StringTable::parse(&chunk.data) else {
                         continue;
                     };
-                    let name = table
-                        .get(0, US_ENGLISH)
-                        .or_else(|| table.get(0, 1))
-                        .unwrap_or_default()
-                        .to_owned();
-                    let desc = table
-                        .get(1, US_ENGLISH)
-                        .or_else(|| table.get(1, 1))
-                        .unwrap_or_default()
-                        .to_owned();
-                    if !name.is_empty() || !desc.is_empty() {
-                        entries.insert(chunk.id, (name, desc));
-                    }
+                    let entry = |i: usize| {
+                        table
+                            .get(i, US_ENGLISH)
+                            .or_else(|| table.get(i, 1))
+                            .map(str::to_owned)
+                    };
+                    entries.insert(
+                        chunk.id,
+                        LotDescription {
+                            name: entry(0),
+                            description: entry(1),
+                        },
+                    );
                 }
             }
             by_file.insert(desc_file, entries);
         }
-        Self { by_file }
+        Self {
+            by_file,
+            defaults: lot_description_defaults(install),
+        }
     }
 
     pub(crate) fn lot_info(&self, lot_number: u16) -> (String, String) {
@@ -405,15 +456,44 @@ impl NeighborhoodDescriptions {
             90..=99 => "MTDesc.iff",
             _ => "NeighborhoodDesc.iff",
         };
-        let Some(table_id) = LOT_DESC_BASE_TABLE.checked_add(lot_number) else {
-            return (String::new(), String::new());
-        };
-        self.by_file
-            .get(desc_file)
-            .and_then(|map| map.get(&table_id))
-            .cloned()
-            .unwrap_or_default()
+        let entry = LOT_DESC_BASE_TABLE
+            .checked_add(lot_number)
+            .and_then(|table_id| self.by_file.get(desc_file)?.get(&table_id));
+        let (default_name, default_desc) = &self.defaults;
+        (
+            entry
+                .and_then(|e| e.name.clone())
+                .unwrap_or_else(|| default_name.clone()),
+            entry
+                .and_then(|e| e.description.clone())
+                .unwrap_or_else(|| default_desc.clone()),
+        )
     }
+}
+
+/// `STR# 134` entries 22 and 23 of `GameData/UIText.iff`, the name and
+/// description a lot card shows for a lot its `*Desc.iff` does not describe;
+/// empty when the install has none.
+fn lot_description_defaults(install: &Install) -> (String, String) {
+    let table = install
+        .file("GameData/UIText.iff")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| {
+            let scanned = Iff::scan_types(&bytes, &[*b"STR#"]).ok()?;
+            let chunk = scanned
+                .all(b"STR#")
+                .find(|c| c.id == LOT_POPUP_STRINGS && c.flags >> 8 == 0)?;
+            StringTable::parse(&chunk.data).ok()
+        });
+    let entry = |i: usize| {
+        table
+            .as_ref()
+            .and_then(|t| t.get(i, US_ENGLISH).or_else(|| t.get(i, 1)))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    (entry(22), entry(23))
 }
 
 /// Localized dialog strings loaded dynamically from `GameData/UIText.iff`.
@@ -429,6 +509,8 @@ struct DialogStrings {
     rezone: Vec<String>,
     /// `STR# 251`: Zoning type display names (`[0]` Residential, `[1]` Community).
     zoning_types: Vec<String>,
+    /// `STR# 152`: the radio dialog's OK and Cancel.
+    radio_buttons: Vec<String>,
     /// `STR# 128`: Family Bin strings (Delete Family confirmation at 6..=7).
     family_bin: FamilyBinStrings,
     /// `STR# 153`: Options / Quit confirmation strings.
@@ -445,6 +527,7 @@ impl DialogStrings {
             import_strs: Vec::new(),
             rezone: Vec::new(),
             zoning_types: Vec::new(),
+            radio_buttons: Vec::new(),
             family_bin: FamilyBinStrings::load(install, US_ENGLISH).unwrap_or_default(),
             options: OptionsTexts::load(install).unwrap_or_default(),
             labels: Labels::load(install).unwrap_or_default(),
@@ -475,6 +558,7 @@ impl DialogStrings {
             out.import_strs = read(IMPORT_DIALOG_STRINGS);
             out.rezone = read(REZONE_DIALOG_STRINGS);
             out.zoning_types = read(ZONING_TYPES_STRINGS);
+            out.radio_buttons = read(RADIO_BUTTON_STRINGS);
         }
         out
     }
@@ -495,6 +579,14 @@ impl DialogStrings {
 
     fn no(&self) -> String {
         self.labels.get(4).to_owned()
+    }
+
+    /// The radio dialog's OK and Cancel (`STR# 152[0]`, `[1]`).
+    fn radio_buttons(&self) -> (String, String) {
+        (
+            Self::get(&self.radio_buttons, 0, self.labels.get(1)).to_owned(),
+            Self::get(&self.radio_buttons, 1, self.labels.get(2)).to_owned(),
+        )
     }
 }
 
@@ -563,6 +655,11 @@ pub struct NeighborhoodShell {
     /// `ContentAssets`, `PeopleLibrary`) reused across lot entries & travel.
     install_assets: Option<Arc<InstallAssets>>,
     saves_path: PathBuf,
+    /// Optional writable root where **Export HTML** (`opt+5`, `0x4e2e4c`)
+    /// writes household and neighborhood web pages after local lot saves.
+    /// Defaults to `None` in headless [`NeighborhoodShell::open`] so tests
+    /// never write stray files unless explicitly configured.
+    html_export_root: Option<PathBuf>,
     store: Arc<NeighborhoodStore>,
     autosave_worker: AutosaveWorker,
     migration_report: Option<StoreMigrationReport>,
@@ -1537,7 +1634,9 @@ fn build_lot_meta(
             );
             let built_flag = world.globals.get(22).copied().unwrap_or(0) != 0;
             let has_house = built_flag || b.architecture_value > 0 || b.objects_value > 0;
+            let built = built_flag;
             let filter_mask = world.globals.get(37).copied().map(|v| v as u16);
+            let tutorial = world.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0);
             let lot_name = if saved.lot_name().is_empty() {
                 default_name
             } else {
@@ -1553,16 +1652,20 @@ fn build_lot_meta(
                 LotMeta {
                     house_cost,
                     has_house,
+                    built,
                     from_saved_lot: true,
                     lot_name,
                     lot_description,
                     filter_mask,
+                    tutorial,
                 },
             );
             continue;
         }
         let mut house_cost = 0;
         let mut has_house = false;
+        let mut built = false;
+        let mut tutorial = false;
         if let Ok(Some(base_bytes)) = store.load_base_house(neighborhood_id, house)
             && let Ok(Some(simi_bytes)) = Iff::find_first_physical(&base_bytes, b"SIMI")
             && let Ok(sim) = sims_formats::lot::Simulator::parse(&simi_bytes)
@@ -1575,16 +1678,20 @@ fn build_lot_meta(
             );
             let built_flag = sim.globals.get(22).copied().unwrap_or(0) != 0;
             has_house = built_flag || sim.architecture_value > 0 || sim.objects_value > 0;
+            built = built_flag;
+            tutorial = sim.globals.get(TUTORIAL_GLOBAL).is_some_and(|&v| v != 0);
         }
         out.insert(
             lot.id,
             LotMeta {
                 house_cost,
                 has_house,
+                built,
                 from_saved_lot: false,
                 lot_name: default_name,
                 lot_description: default_desc,
                 filter_mask: None,
+                tutorial,
             },
         );
     }
