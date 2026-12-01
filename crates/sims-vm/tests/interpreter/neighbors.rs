@@ -1408,6 +1408,88 @@ fn generic_call_6_needs_a_record_at_the_stack_objects_place() {
     }
 }
 
+/// Runs Generic Sims Call routine 4 as the Sim, with `stack` naming a record
+/// by its place plus one.
+fn join_family(fx: &mut Fixture, stack: i16) -> Result<bool, sims_vm::Fault> {
+    sim_runs(fx, 1, [4, 0, 0, 0, 0, 0, 0, 0], stack)
+}
+
+#[test]
+fn generic_call_4_adds_a_neighbor_to_the_active_family() {
+    let mut fx = leaving();
+    // Start with the Sim unattached (family 0, word 67 set, visitor 1),
+    // and family 5 with flag bit 3 set.
+    fx.world.neighbors.get_mut(2).unwrap().data[FAMILY] = 0;
+    fx.world.neighbors.get_mut(2).unwrap().data[67] = 9;
+    fx.world.families[1].members = vec![ANNE];
+    fx.world.families[1].stale = false;
+    fx.world.family_flags.insert(5, 0x0f);
+    {
+        let sim = fx.sim_mut().person.as_mut().unwrap();
+        sim.data[FAMILY] = 0;
+        sim.data[32] = 1;
+        sim.data[67] = 9;
+    }
+    assert_eq!(join_family(&mut fx, 2), Ok(true));
+    assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
+    assert!(fx.world.families[1].stale);
+    assert_eq!(fx.world.family_flags[&5], 0x07);
+    let rec = fx.world.neighbors.get(2).unwrap();
+    assert_eq!(rec.data[FAMILY], 5);
+    assert_eq!(rec.data[67], 0);
+    let sim = fx.sim().person.as_ref().unwrap();
+    assert_eq!(sim.data[FAMILY], 5);
+    assert_eq!(sim.data[32], 0);
+    assert_eq!(sim.data[67], 0);
+
+    // Leaving an existing family first (family 7 -> family 5).
+    let mut fx = leaving();
+    fx.world.neighbors.get_mut(2).unwrap().data[FAMILY] = 7;
+    fx.world.families[0].members = vec![SIM_GUID];
+    fx.world.families[1].members = vec![ANNE];
+    assert_eq!(join_family(&mut fx, 2), Ok(true));
+    assert!(fx.world.families[0].members.is_empty());
+    assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
+    assert_eq!(fx.world.neighbors.get(2).unwrap().data[FAMILY], 5);
+
+    // Already listed when record family word is 0 -> false, no duplicate.
+    let mut fx = leaving();
+    fx.world.neighbors.get_mut(2).unwrap().data[FAMILY] = 0;
+    fx.world.families[1].members = vec![ANNE, SIM_GUID];
+    assert_eq!(join_family(&mut fx, 2), Ok(false));
+    assert_eq!(fx.world.families[1].members, [ANNE, SIM_GUID]);
+}
+
+#[test]
+fn generic_call_4_checks_record_and_active_family() {
+    let mut fx = leaving();
+    for stack in [0, 3, -1] {
+        assert_eq!(code(join_family(&mut fx, stack)), Some(0x37), "{stack}");
+    }
+    fx.world.globals[9] = 0;
+    assert!(matches!(
+        join_family(&mut fx, 2).unwrap_err().trap.kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
+}
+
+#[test]
+fn generic_call_32_skips_present_members_and_rejects_global_9_zero() {
+    let mut fx = leaving();
+    fx.world.families[1].members = vec![SIM_GUID];
+    assert_eq!(sim_runs(&mut fx, 1, [32, 0, 0, 0, 0, 0, 0, 0], 0), Ok(true));
+    assert_eq!(fx.world.people, [SIM]);
+
+    fx.world.globals[9] = 0;
+    assert!(matches!(
+        sim_runs(&mut fx, 1, [32, 0, 0, 0, 0, 0, 0, 0], 0)
+            .unwrap_err()
+            .trap
+            .kind(),
+        sims_vm::TrapKind::Unsupported(_)
+    ));
+}
+
 /// Runs Generic Sims Call routine 21 as the Sim, with temp 0 naming
 /// `person`.
 fn restore(fx: &mut Fixture, person: i16) -> Result<bool, sims_vm::Fault> {
@@ -1740,4 +1822,194 @@ fn generic_call_19_reads_a_token_past_0x7fff_through_its_place_cut_to_a_word() {
     // Place 5 (index 65541): the kind 3 token there is read and one is
     // taken from it.
     assert_eq!(run(0x10005), (SIM as i16, 0x10006, token(3, SIM_GUID, 1)));
+}
+
+#[test]
+fn generic_call_32_creates_restores_and_places_missing_family_member() {
+    let (mut fx, _, _) = crate::create_person::visitors();
+    let widget = crate::factory::WIDGET;
+    // Active family 5 lists the already-present Sim and the missing WIDGET.
+    fx.world.globals[9] = 5;
+    fx.world.families = vec![family(5, 1, &[SIM_GUID, widget])];
+    // Give WIDGET's existing neighbor record family 5 and two kind-2 saved-state
+    // tokens: GUID 0 (energy motive 9 = 42) and GUID 9 (person word 8 = 77).
+    let nid = {
+        let rec = fx
+            .world
+            .neighbors
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|r| r.guid == widget)
+            .unwrap();
+        rec.data[FAMILY] = 5;
+        rec.id
+    };
+    fx.world.neighbors.inventories = vec![Inventory {
+        neighbor: nid,
+        items: vec![token(2, 0, 42), token(2, 9, 77)],
+    }];
+    // Place the caller (SIM) on a valid interior tile of the placeable lot so
+    // the spiral search finds an adjacent tile to place WIDGET on.
+    fx.sim_mut().position = [40, 40, 1];
+    assert_eq!(sim_runs(&mut fx, 1, [32, 0, 0, 0, 0, 0, 0, 0], 0), Ok(true));
+    let made = fx
+        .world
+        .people
+        .iter()
+        .copied()
+        .find(|id| fx.world.objects[id].guid == widget)
+        .expect("routine 32 created missing family member");
+    let obj = &fx.world.objects[&made];
+    let person = obj.person.as_ref().unwrap();
+    // Saved-state tokens were restored and consumed.
+    assert_eq!(person.motives[9], 42.0);
+    assert_eq!(person.data[8], 77);
+    assert!(fx.world.neighbors.inventories[0].items.is_empty());
+    // Placed on the lot (not left at [-16, -16]).
+    assert!(obj.position[0] >= 0 && obj.position[1] >= 0);
+    assert_eq!(obj.position[2], 1);
+}
+
+#[test]
+fn generic_call_4_and_32_resolve_known_family_0_and_clear_source_family_bit_3() {
+    // 1. Routine 4 with known family 0 detaches from source family 7 (clearing
+    //    bit 3 on both source family 7 and target family 0) and appends to
+    //    family 0.
+    let (mut fx, _, _) = crate::create_person::visitors();
+    let widget = crate::factory::WIDGET;
+    let slot_id = {
+        let (idx, rec) = fx
+            .world
+            .neighbors
+            .slots
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, s)| s.as_mut().filter(|r| r.guid == widget).map(|r| (i, r)))
+            .unwrap();
+        rec.data[FAMILY] = 7;
+        (idx + 1) as i16
+    };
+    fx.world.globals[9] = 0;
+    fx.world.families = vec![family(0, 0, &[SIM_GUID]), family(7, 2, &[widget])];
+    fx.world.family_flags.insert(0, 0x0b);
+    fx.world.family_flags.insert(7, 0x0d);
+    assert_eq!(
+        sim_runs(&mut fx, 1, [4, 0, 0, 0, 0, 0, 0, 0], slot_id),
+        Ok(true)
+    );
+    assert_eq!(fx.world.families[0].members, vec![SIM_GUID, widget]);
+    assert!(fx.world.families[1].members.is_empty());
+    assert_eq!(fx.world.family_flags[&0], 0x03, "target bit 3 cleared");
+    assert_eq!(fx.world.family_flags[&7], 0x05, "source bit 3 cleared");
+
+    // 2. Routine 32 with known family 0 creates and places the missing member.
+    fx.sim_mut().position = [40, 40, 1];
+    assert_eq!(sim_runs(&mut fx, 1, [32, 0, 0, 0, 0, 0, 0, 0], 0), Ok(true));
+    assert!(
+        fx.world
+            .people
+            .iter()
+            .any(|id| fx.world.objects[id].guid == widget),
+        "routine 32 should resolve known family 0 and create missing member"
+    );
+
+    // 3. Routine 4 also succeeds across multiple consecutive joins in the same
+    //    BHAV when `active_family` starts as an explicit family 0 snapshot,
+    //    keeping family 0 live for subsequent joins, visitor_pass, and
+    //    routine 32 without going stale after the first join.
+    let (mut fx_held, _, _) = crate::create_person::visitors();
+    let held_slot_id = {
+        let (idx, rec) = fx_held
+            .world
+            .neighbors
+            .slots
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, s)| s.as_mut().filter(|r| r.guid == widget).map(|r| (i, r)))
+            .unwrap();
+        rec.data[FAMILY] = 7;
+        (idx + 1) as i16
+    };
+    let second_guid = 0x5555_u32;
+    let mut second_rec = record(99, second_guid);
+    second_rec.data[FAMILY] = 7;
+    fx_held.world.neighbors.slots.push(Some(second_rec));
+    let second_slot_id = fx_held.world.neighbors.slots.len() as i16;
+    fx_held.world.globals[9] = 0;
+    fx_held.world.globals[10] = 0;
+    fx_held.world.families = vec![
+        family(0, 0, &[SIM_GUID]),
+        family(7, 2, &[widget, second_guid]),
+    ];
+    let live_widget = Interpreter::new(&fx_held.program, &fx_held.catalog, fx_held.stream)
+        .create_person(&mut fx_held.world, widget)
+        .unwrap();
+    fx_held
+        .world
+        .objects
+        .get_mut(&live_widget)
+        .unwrap()
+        .person
+        .as_mut()
+        .unwrap()
+        .data[32] = 1;
+    fx_held.add(
+        SIM_FILE,
+        4096,
+        tree(vec![
+            assign(scope::STACK_OBJECT, 0, scope::LITERAL, held_slot_id, 1),
+            ins(1, 2, RETURN_FALSE, [4, 0, 0, 0, 0, 0, 0, 0]),
+            assign(scope::STACK_OBJECT, 0, scope::LITERAL, second_slot_id, 3),
+            ins(1, RETURN_TRUE, RETURN_FALSE, [4, 0, 0, 0, 0, 0, 0, 0]),
+        ]),
+    );
+    fx_held.thread(SIM, 4096, &[]);
+    let held_members = [SIM_GUID];
+    let mut interp_held = Interpreter::new(&fx_held.program, &fx_held.catalog, fx_held.stream);
+    interp_held.active_family = Some(&held_members);
+    assert_eq!(
+        interp_held.turn(&mut fx_held.world, SIM, 20),
+        Ok(Status::Returned(true))
+    );
+    assert_eq!(
+        fx_held.world.families[0].members,
+        vec![SIM_GUID, widget, second_guid]
+    );
+    assert_eq!(
+        fx_held.world.objects[&live_widget]
+            .person
+            .as_ref()
+            .unwrap()
+            .data[32],
+        0,
+        "visitor_pass must see the newly joined family 0 member"
+    );
+
+    // 4. When `active_family` names a different roster than family 0 (e.g. an
+    //    empty family during load or a non-family-0 group), routine 4 traps.
+    fx_held.thread(SIM, 4096, &[]);
+    let mut interp_mismatch = Interpreter::new(&fx_held.program, &fx_held.catalog, fx_held.stream);
+    interp_mismatch.active_family = Some(&[]);
+    let mismatch_err = interp_mismatch
+        .turn(&mut fx_held.world, SIM, 20)
+        .unwrap_err();
+    assert!(
+        matches!(mismatch_err.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{mismatch_err}"
+    );
+
+    // 5. When family 0 is genuinely missing from `world.families`, both
+    //    routines 4 and 32 trap loudly with TrapKind::Unsupported.
+    fx.world.families.retain(|f| f.id != 0);
+    let err4 = sim_runs(&mut fx, 1, [4, 0, 0, 0, 0, 0, 0, 0], slot_id).unwrap_err();
+    assert!(
+        matches!(err4.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{err4}"
+    );
+    let err32 = sim_runs(&mut fx, 1, [32, 0, 0, 0, 0, 0, 0, 0], 0).unwrap_err();
+    assert!(
+        matches!(err32.trap.kind(), sims_vm::TrapKind::Unsupported(_)),
+        "{err32}"
+    );
 }

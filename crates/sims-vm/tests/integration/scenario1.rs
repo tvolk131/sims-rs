@@ -28,13 +28,14 @@ use std::path::{Path, PathBuf};
 /// The host clock reading the destination's load seeds its streams from
 /// (the lot stream at the entry of lot 96 holds it).
 const HOST_CLOCK: u32 = 4_946_598;
-/// The C runtime's stream when the destination's load starts: after the
-/// home lot's last update and the map screen. The recording holds only the
-/// 6,078 draws from seg1j's last update to lot 96's first. The load makes
-/// 1,605 of them: the game's avatar registry already holds the adult
-/// skeleton, so the load does not read its catalog again. That leaves
-/// 4,473 for the map screen.
-const CRT_AT_DEPARTURE: u32 = 314_505_820;
+/// The C runtime's stream when the home lot's departure save starts: after
+/// the home lot's last update and the map screen. The recording holds only the
+/// 6,078 draws from seg1j's last update to lot 96's first. Saving the home lot
+/// (`0x43fb1b -> 0x43fba4`) draws 64 for the recreated indicator pair and the
+/// destination load makes 1,605 more (the game's avatar registry already holds
+/// the adult skeleton, so the load does not read its catalog again), leaving
+/// 4,409 for the map screen.
+const CRT_AT_DEPARTURE: u32 = 1_139_526_684;
 /// The traveler: the household member the Jump In sent (home object 18).
 const TRAVELER: u32 = 0xC0C6_298E;
 /// The traveler's object on lot 96.

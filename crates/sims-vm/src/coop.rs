@@ -958,6 +958,8 @@ struct CoopWorldFingerprintTail<'a> {
     /// Non-zero stored animator placement offsets (`+0x8c..+0x94`, `Saved`
     /// format 16).
     animator_offsets: BTreeMap<u16, [sims_core::F32; 3]>,
+    /// Pending home-lot return joiner recovery state (`Saved` format 17).
+    deferred_joiners: Option<&'a crate::travel::DeferredJoiners>,
 }
 
 /// Writes fixed session globals (`Free Will` 30, `Machine Level` 33,
@@ -3193,6 +3195,7 @@ impl Lot {
                 .filter(|(_, a)| a.offset != [sims_core::F32::ZERO; 3])
                 .map(|(&id, a)| (id, a.offset))
                 .collect(),
+            deferred_joiners: self.deferred_joiners.as_ref(),
         };
         let mut hasher = Sha256::new();
         hasher.update(COOP_WORLD_HASH_DOMAIN);
@@ -3477,6 +3480,7 @@ impl Lot {
         let backup_active_wall_cursor = self.active_wall_cursor.clone();
         let backup_neighborhood_origin = self.neighborhood_origin.clone();
         let backup_coop = self.coop.clone();
+        let backup_deferred_joiners = self.deferred_joiners.clone();
 
         let apply_result: Result<(), SaveError> = (|| {
             self.restore(saved)?;
@@ -3627,6 +3631,7 @@ impl Lot {
             self.active_wall_cursor = backup_active_wall_cursor;
             self.neighborhood_origin = backup_neighborhood_origin;
             self.coop = backup_coop;
+            self.deferred_joiners = backup_deferred_joiners;
             return Err(err);
         }
 
@@ -4232,6 +4237,8 @@ mod tests {
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
             move_objects: false,
+            nonzero_low_pointer_checks: BTreeSet::new(),
+            deferred_joiners: None,
         }
     }
 
@@ -5012,20 +5019,35 @@ mod tests {
         .expect("attach");
         let before_fp = lot.coop_state_fingerprint(&session);
         let snap = lot.coop_snapshot_bytes().unwrap();
+        let pending_joiner = crate::travel::DeferredJoiners {
+            tail_traveler: 0x1111_2222,
+            tail_tree: 0x1004,
+            members: vec![0x3333_4444],
+            pending_reset: Vec::new(),
+        };
+        lot.deferred_joiners = Some(pending_joiner.clone());
+        let with_joiner_fp = lot.coop_state_fingerprint(&session);
+        assert_ne!(
+            with_joiner_fp, before_fp,
+            "deferred_joiners must be covered by coop_state_fingerprint"
+        );
 
-        // Corrupt expected fingerprint -> restore must fail AND leave `lot` completely intact!
+        // Corrupt expected fingerprint -> restore must fail AND leave `lot` completely intact
+        // (including any pending `deferred_joiners` recovery state)!
         let bad_fp = StateFingerprint([0xaa; 32]);
         assert!(
             lot.restore_coop_snapshot_verified(&snap, session.clone(), bad_fp)
                 .is_err()
         );
-        assert_eq!(lot.coop_state_fingerprint(&session), before_fp);
+        assert_eq!(lot.coop_state_fingerprint(&session), with_joiner_fp);
+        assert_eq!(lot.deferred_joiners, Some(pending_joiner.clone()));
 
         // Open dialog in session without dialog metadata in raw Saved -> refused & intact!
         session.open_blocking_dialog(DialogId(1), 40, Tick(1));
         let raw_saved = lot.save().unwrap().encode();
         assert!(lot.restore_coop_snapshot(&raw_saved, session).is_err());
         assert!(lot.coop().is_some());
+        assert_eq!(lot.deferred_joiners, Some(pending_joiner));
     }
 
     #[test]
@@ -6177,11 +6199,151 @@ mod tests {
         assert_eq!(lot_a.world().hash(), lot_b.world().hash());
         assert_ne!(lot_a.coop_world_hash(), lot_b.coop_world_hash());
 
-        // Attach a co-op context and verify local cheats are refused.
+        // Attach a co-op context and verify local cheats and local camera/animator
+        // mutations are refused so peers cannot desynchronize between batches.
         let session = SessionState::new("Host", None, SessionConfig::default());
         lot_a.attach_coop(session).unwrap();
         assert!(matches!(lot_a.add_funds(1000), Err(OrderError::Refused(_))));
         assert!(matches!(lot_a.set_hour(12), Err(OrderError::Refused(_))));
+        assert!(matches!(lot_a.rotate_view(1), Err(OrderError::Refused(_))));
+        assert!(matches!(lot_a.rotate_view(0), Err(OrderError::Refused(_))));
+        assert!(matches!(
+            lot_a.refresh_visible_people(),
+            Err(OrderError::Refused(_))
+        ));
+    }
+
+    #[test]
+    fn coop_interpreter_ignores_local_nonzero_low_pointer_checks() {
+        let (mut program, catalog, mut world) = run_expr_world();
+        // Tree 4100 (args = 1, locals = 4):
+        //   node 0: Expression `Local[1] == 0` (on_true: 2, on_false: 1)
+        //   node 1: Expression `Temp[0] := 77` -> node 2
+        //   node 2: Sleep(Parameter[0]) -> node 2
+        // On frame offset 0 with 1 parameter, `local[1]` sits at
+        // `(0 + 8 + 1 + 1) % 4 == 2` (`PointerHalf::Low`), which traps unless
+        // the single-player override `nonzero_low_pointer_checks` is active.
+        program.libraries.get_mut(&0).unwrap().behaviors.insert(
+            4100,
+            Behavior {
+                format: 0x8002,
+                kind: 0,
+                args: 1,
+                locals: 4,
+                revision: 0,
+                instructions: vec![
+                    Instruction {
+                        opcode: 2,
+                        on_true: 2,
+                        on_false: 1,
+                        operands: [1, 0, 0, 0, 0, 2, 25, 7],
+                    },
+                    Instruction {
+                        opcode: 2,
+                        on_true: 2,
+                        on_false: 2,
+                        operands: [0, 0, 77, 0, 0, 5, 8, 7],
+                    },
+                    Instruction {
+                        opcode: 0,
+                        on_true: 2,
+                        on_false: 2,
+                        operands: [0; 8],
+                    },
+                ],
+            },
+        );
+        for obj in world.objects.values_mut() {
+            obj.set_flags(SCHEDULER_READY, false);
+        }
+        {
+            let obj40 = world.objects.get_mut(&40).unwrap();
+            obj40.registry_word = Some(0);
+            obj40.set_countdown(-1);
+            obj40.set_flags(SCHEDULER_READY, true);
+            obj40.stack = vec![Frame {
+                tree: 4100,
+                node: 0,
+                stack_object: 0,
+                parameters: vec![10],
+                locals: vec![0; 4],
+                primitive_state: 0,
+                code_owner_type: 4,
+            }];
+        }
+        world.frame_storage.insert(
+            40,
+            sims_sim::FrameStorage {
+                offsets: vec![0],
+                unknown: [(0, 1)].into(),
+                ..Default::default()
+            },
+        );
+
+        let no_frames = Frames::parse("none").unwrap();
+        let mut sp = synthetic_coop_lot(
+            program.clone(),
+            catalog.clone(),
+            world.clone(),
+            no_frames.clone(),
+        );
+        sp.set_nonzero_low_pointer_checks([(40, 4100, 0)].into());
+        sp.step()
+            .expect("single-player step should honor explicit nonzero_low_pointer_checks");
+        assert_eq!(sp.world().objects[&40].temps[0], 77);
+
+        // In lockstep co-op, both command (`coop_interpreter`) and tick
+        // (`apply_coop_batch -> step_in`) interpreters must ignore local
+        // replay overrides so peers with differing local overrides never diverge.
+        let mut peer_with_override = synthetic_coop_lot(
+            program.clone(),
+            catalog.clone(),
+            world.clone(),
+            no_frames.clone(),
+        );
+        peer_with_override.set_nonzero_low_pointer_checks([(40, 4100, 0)].into());
+        let mut peer_without_override = synthetic_coop_lot(program, catalog, world, no_frames);
+
+        let sounds = RefCell::new(Vec::new());
+        let names = RefCell::new(BTreeMap::new());
+        let coop_ctx = RefCell::new(CoopVmContext::new(SessionState::new(
+            "Host",
+            None,
+            SessionConfig::default(),
+        )));
+        assert!(
+            peer_with_override
+                .coop_interpreter(&sounds, &names, &coop_ctx)
+                .nonzero_low_pointer_checks
+                .is_none(),
+            "lockstep co-op command interpreter must ignore unshared single-player replay overrides"
+        );
+
+        let mut session_a = SessionState::new("Host", None, SessionConfig::default());
+        let mut session_b = session_a.clone();
+        peer_with_override.attach_coop(session_a.clone()).unwrap();
+        peer_without_override
+            .attach_coop(session_b.clone())
+            .unwrap();
+        let batch = sims_net::TickBatch {
+            epoch: session_a.epoch,
+            tick: Tick(1),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: Vec::new(),
+        };
+        let applied_a = session_a.apply_batch(&batch).unwrap();
+        let applied_b = session_b.apply_batch(&batch).unwrap();
+        let res_a = peer_with_override.apply_coop_batch(&applied_a, &mut session_a);
+        let res_b = peer_without_override.apply_coop_batch(&applied_b, &mut session_b);
+        assert!(
+            res_a.is_err() && res_b.is_err(),
+            "lockstep co-op tick must ignore local replay overrides and fault identically on both peers"
+        );
+        assert_eq!(
+            peer_with_override.coop_world_hash(),
+            peer_without_override.coop_world_hash()
+        );
     }
 
     #[test]

@@ -74,6 +74,49 @@ impl Machine<'_, '_> {
             // fine here.
             self.wrote_local(local);
         }
+        // A shipped community-lot controller script (BHAV `0x1023`, node 17,
+        // `args = 0, locals = 4`) compares uninitialized `local[2]` against
+        // literal `0` (`== 0`), where `local[2]` (`start + 10`, `% 4 == 2`)
+        // overlaps header word `+6` (`code_owner` low half) of an earlier
+        // popped frame in `frame_storage`.
+        //
+        // Every `code_owner` pointer in `frame_storage` is a `cObjectModule*`
+        // (`0x43bcad`: `operator new(0x18)`, sole caller of `0x401de9`):
+        // - `PointerHalf::High` (`+7`): provably nonzero on all 32-bit Windows
+        //   builds (`0x00000000..0x0000FFFF` is unmapped).
+        // - `PointerHalf::Low` (`+6`): nonzero under MSVC6 Small Block Heap
+        //   (`__V6_HEAP == 3`, `0x64025a`/`0x640134`), but `Sims.exe` selects
+        //   the system heap on WinNT 5+ (`0x63f91b`) and even SBH can fall
+        //   back to `HeapAlloc` (`0x634f67`), where an allocation on a 64 KiB
+        //   boundary has `lo16 == 0` (observed in recordings on other objects
+        //   on the same lot, e.g. `0x0a280000`). Keep `PointerHalf::Low`
+        //   unknown unless the caller explicitly pins the exact
+        //   `(object_id, tree_id, node)` comparison whose overlapped
+        //   `code_owner` pointer is established nonzero (`nonzero_low_pointer_checks`).
+        //
+        // Never weaken `check_local` for any non-zero comparison, any
+        // value-reading operator, or any unknown slot outside `+6`/`+7`.
+        if matches!(operator, 2 | 16)
+            && left_scope == 25
+            && right_scope == 7
+            && right_index == 0
+            && !effective_write
+            && let Cell::Local(local) = destination
+        {
+            let nonzero_pointer_half = match self.unknown_local_pointer_half(local)? {
+                Some(crate::interpreter::PointerHalf::High) => true,
+                Some(crate::interpreter::PointerHalf::Low) => {
+                    let frame = self.frame()?;
+                    self.nonzero_low_pointer_checks.is_some_and(|checks| {
+                        checks.contains(&(self.me, frame.tree_id(), frame.node))
+                    })
+                }
+                None => false,
+            };
+            if nonzero_pointer_half {
+                return Ok(operator == 16);
+            }
+        }
         let mut lhs = i32::from(self.value(destination)?);
         // After an earlier Expression at the same dispatch depth (`0x452c85`),
         // `[edi + 0x128]` points to `[ebp - 0x04]` (this Expression's integer
