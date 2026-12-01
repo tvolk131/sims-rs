@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// Whether any animated or roster person currently carries a non-zero censor
+/// word (`person.data[30] != 0`), matching the roster `People::refresh_poses`
+/// can render and censor (`world.animators`) plus `world.people`.
+pub(super) fn any_censored_person(world: &sims_sim::World) -> bool {
+    world.animators.keys().chain(world.people.iter()).any(|id| {
+        world.objects.get(id).is_some_and(|o| {
+            o.person
+                .as_ref()
+                .is_some_and(|p| p.data.get(30).is_some_and(|&w| w != 0))
+        })
+    })
+}
+
 impl Game {
     /// Draws the tutorial marker over its control. A modal dialog hides it
     /// while it is up (`0x5dab61..0x5dab8e`); shown again after, it starts
@@ -333,13 +346,7 @@ impl Game {
         // reads, and the Sims' meshes (Direct3D) not. So while someone is
         // censored, each Sim's held objects are drawn again into a canvas
         // holding only the lot's depth.
-        let censoring = world.people.iter().any(|id| {
-            world.objects.get(id).is_some_and(|o| {
-                o.person
-                    .as_ref()
-                    .is_some_and(|p| p.data.get(30).is_some_and(|&w| w != 0))
-            })
-        });
+        let censoring = any_censored_person(world);
         let mut censor_canvas: Option<sims_render::Canvas> = None;
         if self.open_pack_mode {
             crate::open_pack::draw_open_pack_sims(
@@ -747,14 +754,16 @@ impl Game {
             && self.destination_picker.is_none()
             && self.tutorial_marker.is_none()
             && sell.is_none();
-        self.prev_lot_restore_dirty = if partial_restore_eligible {
-            Some(LotRestoreDirty {
-                full: cur_restore_full_rects,
-                color_only: self.hud.live_color_dirty_rects(self.view.size),
-            })
-        } else {
-            None
-        };
+        let hud_color_dirty = self.hud.take_last_color_dirty_rects();
+        self.prev_lot_restore_dirty =
+            if partial_restore_eligible && let Some(color_only) = hud_color_dirty {
+                Some(LotRestoreDirty {
+                    full: cur_restore_full_rects,
+                    color_only,
+                })
+            } else {
+                None
+            };
         self.prev_dynamic_rects = cur_dynamic_rects;
         self.prev_steady_key = cur_steady_key;
     }

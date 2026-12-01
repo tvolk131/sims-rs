@@ -5076,3 +5076,169 @@ fn coop_overlay_and_hud_captures_block_lot_hover_and_camera_drag() {
     game.close_camera_strip();
     assert!(game.can_camera_drag());
 }
+
+#[test]
+fn modal_hover_returns_true_when_coop_overlay_button_hover_changes() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    game.open_coop_lobby(None);
+    // Expose a co-op overlay button outside the centered lobby dialog.
+    let overlay_rect = sims_ui::frame::Rect::new(10, 10, 80, 24);
+    game.coop_overlay_buttons.lobby_rect = Some(overlay_rect);
+    let empty_a = [5, 5];
+    let empty_b = [6, 5];
+    let on_overlay = [20, 20];
+
+    // Prime lobby hover at empty space, then confirm moving within empty space
+    // returns false (no redundant redraw).
+    let _ = game.hover(empty_a);
+    assert!(!game.hover(empty_b));
+    // Moving onto the exposed co-op overlay button must return true even though
+    // the lobby dialog hit stays `None`.
+    assert!(
+        game.hover(on_overlay),
+        "entering an exposed co-op overlay button with lobby open must request redraw"
+    );
+    // Staying on the same overlay button returns false; leaving back to empty
+    // space must return true again.
+    assert!(!game.hover([22, 20]));
+    assert!(
+        game.hover(empty_a),
+        "leaving an exposed co-op overlay button with lobby open must request redraw"
+    );
+}
+
+#[test]
+fn censor_precheck_detects_animator_backed_person_absent_from_world_people() {
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    let _ = game.run(1);
+    let mut world = game.lot.world().clone();
+    let person_id = *world
+        .animators
+        .keys()
+        .next()
+        .expect("open-pack lot has an animated person");
+    // Simulate a restored world where the animated person is in `world.animators`
+    // and `world.objects` (with censor word `data[30] != 0`), but missing from
+    // `world.people`.
+    world.people.retain(|&id| id != person_id);
+    let obj = world.objects.get_mut(&person_id).expect("person object");
+    let person = obj.person.as_mut().expect("person component");
+    if person.data.len() <= 30 {
+        person.data.resize(31, 0);
+    }
+    person.data[30] = 1;
+    assert!(
+        super::drawing::any_censored_person(&world),
+        "censor precheck must inspect world.animators even when world.people omits the person"
+    );
+}
+
+#[test]
+fn expanding_collapsed_job_strip_during_modal_preserves_fame_data() {
+    use sims_ui::command::Panel as UiPanel;
+    use sims_ui::household::Fame;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    let mut world = game.lot.world().clone();
+    let selected_id = world.selected().expect("selected person");
+    let guid = world.objects[&selected_id].guid;
+    let obj = world.objects.get_mut(&selected_id).expect("selected obj");
+    let person = obj.person.as_mut().expect("person");
+    if person.data.len() <= 81 {
+        person.data.resize(82, 0);
+    }
+    // No regular career (`data[56] == 0`), positive Fame score (`data[80] > 0`),
+    // and Fame rank 2 (`data[81] == 2`).
+    person.data[56] = 0;
+    person.data[80] = 50;
+    person.data[81] = 2;
+    if let Some(n) = world
+        .neighbors
+        .slots
+        .iter_mut()
+        .flatten()
+        .find(|n| n.guid == guid)
+    {
+        if n.data.len() <= 81 {
+            n.data.resize(82, 0);
+        }
+        n.data[56] = 0;
+        n.data[80] = 50;
+        n.data[81] = 2;
+    }
+
+    let mut panel_strings = vec!["Fame".to_owned()];
+    panel_strings.extend((0..=10).map(|i| format!("Rank {i}")));
+    panel_strings.push("Need %s stars".to_owned());
+    let friend_needed: Vec<String> = (0..=10).map(|i| (i * 2).to_string()).collect();
+    let score_needed: Vec<String> = (0..=10).map(|i| (i * 100).to_string()).collect();
+    let skills_needed: Vec<String> = (0..=10).map(|_| "0,2,0,3,0,0".to_owned()).collect();
+    game.hud.set_superstar_fame_for_test(Fame::from_tables(
+        &panel_strings,
+        &friend_needed,
+        &score_needed,
+        &skills_needed,
+    ));
+    game.hud.controls.mode = Mode::Live;
+    game.hud.controls.panel = Some(UiPanel::Job);
+    game.hud.controls.expanded = false;
+
+    // 1. Draw with collapsed Job strip so `last_live_snapshot` is captured.
+    let mut canvas = sims_render::Canvas::new(800, 600, [0, 0, 0]);
+    game.hud.draw_for_lot_at_with_selection(
+        &world,
+        true,
+        None,
+        sims_ui::options::LotVisibility::default(),
+        &game.assets,
+        &game.view,
+        &game.pace,
+        None,
+        None,
+        0,
+        None,
+        &mut canvas,
+    );
+
+    // 2. Hold modal (as an open pie menu does), expand the strip (F10), and redraw.
+    game.hud.set_external_modal(true);
+    game.hud.controls.expanded = true;
+    game.hud.draw_for_lot_at_with_selection(
+        &world,
+        true,
+        None,
+        sims_ui::options::LotVisibility::default(),
+        &game.assets,
+        &game.view,
+        &game.pace,
+        None,
+        None,
+        0,
+        None,
+        &mut canvas,
+    );
+
+    let fame_item = game
+        .hud
+        .items()
+        .iter()
+        .find_map(|item| match &item.kind {
+            sims_ui::hud::Kind::Fame {
+                fame_title,
+                needs,
+                friends_text,
+                ..
+            } => Some((fame_title.as_str(), *needs, friends_text.as_str())),
+            _ => None,
+        })
+        .expect("expanded Job strip under modal hold must render Kind::Fame");
+    assert_eq!(fame_item.0, "Rank 2");
+    assert_eq!(fame_item.1[1], 2);
+    assert_eq!(fame_item.1[3], 3);
+    assert!(!fame_item.2.is_empty());
+}

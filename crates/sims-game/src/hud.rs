@@ -393,6 +393,10 @@ pub struct Hud {
     /// held across modal redraws so a background selection change does not
     /// rebind or dismiss an open balloon until the live-panel update resumes.
     last_live_snapshot: Option<Snapshot>,
+    /// Clipped screen-space write bounds recorded by `Frame::from_packed_tracked`
+    /// during the most recent [`Hud::draw_for_lot_at_with_selection`] call, or
+    /// `None` if tracking overflowed or the draw aborted early.
+    last_color_dirty_rects: Option<Vec<[i32; 4]>>,
     /// Open Relationships card relation captured outside `cGZWinMgr::DoModal`
     /// (`0x5dab4b`), pinned across modal redraws and resizes so width changes
     /// during `DoModal` never rebind or hide the held balloon.
@@ -890,6 +894,7 @@ impl Hud {
             funds_flash: FundsFlash::default(),
             sign_hook: SignHook::default(),
             last_live_snapshot: None,
+            last_color_dirty_rects: None,
             modal_held_relation: None,
             pressed_relation_sign: None,
             overheads: std::collections::BTreeMap::new(),
@@ -963,6 +968,7 @@ impl Hud {
         self.pending_queue_origin = None;
         self.balloon_fade = BalloonFadeState::new();
         self.last_balloon = None;
+        self.last_color_dirty_rects = None;
         self.dialog_fade = DialogFadeState::hidden();
         self.clock_blink.reset();
         self.performance_blink = PerformanceBlink::default();
@@ -3122,50 +3128,17 @@ impl Hud {
             })
     }
 
-    /// Screen-space bounding rectangles (`[x0, y0, x1, y1]`, exclusive) covering
-    /// every pixel written to `canvas.color` by a clean Live-mode HUD draw
-    /// (control cluster, bottom strip, any laid-out Live HUD items above the
-    /// strip, and action-queue icons).
-    pub(crate) fn live_color_dirty_rects(&self, size: [i32; 2]) -> Vec<[i32; 4]> {
-        let w = size[0].max(0);
-        let h = size[1].max(0);
-        if w == 0 || h == 0 {
-            return Vec::new();
-        }
-        let cluster_y = (h - hud::CLUSTER[1]).max(0);
-        let strip_y = (h - hud::STRIP).max(0);
-        let mut rects = Vec::with_capacity(4 + self.queue.icons.len());
-        rects.push([0, cluster_y, hud::CLUSTER[0].min(w), h]);
-        rects.push([0, strip_y, w, h]);
-        for item in &self.items {
-            if item.rect.width <= 0 || item.rect.height <= 0 {
-                continue;
-            }
-            let x0 = (item.rect.x - 4).clamp(0, w);
-            let y0 = (item.rect.y - 4).clamp(0, h);
-            let x1 = (item.rect.x + item.rect.width + 4).clamp(0, w);
-            let y1 = (item.rect.y + item.rect.height + 4).clamp(0, h);
-            // Already covered by the cluster or bottom strip?
-            if y0 >= strip_y || (y0 >= cluster_y && x1 <= hud::CLUSTER[0]) {
-                continue;
-            }
-            if x0 < x1 && y0 < y1 {
-                rects.push([x0, y0, x1, y1]);
-            }
-        }
-        for icon in &self.queue.icons {
-            if icon.rect.width <= 0 || icon.rect.height <= 0 {
-                continue;
-            }
-            let x0 = (icon.rect.x - 2).clamp(0, w);
-            let y0 = (icon.rect.y - 2).clamp(0, h);
-            let x1 = (icon.rect.x + icon.rect.width + 2).clamp(0, w);
-            let y1 = (icon.rect.y + icon.rect.height + 2).clamp(0, h);
-            if x0 < x1 && y0 < y1 {
-                rects.push([x0, y0, x1, y1]);
-            }
-        }
-        rects
+    /// Takes the exact clipped write bounds recorded by `Frame` during the
+    /// most recent [`Hud::draw_for_lot_at_with_selection`] call, or `None` if
+    /// the frame did not complete tracked drawing (requiring a full restore).
+    pub(crate) fn take_last_color_dirty_rects(&mut self) -> Option<Vec<[i32; 4]>> {
+        self.last_color_dirty_rects.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_superstar_fame_for_test(&mut self, fame: Fame) {
+        self.known.superstar = true;
+        self.fame = fame;
     }
 
     /// The active household's live member roster (`0x4e97dc`): reads the
@@ -3225,9 +3198,7 @@ impl Hud {
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
-            Some(UiPanel::Job) if self.controls.expanded => {
-                snapshot.with_selected_fame(world, &self.known, &self.fame)
-            }
+            Some(UiPanel::Job) => snapshot.with_selected_fame(world, &self.known, &self.fame),
             Some(UiPanel::Relationships) => snapshot
                 .with_relations(world, self.members(world), &self.known)
                 .with_relation_surnames(|fam_id| {
@@ -3363,6 +3334,7 @@ impl Hud {
         selected_override: Option<Option<u16>>,
         canvas: &mut Canvas,
     ) {
+        self.last_color_dirty_rects = None;
         self.last_clock_us = clock_us;
         let now_ms = (clock_us / 1_000) as u32;
         let camera = &view.camera;
@@ -3519,13 +3491,14 @@ impl Hud {
             u32::try_from(canvas.width).unwrap_or(u32::MAX),
             u32::try_from(canvas.height).unwrap_or(u32::MAX),
         );
-        let mut frame = match Frame::from_packed(width, height, std::mem::take(&mut canvas.color)) {
-            Ok(frame) => frame,
-            Err(pixels) => {
-                canvas.color = pixels;
-                return;
-            }
-        };
+        let mut frame =
+            match Frame::from_packed_tracked(width, height, std::mem::take(&mut canvas.color)) {
+                Ok(frame) => frame,
+                Err(pixels) => {
+                    canvas.color = pixels;
+                    return;
+                }
+            };
         let current_balloon = self.items.iter().find_map(FadingBalloon::of);
         if clock_us == 0 {
             if let Some(b) = current_balloon {
@@ -3726,7 +3699,9 @@ impl Hud {
         if self.cheat_console.is_open() {
             self.cheat_console.draw(&mut frame, &self.art);
         }
-        canvas.color = frame.into_packed();
+        let (pixels, dirty_rects) = frame.into_packed_and_dirty();
+        canvas.color = pixels;
+        self.last_color_dirty_rects = dirty_rects;
     }
 
     /// Computes non-overlapping `(coop_rect, saves_rect)` placements for the

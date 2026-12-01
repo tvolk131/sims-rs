@@ -225,6 +225,8 @@ impl Game {
             return self.leave();
         }
         let pointed_before = self.pointed();
+        let overlay_hover_changed = self.pointer.and_then(|p| self.coop_overlay_buttons.hit(p))
+            != self.coop_overlay_buttons.hit(point);
         self.pointer = Some(point);
         if self.coop_lobby.is_open() {
             let size = [
@@ -235,12 +237,13 @@ impl Game {
                 .coop_lobby
                 .hover_unchanged_at(size, point[0], point[1], self.coop.is_hosting())
             {
-                return false;
+                return overlay_hover_changed;
             }
             let snap = self.coop_snapshot();
             return self
                 .coop_lobby
-                .pointer_move_changed(size, &snap, point[0], point[1]);
+                .pointer_move_changed(size, &snap, point[0], point[1])
+                || overlay_hover_changed;
         }
         if self.shop_dialog.is_open() {
             if let Some(snapshot) = &self.shop_snapshot {
@@ -250,9 +253,10 @@ impl Game {
                 ];
                 return self
                     .shop_dialog
-                    .pointer_move_changed(size, snapshot, point[0], point[1]);
+                    .pointer_move_changed(size, snapshot, point[0], point[1])
+                    || overlay_hover_changed;
             }
-            return false;
+            return overlay_hover_changed;
         }
         if self.phonebook_dialog.is_open() {
             if let Some(snapshot) = &self.phonebook_snapshot {
@@ -262,9 +266,10 @@ impl Game {
                 ];
                 return self
                     .phonebook_dialog
-                    .pointer_move_changed(size, snapshot, point[0], point[1]);
+                    .pointer_move_changed(size, snapshot, point[0], point[1])
+                    || overlay_hover_changed;
             }
-            return false;
+            return overlay_hover_changed;
         }
         if self.book_dialog.is_open() {
             if let Some(snapshot) = &self.book_snapshot {
@@ -274,14 +279,15 @@ impl Game {
                 ];
                 return self
                     .book_dialog
-                    .pointer_move_changed(size, snapshot, point[0], point[1]);
+                    .pointer_move_changed(size, snapshot, point[0], point[1])
+                    || overlay_hover_changed;
             }
-            return false;
+            return overlay_hover_changed;
         }
         if let Some(picker) = &mut self.destination_picker {
-            return picker.hover(self.view.size, point, self.clock_us);
+            return picker.hover(self.view.size, point, self.clock_us) || overlay_hover_changed;
         }
-        let mut redraw = self.hud.hover(point);
+        let mut redraw = self.hud.hover(point) || overlay_hover_changed;
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
         redraw |= self.highlight(point);
