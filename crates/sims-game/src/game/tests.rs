@@ -12100,6 +12100,64 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         assert_eq!(plays.len(), 4096, "sound retention cap must stay 4096");
         assert_eq!(plays.first().copied(), Some("cap_sfx_20"));
         assert_eq!(plays.last().copied(), Some("cap_sfx_4115"));
+
+        // Combined cap across `pre_pause_audio` + post-boundary `sounds`:
+        // 4096 pre-boundary sounds + 100 post-boundary sounds must still stay
+        // capped at 4096 total plays while preserving both `Unpause` and `Pause`.
+        game.record_coop_audio_pause_transition(false);
+        let pre_batch: Vec<_> = (0..4096)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("pre_cap_{i}"),
+            })
+            .collect();
+        game.keep_sounds(pre_batch);
+        game.mark_audio_pause_boundary();
+        let post_batch: Vec<_> = (0..100)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("post_cap_{i}"),
+            })
+            .collect();
+        game.keep_sounds(post_batch);
+
+        let mut combined_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                combined_events.extend(batch);
+            }
+        });
+        assert!(matches!(
+            combined_events.first(),
+            Some(sims_audio::SoundEvent::Unpause)
+        ));
+        let combined_pause_pos = combined_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("combined overflow must still emit Pause boundary");
+        let combined_plays: Vec<&str> = combined_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Play { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            combined_plays.len(),
+            4096,
+            "combined pre_pause_audio + sounds cap must stay 4096"
+        );
+        assert_eq!(combined_plays.first().copied(), Some("pre_cap_100"));
+        assert_eq!(combined_plays[3995], "pre_cap_4095");
+        assert_eq!(combined_plays[3996], "post_cap_0");
+        assert_eq!(combined_plays.last().copied(), Some("post_cap_99"));
+        let post0_pos = combined_events
+            .iter()
+            .position(
+                |e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_cap_0"),
+            )
+            .expect("post_cap_0 must be emitted");
+        assert!(combined_pause_pos < post0_pos);
     }
 
     // 4. `running -> paused -> running` within a single catch-up pass (both via
@@ -12437,5 +12495,57 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             "Options Pause must precede post-Options sound on Feed::update: {post_blur_events:?}"
         );
         host.leave_coop();
+    }
+
+    // 7. Single-player Live blur after pausing + queuing a post-pause click
+    //    (e.g. toggling the panel) must NOT flush that post-pause click during
+    //    blur's `set_paused_for_focus(true)`: the click must wait until the
+    //    next `Feed::update` dispatches the deferred `SoundEvent::Pause` first.
+    {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        assert!(game.set_paused(true));
+        game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "post_pause_panel_click_sfx".into(),
+        }]);
+
+        let mut blur_events = Vec::new();
+        feed.set_focused(false, &mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        assert!(
+            !blur_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_pause_panel_click_sfx")
+            }),
+            "single-player Live blur must NOT flush post-pause click ahead of deferred Pause: {blur_events:?}"
+        );
+
+        let mut update_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                update_events.extend(batch);
+            }
+        });
+        let pause_pos = update_events
+            .iter()
+            .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+            .expect("Feed::update must dispatch deferred Pause");
+        let click_pos = update_events
+            .iter()
+            .position(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "post_pause_panel_click_sfx")
+            })
+            .expect("Feed::update must dispatch post-pause panel click");
+        assert!(
+            pause_pos < click_pos,
+            "deferred Pause must precede post-pause click on Feed::update: {update_events:?}"
+        );
     }
 }

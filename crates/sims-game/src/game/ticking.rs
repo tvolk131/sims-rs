@@ -143,17 +143,20 @@ impl Game {
         queue.push_back(PrePauseAudio::Pause(paused));
     }
 
-    fn trim_pre_pause_audio(&mut self) {
+    fn trim_pre_pause_audio_to(&mut self, max_sounds: usize) {
+        if self.pre_pause_audio.is_empty() {
+            return;
+        }
         let sound_count = self
             .pre_pause_audio
             .iter()
             .filter(|item| matches!(item, PrePauseAudio::Sound(_)))
             .count();
-        let mut drop_sounds = sound_count.saturating_sub(SOUNDS_KEPT);
+        let mut drop_sounds = sound_count.saturating_sub(max_sounds);
         if drop_sounds == 0 {
             return;
         }
-        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(SOUNDS_KEPT + 16));
+        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(max_sounds + 16));
         for item in self.pre_pause_audio.drain(..) {
             match item {
                 PrePauseAudio::Sound(_) if drop_sounds > 0 => {
@@ -172,7 +175,7 @@ impl Game {
         if !self.sounds.is_empty() {
             self.pre_pause_audio
                 .extend(self.sounds.drain(..).map(PrePauseAudio::Sound));
-            self.trim_pre_pause_audio();
+            self.trim_pre_pause_audio_to(SOUNDS_KEPT);
         }
     }
 
@@ -385,31 +388,70 @@ impl Game {
         (self.paused() != before) || refreshed
     }
 
+    /// Single-player focus-driven pause/resume (`0x4f7655` / `0x4f7666`) that
+    /// returns only the `0x4b1bda` refresh sounds emitted by this call without
+    /// pulling already-queued post-boundary sounds out of [`Game::sounds`] into
+    /// [`Game::pre_pause_audio`].
+    pub(crate) fn set_paused_for_focus(&mut self, paused: bool) -> (bool, Vec<SoundEvent>) {
+        debug_assert!(!self.coop.is_active_or_starting());
+        let live = self.mode() == sims_ui::command::Mode::Live;
+        let before = self.paused();
+        let mut refreshed = false;
+        let mut refresh_sounds = Vec::new();
+        let result = if paused {
+            self.lot.pause().map(|_| ())
+        } else {
+            self.lot.unpause().map(|was_paused| {
+                if was_paused {
+                    self.pace.restart();
+                }
+            })
+        };
+        if let Err(e) = result {
+            self.note = Some(format!("The pause was not changed: {e}"));
+        } else if paused && live {
+            let (did_refresh, sounds) = self.refresh_visible_people_for_view_returning_sounds();
+            refreshed = did_refresh;
+            refresh_sounds = sounds;
+        }
+        if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+            self.blink_dirty = true;
+        }
+        ((self.paused() != before) || refreshed, refresh_sounds)
+    }
+
     /// Refreshes every visible person's animator at the lot's tick count for
     /// the current camera level (`0x4b1bda` -> `0x58da12(0)`), skipped in
     /// co-op so local view state never perturbs the shared lockstep world.
     /// Returns whether at least one visible person was refreshed.
     pub(super) fn refresh_visible_people_for_view(&mut self) -> bool {
+        let (refreshed, sounds) = self.refresh_visible_people_for_view_returning_sounds();
+        if !sounds.is_empty() {
+            self.keep_sounds(sounds);
+        }
+        refreshed
+    }
+
+    fn refresh_visible_people_for_view_returning_sounds(&mut self) -> (bool, Vec<SoundEvent>) {
         if self.coop.is_active_or_starting() {
-            return false;
+            return (false, Vec::new());
         }
         let level = self.view.camera.level.clamp(1, i8::MAX as i32) as i8;
         let Ok(outcome) = self.lot.refresh_visible_people_at_level(level) else {
-            return false;
+            return (false, Vec::new());
         };
         if outcome.refreshed == 0 {
-            return false;
+            return (false, Vec::new());
         }
         if !outcome.sounds.is_empty() {
             self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
-            self.keep_sounds(outcome.sounds);
         }
         if !self.open_pack_mode {
             self.people.refresh(self.lot.world());
         }
         self.prev_steady_key = None;
         self.present_damage = None;
-        true
+        (true, outcome.sounds)
     }
 
     /// Whether the pointer is currently inside an active edge-scrolling band
@@ -959,10 +1001,14 @@ impl Game {
         (ran, capped)
     }
 
-    /// Keeps a step's sound requests for the host, at most
-    /// [`SOUNDS_KEPT`], the oldest dropped first.
+    /// Keeps a step's sound requests for the host, capping the combined number
+    /// of pending sounds across [`Game::pre_pause_audio`] and [`Game::sounds`]
+    /// to at most [`SOUNDS_KEPT`], dropping the oldest sounds first while
+    /// preserving `PrePauseAudio::Pause(_)` transitions.
     pub(super) fn keep_sounds(&mut self, sounds: Vec<SoundEvent>) {
         keep(&mut self.sounds, sounds, SOUNDS_KEPT);
+        let remaining = SOUNDS_KEPT.saturating_sub(self.sounds.len());
+        self.trim_pre_pause_audio_to(remaining);
     }
 
     /// `0x5de13f`: a highlight shows the one marker over `target`, a clear

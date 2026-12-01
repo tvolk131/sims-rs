@@ -725,10 +725,15 @@ impl Feed {
                 self.saved_paused = self.requested_paused;
                 // `0x4f7655`: calls `cControlPanel::SetPaused(1)` (`0x4cee4f`),
                 // which runs `0x4b1bda` on visible people even when already
-                // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`).
-                let redraw = game.set_paused(true);
-                self.flush_pre_pause_audio(game, &mut send);
-                let _ = game.take_pending_audio_pause();
+                // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`),
+                // without prematurely flushing post-boundary sounds queued in
+                // `game.sounds` after an earlier pause.
+                let (redraw, refresh_sounds) = game.set_paused_for_focus(true);
+                if !refresh_sounds.is_empty() {
+                    send(Input::Events(
+                        refresh_sounds.into_iter().map(event).collect(),
+                    ));
+                }
                 self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
                 // pause dirty (`0x800000`) unconditionally.
@@ -763,10 +768,14 @@ impl Feed {
                 // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
                 // Flush any regain-refresh sounds before `0x4f76d5` sends
                 // `Input::Active(true)` so the still-inactive mixer drops
-                // kind 1 track starts just as native 1.91 does.
-                let redraw = game.set_paused(self.saved_paused);
-                self.flush_pre_pause_audio(game, &mut send);
-                let _ = game.take_pending_audio_pause();
+                // kind 1 track starts just as native 1.91 does, without
+                // disturbing post-boundary sounds queued in `game.sounds`.
+                let (redraw, refresh_sounds) = game.set_paused_for_focus(self.saved_paused);
+                if !refresh_sounds.is_empty() {
+                    send(Input::Events(
+                        refresh_sounds.into_iter().map(event).collect(),
+                    ));
+                }
                 self.observed_game_paused = game.audio_paused();
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
                 // marks pause dirty (`0x800000`) unconditionally, so a rapid
