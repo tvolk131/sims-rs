@@ -429,6 +429,14 @@ impl LockstepNode {
             || self.resync_requested
     }
 
+    /// Whether this node's local [`SessionState`] is authoritative for
+    /// evaluating and submitting player commands (`true` on hosts; on peers,
+    /// only once joined and not awaiting failover or snapshot installation).
+    pub fn is_ready_for_commands(&self) -> bool {
+        self.role == PlayerRole::Host
+            || (self.peer_phase == PeerConnectionPhase::Joined && !self.is_syncing())
+    }
+
     /// The build identity this node sends and requires ([`BUILD_ID`] by
     /// default).
     pub const fn build_id(&self) -> BuildId {

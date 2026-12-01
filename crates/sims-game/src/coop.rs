@@ -733,18 +733,22 @@ impl ActiveCoop {
 
     fn reconcile_focus_pause_after_epoch_change(&mut self) {
         // Old-epoch unsequenced submissions were discarded by the departed host.
-        // If we had an in-flight focus release whose generation is still held in
-        // the authoritative session, preserve the refocus intent by restaging
-        // `WantRelease` for the new epoch.
+        // If our last pending local pause was an unresolved focus release or
+        // acquire and no newer focus goal is already staged, preserve that
+        // intent for the new epoch (evaluated once ready / post-snapshot).
         let owned_gen = self.committed_owned_focus_gen();
         if self.focus_goal == FocusPauseGoal::Idle
-            && let Some(cur_gen) = owned_gen
-            && self
-                .pending_local_pauses
-                .back()
-                .is_some_and(|p| p.kind == LocalPauseKind::FocusRelease(cur_gen))
+            && let Some(last) = self.pending_local_pauses.back()
         {
-            self.focus_goal = FocusPauseGoal::WantRelease;
+            match last.kind {
+                LocalPauseKind::FocusRelease(expected_gen) if owned_gen == Some(expected_gen) => {
+                    self.focus_goal = FocusPauseGoal::WantRelease;
+                }
+                LocalPauseKind::FocusAcquire => {
+                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                }
+                _ => {}
+            }
         }
         self.pending_local_pauses.clear();
         self.wait_batch_before_focus_retry = false;
@@ -974,6 +978,17 @@ impl CoopController {
             return;
         };
         active.wait_batch_before_focus_retry = false;
+        if !active.node.is_ready_for_commands() {
+            // While connecting, awaiting failover, or syncing a snapshot, local
+            // `session` state is not yet authoritative: record the latest focus
+            // intent verbatim and evaluate it once ready / post-snapshot.
+            active.focus_goal = if paused {
+                FocusPauseGoal::WantAcquire
+            } else {
+                FocusPauseGoal::WantRelease
+            };
+            return;
+        }
         if paused {
             if active.focus_goal == FocusPauseGoal::WantRelease {
                 // Cancel an unstamped refocus release before it ever hits the wire.
@@ -993,9 +1008,10 @@ impl CoopController {
             }
         } else {
             if active.focus_goal == FocusPauseGoal::WantAcquire {
-                // Cancel an unstamped blur pause before it ever hits the wire.
+                // Cancel an unstamped blur pause before it ever hits the wire,
+                // then still fall through to check whether we already own or
+                // have an in-flight blur pause that needs releasing.
                 active.focus_goal = FocusPauseGoal::Idle;
-                return;
             }
             let (owned_gen, pending_focus_acquire) = Self::in_flight_blur_pause_state(active);
             if owned_gen.is_some() || pending_focus_acquire {
@@ -1010,7 +1026,7 @@ impl CoopController {
     /// `focus_goal` when returning `Some(...)` so hosts can keep it cancellable
     /// until `advance_host_tick_with_local_command` actually stamps it.
     fn next_focus_command(active: &mut ActiveCoop) -> Option<(Command, LocalPauseKind)> {
-        if active.wait_batch_before_focus_retry {
+        if active.wait_batch_before_focus_retry || !active.node.is_ready_for_commands() {
             return None;
         }
         match active.focus_goal {
@@ -1779,16 +1795,30 @@ impl CoopController {
                             .position(|pending| pending.seq == Some(seq))
                             && let Some(dropped) = active.pending_local_pauses.remove(pos)
                             && pos == active.pending_local_pauses.len()
-                            && let LocalPauseKind::FocusRelease(expected_gen) = dropped.kind
                             && active.focus_goal == FocusPauseGoal::Idle
-                            && active.committed_owned_focus_gen() == Some(expected_gen)
                         {
-                            // Preserve refocus resume intent when host ingress
-                            // dropped our release and no newer local pause
-                            // intent superseded it: retry once the next applied
-                            // batch drains at least one ingress slot.
-                            active.focus_goal = FocusPauseGoal::WantRelease;
-                            active.wait_batch_before_focus_retry = true;
+                            match dropped.kind {
+                                LocalPauseKind::FocusRelease(expected_gen)
+                                    if active.committed_owned_focus_gen() == Some(expected_gen) =>
+                                {
+                                    // Preserve refocus resume intent when host
+                                    // dropped our release and no newer local pause
+                                    // intent superseded it: retry after the next
+                                    // applied batch or snapshot restore.
+                                    active.focus_goal = FocusPauseGoal::WantRelease;
+                                    active.wait_batch_before_focus_retry = true;
+                                }
+                                LocalPauseKind::FocusAcquire => {
+                                    // Preserve blur pause intent when host dropped
+                                    // our acquire (e.g. peer entered Syncing on
+                                    // host or ingress was full) and no newer local
+                                    // pause intent superseded it: retry after the
+                                    // next applied batch or snapshot restore.
+                                    active.focus_goal = FocusPauseGoal::WantAcquire;
+                                    active.wait_batch_before_focus_retry = true;
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     NodeEvent::PeerDisconnected {

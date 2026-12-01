@@ -7398,9 +7398,10 @@ fn coop_focus_pause_edge_cases_quota_ownership_drop_and_mode_boundary() {
     peer_feed.update(&mut peer, |_| {});
 
     // 3. Fill the host's 64-command ingress queue for peer, then blur peer so
-    //    its `SetPaused(true)` is dropped at host ingress (`CommandDropped`).
-    //    After the queue drains, `has_pending_local_pause()` must be false and
-    //    subsequent focus cycling must still pause and resume the lot.
+    //    its `AcquireFocusPause` is dropped at host ingress (`CommandDropped`).
+    //    While peer stays blurred, `CommandDropped` preserves blur intent and
+    //    retries once a batch drains an ingress slot, pausing both players;
+    //    refocusing then resumes cleanly.
     for i in 0..64u8 {
         peer.coop
             .submit_command(Command::SetCameraRotation {
@@ -7423,18 +7424,29 @@ fn coop_focus_pause_edge_cases_quota_ownership_drop_and_mode_boundary() {
         let _ = mesh.step_n(8);
         let _ = peer.coop_poll();
     }
-    // Drain all 64 queued commands.
-    pump_ticks(&mut host, &mut peer, 12);
+    // Drain all 64 queued commands plus the retried `AcquireFocusPause`.
+    pump_ticks(&mut host, &mut peer, 16);
     assert!(
         !peer.coop.has_pending_local_pause(),
-        "host ingress drop (CommandDropped) must clear peer's pending local pause"
+        "retried AcquireFocusPause after CommandDropped must commit cleanly"
     );
-    assert!(!peer.coop.expected_explicit_pause());
-    assert!(!host.paused());
-    assert!(!peer.paused());
+    assert!(
+        host.paused() && peer.paused(),
+        "still-blurred peer must retry dropped AcquireFocusPause once ingress drains"
+    );
+    assert!(
+        peer.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause_is_focus
+    );
 
-    // Subsequent focus cycling on peer must pause and resume the lot cleanly.
+    // Refocusing releases the retried blur pause cleanly, and a subsequent
+    // blur/refocus cycle pauses and resumes both players.
     assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+    pump_ticks(&mut host, &mut peer, 8);
+    assert!(!host.paused() && !peer.paused());
     assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
     pump_ticks(&mut host, &mut peer, 8);
     assert!(
@@ -8488,6 +8500,237 @@ fn coop_focus_pause_snapshot_cutoff_retains_newer_and_prunes_ignored_submissions
             peer.coop
                 .session()
                 .expect("coop session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+}
+
+#[test]
+fn coop_focus_pause_r8_failover_refocus_and_sync_dropped_acquire() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Three-player host failover: guest (P3) blurs and refocuses before
+    //    receiving its pause batch, while P2 (next host) has already applied
+    //    that batch. When P1 leaves and P2 takes over, P3 enters Syncing and
+    //    pumps before the takeover snapshot installs. `WantRelease` must NOT
+    //    be cleared against P3's stale pre-snapshot state; once the takeover
+    //    snapshot restores P3's focus pause, P3 releases it and both resume.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+
+        let mesh = MemoryMesh::new(81);
+        let p1_tx = mesh.add_node("mem://r8-p1");
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node("mem://r8-p2");
+        let p3_tx = mesh.add_node("mem://r8-p3");
+        let manifest = ManifestDigest([0x81; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and sends `AcquireFocusPause` to P1, then immediately
+        // refocuses (staging `WantRelease`) BEFORE receiving the pause batch.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        let _ = p3.coop_pump(false, true).expect("p3 send acquire");
+        for _ in 0..4 {
+            let _ = mesh.step_n(4);
+            let _ = p1.coop_poll();
+        }
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        assert!(!p3.paused());
+
+        // P1 schedules and applies the batch containing P3's AcquireFocusPause;
+        // P2 receives and applies it, while P3 does NOT poll it before P1 dies!
+        let _ = p1.coop_pump(true, true).expect("p1 schedule pause");
+        let _ = mesh.step_n(4);
+        let _ = p2.coop_pump(false, true).expect("p2 apply pause");
+        assert!(p1.paused() && p2.paused() && !p3.paused());
+        assert!(
+            p2.coop
+                .session()
+                .expect("p2 session")
+                .time
+                .explicit_pause_is_focus
+        );
+
+        // P1 disconnects; P2 promotes to Host at `tick > p3.tick`.
+        p1.leave_coop();
+        let before_p3_restores = p3.coop.snapshot_restore_count();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            if p2.coop.node().is_some_and(|n| n.role() == PlayerRole::Host) {
+                break;
+            }
+        }
+        assert_eq!(
+            p2.coop.node().expect("p2 node").role(),
+            PlayerRole::Host,
+            "P2 must promote to host"
+        );
+
+        // Let P3 receive HostTakeover (entering Syncing) and pump BEFORE the
+        // takeover snapshot finishes installing, exercising the pre-snapshot
+        // `flush_staged_focus_pause` path.
+        for _ in 0..4 {
+            let _ = mesh.step_n(2);
+            let _ = p3.coop_pump(false, true).expect("p3 pre-snapshot pump");
+            let _ = p2.coop_poll();
+            if p3.coop.node().is_some_and(|n| n.is_syncing()) {
+                // Pump P3 again while syncing to verify WantRelease is kept.
+                let _ = p3.coop_pump(false, true).expect("p3 syncing pump");
+                break;
+            }
+        }
+
+        // Complete takeover snapshot installation and pump P2 + P3.
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 new host pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 post-takeover pump");
+        }
+        assert!(
+            p3.coop.snapshot_restore_count() > before_p3_restores,
+            "P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "refocused guest P3 must release its focus pause after takeover snapshot restore"
+        );
+    }
+
+    // 2. Two-player same-epoch resync: host starts snapshot transfer (marking
+    //    peer Syncing) before peer receives SnapshotHeader; peer blurs and
+    //    host drops `AcquireFocusPause` (`CommandDropped`). After snapshot
+    //    installation, peer retries `AcquireFocusPause` and both players pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        host.resize([800, 600]);
+        peer.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+        assert_eq!(peer.run(1), 1);
+
+        let mesh = MemoryMesh::new(82);
+        let host_tx = mesh.add_node("mem://r8-sync-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r8-sync-peer");
+        let manifest = ManifestDigest([0x82; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        for _ in 0..25 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        assert!(!host.paused() && !peer.paused());
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+        let before_restores = peer.coop.snapshot_restore_count();
+
+        // Diverge peer and deliver its drifted TickAck to host so host enters
+        // Syncing for peer and begins streaming snapshot chunks BEFORE peer
+        // polls SnapshotHeader.
+        let _ = peer.lot_mut().step();
+        let _ = host.coop_pump(true, true).expect("host tick");
+        let _ = mesh.step_n(4);
+        let _ = peer.coop_pump(false, true).expect("peer drift report");
+        let _ = mesh.step_n(4);
+        let _ = host.coop_poll();
+
+        // Peer has NOT polled SnapshotHeader yet (still thinks it is Ready):
+        // blur peer and send `AcquireFocusPause` directly into host's Syncing
+        // gate so host replies with `CommandDropped`.
+        assert!(!peer.coop.node().expect("peer node").is_syncing());
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("peer submit acquire before receiving SnapshotHeader");
+        assert!(peer.coop.has_pending_local_pause());
+
+        // Deliver dropped Acquire to host (emits CommandDropped), install
+        // snapshot on peer, and pump both until peer's retried Acquire commits.
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host pump");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer pump");
+        }
+        assert!(
+            peer.coop.snapshot_restore_count() > before_restores,
+            "peer must complete same-epoch snapshot resync"
+        );
+        assert!(
+            host.paused() && peer.paused(),
+            "blur acquire dropped during same-epoch resync must retry and pause both players"
+        );
+        assert!(
+            peer.coop
+                .session()
+                .expect("peer session")
                 .time
                 .explicit_pause_is_focus
         );
