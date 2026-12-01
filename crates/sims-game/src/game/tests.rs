@@ -15980,9 +15980,11 @@ fn camera_mode_f4_stays_open_and_isolates_live_and_buy_build_hotkeys() {
     game.resize([800, 600]);
     let _ = game.run(1);
     let _ = game.render();
+    let ((target_id, _), _) = find_two_pickable_objects(&mut game);
 
-    // Pause in Live Mode, then press F4 (`open_camera_strip`): a second F4 keeps
-    // Camera Mode open (`0x4d174b`), and Live/Buy/Build hotkeys are isolated.
+    // 1. Live Mode isolation: pause, open Camera Mode via F4 (`open_camera_strip`),
+    //    verify a second F4 keeps it open (`0x4d174b`), and verify Live shortcuts
+    //    (Enter follow, Space next Sim, 1-3 unpause) are isolated.
     game.set_paused(true);
     assert!(game.open_camera_strip());
     assert!(game.camera_strip_open());
@@ -16001,24 +16003,67 @@ fn camera_mode_f4_stays_open_and_isolates_live_and_buy_build_hotkeys() {
         !game.select_next_sim(),
         "Space next-Sim must be ignored in Camera Mode"
     );
-    assert!(
-        !game.page_catalog(1),
-        "Z/X catalog paging must be ignored in Camera Mode"
-    );
-    assert!(
-        !game.rotate_held(true),
-        "comma/period must fall through to camera rotation in Camera Mode"
-    );
     game.set_speed(Speed::Fast);
     assert!(
         game.paused(),
         "1/2/3 speed hotkey must not unpause while Camera Mode is open"
     );
     assert_eq!(game.lot.world().speed(), pace::level(Speed::Fast));
-
-    // Escape closes Camera Mode cleanly without exiting.
     assert!(game.escape_lot());
     assert!(!game.camera_strip_open());
+
+    // 2. Buy Mode isolation: arm an expanded Buy category on page 1 AND hold a
+    //    rotatable/deletable object (`buy_cursor.is_some()`), then open Camera Mode
+    //    and prove paging (Z/X), object rotation (,/.), and Delete are ALL blocked
+    //    while Camera Mode is open and immediately succeed once Escape closes it.
+    let saved = game.save().expect("save");
+    let mut world = saved.world().clone();
+    let obj = world.objects.get_mut(&target_id).expect("target object");
+    obj.data[23] = 2;
+    let before_facing = obj.data[1];
+    game.restore(saved.with_world(world)).expect("restore");
+    game.lot.set_move_objects(true);
+
+    game.set_mode(Mode::Buy);
+    game.hud.buy_state.category = Some(0);
+    game.hud.buy_state.page = 1;
+    let cursor = game
+        .lot
+        .buy_pick_up(target_id)
+        .expect("buy_pick_up")
+        .expect("picked up Buy object");
+    game.buy_cursor = Some(cursor);
+
+    assert!(game.open_camera_strip());
+    assert!(game.camera_strip_open());
+    assert!(
+        !game.page_catalog(-1),
+        "Z/X catalog paging must be ignored in Camera Mode"
+    );
+    assert_eq!(game.hud.buy_state.page, 1);
+    assert!(
+        !game.rotate_held(true),
+        "comma/period must fall through to camera rotation in Camera Mode"
+    );
+    assert_eq!(game.lot.world().objects[&target_id].data[1], before_facing);
+    assert!(
+        !game.sell_held(),
+        "Delete/Backspace must not sell held object while Camera Mode is open"
+    );
+    assert!(game.buy_cursor().is_some());
+
+    // Closing Camera Mode via Escape restores Buy Mode paging, rotation, and Delete.
+    assert!(game.escape_lot());
+    assert!(!game.camera_strip_open());
+    assert!(game.page_catalog(-1));
+    assert_eq!(game.hud.buy_state.page, 0);
+    assert!(game.rotate_held(true));
+    assert_eq!(
+        game.lot.world().objects[&target_id].data[1],
+        (before_facing + 2).rem_euclid(8)
+    );
+    assert!(game.sell_held());
+    assert!(game.buy_cursor().is_none());
 }
 
 #[test]

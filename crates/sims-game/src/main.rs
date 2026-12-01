@@ -1688,6 +1688,38 @@ impl App {
         }
     }
 
+    /// Dispatches a non-repeat Escape press when no modal dialog or overlay
+    /// owns keyboard focus. Returns `true` only if the shell requested exit
+    /// (never on an active Lot, where `Game::escape_lot` dismisses transient
+    /// UI and tools without discarding unsaved work).
+    fn handle_escape_key(&mut self) -> bool {
+        if self.drag.is_some() {
+            let changed = self.cancel_camera_drag();
+            self.changed(changed, true);
+            return false;
+        }
+        match &mut self.session {
+            Session::Starting(_) => false,
+            Session::Standalone { game, .. } => {
+                // `0x4d14a5..0x4d14cd`: Lot Escape dismisses transient UI and
+                // tools, never exiting the window or discarding unsaved work.
+                let changed = game.escape_lot();
+                self.changed(changed, true);
+                false
+            }
+            Session::Shell(shell) => {
+                if let Some(game) = shell.game_mut() {
+                    let changed = game.escape_lot();
+                    self.changed(changed, true);
+                    false
+                } else {
+                    let out = shell.escape();
+                    self.handle_shell_outcome_inner(out)
+                }
+            }
+        }
+    }
+
     fn key(&mut self, logical_key: &Key, physical_key: PhysicalKey, repeat: bool) {
         let Some(action) = classify_lot_hotkey(
             logical_key,
@@ -2913,10 +2945,25 @@ impl ApplicationHandler for App {
                     && self.ctrl_or_cmd_held
                     && self.shift_held
                     && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("c"));
+                // Any visible shell overlay sits above the underlying lot's
+                // modals (`travel_splash`, `budget`, `help`) in drawing and
+                // pointer routing, so it gets first refusal on keyboard input.
+                let shell_overlay_open = matches!(
+                    &self.session,
+                    Session::Shell(shell)
+                        if shell.save_manager_open()
+                            || shell.import_picker_open()
+                            || shell.credits_open()
+                            || shell.coop_lobby_open()
+                            || shell.travel_dialog_open()
+                            || shell.has_shell_dialog()
+                            || shell.album_open()
+                );
                 // The Travel Splash (`cWinPictureSplashDialog`, 0x525bd2) blocks
                 // gameplay hotkeys while a destination lot is loading; allow Escape
                 // as a manual dismissal escape hatch.
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.travel_splash().is_some()
                 {
                     let changed = matches!(&event.logical_key, Key::Named(NamedKey::Escape) if !event.repeat)
@@ -2926,7 +2973,8 @@ impl ApplicationHandler for App {
                 }
                 // The Budget dialog takes every key while it is open; only
                 // Escape and Enter do anything (0x502cc6).
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.budget_open()
                 {
                     let changed = match &event.logical_key {
@@ -2943,7 +2991,8 @@ impl ApplicationHandler for App {
                     self.changed(changed, true);
                     return;
                 }
-                if let Some(game) = self.session.game_mut()
+                if !shell_overlay_open
+                    && let Some(game) = self.session.game_mut()
                     && game.help_dialog().is_some()
                 {
                     use sims_ui::help::Key as HelpKey;
@@ -3136,11 +3185,14 @@ impl ApplicationHandler for App {
                     self.handle_shell_outcome(event_loop, out);
                     return;
                 }
-                // A visible shell dialog (confirmation/notice) takes keyboard
-                // priority over Album, Lot dialogs/text fields, Create Family,
-                // and Neighborhood, matching drawing and pointer routing.
+                // A visible shell dialog (confirmation/notice) sits below
+                // Credits / Import Picker / Save Manager / Co-op Lobby / Travel
+                // Dialog and above Album, Lot dialogs/text fields, Create
+                // Family, and Neighborhood, matching drawing and pointer routing.
                 if let Session::Shell(shell) = &mut self.session
                     && shell.has_shell_dialog()
+                    && !shell.credits_open()
+                    && !shell.import_picker_open()
                 {
                     if !event.repeat {
                         let dialog_key = match &event.logical_key {
@@ -3606,31 +3658,8 @@ impl ApplicationHandler for App {
                         }
                     }
                 } else if event.logical_key == Key::Named(NamedKey::Escape) {
-                    if !event.repeat {
-                        if self.drag.is_some() {
-                            let changed = self.cancel_camera_drag();
-                            self.changed(changed, true);
-                        } else {
-                            match &mut self.session {
-                                Session::Starting(_) => {}
-                                Session::Standalone { game, .. } => {
-                                    // `0x4d14a5..0x4d14cd`: Lot Escape dismisses
-                                    // transient UI and tools, never exiting the
-                                    // window or discarding unsaved work.
-                                    let changed = game.escape_lot();
-                                    self.changed(changed, true);
-                                }
-                                Session::Shell(shell) => {
-                                    if let Some(game) = shell.game_mut() {
-                                        let changed = game.escape_lot();
-                                        self.changed(changed, true);
-                                    } else {
-                                        let out = shell.escape();
-                                        self.handle_shell_outcome(event_loop, out);
-                                    }
-                                }
-                            }
-                        }
+                    if !event.repeat && self.handle_escape_key() {
+                        event_loop.exit();
                     }
                 } else if !lot_hotkeys_blocked(kbd_focus) {
                     self.key(&event.logical_key, event.physical_key, event.repeat);
@@ -4556,29 +4585,88 @@ mod tests {
 
     #[test]
     fn lot_escape_never_exits_dirty_lot_in_standalone_or_shell() {
+        // 1. Standalone desktop mode: dirty the lot, then drive `App::handle_escape_key`
+        //    directly through Build tool cancel and plain Live Escape.
         let (mut app, _) = open_pack_standalone_app();
         {
             let game = app.session.game_mut().expect("standalone game");
+            assert_eq!(game.run(1), 1, "stepping the lot marks it dirty");
+            assert!(game.dirty(), "lot must be dirty before Escape test");
             game.set_mode(Mode::Build);
             game.select_build_tool(sims_ui::command::BuildTool::Wall);
-            assert!(game.escape_lot(), "first Escape cancels active Build tool");
-            assert_eq!(game.mode(), Mode::Build);
-            assert!(
-                !game.escape_lot(),
-                "second Escape with nothing active is a no-op and never exits"
-            );
+        }
+        assert!(
+            !app.handle_escape_key(),
+            "first desktop Escape cancels Build tool and must not exit"
+        );
+        assert!(
+            !app.handle_escape_key(),
+            "second desktop Escape on a dirty Standalone lot must not exit"
+        );
+        {
+            let game = app.session.game_mut().expect("standalone game");
             game.set_mode(Mode::Live);
+        }
+        assert!(
+            !app.handle_escape_key(),
+            "plain Live Escape on a dirty Standalone lot must not exit"
+        );
+        assert!(
+            app.session.game().expect("standalone game").dirty(),
+            "unsaved dirty state must remain intact after Lot Escape"
+        );
+
+        // 2. Shell desktop mode (when SIMS_INSTALL is present): verify Escape on a
+        //    dirty Shell lot also goes through `App::handle_escape_key` without exiting.
+        if let Some(install) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) {
+            struct TempDirGuard(PathBuf);
+            impl Drop for TempDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let unique = format!(
+                "sims-game-shell-escape-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_nanos())
+            );
+            let dir = TempDirGuard(std::env::temp_dir().join(unique));
+            std::fs::create_dir_all(&dir.0).expect("create temp dir");
+            let saves = dir.0.join("saves.redb");
+            let mut shell = NeighborhoodShell::open(
+                install,
+                saves,
+                1,
+                false,
+                Vec::new(),
+                sims_game::Frames::default(),
+            )
+            .expect("open neighborhood shell");
+            let lot_id = shell
+                .stored_neighborhood()
+                .families
+                .values()
+                .find_map(|f| (f.house > 0).then_some(f.house as u32))
+                .expect("at least one occupied house in neighborhood slot 1");
+            shell.enter_lot(lot_id).expect("enter lot");
+            shell.resize([800, 600]);
+            let mut shell_app = test_app(Session::Shell(Box::new(shell)));
+            {
+                let game = shell_app.session.game_mut().expect("shell lot game");
+                assert_eq!(game.run(1), 1, "stepping the shell lot marks it dirty");
+                assert!(game.dirty(), "shell lot must be dirty before Escape test");
+            }
             assert!(
-                !game.escape_lot(),
-                "plain Escape in Live Mode is a no-op and never exits a dirty lot"
+                !shell_app.handle_escape_key(),
+                "plain Live Escape on a dirty Shell lot must not exit"
+            );
+            assert!(
+                shell_app.session.game().expect("shell lot game").dirty(),
+                "unsaved dirty state must remain intact on Shell lot after Escape"
             );
         }
-        assert!(app.session.game().is_some());
-
-        // On Neighborhood shell screens, Escape opens the Quit confirmation dialog
-        // rather than exiting immediately; while on a Lot, Escape is handled by
-        // `Game::escape_lot()` instead of `shell.escape()`.
-        assert_eq!(app.session.screen_kind(), ScreenKind::Lot);
     }
 
     #[test]

@@ -250,7 +250,8 @@ impl NeighborhoodShell {
     }
 
     pub fn canvas(&self) -> &Canvas {
-        if self.save_manager.is_open()
+        if self.dialog.is_some()
+            || self.save_manager.is_open()
             || self.album_dialog.is_open()
             || self.travel_dialog_state.is_some()
         {
@@ -331,6 +332,9 @@ impl NeighborhoodShell {
                         self.album_dialog
                             .draw(&mut frame, snapshot, &self.album_art);
                     }
+                    // Draw shell dialog above the lot and Photo Album, and below
+                    // Travel Dialog and Save Manager, matching pointer & keyboard order.
+                    self.draw_shell_dialog(&mut frame);
                     if let Some(td_state) = &self.travel_dialog_state {
                         self.travel_dialog.draw(
                             &mut frame,
@@ -345,7 +349,6 @@ impl NeighborhoodShell {
                         self.save_manager
                             .draw(&mut frame, snapshot, &self.save_manager_art);
                     }
-                    self.draw_shell_dialog(&mut frame);
                     let mut composed = Canvas::new(w, h, [0, 0, 0]);
                     composed.color = frame.into_packed();
                     self.canvas = composed;
