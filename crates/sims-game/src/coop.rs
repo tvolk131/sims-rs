@@ -2500,7 +2500,7 @@ impl CoopController {
             CoopPhase::Active(mut active) => {
                 if was_attached {
                     let session = active.node.session();
-                    let local_mode = active
+                    restore_mode = active
                         .node
                         .local_player_id()
                         .and_then(|id| session.players.get(&id))
@@ -2510,11 +2510,6 @@ impl CoopController {
                             PlayerMode::Build => sims_vm::PanelMode::Build,
                         })
                         .or(active.last_local_mode);
-                    if let Some(mode) = local_mode
-                        && lot.mode() != mode
-                    {
-                        restore_mode = Some(mode);
-                    }
                 }
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
@@ -2525,14 +2520,11 @@ impl CoopController {
             }
             CoopPhase::Idle | CoopPhase::Failed(_) => {}
         }
-        // `detach_coop` atomically reconciles global 17 to the session's
-        // committed manual pause state (deferring until after dialog replay if
-        // a blocking dialog froze the VM, and leaving an unattached offline lot
-        // completely untouched).
-        let _ = lot.detach_coop();
-        if let Some(mode) = restore_mode {
-            let _ = lot.set_mode(mode);
-        }
+        // `detach_coop_with_local_mode` atomically reconciles both the local
+        // player's committed panel mode and global 17 manual pause state
+        // (deferring both until after dialog replay if a blocking dialog froze
+        // the VM, and leaving an unattached offline lot completely untouched).
+        let _ = lot.detach_coop_with_local_mode(restore_mode);
     }
 
     /// Builds a read-only [`CoopSnapshot`] for [`sims_ui::coop::CoopLobbyDialog`]

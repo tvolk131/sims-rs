@@ -538,7 +538,15 @@ impl Game {
     /// Realigns the offline HUD mode with the detached VM's actual panel mode
     /// after co-op teardown (for example, when a locally clicked Buy/Build
     /// switch had not yet committed before `SessionClosed` or `leave_coop`).
-    fn sync_hud_mode_after_coop_disconnect(&mut self) {
+    /// Also replays any already-answered co-op blocking dialog tick that was
+    /// held behind a pause so disconnecting in Options never strands the lot
+    /// with `Lot::ready() == Err(Asking)`.
+    pub(super) fn sync_hud_mode_after_coop_disconnect(&mut self) {
+        if self.lot.has_answered_dialog() {
+            let saved_help = self.help_dialog.take();
+            let _ = self.run(1);
+            self.help_dialog = saved_help;
+        }
         let vm_mode = match self.lot.mode() {
             sims_vm::PanelMode::Live | sims_vm::PanelMode::Camera => Mode::Live,
             sims_vm::PanelMode::Buy => Mode::Buy,

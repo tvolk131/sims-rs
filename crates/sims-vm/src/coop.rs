@@ -1334,7 +1334,7 @@ impl Lot {
         self.sanitize_session_selections(&mut ctx.session);
         self.sync_world_from_session(&mut ctx, true)?;
         ctx.non_modal_prompts.sync(&self.non_modal_dialogs());
-        self.deferred_offline_pause = None;
+        self.deferred_offline_sync = None;
         self.coop = Some(ctx);
         Ok(())
     }
@@ -1383,19 +1383,36 @@ impl Lot {
 
     /// Detaches and returns the active [`CoopVmContext`], restoring
     /// single-player execution (`coop == None`) and reconciling global 17 to
-    /// the session's committed manual pause state (`explicit_pause &&
-    /// !explicit_pause_is_focus`). When a blocking dialog has frozen the VM,
-    /// global 17 is left unpaused so the interrupted dialog tick replays
-    /// cleanly offline and the manual pause state is applied immediately once
-    /// that tick finishes.
+    /// the session's committed manual pause state.
     pub fn detach_coop(&mut self) -> Option<CoopVmContext> {
+        self.detach_coop_with_local_mode(None)
+    }
+
+    /// Like [`Lot::detach_coop`], also reconciling the detached lot to the
+    /// local player's committed [`PanelMode`] (e.g. restoring Live when another
+    /// player held Buy/Build, or applying a local Buy/Build switch that
+    /// committed while a blocking dialog froze the VM). When a blocking dialog
+    /// has frozen `self.world`, both the mode and manual pause state are
+    /// deferred until the interrupted dialog tick finishes replaying offline.
+    pub fn detach_coop_with_local_mode(
+        &mut self,
+        local_mode: Option<PanelMode>,
+    ) -> Option<CoopVmContext> {
         let ctx = self.coop.take()?;
         let manual_pause =
             ctx.session.time.explicit_pause && !ctx.session.time.explicit_pause_is_focus;
         if ctx.frozen_dialog.is_some() || self.has_pending_dialog() || self.answered {
-            self.deferred_offline_pause = Some(manual_pause);
+            self.deferred_offline_sync = Some(crate::boot::DeferredOfflineSync {
+                manual_pause,
+                mode: local_mode,
+            });
         } else {
-            self.deferred_offline_pause = None;
+            self.deferred_offline_sync = None;
+            if let Some(mode) = local_mode
+                && self.mode() != mode
+            {
+                let _ = self.set_mode(mode);
+            }
             sync_pause_global(&mut self.world, manual_pause);
         }
         Some(ctx)
@@ -3547,6 +3564,7 @@ impl Lot {
         let backup_active_wall_cursor = self.active_wall_cursor.clone();
         let backup_neighborhood_origin = self.neighborhood_origin.clone();
         let backup_coop = self.coop.clone();
+        let backup_deferred_offline_sync = self.deferred_offline_sync;
         let backup_deferred_joiners = self.deferred_joiners.clone();
 
         let apply_result: Result<(), SaveError> = (|| {
@@ -3594,7 +3612,7 @@ impl Lot {
                 prompts.sync(&self.non_modal_dialogs());
                 prompts
             });
-            self.deferred_offline_pause = None;
+            self.deferred_offline_sync = None;
             self.coop = Some(ctx);
 
             // If the snapshot was captured while a blocking dialog or special
@@ -3699,6 +3717,7 @@ impl Lot {
             self.active_wall_cursor = backup_active_wall_cursor;
             self.neighborhood_origin = backup_neighborhood_origin;
             self.coop = backup_coop;
+            self.deferred_offline_sync = backup_deferred_offline_sync;
             self.deferred_joiners = backup_deferred_joiners;
             return Err(err);
         }
@@ -4304,7 +4323,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
-            deferred_offline_pause: None,
+            deferred_offline_sync: None,
             move_objects: false,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
@@ -6810,10 +6829,14 @@ mod tests {
     }
 
     #[test]
-    fn detach_coop_during_blocking_dialog_defers_manual_pause_until_after_replay() {
+    fn detach_coop_during_blocking_dialog_defers_manual_pause_mode_and_survives_failed_restore() {
         use sims_sim::Dialog;
 
-        for manual_pause in [true, false] {
+        for (manual_pause, committed_buy, answer_before_detach) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, true),
+        ] {
             let (mut program, catalog, mut world) = run_expr_world();
             for chunk in 1..=4 {
                 program
@@ -6852,11 +6875,53 @@ mod tests {
             let a1 = session.apply_batch(&b1).unwrap();
             let r1 = lot.apply_coop_batch(&a1, &mut session).unwrap();
             assert!(!r1.stepped);
-            assert!(r1.opened_dialog.is_some());
+            let (dlg_id, _) = r1.opened_dialog.expect("blocking dialog opens");
             assert!(lot.asking().is_some());
 
-            // Tick 2 commits a manual pause (or an unpaused state) while the
-            // blocking dialog keeps `sync_pause_global` deferred.
+            // Capture a valid snapshot blob while attached so we can later test
+            // a failed snapshot restore (bad fingerprint) after detach.
+            let snap_bytes = lot.coop_snapshot_bytes().expect("capture snapshot");
+            let snap_session = session.clone();
+
+            // Tick 2 commits manual pause, optional Buy switch, and optional
+            // dialog answer while the blocking dialog keeps VM sync deferred.
+            let mut cmds = Vec::new();
+            let mut seq = 0u32;
+            if manual_pause {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::SetPaused { paused: true },
+                });
+                seq += 1;
+            }
+            if committed_buy {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::SetMode {
+                        mode: PlayerMode::Buy,
+                    },
+                });
+                seq += 1;
+            }
+            if answer_before_detach {
+                cmds.push(StampedCommand {
+                    tick: Tick(2),
+                    sequence: seq,
+                    issuer: PlayerId(1),
+                    command: Command::AnswerBlockingDialog {
+                        dialog_id: dlg_id,
+                        answer: DialogAnswer {
+                            status: 2,
+                            bitmap_id: None,
+                            text: None,
+                        },
+                    },
+                });
+            }
             let b2 = TickBatch {
                 epoch: session.epoch,
                 tick: Tick(2),
@@ -6864,44 +6929,55 @@ mod tests {
                 host_fingerprint: None,
                 stamped_command_seqs: BTreeMap::new(),
                 stamped_focus_acquire_seqs: BTreeMap::new(),
-                commands: if manual_pause {
-                    vec![StampedCommand {
-                        tick: Tick(2),
-                        sequence: 0,
-                        issuer: PlayerId(1),
-                        command: Command::SetPaused { paused: true },
-                    }]
-                } else {
-                    Vec::new()
-                },
+                commands: cmds,
             };
             let a2 = session.apply_batch(&b2).unwrap();
             let _ = lot.apply_coop_batch(&a2, &mut session).unwrap();
             assert_eq!(session.time.explicit_pause, manual_pause);
+            assert_eq!(lot.mode(), PanelMode::Live);
             assert!(
                 !lot.world().paused(),
                 "global 17 must remain deferred while blocking dialog waits"
             );
 
-            // Detach co-op while the dialog is still unanswered.
-            let _ = lot.detach_coop();
+            // Detach co-op carrying the local player's committed mode.
+            let local_mode = Some(if committed_buy {
+                PanelMode::Buy
+            } else {
+                PanelMode::Live
+            });
+            let _ = lot.detach_coop_with_local_mode(local_mode);
             assert!(lot.coop().is_none());
             assert!(
                 !lot.world().paused(),
                 "pre-tick world must stay unpaused so offline dialog replay executes"
             );
+            assert_eq!(lot.has_answered_dialog(), answer_before_detach);
 
-            // Answer the dialog offline and replay the interrupted tick: the
-            // tick must advance cleanly and immediately apply the deferred
-            // manual pause state once replay finishes.
-            lot.answer(crate::Answer {
-                status: 2,
-                bitmap_id: None,
-                text: None,
-            })
-            .expect("answer dialog offline");
+            // A failed rejoin snapshot restore (mismatched fingerprint) must
+            // roll back cleanly WITHOUT erasing `deferred_offline_sync`.
+            let bad_fp = StateFingerprint([0xEE; 32]);
+            assert!(
+                lot.restore_coop_snapshot_verified(&snap_bytes, snap_session, bad_fp)
+                    .is_err(),
+                "mismatched fingerprint must fail and roll back"
+            );
+            assert!(lot.coop().is_none());
+
+            // Answer offline (if not already answered in co-op) and replay the
+            // interrupted tick: deferred mode + manual pause must apply cleanly.
+            if !answer_before_detach {
+                lot.answer(crate::Answer {
+                    status: 2,
+                    bitmap_id: None,
+                    text: None,
+                })
+                .expect("answer dialog offline");
+            }
+            assert!(lot.has_answered_dialog());
             let ticks_before = lot.ticks();
             lot.step().expect("replay answered dialog tick offline");
+            assert!(!lot.has_answered_dialog());
             assert_eq!(
                 lot.ticks(),
                 ticks_before + 1,
@@ -6910,8 +6986,20 @@ mod tests {
             assert_eq!(
                 lot.world().paused(),
                 manual_pause,
-                "deferred manual pause={manual_pause} must be applied right after dialog replay"
+                "deferred manual pause={manual_pause} must apply right after dialog replay"
             );
+            assert_eq!(
+                lot.mode(),
+                if committed_buy {
+                    PanelMode::Buy
+                } else {
+                    PanelMode::Live
+                },
+                "deferred local mode (buy={committed_buy}) must apply right after dialog replay"
+            );
+            // Lot must now accept offline mode changes (no `OrderError::Asking`).
+            lot.set_mode(PanelMode::Live)
+                .expect("lot must be ready after answered dialog replay");
         }
     }
 }

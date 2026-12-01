@@ -328,6 +328,14 @@ pub struct PreloadedBoot<'a> {
     pub view_centre: Option<[i8; 2]>,
 }
 
+/// Co-op state deferred across [`Lot::detach_coop_with_local_mode`] while a
+/// blocking dialog holds the pre-tick world for replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DeferredOfflineSync {
+    pub(crate) manual_pause: bool,
+    pub(crate) mode: Option<PanelMode>,
+}
+
 /// A booted house: its linked code, its catalog and its lot.
 pub struct Lot {
     pub(crate) program: Program,
@@ -456,10 +464,11 @@ pub struct Lot {
     /// Optional co-op multiplayer VM context (`crate::coop`). `None` in
     /// single-player, preserving 100% bit-for-bit identical behavior.
     pub(crate) coop: Option<crate::coop::CoopVmContext>,
-    /// Co-op manual pause state deferred across [`Lot::detach_coop`] when a
-    /// blocking dialog had frozen `self.world`, applied as soon as the
-    /// interrupted dialog tick finishes replaying offline.
-    pub(crate) deferred_offline_pause: Option<bool>,
+    /// Co-op manual pause and local panel mode deferred across
+    /// [`Lot::detach_coop_with_local_mode`] when a blocking dialog had frozen
+    /// `self.world`, applied as soon as the interrupted dialog tick finishes
+    /// replaying offline.
+    pub(crate) deferred_offline_sync: Option<DeferredOfflineSync>,
     /// Buy Mode `move_objects` cheat override (`false` by default). Does not
     /// affect normal simulation ticks.
     pub(crate) move_objects: bool,
@@ -1904,7 +1913,7 @@ impl Lot {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
-            deferred_offline_pause: None,
+            deferred_offline_sync: None,
             move_objects: false,
             nonzero_low_pointer_checks: BTreeSet::new(),
             deferred_joiners: None,
@@ -1965,12 +1974,8 @@ impl Lot {
             self.replay_view = None;
             if result.is_err() {
                 self.halted = true;
-            } else if let Some(paused) = self.deferred_offline_pause.take() {
-                if paused {
-                    self.world.pause();
-                } else {
-                    self.world.unpause();
-                }
+            } else {
+                self.apply_deferred_offline_sync();
             }
             self.sync_active_buy_cursor();
             return result;
@@ -2037,12 +2042,8 @@ impl Lot {
                 let result = result.map_err(Stop::into_step);
                 if result.is_err() {
                     self.halted = true;
-                } else if let Some(paused) = self.deferred_offline_pause.take() {
-                    if paused {
-                        self.world.pause();
-                    } else {
-                        self.world.unpause();
-                    }
+                } else {
+                    self.apply_deferred_offline_sync();
                 }
                 self.sync_active_buy_cursor();
                 result
@@ -4427,6 +4428,28 @@ impl Lot {
         Ok(())
     }
 
+    /// Whether a blocking dialog or special panel has already been answered and
+    /// its interrupted tick is ready to replay on the next step.
+    pub fn has_answered_dialog(&self) -> bool {
+        self.answered && self.asking.is_none() && self.asking_special_panel.is_none()
+    }
+
+    fn apply_deferred_offline_sync(&mut self) {
+        let Some(sync) = self.deferred_offline_sync.take() else {
+            return;
+        };
+        if let Some(mode) = sync.mode
+            && self.mode() != mode
+        {
+            let _ = self.set_mode(mode);
+        }
+        if sync.manual_pause {
+            self.world.pause();
+        } else {
+            self.world.unpause();
+        }
+    }
+
     /// Whether the lot takes a player's input.
     pub(crate) fn ready(&self) -> Result<(), OrderError> {
         if self.halted {
@@ -4834,7 +4857,7 @@ mod tests {
             neighborhood_origin: None,
             committed_outfits: std::collections::BTreeMap::new(),
             coop: None,
-            deferred_offline_pause: None,
+            deferred_offline_sync: None,
             move_objects: false,
             nonzero_low_pointer_checks: std::collections::BTreeSet::new(),
             deferred_joiners: None,

@@ -717,6 +717,7 @@ impl Game {
             if cleared_direct_answer {
                 self.hud.clear_vm_dialog();
             }
+            let mode_before = self.lot.mode();
             let step = if self.play {
                 self.lot.step_play()
             } else {
@@ -726,6 +727,9 @@ impl Game {
                 Ok(update) => {
                     ran += 1;
                     self.commit_tick_outfits();
+                    if self.lot.mode() != mode_before {
+                        self.sync_hud_mode_after_coop_disconnect();
+                    }
                     if cleared_direct_answer {
                         self.hud.read_dialog(self.lot.world(), &self.assets);
                     }
