@@ -429,9 +429,10 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
                 && mask != 0xFF
             {
                 report.assumptions.push(format!(
-                    "BHAV #{} dead live-out temp mask ({mask:#04x}): assumes no external \
-                     RunTreeByName, library caller, or other object's TTAB guard in an autonomy \
-                     scan reads masked-out temp registers on return",
+                    "BHAV #{} dead live-out temp mask ({mask:#04x}): assumes no out-of-model \
+                     stack-overflow or budget fault, external RunTreeByName, library caller, or \
+                     other object's TTAB guard in an autonomy scan reads masked-out temp registers \
+                     on return",
                     ca.id
                 ));
             }
@@ -439,7 +440,10 @@ pub fn check_iff_equivalent(a: &[u8], b: &[u8], opts: &IffEquivOptions) -> Resul
     }
     if !opts.live.observe_fault_last_result {
         report.assumptions.push(
-            "a path that faults is compared without the last branch result it leaves              (--ignore-fault-last-result): nothing reads it after the fault, although              play-mode recovery keeps it in the object's rebuilt frame and copies it into              a reset person's last-action flags"
+            "a path that faults is compared without the last branch result it leaves \
+             (--ignore-fault-last-result): nothing reads it after the fault, although \
+             play-mode recovery keeps it in the object's rebuilt frame and copies it into \
+             a reset person's last-action flags"
                 .to_owned(),
         );
     }
@@ -970,10 +974,13 @@ pub fn library_temp_effects_from_iff(
 /// object's private trees (`4096..=8191`, `sims-vm/src/interpreter.rs:781`) and, for
 /// `Global.iff`, for all tree names in `STR# 303`.
 ///
-/// Scans every non-deleted BHAV chunk in range (including kind-4 trees and duplicate IDs)
-/// so no private callee can be missed. If any non-deleted BHAV in range fails to lift, or
-/// a global `STR# 303` fails to parse, sets `incomplete = true` so callers conservatively
-/// pin all private trees to `0xFF`.
+/// Scans every BHAV chunk in range — including chunks with the `DELETED` flag, kind-4
+/// trees, and duplicate IDs — because `sims-vm`'s library loader loads every `BHAV` chunk
+/// regardless of `DELETED` (`sims-vm/src/program.rs:661-664`). Likewise parses every
+/// global `STR# 303` chunk regardless of `DELETED`, ignoring parse failure only on a
+/// `DELETED` `STR#` (`program.rs:666-672`). If any BHAV in range fails to lift, or any
+/// non-deleted global `STR# 303` fails to parse, sets `incomplete = true` so callers
+/// conservatively pin all private trees to `0xFF`.
 pub fn library_private_callers_from_iff(
     iff_bytes: &[u8],
     is_global: bool,
@@ -992,7 +999,7 @@ pub fn library_private_callers_from_iff(
         ..LibraryPrivateCallers::default()
     };
     for c in &iff.chunks {
-        if &c.tag != b"BHAV" || !in_range(c.id) || (c.flags & DELETED) != 0 {
+        if &c.tag != b"BHAV" || !in_range(c.id) {
             continue;
         }
         let Ok(bhav) = lift(&iff, c) else {
@@ -1012,11 +1019,13 @@ pub fn library_private_callers_from_iff(
     }
     if is_global {
         for c in &iff.chunks {
-            if &c.tag != b"STR#" || c.id != 303 || (c.flags & DELETED) != 0 {
+            if &c.tag != b"STR#" || c.id != 303 {
                 continue;
             }
             let Ok(table) = StringTable::parse_chunk(iff.data(c), c.flags) else {
-                out.incomplete = true;
+                if (c.flags & DELETED) == 0 {
+                    out.incomplete = true;
+                }
                 continue;
             };
             for entry in &table.entries {

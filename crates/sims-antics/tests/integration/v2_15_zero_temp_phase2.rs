@@ -2322,3 +2322,89 @@ fn iff_round1_review_soundness_regressions() {
         );
     }
 }
+
+#[test]
+fn iff_round2_review_deleted_library_chunks_still_pin_private_callees() {
+    // Round 2 M1: `sims-vm/src/program.rs:661-672` loads every BHAV chunk regardless of
+    // `DELETED`, and parses every `STR# 303` chunk regardless of `DELETED` (skipping a
+    // deleted `STR#` only if parsing fails). Therefore `library_private_callers_from_iff`
+    // MUST inspect `DELETED` library BHAVs and `DELETED` global `STR# 303` chunks!
+    let main_t = tree(
+        4096,
+        0,
+        0,
+        vec![
+            call_tree(4097, 1, F),
+            expr((TEMP, 0), SET, (LIT, 0), T, ERR),
+        ],
+    );
+    let helper_a = tree(4097, 0, 0, vec![expr((TEMP, 0), SET, (LIT, 1), T, ERR)]);
+    let helper_b = tree(4097, 0, 0, vec![expr((TEMP, 0), SET, (LIT, 2), T, ERR)]);
+    let caller_of_global = tree(4098, 0, 0, vec![call_tree(300, T, F)]);
+    let objd = objd_chunk(16406, 4096, 0, 8);
+    let iff_a = build_iff(vec![
+        objd.clone(),
+        bhav_chunk(&main_t),
+        bhav_chunk(&helper_a),
+        bhav_chunk(&caller_of_global),
+    ]);
+    let iff_b = build_iff(vec![
+        objd,
+        bhav_chunk(&main_t),
+        bhav_chunk(&helper_b),
+        bhav_chunk(&caller_of_global),
+    ]);
+
+    // 1. Deleted global BHAV #300 calling private #4097 and reading temp[0].
+    let mut del_global_bhav = bhav_chunk(&tree(
+        300,
+        0,
+        0,
+        vec![call_tree(4097, 1, F), expr((TEMP, 0), EQ, (LIT, 1), T, F)],
+    ));
+    del_global_bhav.flags |= DELETED;
+    let global_del_iff = build_iff(vec![del_global_bhav]);
+    let mut opts = beh_iff_opts();
+    opts.extra_arities = BTreeMap::from([(300, 0)]);
+    opts.library_private_callers =
+        library_private_callers_from_iff(&global_del_iff, true).expect("audit deleted global");
+    assert!(
+        opts.library_private_callers
+            .called_private_ids
+            .contains(&4097),
+        "deleted global BHAV must still report its private callees"
+    );
+    assert_eq!(
+        check_iff_equivalent(&iff_a, &iff_b, &opts)
+            .expect("R2 M1 deleted global BHAV")
+            .verdict(),
+        IffVerdict::Different,
+        "R2 M1: deleted global BHAV calling #4097 must pin #4097 to 0xFF"
+    );
+
+    // 2. Deleted global STR# 303 naming #4097's label (`SynthTree4097`).
+    let mut del_str303 = str_chunk(303, &["SynthTree4097"]);
+    del_str303.flags |= DELETED;
+    let global_str_iff = build_iff(vec![
+        bhav_chunk(&tree(300, 0, 0, vec![expr((LIT, 1), EQ, (LIT, 1), T, F)])),
+        del_str303,
+    ]);
+    let mut opts_str = beh_iff_opts();
+    opts_str.extra_arities = BTreeMap::from([(300, 0)]);
+    opts_str.library_private_callers =
+        library_private_callers_from_iff(&global_str_iff, true).expect("audit deleted STR# 303");
+    assert!(
+        opts_str
+            .library_private_callers
+            .global_named_trees
+            .contains("synthtree4097"),
+        "deleted global STR# 303 must still record its tree names"
+    );
+    assert_eq!(
+        check_iff_equivalent(&iff_a, &iff_b, &opts_str)
+            .expect("R2 M1 deleted global STR# 303")
+            .verdict(),
+        IffVerdict::Different,
+        "R2 M1: deleted global STR# 303 naming #4097 must pin #4097 to 0xFF"
+    );
+}
