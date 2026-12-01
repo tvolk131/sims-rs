@@ -3187,13 +3187,38 @@ impl Hud {
     /// or can be read now, so one whose caller's frame is gone does not
     /// hide the others.
     pub fn read_dialog(&mut self, world: &World, assets: &Assets) {
+        self.read_dialog_inner(world, assets, true);
+    }
+
+    /// Reads only already-shown non-modal dialogs (`status == 1`, `operands[7]
+    /// & 0x80 != 0`) when the lot is not waiting on a blocking `Asking` prompt,
+    /// so an un-promoted `status == 0` (`NEW`) record created mid-command while
+    /// paused is never displayed as an un-answerable dialog.
+    pub fn read_shown_dialogs(&mut self, world: &World, assets: &Assets) {
+        self.read_dialog_inner(world, assets, false);
+    }
+
+    fn read_dialog_inner(&mut self, world: &World, assets: &Assets, include_new: bool) {
         // What was read of a dialog no longer shown is dropped.
         self.non_modal_read.retain(|(key, _)| {
             world.dialogs.records.iter().any(|r| {
-                r.status <= 1 && r.operands[7] & 0x80 != 0 && (r.caller, r.operands) == *key
+                (if include_new {
+                    r.status <= 1
+                } else {
+                    r.status == 1
+                }) && r.operands[7] & 0x80 != 0
+                    && (r.caller, r.operands) == *key
             })
         });
-        let waiting = || world.dialogs.records.iter().filter(|r| r.status <= 1);
+        let waiting = || {
+            world.dialogs.records.iter().filter(move |r| {
+                if include_new {
+                    r.status <= 1
+                } else {
+                    r.status == 1 && r.operands[7] & 0x80 != 0
+                }
+            })
+        };
         let modal = waiting().find(|r| r.operands[7] & 0x80 == 0);
         let candidates: Vec<&sims_sim::Dialog> = match modal {
             Some(record) => vec![record],
@@ -3308,7 +3333,7 @@ impl Hud {
                 None => self.non_modal_read.push((key, m)),
             }
         }
-        self.read_dialog(world, assets);
+        self.read_shown_dialogs(world, assets);
         for &caller in callers {
             self.restart_auto_answer(caller);
         }

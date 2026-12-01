@@ -551,6 +551,12 @@ impl Machine<'_, '_> {
                 .select(self.world, None)
                 .map_err(|fault| fault.trap)?;
         }
+        if let Some(coop) = self.coop {
+            let chosen = self.world.selected().map_or(0, |id| id as i16);
+            let stack_object = self.frame().map_or(0, |f| f.stack_object);
+            coop.borrow_mut()
+                .write_global_3(self.world, self.me, stack_object, chosen);
+        }
         Ok(())
     }
 

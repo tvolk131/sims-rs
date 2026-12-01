@@ -1444,7 +1444,8 @@ fn pump_auto_save_persists_home_lot_once_and_respects_fences() {
         return;
     };
     let install = PathBuf::from(root);
-    let (tmp_dir, saves_path) = temp_redb("autosave-req");
+    let tmp_dir = crate::common::TempDir::new("autosave-req");
+    let saves_path = tmp_dir.join("saves.redb");
 
     let mut shell = NeighborhoodShell::open(
         install.clone(),
@@ -1493,9 +1494,30 @@ fn pump_auto_save_persists_home_lot_once_and_respects_fences() {
         game.lot().world().globals.clone()
     };
 
+    // While Save Manager is open, `pump_auto_save()` must defer without
+    // clearing the request or writing behind the captured slot list.
+    assert!(shell.open_save_manager(None));
+    assert!(
+        !shell.pump_auto_save(),
+        "Save Manager modal must defer auto-save"
+    );
+    assert!(
+        shell.game().expect("active lot").auto_save_requested(),
+        "deferral during Save Manager must preserve cSimulator+0xe0"
+    );
+    assert!(
+        shell
+            .store()
+            .load_saved_lot("UserData", occupied_lot)
+            .expect("query saved lot during modal")
+            .is_none(),
+        "deferred auto-save must not write while Save Manager is open"
+    );
+    shell.close_save_manager();
+
     assert!(
         shell.pump_auto_save(),
-        "pump_auto_save must save and redraw"
+        "pump_auto_save must save and redraw once Save Manager closes"
     );
     {
         let game = shell.game_mut().expect("active lot");
@@ -1529,5 +1551,5 @@ fn pump_auto_save_persists_home_lot_once_and_respects_fences() {
     assert!(!shell.pump_auto_save());
 
     drop(shell);
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    drop(tmp_dir);
 }

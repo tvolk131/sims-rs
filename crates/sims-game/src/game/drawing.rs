@@ -624,8 +624,10 @@ impl Game {
         // it was shown. Read it before the pie menu so a newly opened dialog
         // suppresses the pie's dark backdrop and head on the frame it closes
         // the menu.
-        let dialogs = self.lot.asking().map_or(world, |a| &a.world);
-        self.hud.read_dialog(dialogs, &self.assets);
+        match self.lot.asking() {
+            Some(asking) => self.hud.read_dialog(&asking.world, &self.assets),
+            None => self.hud.read_shown_dialogs(world, &self.assets),
+        }
         if self.hud.has_dialog() {
             self.hud.cancel_portrait_tip();
         }

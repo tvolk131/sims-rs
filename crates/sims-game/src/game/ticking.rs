@@ -84,14 +84,23 @@ impl Game {
         self.lot.take_auto_save_requested()
     }
 
+    /// Whether a modal/confirmation dialog or shell overlay is currently open,
+    /// during which simulator auto-save must wait without clearing
+    /// `cSimulator + 0xe0` so a Quit/Neighborhood save prompt or Save Manager
+    /// slot list is never saved underneath the player's decision.
+    pub fn auto_save_deferred(&self) -> bool {
+        self.has_dialog() || self.shell_modal
+    }
+
     /// Whether this lot may execute a simulator-initiated auto-save (`0x4f26cf`):
     /// blocked on co-op guests, read-only remote host worlds (even after
-    /// disconnect), in-progress co-op startup, active travel visits, and
-    /// stopped lots.
+    /// disconnect), in-progress co-op startup, active travel visits, pending
+    /// travel departures, and stopped lots.
     pub fn can_auto_save(&self) -> bool {
         !self.coop_blocks_local_save()
             && !self.coop.is_starting()
             && !matches!(self.outfit_store, Some((_, OutfitSaveLocation::Visit(_))))
+            && self.trip_request().is_none()
             && self.stopped.is_none()
     }
 
@@ -1025,7 +1034,7 @@ impl Game {
                     ran += 1;
                     self.commit_tick_outfits();
                     if cleared_direct_answer {
-                        self.hud.read_dialog(self.lot.world(), &self.assets);
+                        self.hud.read_shown_dialogs(self.lot.world(), &self.assets);
                     }
                     self.sync_do_modal();
                     if !update.non_modal_shown.is_empty() {

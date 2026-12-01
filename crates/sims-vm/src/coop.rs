@@ -833,6 +833,9 @@ pub struct CoopBatchReport {
     pub command_ui_effects: Vec<crate::UiEffectEvent>,
     /// Cutaway/light mask rebuild bitmask from synchronous lockstep commands.
     pub command_masks_rebuilt: u8,
+    /// Callers whose informing non-modal dialogs were promoted to `SHOWN` by a
+    /// synchronous lockstep command (such as [`Command::TriggerEventOwnerIcon`]).
+    pub command_non_modal_shown: Vec<u16>,
     /// Deterministic VM world hash after this batch (pass to
     /// `LockstepNode::report_local_tick`).
     pub world_hash: [u8; 32],
@@ -1668,6 +1671,7 @@ impl Lot {
         let mut command_sounds = Vec::new();
         let mut command_ui_effects = Vec::new();
         let mut command_masks_rebuilt = 0u8;
+        let mut command_non_modal_shown = Vec::new();
         ctx.removals.clear();
         for item in &batch.commands {
             let stamped = &item.stamped;
@@ -1682,6 +1686,7 @@ impl Lot {
                 &mut command_sounds,
                 &mut command_ui_effects,
                 &mut command_masks_rebuilt,
+                &mut command_non_modal_shown,
             );
             // A command's deletions (a sale) are kept as it commits, so a
             // step that fails later loses none of them.
@@ -1898,6 +1903,7 @@ impl Lot {
             command_sounds,
             command_ui_effects,
             command_masks_rebuilt,
+            command_non_modal_shown,
             world_hash,
             state_fingerprint,
         })
@@ -1938,6 +1944,7 @@ impl Lot {
         command_sounds: &mut Vec<crate::SoundEvent>,
         command_ui_effects: &mut Vec<crate::UiEffectEvent>,
         command_masks_rebuilt: &mut u8,
+        command_non_modal_shown: &mut Vec<u16>,
     ) -> CoopCommandStatus {
         let issuer = stamped.issuer;
         match &stamped.command {
@@ -2415,10 +2422,12 @@ impl Lot {
                 ctx.session = session.clone();
                 let before = snapshot_selections(&ctx.session);
                 let status = self.execute_coop_event_owner_icon(
+                    issuer,
                     ctx,
                     command_sounds,
                     command_ui_effects,
                     command_masks_rebuilt,
+                    command_non_modal_shown,
                 );
                 record_selection_deltas(&before, &ctx.session, script_changes);
                 *session = ctx.session.clone();
@@ -2429,10 +2438,12 @@ impl Lot {
 
     fn execute_coop_event_owner_icon(
         &mut self,
+        issuer: PlayerId,
         ctx: &mut CoopVmContext,
         command_sounds: &mut Vec<crate::SoundEvent>,
         command_ui_effects: &mut Vec<crate::UiEffectEvent>,
         command_masks_rebuilt: &mut u8,
+        command_non_modal_shown: &mut Vec<u16>,
     ) -> CoopCommandStatus {
         let owner = self.world.event_owner;
         if owner == 0 {
@@ -2458,9 +2469,9 @@ impl Lot {
                 ));
             }
         };
+        let mode_before = self.mode();
         let sounds = RefCell::new(Vec::new());
         let ui_effects = RefCell::new(Vec::new());
-        let deleted = RefCell::new(Vec::new());
         let masks_rebuilt = std::cell::Cell::new(0u8);
         let character_names = RefCell::new(self.character_names.clone());
         let dialog_text = RefCell::new(self.last_dialog_text.clone());
@@ -2470,7 +2481,6 @@ impl Lot {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             ui_effects: Some(&ui_effects),
-            deleted: Some(&deleted),
             masks_rebuilt: Some(&masks_rebuilt),
             dialog_text: Some(&dialog_text),
             special_panels: Some(&special_panels),
@@ -2478,19 +2488,53 @@ impl Lot {
             ..self.coop_interpreter(&sounds, &character_names, &coop_cell)
         };
         let mut world = self.world.clone();
+        let prev_dialogs = world.dialogs.records.len();
         if let Err(fault) =
             interpreter.run_tree(&mut world, owner, tree, 0, &[], crate::TURN_BUDGET)
         {
             return CoopCommandStatus::Refused(format!("{fault}"));
+        }
+        if ctx.play_mode {
+            for record in &mut world.dialogs.records[prev_dialogs..] {
+                let kind = record.operands[5] & 0x7f;
+                if record.status == 0
+                    && !crate::primitives::dialog::modal(&record.operands)
+                    && kind <= 4
+                {
+                    record.status = 1; // SHOWN
+                    command_non_modal_shown.push(record.caller);
+                }
+            }
         }
         self.world = world;
         self.character_names = character_names.into_inner();
         self.last_dialog_text = dialog_text.into_inner();
         self.special_panels = special_panels.into_inner();
         *ctx = coop_cell.into_inner();
-        for removed_id in deleted.into_inner() {
-            ctx.remove_object(removed_id);
-            ctx.removals.push(removed_id);
+        // Propagate any callback-driven mode transition into authoritative
+        // session state so batch reconciliation preserves it deterministically.
+        let mode_after = self.mode();
+        if mode_after != mode_before {
+            match mode_after {
+                PanelMode::Live | PanelMode::Camera => {
+                    for player in ctx.session.players.values_mut() {
+                        if matches!(player.mode, PlayerMode::Buy | PlayerMode::Build) {
+                            player.mode = PlayerMode::Live;
+                        }
+                    }
+                }
+                PanelMode::Buy if !self.has_active_emergency() => {
+                    if let Some(player) = ctx.session.players.get_mut(&issuer) {
+                        player.mode = PlayerMode::Buy;
+                    }
+                }
+                PanelMode::Build if !self.has_active_emergency() => {
+                    if let Some(player) = ctx.session.players.get_mut(&issuer) {
+                        player.mode = PlayerMode::Build;
+                    }
+                }
+                _ => {}
+            }
         }
         command_sounds.extend(sounds.into_inner());
         command_ui_effects.extend(ui_effects.into_inner());
@@ -9269,22 +9313,32 @@ mod tests {
 
     #[test]
     fn coop_trigger_event_owner_icon_is_lockstep_deterministic() {
+        let informing_operands = [0, 0, 0, 0, 0, 0, 0, 0x81]; // non-modal (0x80) + informs (0x01), kind 0
         let show_info = Behavior {
             format: 0x8002,
             kind: 0,
             args: 0,
             locals: 0,
             revision: 0,
-            instructions: vec![Instruction {
-                opcode: 2, // My Attribute[0] := 77
-                on_true: 0xfe,
-                on_false: 0xff,
-                operands: [0, 0, 77, 0, 0, 5, 0, 7],
-            }],
+            instructions: vec![
+                Instruction {
+                    opcode: 2, // My Attribute[0] := 77
+                    on_true: 1,
+                    on_false: 0xff,
+                    operands: [0, 0, 77, 0, 0, 5, 0, 7],
+                },
+                Instruction {
+                    opcode: 36, // Dialog (informs + non-modal)
+                    on_true: 0xfe,
+                    on_false: 0xff,
+                    operands: informing_operands,
+                },
+            ],
         };
 
         let make_lot = || {
             let (mut program, catalog, mut world) = run_expr_world();
+            program.labels_hold_no_token = true;
             let lib_data = program.libraries.get_mut(&0).unwrap();
             lib_data.behaviors.insert(4100, show_info.clone());
             lib_data
@@ -9310,8 +9364,18 @@ mod tests {
         let mut host_session = two_player_session(Some(10), Some(20));
         host_session.time.explicit_pause = true;
         let mut peer_session = host_session.clone();
-        host.attach_coop(host_session.clone()).expect("host attach");
-        peer.attach_coop(peer_session.clone()).expect("peer attach");
+        host.attach_coop_context(
+            CoopVmContext::new(host_session.clone())
+                .with_frames(Frames::parse("none").unwrap())
+                .with_play_mode(true),
+        )
+        .expect("host attach");
+        peer.attach_coop_context(
+            CoopVmContext::new(peer_session.clone())
+                .with_frames(Frames::parse("none").unwrap())
+                .with_play_mode(true),
+        )
+        .expect("peer attach");
 
         let batch = TickBatch {
             stamped_command_seqs: BTreeMap::new(),
@@ -9338,9 +9402,58 @@ mod tests {
 
         assert_eq!(r_host.command_results[0].1, CoopCommandStatus::Applied);
         assert_eq!(r_peer.command_results[0].1, CoopCommandStatus::Applied);
+        assert_eq!(r_host.command_non_modal_shown, vec![40]);
+        assert_eq!(r_peer.command_non_modal_shown, vec![40]);
         assert_eq!(host.world.objects[&40].attributes[0], 77);
         assert_eq!(peer.world.objects[&40].attributes[0], 77);
         assert_eq!(r_host.world_hash, r_peer.world_hash);
         assert_eq!(r_host.state_fingerprint, r_peer.state_fingerprint);
+
+        // Even while paused, the informing non-modal dialog promoted by the
+        // callback must receive a deterministic prompt ID and accept an answer.
+        let prompt_h = host
+            .coop_non_modal_prompt(40, informing_operands)
+            .expect("host prompt ID for informing callback dialog");
+        let prompt_p = peer
+            .coop_non_modal_prompt(40, informing_operands)
+            .expect("peer prompt ID for informing callback dialog");
+        assert_eq!(prompt_h, prompt_p);
+        let batch2 = TickBatch {
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
+            epoch: host_session.epoch,
+            tick: Tick(2),
+            pacing_hint_ms: 0,
+            host_fingerprint: None,
+            commands: vec![StampedCommand {
+                tick: Tick(2),
+                sequence: 0,
+                issuer: PlayerId(1),
+                command: Command::AnswerNonModalPrompt {
+                    prompt: prompt_h,
+                    caller: 40,
+                    operands: informing_operands,
+                    answer: DialogAnswer {
+                        status: 2,
+                        bitmap_id: None,
+                        text: None,
+                    },
+                },
+            }],
+        };
+        let a2_h = host_session.apply_batch(&batch2).expect("host batch 2");
+        let a2_p = peer_session.apply_batch(&batch2).expect("peer batch 2");
+        let r2_h = host
+            .apply_coop_batch(&a2_h, &mut host_session)
+            .expect("host apply 2");
+        let r2_p = peer
+            .apply_coop_batch(&a2_p, &mut peer_session)
+            .expect("peer apply 2");
+        assert_eq!(r2_h.command_results[0].1, CoopCommandStatus::Applied);
+        assert_eq!(r2_p.command_results[0].1, CoopCommandStatus::Applied);
+        assert!(host.non_modal_dialogs().is_empty());
+        assert!(peer.non_modal_dialogs().is_empty());
+        assert_eq!(r2_h.world_hash, r2_p.world_hash);
+        assert_eq!(r2_h.state_fingerprint, r2_p.state_fingerprint);
     }
 }

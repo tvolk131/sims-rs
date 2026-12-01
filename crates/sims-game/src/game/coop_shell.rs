@@ -1028,6 +1028,13 @@ impl Game {
         if !report.command_ui_effects.is_empty() {
             self.keep_ui_effects(report.command_ui_effects.clone());
         }
+        if !report.command_non_modal_shown.is_empty() {
+            self.hud.read_non_modal_shown(
+                self.lot.world(),
+                &self.assets,
+                &report.command_non_modal_shown,
+            );
+        }
         if let Some(update) = &report.update {
             let at = self.lot.ticks();
             for line in in_order(at, &update.errors, &update.frame_errors) {
@@ -1058,7 +1065,7 @@ impl Game {
         {
             // The next dialog shown takes its place (and its timer) now,
             // not at the next frame drawn.
-            self.hud.read_dialog(self.lot.world(), &self.assets);
+            self.hud.read_shown_dialogs(self.lot.world(), &self.assets);
         }
         if report.opened_dialog.is_some() {
             self.hud.clear_vm_dialog();
@@ -1188,7 +1195,7 @@ impl Game {
         // read from the restored world, with the restored names.
         match self.lot.asking() {
             Some(asking) => self.hud.read_dialog(&asking.world, &self.assets),
-            None => self.hud.read_dialog(self.lot.world(), &self.assets),
+            None => self.hud.read_shown_dialogs(self.lot.world(), &self.assets),
         }
         self.sync_special_panel();
         // The restored world's people are models built anew.

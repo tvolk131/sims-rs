@@ -13959,6 +13959,7 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
         command_sounds: Vec::new(),
         command_ui_effects: Vec::new(),
         command_masks_rebuilt: 0,
+        command_non_modal_shown: Vec::new(),
         world_hash: game.lot.coop_world_hash(),
         state_fingerprint: game
             .lot
@@ -13998,6 +13999,7 @@ fn coop_ignored_set_mode_resyncs_hud_back_to_authoritative_live() {
         command_sounds: Vec::new(),
         command_ui_effects: Vec::new(),
         command_masks_rebuilt: 0,
+        command_non_modal_shown: Vec::new(),
         world_hash: game.lot.coop_world_hash(),
         state_fingerprint: game
             .lot
@@ -15306,9 +15308,24 @@ fn event_icon_press_coop_submission_and_auto_save_fences() {
     assert!(peer.take_auto_save_requested());
     assert!(!peer.auto_save_requested());
 
-    // A stopped local lot also blocks auto-save.
+    // A stopped local lot also blocks auto-save, and open modals defer it
+    // without clearing the pending request.
     host.leave_coop();
     assert!(host.can_auto_save());
+    assert!(!host.auto_save_deferred());
+    host.show_notice("Confirm", "Are you sure?");
+    assert!(
+        host.auto_save_deferred(),
+        "UI confirmation dialog must defer auto-save"
+    );
+    let _ = host.dialog_submit();
+    assert!(!host.auto_save_deferred());
+    host.set_shell_modal(true);
+    assert!(
+        host.auto_save_deferred(),
+        "shell modal (Save Manager / Album / Travel) must defer auto-save"
+    );
+    host.set_shell_modal(false);
     host.stopped = Some("test stop".into());
     assert!(!host.can_auto_save());
 }

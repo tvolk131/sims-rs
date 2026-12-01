@@ -137,12 +137,23 @@ impl Game {
                 ..Outcome::default()
             };
         }
+        self.lot.present_non_modal_dialogs(self.play);
+        let mode_before = self.lot.mode();
         match self.lot.trigger_event_owner_icon() {
             Ok(trigger) if trigger.ran => {
-                self.deliver_lot_removals();
                 self.view.masks_rebuilt(trigger.masks_rebuilt);
                 self.keep_sounds(trigger.sounds);
                 self.keep_ui_effects(trigger.ui_effects);
+                if !trigger.non_modal_shown.is_empty() {
+                    self.hud.read_non_modal_shown(
+                        self.lot.world(),
+                        &self.assets,
+                        &trigger.non_modal_shown,
+                    );
+                }
+                if self.lot.mode() != mode_before || self.lot.has_active_emergency() {
+                    self.sync_hud_mode_after_coop_disconnect();
+                }
                 self.dirty = true;
                 self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
                 self.hud.sync_character_names(self.lot.character_names());

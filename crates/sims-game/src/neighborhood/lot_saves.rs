@@ -12,19 +12,16 @@ impl NeighborhoodShell {
         // Avoid double-saving when the player already triggered Save, and never
         // surprise-save when the player explicitly chose Neighborhood/Quit
         // without saving.
-        let auto_saved = if outcome.save || outcome.neighborhood || outcome.quit {
-            if let ActiveScreen::Lot(session) = &mut self.screen {
-                let _ = session.game.take_auto_save_requested();
-            }
-            false
-        } else {
-            self.pump_auto_save()
-        };
+        if (outcome.save || outcome.neighborhood || outcome.quit)
+            && let ActiveScreen::Lot(session) = &mut self.screen
+        {
+            let _ = session.game.take_auto_save_requested();
+        }
         // A Camera Mode click's photo goes to the household's album only
         // (`cWinCamera`, `0x4a9144`): the host writes no file for it. The
         // screenshot hotkey keeps its own route.
         let mut out = ShellOutcome {
-            redraw: outcome.redraw || auto_saved,
+            redraw: outcome.redraw,
             quit: false,
             photo: false,
         };
@@ -100,6 +97,9 @@ impl NeighborhoodShell {
             self.flush_background_saves();
             out.quit = true;
         }
+        if !outcome.save && !outcome.neighborhood && !outcome.quit && self.pump_auto_save() {
+            out.redraw = true;
+        }
         out
     }
 
@@ -107,18 +107,36 @@ impl NeighborhoodShell {
     /// `0x46daa5..0x46dabf` -> `0x4f26cf`) from the active lot and saves it
     /// safely when local persistence is allowed.
     ///
-    /// Always clears the request flag first (`0x46dabf`) so a refused or failed
-    /// save never loops. Read-only co-op guests, remote host worlds, in-progress
-    /// co-op startup, active travel visits, and stopped lots silently drop the
-    /// request without writing to the neighborhood store.
+    /// Defers (keeping the request intact) while any game confirmation/modal
+    /// dialog or shell modal (Save Manager, Photo Album, Travel dialog) is open
+    /// so we never write underneath a Quit/Neighborhood decision or an open
+    /// Save Manager slot list. Otherwise clears the request flag first
+    /// (`0x46dabf`) so a refused or failed save never loops. Read-only co-op
+    /// guests, remote host worlds, in-progress co-op startup, active travel
+    /// visits, destination edit sessions, unresolved trip requests, and
+    /// stopped lots silently drop the request without writing to the
+    /// neighborhood store.
     pub fn pump_auto_save(&mut self) -> bool {
+        if self.save_manager_open()
+            || self.album_open()
+            || self.travel_dialog_open()
+            || self.has_dialog()
+        {
+            return false;
+        }
         let ActiveScreen::Lot(session) = &mut self.screen else {
             return false;
         };
+        if session.game.auto_save_deferred() {
+            return false;
+        }
         if !session.game.take_auto_save_requested() {
             return false;
         }
-        if !session.game.can_auto_save() || session.active_trip.is_some() {
+        if !session.game.can_auto_save()
+            || session.active_trip.is_some()
+            || session.is_destination_edit
+        {
             return false;
         }
         match self.save_current_lot() {
@@ -790,6 +808,8 @@ impl NeighborhoodShell {
             let ActiveScreen::Lot(session) = &mut self.screen else {
                 return Err("no lot is currently open".into());
             };
+            // Coalesce any pending simulator auto-save with this manual save.
+            let _ = session.game.take_auto_save_requested();
             if session.game.coop_blocks_local_save() {
                 let msg = "Only the co-op host can save the lot.";
                 session.game.set_note(msg);

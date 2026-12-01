@@ -842,6 +842,7 @@ pub struct EventIconTrigger {
     pub sounds: Vec<crate::SoundEvent>,
     pub ui_effects: Vec<crate::UiEffectEvent>,
     pub masks_rebuilt: u8,
+    pub non_modal_shown: Vec<u16>,
 }
 
 /// What [`Lot::cancel`] did: whether the press counts, and the trees'
@@ -2565,7 +2566,6 @@ impl Lot {
         };
         let sounds = RefCell::new(Vec::new());
         let ui_effects = RefCell::new(Vec::new());
-        let deleted = RefCell::new(Vec::new());
         let masks_rebuilt = Cell::new(0u8);
         let character_names = RefCell::new(self.character_names.clone());
         let dialog_text = RefCell::new(self.last_dialog_text.clone());
@@ -2579,7 +2579,6 @@ impl Lot {
             fast: Some(&self.fast),
             sounds: Some(&sounds),
             ui_effects: Some(&ui_effects),
-            deleted: Some(&deleted),
             masks_rebuilt: Some(&masks_rebuilt),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
@@ -2596,19 +2595,34 @@ impl Lot {
             ..Interpreter::new(&self.program, &self.catalog, Stream::Global)
         };
         let mut world = self.world.clone();
+        let prev_dialogs = world.dialogs.records.len();
         interpreter
             .run_tree(&mut world, owner, tree, 0, &[], crate::TURN_BUDGET)
             .map_err(OrderError::Refused)?;
+        let panels = special_panels.into_inner();
+        let mut non_modal_shown = Vec::new();
+        if panels.present_non_modal {
+            for record in &mut world.dialogs.records[prev_dialogs..] {
+                let kind = record.operands[5] & 0x7f;
+                if record.status == 0
+                    && !crate::primitives::dialog::modal(&record.operands)
+                    && kind <= 4
+                {
+                    record.status = 1; // SHOWN
+                    non_modal_shown.push(record.caller);
+                }
+            }
+        }
         self.world = world;
         self.character_names = character_names.into_inner();
         self.last_dialog_text = dialog_text.into_inner();
-        self.special_panels = special_panels.into_inner();
-        self.removed.append(&mut deleted.into_inner());
+        self.special_panels = panels;
         Ok(EventIconTrigger {
             ran: true,
             sounds: sounds.into_inner(),
             ui_effects: ui_effects.into_inner(),
             masks_rebuilt: masks_rebuilt.get(),
+            non_modal_shown,
         })
     }
 
@@ -7522,7 +7536,7 @@ mod tests {
             unknown_short: 0,
             data: vec![0; 64],
             attributes: vec![0; 4],
-            temps: vec![0; 8],
+            temps: vec![0; 8].into(),
             obsolete_word: 0,
             stack_capacity_bytes: 0,
             stack: vec![Frame {
@@ -7531,8 +7545,8 @@ mod tests {
                 stack_object: 0,
                 primitive_state: 0,
                 code_owner_type: 1,
-                parameters: vec![50],
-                locals: Vec::new(),
+                parameters: vec![50].into(),
+                locals: Vec::new().into(),
             }],
             relationship_flag: -1,
             relationships: Vec::new(),

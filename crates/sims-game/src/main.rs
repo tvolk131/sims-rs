@@ -1473,6 +1473,9 @@ impl App {
         match &mut self.session {
             Session::Shell(shell) => shell.pump_auto_save(),
             Session::Standalone { game, slot, .. } => {
+                if game.auto_save_deferred() {
+                    return false;
+                }
                 if !game.take_auto_save_requested() || !game.can_auto_save() {
                     return false;
                 }
@@ -1498,6 +1501,8 @@ impl App {
         let ok = match &mut self.session {
             Session::Starting(_) => false,
             Session::Standalone { game, slot, .. } => {
+                // Coalesce any pending simulator auto-save with manual Save/Restore.
+                let _ = game.take_auto_save_requested();
                 let store = match sims_sim::Snapshots::open(&self.saves) {
                     Ok(store) => store,
                     Err(e) => {
@@ -1574,15 +1579,12 @@ impl App {
 
     fn handle_standalone_outcome_inner(&mut self, outcome: sims_game::game::Outcome) -> bool {
         self.persist_options();
-        let auto_saved = if outcome.save || outcome.neighborhood || outcome.quit {
-            if let Some(game) = self.session.game_mut() {
-                let _ = game.take_auto_save_requested();
-            }
-            false
-        } else {
-            self.pump_auto_save()
-        };
-        self.changed(outcome.redraw || auto_saved, true);
+        if (outcome.save || outcome.neighborhood || outcome.quit)
+            && let Some(game) = self.session.game_mut()
+        {
+            let _ = game.take_auto_save_requested();
+        }
+        self.changed(outcome.redraw, true);
         self.move_pointer();
         if outcome.photo {
             self.photo();
@@ -1627,6 +1629,15 @@ impl App {
         if outcome.quit && saved_ok {
             self.shutdown_session();
             return true;
+        }
+        if !outcome.save
+            && !outcome.neighborhood
+            && !outcome.quit
+            && !outcome.open_coop_lobby
+            && !outcome.open_save_manager
+            && self.pump_auto_save()
+        {
+            self.changed(true, true);
         }
         false
     }
@@ -1795,6 +1806,10 @@ impl App {
     /// Steps the active lot (or neighborhood animation timer) for the time
     /// since the last call.
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
+        self.tick_with_autosave(event_loop, true);
+    }
+
+    fn tick_with_autosave(&mut self, event_loop: &ActiveEventLoop, pump_autosave: bool) {
         let now = Instant::now();
         if let Session::Starting(start) = &mut self.session {
             start.tick(now);
@@ -1863,10 +1878,21 @@ impl App {
             return;
         }
         let (clock_us, step_us) = self.wake_clock.elapsed_us(now);
-        self.tick_session(now, clock_us, step_us);
+        self.tick_session_inner(now, clock_us, step_us, pump_autosave);
     }
 
+    #[cfg(test)]
     fn tick_session(&mut self, now: Instant, clock_us: u64, step_us: u64) {
+        self.tick_session_inner(now, clock_us, step_us, true);
+    }
+
+    fn tick_session_inner(
+        &mut self,
+        now: Instant,
+        clock_us: u64,
+        step_us: u64,
+        pump_autosave: bool,
+    ) {
         self.drain_shell_audio();
         let shell_modal_open = matches!(
             &self.session,
@@ -1911,9 +1937,6 @@ impl App {
             }
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_auto_snapshots();
-            }
-            redraw |= self.pump_auto_save();
-            if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_coop_restage();
             }
             // Reconcile any lot/restore generation change (e.g. a co-op
@@ -2011,9 +2034,6 @@ impl App {
             // The snapshots go to the album of the lot that took them,
             // before a restage or a trip replaces it.
             redraw |= shell.pump_auto_snapshots();
-        }
-        redraw |= self.pump_auto_save();
-        if let Session::Shell(shell) = &mut self.session {
             redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
         } else if let Session::Standalone { game, .. } = &mut self.session
@@ -2063,6 +2083,11 @@ impl App {
                 self.sound_feed
                     .update(game, |input| sound_rc.borrow().send(input));
             }
+        } else if pump_autosave {
+            // Drain simulator auto-save (`cSimulator + 0xe0`) only after any
+            // pending trip request has been resolved so an unresolved departure
+            // is never persisted to disk.
+            redraw |= self.pump_auto_save();
         }
         redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations
@@ -2785,7 +2810,23 @@ impl ApplicationHandler for App {
                     | WindowEvent::MouseWheel { .. }
             )
         {
-            self.tick(event_loop);
+            let suppress_autosave = matches!(
+                &event,
+                WindowEvent::KeyboardInput { event: key_ev, .. }
+                    if key_ev.state == ElementState::Pressed
+                        && !key_ev.repeat
+                        && matches!(
+                            classify_lot_hotkey(
+                                &key_ev.logical_key,
+                                key_ev.physical_key,
+                                self.ctrl_or_cmd_held,
+                                self.shift_held,
+                                key_ev.repeat,
+                            ),
+                            Some(LotHotkey::QuickSave | LotHotkey::RestoreSave)
+                        )
+            );
+            self.tick_with_autosave(event_loop, !suppress_autosave);
         }
         match event {
             WindowEvent::CloseRequested => {
