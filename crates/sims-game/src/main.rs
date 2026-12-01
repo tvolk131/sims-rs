@@ -1965,21 +1965,6 @@ impl App {
         if let Session::Shell(shell) = &mut self.session {
             redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
-            // A trip a script asked for leaves the lot between ticks.
-            redraw |= shell.pump_trip_request();
-        } else if let Session::Standalone { game, .. } = &mut self.session
-            && game.trip_request().is_some()
-            && game.asking().is_none()
-            && game.asking_special_panel().is_none()
-        {
-            // A house opened alone has no neighborhood to travel in.
-            game.decline_trip();
-            game.show_notice(
-                "Travel",
-                "Travel needs the neighborhood: launch in Neighborhood mode to leave the lot."
-                    .to_owned(),
-            );
-            redraw = true;
         } else if let Session::Standalone { game, .. } = &mut self.session
             && let Some((host_house, host_family)) = game.pending_coop_restage()
         {
@@ -1993,14 +1978,40 @@ impl App {
             redraw = true;
         }
         // Reconcile any lot/restore generation change (e.g. a co-op snapshot
-        // restore or restage) BEFORE dispatching the new lot's audio so
-        // `StopAll` + `reset_for_lot()` never immediately clears sounds just
-        // emitted for the restored world.
+        // restore or restage) BEFORE dispatching the current lot's audio, and
+        // flush the departing lot BEFORE scripted travel can replace it.
         self.drain_shell_audio();
         if let Some(game) = self.session.game_mut() {
             let sound_rc = Rc::clone(&self.sound);
             self.sound_feed
                 .update(game, |input| sound_rc.borrow().send(input));
+        }
+        let mut tripped = false;
+        if let Session::Shell(shell) = &mut self.session {
+            // A trip a script asked for leaves the lot between ticks.
+            tripped = shell.pump_trip_request();
+            redraw |= tripped;
+        } else if let Session::Standalone { game, .. } = &mut self.session
+            && game.trip_request().is_some()
+            && game.asking().is_none()
+            && game.asking_special_panel().is_none()
+        {
+            // A house opened alone has no neighborhood to travel in.
+            game.decline_trip();
+            game.show_notice(
+                "Travel",
+                "Travel needs the neighborhood: launch in Neighborhood mode to leave the lot."
+                    .to_owned(),
+            );
+            redraw = true;
+        }
+        if tripped {
+            self.drain_shell_audio();
+            if let Some(game) = self.session.game_mut() {
+                let sound_rc = Rc::clone(&self.sound);
+                self.sound_feed
+                    .update(game, |input| sound_rc.borrow().send(input));
+            }
         }
         redraw |= self.reconcile_camera_drag();
         // Edge-scrolling, smooth camera pan, and active UI / 400 ms pie animations

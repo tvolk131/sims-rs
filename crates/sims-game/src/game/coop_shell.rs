@@ -144,6 +144,9 @@ impl Game {
         if mark_remote {
             self.coop_remote_world = true;
         }
+        if !self.coop.is_active_or_starting() {
+            self.reconcile_offline_blur_fallback();
+        }
     }
 
     /// Attempts to complete a parked host-lot snapshot restore onto this
@@ -162,6 +165,7 @@ impl Game {
                 if detached_lot {
                     self.sync_hud_mode_after_coop_disconnect();
                 }
+                self.reconcile_offline_blur_fallback();
                 return Err(err);
             }
         };
@@ -185,6 +189,7 @@ impl Game {
                 if detached_lot {
                     self.sync_hud_mode_after_coop_disconnect();
                 }
+                self.reconcile_offline_blur_fallback();
                 return Err(err);
             }
         };
@@ -202,6 +207,7 @@ impl Game {
         {
             self.sync_hud_mode_after_coop_disconnect();
         }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(reason);
     }
 
@@ -295,6 +301,7 @@ impl Game {
             self.note = Some(err.clone());
             return Err(err);
         }
+        self.offline_blur_saved_paused = None;
         self.note = Some("Starting co-op host over iroh...".into());
         Ok(())
     }
@@ -323,6 +330,7 @@ impl Game {
             self.note = Some(err.clone());
             return Err(err);
         }
+        self.offline_blur_saved_paused = None;
         self.note = Some("Connecting to co-op host...".into());
         Ok(())
     }
@@ -355,6 +363,7 @@ impl Game {
             manifest,
             options,
         )?;
+        self.offline_blur_saved_paused = None;
         self.apply_coop_prime_report(audio_paused_before);
         self.refresh_world();
         Ok(())
@@ -388,6 +397,7 @@ impl Game {
         let _ = self.close_budget();
         self.coop
             .start_join_with_transport(transport, host_addr, manifest, player_name)?;
+        self.offline_blur_saved_paused = None;
         Ok(())
     }
 
@@ -432,6 +442,7 @@ impl Game {
         if out.detached_lot {
             self.sync_hud_mode_after_coop_disconnect_with_replay(allow_disconnect_replay);
         }
+        self.reconcile_offline_blur_fallback();
         out
     }
 
@@ -536,6 +547,7 @@ impl Game {
         if self.coop.leave_and_shutdown(&mut self.lot) {
             self.sync_hud_mode_after_coop_disconnect();
         }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
@@ -554,12 +566,62 @@ impl Game {
         if self.coop.leave_nonblocking(&mut self.lot) {
             self.sync_hud_mode_after_coop_disconnect();
         }
+        self.reconcile_offline_blur_fallback();
         self.note = Some(if was_remote {
             "Disconnected from co-op session (read-only remote lot; return to Neighborhood for local saves)."
                 .into()
         } else {
             "Disconnected from co-op session.".into()
         });
+    }
+
+    /// Applies an offline focus pause if an unfocused co-op startup failed/was
+    /// cancelled or an unfocused co-op session exited back to offline Live mode
+    /// with **Sim In Background** off, saving the prior offline pause state so
+    /// [`crate::sound::Feed::set_focused`] restores it on refocus.
+    pub(crate) fn reconcile_offline_blur_fallback(&mut self) {
+        if !self.coop.take_pending_offline_focus_pause() {
+            return;
+        }
+        if self.coop.is_active_or_starting()
+            || self.mode() != Mode::Live
+            || self.options().play.sim_in_background
+        {
+            return;
+        }
+        if self.offline_blur_saved_paused.is_some() {
+            return;
+        }
+        let saved_paused = self.paused();
+        if self.lot.pause().is_ok() {
+            // The window is already unfocused (`Input::Active(false)` was sent
+            // on blur), so discard refresh sounds instead of queuing them past
+            // a later refocus (`Active(true)`).
+            let _ = self.refresh_visible_people_for_view_returning_sounds();
+            self.mark_audio_pause_boundary();
+            if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
+                self.blink_dirty = true;
+            }
+            self.offline_blur_saved_paused = Some(saved_paused);
+        } else if self.lot.has_answered_dialog()
+            || self.lot.asking().is_some()
+            || self.lot.asking_special_panel().is_some()
+        {
+            self.coop.arm_pending_offline_focus_pause();
+        }
+    }
+
+    /// Takes any saved prior pause state recorded by
+    /// [`Self::reconcile_offline_blur_fallback`] for [`crate::sound::Feed`].
+    pub(crate) fn take_offline_blur_saved_paused(&mut self) -> Option<bool> {
+        self.offline_blur_saved_paused.take()
+    }
+
+    /// Clears any pending or saved offline blur fallback state (e.g. on a new
+    /// focus transition).
+    pub(crate) fn clear_offline_blur_fallback(&mut self) {
+        let _ = self.coop.take_pending_offline_focus_pause();
+        self.offline_blur_saved_paused = None;
     }
 
     /// Realigns the offline HUD mode with the detached VM's actual panel mode
@@ -581,7 +643,7 @@ impl Game {
         {
             let _ = self.run(1);
         }
-        let vm_mode = match self.lot.mode() {
+        let vm_mode = match self.lot.effective_offline_mode() {
             sims_vm::PanelMode::Live | sims_vm::PanelMode::Camera => Mode::Live,
             sims_vm::PanelMode::Buy => Mode::Buy,
             sims_vm::PanelMode::Build => Mode::Build,
@@ -747,6 +809,7 @@ impl Game {
                 self.pace.restart();
                 if ran > 0 {
                     self.sync_hud_mode_after_coop_disconnect_with_replay(false);
+                    self.reconcile_offline_blur_fallback();
                 }
                 return (ran, false);
             }

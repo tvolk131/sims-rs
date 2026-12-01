@@ -970,6 +970,10 @@ enum CoopPhase {
 /// Live co-op multiplayer session controller owned by [`crate::Game`].
 pub struct CoopController {
     phase: CoopPhase,
+    /// Set when an unfocused session exits back to offline (async startup
+    /// failure/cancel, rejected join, or disconnect) so `Game` can apply the
+    /// offline focus pause and let refocus restore the lot's prior pause state.
+    pending_offline_focus_pause: bool,
 }
 
 impl Default for CoopController {
@@ -983,7 +987,20 @@ impl CoopController {
     pub fn new() -> Self {
         Self {
             phase: CoopPhase::Idle,
+            pending_offline_focus_pause: false,
         }
+    }
+
+    /// Consumes whether a recently failed or ended co-op session left the
+    /// window unfocused and needs offline focus-pause reconciliation.
+    pub(crate) fn take_pending_offline_focus_pause(&mut self) -> bool {
+        std::mem::replace(&mut self.pending_offline_focus_pause, false)
+    }
+
+    /// Re-arms offline focus-pause reconciliation when a blocking dialog
+    /// temporarily prevents `Lot::pause()`.
+    pub(crate) fn arm_pending_offline_focus_pause(&mut self) {
+        self.pending_offline_focus_pause = true;
     }
 
     /// The report of the prime tick the host ran as it started, once: the
@@ -1181,7 +1198,12 @@ impl CoopController {
                 return;
             }
             CoopPhase::Active(active) => active,
-            _ => return,
+            _ => {
+                if !paused {
+                    self.pending_offline_focus_pause = false;
+                }
+                return;
+            }
         };
         active.window_focused = !paused;
         active.focus_rollback_recovery = None;
@@ -1415,6 +1437,7 @@ impl CoopController {
             .await;
             let _ = tx.send(outcome);
         });
+        self.pending_offline_focus_pause = false;
         self.phase = CoopPhase::Starting(PendingIrohStart {
             is_host: true,
             ticket: None,
@@ -1475,6 +1498,7 @@ impl CoopController {
             .await;
             let _ = tx.send(outcome);
         });
+        self.pending_offline_focus_pause = false;
         self.phase = CoopPhase::Starting(PendingIrohStart {
             is_host: false,
             ticket: Some(trimmed),
@@ -1570,6 +1594,7 @@ impl CoopController {
                 active.prime_report = Some(Box::new(report));
             }
         }
+        self.pending_offline_focus_pause = false;
         self.phase = CoopPhase::Active(Box::new(active));
         Ok(())
     }
@@ -1615,6 +1640,7 @@ impl CoopController {
             last_local_mode: None,
         };
         active.refresh_known_names();
+        self.pending_offline_focus_pause = false;
         self.phase = CoopPhase::Active(Box::new(active));
         Ok(())
     }
@@ -1751,6 +1777,9 @@ impl CoopController {
                                     }
                                 }
                                 Err(err) => {
+                                    if pending.pending_focus_pause == Some(true) {
+                                        self.pending_offline_focus_pause = true;
+                                    }
                                     self.phase =
                                         CoopPhase::Failed(ConnectionState::Error(err.clone()));
                                     out.redraw = true;
@@ -1761,6 +1790,9 @@ impl CoopController {
                             }
                         }
                         Err(err) => {
+                            if pending.pending_focus_pause == Some(true) {
+                                self.pending_offline_focus_pause = true;
+                            }
                             self.phase = CoopPhase::Failed(ConnectionState::Error(err.clone()));
                             out.redraw = true;
                             out.note = Some(err);
@@ -1771,6 +1803,9 @@ impl CoopController {
                 }
                 (Err(err), Some(runtime)) => {
                     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+                    if pending.pending_focus_pause == Some(true) {
+                        self.pending_offline_focus_pause = true;
+                    }
                     self.phase = CoopPhase::Failed(ConnectionState::Error(err.clone()));
                     out.redraw = true;
                     out.note = Some(err);
@@ -1779,6 +1814,9 @@ impl CoopController {
                 }
                 (_, None) => {
                     let err = "co-op async runtime missing".to_owned();
+                    if pending.pending_focus_pause == Some(true) {
+                        self.pending_offline_focus_pause = true;
+                    }
                     self.phase = CoopPhase::Failed(ConnectionState::Error(err.clone()));
                     out.redraw = true;
                     out.note = Some(err);
@@ -2592,6 +2630,9 @@ impl CoopController {
         let mut restore_mode: Option<sims_vm::PanelMode> = None;
         match prev {
             CoopPhase::Starting(mut pending) => {
+                if pending.pending_focus_pause == Some(true) {
+                    self.pending_offline_focus_pause = true;
+                }
                 if blocking {
                     pending.cancel_blocking();
                 } else {
@@ -2599,6 +2640,9 @@ impl CoopController {
                 }
             }
             CoopPhase::Active(mut active) => {
+                if !active.window_focused {
+                    self.pending_offline_focus_pause = true;
+                }
                 if was_attached {
                     let session = active.node.session();
                     restore_mode = active

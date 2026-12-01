@@ -436,7 +436,9 @@ impl Game {
         refreshed
     }
 
-    fn refresh_visible_people_for_view_returning_sounds(&mut self) -> (bool, Vec<SoundEvent>) {
+    pub(super) fn refresh_visible_people_for_view_returning_sounds(
+        &mut self,
+    ) -> (bool, Vec<SoundEvent>) {
         if self.coop.is_active_or_starting() {
             return (false, Vec::new());
         }
@@ -718,6 +720,7 @@ impl Game {
             self.auto_answer(caller, status, modal);
             self.blink_dirty = true;
             if modal {
+                self.reconcile_offline_blur_fallback();
                 // The answered tick ran again at once; the time spent
                 // waiting is owed nothing, as after a press.
                 self.pace.restart();
@@ -740,6 +743,9 @@ impl Game {
             }
             let ran = self.run(1);
             self.pace.restart();
+            if ran > 0 {
+                self.reconcile_offline_blur_fallback();
+            }
             return (ran, false);
         }
         if self.hud.controls.mode != Mode::Live

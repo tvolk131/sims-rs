@@ -4434,6 +4434,14 @@ impl Lot {
         self.answered && self.asking.is_none() && self.asking_special_panel.is_none()
     }
 
+    /// Panel mode that will be active offline once any deferred post-co-op
+    /// dialog replay completes, or [`Self::mode`] otherwise.
+    pub fn effective_offline_mode(&self) -> PanelMode {
+        self.deferred_offline_sync
+            .and_then(|sync| sync.mode)
+            .unwrap_or_else(|| self.mode())
+    }
+
     fn apply_deferred_offline_sync(&mut self) {
         let Some(sync) = self.deferred_offline_sync.take() else {
             return;

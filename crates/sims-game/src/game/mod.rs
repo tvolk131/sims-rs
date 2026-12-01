@@ -441,6 +441,11 @@ pub struct Game {
     /// A shell window (Save Manager, Photo Album, travel dialog) is drawn
     /// over this game, which hides the marker as a modal dialog does.
     shell_modal: bool,
+    /// Saved offline pause state recorded when an unfocused co-op startup
+    /// fails/cancels or a co-op session ends back to offline Live mode, so
+    /// [`crate::sound::Feed`] can adopt the blur pause and restore this prior
+    /// pause state when focus returns.
+    offline_blur_saved_paused: Option<bool>,
     /// The dialog clipboard kept inside this game, or `None` to use the
     /// system's ([`Game::use_local_clipboard`]).
     local_clipboard: Option<String>,

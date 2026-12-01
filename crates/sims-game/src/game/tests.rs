@@ -12891,3 +12891,230 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         assert!(!feed.has_pending_pause(&paused_lot2));
     }
 }
+
+#[test]
+fn coop_r31_buy_catalog_preserved_on_disconnect_replay_and_failed_startup_blur() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{Command as NetCommand, IrohConfig, ManifestDigest, MemoryMesh, Transport as _};
+    use sims_ui::command::Mode;
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. Committed Buy mode + catalog category/page must NOT be wiped when
+    //    disconnecting during `advance_while` while an answered dialog holds
+    //    the VM frozen in Live (both when `keep_going(0)` defers replay and
+    //    when replay runs immediately).
+    for decline_first in [true, false] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let caller = *host
+            .lot
+            .world()
+            .objects
+            .keys()
+            .next()
+            .expect("lot has objects");
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&caller) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(if decline_first { 311 } else { 312 });
+        let host_tx = mesh.add_node("mem://r31-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r31-c1-peer");
+        let manifest = ManifestDigest([0x71; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions::default(),
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host tick");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer tick");
+            if host.asking().is_some() && peer.asking().is_some() {
+                break;
+            }
+        }
+        assert!(
+            host.asking().is_some() && peer.asking().is_some(),
+            "blocking dialog must open on both host and peer"
+        );
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        // Peer commits Buy mode while the answered dialog holds the VM frozen
+        // in Live, and selects a catalog category/page.
+        peer.set_mode(Mode::Buy);
+        peer.hud.buy_state.category = Some(2);
+        peer.hud.buy_state.page = 2;
+        for _ in 0..20 {
+            let _ = mesh.step_n(6);
+            let _ = host.coop_pump(true, true).expect("host");
+            let _ = mesh.step_n(6);
+            let _ = peer.coop_pump(false, true).expect("peer");
+            if peer.lot.has_answered_dialog()
+                && peer
+                    .coop
+                    .session()
+                    .and_then(|s| s.players.get(&peer.coop_local_player_id()?))
+                    .is_some_and(|p| p.mode == sims_net::PlayerMode::Buy)
+            {
+                break;
+            }
+        }
+        assert!(peer.lot.has_answered_dialog());
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Live);
+        // Set category & page after the co-op pump loop so any earlier
+        // `layout_buy` clamping cannot alter the pre-disconnect baseline.
+        peer.hud.buy_state.category = Some(2);
+        peer.hud.buy_state.page = 2;
+
+        host.coop.send_session_closed_for_test();
+        let _ = mesh.step_n(12);
+        if decline_first {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| false);
+            assert!(!peer.coop_active());
+            assert_eq!((ran, capped), (0, true));
+            assert_eq!(peer.mode(), Mode::Buy);
+            assert_eq!(
+                peer.hud.buy_state.category,
+                Some(2),
+                "disconnect before deferred dialog replay must keep Buy catalog category"
+            );
+            assert_eq!(peer.hud.buy_state.page, 2);
+            let (ran2, capped2) = peer.advance_while(116_000, 16_000, |_| true);
+            assert_eq!((ran2, capped2), (1, false));
+        } else {
+            let (ran, capped) = peer.advance_while(100_000, 16_000, |_| true);
+            assert!(!peer.coop_active());
+            assert_eq!((ran, capped), (1, false));
+        }
+        assert!(!peer.lot.has_answered_dialog());
+        assert_eq!(peer.mode(), Mode::Buy);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Buy);
+        assert_eq!(
+            peer.hud.buy_state.category,
+            Some(2),
+            "disconnect + dialog replay must preserve Buy catalog category"
+        );
+        assert_eq!(
+            peer.hud.buy_state.page, 2,
+            "disconnect + dialog replay must preserve Buy catalog page"
+        );
+        host.leave_coop();
+    }
+
+    // 2. Blurring during async co-op startup (`CoopPhase::Starting`) with Sim
+    //    In Background off must pause the offline lot if startup fails, and
+    //    refocusing afterwards must restore the lot's prior pause state
+    //    (both unpaused and manually paused).
+    for initially_paused in [false, true] {
+        let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("game");
+        game.resize([800, 600]);
+        assert_eq!(game.run(1), 1);
+        if initially_paused {
+            game.set_paused(true);
+            assert!(game.paused());
+        } else {
+            assert!(!game.paused());
+        }
+        let mut feed = crate::sound::Feed::default();
+        feed.update(&mut game, |_| {});
+
+        // Point async manifest hashing at a nonexistent path so the background
+        // startup task fails asynchronously (`CoopPhase::Starting -> Failed`).
+        game.coop
+            .start_host_iroh_async(
+                std::path::PathBuf::from("/nonexistent-sims-rs-coop-manifest-path"),
+                CoopStartOptions {
+                    player_name: "FailHost".into(),
+                    iroh_config: IrohConfig::Loopback,
+                    manifest_override: None,
+                    ..CoopStartOptions::default()
+                },
+            )
+            .expect("start async host");
+        assert!(game.coop.is_starting());
+        assert!(!feed.set_focused(false, &mut game, |_| {}));
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while game.coop.is_starting() && std::time::Instant::now() < deadline {
+            let _ = game.coop_poll();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !game.coop_active(),
+            "invalid session_config must fail async startup back to offline"
+        );
+        assert!(
+            game.paused(),
+            "failed async startup while unfocused must pause offline lot (initially_paused={initially_paused})"
+        );
+        // Feed update while unfocused adopts the blur pause and emits Pause.
+        let mut blur_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                blur_events.extend(batch);
+            }
+        });
+        assert!(
+            blur_events
+                .iter()
+                .any(|e| matches!(e, sims_audio::SoundEvent::Pause)),
+            "failed startup fallback pause must dispatch SoundEvent::Pause: {blur_events:?}"
+        );
+        // Refocus restores the lot's prior pause state.
+        let _ = feed.set_focused(true, &mut game, |_| {});
+        assert_eq!(
+            game.paused(),
+            initially_paused,
+            "refocus after failed async startup must restore prior pause state"
+        );
+    }
+}

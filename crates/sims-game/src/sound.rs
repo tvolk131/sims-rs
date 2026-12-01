@@ -696,6 +696,7 @@ impl Feed {
         }
         let live_mode = game.mode() == sims_ui::command::Mode::Live;
         let pause_changed = if !focused {
+            game.clear_offline_blur_fallback();
             // Flush prior clicks, sounds, ordered `pre_pause_audio` transitions,
             // and camera moves before focus loss so kind 25 off cannot drop or
             // overtake earlier events — BEFORE consuming any later deferred
@@ -765,36 +766,44 @@ impl Feed {
                 // must still be released when the window regains focus.
                 // `Feed::update` follows the committed effective pause state so
                 // Buy/Build or peer pauses stay held.
+                game.clear_offline_blur_fallback();
                 self.paused_for_blur = false;
                 game.request_coop_focus_pause(false);
                 false
-            } else if !self.paused_for_blur || !live_mode {
-                if live_mode {
-                    self.paused_for_blur = false;
-                }
-                false
             } else {
-                self.paused_for_blur = false;
-                // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
-                // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
-                // Flush any regain-refresh sounds before `0x4f76d5` sends
-                // `Input::Active(true)` so the still-inactive mixer drops
-                // kind 1 track starts just as native 1.91 does, without
-                // disturbing post-boundary sounds queued in `game.sounds`.
-                let (redraw, refresh_sounds) = game.set_paused_for_focus(self.saved_paused);
-                if !refresh_sounds.is_empty() {
-                    send(Input::Events(
-                        refresh_sounds.into_iter().map(event).collect(),
-                    ));
+                if let Some(saved_paused) = game.take_offline_blur_saved_paused() {
+                    self.paused_for_blur = true;
+                    self.saved_paused = saved_paused;
                 }
-                self.observed_game_paused = game.audio_paused();
-                // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
-                // marks pause dirty (`0x800000`) unconditionally, so a rapid
-                // blur-then-refocus still dispatches the final pause state on the
-                // next update (`0x4ce59e` → `0x4ce5b0`).
-                self.requested_paused = self.saved_paused;
-                self.pause_dirty = true;
-                redraw
+                game.clear_offline_blur_fallback();
+                if !self.paused_for_blur || !live_mode {
+                    if live_mode {
+                        self.paused_for_blur = false;
+                    }
+                    false
+                } else {
+                    self.paused_for_blur = false;
+                    // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
+                    // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
+                    // Flush any regain-refresh sounds before `0x4f76d5` sends
+                    // `Input::Active(true)` so the still-inactive mixer drops
+                    // kind 1 track starts just as native 1.91 does, without
+                    // disturbing post-boundary sounds queued in `game.sounds`.
+                    let (redraw, refresh_sounds) = game.set_paused_for_focus(self.saved_paused);
+                    if !refresh_sounds.is_empty() {
+                        send(Input::Events(
+                            refresh_sounds.into_iter().map(event).collect(),
+                        ));
+                    }
+                    self.observed_game_paused = game.audio_paused();
+                    // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
+                    // marks pause dirty (`0x800000`) unconditionally, so a rapid
+                    // blur-then-refocus still dispatches the final pause state on the
+                    // next update (`0x4ce59e` → `0x4ce5b0`).
+                    self.requested_paused = self.saved_paused;
+                    self.pause_dirty = true;
+                    redraw
+                }
             }
         };
         self.focused = focused;
@@ -894,6 +903,13 @@ impl Feed {
 
     /// Sends every sound input that changed on `game` since the last call.
     pub fn update(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
+        if !game.coop_active()
+            && let Some(saved_paused) = game.take_offline_blur_saved_paused()
+            && !self.focused
+        {
+            self.paused_for_blur = true;
+            self.saved_paused = saved_paused;
+        }
         // What the tick's sounds may ask about their objects, before the
         // sounds themselves. Dirty-gated on simulation mutations + camera shot
         // so pure UI/hover wakeups skip rebuilding `Snapshot`, and pure camera
