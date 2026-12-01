@@ -14,10 +14,10 @@ Public API changes:
 
 - `sims_vm::HeadlineIcon` (`Sprite(u16)` / `Picture(u32)`) and `sims_vm::UiEffectEvent::{Headline, HeadlineStep}`;
 - `sims_render::Part::luminous` (DGRP sprite flag bit 2, `0x04`);
-- `sims_render::{HeadlineDraw, draw_person_headline}` and `sims_render::Assets::headline_sprite`;
+- `sims_render::{HeadlineSprite, HeadlineIconDraw, HeadlineDraw, draw_person_headline}`, `sims_render::Assets::{headline_sprite, headline_picture}`, and `sims_render::LotCache::last_restore_was_partial`;
 - `sims_game::hud::Hud::{show_headline, step_headline, prune_headlines, person_headline_for_draw}`.
 
-No snapshot, store, save, envelope, or co-op wire format changes. Like overhead money boxes, headline presentation state is interface-only and is not persisted in house saves or `World::hash()`.
+No snapshot, store, save, envelope, or co-op wire format changes. Like overhead money boxes and live motive trends, headline presentation state is intentionally transient HUD state and is not persisted in house saves, co-op snapshots, or `World::hash()` (a peer joining or resyncing mid-headline stays clear until the next `Set Balloon/Headline` call, without affecting simulation determinism).
 
 ## Result
 
@@ -45,11 +45,14 @@ Floating skill-progress bars in 1.91 are not a separate UI widget; they are Set 
 2. **HUD state (`crates/sims-game/src/{hud.rs, game/ticking.rs}`):**
    - `Hud` mirrors active headline presentation state in `headlines: BTreeMap<u16, ShownHeadline>`, keyed by object ID and guarded by object GUID and `world.headlines` membership (`prune_headlines`, `clear_overheads`, `forget`).
    - `Game::keep_ui_effects` applies `Headline` and `HeadlineStep` in emission order and filters `HeadlineStep` out of the bounded `self.ui_effects` external queue so per-tick animation steps cannot evict other UI effects.
-3. **`GameData/Sprites.iff` and Z-buffered draw (`crates/sims-render/src/{assets.rs, scene.rs}`, `crates/sims-game/src/game/drawing.rs`):**
-   - `BaseAssets::load` optionally loads `GameData/Sprites.iff`; `Assets::headline_sprite` decodes legacy `SPR#` v502 (with `SPR2` fallback, matching `0x4c8e0d`) and caches decoded images and palettes.
-   - `draw_person_headline` runs inside the person draw callback right after held objects and before the person's 3D mesh (`0x45a07b..0x45a100` → `0x4380f3..0x4384ab` → `0x4c2daa`):
-     - Skips far zoom (`zoom == 1`, `0x43811d`), hidden people (`data[34] != 0`), and unbound `HEAD` `"Top"` attach points.
-     - Projects `attach.head_top` with `z_offset = 2.0` (`0x459713`), applies depth bias `-65` (`[0x6c439c]`, `0x45a0b7`), centers horizontally via `screen[0] - (4 << zoom) + OBJECT_COLUMN`, and draws backdrop → icon (`frame * 3 + (3 - zoom)`) → overlay at full light (`0x43817f`) with per-row upright depth `depth.stand(anchor, cy)` (`0x4c2e8e` → `0x49a5d3`), testing `row_depth <= canvas.depth[idx]` (`0x4c2f88`, `ja`) and writing both color and depth.
+3. **Headline sprite/picture loading and Z-buffered draw (`crates/sims-render/src/{assets.rs, scene.rs}`, `crates/sims-game/src/game/drawing.rs`):**
+   - `BaseAssets::load` optionally loads the headline sprite archive; `Assets::headline_sprite` decodes legacy `SPR#` v502 (preserving horizontal `left` origin from `0x4c19b1`) with `SPR2` fallback (preserving per-pixel depth bytes, matching `0x4c8e0d`), and `Assets::headline_picture` resolves kind-7 person portraits (`BMP_ 2005`/`2006`, `0x4e915d`) and object catalog bitmaps (`BMP_ (catalog_id + 2000)` / `+ 4000`, `0x4cc3b9`, resolving multi-tile lead `OBJD`s).
+   - `draw_person_headline` runs inside the person draw callback right after held objects and before the person's 3D mesh (`0x45a07b..0x45a100` → `0x4380f3..0x4384ab`):
+     - Skips far zoom (`zoom == 1`, `0x43811d`), hidden people (`data[34] != 0`), and unbound `HEAD` `"Top"` attach points, while reusing the person pass's floor visibility decision (`0x4ab611..0x4ab62b`) so visible upstairs Sims (e.g. via person word 40) keep their headlines.
+     - Projects `attach.head_top` with `z_offset = 2.0` (`0x459713`), applies depth bias `-65` (`[0x6c439c]`, `0x45a0b7`), centers horizontally via `screen[0] - (4 << zoom) + OBJECT_COLUMN`, and draws backdrop → icon → overlay at full light (`0x43817f`):
+       - Legacy `SPR#` layers apply `left` (`0x4c19b1`) and upright per-row depth `depth.stand(anchor, cy)` (`0x4c2daa` → `0x49a5d3`), testing `row_depth <= canvas.depth[idx]` (`0x4c2f88`) and writing color and depth.
+       - `SPR2` layers dispatch per-pixel sprite depth `depth.sprite(anchor, z)` (`0x4c724b` → `0x4c1a0c`), writing color and depth for opaque pixels and alpha-blending translucent pixels.
+       - Kind-7 pictures center at `(32, -36)` (Near) / `(16, -18)` (Medium) minus `(w / 2, h / 2)` (`0x438324..0x438394`), test `row_depth <= canvas.depth[idx]`, and write color only (`0x49b994`).
    - Returned tight pixel rects are appended to `cur_dynamic_rects` (and thus `cur_restore_full_rects` for Tier-2 partial restore and `present_damage`), and when censoring is active, headlines also write into `censor_canvas` depth to match 1.91's software depth buffer.
 
 Unmasked comparison on the skill-progress bar regions in both `pie-open-a` and `night-interior-1` (including foreground balustrade occlusion) matches 1.91 with **0 pixel mismatches**.
@@ -62,7 +65,7 @@ Across all five night ratchet scenes (`night-interior-1`, `pie-open-a`, `panel-j
 
 ### Implementation
 
-- Added `Part::luminous: bool` populated from `s.flags & 4 != 0` in `load_group_cached`.
+- Added `Part::luminous: bool` populated from `s.flags & 4 != 0` in `load_group_cached`, for both `SPR2`-backed and legacy `SPR#`-fallback DGRP parts.
 - In `Painter::objects`, promoted `SpriteShading::Flat(_)` to `SpriteShading::Flat(Light::FULL)` when `part.luminous` is true, leaving `SpriteShading::Blocked` and `SpriteShading::Pointed` intact.
 
 Unmasked comparison across all five night scenes matches 1.91 with **0 mismatches** on both the luminous ellipse and the luminous glow above it.
@@ -76,6 +79,6 @@ To guard both floating features against incremental-restore regressions, we adde
 ## Verification
 
 - `sims-vm`: synthetic interpreter tests covering `UiEffectEvent::Headline` fields (skill bars, backdrops, cross overlay, reverse animation, catalog picture, priority/clear/early-exit silence) and `UiEffectEvent::HeadlineStep` across positive and `-1` durations.
-- `sims-render`: synthetic unit tests covering DGRP `flags & 4` decoding, `SPR#` v502 headline loading, luminous full-light rendering at night with `Blocked`/`Pointed` override precedence, and `draw_person_headline` zoom-1 skip, depth occlusion, equal-depth layer stacking, and hidden/unbound suppression.
-- `sims-game`: synthetic `ShownHeadline` 12-tick animation/visibility unit tests, open-pack `keep_ui_effects` filtering + overhead Tier-2 restore parity, and install-backed Tier-2 partial-restore parity with simultaneous skill-progress bar + overhead money box appearance, movement, and clearing.
+- `sims-render`: synthetic unit tests covering DGRP `flags & 4` decoding (both `SPR2` and legacy `SPR#` fallback), `SPR#` v502 `left` origin and `SPR2` depth preservation, kind-7 person portrait and object lead-OBJD `BMP_` resolution, luminous full-light rendering at night with `Blocked`/`Pointed` override precedence, and `draw_person_headline` zoom-1 skip, legacy/SPR2/kind-7 depth occlusion, equal-depth layer stacking, upstairs visible Sim (`level = 2` on `camera.level = 1`), and hidden/unbound suppression.
+- `sims-game`: synthetic `ShownHeadline` 12-tick animation/visibility/kind-7 unit tests, open-pack `keep_ui_effects` filtering + same-tick overwrite + co-op clear/step/recreate + verified Tier-2 partial restore parity, and install-backed Tier-2 partial-restore parity (`LotCache::last_restore_was_partial`) proving standalone headline color+depth drawing, standalone overhead drawing, tick progression, natural VM expiry, and zero stale pixels.
 - Full 28-scene visual ratchet (`ratchet.txt`): 5 night scenes strictly improved, 23 unchanged, 0 floors lowered.

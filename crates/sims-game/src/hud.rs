@@ -1409,8 +1409,14 @@ impl Hud {
         self.overheads.insert(person, Shown { text, made, guid });
     }
 
-    /// Forgets the boxes over the people, for a world replaced from
-    /// elsewhere (a co-op snapshot); [`Hud::forget`] does it for a restore.
+    /// Forgets the transient overhead boxes and headline presentation state over
+    /// people when a world is replaced from elsewhere (such as a co-op snapshot
+    /// join or resync); [`Hud::forget`] does it for a local restore.
+    ///
+    /// Headline presentation state is intentionally HUD-local (not serialized in
+    /// `World::headlines` or co-op snapshots), so a peer joining mid-headline
+    /// stays clear until the next `Set Balloon/Headline` call without affecting
+    /// simulation determinism or `World::hash()`.
     pub fn clear_overheads(&mut self) {
         self.overheads.clear();
         self.headlines.clear();
@@ -5303,17 +5309,24 @@ impl ShownHeadline {
         if !self.always_visible && selected != Some(person) {
             return None;
         }
-        let icon_sprite = match self.icon {
-            sims_vm::HeadlineIcon::Sprite(id) if id != 0 => Some(id),
+        let icon = match self.icon {
+            sims_vm::HeadlineIcon::Sprite(id) if id != 0 => {
+                Some(sims_render::HeadlineIconDraw::Sprite {
+                    id,
+                    frame: usize::from(self.frame),
+                })
+            }
+            sims_vm::HeadlineIcon::Picture(guid) => {
+                Some(sims_render::HeadlineIconDraw::Picture(guid))
+            }
             _ => None,
         };
-        if self.backdrop == 0 && icon_sprite.is_none() && self.overlay == 0 {
+        if self.backdrop == 0 && icon.is_none() && self.overlay == 0 {
             return None;
         }
         Some(sims_render::HeadlineDraw {
             backdrop: self.backdrop,
-            icon_sprite,
-            icon_frame: usize::from(self.frame),
+            icon,
             overlay: self.overlay,
         })
     }
@@ -6323,8 +6336,7 @@ mod tests {
             forward.for_draw(10, Some(99)),
             Some(sims_render::HeadlineDraw {
                 backdrop: 0,
-                icon_sprite: Some(805),
-                icon_frame: 0,
+                icon: Some(sims_render::HeadlineIconDraw::Sprite { id: 805, frame: 0 }),
                 overlay: 0,
             })
         );
@@ -6355,7 +6367,7 @@ mod tests {
         }
         assert_eq!(reverse.frame, 2);
 
-        // Picture-only headline with no backdrop/overlay draws nothing yet.
+        // Kind-7 catalog picture is preserved even with backdrop 3 (0) and no overlay.
         let picture_only = ShownHeadline {
             backdrop: 0,
             icon: sims_vm::HeadlineIcon::Picture(0x1234),
@@ -6363,6 +6375,23 @@ mod tests {
             always_visible: true,
             ..forward
         };
-        assert_eq!(picture_only.for_draw(10, Some(10)), None);
+        assert_eq!(
+            picture_only.for_draw(10, Some(99)),
+            Some(sims_render::HeadlineDraw {
+                backdrop: 0,
+                icon: Some(sims_render::HeadlineIconDraw::Picture(0x1234)),
+                overlay: 0,
+            })
+        );
+
+        // Empty sprite (id == 0) with no backdrop or overlay draws nothing.
+        let empty = ShownHeadline {
+            backdrop: 0,
+            icon: sims_vm::HeadlineIcon::Sprite(0),
+            overlay: 0,
+            always_visible: true,
+            ..forward
+        };
+        assert_eq!(empty.for_draw(10, Some(10)), None);
     }
 }

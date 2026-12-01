@@ -5416,19 +5416,9 @@ fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly()
 
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
         let mut world = saved.world().clone();
         f(&mut world);
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        game.lot.restore(saved.with_world(world)).expect("restore");
     }
 
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
@@ -5452,7 +5442,7 @@ fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly()
             person,
             sims_sim::Headline {
                 priority: 1,
-                duration: 60,
+                duration: -1,
             },
         );
     });
@@ -5482,9 +5472,71 @@ fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly()
         partial
             .hud
             .person_headline_for_draw(person, Some(person))
-            .map(|h| h.icon_frame),
-        Some(1),
+            .and_then(|h| h.icon),
+        Some(sims_render::HeadlineIconDraw::Sprite { id: 805, frame: 1 }),
         "12 HeadlineStep events must advance the headline animation frame from 0 to 1"
+    );
+
+    // Same-tick overwrite via keep_ui_effects replaces the active headline presentation cleanly.
+    partial.keep_ui_effects(vec![
+        UiEffectEvent::Headline {
+            target: person,
+            backdrop: 100,
+            icon: HeadlineIcon::Sprite(806),
+            overlay: 0,
+            always_visible: true,
+            frames: 1,
+            frame: 0,
+            step: 1,
+        },
+        UiEffectEvent::Headline {
+            target: person,
+            backdrop: 101,
+            icon: HeadlineIcon::Picture(0x1234),
+            overlay: 103,
+            always_visible: true,
+            frames: 1,
+            frame: 0,
+            step: 1,
+        },
+    ]);
+    assert_eq!(
+        partial.hud.person_headline_for_draw(person, Some(person)),
+        Some(sims_render::HeadlineDraw {
+            backdrop: 101,
+            icon: Some(sims_render::HeadlineIconDraw::Picture(0x1234)),
+            overlay: 103,
+        })
+    );
+
+    // Intentional co-op snapshot limitation: clear_overheads() drops indefinite (-1)
+    // HUD headline state, subsequent HeadlineStep events are clean no-ops, and a fresh
+    // Headline event recreates it without disturbing world.headlines.
+    partial.hud.clear_overheads();
+    assert_eq!(
+        partial.hud.person_headline_for_draw(person, Some(person)),
+        None
+    );
+    partial.keep_ui_effects(vec![UiEffectEvent::HeadlineStep { target: person }]);
+    assert_eq!(
+        partial.hud.person_headline_for_draw(person, Some(person)),
+        None
+    );
+    partial.keep_ui_effects(vec![UiEffectEvent::Headline {
+        target: person,
+        backdrop: 0,
+        icon: HeadlineIcon::Sprite(805),
+        overlay: 0,
+        always_visible: true,
+        frames: 1,
+        frame: 0,
+        step: 1,
+    }]);
+    assert!(
+        partial
+            .hud
+            .person_headline_for_draw(person, Some(person))
+            .is_some()
     );
 
     // Tier-2 partial restore parity as an overhead expense box appears and disappears.
@@ -5499,6 +5551,10 @@ fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly()
         g.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: -10 }]);
     }
     let p_shown = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "showing an overhead box on a steady lot must take the Tier-2 partial restore path"
+    );
     reference.invalidate_lot_cache_surface();
     let r_shown = reference.render().clone();
     assert_eq!(p_shown.color, r_shown.color, "color with overhead shown");
@@ -5509,6 +5565,10 @@ fn keep_ui_effects_filters_headline_steps_and_tier2_restores_overheads_cleanly()
         g.hud.clear_overheads();
     }
     let p_cleared = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "clearing an overhead box on a steady lot must take the Tier-2 partial restore path"
+    );
     reference.invalidate_lot_cache_surface();
     let r_cleared = reference.render().clone();
     assert_eq!(
@@ -5526,25 +5586,23 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
     let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
         return;
     };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
 
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");
-        let body = saved.world().encode();
-        let encoded = saved.encode();
-        let tail = encoded[8..]
-            .strip_prefix(body.as_slice())
-            .expect("world first");
         let mut world = saved.world().clone();
         f(&mut world);
-        let mut rebuilt = encoded[..8].to_vec();
-        rebuilt.extend_from_slice(&world.encode());
-        rebuilt.extend_from_slice(tail);
-        game.lot
-            .restore(Saved::decode(&rebuilt).expect("decode"))
-            .expect("restore");
+        game.lot.restore(saved.with_world(world)).expect("restore");
     }
 
-    let house = root.join("UserData/Houses/House05.iff");
     let opts = || Options {
         install: root.clone(),
         house: house.clone(),
@@ -5571,7 +5629,7 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
     }
     let person = partial.lot.world().selected().expect("selected Sim");
 
-    // Warm Tier-2 cache baseline before showing headline + overhead.
+    // 1. Warm Tier-2 cache baseline before showing either headline or overhead.
     let baseline = partial.render().clone();
     reference.invalidate_lot_cache_surface();
     let ref_baseline = reference.render().clone();
@@ -5579,87 +5637,154 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
     assert_eq!(baseline.depth, ref_baseline.depth);
     assert_eq!(baseline.ids(), ref_baseline.ids());
 
-    // Show BOTH a floating skill-progress bar (SPR# 805) AND a floating expense box (-10).
+    // 2. Show ONLY the floating skill-progress bar (SPR# 805) with short duration (10 ticks):
+    // must draw visible color AND depth pixels on its own while taking Tier-2 partial restore.
     for g in [&mut partial, &mut reference] {
         patch_world(g, |w| {
             w.headlines.insert(
                 person,
                 sims_sim::Headline {
                     priority: 1,
-                    duration: 120,
+                    duration: 10,
                 },
             );
         });
-        g.keep_ui_effects(vec![
-            UiEffectEvent::Headline {
-                target: person,
-                backdrop: 0,
-                icon: HeadlineIcon::Sprite(805),
-                overlay: 0,
-                always_visible: true,
-                frames: 1,
-                frame: 0,
-                step: 1,
-            },
-            UiEffectEvent::Overhead { person, value: -10 },
-        ]);
+        g.keep_ui_effects(vec![UiEffectEvent::Headline {
+            target: person,
+            backdrop: 0,
+            icon: HeadlineIcon::Sprite(805),
+            overlay: 0,
+            always_visible: true,
+            frames: 1,
+            frame: 0,
+            step: 1,
+        }]);
     }
-    let p_shown = partial.render().clone();
+    let p_headline = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "showing a skill-progress bar on a steady lot must use Tier-2 partial restore"
+    );
     reference.invalidate_lot_cache_surface();
-    let r_shown = reference.render().clone();
+    let r_headline = reference.render().clone();
     assert_ne!(
-        p_shown.color, baseline.color,
-        "skill bar and overhead box must draw visible pixels"
+        p_headline.color, baseline.color,
+        "skill-progress bar alone must draw visible color pixels"
+    );
+    assert_ne!(
+        p_headline.depth, baseline.depth,
+        "skill-progress bar alone must write visible depth pixels"
     );
     assert_eq!(
-        p_shown.color, r_shown.color,
-        "color parity with skill bar + overhead shown"
+        p_headline.color, r_headline.color,
+        "color parity (headline alone)"
     );
     assert_eq!(
-        p_shown.depth, r_shown.depth,
-        "depth parity with skill bar + overhead shown"
+        p_headline.depth, r_headline.depth,
+        "depth parity (headline alone)"
     );
     assert_eq!(
-        p_shown.ids(),
-        r_shown.ids(),
-        "ids parity with skill bar + overhead shown"
+        p_headline.ids(),
+        r_headline.ids(),
+        "ids parity (headline alone)"
     );
 
-    // Advance several ticks while both float over the moving Sim.
+    // 3. Add a floating expense box (-10) while the skill bar is already shown:
+    // must draw additional visible pixels on its own while taking Tier-2 partial restore.
+    for g in [&mut partial, &mut reference] {
+        g.keep_ui_effects(vec![UiEffectEvent::Overhead { person, value: -10 }]);
+    }
+    let p_both = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "adding an overhead money box over an active headline must use Tier-2 partial restore"
+    );
+    reference.invalidate_lot_cache_surface();
+    let r_both = reference.render().clone();
+    assert_ne!(
+        p_both.color, p_headline.color,
+        "overhead money box alone must draw visible color pixels"
+    );
+    assert_eq!(
+        p_both.color, r_both.color,
+        "color parity (headline + overhead)"
+    );
+    assert_eq!(
+        p_both.depth, r_both.depth,
+        "depth parity (headline + overhead)"
+    );
+    assert_eq!(
+        p_both.ids(),
+        r_both.ids(),
+        "ids parity (headline + overhead)"
+    );
+
+    // 4. Advance ticks via the VM until the 10-tick headline expires naturally through
+    // `count_headline` -> `world.headlines.remove` -> `Hud::prune_headlines`.
+    let ticks_before = partial.lot.ticks();
+    let mut saw_partial_during_ticks = false;
     for step in 0..4 {
         for g in [&mut partial, &mut reference] {
             let _ = g.run(4);
             let _ = g.advance(40_000);
         }
         let p_step = partial.render().clone();
+        if partial.lot_cache.last_restore_was_partial() {
+            saw_partial_during_ticks = true;
+        }
         reference.invalidate_lot_cache_surface();
         let r_step = reference.render().clone();
-        assert_eq!(p_step.color, r_step.color, "color parity at step {step}");
-        assert_eq!(p_step.depth, r_step.depth, "depth parity at step {step}");
-        assert_eq!(p_step.ids(), r_step.ids(), "ids parity at step {step}");
+        assert_eq!(
+            p_step.color, r_step.color,
+            "color parity at tick step {step}"
+        );
+        assert_eq!(
+            p_step.depth, r_step.depth,
+            "depth parity at tick step {step}"
+        );
+        assert_eq!(p_step.ids(), r_step.ids(), "ids parity at tick step {step}");
     }
+    assert!(
+        partial.lot.ticks() > ticks_before,
+        "movement/expiry loop must actually advance simulation ticks"
+    );
+    assert!(
+        !partial.lot.world().headlines.contains_key(&person),
+        "10-tick headline must have expired naturally through VM count_headline"
+    );
+    assert_eq!(
+        partial.hud.person_headline_for_draw(person, Some(person)),
+        None,
+        "expired headline must be pruned from HUD on draw"
+    );
+    assert!(
+        saw_partial_during_ticks,
+        "steady frames across movement/expiry must exercise Tier-2 partial restore"
+    );
 
-    // Clear BOTH the headline and overhead box: Tier-2 restore must leave zero stale color/depth pixels.
+    // 5. Clear the remaining overhead box on a steady frame: Tier-2 partial restore must
+    // leave zero stale pixels relative to a full repaint.
     for g in [&mut partial, &mut reference] {
-        patch_world(g, |w| {
-            w.headlines.remove(&person);
-        });
         g.hud.clear_overheads();
     }
     let p_cleared = partial.render().clone();
+    assert!(
+        partial.lot_cache.last_restore_was_partial(),
+        "clearing the overhead box on a steady lot must use Tier-2 partial restore"
+    );
     reference.invalidate_lot_cache_surface();
     let r_cleared = reference.render().clone();
     assert_eq!(
         p_cleared.color, r_cleared.color,
-        "color parity after clearing skill bar + overhead"
+        "color parity after natural headline expiry and overhead clear"
     );
     assert_eq!(
         p_cleared.depth, r_cleared.depth,
-        "depth parity after clearing skill bar + overhead"
+        "depth parity after natural headline expiry and overhead clear"
     );
     assert_eq!(
         p_cleared.ids(),
         r_cleared.ids(),
-        "ids parity after clearing skill bar + overhead"
+        "ids parity after natural headline expiry and overhead clear"
     );
 }

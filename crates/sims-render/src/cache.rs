@@ -77,6 +77,9 @@ pub struct LotCache {
     spare_env: Option<Canvas>,
     grass: Option<GrassEntry>,
     last_hit: CacheHit,
+    /// True iff the most recent `draw_lot_with_preview_options_highlights_and_dirty`
+    /// call took the Tier-2 partial dirty-rectangle restore path (`restore_rects_from`).
+    last_restore_was_partial: bool,
     /// True iff `self.entry` holds the exact `Pass::Lot` surface of the most
     /// recent `draw_lot_with_preview_and_options` call (false after `clear()`
     /// or when the most recent draw bypassed caching via `!can_cache` or a
@@ -430,6 +433,7 @@ impl LotCache {
         self.spare_env = None;
         self.grass = None;
         self.last_hit = CacheHit::Miss;
+        self.last_restore_was_partial = false;
         self.entry_is_current = false;
         self.last_origin = None;
         self.pan_miss_streak = 0;
@@ -438,6 +442,12 @@ impl LotCache {
     /// Which cache tier satisfied the most recent [`LotCache::draw_lot_with_preview`] call.
     pub fn last_hit(&self) -> CacheHit {
         self.last_hit
+    }
+
+    /// Whether the most recent draw took the Tier-2 partial dirty-rectangle
+    /// restore path instead of a full buffer restore or repaint.
+    pub fn last_restore_was_partial(&self) -> bool {
+        self.last_restore_was_partial
     }
 
     /// Read-only view of the Tier-2 cached lot depth buffer, if populated.
@@ -552,6 +562,7 @@ impl LotCache {
         canvas: &mut Canvas,
     ) -> Stats {
         let assets_id = assets.instance_id();
+        self.last_restore_was_partial = false;
         let width = canvas.width;
         let height = canvas.height;
         let clip_bottom = (viewport.1 as usize).min(height) as i32;
@@ -648,6 +659,7 @@ impl LotCache {
                                 dirty.color_only_rects,
                                 bg,
                             );
+                            self.last_restore_was_partial = true;
                         } else {
                             canvas.restore_pixels_from(&entry.canvas, bg);
                         }
