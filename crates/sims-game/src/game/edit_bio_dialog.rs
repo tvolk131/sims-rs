@@ -197,15 +197,24 @@ impl Game {
         let Some(guid) = self.lot.world().objects.get(&sim).map(|object| object.guid) else {
             return Outcome::default();
         };
-        self.edit_bio_art.get_or_insert_with(|| {
-            let mut art = sims_ui::edit_bio::art();
-            if let Some(font) = self.hud.art.font(12) {
-                art.insert_font(12, font.clone());
-            }
-            art
-        });
+        if self.edit_bio_art.is_none() {
+            let art = if self.open_pack_mode {
+                None
+            } else {
+                UiGraphics::open(self.hud.install())
+                    .ok()
+                    .and_then(|ui| sims_ui::edit_bio::load_art(&ui, US_ENGLISH).ok())
+            };
+            self.edit_bio_art = Some(art.unwrap_or_else(sims_ui::art::Art::clean_room_procedural));
+        }
+        let Some(art) = self.edit_bio_art.as_ref() else {
+            return Outcome::default();
+        };
         let text = self.hud.portrait_bio(guid).unwrap_or_default().to_owned();
-        self.edit_bio_dialog = Some((guid, Editor::new(text)));
+        // OK is standard label 3, Cancel standard label 1 (`0x50d181..0x50d1c6`).
+        let labels = self.hud.labels();
+        let labels = [labels.get(1).to_owned(), labels.get(2).to_owned()];
+        self.edit_bio_dialog = Some((guid, Editor::new(text, labels, art)));
         let _ = self.release_background_captures();
         self.hud.cancel_portrait_tip();
         self.camera_pan = None;
@@ -291,8 +300,8 @@ impl Game {
             return Outcome::default();
         };
         match editor.release(point, self.view.size) {
-            Some(Action::Discard) => self.close_edit_bio(),
-            Some(Action::Apply) => {
+            Some(Action::Cancel) => self.close_edit_bio(),
+            Some(Action::Ok) => {
                 let (guid, text) = (*guid, editor.text().to_owned());
                 let out = self.close_edit_bio();
                 if !self.coop.is_active_or_starting()

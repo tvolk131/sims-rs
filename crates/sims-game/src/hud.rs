@@ -2589,6 +2589,11 @@ impl Hud {
         true
     }
 
+    /// The standard button labels (`UIText.iff STR# 142`).
+    pub(crate) fn labels(&self) -> &Labels {
+        &self.labels
+    }
+
     pub(crate) fn portrait_bio(&self, guid: u32) -> Option<&str> {
         self.faces.bio(guid)
     }

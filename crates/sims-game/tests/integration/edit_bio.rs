@@ -129,7 +129,7 @@ fn biography_commits_without_saving_the_lot_and_survives_a_lot_save() {
     let game = shell.game_mut().unwrap();
     ctrl_click(game, point);
     assert!(game.dialog_paste(Some("Discard me.")));
-    let cancel = button(game, 0);
+    let cancel = button(game, 1);
     shell.press(cancel);
     shell.release(cancel);
     assert!(!shell.has_dialog());
@@ -143,9 +143,9 @@ fn biography_commits_without_saving_the_lot_and_survives_a_lot_save() {
     for ch in "Second line.".chars() {
         assert!(game.type_dialog_char(ch));
     }
-    let apply = button(game, 1);
-    shell.press(apply);
-    shell.release(apply);
+    let ok = button(game, 0);
+    shell.press(ok);
+    shell.release(ok);
     assert!(!shell.has_dialog());
     assert_eq!(shell.game().unwrap().portrait_bio(guid), Some(BIO));
     assert_eq!(catalog_pair(&shell, guid), (name.clone(), BIO.into()));

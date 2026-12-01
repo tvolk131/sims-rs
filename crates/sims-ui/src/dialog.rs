@@ -2357,6 +2357,8 @@ pub struct DialogState {
     /// by Insert at `0x5f29d8`; [`DialogState::toggle_overwrite`]).
     overwrite: [bool; 2],
     primary_multiline_limit: Option<usize>,
+    /// The font size the fields wrap and hit-test in.
+    entry_font: u8,
 }
 
 impl Default for DialogState {
@@ -2375,6 +2377,7 @@ impl Default for DialogState {
             disabled_buttons: 0,
             overwrite: [false; 2],
             primary_multiline_limit: None,
+            entry_font: BODY_FONT,
         }
     }
 }
@@ -2395,9 +2398,12 @@ impl DialogState {
         state
     }
 
-    pub(crate) fn for_multiline_entry(message: &Message, limit: usize) -> Self {
+    /// A standalone multiline field of at most `limit` bytes, laid out in
+    /// the `font` size.
+    pub(crate) fn for_multiline_entry(message: &Message, limit: usize, font: u8) -> Self {
         Self {
             primary_multiline_limit: Some(limit),
+            entry_font: font,
             ..Self::for_message(message)
         }
     }
@@ -2487,7 +2493,7 @@ impl DialogState {
                     l.entry
                 }
             }),
-            art.and_then(|a| a.font(BODY_FONT)),
+            art.and_then(|a| a.font(self.entry_font)),
         ) {
             let wrap_w = (field.width - 8).max(16);
             return wrap_multiline_ranges(font, text, wrap_w);
@@ -3033,7 +3039,7 @@ impl DialogState {
         point: [i32; 2],
         switched: bool,
     ) -> (usize, Option<usize>) {
-        let Some(font) = art.font(BODY_FONT) else {
+        let Some(font) = art.font(self.entry_font) else {
             return (self.caret_in(text), None);
         };
         let inside_w = (field.width - 2).max(0);
@@ -3728,7 +3734,15 @@ pub fn draw_with_state(
                 &unfocused
             };
             if message.save_card {
-                draw_multiline_entry(frame, font, field, text, field_state, [ENTRY_FILL, LABEL]);
+                draw_multiline_entry(
+                    frame,
+                    font,
+                    field,
+                    text,
+                    field_state,
+                    [ENTRY_FILL, LABEL],
+                    true,
+                );
             } else {
                 draw_entry(frame, font, field, text, field_state);
             }
@@ -4014,11 +4028,12 @@ pub(crate) fn draw_multiline_entry(
     text: &str,
     state: &DialogState,
     [background, ink]: [[u8; 3]; 2],
+    outline: bool,
 ) {
     frame.fill(field, background);
     let wide = i32::try_from(frame.width()).unwrap_or(i32::MAX);
     let high = i32::try_from(frame.height()).unwrap_or(i32::MAX);
-    if state.focused {
+    if outline && state.focused {
         let [right, bottom] = [
             field.x.saturating_add(field.width - 1),
             field.y.saturating_add(field.height - 1),
