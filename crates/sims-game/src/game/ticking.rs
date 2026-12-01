@@ -147,28 +147,32 @@ impl Game {
         if self.pre_pause_audio.is_empty() {
             return;
         }
-        let sound_count = self
-            .pre_pause_audio
-            .iter()
-            .filter(|item| matches!(item, PrePauseAudio::Sound(_)))
-            .count();
-        let mut drop_sounds = sound_count.saturating_sub(max_sounds);
-        if drop_sounds == 0 {
-            return;
-        }
-        let mut trimmed = VecDeque::with_capacity(self.pre_pause_audio.len().min(max_sounds + 16));
-        for item in self.pre_pause_audio.drain(..) {
+        let mut sound_count = 0usize;
+        let mut pause_count = 0usize;
+        for item in &self.pre_pause_audio {
             match item {
-                PrePauseAudio::Sound(_) if drop_sounds > 0 => {
-                    drop_sounds -= 1;
-                }
-                PrePauseAudio::Pause(paused) => {
-                    Self::push_pre_pause_transition(&mut trimmed, paused);
-                }
-                sound => trimmed.push_back(sound),
+                PrePauseAudio::Sound(_) => sound_count += 1,
+                PrePauseAudio::Pause(_) => pause_count += 1,
             }
         }
-        self.pre_pause_audio = trimmed;
+        let mut drop_sounds = sound_count.saturating_sub(max_sounds);
+        let mut drop_pauses = pause_count.saturating_sub(SOUNDS_KEPT);
+        if drop_sounds == 0 && drop_pauses == 0 {
+            return;
+        }
+        // Evict only the oldest excess entries in place without collapsing
+        // remaining committed `PrePauseAudio::Pause(_)` transitions.
+        self.pre_pause_audio.retain(|item| match item {
+            PrePauseAudio::Sound(_) if drop_sounds > 0 => {
+                drop_sounds -= 1;
+                false
+            }
+            PrePauseAudio::Pause(_) if drop_pauses > 0 => {
+                drop_pauses -= 1;
+                false
+            }
+            _ => true,
+        });
     }
 
     fn flush_sounds_to_pre_pause(&mut self) {
@@ -727,6 +731,7 @@ impl Game {
         if self.lot.has_answered_dialog()
             && !self.hud.has_ui_dialog()
             && !self.modal_reader_open()
+            && !self.shell_modal
             && self.trip_request().is_none()
         {
             let ran = self.run(1);

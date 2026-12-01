@@ -12158,6 +12158,52 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
             )
             .expect("post_cap_0 must be emitted");
         assert!(combined_pause_pos < post0_pos);
+
+        // Evicting a sound from `[Pause, sound, Unpause, Pause, Unpause]` must
+        // drop only the sound and keep all four committed transitions intact.
+        game.set_paused(false);
+        let _ = game.take_pending_audio_pause();
+        game.record_coop_audio_pause_transition(true);
+        game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+            object: 1,
+            name: "evicted_mid_sound".into(),
+        }]);
+        game.record_coop_audio_pause_transition(false);
+        game.record_coop_audio_pause_transition(true);
+        game.record_coop_audio_pause_transition(false);
+        let fill_batch: Vec<_> = (0..4096)
+            .map(|i| sims_vm::SoundEvent::Play {
+                object: 1,
+                name: format!("fill_sfx_{i}"),
+            })
+            .collect();
+        game.keep_sounds(fill_batch);
+
+        let mut four_edge_events = Vec::new();
+        feed.update(&mut game, |input| {
+            if let crate::sound::Input::Events(batch) = input {
+                four_edge_events.extend(batch);
+            }
+        });
+        let four_pauses: Vec<bool> = four_edge_events
+            .iter()
+            .filter_map(|e| match e {
+                sims_audio::SoundEvent::Pause => Some(true),
+                sims_audio::SoundEvent::Unpause => Some(false),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            four_pauses,
+            vec![true, false, true, false],
+            "sound overflow eviction must preserve all four committed Pause/Unpause edges"
+        );
+        assert!(
+            !four_edge_events.iter().any(|e| {
+                matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "evicted_mid_sound")
+            }),
+            "oldest sound must be evicted when 4096 newer sounds fill the cap"
+        );
     }
 
     // 4. `running -> paused -> running` within a single catch-up pass (both via
@@ -12546,6 +12592,101 @@ fn coop_focus_pause_r23_buffered_resume_snapshot_unpause_and_cap() {
         assert!(
             pause_pos < click_pos,
             "deferred Pause must precede post-pause click on Feed::update: {update_events:?}"
+        );
+    }
+
+    // 8. Disconnecting from co-op with an answered blocking dialog while a
+    //    shell modal (`set_shell_modal(true)`, e.g. Photo Album / Save Manager)
+    //    is open must NOT replay the interrupted tick behind the shell modal;
+    //    once the modal closes, `advance_while` replays it cleanly even in
+    //    Options mode.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        host.resize([800, 600]);
+        assert_eq!(host.run(1), 1);
+
+        let phone = *host
+            .lot
+            .world()
+            .objects
+            .iter()
+            .find(|(_, o)| o.guid == 0x7F00_0030)
+            .expect("open-pack phone")
+            .0;
+        let saved = host.lot.save().expect("save");
+        let body = saved.world().encode();
+        let encoded = saved.encode();
+        let tail = encoded[8..]
+            .strip_prefix(body.as_slice())
+            .expect("world first");
+        let mut world = saved.world().clone();
+        if let Some(obj) = world.objects.get_mut(&phone) {
+            obj.set_flags(1, false);
+        }
+        world.dialogs.records.push(sims_sim::Dialog {
+            caller: phone,
+            operands: [0, 0, 2, 0, 0, 1, 0, 0],
+            status: 0,
+        });
+        let mut rebuilt = encoded[..8].to_vec();
+        rebuilt.extend_from_slice(&world.encode());
+        rebuilt.extend_from_slice(tail);
+        host.lot
+            .restore(sims_vm::boot::save::Saved::decode(&rebuilt).expect("decode"))
+            .expect("restore");
+
+        let mesh = MemoryMesh::new(235);
+        let host_tx = mesh.add_node("mem://r28-c8-host");
+        let manifest = ManifestDigest([0xCF; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                prime_tick_on_start: false,
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        let _ = host.coop_pump(true, true).expect("open dialog");
+        assert!(host.asking().is_some(), "blocking dialog must open");
+        let dialog_id = host
+            .lot
+            .coop()
+            .and_then(|c| c.active_dialog)
+            .expect("coop dialog id");
+
+        host.coop_submit_command(NetCommand::SetPaused { paused: true })
+            .expect("pause");
+        host.coop_submit_command(NetCommand::AnswerBlockingDialog {
+            dialog_id,
+            answer: sims_net::DialogAnswer {
+                status: 2,
+                bitmap_id: None,
+                text: None,
+            },
+        })
+        .expect("answer");
+        let _ = host.coop_pump(true, true).expect("commit pause+answer");
+        assert!(host.lot.has_answered_dialog());
+
+        host.set_mode(Mode::Options);
+        host.set_shell_modal(true);
+        host.leave_coop();
+        assert!(
+            host.lot.has_answered_dialog(),
+            "disconnect under shell_modal(true) must defer answered-dialog replay"
+        );
+        let (ran_under_modal, _) = host.advance_while(100_000, 16_000, |_| true);
+        assert_eq!(ran_under_modal, 0);
+        assert!(host.lot.has_answered_dialog());
+
+        host.set_shell_modal(false);
+        let (ran_after_modal, _) = host.advance_while(116_000, 16_000, |_| true);
+        assert_eq!(ran_after_modal, 1);
+        assert!(
+            !host.lot.has_answered_dialog(),
+            "closing shell_modal must allow advance_while to replay the answered dialog even in Options"
         );
     }
 }

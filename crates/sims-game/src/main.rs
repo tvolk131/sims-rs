@@ -1857,10 +1857,18 @@ impl App {
                     Session::Standalone { .. } | Session::Starting(_) => false,
                 };
             // Keep co-op lockstep & peer ACKs running beneath presentation
-            // modals (Save Manager / Photo Album) so neither side stalls.
+            // modals (Save Manager / Photo Album) so neither side stalls, and
+            // keep the sound feed synced with committed remote pauses/sounds.
+            let mut coop_was_active = false;
             if let Some(game) = self.session.game_mut()
                 && game.coop_active()
             {
+                coop_was_active = true;
+                if self.sound_feed.has_pending_pause(game) {
+                    let sound_rc = Rc::clone(&self.sound);
+                    self.sound_feed
+                        .update(game, |input| sound_rc.borrow().send(input));
+                }
                 let (ran, capped) = game.advance_while(clock_us, step_us, |ran| {
                     within_step_budget(ran, now.elapsed(), SIM_BUDGET)
                 });
@@ -1871,6 +1879,15 @@ impl App {
             }
             if let Session::Shell(shell) = &mut self.session {
                 redraw |= shell.pump_coop_restage();
+            }
+            if let Some(game) = self.session.game_mut()
+                && (coop_was_active
+                    || game.coop_active()
+                    || self.sound_feed.has_pending_pause(game))
+            {
+                let sound_rc = Rc::clone(&self.sound);
+                self.sound_feed
+                    .update(game, |input| sound_rc.borrow().send(input));
             }
             redraw |= self.reconcile_camera_drag();
             self.changed(redraw, false);
@@ -5683,6 +5700,36 @@ mod tests {
         );
         app.handle_mouse_input(MouseButton::Right, ElementState::Released, Some(size));
         assert_eq!(app.session.game().unwrap().listed(), None);
+
+        // While Save Manager is open over an active co-op lot, `tick_session`
+        // must still flush `sound_feed` so a committed pause is not delayed
+        // until the modal closes.
+        {
+            let mesh = sims_net::MemoryMesh::new(236);
+            let tx = mesh.add_node("mem://r28-shell-modal-audio");
+            let game = app.session.game_mut().expect("lot game");
+            game.coop_start_host_with_transport(
+                sims_game::coop::CoopTransport::memory(tx),
+                sims_net::ManifestDigest([0xD0; 32]),
+                sims_game::coop::CoopStartOptions::default(),
+            )
+            .expect("host start");
+            let _ = game.coop_pump(true, true).expect("prime");
+            game.coop_submit_command(sims_net::Command::SetPaused { paused: true })
+                .expect("pause");
+        }
+        app.tick_session(Instant::now(), 60_000, 50_000);
+        app.tick_session(Instant::now(), 110_000, 50_000);
+        assert!(
+            app.session.game().unwrap().paused(),
+            "co-op pause must commit while Save Manager is open"
+        );
+        assert!(
+            !app.sound_feed
+                .has_pending_pause(app.session.game().unwrap()),
+            "sound_feed must stay synced with committed co-op pause while Save Manager is open"
+        );
+        app.session.game_mut().unwrap().leave_coop();
 
         // Close Save Manager via Escape-style leave_lot transition while dragging:
         // screen change from Lot -> Neighborhood must cancel drag on reconciliation.

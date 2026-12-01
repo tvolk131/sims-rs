@@ -417,7 +417,7 @@ impl Game {
             }
             self.coop_buy_preview = None;
         } else {
-            if self.lot.has_answered_dialog() && !self.modal_reader_open() {
+            if self.lot.has_answered_dialog() && !self.modal_reader_open() && !self.shell_modal {
                 let _ = self.run(1);
             }
             if let Err(e) = self

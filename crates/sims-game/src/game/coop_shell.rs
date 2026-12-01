@@ -565,7 +565,10 @@ impl Game {
     /// held behind a pause (once no modal reader covers it) so disconnecting
     /// in Options never strands the lot with `Lot::ready() == Err(Asking)`.
     pub(super) fn sync_hud_mode_after_coop_disconnect(&mut self) {
-        if self.lot.has_answered_dialog() && !self.hud.has_ui_dialog() && !self.modal_reader_open()
+        if self.lot.has_answered_dialog()
+            && !self.hud.has_ui_dialog()
+            && !self.modal_reader_open()
+            && !self.shell_modal
         {
             let _ = self.run(1);
         }
