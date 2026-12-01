@@ -89,6 +89,9 @@ impl BioEdit {
         .transpose()?;
         let text = encode_western(&self.text).ok_or("The biography cannot be encoded.")?;
         let mut entries = ctss.map_or_else(Vec::new, |table| table.entries);
+        if !rewritable(&entries) {
+            return Err("The catalog table has a layout this editor does not rewrite.".into());
+        }
         if let Some(name) = legacy_name {
             set_english_row(&mut entries, 0, name);
         }
@@ -124,6 +127,25 @@ impl BioEdit {
         )
         .map_err(|e| e.to_string())
     }
+}
+
+/// Whether `entries` can be rewritten row for row: the US English rows
+/// are one run (the native loader, 0x46ffcc, puts a later run of a
+/// language in front of an earlier one, so a split table's rows are not
+/// where [`set_english_row`] counts them), and no row holds a NUL, which
+/// the rewritten NUL-terminated table could not keep (a length-prefixed
+/// table can carry one).
+fn rewritable(entries: &[TextEntry]) -> bool {
+    let english: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.language == US_ENGLISH)
+        .map(|(index, _)| index)
+        .collect();
+    english.windows(2).all(|pair| pair[1] == pair[0] + 1)
+        && entries
+            .iter()
+            .all(|entry| !entry.raw_text.contains(&0) && !entry.raw_comment.contains(&0))
 }
 
 fn set_english_row(entries: &mut Vec<TextEntry>, row: usize, text: Vec<u8>) {
@@ -233,6 +255,16 @@ impl Game {
         Outcome::redraw()
     }
 
+    /// Whether a biography may be edited and written here. Not in co-op,
+    /// nor while this lot holds a host's world (its saves stay blocked
+    /// after a disconnect), nor on a visit, whose trip fences the store
+    /// writes of its own.
+    pub(super) fn bio_editable(&self) -> bool {
+        !self.coop.is_active_or_starting()
+            && !self.coop_blocks_local_save()
+            && !matches!(self.outfit_store, Some((_, OutfitSaveLocation::Visit(_))))
+    }
+
     pub(super) fn close_edit_bio_for_coop(&mut self) {
         if self.coop.is_active_or_starting() {
             self.close_edit_bio();
@@ -304,7 +336,7 @@ impl Game {
             Some(Action::Ok) => {
                 let (guid, text) = (*guid, editor.text().to_owned());
                 let out = self.close_edit_bio();
-                if !self.coop.is_active_or_starting()
+                if self.bio_editable()
                     && let Err(error) = self.commit_bio(guid, text)
                 {
                     self.set_note(format!("Biography could not be saved. {error}"));
@@ -421,5 +453,34 @@ mod tests {
         assert_eq!(iff.data(iff.get(b"OBJD", 1).unwrap()), definition);
         assert_eq!(iff.data(iff.get(b"STR#", 1).unwrap()), b"Unrelated");
         assert_eq!(edit.rewrite(&bytes).unwrap(), bytes);
+
+        // Split English runs and rows holding a NUL are refused, not mangled.
+        let split = write(&[
+            chunk(*b"OBJD", 1, definition.clone()),
+            chunk(
+                *b"CTSS",
+                id,
+                b"\xfd\xff\x03\x00\x01Name\0\0\x02Other\0\0\x01Bio\0\0".to_vec(),
+            ),
+        ])
+        .unwrap();
+        assert!(edit.rewrite(&split).is_err());
+        let pascal = write(&[
+            chunk(*b"OBJD", 1, definition.clone()),
+            chunk(*b"CTSS", id, b"\x02\x00\x04Na\0e\x03Bio".to_vec()),
+        ])
+        .unwrap();
+        assert!(edit.rewrite(&pascal).is_err());
+        // The same length-prefixed table without the NUL is rewritten.
+        let pascal = write(&[
+            chunk(*b"OBJD", 1, definition.clone()),
+            chunk(*b"CTSS", id, b"\x02\x00\x04Name\x03Bio".to_vec()),
+        ])
+        .unwrap();
+        let bytes = edit.rewrite(&pascal).unwrap();
+        let iff = Iff::parse(bytes).unwrap();
+        let table = StringTable::parse(iff.data(iff.get(b"CTSS", id).unwrap())).unwrap();
+        assert_eq!(table.get(0, US_ENGLISH), Some("Name"));
+        assert_eq!(table.get(1, US_ENGLISH), Some("Bio one."));
     }
 }

@@ -361,6 +361,14 @@ impl CreditsRoll {
         self.lines.is_empty()
     }
 
+    /// Whether a frame is due at `now`: the first one at once, then one
+    /// every [`FRAME_MS`] (the window's 30 frames a second). Advancing only
+    /// on due frames keeps the clock's catch-up independent of how often
+    /// the host happens to tick, for instance on pointer moves.
+    pub fn frame_due(&self, now: u64) -> bool {
+        self.first || now.saturating_sub(self.now) >= FRAME_MS
+    }
+
     /// One frame of the window at `now` on the interface clock (`0x50b7fd`):
     /// moves the roll's clock, the lines' rise and their phases on.
     pub fn advance(&mut self, now: u64) {
@@ -656,6 +664,25 @@ mod tests {
         assert_eq!(roll.clock, 0);
         roll.advance(1_000);
         assert_eq!(roll.clock, 1_000);
+    }
+
+    #[test]
+    fn frames_are_due_every_frame_period_only() {
+        let mut roll = roll(&["Alpha"], [800, 600], 0);
+        assert!(roll.frame_due(0), "the first frame is due at once");
+        roll.advance(1_000);
+        assert!(!roll.frame_due(1_000 + FRAME_MS - 1));
+        assert!(roll.frame_due(1_000 + FRAME_MS));
+        // A stall then extra host ticks: only due frames catch the clock up.
+        let mut ticks = 0;
+        for now in (1_400..1_400 + FRAME_MS).step_by(5) {
+            if roll.frame_due(now) {
+                roll.advance(now);
+                ticks += 1;
+            }
+        }
+        assert_eq!(ticks, 1);
+        assert_eq!(roll.clock, 1_000 + CATCH_UP_MS);
     }
 
     /// Runs `roll` frame by frame from `from` to `to` every [`FRAME_MS`].

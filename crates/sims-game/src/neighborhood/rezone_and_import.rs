@@ -745,7 +745,9 @@ impl NeighborhoodShell {
             let font = self.save_manager_art.font(sims_ui::credits::FONT);
             credits.resize(self.size, font);
         }
-        credits.advance(now);
+        if credits.frame_due(now) {
+            credits.advance(now);
+        }
         if credits.finished() {
             self.close_credits_modal();
         }

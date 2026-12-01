@@ -118,7 +118,7 @@ The port drops two things the old paginated book did, because the original does 
 - `sims_ui::credits::CreditsRoll` holds the lines, the rows, the roll's clock and the OK button. `advance`, `draw`, `press`/`hover`/`release`, `resize` and `finished` drive it.
 - `NeighborhoodShell` keeps one in `credits`:
   - `tick_shell` advances it every frame and closes it when it has finished;
-  - `next_wake_us_with_window` wakes the shell every frame (33 ms) while it is up;
+  - `next_wake_us_with_window` wakes the shell every frame (33 ms) while it is up, and the roll advances only on those frames (`CreditsRoll::frame_due`), so extra shell ticks (pointer moves) do not speed up its 50 ms catch-up;
   - its close drains the shell's audio the same frame, so the map's music comes back at once;
   - a second open while it is up does nothing, and leaving the map (the Family Bin, Create a Family, a lot or loading) drops it;
   - the frame draws it over the whole window.
@@ -167,7 +167,7 @@ In the port:
 
 - `sims_ui::edit_bio::Editor` is the window: the layout above, the multiline field, OK/Cancel presses and releases, Escape and Enter.
 - `Game` opens it from a Ctrl-click on a portrait, holds the simulation as `DoModal` does (the pause light is on and no tick runs), and on OK writes the new text into the character file in the neighborhood store, without saving the lot. The write is checked against the neighborhood's revision. A lot opened by the shell stages the edit and the shell commits it, and a later lot save replays it into the character file.
-- **Co-op:** `PROTOCOL_VERSION` and `Saved::FORMAT` are unchanged because the biography never enters the simulation. While co-op is starting or active, Ctrl-click on a portrait is a plain selection, and starting co-op or restoring a co-op snapshot closes an open editor without writing, as the Budget dialog does.
+- **Co-op:** `PROTOCOL_VERSION` and `Saved::FORMAT` are unchanged because the biography never enters the simulation. While co-op is starting or active, and while the lot holds a host's world (a guest that has left keeps it, and its local saves stay blocked), Ctrl-click on a portrait is a plain selection, and the shell drops a staged edit instead of writing it. Starting co-op or restoring a co-op snapshot closes an open editor without writing, as the Budget dialog does.
 
 
 ## Tests
@@ -178,6 +178,7 @@ In the port:
   - the rows and the button at 800×600;
   - the line starts and the centring;
   - the clock's 50 ms catch-up and its 0 = unset sentinel;
+  - frames due only every 33 ms, so extra ticks do not speed up the catch-up;
   - a line's phases and timing;
   - the rise and the spacing;
   - the colours through the blend table;
@@ -192,12 +193,12 @@ In the port:
   - every close restores the map's music, the self-close included;
   - a second open does nothing, and opening the Family Bin drops it.
 - **`polish_tryon_books_nb_and_fast_saves.rs`:** the Credits bar button now opens the roll.
-- **`sims-game` `edit_bio_dialog.rs` unit test:** the rewrite replaces the US English biography, keeps the name, the other languages and the other resources, removes `CATS`, and is idempotent.
+- **`sims-game` `edit_bio_dialog.rs` unit test:** the rewrite replaces the US English biography, keeps the name, the other languages and the other resources, removes `CATS`, and is idempotent; split English runs and rows holding a NUL are refused; a length-prefixed table is rewritten.
 - **`sims-ui` `edit_bio.rs` unit tests:** the layout at 800×600 from the inset size; the text opens selected and only the line break types among the control keys; inserts and pastes are capped at 2048 Windows-1252 bytes; navigation by wrapped rows and pages; buttons act on a release over the button pressed; a draw over procedural art.
 - **`sims-game` `edit_bio.rs` (`SIMS_INSTALL`):**
   - Ctrl-click opens the editor with the current text and keeps the selection; the game is paused and does not tick;
   - Escape and Cancel discard; OK writes the character file without saving the lot, the portrait's tip shows the new text, and the text survives a lot save and re-entry;
-  - starting co-op closes the editor without writing, and neither host nor peer can open it in co-op.
+  - starting co-op closes the editor without writing, neither host nor peer can open it in co-op, and a guest that has left (still holding the host's world) cannot either.
 
 ## Residuals
 
@@ -218,3 +219,5 @@ In the port:
   - The field's scroll bar is not drawn.
   - The write needs a lot opened from the neighborhood store. A lot opened without one leaves the text unchanged and shows a note; the original writes the character file directly.
   - The buttons' labels come from `STR# 142` (equal to `STR# 152`'s first four, see Decision 1).
+  - On a visit, Ctrl-click on a portrait is a plain selection: the trip fences its own store writes (its outfit commits and the return), and a biography write in between would need that fence too.
+  - The rewrite refuses, with a note, a catalog table whose US English rows are split into more than one run (the native loader puts a later run first, `0x46ffcc`) or whose rows hold a NUL (possible in a length-prefixed table); the original writes those tables anyway.

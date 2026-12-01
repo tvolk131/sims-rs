@@ -110,6 +110,10 @@ impl NeighborhoodShell {
         let Some(edit) = session.game.take_bio_edit() else {
             return;
         };
+        // A lot holding a co-op host's world never writes the local store.
+        if session.game.coop_blocks_local_save() {
+            return;
+        }
         let before = (
             session.neighborhood_instance_id,
             session.neighborhood_revision,

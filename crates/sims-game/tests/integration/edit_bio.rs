@@ -234,4 +234,13 @@ fn biography_closes_on_host_start_and_neither_peer_can_open_it() {
         ctrl_click(game, point);
         assert!(game.edit_bio_dialog().is_none());
     }
+
+    // A guest that has left still holds the host's world: its local saves
+    // stay blocked, and so does the editor.
+    peer.leave_coop();
+    assert!(!peer.coop_active());
+    assert!(peer.coop_blocks_local_save());
+    let (_, _, point) = another_portrait(&mut peer);
+    ctrl_click(&mut peer, point);
+    assert!(peer.edit_bio_dialog().is_none());
 }

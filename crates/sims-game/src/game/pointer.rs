@@ -491,7 +491,7 @@ impl Game {
                     if self.ctrl_held
                         && self.hud.controls.mode == Mode::Live
                         && self.hud.pressed_portrait() == Some(sim)
-                        && !self.coop.is_active_or_starting() =>
+                        && self.bio_editable() =>
                 {
                     self.open_edit_bio(sim)
                 }
