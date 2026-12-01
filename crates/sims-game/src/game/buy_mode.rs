@@ -453,6 +453,9 @@ impl Game {
             self.hud.controls.options.tab = None;
         }
         self.hud.controls.mode = mode;
+        if (prev_mode == Mode::Live) != (mode == Mode::Live) {
+            self.mark_audio_pause_boundary();
+        }
         self.hud.controls.expanded = next_expanded;
         if was_expanded != next_expanded {
             self.sync_view_centre();

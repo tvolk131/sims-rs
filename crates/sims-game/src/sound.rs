@@ -709,14 +709,28 @@ impl Feed {
             if !live_mode || game.options().play.sim_in_background {
                 self.paused_for_blur = false;
                 false
+            } else if game.coop_active() && game.paused() {
+                // Co-op lot is already paused (e.g. a remote player is in
+                // Buy/Build, a dialog is open, or explicit pause is set): do
+                // not submit a shared `SetPaused(true)` or arm refocus to
+                // restore `true` once the remote player returns to Live.
+                self.paused_for_blur = false;
+                self.observed_game_paused = true;
+                self.requested_paused = true;
+                self.pause_dirty = true;
+                false
             } else {
                 self.paused_for_blur = true;
-                self.saved_paused = self.requested_paused;
+                self.saved_paused = if game.coop_active() {
+                    false
+                } else {
+                    self.requested_paused
+                };
                 // `0x4f7655`: calls `cControlPanel::SetPaused(1)` (`0x4cee4f`),
                 // which runs `0x4b1bda` on visible people even when already
                 // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`).
                 let redraw = game.set_paused(true);
-                let refresh_sounds = game.take_sounds();
+                let refresh_sounds = game.take_pre_pause_sounds();
                 if !refresh_sounds.is_empty() {
                     send(Input::Events(
                         refresh_sounds.into_iter().map(event).collect(),
@@ -744,7 +758,16 @@ impl Feed {
                 self.paused_for_blur = false;
                 // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
                 // (`0x4cee4f`), running `0x4b1bda` when `saved_paused` is true.
+                // Flush any regain-refresh sounds before `0x4f76d5` sends
+                // `Input::Active(true)` so the still-inactive mixer drops
+                // kind 1 track starts just as native 1.91 does.
                 let redraw = game.set_paused(self.saved_paused);
+                let refresh_sounds = game.take_pre_pause_sounds();
+                if !refresh_sounds.is_empty() {
+                    send(Input::Events(
+                        refresh_sounds.into_iter().map(event).collect(),
+                    ));
+                }
                 self.observed_game_paused = game.paused() || !live_mode;
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
                 // marks pause dirty (`0x800000`) unconditionally, so a rapid
@@ -811,6 +834,13 @@ impl Feed {
         }
     }
 
+    /// Whether a deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
+    /// is pending and should be flushed before the scheduler runs (`0x46d553`).
+    pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
+        let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
+        self.pause_dirty || audio_paused != self.observed_game_paused
+    }
+
     /// Sends every sound input that changed on `game` since the last call.
     pub fn update(&mut self, game: &mut crate::Game, mut send: impl FnMut(Input)) {
         // What the tick's sounds may ask about their objects, before the
@@ -833,16 +863,14 @@ impl Feed {
             send(Input::AmbienceZone(desired_zone));
             self.ambience_zone = Some(desired_zone);
         }
-        // Drain simulation and `0x4cee7f -> 0x4b1bda` refresh sounds before
-        // dispatching deferred `SoundEvent::Pause`/`Unpause` (`0x4ce5b0..0x4ce5d9`)
-        // so any non-exempt track started during pause is held by `Pause`
-        // instead of playing while paused.
-        let sounds = game.take_sounds();
-        if !sounds.is_empty() {
-            send(Input::Events(sounds.into_iter().map(event).collect()));
-        }
-        for voice_input in game.take_voice_inputs() {
-            send(voice_input);
+        // Drain pre-transition callbacks (including `0x4cee7f -> 0x4b1bda`
+        // pause-refresh sounds) before dispatching deferred
+        // `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`), so any
+        // non-exempt track started during pause is held instead of playing
+        // while paused.
+        let pre_sounds = game.take_pre_pause_sounds();
+        if !pre_sounds.is_empty() {
+            send(Input::Events(pre_sounds.into_iter().map(event).collect()));
         }
         // `0x4ce4c4..0x4ce4d1`: leaving Live mode (e.g. entering Options) pauses
         // live audio; returning to Live unpauses unless the lot is paused.
@@ -855,6 +883,16 @@ impl Feed {
         if self.pause_dirty {
             send(Input::Events(vec![pause_event(self.requested_paused)]));
             self.pause_dirty = false;
+        }
+        // Scheduler and post-transition sounds (first unpaused tick after
+        // `Unpause`, paused partial-pass sounds after `Pause`, normal ticks)
+        // arrive after the transition.
+        let sounds = game.take_sounds();
+        if !sounds.is_empty() {
+            send(Input::Events(sounds.into_iter().map(event).collect()));
+        }
+        for voice_input in game.take_voice_inputs() {
+            send(voice_input);
         }
         let now = (game.hour(), game.pace.speed, game.ambience_view());
         if self.heard != Some(now) {

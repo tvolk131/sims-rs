@@ -1890,6 +1890,14 @@ impl App {
             return;
         };
 
+        // Dispatch any pending `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`)
+        // and its pre-transition callbacks before the scheduler advances (`0x46d553`).
+        if self.sound_feed.has_pending_pause(game) {
+            let sound_rc = Rc::clone(&self.sound);
+            self.sound_feed
+                .update(game, |input| sound_rc.borrow().send(input));
+        }
+
         let waited = game.asking().is_some() || game.asking_special_panel().is_some();
         let (ran, capped) = game.advance_while(clock_us, step_us, |ran| {
             within_step_budget(ran, now.elapsed(), SIM_BUDGET)

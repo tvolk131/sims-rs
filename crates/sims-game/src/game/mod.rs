@@ -403,7 +403,12 @@ pub struct Game {
     /// Why the lot stopped, once it has.
     stopped: Option<String>,
     errors: Errors,
-    /// The steps' sound requests, in order, until the host takes them.
+    /// Sounds emitted before the most recent pause or Live-mode transition
+    /// (such as `0x4cee7f -> 0x4b1bda` pause-refresh callbacks), drained ahead
+    /// of the deferred `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`).
+    pre_pause_sounds: VecDeque<SoundEvent>,
+    /// The steps' sound requests after the last pause boundary, in order,
+    /// until the host takes them.
     sounds: VecDeque<SoundEvent>,
     /// UI Effect highlight requests from steps not yet taken by the host.
     ui_effects: VecDeque<UiEffectEvent>,

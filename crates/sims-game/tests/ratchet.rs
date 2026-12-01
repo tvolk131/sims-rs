@@ -4342,6 +4342,7 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
     let install = &config.install;
     let mut game = open_goth(install).map_err(fail)?;
     let initial_camera = game.view.camera;
+    let initial_panel = game.live_panel();
     // Every unrecorded scene renders on an isolated branch restored from the
     // clean unpaused `game` at `scene.tick`, so neither pause/rotation
     // animator refreshes nor earlier scene camera/UI changes can leak into
@@ -4627,6 +4628,10 @@ fn run(config: &Config) -> Result<(), Vec<String>> {
                 )));
             }
             branch.view.camera = scene.camera;
+            // Restore the baseline panel tab while `restore()`'s strip is
+            // expanded so an earlier unrecorded scene's `panel` cannot leak
+            // into a later scene whose manifest omits `panel`.
+            set_panel(branch, initial_panel).map_err(|e| fail(format!("{name}: {e}")))?;
             set_strip(branch, scene.strip).map_err(|e| fail(format!("{name}: {e}")))?;
             set_panel(branch, scene.panel).map_err(|e| fail(format!("{name}: {e}")))?;
             branch.render();

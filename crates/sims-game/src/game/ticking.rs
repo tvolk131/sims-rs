@@ -75,7 +75,27 @@ impl Game {
     /// The sound requests of the steps run since the last call, in
     /// order, for the sound system ([`crate::sound::event`]).
     pub fn take_sounds(&mut self) -> Vec<SoundEvent> {
-        self.sounds.drain(..).collect()
+        let mut out: Vec<SoundEvent> = self.pre_pause_sounds.drain(..).collect();
+        out.extend(self.sounds.drain(..));
+        out
+    }
+
+    /// Sound requests emitted before the most recent pause or Live-mode
+    /// transition (including `0x4cee7f -> 0x4b1bda` pause-refresh callbacks),
+    /// drained ahead of deferred `SoundEvent::Pause` / `Unpause`.
+    pub(crate) fn take_pre_pause_sounds(&mut self) -> Vec<SoundEvent> {
+        self.pre_pause_sounds.drain(..).collect()
+    }
+
+    /// Moves any queued sounds into [`Game::pre_pause_sounds`] at a pause or
+    /// Live-mode boundary so callbacks emitted before the deferred sound
+    /// transition reach the mixer before `SoundEvent::Pause` / `Unpause`,
+    /// while subsequent scheduler sounds stay after it.
+    pub(super) fn mark_audio_pause_boundary(&mut self) {
+        if !self.sounds.is_empty() {
+            let drained = self.sounds.drain(..).collect();
+            keep(&mut self.pre_pause_sounds, drained, SOUNDS_KEPT);
+        }
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)
@@ -181,12 +201,16 @@ impl Game {
     /// every visible person's animator at the lot's tick count
     /// (`0x4cee4f` -> `0x4cee7f` -> `0x4b1bda` -> `0x58da12(0)`).
     pub fn toggle_pause(&mut self) {
-        let next_paused = if self.coop.is_active() {
-            !self.coop.session().is_some_and(|s| s.time.explicit_pause)
-        } else {
-            !self.paused()
-        };
-        let _ = self.set_paused(next_paused);
+        if self.coop.is_active() {
+            let next_paused = !self.coop.session().is_some_and(|s| s.time.explicit_pause);
+            if let Err(e) = self.coop.submit_command(NetCommand::SetPaused {
+                paused: next_paused,
+            }) {
+                self.note = Some(format!("The pause was not changed: {e}"));
+            }
+            return;
+        }
+        let _ = self.set_paused(!self.paused());
     }
 
     /// Requests an explicit pause state (`cControlPanel::SetPaused`,
@@ -198,12 +222,20 @@ impl Game {
     /// when the lot was already paused (e.g. `WM_ACTIVATEAPP` focus loss or
     /// regain at `0x4f7655`/`0x4f7666`), unless the lot rejects the pause
     /// request (such as while a modal dialog waits). In co-op, submits
-    /// [`NetCommand::SetPaused`] only when the requested state differs and
-    /// never runs a local view refresh.
+    /// [`NetCommand::SetPaused`] only when pausing an unpaused lot or clearing
+    /// an active explicit pause, and never runs a local view refresh.
     pub fn set_paused(&mut self, paused: bool) -> bool {
         if self.coop.is_active() {
-            let current = self.coop.session().is_some_and(|s| s.time.explicit_pause);
-            if paused != current
+            let explicit = self.coop.session().is_some_and(|s| s.time.explicit_pause);
+            let should_submit = if paused {
+                !self.paused() && !explicit
+            } else {
+                // Always forward explicit unpause in co-op so a rapid
+                // blur-then-refocus can cancel an in-flight `SetPaused(true)`
+                // before it commits.
+                true
+            };
+            if should_submit
                 && let Err(e) = self.coop.submit_command(NetCommand::SetPaused { paused })
             {
                 self.note = Some(format!("The pause was not changed: {e}"));
@@ -224,8 +256,11 @@ impl Game {
         };
         if let Err(e) = result {
             self.note = Some(format!("The pause was not changed: {e}"));
-        } else if paused && live {
-            refreshed = self.refresh_visible_people_for_view();
+        } else {
+            if paused && live {
+                refreshed = self.refresh_visible_people_for_view();
+            }
+            self.mark_audio_pause_boundary();
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;

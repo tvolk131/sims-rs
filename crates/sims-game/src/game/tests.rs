@@ -6220,9 +6220,13 @@ fn focus_cycle_while_live_paused_runs_zero_delta_refresh_and_requests_redraw() {
 
 #[test]
 fn pause_refresh_sound_events_precede_deferred_sound_pause() {
-    // Gate 1 check (no install needed): any sound queued before deferred
-    // `SoundEvent::Pause` (`0x4cee7f -> 0x4b1bda` before `0x4ce5c5`) must
-    // reach the mixer strictly before `SoundEvent::Pause`.
+    // Gate 1 check (no install needed):
+    // 1. Pre-transition callbacks (`0x4cee7f -> 0x4b1bda` or pre-pause ticks)
+    //    must reach the mixer strictly BEFORE deferred `SoundEvent::Pause`.
+    // 2. Post-pause callbacks (e.g. a paused partial pass after `Pause`) must
+    //    arrive strictly AFTER `SoundEvent::Pause`.
+    // 3. First-tick sounds emitted AFTER `Unpause` must arrive strictly AFTER
+    //    `SoundEvent::Unpause`.
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
@@ -6231,14 +6235,22 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
     let person = game.lot.world().selected().expect("selected starter Sim");
     let mut feed = crate::sound::Feed::default();
     feed.update(&mut game, |_| {});
+    assert!(!feed.has_pending_pause(&game));
 
-    game.toggle_pause();
+    // Sound before/during pause precedes `Pause`; sound after pause follows `Pause`.
     game.keep_sounds(vec![sims_vm::SoundEvent::Play {
         object: person as i16,
-        name: "synthetic_pause_fx".into(),
+        name: "synthetic_pre_pause_fx".into(),
+    }]);
+    game.toggle_pause();
+    assert!(feed.has_pending_pause(&game));
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_post_pause_fx".into(),
     }]);
     let mut sent = Vec::new();
     feed.update(&mut game, |input| sent.push(input));
+    assert!(!feed.has_pending_pause(&game));
     let events: Vec<sims_audio::SoundEvent> = sent
         .iter()
         .flat_map(|input| match input {
@@ -6246,19 +6258,56 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
             _ => Vec::new(),
         })
         .collect();
-    let play_pos = events
+    let pre_pos = events
         .iter()
         .position(|e| {
-            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_pause_fx")
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_pre_pause_fx")
         })
-        .expect("queued sound event should be sent");
+        .expect("pre-pause sound event should be sent");
     let pause_pos = events
         .iter()
         .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
         .expect("feed update should emit SoundEvent::Pause");
+    let post_pos = events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_post_pause_fx")
+        })
+        .expect("post-pause partial-pass sound event should be sent");
     assert!(
-        play_pos < pause_pos,
-        "pause-refresh Play must precede deferred SoundEvent::Pause: {events:?}"
+        pre_pos < pause_pos && pause_pos < post_pos,
+        "expected pre_pause ({pre_pos}) < Pause ({pause_pos}) < post_pause ({post_pos}): {events:?}"
+    );
+
+    // Unpause, then queue a first-tick sound: `Unpause` must arrive strictly BEFORE it.
+    game.toggle_pause();
+    assert!(feed.has_pending_pause(&game));
+    game.keep_sounds(vec![sims_vm::SoundEvent::Play {
+        object: person as i16,
+        name: "synthetic_first_tick_fx".into(),
+    }]);
+    sent.clear();
+    feed.update(&mut game, |input| sent.push(input));
+    let unpause_events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let unpause_pos = unpause_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Unpause))
+        .expect("feed update should emit SoundEvent::Unpause");
+    let first_tick_pos = unpause_events
+        .iter()
+        .position(|e| {
+            matches!(e, sims_audio::SoundEvent::Play { name, .. } if name == "synthetic_first_tick_fx")
+        })
+        .expect("first-tick sound after Unpause should be sent");
+    assert!(
+        unpause_pos < first_tick_pos,
+        "SoundEvent::Unpause ({unpause_pos}) must precede first-tick Play ({first_tick_pos}): {unpause_events:?}"
     );
 
     // Gate 2 check (real install + real `sims_audio` Mixer): arm a real clip
@@ -6440,6 +6489,82 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
     assert!(
         blur_play_pos < active_false_pos,
         "focus-loss pause-refresh Play must precede Active(false): {blur_sent:?}"
+    );
+
+    // Focus regain while saved_paused == true (`0x4f7666 -> SetPaused(true) -> 0x4b1bda`):
+    // if refocus refreshes a newly visible Sim crossing a timed sound event, that
+    // Play must flush BEFORE `Input::Active(true)` so the still-inactive mixer
+    // drops it just as native 1.91 does.
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert!(live_feed.set_focused(true, &mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    }));
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    // Manually pause so `saved_paused = true`, blur, then arm the timed clip
+    // before refocusing so refocus refresh crosses the sound event.
+    live_game.toggle_pause();
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert!(live_feed.set_focused(false, &mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    }));
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    let mut regain_sent = Vec::new();
+    assert!(live_feed.set_focused(true, &mut live_game, |input| {
+        regain_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    }));
+    let regain_play_pos = regain_sent
+        .iter()
+        .position(|i| {
+            matches!(
+                i,
+                crate::sound::Input::Events(ev)
+                    if ev.iter().any(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+            )
+        })
+        .expect("focus-regain pause refresh must emit Play before Active(true)");
+    let active_true_pos = regain_sent
+        .iter()
+        .position(|i| matches!(i, crate::sound::Input::Active(true)))
+        .expect("focus-regain must emit Active(true)");
+    assert!(
+        regain_play_pos < active_true_pos,
+        "focus-regain pause-refresh Play must precede Active(true): {regain_sent:?}"
+    );
+    live_feed.update(&mut live_game, |input| {
+        mixer.input(input.clone());
+        control_mixer.input(input);
+    });
+    assert_eq!(
+        mixer.render(RATE as usize),
+        control_mixer.render(RATE as usize),
+        "regain-refresh sound emitted while inactive must be dropped before Active(true)"
     );
 }
 
@@ -6670,4 +6795,151 @@ fn refresh_crossing_dress_event_rebuilds_rendered_body_on_first_frame() {
     assert_eq!(first_frame.color, after_explicit_refresh.color);
     assert_eq!(first_frame.depth, after_explicit_refresh.depth);
     assert_eq!(first_frame.ids(), after_explicit_refresh.ids());
+}
+
+#[test]
+fn coop_focus_loss_while_remote_in_buy_mode_does_not_set_explicit_pause() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{ManifestDigest, MemoryMesh, SessionConfig, Transport};
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+    let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+    host.resize([800, 600]);
+    peer.resize([800, 600]);
+    assert_eq!(host.run(1), 1);
+    assert_eq!(peer.run(1), 1);
+
+    let mesh = MemoryMesh::new(19);
+    let host_tx = mesh.add_node("mem://host-focus");
+    let host_addr = host_tx.local_address().clone();
+    let peer_tx = mesh.add_node("mem://peer-focus");
+    let manifest = ManifestDigest([0x6B; 32]);
+    host.coop_start_host_with_transport(
+        CoopTransport::memory(host_tx),
+        manifest,
+        CoopStartOptions {
+            player_name: "Host".into(),
+            session_config: SessionConfig {
+                fingerprint_interval: 1,
+                ..SessionConfig::default()
+            },
+            ..CoopStartOptions::default()
+        },
+    )
+    .expect("host start");
+    peer.coop_start_join_with_transport(
+        CoopTransport::memory(peer_tx),
+        host_addr,
+        manifest,
+        "Peer",
+    )
+    .expect("peer join");
+
+    let pump = |host: &mut Game, peer: &mut Game, steps: usize| {
+        for _ in 0..steps {
+            let _ = mesh.step_n(4);
+            let _ = host.advance(10_000);
+            let _ = mesh.step_n(4);
+            let _ = peer.advance(10_000);
+        }
+    };
+    pump(&mut host, &mut peer, 40);
+    assert!(host.coop_active() && peer.coop_active());
+    assert_eq!(host.mode(), Mode::Live);
+    assert!(!host.paused());
+
+    let mut feed = crate::sound::Feed::default();
+    feed.update(&mut host, |_| {});
+
+    // Remote peer enters Buy Mode: shared lot pauses while host stays in Live
+    // Mode and `explicit_pause` remains false.
+    peer.set_mode(Mode::Buy);
+    pump(&mut host, &mut peer, 25);
+    assert_eq!(host.mode(), Mode::Live);
+    assert!(host.paused());
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+
+    // Host loses focus while remote peer holds Buy Mode pause: must NOT submit
+    // a shared `SetPaused(true)` or arm refocus to re-assert `true`.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "focus loss while a remote player holds Buy Mode pause must not set explicit_pause"
+    );
+
+    // Remote peer returns to Live Mode while host is still unfocused; lot resumes.
+    peer.set_mode(Mode::Live);
+    pump(&mut host, &mut peer, 25);
+    assert!(!host.paused());
+
+    // Host regains focus: lot must remain unpaused (not re-paused by stale blur state).
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(
+        !host.paused(),
+        "regaining focus after remote player exits Buy Mode must leave co-op lot unpaused"
+    );
+
+    // Normal unpaused co-op focus loss & regain still pauses and resumes cleanly.
+    feed.update(&mut host, |_| {});
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
+
+    // Rapid blur-then-refocus before the in-flight `SetPaused(true)` commits
+    // must still forward `SetPaused(false)` and settle unpaused.
+    feed.update(&mut host, |_| {});
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
 }
