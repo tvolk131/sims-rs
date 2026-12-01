@@ -3182,6 +3182,7 @@ fn boot_from_saved_lot(
     };
     Ok(Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: std::sync::Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -3658,6 +3659,7 @@ fn boot_from_base_house(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     Ok(Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: std::sync::Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),

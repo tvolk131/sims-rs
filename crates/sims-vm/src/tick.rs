@@ -1636,23 +1636,7 @@ impl Interpreter<'_> {
                         draining_removals: true,
                         ..*self
                     };
-                    let announced_before = remover.ui_effects.map(|e| e.borrow().len());
                     if let Err(fault) = remover.remove_now(world, id) {
-                        // A deletion that began (0x87) and faulted before the
-                        // object went is announced by the fallback below.
-                        if let (Some(sink), Some(before)) = (remover.ui_effects, announced_before) {
-                            let mut sink = sink.borrow_mut();
-                            let mut index = 0;
-                            sink.retain(|event| {
-                                index += 1;
-                                index <= before
-                                    || !matches!(
-                                        event,
-                                        UiEffectEvent::Removed { object }
-                                            if world.objects.contains_key(object)
-                                    )
-                            });
-                        }
                         update.errors.push(ScriptError {
                             tick: world.ticks,
                             object: id,

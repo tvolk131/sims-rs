@@ -172,70 +172,60 @@ fn a_deletion_that_the_pie_menu_names_closes_it() {
     assert_eq!(game.reached, Some(target));
 }
 
-/// A co-op command's deletion (a sale) is a 0x87 too: the batch reports
-/// it ([`sims_vm::coop::CoopBatchReport::command_removals`], whose sale is
-/// `integration::coop` in sims-vm), and every peer's interface takes it as
-/// one the step made, closing a pie menu that names the object.
+/// A deletion outside a lot update (an edit's: here a Buy Mode preview
+/// let go) is a 0x87 too: the lot keeps it (`Lot::take_removed`) and the
+/// next frame hands it to the interface, which closes a pie menu that
+/// names the object. A co-op batch's command deletions go the same way
+/// (`integration::coop` in sims-vm).
 #[test]
-fn a_coop_command_deletion_closes_the_pie_menu_that_names_it() {
-    use sims_net::{Command, PlayerMode, SessionConfig, SessionState, StampedCommand, TickBatch};
-
+fn a_deletion_by_an_edit_closes_the_pie_menu_that_names_it() {
     let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
     let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open pack");
     game.resize([800, 600]);
     let person = game.lot.world().selected().expect("selected starter Sim");
-    let object = game
+    game.set_mode(Mode::Buy);
+    let funds = sims_vm::available_funds(game.lot.world());
+    let guid = {
+        let catalog = game.hud.ensure_buy_catalog(&game.assets);
+        game.lot
+            .world()
+            .objects
+            .values()
+            .find(|o| {
+                o.person.is_none()
+                    && o.multipart.is_none()
+                    && catalog
+                        .get(o.guid)
+                        .is_some_and(|item| item.price <= 0 || item.price <= funds)
+            })
+            .map(|o| o.guid)
+            .expect("an affordable single-tile catalog object on the open-pack lot")
+    };
+    let cursor = game
         .lot
-        .world()
-        .objects
-        .iter()
-        .find(|(_, o)| o.person.is_none())
-        .map(|(&id, _)| id)
-        .expect("an object");
-    let mut session = SessionState::new("Host", None, SessionConfig::default());
-    game.lot.sync_initial_coop_session(&mut session);
-    game.lot
-        .attach_coop_context(sims_vm::CoopVmContext::new(session))
-        .expect("attach co-op");
-    let session = game.lot.coop().expect("co-op").session.clone();
-    let tick = session.current_tick.next();
-    let batch = TickBatch {
-        epoch: session.epoch,
-        tick,
-        commands: vec![StampedCommand {
-            tick,
-            sequence: 0,
-            issuer: session.host_id,
-            command: Command::SetMode {
-                mode: PlayerMode::Buy,
-            },
+        .buy_start(guid, 1, 0)
+        .expect("buy start")
+        .expect("a preview");
+    assert!(game.lot.take_removed().is_empty());
+    game.hud.menu = Some(Menu::new(
+        person,
+        cursor.held,
+        vec![menu::Entry {
+            menu: 0,
+            label: "Talk".into(),
+            action: None,
         }],
-        pacing_hint_ms: 0,
-        host_fingerprint: None,
-    };
-    let mut report = game.lot.apply_coop_tick_batch(&batch).expect("batch");
-    assert!(report.command_removals.is_empty());
-
-    let open = |game: &mut Game| {
-        game.hud.menu = Some(Menu::new(
-            person,
-            object,
-            vec![menu::Entry {
-                menu: 0,
-                label: "Talk".into(),
-                action: None,
-            }],
-            [400, 200],
-            &game.hud.art,
-            game.view.size,
-        ));
-    };
-    open(&mut game);
-    game.apply_coop_batch_side_effects(&report);
+        [400, 200],
+        &game.hud.art,
+        game.view.size,
+    ));
+    game.render();
     assert!(game.hud.menu.is_some());
-    report.command_removals = vec![object];
-    game.apply_coop_batch_side_effects(&report);
+    game.lot.buy_cancel(&cursor).expect("buy cancel");
+    assert!(!game.lot.world().objects.contains_key(&cursor.held));
+    game.render();
     assert!(game.hud.menu.is_none());
+    assert!(game.lot.take_removed().is_empty(), "the frame took them");
 }
 
 #[test]

@@ -1541,6 +1541,14 @@ impl Game {
         self.close_pip(id);
     }
 
+    /// Hands the interface each deletion made outside a lot update
+    /// (`Lot::take_removed`): an edit's, or a co-op command's.
+    pub(super) fn deliver_lot_removals(&mut self) {
+        for object in self.lot.take_removed() {
+            self.object_removed(object);
+        }
+    }
+
     /// Whether the menu the live mode's picker listed, open or not, has
     /// an entry whose caller or target is `id` (0x48e1b6..0x48e1c4). An
     /// entry of the fallback listing, which has no action, is the menu's

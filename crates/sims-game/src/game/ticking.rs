@@ -807,6 +807,8 @@ impl Game {
 
     /// Applies and queues a step's UI Effect highlight requests.
     pub(super) fn keep_ui_effects(&mut self, effects: Vec<UiEffectEvent>) {
+        // Deletions made before the update (an edit's) come first.
+        self.deliver_lot_removals();
         for effect in &effects {
             match *effect {
                 UiEffectEvent::Button { id, highlight } => {

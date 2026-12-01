@@ -322,6 +322,13 @@ pub struct PreloadedBoot<'a> {
 /// A booted house: its linked code, its catalog and its lot.
 pub struct Lot {
     pub(crate) program: Program,
+    /// Each object deleted outside a lot update, in deletion order: by an
+    /// edit (Buy and Build Mode, their undo and redo, leaving Buy Mode) or
+    /// by a co-op batch's commands and mode change. Each is a `0x87`
+    /// (`0x441009`) the interface hears of ([`Lot::take_removed`]); an
+    /// update's own are in [`Update::ui_effects`]. Neither saved nor
+    /// hashed.
+    pub(crate) removed: Vec<u16>,
     pub(crate) fast: crate::program::ProgramFast,
     pub(crate) catalog: Arc<Catalog>,
     /// The floor and wall catalogs the load renumbered the lot's patterns
@@ -1852,6 +1859,7 @@ impl Lot {
         let architecture_prices = crate::lifecycle::LotPrices::load(install, &surfaces);
         Ok(Self {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces,
@@ -2759,10 +2767,12 @@ impl Lot {
         let previous = self.mode();
         let clearing = previous != PanelMode::Live && mode != previous;
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -2872,6 +2882,7 @@ impl Lot {
                 .map_err(OrderError::Refused)?;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         if clearing {
             self.buy_undo.clear();
             self.buy_redo.clear();
@@ -3171,10 +3182,12 @@ impl Lot {
     pub fn buy_sell(&mut self, cursor: &BuyCursor) -> Result<bool, OrderError> {
         self.ready()?;
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3209,6 +3222,7 @@ impl Lot {
                 .buy_purge_detached(&mut world, &build_redo_detached, &keep)
                 .map_err(OrderError::Refused)?;
             self.world = world;
+            keep_removed(&mut self.removed, &ui_effects);
             self.buy_undo.push(sell_record);
             self.buy_redo.clear();
             self.build_redo.clear();
@@ -3216,6 +3230,7 @@ impl Lot {
             self.redo_order.clear();
         } else {
             self.world = world;
+            keep_removed(&mut self.removed, &ui_effects);
         }
         self.active_buy_cursor = None;
         Ok(true)
@@ -3456,10 +3471,12 @@ impl Lot {
             }));
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3488,6 +3505,7 @@ impl Lot {
             .map_err(OrderError::Refused)?;
         let id = purchase.object;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.buy_undo.push(purchase);
         self.buy_redo.clear();
         self.build_redo.clear();
@@ -3513,10 +3531,12 @@ impl Lot {
     /// so [`Lot::save`] never silently serializes a detached object.
     fn purge_buy_history(&mut self, dropped: &[crate::BuyPurchase], keep: &BTreeSet<u16>) {
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
@@ -3528,8 +3548,13 @@ impl Lot {
         for purchase in dropped {
             let mut next = self.world.clone();
             match interpreter.buy_purge_detached(&mut next, std::slice::from_ref(purchase), keep) {
-                Ok(()) => self.world = next,
+                Ok(()) => {
+                    self.world = next;
+                    keep_removed(&mut self.removed, &ui_effects);
+                }
                 Err(_) => {
+                    // A purge that failed deleted nothing.
+                    ui_effects.take();
                     if self
                         .world
                         .objects
@@ -3557,10 +3582,12 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3598,6 +3625,7 @@ impl Lot {
                     self.active_buy_cursor = None;
                 }
                 self.world = world;
+                keep_removed(&mut self.removed, &ui_effects);
                 Ok(true)
             }
             Ok(false) => {
@@ -3651,10 +3679,12 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3692,6 +3722,7 @@ impl Lot {
                     self.active_buy_cursor = None;
                 }
                 self.world = world;
+                keep_removed(&mut self.removed, &ui_effects);
                 Ok(true)
             }
             Ok(false) => {
@@ -3711,6 +3742,7 @@ impl Lot {
                         self.active_buy_cursor = None;
                     }
                     self.world = world;
+                    keep_removed(&mut self.removed, &ui_effects);
                 } else {
                     if let Some(snapped) = after_snap {
                         self.world = snapped;
@@ -3756,10 +3788,12 @@ impl Lot {
             return Ok(());
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3790,6 +3824,7 @@ impl Lot {
                 .map_err(OrderError::Refused)?;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         if cursor.is_existing() {
             self.buy_redo.clear();
             self.build_redo.clear();
@@ -3809,10 +3844,12 @@ impl Lot {
             return Ok(());
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             move_objects: self.move_objects,
@@ -3828,6 +3865,7 @@ impl Lot {
             .buy_cancel(&mut world, &live)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.active_buy_cursor = None;
         Ok(())
     }
@@ -3990,10 +4028,12 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
@@ -4032,6 +4072,7 @@ impl Lot {
             self.active_buy_cursor = None;
         }
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4048,10 +4089,12 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
@@ -4083,6 +4126,7 @@ impl Lot {
             .buy_purge_detached(&mut world, &build_redo_detached, &keep)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4102,10 +4146,12 @@ impl Lot {
             return Ok(false);
         }
         let sounds = RefCell::new(Vec::new());
+        let ui_effects = RefCell::new(Vec::new());
         let interpreter = Interpreter {
             floor_categories: Some(self.architecture_prices.floor_categories()),
             fast: Some(&self.fast),
             sounds: Some(&sounds),
+            ui_effects: Some(&ui_effects),
             view_rotation: self.view_rotation,
             view_centre: self.view_centre,
             nonzero_low_pointer_checks: (self.coop.is_none()
@@ -4137,6 +4183,7 @@ impl Lot {
             .buy_purge_detached(&mut world, &build_redo_detached, &keep)
             .map_err(OrderError::Refused)?;
         self.world = world;
+        keep_removed(&mut self.removed, &ui_effects);
         self.build_undo.push(entry);
         self.build_redo.clear();
         self.buy_redo.clear();
@@ -4172,9 +4219,11 @@ impl Lot {
                     return Ok(false);
                 }
                 let sounds = RefCell::new(Vec::new());
+                let ui_effects = RefCell::new(Vec::new());
                 let interpreter = Interpreter {
                     floor_categories: Some(self.architecture_prices.floor_categories()),
                     sounds: Some(&sounds),
+                    ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
                     nonzero_low_pointer_checks: (self.coop.is_none()
@@ -4210,6 +4259,7 @@ impl Lot {
                             self.active_buy_cursor = None;
                         }
                         self.world = world;
+                        keep_removed(&mut self.removed, &ui_effects);
                         self.build_redo.push(entry);
                         if let Some(pos) = self
                             .undo_order
@@ -4260,9 +4310,11 @@ impl Lot {
                     return Ok(false);
                 }
                 let sounds = RefCell::new(Vec::new());
+                let ui_effects = RefCell::new(Vec::new());
                 let interpreter = Interpreter {
                     floor_categories: Some(self.architecture_prices.floor_categories()),
                     sounds: Some(&sounds),
+                    ui_effects: Some(&ui_effects),
                     view_rotation: self.view_rotation,
                     view_centre: self.view_centre,
                     nonzero_low_pointer_checks: (self.coop.is_none()
@@ -4298,6 +4350,7 @@ impl Lot {
                             self.active_buy_cursor = None;
                         }
                         self.world = world;
+                        keep_removed(&mut self.removed, &ui_effects);
                         self.build_undo.push(entry);
                         if let Some(pos) = self
                             .redo_order
@@ -4440,6 +4493,12 @@ impl Lot {
     }
 
     /// The lot's state.
+    /// Takes each object deleted outside a lot update since the last
+    /// call, in deletion order ([`Lot::removed`]).
+    pub fn take_removed(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.removed)
+    }
+
     pub fn world(&self) -> &World {
         &self.world
     }
@@ -4732,6 +4791,21 @@ impl Lot {
     }
 }
 
+/// Keeps the deletions an edit's interpreter announced (`0x87`,
+/// [`crate::UiEffectEvent::Removed`]) once the edit commits
+/// ([`Lot::removed`]).
+fn keep_removed(removed: &mut Vec<u16>, effects: &RefCell<Vec<crate::UiEffectEvent>>) {
+    removed.extend(
+        effects
+            .take()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::UiEffectEvent::Removed { object } => Some(object),
+                _ => None,
+            }),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Answers, Finished, Frames, LoadReport, Lot, OrderError, StepError};
@@ -4789,6 +4863,7 @@ mod tests {
         let fast = crate::program::ProgramFast::build(&program, &catalog);
         Lot {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),

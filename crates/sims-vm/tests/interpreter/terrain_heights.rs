@@ -128,3 +128,23 @@ fn a_grass_edit_sends_no_0x85() {
     assert_eq!(fx.world.animators[&SIM].position, [F32::ZERO; 3]);
     assert_eq!(fx.sim().person.as_ref().unwrap().data[SPECIAL], 0);
 }
+
+/// The person's "on the lot" test is 0x422632's, against the lot's own
+/// size, not the arrays' 64 tiles: on a 20-tile lot, a pool byte under
+/// tile 19 (the lot's border) is not the person's pool.
+#[test]
+fn the_refresh_tests_the_lot_border_by_the_lot_size() {
+    const BORDER: [usize; 2] = [19, 4];
+    let mut fx = lot();
+    fx.world.arrays.get_mut(&POOL).unwrap().data[BORDER[0] * 64 + BORDER[1]] = 0;
+    fx.sim_mut().position = [BORDER[0] as i32 * 16 + 8, BORDER[1] as i32 * 16 + 8, 1];
+    pool_word(&mut fx.world, 1);
+    let prices = ToolPrices::default();
+    let raise = plan_terrain_edit(&fx.world, [10, 10], [10, 10], TerrainMode::Raise, &prices);
+    let vm = sims_vm::Interpreter::new(&fx.program, &fx.catalog, fx.stream);
+    vm.build_commit_terrain(&mut fx.world, &raise)
+        .unwrap()
+        .expect("the raise commits");
+    assert_eq!(fx.world.animators[&SIM].position, [UNSET; 3]);
+    assert_eq!(fx.sim().person.as_ref().unwrap().data[SPECIAL], 0);
+}

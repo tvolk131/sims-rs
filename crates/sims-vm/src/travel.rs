@@ -6260,6 +6260,7 @@ fn boot_destination_for_edit(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     Ok(Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -7567,6 +7568,7 @@ fn boot_destination_lot(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     let lot = Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),
@@ -8773,6 +8775,7 @@ fn reconcile_frozen_home_lot(
     let fast = crate::program::ProgramFast::build(&program, &catalog);
     let lot = Lot {
         program,
+        removed: Vec::new(),
         fast,
         catalog: Arc::new(catalog),
         architecture_prices: LotPrices::load(&install, &surfaces),

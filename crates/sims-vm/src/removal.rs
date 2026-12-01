@@ -543,8 +543,11 @@ impl Interpreter<'_> {
         if world.scheduler_cursor == id as i16 {
             world.scheduler_cursor = world.scheduler_cursor.wrapping_add(1);
         }
-        // The interface's part of 0x87 (0x4f665a) is the shell's.
-        self.emit_ui_effect(crate::UiEffectEvent::Removed { object: id });
+        // The interface's part of 0x87 (0x4f665a) is the shell's. It is
+        // told here, ahead of whatever the deletion's callbacks tell it,
+        // but only once the object has gone: a deletion that faults first
+        // tells it nothing.
+        let announce_at = self.ui_effects.map(|effects| effects.borrow().len());
         // Native `0x440fff` never refuses deletion when another person holds a
         // route context targeting `id`: `0x441096` (`drop_references` ->
         // `0x45e791`) resets any person using `id` or displaying its icon
@@ -607,6 +610,11 @@ impl Interpreter<'_> {
         // The object's destructor stops its sounds (0x4323c9).
         self.sound(SoundEvent::Stop { object: id as i16 });
         world.objects.remove(&id);
+        if let (Some(effects), Some(at)) = (self.ui_effects, announce_at) {
+            let mut effects = effects.borrow_mut();
+            let at = at.min(effects.len());
+            effects.insert(at, crate::UiEffectEvent::Removed { object: id });
+        }
         world.free_slot(id);
         world.indicator_queues.forget(id);
         world.forget_trip_tail_below(id, 0);
@@ -895,9 +903,10 @@ impl Interpreter<'_> {
         for &victim in &to_remove {
             let victim_i16 = victim as i16;
             // Each victim still here is a deletion the interface hears of,
-            // as from `delete_one` (0x87). The scheduler's cursor needs no
-            // move: the end of an update follows a whole pass, which leaves
-            // it at 0 (0x46d678).
+            // as from `delete_one` (0x87); a `delete_one` that faulted
+            // before the object went told it nothing. The scheduler's
+            // cursor needs no move: the end of an update follows a whole
+            // pass, which leaves it at 0 (0x46d678).
             if world.objects.contains_key(&victim) {
                 self.emit_ui_effect(crate::UiEffectEvent::Removed { object: victim });
             }

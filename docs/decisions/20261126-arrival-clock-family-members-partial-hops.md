@@ -19,7 +19,7 @@ The roadmap's travel follow-ups listed five items:
 
 Two of these were already closed by #464 (`20261125-group-arrival-trip-tokens-lot-shift.md`), though the roadmap's "Next" list still names them:
 - the group snap-back, and Magic Town 90–92, which never snapped back;
-- the lot shift, reached only from the `offset_world` developer cheat, which the port does not have; and 0x467436, which empties planner rectangles the port never keeps.
+- the lot shift, reached only from a developer cheat (index 6 of the table at 0x6c68d0), which the port does not have; and 0x467436, which empties planner rectangles the port never keeps.
 
 The date's companion is already made by the arrival marker's routine 19 from the leader's kind-1 token (#411, #443), not by the departure.
 

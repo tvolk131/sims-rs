@@ -465,10 +465,11 @@ pub struct CoopVmContext {
     /// ([`NonModalPrompts`]).
     pub non_modal_prompts: NonModalPrompts,
     /// Every object deleted since [`Lot::apply_coop_batch`] last took them,
-    /// in deletion order ([`CoopVmContext::remove_object`]). The batch keeps
-    /// the ones its commands deleted for
-    /// [`CoopBatchReport::command_removals`] and drops the rest, whose `0x87`
-    /// reaches the UI through [`Update::ui_effects`]. It is not hashed.
+    /// in deletion order ([`CoopVmContext::remove_object`]). The batch
+    /// moves the ones its commands and its mode change deleted to the
+    /// lot's [`Lot::take_removed`], before it steps, and drops the step's,
+    /// whose `0x87` reaches the UI through [`Update::ui_effects`]. It is not
+    /// hashed.
     pub(crate) removals: Vec<u16>,
 }
 
@@ -824,10 +825,6 @@ pub struct CoopBatchReport {
     /// Any player selections altered by scripts (including immediate at-once /
     /// cancel callbacks and end-of-update reselection) during this batch.
     pub script_selection_changes: Vec<(PlayerId, Option<u16>)>,
-    /// Each object this batch's commands deleted (a Buy Mode sale, say), in
-    /// batch order. Each is a `0x87` (`0x441009`) the UI handles as
-    /// [`crate::UiEffectEvent::Removed`], before `update`'s own.
-    pub command_removals: Vec<u16>,
     /// Deterministic VM world hash after this batch (pass to
     /// `LockstepNode::report_local_tick`).
     pub world_hash: [u8; 32],
@@ -1557,8 +1554,6 @@ impl Lot {
 
         let mut command_results = Vec::with_capacity(batch.commands.len());
         let mut script_changes: BTreeMap<PlayerId, Option<u16>> = BTreeMap::new();
-        let mut command_removals = Vec::new();
-
         ctx.removals.clear();
         for item in &batch.commands {
             let stamped = &item.stamped;
@@ -1569,7 +1564,9 @@ impl Lot {
                 &mut running_session,
                 &mut script_changes,
             );
-            command_removals.append(&mut ctx.removals);
+            // A command's deletions (a sale) are kept as it commits, so a
+            // step that fails later loses none of them.
+            self.removed.append(&mut ctx.removals);
             command_results.push((stamped.clone(), status));
         }
 
@@ -1588,6 +1585,8 @@ impl Lot {
             running_session = ctx.session.clone();
             ctx.pending_speed_sync = false;
         }
+        // So are a mode change's (leaving Buy Mode purges what was sold).
+        self.removed.append(&mut ctx.removals);
 
         let mut stepped = false;
         let mut update = None;
@@ -1771,7 +1770,6 @@ impl Lot {
             opened_special_panel,
             command_results,
             script_selection_changes,
-            command_removals,
             world_hash,
             state_fingerprint,
         })
@@ -4205,6 +4203,7 @@ mod tests {
         let fast = crate::program::ProgramFast::build(&program, &catalog);
         Lot {
             program,
+            removed: Vec::new(),
             fast,
             catalog,
             surfaces: sims_content::Surfaces::default(),
