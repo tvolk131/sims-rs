@@ -342,7 +342,12 @@ impl NeighborhoodShell {
         game.set_debug(self.debug);
         game.resize(self.size);
         let initial_days_played = game.lot().world().globals.get(28).copied().unwrap_or(0);
-        let next_music = sound::lot_music_mode(game.mode(), game.lot().lot_id());
+        let next_music = sound::lot_music_mode_for_lot(
+            game.mode(),
+            game.lot().lot_id(),
+            sound::lot_zoning_for_game(&game),
+        )
+        .unwrap_or(MusicMode::None);
         // The Credits screen lives over the map only.
         self.drop_credits_modal();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {

@@ -1549,13 +1549,15 @@ impl<S: crate::music::TrackSource> AmbienceMixer<S> {
     }
 
     /// Mixes environmental ambience into an interleaved stereo buffer using
-    /// saturating addition (matching [`crate::music::ModeMusicPlayer::mix_into_stereo`]).
+    /// saturating addition and Complete Collection 1.91's DirectSound logarithmic
+    /// dB curve ([`crate::levels::attenuation`] + [`crate::levels::gain`],
+    /// matching [`crate::player::Player`]'s `cFreshPlayer` ambient voices).
     pub fn mix_into_stereo(&mut self, dst: &mut [i16]) {
         if self.paused || dst.len() < 2 {
             return;
         }
-        let group_gain = ((i64::from(self.volume) * i64::from(self.master_volume)) >> 10)
-            .clamp(0, i64::from(crate::music::MAX_VOLUME));
+        let vol = i64::from(self.volume.clamp(0, crate::music::MAX_VOLUME));
+        let master = i64::from(self.master_volume.clamp(0, crate::music::MAX_VOLUME));
 
         for pair in dst.as_chunks_mut::<2>().0 {
             self.step_env_ramp();
@@ -1583,19 +1585,17 @@ impl<S: crate::music::TrackSource> AmbienceMixer<S> {
                 }
             }
 
-            if group_gain > 0 {
+            if vol > 0 && master > 0 {
                 let env_scale =
                     (self.env_gain_fp >> 16).clamp(0, i64::from(crate::music::MAX_VOLUME));
-                let combined = (group_gain * env_scale) >> 10;
-                if combined > 0 {
-                    let sl = ((i64::from(left) * combined) >> 10)
-                        .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                        as i16;
-                    let sr = ((i64::from(right) * combined) >> 10)
-                        .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                        as i16;
-                    pair[0] = pair[0].saturating_add(sl);
-                    pair[1] = pair[1].saturating_add(sr);
+                let eff_vol = (vol * env_scale) / 1024;
+                if eff_vol > 0 {
+                    let att = crate::levels::attenuation(eff_vol, master);
+                    let gain_fp = i64::from(crate::levels::gain(att));
+                    let sum_l = i64::from(pair[0]) + ((i64::from(left) * gain_fp) >> 16);
+                    let sum_r = i64::from(pair[1]) + ((i64::from(right) * gain_fp) >> 16);
+                    pair[0] = sum_l.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+                    pair[1] = sum_r.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
                 }
             }
         }

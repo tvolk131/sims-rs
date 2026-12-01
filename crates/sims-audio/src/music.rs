@@ -24,6 +24,7 @@
 
 use crate::decode::Kind;
 use crate::files::{SoundFiles, Source, key};
+use crate::levels;
 use crate::player::{RATE, VOLUME_STEPS};
 use crate::{Error, Pcm, Result, wav, xa};
 use std::collections::BTreeMap;
@@ -926,14 +927,22 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
     }
 
     /// Mixes streaming mode music into an interleaved stereo buffer using
-    /// saturating addition (so callers can overlay directly onto `Player` output).
+    /// saturating addition (so callers can overlay directly onto `Player` output),
+    /// scaling volume through Complete Collection 1.91's DirectSound logarithmic
+    /// dB curve ([`levels::attenuation`] + [`levels::gain`],
+    /// `0x57f759` / `0x5f9731..0x5f9755`).
     pub fn mix_into_stereo(&mut self, dst: &mut [i16]) {
         if self.paused || dst.len() < 2 {
             return;
         }
-        // Combined music + master gain (`0..=1024`).
-        let group_gain = ((i64::from(self.volume) * i64::from(self.master_volume)) >> 10)
-            .clamp(0, i64::from(MAX_VOLUME));
+        // Combined music + master gain in 16.16 fixed point via 1.91's
+        // DirectSound dB curve (exact 0 when either volume is 0; 65536 at 1024/1024).
+        let gain_fp = if self.volume <= 0 || self.master_volume <= 0 {
+            0i64
+        } else {
+            let att = levels::attenuation(i64::from(self.volume), i64::from(self.master_volume));
+            i64::from(levels::gain(att))
+        };
 
         for pair in dst.as_chunks_mut::<2>().0 {
             let mut left = 0i32;
@@ -963,15 +972,11 @@ impl<S: TrackSource> ModeMusicPlayer<S> {
                 }
             }
 
-            if group_gain > 0 {
-                let sl = ((i64::from(left) * group_gain) >> 10)
-                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                    as i16;
-                let sr = ((i64::from(right) * group_gain) >> 10)
-                    .clamp(i64::from(i16::MIN), i64::from(i16::MAX))
-                    as i16;
-                pair[0] = pair[0].saturating_add(sl);
-                pair[1] = pair[1].saturating_add(sr);
+            if gain_fp > 0 {
+                let sum_l = i64::from(pair[0]) + ((i64::from(left) * gain_fp) >> 16);
+                let sum_r = i64::from(pair[1]) + ((i64::from(right) * gain_fp) >> 16);
+                pair[0] = sum_l.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
+                pair[1] = sum_r.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
             }
         }
     }

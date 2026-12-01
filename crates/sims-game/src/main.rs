@@ -1312,7 +1312,7 @@ impl App {
             let was_lot = self.last_screen == ScreenKind::Lot;
             self.last_screen = screen_now;
             self.last_lot_generation = lot_gen;
-            if was_lot && screen_now == ScreenKind::Lot {
+            if was_lot {
                 self.send_sound(sound::Input::Events(vec![sims_audio::SoundEvent::StopAll]));
             }
             self.sound_feed.reset_for_lot();
@@ -1326,6 +1326,7 @@ impl App {
         if let Session::Shell(shell) = &mut self.session {
             let inputs = shell.take_audio_inputs();
             for input in inputs {
+                self.sound_feed.observe_shell_input(&input);
                 self.send_sound(input);
             }
         }
