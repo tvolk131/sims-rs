@@ -194,7 +194,7 @@ impl ArchivePool {
     /// Streams chunk headers of a FAR member IFF directly through the cached
     /// open descriptor, extracting only chunks whose tags are in `tags`.
     ///
-    /// Small members up to 256 KiB are read in a single `pread` into `scratch`
+    /// Members up to 1 MiB are read in a single `pread` into `scratch`
     /// (avoiding per-chunk syscall overhead and per-file heap allocations);
     /// larger members stream headers via [`sims_formats::iff::Iff::scan_types_from_reader`]
     /// so megabytes of `SPR2` payloads are never copied while preserving exact
@@ -207,7 +207,7 @@ impl ArchivePool {
         tags: &[[u8; 4]],
         scratch: &mut Vec<u8>,
     ) -> Result<sims_formats::iff::ScannedIff> {
-        const SINGLE_READ_THRESHOLD: u64 = 256 * 1024;
+        const SINGLE_READ_THRESHOLD: u64 = 1024 * 1024;
         let archive = self.get_or_open(path)?;
         let len = archive.file_len;
         let invalid = |message: String| {

@@ -623,12 +623,11 @@ impl Iff {
         })
     }
     /// Streaming header-only IFF scanner over a random-access byte source
-    /// (`read_at(offset, buf)`). Walks every physical chunk header via an
-    /// adaptive 4 KiB stack sliding window (dropping to direct 12-byte header
-    /// reads across runs of large chunks such as `SPR2` so non-target pixel
-    /// payloads are never copied), and reads only `rsmp` (if present) plus the
-    /// resolved payloads of `tags`, preserving exact [`Iff::parse`] validation,
-    /// resource ordering, and diagnostics on every byte sequence.
+    /// (`read_at(offset, buf)`). Walks every physical chunk header via a 4 KiB
+    /// stack sliding window, skips megabytes of non-target payloads (such as
+    /// `SPR2`), and reads only `rsmp` (if present) plus the resolved payloads
+    /// of `tags`, preserving exact [`Iff::parse`] validation, resource
+    /// ordering, and diagnostics on every byte sequence.
     pub fn scan_types_from_reader<E, F>(
         file_len: usize,
         read_at: F,
@@ -704,7 +703,6 @@ impl Iff {
         let mut stubs = Vec::new();
         let mut pos = FILE_HEADER_SIZE;
         let mut head = [0u8; 12];
-        let mut prev_large = false;
         while pos < file_len {
             let remaining = file_len - pos;
             if remaining < 4 {
@@ -721,11 +719,10 @@ impl Iff {
             }
             let head_len = remaining.min(12);
             reader
-                .read_exact(pos, &mut head[..head_len], !prev_large)
+                .read_exact(pos, &mut head[..head_len], true)
                 .map_err(ScanError::Io)?;
             let tag: [u8; 4] = head[0..4].try_into().unwrap();
             let length = u32::from_be_bytes(head[4..8].try_into().unwrap()) as usize;
-            prev_large = length >= WINDOW;
             if length < CHUNK_HEADER_SIZE {
                 return Err(ScanError::Format(crate::Error::new(
                     pos + 8,
@@ -1162,16 +1159,16 @@ mod tests {
     #[test]
     fn scan_types_from_reader_skips_large_spr2_payloads_and_matches_full_parse() {
         let mut chunks = Vec::new();
-        // Put 20 large SPR2 chunks in the middle so the adaptive window drops
-        // to 12-byte header reads across the large run instead of reading 4 KiB
-        // per SPR2 chunk.
+        // Put 20 large SPR2 chunks in the middle so the 4 KiB sliding window
+        // skips the bulk of non-target payloads while still walking every
+        // physical chunk header identically to `Iff::parse`.
         for i in 0..20u16 {
             chunks.push(ChunkData {
                 tag: *b"SPR2",
                 id: 100 + i,
                 flags: 0,
                 label: format!("spr-{i}"),
-                data: vec![i as u8; 8_192],
+                data: vec![i as u8; 16_384],
             });
         }
         chunks.push(ChunkData {
@@ -1240,8 +1237,9 @@ mod tests {
 
         assert!(scanned.map_error().is_none());
         assert!(
-            bytes_read < 16_384,
-            "adaptive window must read 12-byte headers across large SPR2 run, not 4 KiB each: read {bytes_read} bytes"
+            bytes_read < bytes.len() / 3,
+            "streaming header walk must skip non-target SPR2 payloads: read {bytes_read} of {} bytes",
+            bytes.len()
         );
         let objds = scanned.resource_order(b"OBJD").unwrap();
         let full_objds = full.resource_order(b"OBJD").unwrap();

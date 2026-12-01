@@ -64,7 +64,7 @@ fn scan_loose_iff(
     location: &str,
     scratch: &mut Vec<u8>,
 ) -> Result<ScannedIff> {
-    const SINGLE_READ_THRESHOLD: u64 = 256 * 1024;
+    const SINGLE_READ_THRESHOLD: u64 = 1024 * 1024;
     let io = |e| Error::io(&resource.path, e);
     let invalid = |message: String| {
         Error::io(
