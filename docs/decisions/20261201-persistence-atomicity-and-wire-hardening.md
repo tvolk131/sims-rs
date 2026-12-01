@@ -248,9 +248,11 @@ moved value and says to find out why first: a change to this file's
 fixture is re-pinned as is, and a change to what a type serializes needs a
 version bump with a migration.
 
-The world uses this file's own person and object builders, not a fixture
-shared with other tests, so editing another test's fixture cannot move
-these hashes. The round-trip test uses the same populated envelope (one
+The world uses this file's own person and object builders, not the
+world fixture shared with other tests. The session (`two_player_session`)
+and the peer lot (`synthetic_coop_lot`) are still the shared co-op test
+helpers, so editing those (a player's name, say) moves the snapshot and
+envelope digests without a wire change. The round-trip test uses the same populated envelope (one
 stamped command, one stamped focus acquire) as the hash test.
 
 A second test round-trips each payload byte for byte:
@@ -290,6 +292,21 @@ so the baseline was not rebuilt at #614's parent.
    the store has no fault injection between writes. The code path is one
    `begin_write` and one `commit` in `commit_lots_neighborhood_and_characters`.
 
+5. The store test checks outcomes, not the payload: it resubmits the
+   unchanged neighborhood, so a commit that bumped the revision but
+   dropped the supplied neighborhood bytes would also pass.
+6. The late-thumbnail fence is tested at the store API. No shell-level
+   test runs save, then bulldoze, then capture, so a revert of
+   `capture_active_lot_thumbnail` to the instance-only writer would not
+   fail a test.
+7. The capture fences on the instance ID the session held before the
+   save. A save that rolls the revision over (`u64::MAX`) gets a new
+   instance ID that the session does not copy, so that one capture is
+   refused with `InstanceMismatch`. This bookkeeping predates this entry
+   and needs 2^64 commits to reach.
+8. The golden digests depend on the shared co-op session and lot helpers
+   (section 5).
+
 ## 8. Review
 
 Two cross-model review rounds.
@@ -302,3 +319,7 @@ Two cross-model review rounds.
   character-file check and the single-transaction residual (section 2,
   residual 4), and the golden suite's own fixture, drift message and
   shared envelope (section 5).
+- **Round 2** found no P0 or P1. Its two P2 and two P3 findings are
+  residuals 4 to 8: test strength (two transactions, payload,
+  shell-level fence), the revision-rollover instance ID, and the golden
+  suite's shared co-op helpers.
