@@ -676,6 +676,11 @@ enum FocusPauseGoal {
 /// overrides via `explicit_pause_gen`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusRollbackRecovery {
+    /// Local client had a pending `AcquireFocusPause(seq)` before failover and
+    /// is syncing a takeover snapshot: retry only if the winning host did NOT
+    /// already apply `seq` (`last_snapshot_stamped_seq < seq`), honoring any
+    /// later manual resume that already overrode `seq` on the new host.
+    ReacquireIfSeqNotApplied(CommandSeq),
     /// Local client owned committed focus pause generation `gen` before
     /// failover: re-acquire only if the restored snapshot rolled back before
     /// `gen` (`session.time.explicit_pause_gen < gen`).
@@ -761,24 +766,36 @@ impl ActiveCoop {
         if self.focus_goal != FocusPauseGoal::Idle {
             self.focus_rollback_recovery = None;
         } else if let Some(last) = self.pending_local_pauses.back() {
-            self.focus_rollback_recovery = None;
             match last.kind {
                 LocalPauseKind::FocusRelease(_) => {
+                    self.focus_rollback_recovery = None;
                     self.focus_goal = FocusPauseGoal::WantRelease;
                 }
                 LocalPauseKind::FocusAcquire => {
-                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                    if self.node.is_syncing()
+                        && let Some(seq) = last.seq
+                    {
+                        self.focus_rollback_recovery =
+                            Some(FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq));
+                    } else {
+                        self.focus_rollback_recovery = None;
+                        self.focus_goal = FocusPauseGoal::WantAcquire;
+                    }
                 }
-                _ => {}
+                _ => {
+                    self.focus_rollback_recovery = None;
+                }
             }
         } else if self.node.is_syncing() {
-            self.focus_rollback_recovery = if let Some(cur_gen) = owned_gen {
-                Some(FocusRollbackRecovery::ReacquireIfRolledBackBefore(cur_gen))
-            } else if self.window_focused {
-                Some(FocusRollbackRecovery::ReleaseIfOwned)
-            } else {
-                None
-            };
+            if self.focus_rollback_recovery.is_none() {
+                self.focus_rollback_recovery = if let Some(cur_gen) = owned_gen {
+                    Some(FocusRollbackRecovery::ReacquireIfRolledBackBefore(cur_gen))
+                } else if self.window_focused {
+                    Some(FocusRollbackRecovery::ReleaseIfOwned)
+                } else {
+                    None
+                };
+            }
         } else {
             self.focus_rollback_recovery = None;
         }
@@ -803,6 +820,11 @@ impl ActiveCoop {
             && self.focus_goal == FocusPauseGoal::Idle
         {
             match recovery {
+                FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq) => {
+                    if cutoff_seq.is_none_or(|applied| applied < seq) {
+                        self.focus_goal = FocusPauseGoal::WantAcquire;
+                    }
+                }
                 FocusRollbackRecovery::ReacquireIfRolledBackBefore(prev_gen) => {
                     if self.node.session().time.explicit_pause_gen < prev_gen {
                         self.focus_goal = FocusPauseGoal::WantAcquire;

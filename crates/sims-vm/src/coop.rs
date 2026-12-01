@@ -4316,6 +4316,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let applied1 = s.apply_batch(&batch1).expect("apply batch 1");
@@ -4380,6 +4381,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -4395,6 +4397,7 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -4444,6 +4447,7 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(3),
@@ -4518,6 +4522,7 @@ mod tests {
             tick: Tick(4),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(4),
                 sequence: 0,
@@ -4591,6 +4596,7 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -4732,6 +4738,7 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -4850,6 +4857,7 @@ mod tests {
             tick: Tick(tick),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: commands
                 .into_iter()
                 .enumerate()
@@ -4997,6 +5005,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(1),
@@ -5195,6 +5204,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -5208,6 +5218,7 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -5241,6 +5252,7 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(3),
                 sequence: 0,
@@ -5325,6 +5337,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(1),
                 sequence: 0,
@@ -5352,6 +5365,7 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a2 = session.apply_batch(&b2).unwrap();
@@ -5397,6 +5411,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let bad_applied = tampered_session.apply_batch(&bad_batch).unwrap();
@@ -5415,6 +5430,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1 = session.apply_batch(&b1).unwrap();
@@ -5458,6 +5474,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![StampedCommand {
                 tick: Tick(1),
                 sequence: 0,
@@ -5578,6 +5595,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(1),
@@ -5747,6 +5765,7 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a1_h = host_session.apply_batch(&b1).unwrap();
@@ -5775,6 +5794,7 @@ mod tests {
             tick: Tick(2),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(2),
@@ -5844,6 +5864,7 @@ mod tests {
             tick: Tick(3),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: vec![
                 StampedCommand {
                     tick: Tick(3),
@@ -5899,6 +5920,7 @@ mod tests {
             tick: Tick(4),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let a4_h = host_session.apply_batch(&b4).unwrap();

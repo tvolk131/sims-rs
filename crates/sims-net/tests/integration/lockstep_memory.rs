@@ -539,6 +539,7 @@ fn per_player_selection_and_camera_rotation_policies() {
         tick: Tick(1),
         pacing_hint_ms: 42,
         host_fingerprint: None,
+        stamped_command_seqs: std::collections::BTreeMap::new(),
         commands: vec![
             sims_net::StampedCommand {
                 tick: Tick(1),

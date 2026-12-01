@@ -8959,4 +8959,133 @@ fn coop_focus_pause_r9_failover_rollback_applied_release_acquire_and_manual_over
             "takeover snapshot at gen >= G must honor P2's manual unpause instead of re-acquiring"
         );
     }
+
+    // 4. Lagging guest with PENDING `AcquireFocusPause` already applied and
+    //    manually resumed on the winning host: P3 blurs and sends Acquire, P1
+    //    and P2 apply Acquire (gen 1) AND P2's manual resume (gen 2) while P3
+    //    still has Acquire pending. P2 preserves `applied_peer_seqs[P3]` across
+    //    promotion so its takeover snapshot carries P3's seq cutoff; P3 sees
+    //    its Acquire was already applied and keeps both survivors unpaused at
+    //    gen 2.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(94, 0x94);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and sends AcquireFocusPause onto the wire, then lags
+        // without polling any subsequent batches from P1.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 submit acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 and P2 apply P3's Acquire (gen 1).
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 apply acquire");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 apply acquire");
+            if p2.paused() {
+                break;
+            }
+        }
+        assert!(p1.paused() && p2.paused() && !p3.paused());
+
+        // P2 manually resumes (gen 2); P1 and P2 apply it while P3 still lags
+        // with its AcquireFocusPause pending.
+        p2.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p2 manual resume");
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 apply resume");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 apply resume");
+            if !p2.paused() {
+                break;
+            }
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        assert!(p3.coop.has_pending_local_pause());
+        let manual_resume_gen = p2
+            .coop
+            .session()
+            .expect("p2 session")
+            .time
+            .explicit_pause_gen;
+
+        // P1 leaves; P2 promotes carrying P3's applied seq and streams a
+        // takeover snapshot to lagging P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            p3.coop.snapshot_restore_count() > before_restores,
+            "lagging P3 must install P2's takeover snapshot"
+        );
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "lagging P3 must not re-acquire over P2's manual resume when snapshot already applied P3's seq"
+        );
+        assert_eq!(
+            p2.coop
+                .session()
+                .expect("p2 session")
+                .time
+                .explicit_pause_gen,
+            manual_resume_gen,
+            "pause generation must stay at P2's manual resume instead of advancing to a duplicate acquire"
+        );
+    }
+
+    // 5. Pending `AcquireFocusPause` NOT applied on winning host before
+    //    failover: P3 blurs and sends Acquire, P1 leaves before P2 applies it
+    //    (P2's takeover snapshot cutoff < P3's seq) -> P3 retries Acquire and
+    //    pauses both survivors.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(95, 0x95);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Advance P1 and P2 by 1 tick so P3 lags and will need a takeover
+        // snapshot from P2, then have P3 blur without P1 stamping it.
+        let _ = p1.coop_pump(true, true).expect("p1 ahead tick");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 ahead tick");
+
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 submit acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(p3.coop.snapshot_restore_count() > before_restores);
+        assert!(
+            p2.paused() && p3.paused(),
+            "unapplied pending Acquire must retry after takeover snapshot when cutoff < seq"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
 }

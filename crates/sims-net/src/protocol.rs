@@ -7,6 +7,7 @@ use crate::error::ProtocolError;
 use crate::session::SessionState;
 use crate::snapshot::{SnapshotChunk, SnapshotHeader};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Wire protocol version negotiated during `Hello` / `Welcome`.
@@ -699,6 +700,10 @@ pub struct TickBatch {
     /// Optional host state fingerprint from a previously executed tick
     /// (`fp_tick < tick`) for peer-side drift detection.
     pub host_fingerprint: Option<(Tick, StateFingerprint)>,
+    /// Per-peer highest [`CommandSeq`] stamped into `commands` for this tick
+    /// so every peer (including future failover hosts) tracks applied peer
+    /// submission sequences identically across host promotion and snapshots.
+    pub stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
 }
 
 /// Summary of a connected participant shared during join and host failover.
