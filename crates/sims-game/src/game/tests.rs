@@ -9686,4 +9686,188 @@ fn coop_focus_pause_r12_locked_manual_unpause_same_tick_takeover_and_teardown() 
             "ending co-op while manually paused must preserve the manual pause offline"
         );
     }
+
+    // 4. Failover while a focused guest has a pending `ManualUnpause` queued
+    //    behind its `FocusRelease(G)` (so `pending_local_pauses.back()` is
+    //    `ManualUnpause`): the departed host discards both commands, yet the
+    //    focused guest must still release `G` after promotion/takeover.
+    {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(124);
+        let p1_tx = mesh.add_node("mem://r12-failover-mu-p1");
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node("mem://r12-failover-mu-p2");
+        let p3_tx = mesh.add_node("mem://r12-failover-mu-p3");
+        let manifest = ManifestDigest([0xC4; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "P1".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "P2",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "P3")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and acquires focus pause G across all three players.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 refocuses, flushes `ReleaseFocusPause(G)` onto the wire, then ALSO
+        // submits `ManualUnpause` so `pending_local_pauses.back()` is
+        // `ManualUnpause` before P1 departs (neither command is stamped!).
+        assert!(!p3_feed.set_focused(true, &mut p3, |_| {}));
+        p3.coop.flush_staged_focus_pause().expect("p3 send release");
+        p3.coop
+            .submit_command(Command::SetPaused { paused: false })
+            .expect("p3 send manual unpause");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 leaves; P2 promotes while still holding P3's focus pause G.
+        p1.leave_coop();
+        for _ in 0..35 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            !p2.paused() && !p3.paused(),
+            "pending ManualUnpause behind FocusRelease must not hide focus release across failover"
+        );
+    }
+
+    // 5. Teardown while another player is in Buy mode:
+    //    (a) local Live guest holding an automatic focus pause while host is
+    //        in Buy mode detaches back to Live and unpaused;
+    //    (b) local Live guest with no explicit pause while host is in Buy mode
+    //        detaches back to Live and unpaused;
+    //    (c) local Live guest while host is in Buy mode AND manually paused
+    //        detaches back to Live while preserving the manual pause.
+    for (seed, tag, auto_focus, manual_pause) in [
+        (125u64, 0xC5u8, true, false),
+        (126, 0xC6, false, false),
+        (127, 0xC7, false, true),
+    ] {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let host_tx = mesh.add_node(format!("mem://r12-buy-{tag}-host"));
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node(format!("mem://r12-buy-{tag}-peer"));
+        let manifest = ManifestDigest([tag; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        if auto_focus {
+            assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+            pump(&mut host, &mut peer, 10);
+            assert!(peer.paused());
+        }
+        if manual_pause {
+            host.coop
+                .submit_command(Command::SetPaused { paused: true })
+                .expect("host manual pause");
+            pump(&mut host, &mut peer, 8);
+            assert!(peer.paused());
+        }
+
+        // Host enters Buy mode while peer stays in Live mode; peer's VM lot
+        // mirrors `effective_mode == Buy` (`PanelMode::Buy`) and is paused.
+        host.set_mode(sims_ui::command::Mode::Buy);
+        pump(&mut host, &mut peer, 10);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Buy);
+        assert!(peer.paused());
+
+        // End co-op on peer: local Live peer must return to `PanelMode::Live`,
+        // clearing automatic focus / remote-Buy pauses while preserving manual.
+        peer.leave_coop();
+        assert!(!peer.coop_active());
+        assert_eq!(
+            peer.lot.mode(),
+            sims_vm::PanelMode::Live,
+            "local Live peer must restore VM PanelMode::Live on teardown when remote was in Buy"
+        );
+        if auto_focus {
+            let _ = peer_feed.set_focused(true, &mut peer, |_| {});
+        }
+        assert_eq!(
+            peer.paused(),
+            manual_pause,
+            "teardown with remote Buy must clear auto/remote-Buy pause and preserve manual pause (auto={auto_focus}, manual={manual_pause})"
+        );
+    }
 }

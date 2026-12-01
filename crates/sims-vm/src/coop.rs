@@ -6426,6 +6426,8 @@ mod tests {
             tick: Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let applied_a = session_a.apply_batch(&batch).unwrap();

@@ -14647,6 +14647,8 @@ mod tests {
             tick: sims_net::Tick(1),
             pacing_hint_ms: 0,
             host_fingerprint: None,
+            stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
             commands: Vec::new(),
         };
         let host_applied = host_session.apply_batch(&batch).unwrap();

@@ -796,10 +796,36 @@ impl ActiveCoop {
         if self.focus_goal != FocusPauseGoal::Idle {
             self.focus_rollback_recovery = None;
         } else if let Some(last) = self.pending_local_pauses.back() {
+            let peer_speed_locked =
+                self.node.role() == PlayerRole::Peer && self.node.session().time.host_speed_lock;
             match last.kind {
                 LocalPauseKind::FocusRelease(_) => {
                     self.focus_rollback_recovery = None;
                     self.focus_goal = FocusPauseGoal::WantRelease;
+                }
+                LocalPauseKind::ManualUnpause if self.window_focused => {
+                    // A pending manual unpause discarded by the departed host
+                    // must not hide a focused client's release of its own focus
+                    // pause across failover (whether syncing a snapshot or
+                    // resuming/promoting directly).
+                    if self.node.is_syncing() {
+                        self.focus_rollback_recovery = Some(FocusRollbackRecovery::ReleaseIfOwned);
+                    } else if owned_gen.is_some() {
+                        self.focus_rollback_recovery = None;
+                        self.focus_goal = FocusPauseGoal::WantRelease;
+                    } else {
+                        self.focus_rollback_recovery = None;
+                    }
+                }
+                LocalPauseKind::ManualPause if self.window_focused && peer_speed_locked => {
+                    if self.node.is_syncing() {
+                        self.focus_rollback_recovery = Some(FocusRollbackRecovery::ReleaseIfOwned);
+                    } else if owned_gen.is_some() {
+                        self.focus_rollback_recovery = None;
+                        self.focus_goal = FocusPauseGoal::WantRelease;
+                    } else {
+                        self.focus_rollback_recovery = None;
+                    }
                 }
                 LocalPauseKind::FocusAcquire => {
                     if self.node.is_syncing()
@@ -2409,7 +2435,8 @@ impl CoopController {
 
     fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
-        let mut clear_auto_focus_pause = false;
+        let mut restore_live_mode = false;
+        let mut clear_coop_pause = false;
         match prev {
             CoopPhase::Starting(mut pending) => {
                 if blocking {
@@ -2419,8 +2446,19 @@ impl CoopController {
                 }
             }
             CoopPhase::Active(mut active) => {
-                let t = &active.node.session().time;
-                clear_auto_focus_pause = t.explicit_pause && t.explicit_pause_is_focus;
+                let session = active.node.session();
+                let t = &session.time;
+                let local_is_live = active
+                    .node
+                    .local_player_id()
+                    .and_then(|id| session.players.get(&id))
+                    .is_some_and(|p| p.mode == PlayerMode::Live);
+                restore_live_mode = local_is_live && lot.mode() != sims_vm::PanelMode::Live;
+                // Clear automatic co-op focus pauses (and remote Buy/Build
+                // pauses when the local player is in Live Mode) on detach while
+                // preserving any manual explicit pause (`explicit_pause && !explicit_pause_is_focus`).
+                clear_coop_pause = (t.explicit_pause && t.explicit_pause_is_focus)
+                    || (restore_live_mode && !t.explicit_pause);
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
                     active.transport.shutdown();
@@ -2431,7 +2469,10 @@ impl CoopController {
             CoopPhase::Idle | CoopPhase::Failed(_) => {}
         }
         let _ = lot.detach_coop();
-        if clear_auto_focus_pause && lot.mode() == sims_vm::PanelMode::Live {
+        if restore_live_mode {
+            let _ = lot.set_mode(sims_vm::PanelMode::Live);
+        }
+        if clear_coop_pause {
             let _ = lot.unpause();
         }
     }
