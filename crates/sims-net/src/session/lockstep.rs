@@ -196,6 +196,7 @@ struct PendingSnapshotInstall {
     at_tick: Tick,
     session: SessionState,
     stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
     total_chunks: u32,
 }
 
@@ -245,6 +246,10 @@ pub struct LockstepNode {
     /// (maintained identically on hosts and peers from `TickBatch::stamped_command_seqs`
     /// and `SnapshotEnvelope::stamped_command_seqs`, preserved across host promotion).
     applied_peer_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest `CommandSeq` of any `Command::AcquireFocusPause` applied
+    /// in a batch at `<= session.current_tick` (maintained identically on hosts
+    /// and peers, preserved across host promotion).
+    applied_peer_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
     host_system_commands: VecDeque<Command>,
     pending_snapshots: BTreeMap<SnapshotId, PendingSnapshotRequest>,
     active_snapshot_txs: BTreeMap<SnapshotId, ActiveSnapshotTx>,
@@ -261,6 +266,9 @@ pub struct LockstepNode {
     /// This peer's highest `CommandSeq` stamped at `<= at_tick` in the most
     /// recently confirmed snapshot (`confirm_snapshot_applied`).
     last_snapshot_stamped_seq: Option<CommandSeq>,
+    /// This peer's highest `Command::AcquireFocusPause` `CommandSeq` stamped at
+    /// `<= at_tick` in the most recently confirmed snapshot.
+    last_snapshot_stamped_focus_acquire_seq: Option<CommandSeq>,
     awaiting_snapshot_id: Option<SnapshotId>,
     resync_requested: bool,
     snapshot_retry_count: u8,
@@ -310,6 +318,7 @@ impl LockstepNode {
             host_pending_commands: VecDeque::new(),
             host_peer_queued_counts: BTreeMap::new(),
             applied_peer_seqs: BTreeMap::new(),
+            applied_peer_focus_acquire_seqs: BTreeMap::new(),
             host_system_commands: VecDeque::new(),
             pending_snapshots: BTreeMap::new(),
             active_snapshot_txs: BTreeMap::new(),
@@ -322,6 +331,7 @@ impl LockstepNode {
             active_snapshot_rx: None,
             pending_snapshot_install: None,
             last_snapshot_stamped_seq: None,
+            last_snapshot_stamped_focus_acquire_seq: None,
             awaiting_snapshot_id: None,
             resync_requested: false,
             snapshot_retry_count: 0,
@@ -363,6 +373,7 @@ impl LockstepNode {
             host_pending_commands: VecDeque::new(),
             host_peer_queued_counts: BTreeMap::new(),
             applied_peer_seqs: BTreeMap::new(),
+            applied_peer_focus_acquire_seqs: BTreeMap::new(),
             host_system_commands: VecDeque::new(),
             pending_snapshots: BTreeMap::new(),
             active_snapshot_txs: BTreeMap::new(),
@@ -375,6 +386,7 @@ impl LockstepNode {
             active_snapshot_rx: None,
             pending_snapshot_install: None,
             last_snapshot_stamped_seq: None,
+            last_snapshot_stamped_focus_acquire_seq: None,
             awaiting_snapshot_id: None,
             resync_requested: false,
             snapshot_retry_count: 0,
@@ -574,9 +586,13 @@ impl LockstepNode {
         self.session = pending.session;
         self.session.current_tick = at_tick;
         self.applied_peer_seqs = pending.stamped_command_seqs;
+        self.applied_peer_focus_acquire_seqs = pending.stamped_focus_acquire_seqs;
         self.last_snapshot_stamped_seq = self
             .local_player_id
             .and_then(|id| self.applied_peer_seqs.get(&id).copied());
+        self.last_snapshot_stamped_focus_acquire_seq = self
+            .local_player_id
+            .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied());
         // Drop buffered batches at or before `at_tick`; keep strictly newer batches.
         self.pending_batches.retain(|&t, _| t > at_tick);
         self.local_fingerprints.clear();
@@ -603,6 +619,20 @@ impl LockstepNode {
     /// batch at `<= at_tick` in the most recently confirmed snapshot, if any.
     pub fn last_snapshot_stamped_seq(&self) -> Option<CommandSeq> {
         self.last_snapshot_stamped_seq
+    }
+
+    /// Peer-only: returns this peer's highest [`Command::AcquireFocusPause`]
+    /// [`CommandSeq`] stamped into any batch at `<= at_tick` in the most
+    /// recently confirmed snapshot, if any.
+    pub fn last_snapshot_stamped_focus_acquire_seq(&self) -> Option<CommandSeq> {
+        self.last_snapshot_stamped_focus_acquire_seq
+    }
+
+    /// Returns the local player's highest applied [`Command::AcquireFocusPause`]
+    /// [`CommandSeq`] observed up through `session.current_tick`, if any.
+    pub fn applied_local_focus_acquire_seq(&self) -> Option<CommandSeq> {
+        self.local_player_id
+            .and_then(|id| self.applied_peer_focus_acquire_seqs.get(&id).copied())
     }
 
     /// Peer-only: signals that the currently awaited failover host candidate
@@ -752,6 +782,7 @@ impl LockstepNode {
             pacing_hint_ms,
             host_fingerprint,
             stamped_command_seqs: BTreeMap::new(),
+            stamped_focus_acquire_seqs: BTreeMap::new(),
         };
         let mut seq = 0u32;
         let max_batch_bytes = MAX_WIRE_FRAME_BYTES.saturating_sub(BATCH_FRAME_HEADROOM);
@@ -799,6 +830,7 @@ impl LockstepNode {
                 deferred.push_back((player_id, client_seq, cmd));
                 continue;
             }
+            let is_focus_acquire = matches!(cmd, Command::AcquireFocusPause);
             let candidate = StampedCommand {
                 tick,
                 sequence: seq,
@@ -815,6 +847,15 @@ impl LockstepNode {
                     .or_insert(cseq);
                 prev
             });
+            let prev_focus_acquire_seq = client_seq.filter(|_| is_focus_acquire).map(|cseq| {
+                let prev = batch.stamped_focus_acquire_seqs.get(&player_id).copied();
+                batch
+                    .stamped_focus_acquire_seqs
+                    .entry(player_id)
+                    .and_modify(|cur| *cur = (*cur).max(cseq))
+                    .or_insert(cseq);
+                prev
+            });
             let encoded_ok = encode_payload(&WireMessage::TickBatch(batch.clone()))
                 .is_ok_and(|bytes| bytes.len() <= max_batch_bytes);
             if !encoded_ok {
@@ -826,6 +867,16 @@ impl LockstepNode {
                         }
                         None => {
                             batch.stamped_command_seqs.remove(&player_id);
+                        }
+                    }
+                }
+                if let Some(prev) = prev_focus_acquire_seq {
+                    match prev {
+                        Some(old) => {
+                            batch.stamped_focus_acquire_seqs.insert(player_id, old);
+                        }
+                        None => {
+                            batch.stamped_focus_acquire_seqs.remove(&player_id);
                         }
                     }
                 }
@@ -957,6 +1008,12 @@ impl LockstepNode {
                 .and_modify(|cur| *cur = (*cur).max(cseq))
                 .or_insert(cseq);
         }
+        for (&pid, &cseq) in &batch.stamped_focus_acquire_seqs {
+            self.applied_peer_focus_acquire_seqs
+                .entry(pid)
+                .and_modify(|cur| *cur = (*cur).max(cseq))
+                .or_insert(cseq);
+        }
         // Transition any JoinStamped peers now present in `session.players` to Active.
         if self.role == PlayerRole::Host {
             for track in self.host_peers_by_addr.values_mut() {
@@ -1066,6 +1123,7 @@ impl LockstepNode {
             session: self.session.clone(),
             redb_bytes,
             stamped_command_seqs: self.applied_peer_seqs.clone(),
+            stamped_focus_acquire_seqs: self.applied_peer_focus_acquire_seqs.clone(),
         };
         // Validate and compress BEFORE consuming the pending request.
         let sender = SnapshotSender::from_envelope(
@@ -1895,6 +1953,7 @@ impl LockstepNode {
                     at_tick,
                     session: completed.envelope.session,
                     stamped_command_seqs: completed.envelope.stamped_command_seqs,
+                    stamped_focus_acquire_seqs: completed.envelope.stamped_focus_acquire_seqs,
                     total_chunks,
                 });
                 self.events.push_back(NodeEvent::ApplySnapshot {
@@ -2008,6 +2067,7 @@ impl LockstepNode {
             self.host_pending_commands.clear();
             self.host_peer_queued_counts.clear();
             self.applied_peer_seqs.clear();
+            self.applied_peer_focus_acquire_seqs.clear();
             self.host_system_commands.clear();
             self.pending_snapshots.clear();
             self.active_snapshot_txs.clear();
@@ -2022,6 +2082,7 @@ impl LockstepNode {
             self.active_snapshot_rx = None;
             self.pending_snapshot_install = None;
             self.last_snapshot_stamped_seq = None;
+            self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
@@ -2121,6 +2182,7 @@ impl LockstepNode {
             self.active_snapshot_rx = None;
             self.pending_snapshot_install = None;
             self.last_snapshot_stamped_seq = None;
+            self.last_snapshot_stamped_focus_acquire_seq = None;
             self.resync_requested = true;
             self.snapshot_retry_count = 0;
             let _ = self.enqueue_peer_to_host(
@@ -2269,6 +2331,7 @@ impl LockstepNode {
                 }
                 for gone in unreachable {
                     self.session.players.remove(&gone);
+                    self.session.clear_focus_pause_owned_by(gone);
                 }
                 self.role = PlayerRole::Host;
                 self.host_addr = None;
@@ -2279,9 +2342,12 @@ impl LockstepNode {
                 self.active_snapshot_rx = None;
                 self.pending_snapshot_install = None;
                 self.last_snapshot_stamped_seq = None;
+                self.last_snapshot_stamped_focus_acquire_seq = None;
                 // Preserve surviving peers' already-applied `CommandSeq`s across
                 // promotion so takeover snapshots report exact per-peer cutoffs.
                 self.applied_peer_seqs
+                    .retain(|pid, _| self.session.players.contains_key(pid));
+                self.applied_peer_focus_acquire_seqs
                     .retain(|pid, _| self.session.players.contains_key(pid));
                 self.resync_requested = false;
                 self.snapshot_retry_count = 0;
@@ -2409,6 +2475,7 @@ impl LockstepNode {
         let pid = track.player_id;
         self.host_pending_commands.retain(|(p, _, _)| *p != pid);
         self.applied_peer_seqs.remove(&pid);
+        self.applied_peer_focus_acquire_seqs.remove(&pid);
         self.host_peer_queued_counts.remove(&pid);
         self.pending_snapshots.retain(|_, req| req.peer != peer);
         self.active_snapshot_txs.retain(|_, tx| tx.peer != peer);

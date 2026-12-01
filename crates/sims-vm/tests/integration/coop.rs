@@ -1168,6 +1168,7 @@ fn coop_refuses_a_peer_pick_on_an_object_parked_off_the_lot() {
             pacing_hint_ms: 0,
             host_fingerprint: None,
             stamped_command_seqs: std::collections::BTreeMap::new(),
+            stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
         }
     };
     let pick = menu_entry_to_pick_command(&entry);

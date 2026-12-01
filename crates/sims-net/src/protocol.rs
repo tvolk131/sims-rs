@@ -704,6 +704,10 @@ pub struct TickBatch {
     /// so every peer (including future failover hosts) tracks applied peer
     /// submission sequences identically across host promotion and snapshots.
     pub stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest [`CommandSeq`] of a stamped [`Command::AcquireFocusPause`]
+    /// in this tick, distinguishing a stamped focus acquire from a later
+    /// non-focus command accepted after an ingress drop of the acquire.
+    pub stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
 }
 
 /// Summary of a connected participant shared during join and host failover.

@@ -53,6 +53,11 @@ pub struct SnapshotEnvelope {
     /// submissions already covered by the snapshot (applied, ignored, or
     /// rejected) while preserving newer submissions queued for ticks `> at_tick`.
     pub stamped_command_seqs: BTreeMap<PlayerId, CommandSeq>,
+    /// Per-peer highest [`CommandSeq`] of any [`crate::Command::AcquireFocusPause`]
+    /// stamped into a tick batch at `<= at_tick`, so a restoring peer can tell
+    /// whether an acquire `N` was actually stamped vs dropped at ingress before
+    /// a later non-focus command `N+1` was accepted.
+    pub stamped_focus_acquire_seqs: BTreeMap<PlayerId, CommandSeq>,
 }
 
 impl SnapshotEnvelope {

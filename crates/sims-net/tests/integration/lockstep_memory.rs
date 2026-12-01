@@ -540,6 +540,7 @@ fn per_player_selection_and_camera_rotation_policies() {
         pacing_hint_ms: 42,
         host_fingerprint: None,
         stamped_command_seqs: std::collections::BTreeMap::new(),
+        stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
         commands: vec![
             sims_net::StampedCommand {
                 tick: Tick(1),
@@ -1108,6 +1109,7 @@ fn memory_mesh_latency_reordering_and_snapshot_integrity_guards() {
         session: host.session().clone(),
         redb_bytes: vec![0xAB; 5000],
         stamped_command_seqs: std::collections::BTreeMap::new(),
+        stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
     };
     let sender = SnapshotSender::from_envelope(
         SnapshotId(42),
@@ -1310,6 +1312,7 @@ fn transport_identity_binding_config_validation_and_trailing_byte_rejection() {
         session: host.session().clone(),
         redb_bytes: vec![1, 2, 3],
         stamped_command_seqs: std::collections::BTreeMap::new(),
+        stamped_focus_acquire_seqs: std::collections::BTreeMap::new(),
     };
     let mut env_bytes = env.encode().unwrap();
     env_bytes.push(0x00);

@@ -756,12 +756,42 @@ impl ActiveCoop {
             .then_some(t.explicit_pause_gen)
     }
 
+    fn apply_focus_rollback_recovery(
+        &mut self,
+        recovery: FocusRollbackRecovery,
+        applied_focus_acquire: Option<CommandSeq>,
+    ) {
+        if self.focus_goal != FocusPauseGoal::Idle {
+            return;
+        }
+        match recovery {
+            FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq) => {
+                if applied_focus_acquire.is_none_or(|applied| applied < seq) {
+                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                }
+            }
+            FocusRollbackRecovery::ReacquireIfRolledBackBefore(prev_gen) => {
+                if self.node.session().time.explicit_pause_gen < prev_gen {
+                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                }
+            }
+            FocusRollbackRecovery::ReleaseIfOwned => {
+                if self.committed_owned_focus_gen().is_some() {
+                    self.focus_goal = FocusPauseGoal::WantRelease;
+                }
+            }
+        }
+    }
+
     fn reconcile_focus_pause_after_epoch_change(&mut self) {
         // Old-epoch unsequenced submissions were discarded by the departed host.
         // Preserve any unresolved staged or pending focus intent for the new
         // epoch; when no focus or manual command was pending and a takeover
         // snapshot is incoming (which could roll back an already-applied focus
         // acquire or release), record the generation-guarded rollback check.
+        // If a second failover promotes this client (or resumes at the exact
+        // same tick without a snapshot), evaluate any pending rollback recovery
+        // directly against the local authoritative session rather than dropping it.
         let owned_gen = self.committed_owned_focus_gen();
         if self.focus_goal != FocusPauseGoal::Idle {
             self.focus_rollback_recovery = None;
@@ -796,8 +826,9 @@ impl ActiveCoop {
                     None
                 };
             }
-        } else {
-            self.focus_rollback_recovery = None;
+        } else if let Some(recovery) = self.focus_rollback_recovery.take() {
+            let applied_acquire = self.node.applied_local_focus_acquire_seq();
+            self.apply_focus_rollback_recovery(recovery, applied_acquire);
         }
         self.pending_local_pauses.clear();
         self.wait_batch_before_focus_retry = false;
@@ -810,32 +841,38 @@ impl ActiveCoop {
         // rejected) and retain newer submissions (`seq > cutoff`) in exact FIFO
         // order so subsequent batches and pre-commit refocuses see exact state.
         let cutoff_seq = self.node.last_snapshot_stamped_seq();
+        let focus_acquire_cutoff = self.node.last_snapshot_stamped_focus_acquire_seq();
+        if self.focus_goal == FocusPauseGoal::Idle
+            && self.focus_rollback_recovery.is_none()
+            && let Some(last) = self.pending_local_pauses.back()
+            && let (Some(seq), Some(cutoff)) = (last.seq, cutoff_seq)
+            && seq <= cutoff
+        {
+            // A trailing focus command was pruned because a later command
+            // `> seq` was stamped, yet the focus command itself was dropped at
+            // host ingress before its `CommandDropped` arrived: restage it.
+            match last.kind {
+                LocalPauseKind::FocusAcquire
+                    if focus_acquire_cutoff.is_none_or(|applied| applied < seq) =>
+                {
+                    self.focus_goal = FocusPauseGoal::WantAcquire;
+                }
+                LocalPauseKind::FocusRelease(expected_gen)
+                    if self.committed_owned_focus_gen() == Some(expected_gen) =>
+                {
+                    self.focus_goal = FocusPauseGoal::WantRelease;
+                }
+                _ => {}
+            }
+        }
         self.pending_local_pauses
             .retain(|entry| match (entry.seq, cutoff_seq) {
                 (Some(seq), Some(cutoff)) => seq > cutoff,
                 (Some(_), None) => true,
                 (None, _) => false,
             });
-        if let Some(recovery) = self.focus_rollback_recovery.take()
-            && self.focus_goal == FocusPauseGoal::Idle
-        {
-            match recovery {
-                FocusRollbackRecovery::ReacquireIfSeqNotApplied(seq) => {
-                    if cutoff_seq.is_none_or(|applied| applied < seq) {
-                        self.focus_goal = FocusPauseGoal::WantAcquire;
-                    }
-                }
-                FocusRollbackRecovery::ReacquireIfRolledBackBefore(prev_gen) => {
-                    if self.node.session().time.explicit_pause_gen < prev_gen {
-                        self.focus_goal = FocusPauseGoal::WantAcquire;
-                    }
-                }
-                FocusRollbackRecovery::ReleaseIfOwned => {
-                    if self.committed_owned_focus_gen().is_some() {
-                        self.focus_goal = FocusPauseGoal::WantRelease;
-                    }
-                }
-            }
+        if let Some(recovery) = self.focus_rollback_recovery.take() {
+            self.apply_focus_rollback_recovery(recovery, focus_acquire_cutoff);
         }
         self.wait_batch_before_focus_retry = false;
     }

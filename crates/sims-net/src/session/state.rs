@@ -517,6 +517,7 @@ impl SessionState {
                 if self.players.remove(player_id).is_none() {
                     return CommandOutcome::Ignored(CommandIgnoreReason::RedundantMembershipChange);
                 }
+                self.clear_focus_pause_owned_by(*player_id);
                 CommandOutcome::Applied
             }
             Command::HostChanged { new_host, epoch } => {
@@ -592,9 +593,10 @@ impl SessionState {
                 if !self.players.contains_key(&issuer) {
                     return CommandOutcome::Rejected(CommandRejectReason::UnknownIssuer);
                 }
-                if self.time.host_speed_lock && issuer != self.host_id {
-                    return CommandOutcome::Rejected(CommandRejectReason::SpeedLockedByHost);
-                }
+                // Always allow a player to release their own already-owned
+                // focus pause even if `host_speed_lock` was enabled after they
+                // blurred; `explicit_pause_is_focus && explicit_pause_by == Some(issuer)`
+                // prevents releasing any manual pause or another player's pause.
                 if self.time.explicit_pause
                     && self.time.explicit_pause_is_focus
                     && self.time.explicit_pause_by == Some(issuer)
@@ -664,6 +666,20 @@ impl SessionState {
         }
     }
 
+    /// Clears any automatic focus pause currently owned by a departed player,
+    /// leaving manual pauses and other players' pauses untouched.
+    pub fn clear_focus_pause_owned_by(&mut self, departed: PlayerId) {
+        if self.time.explicit_pause
+            && self.time.explicit_pause_is_focus
+            && self.time.explicit_pause_by == Some(departed)
+        {
+            self.time.explicit_pause = false;
+            self.time.explicit_pause_by = None;
+            self.time.explicit_pause_gen = self.time.explicit_pause_gen.wrapping_add(1);
+            self.time.explicit_pause_is_focus = false;
+        }
+    }
+
     /// Removes the departed host and promotes `new_host` in-place during
     /// deterministic host failover (called by the promoted host before
     /// broadcasting [`crate::WireMessage::HostTakeover`]).
@@ -674,6 +690,7 @@ impl SessionState {
         let old_host = self.host_id;
         if old_host != new_host {
             self.players.remove(&old_host);
+            self.clear_focus_pause_owned_by(old_host);
         }
         self.epoch = self.epoch.next();
         self.host_id = new_host;
@@ -705,6 +722,7 @@ impl SessionState {
             && departed != new_host
         {
             self.players.remove(&departed);
+            self.clear_focus_pause_owned_by(departed);
         }
         if !self.players.contains_key(&new_host) {
             return Err(SessionError::UnknownPlayer(new_host));

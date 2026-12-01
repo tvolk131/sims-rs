@@ -9089,3 +9089,301 @@ fn coop_focus_pause_r9_failover_rollback_applied_release_acquire_and_manual_over
         );
     }
 }
+
+#[test]
+fn coop_focus_pause_r11_dropped_acquire_double_failover_depart_and_speed_lock() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        CameraRotation, Command, ManifestDigest, MemoryMesh, PlayerRole, SessionConfig, Transport,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    let start_three = |seed: u64, tag: u8| {
+        let mut p1 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p1");
+        let mut p2 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p2");
+        let mut p3 = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("p3");
+        for g in [&mut p1, &mut p2, &mut p3] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(seed);
+        let p1_tx = mesh.add_node(format!("mem://r11-{tag}-p1"));
+        let p1_addr = p1_tx.local_address().clone();
+        let p2_tx = mesh.add_node(format!("mem://r11-{tag}-p2"));
+        let p3_tx = mesh.add_node(format!("mem://r11-{tag}-p3"));
+        let manifest = ManifestDigest([tag; 32]);
+        p1.coop_start_host_with_transport(
+            CoopTransport::memory(p1_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("p1 host");
+        p2.coop_start_join_with_transport(
+            CoopTransport::memory(p2_tx),
+            p1_addr.clone(),
+            manifest,
+            "PeerA",
+        )
+        .expect("p2 join");
+        p3.coop_start_join_with_transport(CoopTransport::memory(p3_tx), p1_addr, manifest, "PeerB")
+            .expect("p3 join");
+
+        for _ in 0..30 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        (mesh, p1, p2, p3)
+    };
+
+    // 1. Dropped AcquireFocusPause(N) followed by accepted non-focus command
+    //    (N+1) before old host departs: takeover snapshot carries
+    //    `stamped_command_seqs[P3] = N+1` but `stamped_focus_acquire_seqs[P3] < N`,
+    //    so blurred P3 recognizes N was never stamped and retries Acquire.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(111, 0xB1);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Fill P1's 64-command ingress queue for P3.
+        for i in 0..64u8 {
+            p3.coop
+                .submit_command(Command::SetCameraRotation {
+                    rotation: CameraRotation::new(i % 4),
+                })
+                .expect("fill ingress");
+        }
+        for _ in 0..16 {
+            let _ = mesh.step_n(16);
+            let _ = p1.coop_poll();
+        }
+        // P3 blurs and submits AcquireFocusPause(N); P1 drops N at 64/64 ingress.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop
+            .flush_staged_focus_pause()
+            .expect("p3 send acquire N");
+        for _ in 0..4 {
+            let _ = mesh.step_n(8);
+            let _ = p1.coop_poll();
+        }
+        // P1 drains 1 batch (freeing ingress slots) and P2 applies it, while P3
+        // does NOT poll `CommandDropped(N)` or that batch yet!
+        let _ = p1.coop_pump(true, true).expect("p1 drain slot");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 apply drained batch");
+
+        // P3 submits non-focus command (N+1); P1 accepts and stamps N+1, and P2
+        // applies it (advancing `applied_peer_seqs[P3]` to N+1 while
+        // `applied_peer_focus_acquire_seqs[P3]` stays absent!).
+        p3.coop
+            .submit_command(Command::SetCameraRotation {
+                rotation: CameraRotation::new(3),
+            })
+            .expect("p3 send N+1");
+        for _ in 0..16 {
+            let _ = mesh.step_n(8);
+            let _ = p1.coop_pump(true, true).expect("p1 stamp N+1");
+            let _ = mesh.step_n(8);
+            let _ = p2.coop_pump(false, true).expect("p2 apply N+1");
+        }
+        assert!(!p1.paused() && !p2.paused() && !p3.paused());
+        assert!(p3.coop.has_pending_local_pause());
+
+        // P1 departs before P3 ever receives `CommandDropped(N)`. P2 promotes
+        // and streams takeover snapshot to P3.
+        let before_restores = p3.coop.snapshot_restore_count();
+        p1.leave_coop();
+        for _ in 0..40 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 takeover pump");
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(false, true).expect("p3 takeover pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(p3.coop.snapshot_restore_count() > before_restores);
+        assert!(
+            p2.paused() && p3.paused(),
+            "blurred P3 must retry dropped Acquire(N) even when N+1 non-focus command was stamped"
+        );
+    }
+
+    // 2. Second failover promotes blurred guest P3 itself before P2's takeover
+    //    snapshot installs: `HostPromoted` clears `is_syncing()` and must
+    //    evaluate `focus_rollback_recovery` rather than erasing it.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(112, 0xB2);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // Advance P1 and P2 ahead of P3 so P2's takeover puts P3 into Syncing.
+        let _ = p1.coop_pump(true, true).expect("p1 ahead");
+        let _ = mesh.step_n(6);
+        let _ = p2.coop_pump(false, true).expect("p2 ahead");
+
+        // P3 blurs and sends AcquireFocusPause (never stamped by P1).
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        p3.coop.flush_staged_focus_pause().expect("p3 send acquire");
+        assert!(p3.coop.has_pending_local_pause());
+
+        // Failover 1: P1 leaves, P2 promotes and sends HostTakeover to P3 so P3
+        // enters Syncing (moving pending Acquire into `focus_rollback_recovery`).
+        p1.leave_coop();
+        for _ in 0..10 {
+            let _ = mesh.step_n(4);
+            let _ = p2.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = p3.coop_poll();
+            if p3.coop.node().is_some_and(|n| n.is_syncing()) {
+                break;
+            }
+        }
+        assert!(
+            p3.coop.node().expect("p3 node").is_syncing(),
+            "P3 must enter Syncing on P2 takeover"
+        );
+        assert!(
+            !p3.coop.has_pending_local_pause(),
+            "Failover 1 moved Acquire from pending_local_pauses into focus_rollback_recovery"
+        );
+
+        // Failover 2: P2 leaves BEFORE P3 installs P2's snapshot; P3 promotes
+        // itself to Host and must pause itself cleanly!
+        p2.leave_coop();
+        for _ in 0..25 {
+            let _ = mesh.step_n(6);
+            let _ = p3.coop_pump(true, true).expect("p3 self-promote pump");
+        }
+        assert_eq!(
+            p3.coop.node().expect("p3 node").role(),
+            PlayerRole::Host,
+            "P3 must promote itself to host on second failover"
+        );
+        assert!(
+            p3.paused(),
+            "blurred P3 promoted on second failover before snapshot must evaluate recovery and pause"
+        );
+        assert!(
+            p3.coop
+                .session()
+                .expect("p3 session")
+                .time
+                .explicit_pause_is_focus
+        );
+    }
+
+    // 3. Departing guest (and departing host) clears its owned focus pause so
+    //    survivors resume automatically instead of staying stranded.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(113, 0xB3);
+        let mut p3_feed = crate::sound::Feed::default();
+        p3_feed.update(&mut p3, |_| {});
+
+        // P3 blurs and acquires focus pause across all 3 players.
+        assert!(!p3_feed.set_focused(false, &mut p3, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump");
+            let _ = p3.coop_pump(false, true).expect("p3 pump");
+        }
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P3 leaves: `PlayerLeft` must clear P3's focus pause for P1 and P2.
+        p3.leave_coop();
+        for _ in 0..15 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 pump after leave");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 pump after leave");
+        }
+        assert!(
+            !p1.paused() && !p2.paused(),
+            "departing guest must clear its automatic focus pause for surviving players"
+        );
+
+        // Now host P1 blurs (acquiring focus pause) and leaves: `promote_host`
+        // must clear P1's focus pause so promoted P2 resumes automatically.
+        let mut p1_feed = crate::sound::Feed::default();
+        p1_feed.update(&mut p1, |_| {});
+        assert!(!p1_feed.set_focused(false, &mut p1, |_| {}));
+        for _ in 0..12 {
+            let _ = mesh.step_n(6);
+            let _ = p1.coop_pump(true, true).expect("p1 blur pump");
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(false, true).expect("p2 blur pump");
+        }
+        assert!(p1.paused() && p2.paused());
+
+        p1.leave_coop();
+        for _ in 0..20 {
+            let _ = mesh.step_n(6);
+            let _ = p2.coop_pump(true, true).expect("p2 promoted pump");
+        }
+        assert_eq!(p2.coop.node().expect("p2 node").role(), PlayerRole::Host);
+        assert!(
+            !p2.paused(),
+            "departing host must clear its automatic focus pause on failover"
+        );
+    }
+
+    // 4. Enabling `host_speed_lock` after a guest acquires a focus pause must
+    //    NOT strand that focus pause when the guest refocuses.
+    {
+        let (mesh, mut p1, mut p2, mut p3) = start_three(114, 0xB4);
+        let mut p2_feed = crate::sound::Feed::default();
+        p2_feed.update(&mut p2, |_| {});
+
+        let pump_all = |p1: &mut Game, p2: &mut Game, p3: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = p1.coop_pump(true, true).expect("p1 pump");
+                let _ = mesh.step_n(6);
+                let _ = p2.coop_pump(false, true).expect("p2 pump");
+                let _ = p3.coop_pump(false, true).expect("p3 pump");
+            }
+        };
+
+        // P2 blurs and acquires focus pause before speed lock is enabled.
+        assert!(!p2_feed.set_focused(false, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 12);
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // Host enables `host_speed_lock`.
+        p1.coop
+            .submit_command(Command::SetHostSpeedLock { locked: true })
+            .expect("host enable speed lock");
+        pump_all(&mut p1, &mut p2, &mut p3, 10);
+        assert!(p1.coop.session().expect("p1 session").time.host_speed_lock);
+        assert!(p1.paused() && p2.paused() && p3.paused());
+
+        // P2 refocuses: its `ReleaseFocusPause` for its own pause must succeed
+        // even under `host_speed_lock`!
+        assert!(!p2_feed.set_focused(true, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 12);
+        assert!(
+            !p1.paused() && !p2.paused() && !p3.paused(),
+            "guest refocus must release its own existing focus pause even when host_speed_lock is on"
+        );
+
+        // While `host_speed_lock` remains on, a NEW guest blur must still be
+        // rejected (not pause the host).
+        assert!(!p2_feed.set_focused(false, &mut p2, |_| {}));
+        pump_all(&mut p1, &mut p2, &mut p3, 10);
+        assert!(
+            !p1.paused() && !p2.paused() && !p3.paused(),
+            "host_speed_lock must continue blocking new guest focus acquisitions"
+        );
+    }
+}
