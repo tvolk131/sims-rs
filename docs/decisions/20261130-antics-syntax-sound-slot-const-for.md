@@ -137,13 +137,65 @@ for i in 1..=4 cancel_on_abort {
   `"sound"` and `const NAME: Slot` as `"slot"` in `member_kind` so blank-line grouping in
   authored packs and lifted objects remains unchanged and canonical.
 - **Linter (`lint.rs`):** tracks `in_cancel_loop` on `V2Stmt::ForEach { cancel_on_abort, .. }`,
-  registers `Param`/`ParamAssign`/`Sound`/`Slot` constants in `const_scopes` `member_consts`,
-  and skips `unused_decl` on untyped `ObjectMember::Const` when `self.foreign_template` is set
-  so single-file linting of inheriting objects with untyped template overrides has zero false
-  positives.
+  registers `Param`/`ParamAssign`/`Sound`/`Slot`/`Strings` constants in `const_scopes`
+  `member_consts` (including same-file and unambiguous cross-file inherited templates for
+  `shadowed_const`), and checks template tuning parameter sets across same-file and cross-file
+  lint runs so untyped template overrides never trigger false-positive `unused_decl` while
+  unrelated unused constants in inheriting objects are still caught (conservatively skipping
+  `unused_decl` only when an inherited foreign template is absent from a single-file lint run).
 - **Lifter (`decompile.rs`):** emits `const <ident>: Sound = Sound::fwav(<id>, wav: "<wav>");`
   and registers `Slot`/`Param`/`ParamAssign` names in `BranchSymbols`.
 
 ## 4. Verification
 
-*(To be updated with final verification numbers after full relift and both independent review rounds.)*
+- **Unit, CLI, & integration tests:**
+  - `cargo test --release -p sims-antics`: 218 unit + 2 bin + 1,508 integration = 1,728/1,728
+    passing (including new `v2_12_syntax_sound_slot_const_for` covering `Sound`/`Slot`/template
+    `const` compilation, formatting, lifting, overrides, `BCON 4096` byte identity, counted
+    `for _ in 0..N [cancel_on_abort]` bound snapshotting and VM replay, crisp diagnostics for
+    every removed keyword and unsupported Rust `for` iterator/combinator, plus Round 1 &
+    Round 2 review regressions).
+  - `cargo test --workspace --exclude sims-antics`: 0 failures across all other workspace
+    crates.
+  - `cargo fmt --all -- --check`, `cargo check -p sims-antics --no-default-features`,
+    `cargo clippy --workspace --all-targets -- -D warnings`: all pass with 0 warnings.
+- **`open-pack/` parity:**
+  - 100% byte-identical FAR/IFF/WAV output vs `d54fcf1dc` (#589) (65/65 files SHA-256
+    identical).
+  - `sims-antics fmt --check open-pack`: exit 0.
+  - `sims-antics lint --deny-warnings open-pack`: 0 warnings.
+  - `sims-antics test open-pack`: 156/156 passing.
+  - Exercises 36 `const ...: Sound`, 22 `const ...: Slot`, 95 `const ...: i16|bool`, and 4
+    `for _ in 0..N cancel_on_abort` loops across `open-pack/` and `std/motives.antics`.
+- **Independent review rounds (`gpt-6.2-sol`, `reasoningEffort: "high"`):**
+  - **Round 1 (1 High, 2 Medium, 2 Low — fixed in `70f9314e1`):** hardened
+    `lower_counted_for` bound snapshotting against `#[slot(N)]` locals, `Binding::Operand`,
+    direct `local[...]` aliasing, and inline helpers calling `raw { ... }` / `local[...]`;
+    allowed `cancel_on_abort` as a range upper-bound identifier; unified the object/template
+    `const` namespace across all 6 const kinds (`Const`, `Param`, `ParamAssign`, `Sound`,
+    `Slot`, `Strings`) for both same-scope and inherited collisions; narrowed `repeat`
+    migration detection so variables/functions named `repeat` keep working; extended
+    `shadowed_const` to include same-file inherited template constants.
+  - **Round 2 (0 High, 2 Medium, 2 Low — fixed in `0899213da`):** tightened
+    `at_removed_repeat_stmt` so `repeat + 1` / `repeat - 1` / `repeat as i16` parse as normal
+    expressions while legacy `repeat <count> { ... }` still produces the removed-keyword
+    diagnostic; tracked template tuning parameter sets across same-file and cross-file lint
+    runs so untyped overrides of required/defaulted template constants never trigger
+    `unused_decl` while unrelated unused constants still warn; extended `shadowed_const` to
+    unambiguous cross-file inherited template constants; added lookahead in
+    `parse_range_bounds` so closure adapters like `values.iter().map(|x| x)` and
+    `values.filter(|x| x > 0)` report crisp iterator diagnostics instead of a `Pipe` syntax
+    error.
+- **Full 1,191-object relift (behavioral + strict, 26,206 trees each, vs `d54fcf1dc` baseline):**
+
+| Metric | Behavioral (baseline -> new) | Strict (baseline -> new) |
+| --- | --- | --- |
+| Objects lifted / errors | 1,191 / 0 | 1,191 / 0 |
+| `Identical` / `Equivalent` / `Inconclusive` / `Omitted` / `Different` | 1,153 / 6,393 / 18,659 / 1 / **0** (0 diffs) | 4,808 / 2,738 / 18,659 / 1 / **0** (0 diffs) |
+| `raw { }` blocks | 2,716 -> 2,716 (0 regressions) | 13,243 -> 13,243 (0 regressions) |
+| Legacy syntax outside `raw { }` | **0** | **0** |
+| `sims-antics fmt --check` | 1,191 / 1,191 canonical (exit 0) | 1,191 / 1,191 canonical (exit 0) |
+| Standalone `sims-antics check` | 1,191 / 1,191 ok (0 failures) | 1,191 / 1,191 ok (0 failures) |
+| `sims-antics lint --json` per-file delta | 1,087 -> 1,087 (**0** per-file diffs) | 1,077 -> 1,077 (**0** per-file diffs) |
+
+- **New syntax exercised across the 1,191 lifted objects:** 16,074 `const ...: Sound = Sound::fwav(...)` declarations and 151 `for ... in ...` loops (both behavioral and strict).
