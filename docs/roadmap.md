@@ -6310,7 +6310,140 @@ through their public interfaces only; the simulation never depends on it.
       - strict: `930,209 → 925,766` (`−4,443` lines, `−0.48%`, 308
         objects; `+532` `const = if`, `+46` `const = match`).
   - **Follow-ups:** see Next.
+- **Done (Batch 43 — authoritative `World::person_outfits` rendering,
+  right-click camera-drag hover suppression, rotated container-slot
+  animator offsets, and `.antics` v2 Breaking Syntax Modernization PR A,
+  #586–#589):**
+  - **Authoritative `World::person_outfits` rendering, canonical catalog
+    resolution, and fallback `body_alt`/accessories (`sims-people`,
+    `sims-sim`, `sims-vm`, `sims-content`, `sims-net`, #586,
+    `docs/decisions/20261130-people-render-world-person-outfits.md`):**
+    - **Authoritative live outfit & pie-head rendering (`0x58a178` /
+      `0x591a52`):** `People::update` and pie-head rendering
+      (`People::pie_head`, `People::pie_head_in_viewport`, animated
+      pie-head) share cached `Body` rendered from
+      `World::person_outfits` in live `BoundSlot::order`
+      (`0x599427`/`0x583559`/`0x462290`), covering all 61 native suits
+      (`0..=60`), variants (`data[21]`), live hand states
+      (`data[22..23]`), `body_alt`, head swaps, bound accessories,
+      accessory-only live outfits, and deliberately empty initialized
+      live outfits (`PersonOutfit::initialized` set on `Read`, `GROWN`,
+      `Reset`, `Dress`, and `ChangeSuit`). Honors registered lowercase
+      `"none"` live slots (`0x5a044d`).
+    - **Canonical catalog resolution, material resilience, and
+      fallbacks:** canonicalizes catalog locations
+      (`canonical_catalog_location` / `Resource::canonical_location`,
+      lowercase `/` paths) across `People::eager_suit_catalogs`,
+      `World::loaded_indexed_suit_catalogs`, `BoundSlot::catalog`,
+      `coop_world_hash`, and `Assets::read_location`; resolves
+      `0x5d41db` case-sensitive built-in untextured materials before
+      BMP lookup and falls back to `"Flesh"` when a matched override
+      bitmap is missing (`0x5d1486`); preserves saved `body_alt`
+      (`appearance[2..4]`) and empty-appearance accessories across
+      fallback paths (`Outfit::from_person`, `Outfit::with_saved_extras`,
+      `Cast::residents`/`residents_in`, `Clothes::wear`).
+    - **Persistence & protocol:** bumps `Saved::FORMAT` `14 → 15`
+      (deterministic `v14 → v15` migration), `sims_net::PROTOCOL_VERSION`
+      `7 → 8`, and travel envelope `9 → 10`
+      (`OUTFIT_META_ENVELOPE_VERSION = 10` carrying `PersonOutfitMeta`
+      and `AvatarCaches::suit_catalogs`; `World::encode`
+      `SNAPSHOT_FORMAT = 32` unchanged).
+    - **Ratchet:** 23/28 scenes bit-for-bit identical; gains on first
+      lot-21 near (`99.87% → 99.88%` frame, `99.09% → 99.65%` people),
+      `lot96-fair-1016` (`99.82% → 99.83%` frame, `65.11% → 66.49%`
+      people), and `home-1002-after-portal` (`82.84% → 83.40%` people);
+      newly rendered ride-cart accessories on `lot96-vendor-1031`/`1046`
+      unmasked un-offset container-slot placement (closed immediately in
+      #588).
+  - **Right-click camera-drag hover and picking suppression
+    (`sims-game`, `sims-ui`, #587):**
+    - **Explicit drag state & capture hygiene:** added
+      `Game::camera_dragging`, `Game::can_camera_drag()`, and
+      `Game::set_camera_dragging(bool)` to clear `pointer`, Live
+      `reached`/`listed`/`highlighted`, edge scrolling, Live and tool
+      cutaway `focus.pointer`, transient Build hover overlays/wall
+      cursor, and transient HUD hover (`Hud::clear_hover()` /
+      `CameraPanel::clear_hover()`) without dismissing open help
+      balloons, playing `UI_whoosh`, or dropping/recreating held Buy
+      items (`buy_cursor`). Added overlay-aware `over_panel(point)`,
+      `Hud::has_pointer_capture()`, `CoopOverlayButtons::has_capture()`,
+      and `Game::release_background_captures()`.
+    - **Stale hit-buffer & host reconciliation:** added
+      `pick_buffers_stale()` / `press_pick_buffers_stale()` (tracking
+      `drawn_camera`, canvas size, `drawn_restore_generation`, and
+      `drag_pan_unrendered`, plus `&self.drawn_camera` grab offsets) so
+      releases or clicks before the final pan/wall-change/restore frame
+      redraw never pick from stale hit buffers; added
+      `App::reconcile_camera_drag()` and symmetric Left/Right button
+      ownership (`App::left_pressed`) shared across `Session::Standalone`
+      and `Session::Shell`.
+  - **Rotated container-slot animator offsets (`sims-sim`, `sims-vm`,
+    `sims-people`, `sims-net`, `sims-game`, #588,
+    `docs/decisions/20261130-people-container-slot-animator-offset.md`):**
+    - **Authoritative offset & VM lifecycle (`0x454ceb -> 0x58933b ->
+      0x5921f0`):** stores `+0x8c..+0x94` directly on
+      `sims_sim::animator::Animator::offset` (`placed_position()`,
+      `placed_position_unchecked()`), maintained across
+      `primitives/snap.rs`, `animator::start_route` (`0x589c85`),
+      `head::model`, `head::top_of`, and `restore::restore_animator`
+      (`0x591dc0` / `0x589220`), removing obsolete derived-offset
+      `Trap::Unsupported` guards.
+    - **`sims-people` rendering & lot-edge gating:** applies
+      `placed_position()` to `person::placement`, terrain lookup and
+      `PoseCacheKey` in `lot::People::refresh_poses`, and negative
+      lot-edge visibility/fade gating (`0x590b9f`, `0x590bb6`,
+      `0x590dc0 -> 0x5912e1`, keeping owning-object tile eligibility for
+      held objects and plumb bobs).
+    - **Persistence, protocol & typed save updates:** bumps
+      `Saved::FORMAT` `15 → 16` with legacy `None` marker and backfill
+      across lot restore, travel, frozen-home return, and legacy Gen 1/2
+      snapshots; appends a backward-compatible Gen 3 `WorldSnapshot`
+      trailing extension (`SNAPSHOT_FORMAT = 32` unchanged); replaces
+      raw `Saved` byte splicing in `sims-game` with typed
+      `Saved::with_world`; bumps `sims_net::PROTOCOL_VERSION` `8 → 9`
+      and hashes non-zero offsets in `Lot::coop_world_hash`.
+    - **Ratchet:** 25/28 scenes bit-for-bit identical, 0 floors lowered;
+      beats pre-#586 floors on `lot96-vendor-1031` (`99.65%` frame,
+      `99.88%` surface, `99.93%` objects, `34.56%` people) and
+      `lot96-vendor-1046` (`99.53%` frame, `99.95%` surface, `99.85%`
+      objects, `29.35%` people); `lot96-fair-1016` SHA re-pinned at
+      `99.83%` frame / `66.49%` people.
+  - **`.antics` v2 Breaking Syntax Modernization — PR A (Track 8, #589,
+    `docs/decisions/20261130-antics-syntax-mod-bcon-strings-bits.md`):**
+    - **Single-path breaking Rust-idiomatic syntax (zero legacy parser
+      compatibility aliases):** replaces `bcon` / `extern bcon` with
+      `#[bcon(id = N[, label = "..."])] [pub] mod` and `#[bcon] [pub]
+      extern mod`; replaces `strings` with `#[strings([id = N][, label =
+      "..."])] const NAME[: &[&str]] = &[...];` (`id` defaults to `301`,
+      stackable `#[mac_resource]`, table-301 `DIALOG[0]` indexing with
+      `$Local:N` lint tracking, per-table `s<id>_<idx>` `.air` naming);
+      replaces infix `flag_test` / `flag_set` / `flag_clear` with
+      postfix `.has_bit(n)` / `.set_bit(n);` / `.clear_bit(n);`
+      (supporting `#[pad4(0xNN)]` and single-statement `match` arms,
+      while `raw { ... }` preserves `.air` grammar), with explicit
+      migration diagnostics across parser, attributes, lowering,
+      formatter, linter, lifter, and `std/flags.antics`.
+    - **Verification:** **1,718** `sims-antics` tests passing;
+      `open-pack/` 100% byte-identical FAR/IFF/WAV, `fmt --check` clean,
+      `lint --deny-warnings` 0 warnings, and **156/156** tests passing;
+      full 1,191-object behavioral & strict relift across 26,206 trees
+      with **`0 DIFFERENT`**, **`0`** verdict diffs, **`0`** `raw { }`
+      regressions (`2,716` behavioral / `13,243` strict), **`0`** legacy
+      syntax hits outside `raw { }`, **`100%`** (`1,191/1,191`) `fmt
+      --check` canonical, and **`0`** per-file lint diffs.
+  - **Follow-ups:** see Next.
 - **Next (in flight, in order of player impact):**
+  - **Active / queued waves:**
+    - **Performance optimization wave:** hot-path VM stepping,
+      cold-start loading, and rendering throughput quick wins (in
+      flight).
+    - **Scenario 3B parity:** capture-backed simulation and visual
+      parity for the Old Town community-lot visit following Scenario 3
+      (lot 69).
+    - **`.antics` v2 Breaking Syntax Modernization (PR B):** next
+      single-path breaking Rust-idiomatic syntax cut following PR A
+      (#589), verified with full 1,191-object relift and `open-pack/`
+      byte-identity.
   - **Travel follow-ups:**
     - The strand when a marker's Find Location places nobody (#464); the
       original most likely strands too.
@@ -6491,7 +6624,13 @@ through their public interfaces only; the simulation never depends on it.
         `0x528c9c`). Batch 42, #583, closed the Relationships card
         balloon, `0x528c9c` zodiac-sign write (including `0x4ea693`
         off-lot fallback there), selection-change balloon refresh, and
-        Interests panel balloons.)
+        Interests panel balloons. Batch 43, #586 and #588, unified
+        `sims-people` person and pie-head rendering onto authoritative
+        `World::person_outfits` and ported rotated container-slot
+        animator offsets (`0x454ceb -> 0x58933b -> 0x5921f0`), beating
+        pre-#586 floors on `lot96-vendor-1031` (`99.65%` frame /
+        `34.56%` people) and `lot96-vendor-1046` (`99.53%` frame /
+        `29.35%` people).)
     - The camera follow (#556):
       - unfollow sites not ported: `0x48debf` (needs keyboard focus
         routing), `0x5254b1` (needs the inset view) and `0x4d4f19`'s Alt
@@ -6584,6 +6723,11 @@ through their public interfaces only; the simulation never depends on it.
   - **Goth day early-day audit (#513):** the state differences that move
     no stream (see Progress).
   - **The `.antics` v2 toolchain:**
+    - Breaking Syntax Modernization: Batch 43 (#589) completed PR A
+      (`#[bcon] mod`, `#[bcon] extern mod`, `#[strings] const`,
+      `.has_bit`/`.set_bit`/`.clear_bit`) with zero legacy parser
+      compatibility aliases and full 1,191-object relift + `open-pack/`
+      byte-identity. PR B is queued next.
     - v2.8 is done (#541–#544, Batch 30): behavioral inline raw 3,009,
       `padN:` 527 and lint 22; strict inline raw 28,205; 0 DIFFERENT.
       #542 closed #534's re-lift under #533's lint, and gave behavioral
