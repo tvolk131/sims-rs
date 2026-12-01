@@ -24,7 +24,7 @@ fn obj(uses: &str, members: &str) -> String {
 fn tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe() {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n{body}\n    }}"),
     )
 }
 
@@ -32,7 +32,7 @@ fn tree(uses: &str, body: &str) -> String {
 fn sim_tree(uses: &str, body: &str) -> String {
     obj(
         uses,
-        &format!("    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n{body}\n    }}"),
+        &format!("    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n{body}\n    }}"),
     )
 }
 
@@ -332,7 +332,7 @@ fn a_state_of_the_same_name_keeps_the_cell() {
     // `self.value` names the state, another cell.
     let source = obj(
         "",
-        "    state value: i16;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.value = 1;\n        temp[0] = self.data[41];\n    }",
+        "    state value: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.value = 1;\n        temp[0] = self.data[41];\n    }",
     );
     none(&source, "untyped_engine_field");
 }
@@ -469,7 +469,7 @@ fn no_constant_for_an_unnamed_bit_a_named_constant_or_a_plain_word() {
     // Already a constant.
     let source = obj(
         "",
-        "    const BIT = 6;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.flags2.set_bit(BIT);\n    }",
+        "    const BIT = 6;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.flags2.set_bit(BIT);\n    }",
     );
     none(&source, "untyped_engine_constant");
     // A temp is no engine flag word.
@@ -591,13 +591,13 @@ fn std_globals_and_local_trees_return_result_too() {
     );
     let source = obj(
         "",
-        "    #[bhav(label = \"Helper\")] fn helper(n: i16) -> Result {\n        temp[0] = n;\n        return true;\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        if !helper(3) { panic!(); }\n    }",
+        "    #[bhav(label = \"Helper\")] fn helper(&mut self, n: i16) -> Result {\n        temp[0] = n;\n        return true;\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        if !self.helper(3) { panic!(); }\n    }",
     );
     rewrites(
         &source,
         "prefer_question_mark",
-        "if !helper(3) { panic!(); }",
-        "helper(3)?;",
+        "if !self.helper(3) { panic!(); }",
+        "self.helper(3)?;",
     );
 }
 
@@ -706,7 +706,7 @@ fn refresh_takes_me_or_the_stack_object_as_receiver() {
     // An inline helper is not built as itself (see `no_rewrite_in_code_built_elsewhere`).
     let source = obj(
         "",
-        "    fn helper() {\n        refresh(target: 0, mode: 2);\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        helper();\n    }",
+        "    fn helper() {\n        refresh(target: 0, mode: 2);\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        helper();\n    }",
     );
     none(&source, "prefer_method_syntax");
 }
@@ -737,7 +737,7 @@ fn no_method_form_for_a_user_function_or_a_call_used_as_a_value() {
     // A user function named like the builtin takes the call.
     let source = obj(
         "",
-        "    fn play_sound(a: i16, b: i16) {\n        temp[0] = a + b;\n    }\n    #[bhav(label = \"Probe\")] fn probe() {\n        play_sound(5, 6);\n    }",
+        "    fn play_sound(a: i16, b: i16) {\n        temp[0] = a + b;\n    }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        play_sound(5, 6);\n    }",
     );
     none(&source, "prefer_method_syntax");
     // Only statements are rewritten.
@@ -826,7 +826,7 @@ fn an_allow_the_budget_did_not_reach_is_not_stale() {
 fn a_typed_handles_state_is_no_engine_flag_word() {
     let source = obj(
         "",
-        "    state flags2: i16;\n    #[bhav(label = \"Probe\")] fn probe(h: Self) {\n        h.flags2.set_bit(6);\n        stack_obj.flags2.set_bit(6);\n    }",
+        "    state flags2: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self, h: Self) {\n        h.flags2.set_bit(6);\n        stack_obj.flags2.set_bit(6);\n    }",
     );
     let d = one(&source, "untyped_engine_constant");
     assert_eq!(d.line, line_of(&source, "stack_obj.flags2"), "{d:#?}");
@@ -841,17 +841,17 @@ fn no_rewrite_in_code_built_elsewhere() {
         let source = obj(
             "",
             &format!(
-                "{helper}    #[bhav(label = \"Probe\")] fn probe() {{\n        {probe}\n    }}"
+                "{helper}    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        {probe}\n    }}"
             ),
         );
         none(&source, "untyped_engine_field");
     }
     let source = format!(
-        "{PREAMBLE}pub fn helper() {{\n    temp[0] = stack_obj.data[41];\n}}\nobject \"Synth Probe\" {{\n    guid: 0x7E00_0300;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        helper();\n    }}\n}}\n"
+        "{PREAMBLE}pub fn helper() {{\n    temp[0] = stack_obj.data[41];\n}}\nobject \"Synth Probe\" {{\n    guid: 0x7E00_0300;\n    price: 1;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        helper();\n    }}\n}}\n"
     );
     iff(&source);
     none(&source, "untyped_engine_field");
-    let source = "template Base {\n    #[bhav(label = \"Probe\")] fn probe() {\n        temp[0] = stack_obj.data[41];\n    }\n}\nobject \"Synth Probe\" from Base {\n    guid: 0x7E00_0300;\n    price: 1;\n}\n";
+    let source = "template Base {\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        temp[0] = stack_obj.data[41];\n    }\n}\nobject \"Synth Probe\" from Base {\n    guid: 0x7E00_0300;\n    price: 1;\n}\n";
     iff(source);
     none(source, "untyped_engine_field");
 }

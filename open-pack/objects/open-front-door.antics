@@ -26,8 +26,8 @@ object "Open Oak Front Door" {
         autonomy: 35,
         advertises: [social +40, fun +15],
         lock: self.occupied,
-        guard(sim) => !self.locked,
-        run(sim) {
+        guard(&self, sim) => !self.locked,
+        run(&mut self, sim) {
             play_sound(knock);
             sleep(greet_ticks);
             play_sound(bell);
@@ -39,16 +39,16 @@ object "Open Oak Front Door" {
 
     interaction "Lock Door" {
         autonomy: 10,
-        guard(sim) => !self.occupied && !self.locked,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && !self.locked,
+        run(&mut self, sim) {
             set_toggle_state(&mut self.locked, true, knock);
         }
     }
 
     interaction "Unlock Door" {
         autonomy: 10,
-        guard(sim) => !self.occupied && self.locked,
-        run(sim) {
+        guard(&self, sim) => !self.occupied && self.locked,
+        run(&mut self, sim) {
             set_toggle_state(&mut self.locked, false, knock);
         }
     }

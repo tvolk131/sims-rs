@@ -69,7 +69,7 @@ fn obj(items: &str, attrs: &str, body: &str) -> String {
     state n: i16;
     state m: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn t() {{ {body} }}
+    #[bhav(id = 4200{attrs})] fn t(&mut self) {{ {body} }}
 }}
 "#
     )
@@ -216,7 +216,7 @@ mod local_writes {
         let src = r#"object "V2.6 Probe" {
     guid: 0x7F40_0600;
     state n: i16;
-    #[bhav(id = 4200)] fn go(sim: Sim) {
+    #[bhav(id = 4200)] fn go(&mut self, sim: Sim) {
         local[0] = 1;
         let o = stack_obj;
         stack_obj = sim;
@@ -419,7 +419,7 @@ mod dead_nodes {
         // A lifecycle body takes one.
         let main = format!(
             "object \"V2.6 Probe\" {{\n    guid: 0x7F40_0600;\n    state n: i16;\n    \
-             #[id(4200)] main {{ self.n = 1; {ONE} }}\n}}\n"
+             impl Object {{ #[id(4200)] fn run(&mut self) {{ self.n = 1; {ONE} }} }}\n}}\n"
         );
         let header = tree_lines(&air(&main), "Main").remove(0);
         assert!(header.contains("dead_nodes: [1: op 0x0002("), "{header}");
@@ -429,7 +429,7 @@ mod dead_nodes {
     fn a_tail_value_may_stand_before_them() {
         let src = format!(
             "object \"V2.6 Probe\" {{\n    guid: 0x7F40_0600;\n    state n: i16;\n    \
-             #[bhav(id = 4200)] fn t() -> bool {{ self.n == 1 {ONE} }}\n}}\n"
+             #[bhav(id = 4200)] fn t(&mut self) -> bool {{ self.n == 1 {ONE} }}\n}}\n"
         );
         let tail = instructions(&compile(&src), 4200);
         let ret = src.replace("self.n == 1 dead_nodes", "return self.n == 1; dead_nodes");
@@ -452,8 +452,8 @@ mod dead_nodes {
         };
         let header = tree_lines(
             &air(&src(
-                &format!("init {{ self.n = 2; {ONE} }}"),
-                "#[frame(locals = 3)] init { self.n = 1; }",
+                &format!("impl Object {{ fn init(&mut self) {{ self.n = 2; {ONE} }} }}"),
+                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 1; } }",
             )),
             "Init",
         )
@@ -462,23 +462,23 @@ mod dead_nodes {
         assert!(header.contains("dead_nodes: [1: op 0x0002("), "{header}");
         expect_err(
             &src(
-                &format!("init {{ self.n = 2; {ONE} }}"),
-                &format!("init {{ self.n = 1; {ONE} }}"),
+                &format!("impl Object {{ fn init(&mut self) {{ self.n = 2; {ONE} }} }}"),
+                &format!("impl Object {{ fn init(&mut self) {{ self.n = 1; {ONE} }} }}"),
             ),
             "'dead_nodes' ends more than one block of the 'Init' tree",
         );
         expect_err(
             &src(
-                "#[frame(locals = 3)] init { self.n = 2; }",
-                "#[frame(locals = 3)] init { self.n = 1; }",
+                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 2; } }",
+                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 1; } }",
             ),
             "'#[frame]' on more than one block of the 'Init' tree",
         );
         // An empty `#[frame()]` is still a `#[frame]`.
         expect_err(
             &src(
-                "#[frame(locals = 3)] init { self.n = 2; }",
-                "#[frame()] init { self.n = 1; }",
+                "impl Object { #[frame(locals = 3)] fn init(&mut self) { self.n = 2; } }",
+                "impl Object { #[frame()] fn init(&mut self) { self.n = 1; } }",
             ),
             "'#[frame]' on more than one block of the 'Init' tree",
         );
@@ -501,11 +501,12 @@ mod dead_nodes {
 
     #[test]
     fn a_wide_inline_call_refuses_them() {
-        const WIDE: &str = "#[bhav(id = 4201, args = 6)] fn wide(a: i16) -> bool { true }";
+        const WIDE: &str =
+            "#[bhav(id = 4201, args = 6)] fn wide(&mut self, a: i16) -> bool { true }";
         let src = obj(
             WIDE,
             "",
-            "if wide(1) { self.n = 1; } dead_nodes { 1: op 2(0, 0, 0, 0, 0, 0, 0, 0) -> \
+            "if self.wide(1) { self.n = 1; } dead_nodes { 1: op 2(0, 0, 0, 0, 0, 0, 0, 0) -> \
              true: true, false: true; }",
         );
         expect_err(&src, "fn 't' has 'dead_nodes', which moves nodes");

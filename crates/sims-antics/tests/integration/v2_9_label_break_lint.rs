@@ -10,7 +10,7 @@ use sims_antics::v2::lint::{LintDiagnostic, lint_v2_source};
 /// `unused_decl` speaks only of locals).
 fn tree(body: &str) -> String {
     format!(
-        "object \"Synth Break\" {{\n    guid: 0x7E00_0890;\n    state n: i16;\n    state m: i16;\n    #[bhav] fn uses() {{ self.n = self.m; }}\n    #[bhav] fn probe() {{\n{body}\n    }}\n}}\n"
+        "object \"Synth Break\" {{\n    guid: 0x7E00_0890;\n    state n: i16;\n    state m: i16;\n    #[bhav] fn uses(&mut self) {{ self.n = self.m; }}\n    #[bhav] fn probe(&mut self) {{\n{body}\n    }}\n}}\n"
     )
 }
 

@@ -20,8 +20,8 @@ object "Open Oak Counter" {
 
     functional prep -> i16 {
         score: prep_score,
-        guard(sim) => !self.occupied,
-        run(sim) {
+        guard(&self, sim) => !self.occupied,
+        run(&mut self, sim) {
             self.meals_prepped += 1;
             play_sound(chop);
             return prep_nutrition_bonus;

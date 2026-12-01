@@ -42,7 +42,7 @@ fn sim_tree(uses: &str, body: &str) -> String {
 object "Typed Std" {{
     guid: 0x7F40_0250;
     state n: i16;
-    #[bhav] fn t(sim: Sim) {{ {body} }}
+    #[bhav] fn t(&mut self, sim: Sim) {{ {body} }}
 }}
 "#
     )
@@ -156,7 +156,7 @@ fn a_match_on_an_engine_enum_needs_a_wildcard() {
 object "P" {
     guid: 0x7F40_0250;
     state n: i16;
-    #[bhav] fn t(sim: Sim) {
+    #[bhav] fn t(&mut self, sim: Sim) {
         let e: Two = Two::A;
         match e { Two::A => { self.n = 1; } Two::B => { self.n = 2; } }
     }
@@ -235,7 +235,7 @@ fn engine_field_types_are_enforced() {
     guid: 0x7F40_0250;
     state value: i16;
     state container: i16;
-    #[bhav] fn t(sim: Sim) { self.value = 3; self.container = 4; }
+    #[bhav] fn t(&mut self, sim: Sim) { self.value = 3; self.container = 4; }
 }
 "#,
     );
@@ -307,7 +307,7 @@ object "P" {
     guid: 0x7F40_0250;
     state n: i16;
     state m: Mine;
-    #[bhav] fn t(sim: Sim) { self.m.set_bit(2); }
+    #[bhav] fn t(&mut self, sim: Sim) { self.m.set_bit(2); }
 }
 "#,
         "requires a single flag constant",
@@ -367,7 +367,7 @@ fn named_words_build_the_same_nodes_as_their_numbers() {
             r#"object "P" {{
     guid: 0x7F40_0250;
     state n: i16;
-    #[bhav] fn t() {{ {body} }}
+    #[bhav] fn t(&mut self) {{ {body} }}
 }}
 "#
         )
@@ -517,10 +517,10 @@ enum Closed { A = 0, B = 1 }
 object "Domains" {
     guid: 0x7F40_0250;
     state n: i16;
-    #[bhav] fn open(sim: Sim, d: Direction) {
+    #[bhav] fn open(&mut self, sim: Sim, d: Direction) {
         match d { Direction::North => { self.n = 1; } _ => {} }
     }
-    #[bhav] fn closed(sim: Sim, c: Closed) {
+    #[bhav] fn closed(&mut self, sim: Sim, c: Closed) {
         match c { Closed::A => { self.n = 1; } Closed::B => {} }
     }
 }
@@ -646,7 +646,7 @@ object "Typed Std" {
     guid: 0x7F40_0250;
     state n: i16;
     const enabled: bool = true;
-    #[bhav] fn t(sim: Sim) {
+    #[bhav] fn t(&mut self, sim: Sim) {
         refresh(target: Direction::from_raw(Direction::NorthEast) as i16, mode: 0);
         drop_onto(src: Direction::from_raw(-32768) as i16, dst: 2);
         temp[0] = (!false) as i16;

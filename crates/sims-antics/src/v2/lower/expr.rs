@@ -659,6 +659,7 @@ impl<'a> TreeLowerer<'a> {
                     };
                 }
                 if self.is_self_ident(name) {
+                    self.check_self_readable(name, *span)?;
                     return match self.tree_ctx {
                         TreeContext::ObjectSelf => Ok(("my.id".to_owned(), ValueType::ObjectId)),
                         TreeContext::SimOnObject { .. } => Ok((
@@ -745,11 +746,12 @@ impl<'a> TreeLowerer<'a> {
                     if bname == "sim" && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                         return Err(Error::at(
                             *bspan,
-                            "'sim' is not available in init/main (object lifecycle context)",
+                            "'sim' is not available in an object lifecycle hook ('impl Object') or object-only '#[bhav] fn'",
                         ));
                     }
                     // `self.id` and `self.room` read their words (data 11 and 29) by name.
                     if self.is_self_ident(bname) {
+                        self.check_self_readable(bname, *bspan)?;
                         match field.as_str() {
                             "id" => {
                                 return self
@@ -1084,8 +1086,8 @@ impl<'a> TreeLowerer<'a> {
                         self.env
                             .lookup_fn(&self.owner_module, fname, self.in_object_scope)
                     {
-                        let ret =
-                            self.inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span)?;
+                        let ret = self
+                            .inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, false)?;
                         let (rv, vty) = ret.ok_or_else(|| {
                             Error::at(
                                 *span,
@@ -1147,6 +1149,43 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 ))
             }
+            V2Expr::MethodCall {
+                span,
+                receiver,
+                method,
+                type_args,
+                args,
+            } if !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
+                if !type_args.is_empty() {
+                    return Err(Error::at(
+                        *span,
+                        format!("'.{method}()' does not accept type arguments"),
+                    ));
+                }
+                if let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *span)? {
+                    return self
+                        .lower_callable_value_wrapped(&sig, args, *span, false, false, wrap);
+                }
+                if self.is_self_receiver_expr(receiver)
+                    && let Some((fn_mod, fn_decl, is_local)) =
+                        self.env
+                            .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                {
+                    let ret =
+                        self.inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, true)?;
+                    let (rv, vty) = ret.ok_or_else(|| {
+                        Error::at(
+                            *span,
+                            format!("void helper function '{method}' does not return a value"),
+                        )
+                    })?;
+                    return Ok((rv, vty));
+                }
+                Err(Error::at(*span, format!("unknown method '.{method}(...)'")))
+            }
             V2Expr::Try { span, inner } => {
                 if let V2Expr::Call {
                     span: cspan,
@@ -1158,6 +1197,21 @@ impl<'a> TreeLowerer<'a> {
                     && let Some(sig) = self.resolve_callable(callee, *cspan)?
                 {
                     return self.lower_callable_value(&sig, args, *cspan, true, false);
+                }
+                if let V2Expr::MethodCall {
+                    span: cspan,
+                    receiver,
+                    method,
+                    type_args,
+                    args,
+                } = inner.as_ref()
+                    && type_args.is_empty()
+                    && !is_self_builtin_method(method)
+                    && let Some((sig, wrap)) =
+                        self.resolve_method_callable(receiver, method, *cspan)?
+                {
+                    return self
+                        .lower_callable_value_wrapped(&sig, args, *cspan, true, false, wrap);
                 }
                 Err(Error::at(
                     *span,
@@ -1284,6 +1338,7 @@ impl<'a> TreeLowerer<'a> {
                     "a 'context = inherit' tree runs on whichever object calls it; read the field through 'stack_obj'",
                 ));
             }
+            self.check_self_readable(handle, span)?;
             match self.tree_ctx {
                 TreeContext::ObjectSelf => foreign("my.id", ty),
                 TreeContext::SimOnObject { .. } => match self.self_stack_target() {

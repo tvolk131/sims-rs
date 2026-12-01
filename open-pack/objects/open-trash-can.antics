@@ -23,13 +23,15 @@ object "Open Pedal Trash Can" {
 
     const front: Slot = Slot::routing([0.0, -0.60, 0.0]);
 
-    init {
-        self.room_impact = self.trash_count * bag_room_impact;
+    impl Object {
+        fn init(&mut self) {
+            self.room_impact = self.trash_count * bag_room_impact;
+        }
     }
 
     /// Sets the room impact for the bags in the can and has the room recounted (a room keeps its
     /// score until then).
-    fn update_room_impact() {
+    fn update_room_impact(&mut self) {
         self.room_impact = self.trash_count * bag_room_impact;
         self.refresh(RefreshMode::RecountRoom);
     }
@@ -37,11 +39,11 @@ object "Open Pedal Trash Can" {
     interaction "Dispose Trash" {
         autonomy: 40,
         lock: self.occupied,
-        guard(sim) => self.trash_count < max_trash,
-        run(sim) {
+        guard(&self, sim) => self.trash_count < max_trash,
+        run(&mut self, sim) {
             play_sound(lid);
             self.trash_count += 1;
-            update_room_impact();
+            self.update_room_impact();
         }
     }
 
@@ -49,13 +51,13 @@ object "Open Pedal Trash Can" {
         autonomy: 65,
         advertises: [room +45],
         lock: self.occupied,
-        guard(sim) => self.trash_count > 0,
-        run(sim) {
+        guard(&self, sim) => self.trash_count > 0,
+        run(&mut self, sim) {
             play_sound(lid);
             while self.trash_count > 0 cancel_on_abort {
                 sleep(empty_ticks);
                 self.trash_count -= 1;
-                update_room_impact();
+                self.update_room_impact();
             }
             if self.trash_count == 0 {
                 self.times_emptied += 1;

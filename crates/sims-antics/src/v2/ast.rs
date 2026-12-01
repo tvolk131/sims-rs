@@ -172,7 +172,30 @@ pub struct BconTableDecl {
     pub entries: Vec<(Span, String, i16)>,
 }
 
-/// Standalone non-inlined BHAV (`[#[id(N)]] tree [ident] ["Label"] [(params)] [-> Abi] { ... }`).
+/// Explicit receiver on an object/template method, lifecycle hook, `#[bhav] fn`, or handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SelfReceiver {
+    /// No receiver (free module `fn`, `context = inherit` `#[bhav] fn`, or pure associated object `fn`).
+    #[default]
+    None,
+    /// `&self`: read-only access to the object.
+    Ref,
+    /// `&mut self`: mutable access to the object.
+    MutRef,
+}
+
+impl SelfReceiver {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Ref => "&self",
+            Self::MutRef => "&mut self",
+        }
+    }
+}
+
+/// Standalone non-inlined BHAV (`#[bhav(...)] fn ident(&mut self, ...) [-> Abi] { ... }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeMemberDecl {
     pub span: Span,
@@ -181,7 +204,9 @@ pub struct TreeMemberDecl {
     pub ident: String,
     /// BHAV chunk label (explicit string, or the identifier).
     pub label: String,
-    /// `Some(name)` when the first parameter is `name: Sim` (Sim-on-object context).
+    /// Explicit receiver (`&self` / `&mut self`, or `None` for `context = inherit`).
+    pub receiver: SelfReceiver,
+    /// `Some(name)` when the first non-receiver parameter is `name: Sim` (Sim-on-object context).
     pub sim_binding: Option<String>,
     /// `#[context(inherit)]` lets callers supply either frame context unchanged.
     pub inherit_context: bool,
@@ -319,12 +344,13 @@ pub struct FnParam {
     pub default: Option<V2Expr>,
 }
 
-/// Reusable helper function declaration (`[pub] fn name(...) [-> bool | -> Result | -> i16] { ... }`).
+/// Reusable helper function declaration (`[pub] fn name([&self | &mut self,] ...) [-> T] { ... }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FnDecl {
     pub span: Span,
     pub is_pub: bool,
     pub name: String,
+    pub receiver: SelfReceiver,
     pub params: Vec<FnParam>,
     pub return_type: Option<V2Type>,
     pub body: Vec<V2Stmt>,
@@ -361,11 +387,7 @@ pub enum ObjectMember {
     Strings(StringsDecl),
     Enum(EnumDecl),
     Bitflags(BitflagsDecl),
-    Init(LifecycleBlock),
-    Main(LifecycleBlock),
-    Load(LifecycleBlock),
-    Reset(LifecycleBlock),
-    Cleanup(LifecycleBlock),
+    ImplObject(ImplObjectDecl),
     Functional(FunctionalDecl),
     Interaction(InteractionDecl),
     Fn(FnDecl),
@@ -565,17 +587,61 @@ pub struct StringsDecl {
     pub entries: Vec<(Span, String, String)>,
 }
 
-/// `init { ... }` or `main { ... }` lifecycle hook.
+/// Built-in lifecycle hook kind inside `impl Object { ... }`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LifecycleKind {
+    Init,
+    Run,
+    Load,
+    Reset,
+    Cleanup,
+}
+
+impl LifecycleKind {
+    #[must_use]
+    pub const fn fn_name(self) -> &'static str {
+        match self {
+            Self::Init => "init",
+            Self::Run => "run",
+            Self::Load => "load",
+            Self::Reset => "reset",
+            Self::Cleanup => "cleanup",
+        }
+    }
+
+    /// The canonical BHAV chunk label used by the SimAntics engine (`Main` for `fn run`).
+    #[must_use]
+    pub const fn bhav_label(self) -> &'static str {
+        match self {
+            Self::Init => "Init",
+            Self::Run => "Main",
+            Self::Load => "Load",
+            Self::Reset => "Reset",
+            Self::Cleanup => "Cleanup",
+        }
+    }
+}
+
+/// Built-in `impl Object { ... }` block holding an object or template's lifecycle hooks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplObjectDecl {
+    pub span: Span,
+    pub hooks: Vec<LifecycleBlock>,
+}
+
+/// One lifecycle hook inside `impl Object { fn init/run/load/reset/cleanup(&mut self) { ... } }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LifecycleBlock {
     pub span: Span,
+    pub kind: LifecycleKind,
+    pub receiver: SelfReceiver,
     pub pinned_id: Option<u16>,
     /// `#[frame(...)]`: the lifecycle tree's BHAV header, as on a standalone `#[bhav] fn`.
     pub frame: Option<TreeFrame>,
     pub body: Vec<V2Stmt>,
 }
 
-/// Functional callback declaration (`functional prep [-> RetType] { score: 50, guard(sim) => ..., run(sim) { ... } }`).
+/// Functional callback declaration (`functional prep [-> RetType] { score: 50, guard(&self, sim) => ..., run(&mut self, sim) { ... } }`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionalDecl {
     pub span: Span,
@@ -587,6 +653,7 @@ pub struct FunctionalDecl {
     pub pinned_id: Option<u16>,
     pub pinned_guard_id: Option<u16>,
     pub guard: Option<GuardDecl>,
+    pub run_receiver: SelfReceiver,
     pub sim_binding: String,
     pub body: Vec<V2Stmt>,
 }
@@ -612,8 +679,9 @@ pub struct AdvertiseDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuardDecl {
     pub span: Span,
+    pub receiver: SelfReceiver,
     pub sim_binding: String,
-    /// Optional 2nd parameter (`guard(sim, is_autonomous)`) on `interaction` guards.
+    /// Optional 2nd parameter (`guard(&self, sim, is_autonomous)`) on `interaction` guards.
     pub autonomous_binding: Option<String>,
     pub kind: GuardBody,
 }
@@ -641,6 +709,7 @@ pub struct InteractionDecl {
     /// Optional declarative occupancy lock (`lock: self.<bool_state>`).
     pub lock: Option<(Span, String)>,
     pub guard: Option<GuardDecl>,
+    pub run_receiver: SelfReceiver,
     pub sim_binding: String,
     pub run_body: Vec<V2Stmt>,
 }

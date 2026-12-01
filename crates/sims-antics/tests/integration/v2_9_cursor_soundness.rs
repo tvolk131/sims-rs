@@ -84,7 +84,7 @@ mod locks {
     fn a_move_in_the_body_unlocks_the_locked_object() {
         for body in ["mv(other);", "stack_obj = other;"] {
             let t = tree_air(&object(&format!(
-                "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} temp[0] = 1; }} }}"
+                "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} temp[0] = 1; }} }}"
             )));
             let lock = t.find("stack.attr[2] := 1;\n    let __lock_obj_0 = stack_obj;");
             let moved = t.find("stack_obj := param[0];");
@@ -100,11 +100,11 @@ mod locks {
     #[test]
     fn every_exit_unlocks_the_locked_object() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) -> bool { with lock(self.busy) { stack_obj = other; if temp[1] > 0 { return false; } temp[0] = 1; } return true; }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) -> bool { with lock(self.busy) { stack_obj = other; if temp[1] > 0 { return false; } temp[0] = 1; } return true; }",
         ));
         assert_eq!(t.matches(UNLOCK).count(), 2, "{t}");
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { while temp[2] < 3 { with lock(self.busy) { stack_obj = other; if temp[1] > 0 { break; } if temp[3] > 0 { continue; } temp[0] = 1; } temp[2] += 1; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { while temp[2] < 3 { with lock(self.busy) { stack_obj = other; if temp[1] > 0 { break; } if temp[3] > 0 { continue; } temp[0] = 1; } temp[2] += 1; } }",
         ));
         assert_eq!(t.matches(UNLOCK).count(), 3, "{t}");
         assert_eq!(t.matches("stack.attr[2] := 0;").count(), 3, "{t}");
@@ -114,7 +114,7 @@ mod locks {
     #[test]
     fn a_cursor_alias_in_the_body_is_a_move() {
         let t = tree_air(&object(
-            "    fn inner(q: &mut ObjectId, o: ObjectId) { with lock(self.busy) { *q = o; } }\n    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { inner(&mut stack_obj, other); }",
+            "    fn inner(&mut self, q: &mut ObjectId, o: ObjectId) { with lock(self.busy) { *q = o; } }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { self.inner(&mut stack_obj, other); }",
         ));
         assert!(t.contains("let __lock_obj_1 = stack_obj;"), "{t}");
         assert!(
@@ -129,7 +129,7 @@ mod locks {
     fn a_body_that_leaves_the_cursor_keeps_the_plain_lock() {
         for body in ["let k = other.attr[0]; temp[0] = k;", "temp[0] = 1;"] {
             let t = tree_air(&object(&format!(
-                "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} }} }}"
+                "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) {{ with lock(self.busy) {{ {body} }} }}"
             )));
             assert!(!t.contains("__lock_obj"), "{t}");
             assert!(
@@ -144,7 +144,7 @@ mod locks {
     fn a_nested_lock_of_the_cell_is_re_entrant() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { with lock(self.busy) { stack_obj = other; with lock(self.busy) { temp[0] = 1; } } }",
+                "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { with lock(self.busy) { stack_obj = other; with lock(self.busy) { temp[0] = 1; } } }",
             ),
             "re-entrant 'with lock(...)'",
         );
@@ -157,7 +157,7 @@ mod locks {
         run_specs(
             "lock",
             &object(
-                "    #[bhav(id = 4200)] fn go(actor: Sim) { with lock(self.busy) { self.n = 5; mv(actor); } self.m = 7; }",
+                "    #[bhav(id = 4200)] fn go(&mut self, actor: Sim) { with lock(self.busy) { self.n = 5; mv(actor); } self.m = 7; }",
             ),
             r#"[[test]]
 name = "unlocks the object it locked"
@@ -180,7 +180,7 @@ mod object_loops {
     #[test]
     fn exits_put_back_the_cursor_the_loop_started_on() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
         ));
         assert!(
             t.contains("stack_obj := param[0];\n    let __pre_stack_obj_0 = stack_obj;"),
@@ -192,7 +192,7 @@ mod object_loops {
         );
         assert!(!t.contains("__saved_stack_obj"), "{t}");
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { if p.m > 0 { break; } p.m = 2; } else { temp[0] = 1; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { if p.m > 0 { break; } p.m = 2; } else { temp[0] = 1; } }",
         ));
         assert_eq!(
             t.matches("stack_obj := __pre_stack_obj_0;").count(),
@@ -206,7 +206,7 @@ mod object_loops {
     #[test]
     fn jumps_out_of_the_loop_put_back_the_cursor_too() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { stack_obj = other; 'o: while temp[1] < 2 { for p in objects_of::<Self>() { if p.m > 0 { break 'o; } p.m = 2; } temp[1] += 1; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { stack_obj = other; 'o: while temp[1] < 2 { for p in objects_of::<Self>() { if p.m > 0 { break 'o; } p.m = 2; } temp[1] += 1; } }",
         ));
         assert_eq!(
             t.matches("stack_obj := __pre_stack_obj_1;").count(),
@@ -215,7 +215,7 @@ mod object_loops {
         );
         assert!(!t.contains("__self_obj"), "{t}");
         let t = tree_air(&object(
-            "    fn find(o: ObjectId) -> i16 { stack_obj = o; for p in objects_of::<Self>() { if p.m > 0 { return 3; } } return 1; }\n    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { temp[0] = find(other); }",
+            "    fn find(o: ObjectId) -> i16 { stack_obj = o; for p in objects_of::<Self>() { if p.m > 0 { return 3; } } return 1; }\n    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { temp[0] = find(other); }",
         ));
         assert!(!t.contains("__self_obj"), "{t}");
         // The save before the loop, and its restore on the way to the return check.
@@ -235,7 +235,7 @@ mod object_loops {
     #[test]
     fn a_break_past_a_diverging_else_puts_back_the_cursor() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { if temp[0] > 0 { mv(p); break; } } else { return; } self.n = 4; }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { if temp[0] > 0 { mv(p); break; } } else { return; } self.n = 4; }",
         ));
         assert!(
             t.contains("    }\n    stack_obj := __pre_stack_obj_0;\n    stack.attr[0] := 4;"),
@@ -248,7 +248,7 @@ mod object_loops {
     #[test]
     fn nested_loops_each_put_back_their_own_cursor() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { for q in objects_of::<Self>() { q.m = 2; } p.m = 1; } else { temp[3] = 1; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim, other: ObjectId) { stack_obj = other; for p in objects_of::<Self>() { for q in objects_of::<Self>() { q.m = 2; } p.m = 1; } else { temp[3] = 1; } }",
         ));
         assert!(
             t.contains("let __pre_stack_obj_2 = stack_obj;\n            let __v_q_3 = 0;"),
@@ -269,7 +269,7 @@ mod object_loops {
     #[test]
     fn raw_moves_count_only_before_the_loop() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim) { raw { stack_obj := 9; } for p in objects_of::<Self>() { p.m = 2; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim) { raw { stack_obj := 9; } for p in objects_of::<Self>() { p.m = 2; } }",
         ));
         assert!(
             t.contains("stack_obj := 9;\n    let __pre_stack_obj_0 = stack_obj;"),
@@ -280,7 +280,7 @@ mod object_loops {
             "{t}"
         );
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(actor: Sim) { for p in objects_of::<Self>() { raw { stack_obj := 9; } } else { temp[1] = 1; } }",
+            "    #[bhav(id = 4200)] fn t(&mut self, actor: Sim) { for p in objects_of::<Self>() { raw { stack_obj := 9; } } else { temp[1] = 1; } }",
         ));
         assert!(!t.contains("__pre_stack_obj"), "{t}");
         assert!(
@@ -293,7 +293,7 @@ mod object_loops {
     #[test]
     fn a_tree_that_keeps_the_cursor_restores_the_entry_object() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t() { for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
+            "    #[bhav(id = 4200)] fn t(&mut self) { for p in objects_of::<Self>() { p.m = 2; } stack_obj.attr[0] = 4; }",
         ));
         assert!(!t.contains("__pre_stack_obj"), "{t}");
         assert!(
@@ -309,7 +309,7 @@ mod object_loops {
         run_specs(
             "loop",
             &object(
-                "    #[bhav(id = 4200)] fn go(actor: Sim) { mv(actor); with lock(self.busy) { for p in objects_of::<Self>() { p.m = 2; } } }",
+                "    #[bhav(id = 4200)] fn go(&mut self, actor: Sim) { mv(actor); with lock(self.busy) { for p in objects_of::<Self>() { p.m = 2; } } }",
             ),
             r#"[[test]]
 name = "unlocks the Sim it locked"
@@ -329,7 +329,7 @@ expect = { attrs = { busy = 1 }, sim = { attrs = { 2 = 0 } } }
         run_specs(
             "loop-exits",
             &object(
-                "    fn first() -> i16 { for p in objects_of::<Self>() { if p.m == 0 { mv(p); return 3; } } return 1; }\n    #[bhav(id = 4200)] fn brk(actor: Sim) { mv(actor); for p in objects_of::<Self>() { if p.m == 0 { mv(p); break; } } else { return; } self.n = 4; }\n    #[bhav(id = 4201)] fn ret(actor: Sim) { mv(actor); temp[0] = first(); self.n = 4; }",
+                "    fn first() -> i16 { for p in objects_of::<Self>() { if p.m == 0 { mv(p); return 3; } } return 1; }\n    #[bhav(id = 4200)] fn brk(&mut self, actor: Sim) { mv(actor); for p in objects_of::<Self>() { if p.m == 0 { mv(p); break; } } else { return; } self.n = 4; }\n    #[bhav(id = 4201)] fn ret(&mut self, actor: Sim) { mv(actor); temp[0] = first(); self.n = 4; }",
             ),
             r#"[[test]]
 name = "a break past a diverging else"
@@ -360,20 +360,20 @@ mod in_place_stores {
     fn a_flag_method_argument_that_moves_the_cursor() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj.wall_placement.set(if change(other) > 0 { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
+                "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.wall_placement.set(if change(other) > 0 { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
             ),
             "'.set(..)': the argument may move 'stack_obj', which the receiver is a cell of",
         );
         // Through a `&mut` alias of the cursor.
         expect_err(
             &object(
-                "    fn al(q: &mut ObjectId, o: ObjectId) -> bool { *q = o; return true; }\n    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj.wall_placement.set(if al(&mut stack_obj, other) { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
+                "    fn al(q: &mut ObjectId, o: ObjectId) -> bool { *q = o; return true; }\n    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.wall_placement.set(if al(&mut stack_obj, other) { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
             ),
             "'.set(..)': the argument may move 'stack_obj'",
         );
         // A foreign read is put back before the store.
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj.wall_placement.set(if other.attr[0] > 0 { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.wall_placement.set(if other.attr[0] > 0 { WallPlacement::NoCorner } else { WallPlacement::NoWallLeft }); }",
         ));
         assert!(t.contains("stack.data[13] |= __ifv_0;"), "{t}");
     }
@@ -383,12 +383,12 @@ mod in_place_stores {
     fn random_into_range_that_moves_the_cursor() {
         expect_err(
             &object(
-                "    #[bhav(id = 4200)] fn t(other: ObjectId) { random_into(stack_obj.attr[0], change(other)); }",
+                "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random_into(stack_obj.attr[0], change(other)); }",
             ),
             "random_into(x, n): 'n' may move 'stack_obj', which 'x' is a cell of",
         );
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(other: ObjectId) { random_into(self.n, change(other)); }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { random_into(self.n, change(other)); }",
         ));
         assert!(t.contains("stack_obj := param[0];"), "{t}");
     }
@@ -399,14 +399,14 @@ mod in_place_stores {
     #[test]
     fn assignments_evaluate_the_value_first() {
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj.attr[0] = change(other); }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.attr[0] = change(other); }",
         ));
         assert!(
             t.contains("stack_obj := param[0];\n    stack.attr[0] := 9;"),
             "{t}"
         );
         let t = tree_air(&object(
-            "    #[bhav(id = 4200)] fn t(other: ObjectId) { stack_obj.attr[0] = stack_obj.attr[1] + change(other); }",
+            "    #[bhav(id = 4200)] fn t(&mut self, other: ObjectId) { stack_obj.attr[0] = stack_obj.attr[1] + change(other); }",
         ));
         let read = t.find("= stack.attr[1];").expect(&t);
         let moved = t.find("stack_obj := param[0];").expect(&t);

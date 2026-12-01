@@ -42,23 +42,7 @@ fn body<'a>(source: &'a str, name: &str) -> &'a str {
 #[test]
 fn unreachable_nodes_go_back_as_a_dead_nodes_footer() {
     // Nodes 1 and 4 are never reached. They used to keep the whole tree raw.
-    let source = "object \"V2.6 Lift Finale Dead Nodes\" {
-    guid: 0x7E00_01E1;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200)] fn t(sim: Sim) {
-        self.n = 1;
-        if self.m == 2 {
-            self.n = 3;
-        }
-        self.m = 0;
-        dead_nodes {
-            1: op 0x0002(0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00) -> true: 2, false: error;
-            4: op 0x0002(0, 0, 0, 0, 0, 0, 0, 0) -> true: 251, false: false;
-        }
-    }
-}
-";
+    let source = "object \"V2.6 Lift Finale Dead Nodes\" {\n    guid: 0x7E00_01E1;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {\n        self.n = 1;\n        if self.m == 2 {\n            self.n = 3;\n        }\n        self.m = 0;\n        dead_nodes {\n            1: op 0x0002(0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00) -> true: 2, false: error;\n            4: op 0x0002(0, 0, 0, 0, 0, 0, 0, 0) -> true: 251, false: false;\n        }\n    }\n}\n";
     let report = lift(source, false);
     let lifted = &report.source;
     let t = body(lifted, "t");
@@ -87,20 +71,7 @@ fn unreachable_nodes_go_back_as_a_dead_nodes_footer() {
 fn identical_arms_keep_their_nodes_with_keep_layout() {
     // Both arms store the same value: the optimizer merges them unless the layout is kept.
     // The raw stores that kept it before the idioms were dropped are now native.
-    let source = "object \"V2.6 Lift Finale Arms\" {
-    guid: 0x7E00_01E2;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200, keep_layout)] fn t(sim: Sim) {
-        if self.n == 0 {
-            self.m = 1;
-        } else {
-            self.m = 1;
-        }
-        self.n = 2;
-    }
-}
-";
+    let source = "object \"V2.6 Lift Finale Arms\" {\n    guid: 0x7E00_01E2;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200, keep_layout)] fn t(&mut self, sim: Sim) {\n        if self.n == 0 {\n            self.m = 1;\n        } else {\n            self.m = 1;\n        }\n        self.n = 2;\n    }\n}\n";
     let report = lift(source, false);
     let lifted = &report.source;
     assert!(lifted.contains(", keep_layout)]"), "{lifted}");
@@ -141,28 +112,14 @@ fn shuffled_locals_tree_with(id: u16, name: &str, padded_read: bool, tail: bool)
         ("true", "")
     };
     format!(
-        "    #[bhav(id = {id}, locals = 2)] fn {name}(sim: Sim) {{
-        raw {{
-            @n0: expr(local[0] := 5) -> true: @n3, false: error;
-            @n1: expr(stack_obj := local[1]) -> true: @n2, false: error;
-            @n2: expr(my.attr[0] := temp[0]) -> true: {n2}, false: error;
-            @n3: expr(local[1] := stack_obj) -> true: @n4, false: error;
-            @n4: expr(local[0] += 2) -> true: @n5, false: error;
-            @n5: {read} -> true: @n1, false: error;{n9}
-        }}
-    }}
-"
+        "    #[bhav(id = {id}, locals = 2)] fn {name}(&mut self, sim: Sim) {{\n        raw {{\n            @n0: expr(local[0] := 5) -> true: @n3, false: error;\n            @n1: expr(stack_obj := local[1]) -> true: @n2, false: error;\n            @n2: expr(my.attr[0] := temp[0]) -> true: {n2}, false: error;\n            @n3: expr(local[1] := stack_obj) -> true: @n4, false: error;\n            @n4: expr(local[0] += 2) -> true: @n5, false: error;\n            @n5: {read} -> true: @n1, false: error;{n9}\n        }}\n    }}\n"
     )
 }
 
 #[test]
 fn a_local_left_by_number_is_written_as_local_n() {
     let source = format!(
-        "object \"V2.6 Lift Finale Local Writes\" {{
-    guid: 0x7E00_01E3;
-    state n: i16;
-{}}}
-",
+        "object \"V2.6 Lift Finale Local Writes\" {{\n    guid: 0x7E00_01E3;\n    state n: i16;\n{}}}\n",
         shuffled_locals_tree(4200, "t", false)
     );
     let report = lift(&source, false);
@@ -194,11 +151,7 @@ fn every_tree_a_failed_read_build_blames_keeps_its_reads_raw() {
     }
     trees.push_str(&shuffled_locals_tree(4250, "good", false));
     let source = format!(
-        "object \"V2.6 Lift Finale Blame\" {{
-    guid: 0x7E00_01E4;
-    state n: i16;
-{trees}}}
-"
+        "object \"V2.6 Lift Finale Blame\" {{\n    guid: 0x7E00_01E4;\n    state n: i16;\n{trees}}}\n"
     );
     let report = lift(&source, false);
     let good = body(&report.source, "good");
@@ -225,11 +178,7 @@ fn a_write_that_builds_other_bytes_costs_the_tree_no_reads() {
         "expr(local[1] := stack_obj) pad 0xff ->",
     );
     let source = format!(
-        "object \"V2.6 Lift Finale Write Blame\" {{
-    guid: 0x7E00_01E5;
-    state n: i16;
-{tree}}}
-"
+        "object \"V2.6 Lift Finale Write Blame\" {{\n    guid: 0x7E00_01E5;\n    state n: i16;\n{tree}}}\n"
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
@@ -249,26 +198,7 @@ fn a_write_that_builds_other_bytes_costs_the_tree_no_reads() {
 fn an_inherit_tree_measures_from_me() {
     // A Sim tree calls `gauge`, an object tree, so `gauge` is written `context = inherit`.
     // There `self` is refused; the runner's id is `me.id`.
-    let source = "object \"V2.6 Lift Finale Inherit Distance\" {
-    guid: 0x7E00_01E7;
-    state n: i16;
-    #[bhav(id = 4300, locals = 0)] fn ring(sim: Sim) {
-        raw {
-            my.motive[1] := 2;
-            if call 4301(temps) {
-                temp[0] := 1;
-            }
-        }
-    }
-    #[bhav(id = 4301, locals = 0)] fn gauge() {
-        raw {
-            my.attr[0] := 1;
-            get_distance_to(temp[0], from: my.data[11]);
-            stack.data[3] := temp[0];
-        }
-    }
-}
-";
+    let source = "object \"V2.6 Lift Finale Inherit Distance\" {\n    guid: 0x7E00_01E7;\n    state n: i16;\n    #[bhav(id = 4300, locals = 0)] fn ring(&mut self, sim: Sim) {\n        raw {\n            my.motive[1] := 2;\n            if call 4301(temps) {\n                temp[0] := 1;\n            }\n        }\n    }\n    #[bhav(id = 4301, locals = 0)] fn gauge(&mut self) {\n        raw {\n            my.attr[0] := 1;\n            get_distance_to(temp[0], from: my.data[11]);\n            stack.data[3] := temp[0];\n        }\n    }\n}\n";
     let report = lift(source, false);
     let gauge = body(&report.source, "gauge");
     assert!(
@@ -296,11 +226,7 @@ fn a_local_is_never_an_is_type_receiver() {
         "@n2: test_object_type(0x7E00_01E8, local[1]) -> true: true, false: false;",
     );
     let source = format!(
-        "object \"V2.6 Lift Finale Type Test\" {{
-    guid: 0x7E00_01E8;
-    state n: i16;
-{tree}}}
-"
+        "object \"V2.6 Lift Finale Type Test\" {{\n    guid: 0x7E00_01E8;\n    state n: i16;\n{tree}}}\n"
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
@@ -333,12 +259,7 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
              @n8: expr(my.attr[1] := 4) -> true: @n4, false: error;\n            @n5:",
         );
     let source = format!(
-        "object \"V2.6 Lift Finale Raw Local Block\" {{
-    guid: 0x7E00_01E9;
-    state n: i16;
-    state m: i16;
-{tree}}}
-"
+        "object \"V2.6 Lift Finale Raw Local Block\" {{\n    guid: 0x7E00_01E9;\n    state n: i16;\n    state m: i16;\n{tree}}}\n"
     );
     let report = lift(&source, false);
     let t = body(&report.source, "t");
@@ -363,17 +284,7 @@ fn a_raw_local_store_the_locals_pass_left_is_written_native() {
 fn an_unchecked_lift_keeps_no_guid_constant_for_a_raw_step() {
     // Without validation no `polish` runs, so the raw step keeps its literal and the
     // constant kept for its native spelling goes (Sol review round 1).
-    let source = "object \"V2.6 Lift Finale Unchecked Guid\" {
-    guid: 0x7E00_01EB;
-    state n: i16;
-    #[bhav(id = 4200, locals = 1)] fn t(sim: Sim) {
-        raw {
-            set_to_next(11, guid: 0x7E00FFA3, dest: local[0]);
-            my.attr[0] := local[0];
-        }
-    }
-}
-";
+    let source = "object \"V2.6 Lift Finale Unchecked Guid\" {\n    guid: 0x7E00_01EB;\n    state n: i16;\n    #[bhav(id = 4200, locals = 1)] fn t(&mut self, sim: Sim) {\n        raw {\n            set_to_next(11, guid: 0x7E00FFA3, dest: local[0]);\n            my.attr[0] := local[0];\n        }\n    }\n}\n";
     let options = DecompileV2Options {
         validate: false,
         ..DecompileV2Options::default()
@@ -394,23 +305,7 @@ fn a_tree_needing_keep_layout_and_dead_nodes_gets_both() {
     // Identical arms (kept by `keep_layout`) and an unreachable node: the pin predicted from
     // the build without the layout found nothing, so it is predicted again with it (Sol
     // review round 1).
-    let source = "object \"V2.6 Lift Finale Arms And Dead Nodes\" {
-    guid: 0x7E00_01EC;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200, keep_layout)] fn t(sim: Sim) {
-        if self.n == 0 {
-            self.m = 1;
-        } else {
-            self.m = 1;
-        }
-        self.n = 2;
-        dead_nodes {
-            1: op 0x0002(0, 0, 0, 0, 0, 0, 0, 0) -> true: true, false: error;
-        }
-    }
-}
-";
+    let source = "object \"V2.6 Lift Finale Arms And Dead Nodes\" {\n    guid: 0x7E00_01EC;\n    state n: i16;\n    state m: i16;\n    #[bhav(id = 4200, keep_layout)] fn t(&mut self, sim: Sim) {\n        if self.n == 0 {\n            self.m = 1;\n        } else {\n            self.m = 1;\n        }\n        self.n = 2;\n        dead_nodes {\n            1: op 0x0002(0, 0, 0, 0, 0, 0, 0, 0) -> true: true, false: error;\n        }\n    }\n}\n";
     let report = lift(source, false);
     let lifted = &report.source;
     let t = body(lifted, "t");
@@ -428,24 +323,7 @@ fn a_framed_lifecycle_tree_takes_keep_layout() {
     // A `main` written with its whole header (`revision = 1`) as `#[bhav(..)]` whose two
     // arms end alike: the backend pass merges the tails unless the layout is kept (Sol
     // review round 2).
-    let source = "use std::engine::RefreshMode;
-object \"V2.6 Lift Finale Lifecycle Tail\" {
-    guid: 0x7E00_01ED;
-    state n: i16;
-    state m: i16;
-    #[bhav(id = 4200, revision = 1, keep_layout)]
-    main {
-        if self.n == 0 {
-            self.m = 2;
-            stack_obj.refresh(RefreshMode::Redraw);
-            return true;
-        } else {
-            stack_obj.refresh(RefreshMode::Redraw);
-            return true;
-        }
-    }
-}
-";
+    let source = "use std::engine::RefreshMode;\nobject \"V2.6 Lift Finale Lifecycle Tail\" {\n    guid: 0x7E00_01ED;\n    state n: i16;\n    state m: i16;\n    impl Object {\n        #[bhav(id = 4200, revision = 1, keep_layout)]\n        fn run(&mut self) {\n            if self.n == 0 {\n                self.m = 2;\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            } else {\n                stack_obj.refresh(RefreshMode::Redraw);\n                return true;\n            }\n        }\n    }\n}\n";
     let report = lift(source, false);
     let lifted = &report.source;
     assert!(lifted.contains(", keep_layout)]"), "{lifted}");

@@ -60,7 +60,7 @@ fn an_irreducible_loop_is_split_and_written_with_a_loop() {
         r#"object "V2.7 Step3 Irreducible" {
     guid: 0x7E00_0301;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] > 1) -> true: @n1, false: @n2;
@@ -83,7 +83,7 @@ fn a_loop_left_for_two_places_gets_a_labelled_block() {
         r#"object "V2.7 Step3 Two Exits" {
     guid: 0x7E00_0302;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] += 1) -> true: @n1, false: error;
@@ -113,7 +113,7 @@ fn nested_loops_left_from_inside_get_labels() {
         r#"object "V2.7 Step3 Nested Exits" {
     guid: 0x7E00_0303;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         raw {
             @n0:
             expr(my.attr[0] += 1) -> true: @n1, false: error;
@@ -166,7 +166,7 @@ fn a_tree_nested_past_64_levels_is_written_whole() {
         r#"object "V2.7 Step3 Deep" {{
     guid: 0x7E00_0304;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {{
+    fn t(&mut self) {{
         raw {{
 {nodes}        }}
     }}
@@ -190,7 +190,7 @@ fn spelled(n: u16, attrs: &str, body: &str, want: &str) {
         r#"object "V2.7 Step3 Spelling {n}" {{
     guid: 0x7E00_{n:04X};
     #[bhav(id = 4300{attrs})]
-    fn t() {{
+    fn t(&mut self) {{
         raw {{
             {body}
         }}
@@ -288,10 +288,12 @@ fn the_objects_own_person_words_and_motives_get_their_names() {
         let text = lift_proven(&format!(
             r#"object "V2.7 Step3 Own Cells {n}" {{
     guid: 0x7E00_{n:04X};
-    #[id(4300)]
-    init {{
-        raw {{
-            {body}
+    impl Object {{
+        #[id(4300)]
+        fn init(&mut self) {{
+            raw {{
+                {body}
+            }}
         }}
     }}
 }}"#
@@ -306,7 +308,7 @@ fn an_animation_handler_with_no_cleanup_writes_panic() {
     let source = r#"object "V2.7 Step3 Handler Panic" {
     guid: 0x7E00_0332;
     #[bhav(id = 4300, locals = 0)]
-    fn t() {
+    fn t(&mut self) {
         animate(clip: 1, table: 0, flags: 0, events: 1) |event| {
             if event == 101 {
                 self.attr[0] += 1;

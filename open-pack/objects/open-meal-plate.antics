@@ -19,12 +19,14 @@ object "Open Meal Plate" {
 
     const front: Slot = Slot::routing([0.0, -0.55, 0.0], sitting: true);
 
-    init {
-        self.allowed_heights = Height::Floor;
-        self.placement = Placement::Floor | Placement::Terrain;
+    impl Object {
+        fn init(&mut self) {
+            self.allowed_heights = Height::Floor;
+            self.placement = Placement::Floor | Placement::Terrain;
+        }
     }
 
-    fn dispose_plate() {
+    fn dispose_plate(&mut self) {
         play_sound(dispose_sfx);
         destroy_self();
     }
@@ -33,8 +35,8 @@ object "Open Meal Plate" {
         autonomy: 40,
         advertises: [hunger +70],
         lock: self.occupied,
-        guard(sim) => self.is_full,
-        run(sim) {
+        guard(&self, sim) => self.is_full,
+        run(&mut self, sim) {
             // Each bite takes its share off the plate, so a cancelled meal leaves the rest on a
             // plate that is still there to finish.
             let per_bite = self.nutrition / bites;
@@ -52,15 +54,15 @@ object "Open Meal Plate" {
             play_sound(eat_sfx);
 
             self.is_full = false;
-            dispose_plate();
+            self.dispose_plate();
         }
     }
 
     interaction "Clean Up" {
         autonomy: 85,
-        guard(sim) => !self.is_full,
-        run(sim) {
-            dispose_plate();
+        guard(&self, sim) => !self.is_full,
+        run(&mut self, sim) {
+            self.dispose_plate();
         }
     }
 }

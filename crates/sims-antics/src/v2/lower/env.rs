@@ -639,6 +639,7 @@ impl<'a> ObjectEnv<'a> {
             display,
             id,
             context,
+            receiver: SelfReceiver::None,
             params: out_params,
             ret,
             // An `extern` declares its callee's whole frame; standalone trees refine this from

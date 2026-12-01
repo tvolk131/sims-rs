@@ -61,7 +61,7 @@ object "Demo" from Base {
 
     interaction "Use" {
         autonomy: 10,
-        run(sim) {
+        run(&mut self, sim) {
             #[slot(0)] let k = step;
             self.count += k;
             play_sound(click);
@@ -125,12 +125,14 @@ fn template_const_overrides_typed_and_untyped_produce_identical_bcon_4096() {
 
     state total: i16 = 0;
 
-    init {{
-        if req_flag {{
-            self.total = req_step + opt_step;
-        }}
-        if opt_flag {{
-            self.total += 100;
+    impl Object {{
+        fn init(&mut self) {{
+            if req_flag {{
+                self.total = req_step + opt_step;
+            }}
+            if opt_flag {{
+                self.total += 100;
+            }}
         }}
     }}
 }}
@@ -197,8 +199,10 @@ object "ForeignTuned" from TuningBase {
     guid: 0x7F90_0004;
     const MAGIC = 42;
     state n: i16 = 0;
-    init {
-        self.n = MAGIC;
+    impl Object {
+        fn init(&mut self) {
+            self.n = MAGIC;
+        }
     }
 }
 "#;
@@ -223,7 +227,7 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
 
     interaction "Run All" {
         autonomy: 10,
-        run(sim) {
+        run(&mut self, sim) {
             for _ in 0..cycles cancel_on_abort {
                 self.a += 1;
             }
@@ -263,11 +267,13 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     let mutated_local = r#"object "MutBound" {
     guid: 0x7F90_0011;
     state hits: i16 = 0;
-    init {
-        let mut n: i16 = 3;
-        for _ in 0..n {
-            self.hits += 1;
-            n += 1;
+    impl Object {
+        fn init(&mut self) {
+            let mut n: i16 = 3;
+            for _ in 0..n {
+                self.hits += 1;
+                n += 1;
+            }
         }
     }
 }
@@ -284,10 +290,12 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     guid: 0x7F90_0012;
     state limit: i16 = 3;
     state hits: i16 = 0;
-    init {
-        for _ in 0..self.limit {
-            self.hits += 1;
-            self.limit += 1;
+    impl Object {
+        fn init(&mut self) {
+            for _ in 0..self.limit {
+                self.hits += 1;
+                self.limit += 1;
+            }
         }
     }
 }
@@ -304,11 +312,13 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     let mutated_cast = r#"object "MutCastBound" {
     guid: 0x7F90_0015;
     state hits: i16 = 0;
-    init {
-        let mut n: i16 = 3;
-        for _ in 0..(n as i16) {
-            self.hits += 1;
-            n += 1;
+    impl Object {
+        fn init(&mut self) {
+            let mut n: i16 = 3;
+            for _ in 0..(n as i16) {
+                self.hits += 1;
+                n += 1;
+            }
         }
     }
 }
@@ -325,10 +335,12 @@ fn for_range_counted_and_cancel_on_abort_compile_and_snapshot_mutated_bounds() {
     let unmutated = r#"object "StableBound" {
     guid: 0x7F90_0013;
     state hits: i16 = 0;
-    init {
-        let n: i16 = 3;
-        for _ in 0..n {
-            self.hits += 1;
+    impl Object {
+        fn init(&mut self) {
+            let n: i16 = 3;
+            for _ in 0..n {
+                self.hits += 1;
+            }
         }
     }
 }
@@ -355,7 +367,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     state limit: i16 = 3;
 
     #[bhav(id = 4098, label = "MutLocal")]
-    fn mut_local() {
+    fn mut_local(&mut self) {
         let mut n: i16 = 3;
         for _ in 0..n {
             self.hits += 1;
@@ -365,7 +377,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4099, label = "MutField")]
-    fn mut_field() {
+    fn mut_field(&mut self) {
         for _ in 0..self.limit {
             self.hits += 1;
             self.limit += 1;
@@ -374,7 +386,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4100, label = "MutSlotLocal")]
-    fn mut_slot_local() {
+    fn mut_slot_local(&mut self) {
         #[slot(0)]
         let n: i16 = 3;
         for _ in 0..n {
@@ -391,7 +403,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
     }
 
     #[bhav(id = 4101, label = "MutHelperRaw")]
-    fn mut_helper_raw() {
+    fn mut_helper_raw(&mut self) {
         let n: i16 = 3;
         for _ in 0..n {
             self.hits += 1;
@@ -402,7 +414,7 @@ fn for_counted_mutated_bound_and_cancel_on_abort_execute_accurately_in_vm() {
 
     interaction "Counted" {
         autonomy: 10,
-        run(sim) {
+        run(&mut self, sim) {
             for i in 1..=4 cancel_on_abort {
                 sleep(1);
                 self.sum += i;
@@ -525,12 +537,12 @@ fn removed_keywords_and_malformed_const_forms_produce_crisp_diagnostics() {
     );
     expect_err(
         "removed_repeat.antics",
-        &obj("    init { repeat 3 { sleep(1); } }"),
+        &obj("    impl Object { fn init(&mut self) { repeat 3 { sleep(1); } } }"),
         "the 'repeat' keyword was removed",
     );
     expect_err(
         "removed_labelled_repeat.antics",
-        &obj("    init { 'r: repeat 3 { sleep(1); } }"),
+        &obj("    impl Object { fn init(&mut self) { 'r: repeat 3 { sleep(1); } } }"),
         "the 'repeat' keyword was removed",
     );
 
@@ -637,12 +649,12 @@ object "O" from T { guid: 0x7F90_0026; }"#,
 fn unsupported_for_iterators_and_combinators_produce_crisp_diagnostics() {
     let init = |body: &str| {
         format!(
-            "object \"ForNeg\" {{\n    guid: 0x7F90_0030;\n    state n: i16 = 0;\n    init {{\n        {body}\n    }}\n}}\n"
+            "object \"ForNeg\" {{\n    guid: 0x7F90_0030;\n    state n: i16 = 0;\n    impl Object {{\n        fn init(&mut self) {{\n            {body}\n        }}\n    }}\n}}\n"
         )
     };
     let inter = |body: &str| {
         format!(
-            "object \"ForNeg\" {{\n    guid: 0x7F90_0031;\n    state n: i16 = 0;\n    interaction \"Go\" {{\n        run(sim) {{\n            {body}\n        }}\n    }}\n}}\n"
+            "object \"ForNeg\" {{\n    guid: 0x7F90_0031;\n    state n: i16 = 0;\n    interaction \"Go\" {{\n        run(&mut self, sim) {{\n            {body}\n        }}\n    }}\n}}\n"
         )
     };
 
@@ -794,7 +806,7 @@ fn review_round1_regressions() {
 
     interaction "Go" {
         autonomy: 10,
-        run(sim) {
+        run(&mut self, sim) {
             let cancel_on_abort: i16 = 3;
             for i in 0..cancel_on_abort {
                 self.total += i;
@@ -868,20 +880,22 @@ object "Clash" from Base {
     guid: 0x7F90_0046;
     state total: i16 = 0;
 
-    fn repeat(x: i16) {
+    fn repeat(&mut self, x: i16) {
         self.total += x;
     }
 
-    init {
-        let mut repeat: i16 = 3;
-        repeat += 1;
-        repeat = repeat + 2;
-        self.total = repeat;
+    impl Object {
+        fn init(&mut self) {
+            let mut repeat: i16 = 3;
+            repeat += 1;
+            repeat = repeat + 2;
+            self.total = repeat;
+        }
     }
 
     #[bhav(id = 4098, label = "CallRepeat")]
-    fn call_repeat() {
-        repeat(4);
+    fn call_repeat(&mut self) {
+        self.repeat(4);
         return true;
     }
 }
@@ -891,9 +905,11 @@ object "Clash" from Base {
         "removed_repeat_paren.antics",
         r#"object "Bad" {
     guid: 0x7F90_0047;
-    init {
-        repeat (1 + 2) {
-            sleep(1);
+    impl Object {
+        fn init(&mut self) {
+            repeat (1 + 2) {
+                sleep(1);
+            }
         }
     }
 }"#,
@@ -910,9 +926,11 @@ object "Child" from Base {
     guid: 0x7F90_0048;
     state n: i16 = 0;
 
-    init {
-        const X = if true { 2 } else { 3 };
-        self.n = X;
+    impl Object {
+        fn init(&mut self) {
+            const X = if true { 2 } else { 3 };
+            self.n = X;
+        }
     }
 }
 "#;
@@ -942,10 +960,12 @@ object "RepeatExpr" {
     guid: 0x7F90_0050;
     state total: i16 = 0;
 
-    init {
-        let a: i16 = next(2);
-        let b: i16 = prev(5);
-        self.total = a + b;
+    impl Object {
+        fn init(&mut self) {
+            let a: i16 = next(2);
+            let b: i16 = prev(5);
+            self.total = a + b;
+        }
     }
 }
 "#;
@@ -954,10 +974,12 @@ object "RepeatExpr" {
         "removed_repeat_expr_count.antics",
         r#"object "Bad" {
     guid: 0x7F90_0051;
-    init {
-        let n: i16 = 2;
-        repeat n + 1 {
-            sleep(1);
+    impl Object {
+        fn init(&mut self) {
+            let n: i16 = 2;
+            repeat n + 1 {
+                sleep(1);
+            }
         }
     }
 }"#,
@@ -1004,9 +1026,11 @@ object "Probe" from Base {
     guid: 0x7F90_0053;
     const UNUSED = 1;
 
-    init {
-        const Z = if true { 1 } else { 2 };
-        self.graphic = Z;
+    impl Object {
+        fn init(&mut self) {
+            const Z = if true { 1 } else { 2 };
+            self.graphic = Z;
+        }
     }
 }
 "#;
@@ -1045,9 +1069,11 @@ object "Probe" from Base {
         r#"object "Bad" {
     guid: 0x7F90_0054;
     state n: i16 = 0;
-    init {
-        for i in values.iter().map(|x| x) {
-            self.n += i;
+    impl Object {
+        fn init(&mut self) {
+            for i in values.iter().map(|x| x) {
+                self.n += i;
+            }
         }
     }
 }"#,
@@ -1058,9 +1084,11 @@ object "Probe" from Base {
         r#"object "Bad" {
     guid: 0x7F90_0055;
     state n: i16 = 0;
-    init {
-        for i in values.filter(|x| x > 0) {
-            self.n += i;
+    impl Object {
+        fn init(&mut self) {
+            for i in values.filter(|x| x > 0) {
+                self.n += i;
+            }
         }
     }
 }"#,
@@ -1071,9 +1099,11 @@ object "Probe" from Base {
         r#"object "Bad" {
     guid: 0x7F90_0056;
     state n: i16 = 0;
-    init {
-        for i in 0..5.filter(|x| x > 0) {
-            self.n += i;
+    impl Object {
+        fn init(&mut self) {
+            for i in 0..5.filter(|x| x > 0) {
+                self.n += i;
+            }
         }
     }
 }"#,

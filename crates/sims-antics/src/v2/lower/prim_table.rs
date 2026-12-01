@@ -232,6 +232,29 @@ pub(super) fn personality_trait(span: Span, name: &str) -> Result<u8> {
     }
 }
 
+/// Implicit-target mutation effect of a primitive builtin on the frame's `me` object and/or
+/// current `stack_obj` cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PrimSelfEffect {
+    None,
+    MutatesMe,
+    MutatesStackObj,
+    MutatesBoth,
+}
+
+/// Implicit-target mutation effect of a primitive builtin (used by both lowering's `&self`
+/// enforcement and the lifter's `&self` / `&mut self` receiver inference).
+pub(crate) fn prim_self_effect(name: &str) -> PrimSelfEffect {
+    match name {
+        "snap" | "grab" | "drop_onto" | "burn" | "gosub_found_action" | "run_tree_by_name" => {
+            PrimSelfEffect::MutatesBoth
+        }
+        "drop" | "find_location" | "change_suit" | "manage_inventory" => PrimSelfEffect::MutatesMe,
+        "notify_out_of_idle" => PrimSelfEffect::MutatesStackObj,
+        _ => PrimSelfEffect::None,
+    }
+}
+
 /// Builtins added after user helpers could already use these names: a user `fn`, `#[bhav] fn`, or
 /// `extern` with the same name takes precedence.
 pub(super) fn is_prim_builtin_name(name: &str) -> bool {

@@ -23,14 +23,14 @@ fn obj(members: &str) -> String {
 /// Wraps statements in an object-context tree that uses `level` and `mode`.
 fn tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe() {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
 /// Wraps statements in a Sim-context tree.
 fn sim_tree(body: &str) -> String {
     obj(&format!(
-        "    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
+        "    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n    }}"
     ))
 }
 
@@ -243,7 +243,7 @@ fn if_expressions_are_walked_like_other_expressions() {
 fn wildcard_rules_resolve_the_enum_through_imports() {
     // `Mode` here is `Wider` imported under another name; an unrelated two-variant `Mode`
     // elsewhere in the set must not make the `_` arm look redundant.
-    let user = obj("    #[bhav(label = \"Probe\")] fn probe() {\n        match self.mode {\n            Mode::Off => { self.level = 1; }\n            Mode::Low => { self.level = 2; }\n            _ => { self.level = 3; }\n        }\n    }")
+    let user = obj("    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        match self.mode {\n            Mode::Off => { self.level = 1; }\n            Mode::Low => { self.level = 2; }\n            _ => { self.level = 3; }\n        }\n    }")
         .replace(
             "enum Mode { Off, Low, High }\n",
             "use crate::shared::wide::Wider as Mode;\n",
@@ -344,9 +344,9 @@ fn dropped_bool_and_result_calls_are_flagged() {
         obj(
             "    fn is_bright() -> bool { return self.level > 5; }\n    \
              #[bhav(label = \"Check\")]
-             fn check() -> bool { return self.level > 1; }\n    \
+             fn check(&mut self) -> bool { return self.level > 1; }\n    \
              #[bhav(label = \"Probe\")]
-             fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
+             fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
              is_bright();\n        check();\n        synth_globals::try_light(3);\n        \
              can_afford(5);\n        stack_obj.is_type(0x7E00_0200);\n    }"
         )
@@ -374,7 +374,7 @@ fn used_bool_calls_and_out_param_helpers_are_fine() {
          fn bump(n: &mut i16) -> bool { *n += 1; return *n > 3; }\n    \
          fn touch() { self.level += 1; }\n    \
          #[bhav(label = \"Probe\")]
-         fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
+         fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        \
          if is_bright() { self.level = 1; }\n        is_bright()?;\n        touch();\n        \
          bump(&mut self.level);\n        debit_funds(5);\n        return is_bright();\n    }",
     );
@@ -513,7 +513,7 @@ fn unused_locals_states_consts_and_bcon_entries_are_flagged() {
         "    const SPARE = 4;\n    const USED = 2;\n    state spare_state: i16;\n    \
          #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
-         fn probe() {\n        self.level = Tuning.low + USED;\n        self.mode = Mode::Off;\n        \
+         fn probe(&mut self) {\n        self.level = Tuning.low + USED;\n        self.mode = Mode::Off;\n        \
          let unused = random(5);\n        let used = random(5);\n        self.level += used;\n    }",
     );
     let found = of(&source, "unused_decl");
@@ -562,7 +562,7 @@ fn locals_are_not_judged_when_raw_code_addresses_locals_by_number() {
 fn bcon_entries_are_not_judged_when_something_reads_them_by_number() {
     let members = "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
-         fn probe() {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n";
+         fn probe(&mut self) {\n        self.level = Tuning.low;\n        self.mode = Mode::Off;\n";
     let flagged = obj(&format!("{members}    }}"));
     assert_eq!(of(&flagged, "unused_decl").len(), 1, "{flagged}");
     for read in [
@@ -601,7 +601,7 @@ fn uninitialized_local_read_before_assignment_is_flagged() {
     );
     none(
         &obj(
-            "    fn put(v: &mut i16) { *v = 2; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        let x: i16;\n        put(&mut x);\n        self.level = x;\n    }",
+            "    fn put(v: &mut i16) { *v = 2; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        let x: i16;\n        put(&mut x);\n        self.level = x;\n    }",
         ),
         "uninitialized_local_read",
     );
@@ -699,7 +699,7 @@ fn relationship_reads_into_its_value_local() {
 /// A Sim tree whose dialog shows the string `hi`.
 fn dialog_tree(text: &str, body: &str) -> String {
     obj(&format!(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
     ))
 }
 
@@ -718,7 +718,7 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
         ("", "action_label(table: 431, index: 2);"),
     ] {
         let source = obj(&format!(
-            "{members}    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{unread}\n        {call}\n    }}"
+            "{members}    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n{unread}\n        {call}\n    }}"
         ));
         none(&source, "unused_decl");
     }
@@ -730,13 +730,13 @@ fn locals_of_trees_showing_strings_the_file_does_not_hold_may_be_read() {
 #[test]
 fn a_local_read_by_an_action_label_token_is_used() {
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        action_label(table: 431, index: 1);\n    }",
     );
     none(&source, "unused_decl");
     none(&source, "dialog_local_slot_mismatch");
     // Show String formats no token: its text reads nothing.
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(table: 431, index: 1);\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:1\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        show_string(table: 431, index: 1);\n    }",
     );
     one(&source, "unused_decl");
 }
@@ -801,14 +801,14 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     assert!(d.message.contains("compiler temporary"), "{d:?}");
     // A dialog's numeric string is 1-based into `STR#` 301.
     let numeric = obj(
-        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        dialog(kind: 0, message: 1, title: 1)?;\n    }",
+        "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = random(7);\n        dialog(kind: 0, message: 1, title: 1)?;\n    }",
     );
     let d = one(&numeric, "dialog_local_slot_mismatch");
     assert!(d.message.contains("dialog string 1"), "{d:?}");
     // `kind: 2` is a number, not dialog string 2; a `buttons` tuple names strings.
     let two = |call: &str| {
         obj(&format!(
-            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Go on?\", \"$Local:4\", \"No\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"Go on?\", \"$Local:4\", \"No\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.level = 0;\n        self.mode = Mode::Off;\n        {call}\n    }}"
         ))
     };
     none(
@@ -822,7 +822,7 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
     // A state with a string's name is not the string.
     none(
         &obj(
-            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    state hi: i16;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
+            "    #[strings(id = 301, label = \"Dialog prim string set\")] const DLG: &[&str] = &[\"you got $Local:4\"];\n    state hi: i16;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        self.hi = 1;\n    }",
         ),
         "dialog_local_slot_mismatch",
     );
@@ -833,7 +833,7 @@ fn string_tokens_follow_hex_raw_locals_and_numeric_dialog_strings() {
 #[test]
 fn a_raw_block_ending_in_a_bare_call_before_more_code_is_flagged() {
     let source = obj(
-        "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        raw {\n            temp[0] := 1;\n            call 4301(temps); // why\n        }\n        self.level = 1;\n    }\n    #[bhav(id = 4301, label = \"Other\")] fn other() { return true; }",
+        "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        raw {\n            temp[0] := 1;\n            call 4301(temps); // why\n        }\n        self.level = 1;\n    }\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) { return true; }",
     );
     let d = one(&source, "raw_bare_call_false_exit");
     assert_eq!(d.line, line_of(&source, "call 4301(temps);"));
@@ -850,7 +850,7 @@ fn a_raw_block_ending_in_a_bare_call_before_more_code_is_flagged() {
 fn allow_directives_work_inside_raw() {
     let wrap = |raw: &str| {
         obj(&format!(
-            "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n        raw {{\n            temp[0] := 1;\n{raw}\n        }}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other() {{ return true; }}"
+            "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n        raw {{\n            temp[0] := 1;\n{raw}\n        }}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) {{ return true; }}"
         ))
     };
     // Trailing the call's line, in `.air`'s `//` or `#` comment form.
@@ -883,7 +883,7 @@ fn allow_directives_work_inside_raw() {
 
 #[test]
 fn guarded_or_final_raw_calls_are_fine() {
-    let other = "\n    #[bhav(id = 4301, label = \"Other\")] fn other() { return true; }";
+    let other = "\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) { return true; }";
     for body in [
         // Both results go on.
         "        raw { if call 4301(temps) {} }\n        self.level = 1;",
@@ -894,7 +894,7 @@ fn guarded_or_final_raw_calls_are_fine() {
     ] {
         none(
             &obj(&format!(
-                "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n{body}\n    }}{other}"
+                "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n{body}\n    }}{other}"
             )),
             "raw_bare_call_false_exit",
         );
@@ -905,7 +905,7 @@ fn guarded_or_final_raw_calls_are_fine() {
 fn raw_calls_with_their_own_edges_or_nested_in_an_arm() {
     let wrap = |body: &str| {
         obj(&format!(
-            "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n{body}\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other() {{ return true; }}"
+            "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n{body}\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) {{ return true; }}"
         ))
     };
     // The call names both edges.
@@ -953,13 +953,13 @@ fn a_sim_tree_reading_param_in_raw_without_frame_args_is_flagged() {
     // declared parameters: fine.
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 1)] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 1)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );
     none(
         &obj(
-            "    #[bhav(label = \"Probe\", args = 2)] fn probe(sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
+            "    #[bhav(label = \"Probe\", args = 2)] fn probe(&mut self, sim: Sim) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { temp[0] := param[1]; }\n        sim.motive[1] = 1;\n    }",
         ),
         "missing_sim_frame_args",
     );
@@ -975,13 +975,13 @@ fn a_const_written_as_its_value_in_raw_is_not_a_use() {
     // (this was a use before docs/decisions/20261125-antics-v2-new-lints.md).
     one(
         &obj(
-            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { attr[7] := 1; }\n    }",
+            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { attr[7] := 1; }\n    }",
         ),
         "unused_decl",
     );
     one(
         &obj(
-            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[7] := 1; }\n    }",
+            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[7] := 1; }\n    }",
         ),
         "unused_decl",
     );
@@ -991,14 +991,14 @@ fn a_const_written_as_its_value_in_raw_is_not_a_use() {
 fn a_const_named_in_raw_is_used() {
     // Lowering declares a v2 `const` a raw block names as an `.air` constant.
     let source = obj(
-        "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[0] := LEVEL_SLOT; }\n    }",
+        "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[0] := LEVEL_SLOT; }\n    }",
     );
     none(&source, "unused_decl");
     assert!(lint(&source).is_empty(), "{:?}", lint(&source));
     // A block's own `.air` constant of the same name is not the v2 one.
     one(
         &obj(
-            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const LEVEL_SLOT = 3; temp[0] := LEVEL_SLOT; }\n    }",
+            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const LEVEL_SLOT = 3; temp[0] := LEVEL_SLOT; }\n    }",
         ),
         "unused_decl",
     );
@@ -1009,7 +1009,7 @@ fn a_const_named_in_raw_is_used() {
     ] {
         none(
             &obj(&format!(
-                "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n        self.level = 0;\n        {raw}\n    }}"
+                "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n        self.level = 0;\n        {raw}\n    }}"
             )),
             "unused_decl",
         );
@@ -1018,20 +1018,20 @@ fn a_const_named_in_raw_is_used() {
     // nothing.
     one(
         &obj(
-            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const LEVEL_SLOT.e = 2; temp[0] := LEVEL_SLOT.e; }\n    }",
+            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const LEVEL_SLOT.e = 2; temp[0] := LEVEL_SLOT.e; }\n    }",
         ),
         "unused_decl",
     );
     none(
         &obj(
-            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const Tune.const = LEVEL_SLOT; temp[0] := Tune.const; }\n    }",
+            "    const LEVEL_SLOT = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { const Tune.const = LEVEL_SLOT; temp[0] := Tune.const; }\n    }",
         ),
         "unused_decl",
     );
     // A field after `.` is not the constant.
     one(
         &obj(
-            "    const room = 7;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[0] := my.room; }\n    }",
+            "    const room = 7;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        raw { temp[0] := my.room; }\n    }",
         ),
         "unused_decl",
     );
@@ -1046,7 +1046,7 @@ fn a_const_named_in_a_raw_comment_or_string_is_just_unused() {
     ] {
         let d = one(
             &obj(&format!(
-                "    const ROOM = 2;\n    #[bhav(label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n        self.level = 0;\n        {raw}\n    }}"
+                "    const ROOM = 2;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n        self.level = 0;\n        {raw}\n    }}"
             )),
             "unused_decl",
         );
@@ -1066,7 +1066,7 @@ fn negated_comparisons_storing_a_local_are_fine() {
     // A `const` cannot.
     one(
         &obj(
-            "    const K = 2;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        if !(temp[0] > 0) { temp[1] = K; } else { temp[1] = 0; }\n        temp[2] = 3;\n    }",
+            "    const K = 2;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        if !(temp[0] > 0) { temp[1] = K; } else { temp[1] = 0; }\n        temp[2] = 3;\n    }",
         ),
         "negated_comparison",
     );
@@ -1075,7 +1075,7 @@ fn negated_comparisons_storing_a_local_are_fine() {
 #[test]
 fn a_raw_action_string_may_read_any_local() {
     let source = obj(
-        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:0\"];\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = 7;\n        raw { action_string(table: 431, index: 1); }\n    }",
+        "    #[strings(id = 431, label = \"Labels\")] const LABELS: &[&str] = &[\"$Local:0\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        let shown = 7;\n        raw { action_string(table: 431, index: 1); }\n    }",
     );
     none(&source, "unused_decl");
 }
@@ -1084,7 +1084,7 @@ fn a_raw_action_string_may_read_any_local() {
 fn a_const_matching_an_index_in_a_raw_label_is_unused() {
     let d = one(
         &obj(
-            "    const ROOM = 7;\n    #[bhav(id = 4300, label = \"Probe\")] fn probe() {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { call \"ROOM attr[7]\"(temps); }\n    }\n    #[bhav(id = 4301, label = \"ROOM attr[7]\")] fn other() { return true; }",
+            "    const ROOM = 7;\n    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        self.mode = Mode::Off;\n        raw { call \"ROOM attr[7]\"(temps); }\n    }\n    #[bhav(id = 4301, label = \"ROOM attr[7]\")] fn other(&mut self) { return true; }",
         ),
         "unused_decl",
     );
@@ -1095,7 +1095,7 @@ fn a_const_matching_an_index_in_a_raw_label_is_unused() {
 fn raw_bare_calls_are_reported_on_their_own_line() {
     let wrap = |pre: &str, raw: &str| {
         obj(&format!(
-            "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n{pre}{raw}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other() {{ return true; }}"
+            "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n{pre}{raw}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) {{ return true; }}"
         ))
     };
     let line_of = |source: &str, needle: &str| {
@@ -1141,7 +1141,7 @@ fn raw_bare_calls_are_reported_on_their_own_line() {
 fn raw_directives_after_labels_and_before_the_brace() {
     let wrap = |raw: &str| {
         obj(&format!(
-            "    #[bhav(id = 4300, label = \"Probe\")] fn probe() {{\n        self.mode = Mode::Off;\n{raw}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other() {{ return true; }}"
+            "    #[bhav(id = 4300, label = \"Probe\")] fn probe(&mut self) {{\n        self.mode = Mode::Off;\n{raw}\n        self.level = 1;\n    }}\n    #[bhav(id = 4301, label = \"Other\")] fn other(&mut self) {{ return true; }}"
         ))
     };
     // A label on its own line: the call's trailing directive covers it.
@@ -1182,7 +1182,7 @@ fn used_underscored_raw_and_shared_declarations_are_fine() {
     let source = obj("    #[slot(6)] state slot_state: i16;\n    \
          #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    \
          #[bhav(label = \"Probe\")]
-         fn probe() {\n        self.mode = Mode::Off;\n        \
+         fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
          let _ignored = random(5);\n        let in_raw = random(5);\n        \
          raw { my.attr[6] := in_raw; }\n        self.level = self.attr[6];\n    }");
     none(&format!("pub const SHARED = 4;\n{source}"), "unused_decl");
@@ -1216,18 +1216,18 @@ fn used_underscored_raw_and_shared_declarations_are_fine() {
 fn big_trees_and_many_locals_are_flagged() {
     let many_nodes: String = (0..205).map(|_| "        self.level += 1;\n").collect();
     let source = obj(&format!(
-        "    #[bhav(label = \"Big Tree\")] fn big() {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
+        "    #[bhav(label = \"Big Tree\")] fn big(&mut self) {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
     ));
     let d = one(&source, "frame_headroom");
     assert!(d.message.contains("nodes"), "{d:?}");
-    assert_eq!(d.line, line_of(&source, "fn big()"));
+    assert_eq!(d.line, line_of(&source, "fn big(&mut self)"));
 
     let lets: String = (0..14)
         .map(|i| format!("        let v{i} = random(9);\n"))
         .collect();
     let sum: Vec<String> = (0..14).map(|i| format!("v{i}")).collect();
     let source = obj(&format!(
-        "    #[bhav(label = \"Wide Tree\")] fn wide() {{\n        self.mode = Mode::Off;\n{lets}        self.level = {};\n    }}",
+        "    #[bhav(label = \"Wide Tree\")] fn wide(&mut self) {{\n        self.mode = Mode::Off;\n{lets}        self.level = {};\n    }}",
         sum.join(" + ")
     ));
     let d = one(&source, "frame_headroom");
@@ -1235,7 +1235,7 @@ fn big_trees_and_many_locals_are_flagged() {
 
     // Raw slots push the named locals up: the message says so.
     let source = obj(
-        "    #[bhav(label = \"Wide Tree\")] fn wide() {\n        self.mode = Mode::Off;\n        raw { local[11] := temp[0]; temp[1] := local[11]; }\n        let a = random(9);\n        self.level = a;\n    }",
+        "    #[bhav(label = \"Wide Tree\")] fn wide(&mut self) {\n        self.mode = Mode::Off;\n        raw { local[11] := temp[0]; temp[1] := local[11]; }\n        let a = random(9);\n        self.level = a;\n    }",
     );
     let d = one(&source, "frame_headroom");
     assert!(
@@ -1249,9 +1249,9 @@ fn frame_headroom_points_at_the_tree_in_its_own_object() {
     // Two objects in one file, each with a tree labeled "Shared"; only the first is big.
     let many_nodes: String = (0..205).map(|_| "        self.level += 1;\n").collect();
     let big = obj(&format!(
-        "    #[bhav(id = 4200, label = \"Shared\")] fn shared() {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
+        "    #[bhav(id = 4200, label = \"Shared\")] fn shared(&mut self) {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
     ));
-    let small = obj("    #[bhav(id = 4201, label = \"Shared\")] fn shared() {\n        self.mode = Mode::Off;\n        self.level += 1;\n    }")
+    let small = obj("    #[bhav(id = 4201, label = \"Shared\")] fn shared(&mut self) {\n        self.mode = Mode::Off;\n        self.level += 1;\n    }")
         .replace("enum Mode { Off, Low, High }\n", "")
         .replace("Synth Probe", "Synth Probe Two")
         .replace("0x7E00_0100", "0x7E00_0101");
@@ -1261,7 +1261,7 @@ fn frame_headroom_points_at_the_tree_in_its_own_object() {
     assert_eq!(d.line, line_of(&source, "#[bhav(id = 4200"), "{d:?}");
     // Two unpinned trees sharing a label in one object: the object, not the wrong tree.
     let source = obj(&format!(
-        "    #[bhav(label = \"Shared\")] fn a() {{\n        self.mode = Mode::Off;\n    }}\n    #[bhav(label = \"Shared\")] fn b() {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
+        "    #[bhav(label = \"Shared\")] fn a(&mut self) {{\n        self.mode = Mode::Off;\n    }}\n    #[bhav(label = \"Shared\")] fn b(&mut self) {{\n        self.mode = Mode::Off;\n{many_nodes}    }}"
     ));
     let d = one(&source, "frame_headroom");
     assert_eq!(d.line, line_of(&source, "object \"Synth Probe\""), "{d:?}");
@@ -1365,7 +1365,7 @@ fn suggestions_spell_valid_v2() {
     // An operand that is itself a comparison keeps its parentheses.
     let d = one(
         &obj(
-            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.level = 0;\n        if !((temp[0] > 0) == self.on) { temp[1] = 1; } else { temp[1] = 2; }\n        temp[2] = 3;\n    }",
+            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.level = 0;\n        if !((temp[0] > 0) == self.on) { temp[1] = 1; } else { temp[1] = 2; }\n        temp[2] = 3;\n    }",
         ),
         "negated_comparison",
     );
@@ -1514,7 +1514,7 @@ fn inline_guid_literals_in_bodies_are_flagged() {
     );
     none(
         &obj(
-            "    const OTHER = 0x7E00_0200;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        if stack_obj.is_type(OTHER) { self.level = 1; }\n    }",
+            "    const OTHER = 0x7E00_0200;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        if stack_obj.is_type(OTHER) { self.level = 1; }\n    }",
         ),
         "magic_guid_literal",
     );
@@ -1599,7 +1599,7 @@ fn negated_comparisons_before_a_call_or_a_fault_are_fine() {
 fn plain_negation_is_fine() {
     none(
         &obj(
-            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = 0;\n        if !self.on { sleep(1); }\n        if !(self.on && self.level > 0) { sleep(1); }\n    }",
+            "    state on: bool;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = 0;\n        if !self.on { sleep(1); }\n        if !(self.on && self.level > 0) { sleep(1); }\n    }",
         ),
         "negated_comparison",
     );
@@ -1922,7 +1922,7 @@ fn a_block_const_shadowing_an_outer_const_is_flagged() {
     let source = format!(
         "const STYLE = 13;\n{}",
         obj(
-            "    const PICK = 2;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+            "    const PICK = 2;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
              const STYLE = if self.level == 1 { 4 } else { 5 };\n        \
              const (PICK, OTHER) = match self.mode { Mode::Off => (1, 2), _ => (3, 4) };\n        \
              self.level = STYLE + PICK + OTHER;\n    }"
@@ -1949,7 +1949,7 @@ fn object_consts_and_const_params_shadowing_file_consts_are_flagged() {
     let source = format!(
         "const LIMIT = 3;\nconst STEP = 1;\n#[inline]\nfn bump(const STEP: i16) -> i16 {{\n    return STEP + LIMIT;\n}}\n{}",
         obj(
-            "    const LIMIT = 4;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = bump(2) + LIMIT;\n    }"
+            "    const LIMIT = 4;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = bump(2) + LIMIT;\n    }"
         )
     );
     let found = of(&source, "shadowed_const");
@@ -1971,7 +1971,7 @@ fn distinct_names_do_not_shadow() {
     let source = format!(
         "const STYLE = 13;\n{}",
         obj(
-            "    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+            "    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
              const PICK = if self.level == 1 { STYLE } else { 5 };\n        self.level = PICK;\n    }"
         )
     );
@@ -1986,7 +1986,7 @@ fn unused_file_object_and_block_consts_are_flagged() {
     let source = format!(
         "const HOUR = 0;\nconst USED_TOP = 1;\n{}",
         obj(
-            "    const SPARE = 4;\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+            "    const SPARE = 4;\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
              const UNREAD = if self.level == 1 { 4 } else { 5 };\n        \
              self.level = USED_TOP;\n        raw { temp[0] := global[0]; }\n    }"
         )
@@ -2032,7 +2032,7 @@ fn consts_used_by_guid_index_or_raw_name_are_used() {
          object \"Synth Probe\" {\n    guid: PROBE_GUID;\n    price: 1;\n    \
          sprite: Sprite::procedural(\"floor_lamp\", primary: #101010, accent: #202020, trim: #303030);\n    \
          state mode: Mode;\n    \
-         #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+         #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
          self.attr[SLOT] = LOW;\n        raw { temp[0] := RAW_NAMED; }\n    }\n}\n",
     );
     none(&source, "unused_decl");
@@ -2222,7 +2222,7 @@ fn raw_code_naming_v2_consts_and_bcon_entries_parses() {
     let source = format!(
         "const SLOT = 2;\nconst OTHER_GUID = 0x7E00_0200;\n{}",
         obj(
-            "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        \
+            "    #[bcon(id = 4097, label = \"Tuning\")] mod Tuning { const low: i16 = 1; const high: i16 = 9; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        \
              self.level = Tuning.high;\n        \
              raw {\n            my.attr[SLOT] := Tuning.low;\n            temp[0] := SLOT;\n            create_object(OTHER_GUID, 0, 0);\n        }\n    }"
         )
@@ -2244,7 +2244,9 @@ fn me_fields_in_an_objects_own_tree_are_an_error() {
     );
     // The same in `main`.
     one(
-        &obj("    main {\n        self.level = me.room;\n        self.mode = Mode::Off;\n    }"),
+        &obj(
+            "    impl Object {\n        fn run(&mut self) {\n            self.level = me.room;\n            self.mode = Mode::Off;\n        }\n    }",
+        ),
         "object_tree_me_field",
     );
 }
@@ -2289,7 +2291,7 @@ fn a_bcon_table_named_me_is_not_the_object() {
     // Declared on the object, or by a template the object uses: `me.entry` is the table.
     none(
         &obj(
-            "    #[bcon]\nextern mod me { #[addr(16521)] const probe: i16; }\n    #[bhav(label = \"Probe\")] fn probe() {\n        self.mode = Mode::Off;\n        self.level = me.probe;\n    }",
+            "    #[bcon]\nextern mod me { #[addr(16521)] const probe: i16; }\n    #[bhav(label = \"Probe\")] fn probe(&mut self) {\n        self.mode = Mode::Off;\n        self.level = me.probe;\n    }",
         ),
         "object_tree_me_field",
     );
@@ -2365,7 +2367,7 @@ fn duplicate_std_global_help_names_the_std_parameters() {
 
 /// A one-tree object around `init` statements.
 fn init(body: &str) -> String {
-    format!("object \"Probe\" {{ guid: 1; init {{ {body} }} }}\n")
+    format!("object \"Probe\" {{ guid: 1; impl Object {{ fn init(&mut self) {{ {body} }} }} }}\n")
 }
 
 /// Whether `check` compiles `source`.
@@ -2380,7 +2382,7 @@ fn compiles(source: &str) -> bool {
 
 #[test]
 fn a_functional_guard_sees_the_functional_parameters() {
-    let source = "object \"Probe\" { guid: 1; functional prep(me: ObjectId) { guard(sim) => me.data[2] == 0, run(sim) {} } }\n";
+    let source = "object \"Probe\" { guid: 1; functional prep(me: ObjectId) { guard(&self, sim) => me.data[2] == 0, run(&mut self, sim) {} } }\n";
     assert!(compiles(source));
     // `me` is the parameter, a handle: its cell 2 is the handle's `container`.
     let d = one(source, "untyped_engine_field");
@@ -2391,7 +2393,7 @@ fn a_functional_guard_sees_the_functional_parameters() {
 fn me_may_be_an_imported_bcon_table() {
     for source in [
         format!("use crate::imported::me;\n{}", init("temp[0] = me.room;")),
-        "use crate::imported::Base;\nobject \"Probe\" from Base { guid: 1; init { temp[0] = me.room; } }\n"
+        "use crate::imported::Base;\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { temp[0] = me.room; } } }\n"
             .to_owned(),
     ] {
         none(&source, "object_tree_me_field");
@@ -2473,7 +2475,7 @@ fn raw_syntax_reports_what_check_rejects() {
             "#[bcon]\nextern mod Tune {{ #[addr(16521)] const value: i16; }}\n{}",
             init("raw { sleep(Tune.value); }")
         ),
-        "object \"Probe\" { guid: 1; #[bcon(id = 4096, label = \"Tune\")] mod Tune { const value: i16 = 1; } init { raw { sleep(Tune.value); } } }\n"
+        "object \"Probe\" { guid: 1; #[bcon(id = 4096, label = \"Tune\")] mod Tune { const value: i16 = 1; } impl Object { fn init(&mut self) { raw { sleep(Tune.value); } } } }\n"
             .to_owned(),
         // A forward reference to the block's own constant.
         init("raw { temp[VALUE] := 1; const VALUE = 1; }"),
@@ -2513,13 +2515,13 @@ fn the_unallowable_errors_need_check_to_reject_the_file() {
     // accepts each: the lowered tree or scope differs from the source body.
     for source in [
         // A template's constant wins over the file's in its objects.
-        "const N = 65536;\ntemplate Base { const N = 1; }\nobject \"Probe\" from Base { guid: 1; init { raw { temp[N] := 1; } } }\n"
+        "const N = 65536;\ntemplate Base { const N = 1; }\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { raw { temp[N] := 1; } } } }\n"
             .to_owned(),
         // The template's `init` and the object's join in one tree.
-        "template Base { init { raw { temp[0] := 1 } } }\nobject \"Probe\" from Base { guid: 1; init { raw { ; } } }\n"
+        "template Base { impl Object { fn init(&mut self) { raw { temp[0] := 1 } } } }\nobject \"Probe\" from Base { guid: 1; impl Object { fn init(&mut self) { raw { ; } } } }\n"
             .to_owned(),
         // A template no object uses is not lowered.
-        "template Unused { init { temp[0] = me.room; raw { temp[0] := ; } } }\nobject \"Probe\" { guid: 1; init { temp[0] = 1; } }\n"
+        "template Unused { impl Object { fn init(&mut self) { temp[0] = me.room; raw { temp[0] := ; } } } }\nobject \"Probe\" { guid: 1; impl Object { fn init(&mut self) { temp[0] = 1; } } }\n"
             .to_owned(),
     ] {
         assert!(compiles(&source), "{source}");
@@ -2531,7 +2533,7 @@ fn the_unallowable_errors_need_check_to_reject_the_file() {
 #[test]
 fn a_raw_constant_after_a_closed_air_comment_is_used() {
     // `.air` comments do not nest: `temp[N]` follows the first `*/`.
-    let source = "const N = 1;\nobject \"Probe\" { guid: 1; init { raw { /* a /* b */ temp[N] := 1; # */\n } } }\n";
+    let source = "const N = 1;\nobject \"Probe\" { guid: 1; impl Object {\n     fn init(&mut self) { raw { /* a /* b */ temp[N] := 1; # */\n     } }\n } }\n";
     assert!(compiles(source));
     none(source, "unused_decl");
 }
@@ -2542,14 +2544,14 @@ fn unused_binding_help_keeps_tuples_and_method_calls() {
         init("const (USED, UNUSED) = if temp[0] == 1 { (1, 2) } else { (3, 4) }; temp[1] = USED;");
     let d = one(&tuple, "unused_decl");
     assert_eq!(d.help.as_deref(), Some("write `_` in its place"));
-    let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(sim: Sim) { const UNUSED = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
+    let method = "object \"Probe\" { guid: 1; #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) { const UNUSED = if sim.debit_funds(1) { 1 } else { 2 }; temp[0] = 1; } }\n";
     let d = one(method, "unused_decl");
     assert!(d.help.as_deref().unwrap_or("").contains("keeping"), "{d:?}");
 }
 
 #[test]
 fn duplicate_std_global_help_offers_an_alias() {
-    let source = "const globals = 4;\nextern mod timing { #[id(280)] fn wait(ticks: i16) -> Result; }\nobject \"Probe\" { guid: 1; init { timing::wait(globals)?; } }\n";
+    let source = "const globals = 4;\nextern mod timing { #[id(280)] fn wait(ticks: i16) -> Result; }\nobject \"Probe\" { guid: 1; impl Object { fn init(&mut self) { timing::wait(globals)?; } } }\n";
     let d = one(source, "duplicate_std_global");
     assert!(
         d.help

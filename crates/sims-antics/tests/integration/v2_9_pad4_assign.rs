@@ -47,7 +47,7 @@ fn nodes(src: &str, id: u16) -> Vec<(u16, [u8; 8], u8, u8)> {
 
 fn tree(body: &str) -> String {
     object(&format!(
-        "    #[bhav(id = 4360, locals = 1)] fn t(k: i16) {{\n{body}\n    }}"
+        "    #[bhav(id = 4360, locals = 1)] fn t(&mut self, k: i16) {{\n{body}\n    }}"
     ))
 }
 
@@ -230,7 +230,7 @@ mod lift {
     #[test]
     fn a_padded_assignment_lifts_back_identical() {
         let src = object(
-            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"Try it?\"];\n    #[bhav(id = 4370)] fn t(k: i16) {\n        #[pad4(0xff)] self.n = 1;\n        if dialog(kind: 6, message: 1, title: 0) {\n            #[pad4(0xff)] self.m.set_bit(3);\n            while !expr(self.n == k, pad4: 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[param[0]] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n    }",
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"Try it?\"];\n    #[bhav(id = 4370)] fn t(&mut self, k: i16) {\n        #[pad4(0xff)] self.n = 1;\n        if dialog(kind: 6, message: 1, title: 0) {\n            #[pad4(0xff)] self.m.set_bit(3);\n            while !expr(self.n == k, pad4: 0xff) {\n                #[pad4(0x06)] self.n += 1;\n            }\n            #[pad4(0xab)] stack_obj.attr[param[0]] = 7;\n            return true;\n        }\n        #[pad4(0xff)] temp[0] = self.m;\n        return false;\n    }",
         );
         let report = lift(&src);
         for want in [
@@ -270,7 +270,7 @@ mod lint {
 
     fn dialog_tree(text: &str, body: &str) -> String {
         super::object(&format!(
-            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(sim: Sim) {{\n        self.n = 0;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
+            "    #[strings(id = 301, label = \"Synth dialog set\")]\n    const DLG: &[&str] = &[\"{text}\"];\n    #[bhav(label = \"Probe\")] fn probe(&mut self, sim: Sim) {{\n        self.n = 0;\n{body}\n        dialog(kind: 0, message: DLG[0], title: DLG[0])?;\n    }}"
         ))
     }
 
@@ -304,8 +304,8 @@ mod lint {
     /// is still checked as the builtin.
     #[test]
     fn a_helper_named_expr_in_another_object_hides_nothing() {
-        let looped = "    #[bhav(id = 4380)] fn spin() {\n        loop {\n            if expr(self.n > 2, pad4: 0xff) { self.m += 1; }\n        }\n    }";
-        let helper = "    fn expr(a: i16) -> i16 { a + 1 }\n    #[bhav(id = 4381)] fn use_it() { self.n = expr(self.m); }";
+        let looped = "    #[bhav(id = 4380)] fn spin(&mut self) {\n        loop {\n            if expr(self.n > 2, pad4: 0xff) { self.m += 1; }\n        }\n    }";
+        let helper = "    fn expr(a: i16) -> i16 { a + 1 }\n    #[bhav(id = 4381)] fn use_it(&mut self) { self.n = expr(self.m); }";
         let two = |first: &str, second: &str| {
             format!(
                 "object \"V2.9 Helper Side\" {{\n    guid: 0x7F40_0942;\n    state n: i16;\n    state m: i16;\n{first}\n}}\nobject \"V2.9 Builtin Side\" {{\n    guid: 0x7F40_0943;\n    state n: i16;\n    state m: i16;\n{second}\n}}\n"
@@ -330,7 +330,7 @@ mod lint {
     /// A template's `expr` helper is in scope only in the objects that extend it.
     #[test]
     fn a_template_helper_named_expr_hides_the_builtin_only_where_extended() {
-        let looped = "    #[bhav(id = 4382)] fn spin() {\n        loop {\n            if expr(self.n > 2, pad4: 0xff) { self.m += 1; }\n        }\n    }";
+        let looped = "    #[bhav(id = 4382)] fn spin(&mut self) {\n        loop {\n            if expr(self.n > 2, pad4: 0xff) { self.m += 1; }\n        }\n    }";
         let with = |from: &str| {
             format!(
                 "template V29Helpers {{\n    fn expr(a: i16) -> bool {{ a > 1 }}\n}}\n\nobject \"V2.9 Template Side\"{from} {{\n    guid: 0x7F40_0944;\n    state n: i16;\n    state m: i16;\n{}\n}}\n",
@@ -393,7 +393,7 @@ mod lint {
             std::fs::write(
                 dir.join(file),
                 format!(
-                    "{import}\n\nobject \"V2.9 Imported {file}\" from {base} {{\n    guid: {guid};\n    price: 1;\n    #[bhav(id = 4384)] fn spin() {{\n        loop {{\n            refresh(target: 0, mode: 0);\n        }}\n    }}\n}}\n"
+                    "{import}\n\nobject \"V2.9 Imported {file}\" from {base} {{\n    guid: {guid};\n    price: 1;\n    #[bhav(id = 4384)] fn spin(&mut self) {{\n        loop {{\n            refresh(target: 0, mode: 0);\n        }}\n    }}\n}}\n"
                 ),
             )
             .unwrap();
@@ -412,7 +412,7 @@ mod lint {
     /// non-yielding builtins is flagged there as it was before the per-object scope.
     #[test]
     fn a_template_loop_of_builtins_is_still_flagged() {
-        let source = "template V29Spinner {\n    #[bhav(id = 4383)] fn spin() {\n        loop {\n            refresh(target: 0, mode: 0);\n        }\n    }\n}\n";
+        let source = "template V29Spinner {\n    #[bhav(id = 4383)] fn spin(&mut self) {\n        loop {\n            refresh(target: 0, mode: 0);\n        }\n    }\n}\n";
         assert_eq!(
             of(source, "unbounded_loop_without_yield").len(),
             1,

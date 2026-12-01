@@ -14,7 +14,7 @@ pub template BedBase {
 
     const settle: Sound = Sound::preset("soft_thud");
 
-    fn run_sleep_loop(sim: Sim) -> i16 {
+    fn run_sleep_loop(&self, sim: Sim) -> i16 {
         restore_two_motives_loop(
             sim,
             Motive::Energy,
@@ -27,7 +27,7 @@ pub template BedBase {
         )
     }
 
-    fn run_sleep_loop_tracked(sim: Sim, completed: &mut i16) {
+    fn run_sleep_loop_tracked(&self, sim: Sim, completed: &mut i16) {
         restore_two_motives_tracked(
             sim,
             Motive::Energy,

@@ -52,7 +52,7 @@ fn obj(head: &str, items: &str, attrs: &str, body: &str) -> String {
     {head}
     state n: i16;
     {items}
-    #[bhav(id = 4200{attrs})] fn t(sim: Sim) {{ {body} }}
+    #[bhav(id = 4200{attrs})] fn t(&mut self, sim: Sim) {{ {body} }}
 }}
 "#
     )
@@ -120,20 +120,20 @@ mod self_binding {
         // Parameters: a Sim parameter, a helper's, a tree's.
         let src = r#"object "V2.4 Probe" {
     guid: 0x7F40_02E0;
-    #[bhav] fn t(self: Sim) { }
+    #[bhav] fn t(&mut self, self: Sim) { }
 }
 "#;
         expect_err(src, NEEDLE);
         let src = r#"fn helper(self: i16) -> i16 { self }
 object "V2.4 Probe" {
     guid: 0x7F40_02E0;
-    #[bhav] fn t() { temp[0] = helper(1); }
+    #[bhav] fn t(&mut self) { temp[0] = helper(1); }
 }
 "#;
         expect_err(src, NEEDLE);
         let src = r#"object "V2.4 Probe" {
     guid: 0x7F40_02E0;
-    #[bhav] fn t(self: i16) { }
+    #[bhav] fn t(&mut self, self: i16) { }
 }
 "#;
         expect_err(src, NEEDLE);
@@ -302,8 +302,7 @@ mod option_alias_observability {
     fn an_indexed_tree_keeps_its_copy() {
         // A kind-4 tree is entered at a numbered node: dropping the copy would move them.
         let c = compile(&object(&format!(
-            "    #[bhav(id = 4200, kind = 4)] fn a(entry: i16) {{ {BODY} }}
-    #[bhav(id = 4201, kind = 4)] fn b(entry: i16) {{ {MANUAL} }}"
+            "    #[bhav(id = 4200, kind = 4)] fn a(&mut self, entry: i16) {{ {BODY} }}\n    #[bhav(id = 4201, kind = 4)] fn b(&mut self, entry: i16) {{ {MANUAL} }}"
         )));
         assert_eq!(nodes(&c, 4200), nodes(&c, 4201));
     }
@@ -311,7 +310,9 @@ mod option_alias_observability {
     #[test]
     fn a_bottom_frame_keeps_its_only_word() {
         // Create Object writes word 0 of a new object's bottom frame.
-        let c = compile(&object(&format!("    main {{ {BODY} }}")));
+        let c = compile(&object(&format!(
+            "    impl Object {{ fn run(&mut self) {{ {BODY} }} }}"
+        )));
         let main = c
             .behaviors
             .values()
@@ -325,10 +326,7 @@ mod option_alias_observability {
         // `observe` reads the frame word `seed` left, which `produce`'s copy overwrites.
         let members = |produce: &str| {
             format!(
-                "    main {{ seed(7); produce(1); observe(1); }}
-    #[bhav(id = 4200)] fn produce(x: i16) {{ {produce} }}
-    #[bhav(id = 4201, locals = 1)] fn observe(x: i16) {{ temp[7] = local[0]; }}
-    #[bhav(id = 4202, locals = 1)] fn seed(x: i16) {{ raw {{ local[0] := param[0]; }} }}"
+                "    impl Object {{ fn run(&mut self) {{ self.seed(7); self.produce(1); self.observe(1); }} }}\n    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201, locals = 1)] fn observe(&mut self, x: i16) {{ temp[7] = local[0]; }}\n    #[bhav(id = 4202, locals = 1)] fn seed(&mut self, x: i16) {{ raw {{ local[0] := param[0]; }} }}"
             )
         };
         let a = compile(&object(&members(BODY)));
@@ -342,8 +340,7 @@ mod option_alias_observability {
         // A sibling tree's dialog may show a word this tree's frame left behind.
         let members = |produce: &str| {
             format!(
-                "    #[bhav(id = 4200)] fn produce(x: i16) {{ {produce} }}
-    #[bhav(id = 4201)] fn show(x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
+                "    #[bhav(id = 4200)] fn produce(&mut self, x: i16) {{ {produce} }}\n    #[bhav(id = 4201)] fn show(&mut self, x: i16) {{ dialog(kind: ok, title: \"T\", message: \"Value: $Local:0\"); }}"
             )
         };
         let a = compile(&object(&members(BODY)));
@@ -365,7 +362,7 @@ object "V2.4 Probe" {{
     state n: i16;
     state m: i16;
     extern mod loose {{ #[id(8201)] fn w(a: i16, b: i16, c: i16, d: i16, e: i16, f: i16, g: i16) -> Result; }}
-    #[bhav(id = 4200)] fn t(sim: Sim) {{ {body} }}
+    #[bhav(id = 4200)] fn t(&mut self, sim: Sim) {{ {body} }}
 }}
 "#
             )

@@ -477,55 +477,48 @@ fn lower_object_with(
                     }
                     local_bitflags_raw.insert(b.name.clone(), (owner_mod.to_owned(), b.clone()));
                 }
-                ObjectMember::Init(b) => {
-                    note_lifecycle_frame("Init", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        init_pinned_id = Some(pid);
+                ObjectMember::ImplObject(imp) => {
+                    for b in &imp.hooks {
+                        let label = b.kind.bhav_label();
+                        note_lifecycle_frame(label, b.frame.clone())?;
+                        let blk = OwnedStmtBlock {
+                            owner_module: owner_mod.to_owned(),
+                            receiver: b.receiver,
+                            stmts: b.body.clone(),
+                        };
+                        match b.kind {
+                            LifecycleKind::Init => {
+                                if let Some(pid) = b.pinned_id {
+                                    init_pinned_id = Some(pid);
+                                }
+                                init_blocks.push(blk);
+                            }
+                            LifecycleKind::Run => {
+                                if let Some(pid) = b.pinned_id {
+                                    main_pinned_id = Some(pid);
+                                }
+                                main_block = Some(blk);
+                            }
+                            LifecycleKind::Load => {
+                                if let Some(pid) = b.pinned_id {
+                                    load_pinned_id = Some(pid);
+                                }
+                                load_blocks.push(blk);
+                            }
+                            LifecycleKind::Reset => {
+                                if let Some(pid) = b.pinned_id {
+                                    reset_pinned_id = Some(pid);
+                                }
+                                reset_blocks.push(blk);
+                            }
+                            LifecycleKind::Cleanup => {
+                                if let Some(pid) = b.pinned_id {
+                                    cleanup_pinned_id = Some(pid);
+                                }
+                                cleanup_blocks.push(blk);
+                            }
+                        }
                     }
-                    init_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Main(b) => {
-                    note_lifecycle_frame("Main", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        main_pinned_id = Some(pid);
-                    }
-                    main_block = Some(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Load(b) => {
-                    note_lifecycle_frame("Load", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        load_pinned_id = Some(pid);
-                    }
-                    load_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Reset(b) => {
-                    note_lifecycle_frame("Reset", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        reset_pinned_id = Some(pid);
-                    }
-                    reset_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
-                }
-                ObjectMember::Cleanup(b) => {
-                    note_lifecycle_frame("Cleanup", b.frame.clone())?;
-                    if let Some(pid) = b.pinned_id {
-                        cleanup_pinned_id = Some(pid);
-                    }
-                    cleanup_blocks.push(OwnedStmtBlock {
-                        owner_module: owner_mod.to_owned(),
-                        stmts: b.body.clone(),
-                    });
                 }
                 ObjectMember::Functional(f) => {
                     if !seen_functionals_here.insert(f.kind.clone()) {
@@ -1233,36 +1226,147 @@ fn lower_object_with(
         let id = alloc_tree_id(t.decl.pinned_id, None, t.decl.span)?;
         tree_ids.insert(t.decl.ident.clone(), id);
     }
+    let load_id = if load_blocks.is_empty() {
+        None
+    } else {
+        Some(alloc_tree_id(load_pinned_id, None, obj.span)?)
+    };
+    let reset_id = if reset_blocks.is_empty() {
+        None
+    } else {
+        Some(alloc_tree_id(reset_pinned_id, None, obj.span)?)
+    };
+    let cleanup_id = if cleanup_blocks.is_empty() {
+        None
+    } else {
+        Some(alloc_tree_id(cleanup_pinned_id, None, obj.span)?)
+    };
+
+    // Validate unused helper functions and reject method-name collisions with built-in `self.*`
+    // methods or declared `impl Object` lifecycle hooks.
+    let declared_hooks: BTreeSet<&str> = [
+        (!init_blocks.is_empty()).then_some("init"),
+        main_block.is_some().then_some("run"),
+        (!load_blocks.is_empty()).then_some("load"),
+        (!reset_blocks.is_empty()).then_some("reset"),
+        (!cleanup_blocks.is_empty()).then_some("cleanup"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    for (_, fn_decl) in env.local_fns.values() {
+        validate_helper_self_usage(fn_decl, true)?;
+        if fn_decl.receiver != SelfReceiver::None && is_self_builtin_method(&fn_decl.name) {
+            return Err(Error::at(
+                fn_decl.span,
+                format!(
+                    "method '{}' collides with built-in 'self.{}()' method: choose a different name",
+                    fn_decl.name, fn_decl.name
+                ),
+            ));
+        }
+        if fn_decl.receiver != SelfReceiver::None && declared_hooks.contains(fn_decl.name.as_str())
+        {
+            return Err(Error::at(
+                fn_decl.span,
+                format!(
+                    "method '{}' collides with lifecycle hook 'impl Object {{ fn {}(...) }}' on this object",
+                    fn_decl.name, fn_decl.name
+                ),
+            ));
+        }
+    }
+    for t in &tree_members {
+        if t.decl.receiver != SelfReceiver::None && is_self_builtin_method(&t.decl.ident) {
+            return Err(Error::at(
+                t.decl.span,
+                format!(
+                    "'#[bhav] fn {}' collides with built-in 'self.{}()' method: choose a different name",
+                    t.decl.ident, t.decl.ident
+                ),
+            ));
+        }
+        if t.decl.receiver != SelfReceiver::None && declared_hooks.contains(t.decl.ident.as_str()) {
+            return Err(Error::at(
+                t.decl.span,
+                format!(
+                    "'#[bhav] fn {}' collides with lifecycle hook 'impl Object {{ fn {}(...) }}' on this object",
+                    t.decl.ident, t.decl.ident
+                ),
+            ));
+        }
+    }
+
     let env = {
         let mut env = env;
         for (ident, sig) in &mut env.trees {
             sig.id = tree_ids[ident];
         }
-        // `init()` / `main()` call the object's own block, an object tree with no parameters
-        // (argless, so `call ID(temps)`). A block the call cannot enter at its start, or whose
-        // frame reads more argument words than the 8 temps, is refused at the call.
-        for (name, label, id, declared) in [
-            ("init", "Init", init_id, !init_blocks.is_empty()),
-            ("main", "Main", main_id, main_block.is_some()),
-        ] {
-            if !declared {
-                continue;
+        // `self.init()` / `self.run()` / `self.load()` / `self.reset()` / `self.cleanup()` call
+        // the object's own lifecycle hook, an object tree with no parameters (`call ID(temps)`).
+        // A hook the call cannot enter at its start, or whose frame reads more argument words
+        // than the 8 temps, is refused at the call.
+        let init_mutates_self = init_blocks
+            .iter()
+            .any(|b| b.receiver == SelfReceiver::MutRef)
+            || functionals.iter().any(|f| f.decl.score.is_some())
+            || env.states.values().any(|s| !s.skip_zero_init);
+        let init_recv = if init_mutates_self {
+            SelfReceiver::MutRef
+        } else {
+            SelfReceiver::Ref
+        };
+        let run_recv = main_block
+            .as_ref()
+            .map_or(SelfReceiver::MutRef, |b| b.receiver);
+        let blocks_recv = |blocks: &[OwnedStmtBlock]| {
+            if blocks.iter().any(|b| b.receiver == SelfReceiver::MutRef) {
+                SelfReceiver::MutRef
+            } else {
+                SelfReceiver::Ref
             }
+        };
+        for (name, label, id, recv) in [
+            (
+                "init",
+                "Init",
+                (!init_blocks.is_empty()).then_some(init_id),
+                init_recv,
+            ),
+            (
+                "run",
+                "Main",
+                main_block.is_some().then_some(main_id),
+                run_recv,
+            ),
+            ("load", "Load", load_id, blocks_recv(&load_blocks)),
+            ("reset", "Reset", reset_id, blocks_recv(&reset_blocks)),
+            (
+                "cleanup",
+                "Cleanup",
+                cleanup_id,
+                blocks_recv(&cleanup_blocks),
+            ),
+        ] {
+            let Some(id) = id else {
+                continue;
+            };
             let frame = lifecycle_frames.get(label);
             let args = frame.and_then(|f| f.args).map_or(0, usize::from);
             let entry = if frame.and_then(|f| f.kind) == Some(4) {
                 Err(format!(
-                    "'{name}()' cannot call the object's '{name}' block: its frame is kind 4, so a call enters it at the node 'temp[0]' names, not at its start"
+                    "'self.{name}()' cannot call the object's '{name}' hook: its frame is kind 4, so a call enters it at the node 'temp[0]' names, not at its start"
                 ))
             } else if args > 8 {
                 Err(format!(
-                    "'{name}()' passes the 8 temps, and the object's '{name}' block reads {args} argument words ('#[frame(args = {args})]')"
+                    "'self.{name}()' passes the 8 temps, and the object's '{name}' hook reads {args} argument words ('#[frame(args = {args})]')"
                 ))
             } else {
                 Ok(CallableSig {
-                    display: format!("the object's '{name}' block"),
+                    display: format!("the object's '{name}' hook"),
                     id,
                     context: CallContext::ObjectSelf,
+                    receiver: recv,
                     params: Vec::new(),
                     ret: ResolvedReturnAbi::Bool,
                     frame_args: Some(args),
@@ -1361,8 +1465,9 @@ fn lower_object_with(
             };
             ctx.line(format!("my.attr[{}] := {rhs};", st.attr_index));
         }
-        // Append template + object `init { ... }` hooks, each in its own lexical/cleanup scope.
+        // Append template + object `impl Object { fn init(...) }` hooks, each in its own lexical/cleanup scope.
         for blk in &init_blocks {
+            ctx.set_self_receiver(blk.receiver, "lifecycle hook 'init'");
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1385,7 +1490,7 @@ fn lower_object_with(
         write_framed_tree(&mut trees_air, ctx, init_id, "Init", &frame, 0, "Init")?;
     }
 
-    // 8d. Main tree.
+    // 8d. Main tree (`impl Object { fn run(...) }`).
     {
         let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
         let frame = lifecycle_frames.get("Main").cloned().unwrap_or_default();
@@ -1397,6 +1502,7 @@ fn lower_object_with(
             ExplicitStackOps::for_tree().in_stmts(&b.stmts, &env, &b.owner_module, true)
         });
         if let Some(blk) = &main_block {
+            ctx.set_self_receiver(blk.receiver, "lifecycle hook 'run'");
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1413,7 +1519,7 @@ fn lower_object_with(
                 ctx.line("return true;".to_owned());
             }
         } else {
-            // An object with no `main` idles: `loop { sleep(1); }`. A Main that returns is
+            // An object with no `run` idles: `loop { sleep(1); }`. A Main that returns is
             // an error (0x3e9) in the original engine, so the default never returns.
             ctx.line("while true {".to_owned());
             ctx.em.indent();
@@ -1426,15 +1532,14 @@ fn lower_object_with(
 
     // 8d2. Optional OBJf lifecycle hooks: `load` (OBJf 2), `reset` (OBJf 3), `cleanup` (OBJf 4).
     let mut callback_specs = Vec::with_capacity(functionals.len() + 3);
-    for (cb_index, tree_label, pinned_id, blocks) in [
-        (2usize, "Load", load_pinned_id, &load_blocks),
-        (3usize, "Reset", reset_pinned_id, &reset_blocks),
-        (4usize, "Cleanup", cleanup_pinned_id, &cleanup_blocks),
+    for (cb_index, tree_label, hook_name, tid_opt, blocks) in [
+        (2usize, "Load", "load", load_id, &load_blocks),
+        (3usize, "Reset", "reset", reset_id, &reset_blocks),
+        (4usize, "Cleanup", "cleanup", cleanup_id, &cleanup_blocks),
     ] {
-        if blocks.is_empty() {
+        let Some(tid) = tid_opt else {
             continue;
-        }
-        let tid = alloc_tree_id(pinned_id, None, obj.span)?;
+        };
         let mut ctx = TreeLowerer::new(&env, TreeContext::ObjectSelf, &resolved.module_id, false);
         let frame = lifecycle_frames
             .get(tree_label)
@@ -1450,6 +1555,7 @@ fn lower_object_with(
             .iter()
             .any(|b| stack_ops.in_stmts(&b.stmts, &env, &b.owner_module, true));
         for blk in blocks {
+            ctx.set_self_receiver(blk.receiver, format!("lifecycle hook '{hook_name}'"));
             ctx.with_owner_module(&blk.owner_module, |c| {
                 c.push_scope(ScopeFrame::block());
                 let r = c.lower_stmts(&blk.stmts);
@@ -1530,6 +1636,10 @@ fn lower_object_with(
             },
             &func.owner_module,
             needs_self_save,
+        );
+        ctx.set_self_receiver(
+            func.decl.run_receiver,
+            format!("functional '{}' run", func.decl.kind),
         );
         ctx.object_reachable = true;
         ctx.reassigns_stack_obj =
@@ -1621,6 +1731,7 @@ fn lower_object_with(
             let composed_guard = match &inter.decl.guard {
                 None => GuardDecl {
                     span: lspan,
+                    receiver: SelfReceiver::Ref,
                     sim_binding: inter.decl.sim_binding.clone(),
                     autonomous_binding: None,
                     kind: GuardBody::Expr(not_locked),
@@ -1639,6 +1750,7 @@ fn lower_object_with(
                         };
                         GuardDecl {
                             span: existing.span,
+                            receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
                             kind: GuardBody::Expr(combined),
@@ -1659,6 +1771,7 @@ fn lower_object_with(
                         body.extend(stmts.iter().cloned());
                         GuardDecl {
                             span: existing.span,
+                            receiver: existing.receiver,
                             sim_binding: existing.sim_binding.clone(),
                             autonomous_binding: existing.autonomous_binding.clone(),
                             kind: GuardBody::Block(body),
@@ -1708,6 +1821,10 @@ fn lower_object_with(
             },
             &inter.owner_module,
             needs_self_save,
+        );
+        ctx.set_self_receiver(
+            inter.decl.run_receiver,
+            format!("interaction '{}' run", inter.decl.label),
         );
         ctx.reassigns_stack_obj = ExplicitStackOps::for_tree().in_stmts(
             &effective_run_body,
@@ -1934,7 +2051,11 @@ fn lower_object_with(
         .unwrap_or(0);
     let state_count = u16::try_from(state_count)
         .map_err(|_| Error::at(obj.span, "object declares too many state attributes"))?;
+    // The Sims 1 VM always allocates `num_attributes.max(8)` attribute slots at runtime, so an
+    // explicit `attributes: N;` (such as `attributes: 0;` on lifted original objects) keeps its
+    // exact OBJD word whenever all declared states fit within `N.max(8)`.
     let num_attributes = match explicit_attributes {
+        Some(explicit) if state_count <= explicit.max(8) => explicit,
         Some(explicit) => state_count.max(explicit),
         None => state_count.max(8),
     };
@@ -2117,4 +2238,250 @@ pub(super) fn resolve_variants(
         });
     }
     Ok(out)
+}
+
+/// Validates lexical `self` usage in a helper `fn` at declaration time so unused helpers cannot
+/// bypass receiver checks:
+/// - Free module functions (`!in_object_scope`) cannot mention `self`.
+/// - Object/template helpers with `SelfReceiver::None` cannot mention `self`.
+///
+/// Local bindings that shadow `self` (e.g., `for self in ...`) are respected.
+pub(super) fn validate_helper_self_usage(fn_decl: &FnDecl, in_object_scope: bool) -> Result<()> {
+    if in_object_scope && fn_decl.receiver != SelfReceiver::None {
+        return Ok(());
+    }
+    let self_err = |span: Span| -> Error {
+        if !in_object_scope {
+            Error::at(
+                span,
+                "'self' is not available in a free function (pass an explicit parameter or define a method on the object/template)",
+            )
+        } else {
+            Error::at(
+                span,
+                format!(
+                    "method '{}' accesses 'self' without a receiver: add '&self' or '&mut self' as the first parameter",
+                    fn_decl.name
+                ),
+            )
+        }
+    };
+    fn find_self_in_expr(expr: &V2Expr, shadowed: bool) -> Option<Span> {
+        if shadowed {
+            return None;
+        }
+        match expr {
+            V2Expr::Ident(span, name) if name == "self" => Some(*span),
+            V2Expr::Ident(..)
+            | V2Expr::Int(..)
+            | V2Expr::Bool(..)
+            | V2Expr::Str(..)
+            | V2Expr::Path(..) => None,
+            V2Expr::Field { base, .. }
+            | V2Expr::Try { inner: base, .. }
+            | V2Expr::MutRef { inner: base, .. }
+            | V2Expr::Deref { inner: base, .. }
+            | V2Expr::Unary { inner: base, .. } => find_self_in_expr(base, shadowed),
+            V2Expr::Index { base, index, .. } => {
+                find_self_in_expr(base, shadowed).or_else(|| find_self_in_expr(index, shadowed))
+            }
+            V2Expr::Binary { lhs, rhs, .. } => {
+                find_self_in_expr(lhs, shadowed).or_else(|| find_self_in_expr(rhs, shadowed))
+            }
+            V2Expr::Call { callee, args, .. } => {
+                find_self_in_expr(callee, shadowed).or_else(|| {
+                    args.iter()
+                        .find_map(|a| find_self_in_expr(&a.value, shadowed))
+                })
+            }
+            V2Expr::MethodCall { receiver, args, .. } => find_self_in_expr(receiver, shadowed)
+                .or_else(|| {
+                    args.iter()
+                        .find_map(|a| find_self_in_expr(&a.value, shadowed))
+                }),
+            V2Expr::If {
+                cond,
+                then_value,
+                else_value,
+                ..
+            } => find_self_in_expr(cond, shadowed)
+                .or_else(|| find_self_in_expr(then_value, shadowed))
+                .or_else(|| find_self_in_expr(else_value, shadowed)),
+            V2Expr::Match {
+                scrutinee, arms, ..
+            } => find_self_in_expr(scrutinee, shadowed).or_else(|| {
+                arms.iter()
+                    .find_map(|a| find_self_in_expr(&a.value, shadowed))
+            }),
+            V2Expr::Tuple(_, items) => items.iter().find_map(|e| find_self_in_expr(e, shadowed)),
+            V2Expr::Block { body, .. } => find_self_in_stmts(body, shadowed),
+        }
+    }
+    fn find_self_in_stmts(stmts: &[V2Stmt], mut shadowed: bool) -> Option<Span> {
+        for stmt in stmts {
+            match stmt {
+                V2Stmt::Let { name, init, .. } => {
+                    if let Some(s) = find_self_in_expr(init, shadowed) {
+                        return Some(s);
+                    }
+                    if name == "self" {
+                        shadowed = true;
+                    }
+                }
+                V2Stmt::LetUninit { name, .. } => {
+                    if name == "self" {
+                        shadowed = true;
+                    }
+                }
+                V2Stmt::LetSome {
+                    name,
+                    init,
+                    else_body,
+                    ..
+                } => {
+                    if let Some(s) = find_self_in_expr(init, shadowed)
+                        .or_else(|| find_self_in_stmts(else_body, shadowed))
+                    {
+                        return Some(s);
+                    }
+                    if name == "self" {
+                        shadowed = true;
+                    }
+                }
+                V2Stmt::IfLetSome {
+                    name,
+                    init,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    if let Some(s) = find_self_in_expr(init, shadowed)
+                        .or_else(|| find_self_in_stmts(then_body, shadowed || name == "self"))
+                        .or_else(|| find_self_in_stmts(else_body, shadowed))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Assign { target, value, .. } => {
+                    if let Some(s) = find_self_in_expr(target, shadowed)
+                        .or_else(|| find_self_in_expr(value, shadowed))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Expr { expr, .. } => {
+                    if let Some(s) = find_self_in_expr(expr, shadowed) {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Return { value: Some(v), .. } => {
+                    if let Some(s) = find_self_in_expr(v, shadowed) {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    if let Some(s) = find_self_in_expr(cond, shadowed)
+                        .or_else(|| find_self_in_stmts(then_body, shadowed))
+                        .or_else(|| find_self_in_stmts(else_body, shadowed))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::While { cond, body, .. } => {
+                    if let Some(s) = find_self_in_expr(cond, shadowed)
+                        .or_else(|| find_self_in_stmts(body, shadowed))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::ForEach {
+                    binding,
+                    iter,
+                    body,
+                    else_body,
+                    ..
+                } => {
+                    let iter_hit = match iter {
+                        ForEachIter::ObjectsByGuid(e) => find_self_in_expr(e, shadowed),
+                        ForEachIter::Range { start, end, .. } => find_self_in_expr(start, shadowed)
+                            .or_else(|| find_self_in_expr(end, shadowed)),
+                        ForEachIter::ObjectsOf { .. }
+                        | ForEachIter::SelfParts
+                        | ForEachIter::LotSims
+                        | ForEachIter::LotObjects => None,
+                    };
+                    if let Some(s) = iter_hit
+                        .or_else(|| find_self_in_stmts(body, shadowed || binding == "self"))
+                        .or_else(|| {
+                            else_body
+                                .as_ref()
+                                .and_then(|b| find_self_in_stmts(b, shadowed))
+                        })
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Match {
+                    scrutinee, arms, ..
+                } => {
+                    if let Some(s) = find_self_in_expr(scrutinee, shadowed).or_else(|| {
+                        arms.iter()
+                            .find_map(|a| find_self_in_stmts(&a.body, shadowed))
+                    }) {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::WithLock {
+                    lock_expr, body, ..
+                } => {
+                    if let Some(s) = find_self_in_expr(lock_expr, shadowed)
+                        .or_else(|| find_self_in_stmts(body, shadowed))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Defer { body, .. } | V2Stmt::Block { body, .. } => {
+                    if let Some(s) = find_self_in_stmts(body, shadowed) {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Animate {
+                    args, event, body, ..
+                } => {
+                    let bound_self = event.as_deref() == Some("self");
+                    if let Some(s) = args
+                        .iter()
+                        .find_map(|a| find_self_in_expr(&a.value, shadowed))
+                        .or_else(|| find_self_in_stmts(body, shadowed || bound_self))
+                    {
+                        return Some(s);
+                    }
+                }
+                V2Stmt::Return { value: None, .. }
+                | V2Stmt::ReturnError { .. }
+                | V2Stmt::Break { .. }
+                | V2Stmt::Continue { .. }
+                | V2Stmt::RawAir { .. } => {}
+            }
+        }
+        None
+    }
+
+    let param_shadows_self = fn_decl.params.iter().any(|p| p.name == "self");
+    for p in &fn_decl.params {
+        if let Some(def) = &p.default
+            && let Some(span) = find_self_in_expr(def, false)
+        {
+            return Err(self_err(span));
+        }
+    }
+    if let Some(span) = find_self_in_stmts(&fn_decl.body, param_shadows_self) {
+        return Err(self_err(span));
+    }
+    Ok(())
 }

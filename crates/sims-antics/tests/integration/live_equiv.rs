@@ -3333,13 +3333,13 @@ object "Domain Probe" {
     state served: i16;
 
     #[bhav(label = "Serve")]
-    fn serve(sim: Sim, meal: Meal, count: i16) {
+    fn serve(&mut self, sim: Sim, meal: Meal, count: i16) {
         BODY
     }
 
     interaction "Serve" {
-        run(sim) {
-            serve(sim, Meal::Stew, 2);
+        run(&mut self, sim) {
+            self.serve(sim, Meal::Stew, 2);
         }
     }
 }
@@ -3626,7 +3626,7 @@ pub template Gadget {
     state level: i16;
 
     #[bhav(label = "Run Mode")]
-    fn run_mode(mode: Mode) {
+    fn run_mode(&mut self, mode: Mode) {
         self.level = 1;
         if mode == Mode::Turbo {
             self.level = 2;
@@ -3678,7 +3678,7 @@ fn v2_enum_domains_follow_the_declaring_module() {
         &dir.join("overridden"),
         r#"
     #[bhav(label = "Run Mode Two")]
-    fn run_mode(mode: Mode) {
+    fn run_mode(&mut self, mode: Mode) {
         self.level = 3;
     }
 "#,
@@ -3826,7 +3826,7 @@ fn v2_enum_domains_follow_pinned_ids() {
             .replace("BODY", PLAIN_BODY.trim_start())
             .replace(
                 "    #[bhav(label = \"Serve\")]",
-                "    #[bhav(id = 4201, label = \"Serve\")] fn tidy() {\n        self.served = 0;\n    }\n\n    #[bhav(id = 4200, label = \"Serve\")]",
+                "    #[bhav(id = 4201, label = \"Serve\")] fn tidy(&mut self) {\n        self.served = 0;\n    }\n\n    #[bhav(id = 4200, label = \"Serve\")]",
             ),
     )
     .unwrap();

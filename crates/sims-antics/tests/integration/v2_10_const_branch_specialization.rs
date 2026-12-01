@@ -69,7 +69,7 @@ fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
     guid: 0x7E00_0901;
 
     #[bhav(id = 4300, locals = 0)]
-    fn weave() {
+    fn weave(&mut self) {
         if temp[0] == 1 {
             temp[1] = -5;
             temp[2] = 100;
@@ -85,7 +85,7 @@ fn twin_branch_if_else_folds_mixed_sign_and_deduplicates_repeated_holes() {
 }"#;
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
-        let body = fn_body(&lifted, "fn weave()");
+        let body = fn_body(&lifted, "fn weave(&self)");
         assert!(
             body.contains("const (ARM_")
                 && body.contains("= if temp[0] == 1 { (-5, 200) } else { (5, 250) };"),
@@ -104,7 +104,7 @@ fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
     guid: 0x7E00_0902;
 
     #[bhav(id = 4300, locals = 0)]
-    fn steer() {
+    fn steer(&mut self) {
         if temp[0] < 10 {
             temp[1] = 10;
             temp[2] = 20;
@@ -122,7 +122,7 @@ fn multi_arm_if_else_if_else_folds_into_multiline_const_selector() {
 }"#;
     for behavioral in [false, true] {
         let lifted = lift_with(source, behavioral);
-        let body = fn_body(&lifted, "fn steer()");
+        let body = fn_body(&lifted, "fn steer(&self)");
         assert!(
             body.contains("const (ARM_") && body.contains(") = if temp[0] < 10 {"),
             "expected multi-arm const if-else-if binding (behavioral={behavioral}):\n{body}"
@@ -144,7 +144,7 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
     guid: 0x7E00_0903;
 
     #[bhav(id = 4300, locals = 0)]
-    fn chime() {
+    fn chime(&mut self) {
         match temp[0] {
             0 => {
                 temp[1] = 11;
@@ -186,7 +186,7 @@ fn match_with_all_yielding_and_diverging_default_arms_folds_into_const_match() {
     guid: 0x7E00_090A;
 
     #[bhav(id = 4300, locals = 0)]
-    fn chime_or_bail() -> bool {
+    fn chime_or_bail(&mut self) -> bool {
         match temp[0] {
             0 => {
                 temp[1] = 11;
@@ -233,7 +233,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     guid: 0x7E00_0904;
 
     #[bhav(id = 4300, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         if temp[0] == 1 {
             temp[1] += 1;
             temp[3] = 10;
@@ -263,7 +263,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     state beta: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         const IDX = if temp[0] == 1 { 0 } else { 1 };
         me.attr[IDX] += 1;
         temp[1] = IDX;
@@ -284,7 +284,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     state alpha: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         const IDX = if temp[0] == 1 { SLOT_A } else { SLOT_B };
         me.attr[IDX] += 1;
         temp[1] = IDX;
@@ -304,7 +304,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     state alpha: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn poke() {
+    fn poke(&mut self) {
         let _ = set_to_next(part, dest: stack_obj);
         const IDX = if temp[0] == 1 { 7 } else { 8 };
         stack_obj.attr[IDX] += 1;
@@ -323,7 +323,7 @@ fn indexed_cell_folds_and_state_slot_lints_clean_under_const_specialization() {
     guid: 0x7E00_090D;
 
     #[bhav(id = 4300, locals = 0)]
-    fn write_own() {
+    fn write_own(&mut self) {
         const IDX = if temp[0] == 1 { 7 } else { 8 };
         me.attr[IDX] += 1;
     }
@@ -336,7 +336,7 @@ object "Fable Bystander" {
     state bystander_slot: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn idle_fn() {
+    fn idle_fn(&mut self) {
         temp[0] = 1;
     }
 }"#;
@@ -357,7 +357,7 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
 
     #[bhav(id = 4300, locals = 0)]
     #[ret(temp = 7)]
-    fn score() -> i16 {
+    fn score(&mut self) -> i16 {
         if temp[0] == 1 {
             temp[1] = 10;
             temp[2] = 20;
@@ -387,7 +387,7 @@ fn mixed_sign_after_return_and_subset_match_partition_fold_cleanly() {
     guid: 0x7E00_0912;
 
     #[bhav(id = 4300, locals = 0)]
-    fn dispatch() -> bool {
+    fn dispatch(&mut self) -> bool {
         match temp[0] {
             0 => {
                 temp[1] += 1;
@@ -433,7 +433,7 @@ fn nested_control_flow_and_non_shadowing_const_names() {
     guid: 0x7E00_0906;
 
     #[bhav(id = 4300, locals = 0)]
-    fn adjust() {
+    fn adjust(&mut self) {
         if temp[0] == 1 {
             temp[1] = 10;
             temp[2] = 20;
@@ -450,7 +450,7 @@ fn nested_control_flow_and_non_shadowing_const_names() {
     }
 }"#;
     let lifted = lift_with(source, true);
-    let body = fn_body(&lifted, "fn adjust()");
+    let body = fn_body(&lifted, "fn adjust(&self)");
     assert!(
         body.contains("const (ARM_")
             && body.contains("= if temp[0] == 1 { (10, 20, 30) } else { (15, 25, 35) };"),
@@ -465,7 +465,7 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
     guid: 0x7E00_0907;
 
     #[bhav(id = 4300, locals = 0)]
-    fn check() -> bool {
+    fn check(&mut self) -> bool {
         if temp[0] > 3 {
             return true;
         } else {
@@ -484,7 +484,7 @@ fn trivial_one_line_and_non_const_branches_are_not_folded_by_polish() {
     guid: 0x7E00_0908;
 
     #[bhav(id = 4300, locals = 2)]
-    fn mix() {
+    fn mix(&mut self) {
         let a: i16 = 1;
         let b: i16 = 2;
         if temp[0] == 1 {
@@ -513,7 +513,7 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
     const TARGET_B = 0x7E00_0911;
 
     #[bhav(id = 4300, locals = 0)]
-    fn scan() {
+    fn scan(&mut self) {
         if temp[0] == 1 {
             while set_to_next(guid, TARGET_A, dest: stack_obj) {
                 temp[1] += 1;
@@ -528,7 +528,7 @@ fn declared_constants_and_nested_while_loop_fold_cleanly() {
     }
 }"#;
     let lifted = lift_with(source, true);
-    let body = fn_body(&lifted, "fn scan()");
+    let body = fn_body(&lifted, "fn scan(&self)");
     assert!(
         body.contains("const (ARM_") && body.contains("while set_to_next(guid, ARM_"),
         "expected nested while loop with declared GUID constants to fold:\n{body}"
@@ -600,7 +600,7 @@ object "Fable Module User" {
     state unused_eight: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         const IDX = if temp[0] == 1 { SLOT } else { 6 };
         self.attr[IDX] += 1;
         self.attr[IDX] += 1;
@@ -639,7 +639,7 @@ fn lint_resolves_template_alias_and_object_const_override() {
     const SLOT = 7;
 
     #[bhav(id = 4300, locals = 0)]
-    fn bump() {
+    fn bump(&mut self) {
         const IDX = if temp[0] == 1 { SLOT } else { 6 };
         self.attr[IDX] += 1;
         self.attr[IDX] += 1;
@@ -701,7 +701,7 @@ fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
     state alpha: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn probe(me: ObjectId) {
+    fn probe(&mut self, me: ObjectId) {
         const IDX = if temp[0] == 1 { 7 } else { 8 };
         me.attr[IDX] += 1;
         me.attr[IDX] += 1;
@@ -726,14 +726,14 @@ fn lint_rejects_shadowed_me_param_and_uncalled_top_level_helper() {
     //    only the object that actually calls it.
     let helper_scope = r#"fn unused_helper() {
     const IDX = if temp[0] == 1 { 7 } else { 6 };
-    self.attr[IDX] += 1;
-    self.attr[IDX] += 1;
+    me.attr[IDX] += 1;
+    me.attr[IDX] += 1;
 }
 
 fn shared_helper() {
     const IDX = if temp[0] == 1 { 9 } else { 8 };
-    self.attr[IDX] += 1;
-    self.attr[IDX] += 1;
+    me.attr[IDX] += 1;
+    me.attr[IDX] += 1;
 }
 
 object "Fable Caller" {
@@ -744,7 +744,7 @@ object "Fable Caller" {
     state called_nine: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn run_it() {
+    fn run_it(&mut self) {
         shared_helper();
     }
 }
@@ -755,7 +755,7 @@ object "Fable Bystander" {
     state bystander_nine: i16;
 
     #[bhav(id = 4300, locals = 0)]
-    fn noop() {
+    fn noop(&mut self) {
         temp[0] = 1;
     }
 }
@@ -803,8 +803,8 @@ object "Fable Guard And Cast" {
     state unused_slot: i16;
 
     interaction "Inspect" {
-        guard(sim) => self.attr[GUARD_SLOT] != 0;
-        run(sim) {
+        guard(&self, sim) => self.attr[GUARD_SLOT] != 0;
+        run(&mut self, sim) {
             const IDX = if temp[0] == 1 { SlotKind::First } else { SlotKind::Second };
             self.attr[IDX as i16] += 1;
             self.attr[IDX as i16] += 1;

@@ -20,12 +20,16 @@ fn obj(members: &str) -> String {
 
 /// Tree `probe` under `attr` running `body`.
 fn tree(attr: &str, body: &str) -> String {
-    obj(&format!("    {attr} fn probe() {{\n{body}\n    }}"))
+    obj(&format!(
+        "    {attr} fn probe(&mut self) {{\n{body}\n    }}"
+    ))
 }
 
-/// Lifecycle tree `head` (its attributes and keyword) running `body`.
+/// Lifecycle tree `head` (its attributes and `fn <name>(&mut self)`) running `body`.
 fn lifecycle(head: &str, body: &str) -> String {
-    obj(&format!("    {head} {{\n{body}\n    }}"))
+    obj(&format!(
+        "    impl Object {{\n        {head} {{\n{body}\n        }}\n    }}"
+    ))
 }
 
 fn all(source: &str) -> Vec<LintDiagnostic> {
@@ -105,7 +109,7 @@ const LOCAL: &str = "raw { local[0] := 5; }";
 
 fn two_trees() -> String {
     obj(&format!(
-        "    {PROBE} fn probe() {{\n{BODY}\n        {ANCHOR}\n    }}\n    #[bhav] fn other() {{\n        {LOCAL}\n    }}"
+        "    {PROBE} fn probe(&mut self) {{\n{BODY}\n        {ANCHOR}\n    }}\n    #[bhav] fn other(&mut self) {{\n        {LOCAL}\n    }}"
     ))
 }
 
@@ -251,7 +255,7 @@ fn a_local_block_in_a_sim_s_body_stands_on_a_build() {
     // No header to pin: the native form is tried alone.
     let raw = "raw { stack_obj := local[0]; }";
     let source = obj(&format!(
-        "    interaction \"Poke\" {{\n        run(sim) {{\n            self.n = 1;\n            {raw}\n            self.m = 2;\n        }}\n    }}"
+        "    interaction \"Poke\" {{\n        run(&mut self, sim) {{\n            self.n = 1;\n            {raw}\n            self.m = 2;\n        }}\n    }}"
     ));
     let help = one(&source, RULE).help.unwrap_or_default();
     assert!(help.contains("`stack_obj = local[0];`"), "{help}");
@@ -287,7 +291,11 @@ fn the_help_writes_every_statement_of_the_block_in_order() {
 #[test]
 fn a_local_block_in_a_lifecycle_tree_stands_on_a_build() {
     let raw = "raw { local[0] += 2; }";
-    for head in ["main", "init", "#[frame(locals = 3)] cleanup"] {
+    for head in [
+        "fn run(&mut self)",
+        "fn init(&mut self)",
+        "#[frame(locals = 3)] fn cleanup(&mut self)",
+    ] {
         let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
         let d = one(&source, RULE);
         let help = d.help.as_deref().unwrap_or_default();
@@ -310,7 +318,7 @@ fn local_blocks_past_the_trial_budget_are_not_reported_and_their_allow_is_not_st
                 ""
             };
             format!(
-                "    #[bhav] fn probe{k}() {{\n{allow}        raw {{ local[0] := {k}; }}\n    }}"
+                "    #[bhav] fn probe{k}(&mut self) {{\n{allow}        raw {{ local[0] := {k}; }}\n    }}"
             )
         })
         .collect();
@@ -353,15 +361,22 @@ fn a_local_block_is_left_raw_where_the_rewrite_is_not_exact() {
 #[test]
 fn a_dead_nodes_footer_lints_clean() {
     const DEAD: &str = "        dead_nodes {\n            1: op 0x0002(0x01, 0x00, 0x02, 0x00, 0x03, 0x00, 0x04, 0x00) -> true: 2, false: error;\n            4: op 0x0002(0, 0, 0, 0, 0, 0, 0, 0) -> true: 251, false: false;\n        }";
-    for (head, body) in [
+    for (head, body, in_impl) in [
         (
-            "#[bhav(id = 4200)] fn probe()",
+            "#[bhav(id = 4200)] fn probe(&mut self)",
             "        self.n = 1;\n        if self.m == 2 {\n            self.n = 3;\n        }\n        self.m = 0;",
+            false,
         ),
-        ("#[bhav(id = 4200)] fn probe()", BODY),
-        ("main", BODY),
+        ("#[bhav(id = 4200)] fn probe(&mut self)", BODY, false),
+        ("fn run(&mut self)", BODY, true),
     ] {
-        let source = obj(&format!("    {head} {{\n{body}\n{DEAD}\n    }}"));
+        let source = if in_impl {
+            obj(&format!(
+                "    impl Object {{\n        {head} {{\n{body}\n{DEAD}\n        }}\n    }}"
+            ))
+        } else {
+            obj(&format!("    {head} {{\n{body}\n{DEAD}\n    }}"))
+        };
         iff(&source);
         let found = all(&source);
         assert!(found.is_empty(), "{source}\n{found:#?}");
@@ -391,30 +406,54 @@ fn lifecycle_needs_pin(head: &str, pinned_head: &str, advice: &str) {
 #[test]
 fn a_lifecycle_tree_takes_the_pin() {
     for (head, pinned, advice) in [
-        ("main", "#[frame(keep_layout)] main", NEW_FRAME_PIN),
-        ("init", "#[frame(keep_layout)] init", NEW_FRAME_PIN),
-        ("load", "#[frame(keep_layout)] load", NEW_FRAME_PIN),
-        ("reset", "#[frame(keep_layout)] reset", NEW_FRAME_PIN),
-        ("cleanup", "#[frame(keep_layout)] cleanup", NEW_FRAME_PIN),
         (
-            "#[id(4100)] main",
-            "#[id(4100)] #[frame(keep_layout)] main",
+            "fn run(&mut self)",
+            "#[frame(keep_layout)] fn run(&mut self)",
             NEW_FRAME_PIN,
         ),
         (
-            "#[frame(locals = 2)] main",
-            "#[frame(locals = 2, keep_layout)] main",
-            FRAME_PIN,
-        ),
-        ("#[frame()] main", "#[frame(keep_layout)] main", FRAME_PIN),
-        (
-            "#[frame(locals = 2,)] #[id(4100)] main",
-            "#[frame(locals = 2, keep_layout)] #[id(4100)] main",
-            FRAME_PIN,
+            "fn init(&mut self)",
+            "#[frame(keep_layout)] fn init(&mut self)",
+            NEW_FRAME_PIN,
         ),
         (
-            "#[bhav(locals = 2)] main",
-            "#[bhav(locals = 2, keep_layout)] main",
+            "fn load(&mut self)",
+            "#[frame(keep_layout)] fn load(&mut self)",
+            NEW_FRAME_PIN,
+        ),
+        (
+            "fn reset(&mut self)",
+            "#[frame(keep_layout)] fn reset(&mut self)",
+            NEW_FRAME_PIN,
+        ),
+        (
+            "fn cleanup(&mut self)",
+            "#[frame(keep_layout)] fn cleanup(&mut self)",
+            NEW_FRAME_PIN,
+        ),
+        (
+            "#[id(4100)] fn run(&mut self)",
+            "#[id(4100)] #[frame(keep_layout)] fn run(&mut self)",
+            NEW_FRAME_PIN,
+        ),
+        (
+            "#[frame(locals = 2)] fn run(&mut self)",
+            "#[frame(locals = 2, keep_layout)] fn run(&mut self)",
+            FRAME_PIN,
+        ),
+        (
+            "#[frame()] fn run(&mut self)",
+            "#[frame(keep_layout)] fn run(&mut self)",
+            FRAME_PIN,
+        ),
+        (
+            "#[frame(locals = 2,)] #[id(4100)] fn run(&mut self)",
+            "#[frame(locals = 2, keep_layout)] #[id(4100)] fn run(&mut self)",
+            FRAME_PIN,
+        ),
+        (
+            "#[bhav(locals = 2)] fn run(&mut self)",
+            "#[bhav(locals = 2, keep_layout)] fn run(&mut self)",
             BHAV_PIN,
         ),
     ] {
@@ -424,21 +463,25 @@ fn a_lifecycle_tree_takes_the_pin() {
 
 #[test]
 fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
-    // Two `init` blocks build one tree under one header: the pin goes in the block that has
-    // the header (or before the first block), whichever block holds the anchor.
+    // Inherited template + object `init` hooks compose into one tree under one header:
+    // the pin goes on the hook that carries the header (or the first hook), whichever holds the anchor.
     let raw = "raw { remove_object(0, flags: 3); }";
     let native = "remove_object(me, flags: 3);";
     for (first, pinned, advice) in [
         (
-            "#[frame(locals = 4)] init",
-            "#[frame(locals = 4, keep_layout)] init",
+            "#[frame(locals = 4)] fn init(&mut self)",
+            "#[frame(locals = 4, keep_layout)] fn init(&mut self)",
             FRAME_PIN,
         ),
-        ("init", "#[frame(keep_layout)] init", NEW_FRAME_PIN),
+        (
+            "fn init(&mut self)",
+            "#[frame(keep_layout)] fn init(&mut self)",
+            NEW_FRAME_PIN,
+        ),
     ] {
-        let source = obj(&format!(
-            "    {first} {{\n{BODY}\n    }}\n    init {{\n{BODY}\n        {raw}\n    }}"
-        ));
+        let source = format!(
+            "template Base {{\n    state n: i16;\n    state m: i16;\n    impl Object {{\n        {first} {{\n{BODY}\n        }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {{\n        fn init(&mut self) {{\n{BODY}\n            {raw}\n        }}\n    }}\n}}\n"
+        );
         let d = one(&source, RULE);
         let help = d.help.as_deref().unwrap_or_default();
         let line = position(&source, first).0;
@@ -460,13 +503,13 @@ fn the_pin_goes_in_the_header_of_the_blocks_composed_tree() {
 
 #[test]
 fn a_dead_nodes_footer_is_no_header_for_the_pin() {
-    // The first `init` ends in a footer; the header is the second block's.
+    // The template `init` ends in a footer; the header is the object `init` hook's.
     let raw = "raw { remove_object(0, flags: 3); }";
     let dead = "dead_nodes { 1: op 2(0, 0, 0, 0, 0, 0, 0, 0) -> true: true, false: true; }";
-    let head = "#[frame(locals = 4)] init";
-    let source = obj(&format!(
-        "    init {{\n{BODY}\n        {dead}\n    }}\n    {head} {{\n{BODY}\n        {raw}\n    }}"
-    ));
+    let head = "#[frame(locals = 4)] fn init(&mut self)";
+    let source = format!(
+        "template Base {{\n    state n: i16;\n    state m: i16;\n    impl Object {{\n        fn init(&mut self) {{\n{BODY}\n            {dead}\n        }}\n    }}\n}}\nobject \"Synth Probe\" from Base {{\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {{\n        {head} {{\n{BODY}\n            {raw}\n        }}\n    }}\n}}\n"
+    );
     let original = iff(&source);
     let help = one(&source, RULE).help.unwrap_or_default();
     let line = position(&source, head).0;
@@ -479,25 +522,16 @@ fn a_dead_nodes_footer_is_no_header_for_the_pin() {
         raw,
         "remove_object(me, flags: 3);",
         head,
-        "#[frame(locals = 4, keep_layout)] init",
+        "#[frame(locals = 4, keep_layout)] fn init(&mut self)",
     );
     assert_eq!(iff(&pinned), original, "{pinned}");
 }
 
 #[test]
 fn a_replaced_main_is_not_tried() {
-    // Lowering keeps only the last `main`: a rewrite of the first builds the same bytes
-    // whatever it says, so it proves nothing.
-    let source = obj(&format!(
-        "    main {{\n        raw {{ local[0] := 5; }}\n    }}\n    main {{\n{BODY}\n    }}"
-    ));
-    iff(&source);
-    none(&source, RULE);
-    // The last one is tried.
-    let source = obj(&format!(
-        "    main {{\n{BODY}\n    }}\n    main {{\n        raw {{ local[0] := 5; }}\n    }}"
-    ));
-    let help = one(&source, RULE).help.unwrap_or_default();
+    // A template's `run` replaced by the object's `run` is not tried; the object's `run` is.
+    let source = "template Base {\n    impl Object {\n        fn run(&mut self) {\n            raw { local[0] := 9; }\n        }\n    }\n}\nobject \"Synth Probe\" from Base {\n    guid: 0x7E00_0760;\n    price: 1;\n    impl Object {\n        fn run(&mut self) {\n            raw { local[0] := 5; }\n        }\n    }\n}\n";
+    let help = one(source, RULE).help.unwrap_or_default();
     assert!(help.contains("`local[0] = 5;`"), "{help}");
 }
 
@@ -505,8 +539,8 @@ fn a_replaced_main_is_not_tried() {
 fn a_pinned_lifecycle_tree_gets_no_advice() {
     let raw = "raw { remove_object(0, flags: 3); }";
     for head in [
-        "#[frame(keep_layout)] main",
-        "#[bhav(locals = 2, keep_layout)] init",
+        "#[frame(keep_layout)] fn run(&mut self)",
+        "#[bhav(locals = 2, keep_layout)] fn init(&mut self)",
     ] {
         let source = lifecycle(head, &format!("{BODY}\n        {raw}"));
         iff(&source);
