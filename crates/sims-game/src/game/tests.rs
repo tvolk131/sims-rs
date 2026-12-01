@@ -5295,18 +5295,157 @@ fn modal_hover_returns_true_when_coop_overlay_button_hover_changes() {
 
 #[test]
 fn moving_sprites_render_after_3d_people_and_censor_pass() {
-    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
-    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
-    let _ = game.run(1);
-    assert!(
-        !game.lot.world().animators.is_empty(),
-        "open-pack lot has an animated person"
+    use sims_vm::{HeadlineIcon, UiEffectEvent};
+
+    let Some(root) = std::env::var_os("SIMS_INSTALL").map(PathBuf::from) else {
+        return;
+    };
+    let install = sims_content::Install::detect(&root).expect("detect install");
+    let user_dir = install.file("UserData").expect("user data");
+    let neighborhood = sims_content::Neighborhood::open(&user_dir).expect("neighborhood");
+    let houses = neighborhood.houses().expect("neighborhood houses");
+    let house = houses
+        .iter()
+        .find(|&(&num, _)| neighborhood.family_in(num).is_some())
+        .map(|(_, path)| path.clone())
+        .expect("an occupied neighborhood house");
+
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        game.lot.restore(saved.with_world(world)).expect("restore");
+    }
+
+    let mut game = Game::open(&Options {
+        install: root,
+        house,
+        answers: vec![3],
+        play: false,
+        frames: Frames::default(),
+    })
+    .expect("open");
+    assert!(!game.open_pack_mode, "must exercise the 3D people pipeline");
+    game.resize([800, 600]);
+    game.set_mode(Mode::Live);
+    let _ = game.apply(Move::ZoomIn);
+    let _ = game.apply(Move::ZoomIn);
+    let _ = game.run(40);
+
+    let person = game.lot.world().selected().expect("selected Sim");
+    if let Some(pos) = game.lot.world().objects.get(&person).map(|o| o.position) {
+        game.view.camera.origin = [0, 0];
+        let screen = sims_render::object_screen(&game.view.camera, &game.lot_shape, pos);
+        game.view.camera.origin = [400 - screen[0], 300 - screen[1]];
+    }
+
+    // 1. Baseline 3D render without censor or moving sprites.
+    let baseline = game.render().clone();
+    let person_bounds = game
+        .people_ids
+        .bounds_of(person)
+        .expect("3D person must draw into people_ids");
+    let base_person_id_pixels: usize = (person_bounds[1]..person_bounds[3])
+        .flat_map(|y| (person_bounds[0]..person_bounds[2]).map(move |x| (x, y)))
+        .filter(|&(x, y)| game.people_ids.id_at(x, y) == Some(person))
+        .count();
+    assert!(base_person_id_pixels > 0);
+
+    // Pick a real non-person visible object not currently overlapping the person
+    // so we can place it in the person's hand slot (`slots[1]`).
+    let held_id = game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find_map(|(&id, obj)| {
+            if id == person || obj.person.is_some() {
+                return None;
+            }
+            let rect = baseline.drawn(id)?;
+            if rect[0] < person_bounds[2]
+                && rect[2] > person_bounds[0]
+                && rect[1] < person_bounds[3]
+                && rect[3] > person_bounds[1]
+            {
+                return None;
+            }
+            Some(id)
+        })
+        .expect("non-person visible object to hold");
+
+    // 2. Enable censor word (person data[30]) without moving sprites yet.
+    patch_world(&mut game, |world| {
+        let p = world
+            .objects
+            .get_mut(&person)
+            .and_then(|o| o.person.as_mut())
+            .expect("person");
+        if p.data.len() <= 30 {
+            p.data.resize(31, 0);
+        }
+        p.data[30] = 1;
+    });
+    let censored_only = game.render().clone();
+    assert_ne!(
+        censored_only.color, baseline.color,
+        "censor mosaic must render over the censored 3D person"
     );
-    // Native `cIsoView::Draw` (`0x4a9458`, `0x4b017b`, `0x4ac707`, then
-    // `0x4aa1d7`) draws 3D people and censor mosaic against static `lot_depth`
-    // before the moving 2D sprite pass.
-    game.render();
-    assert!(game.canvas().width > 0 && game.canvas().height > 0);
+
+    // 3. Place `held_id` into the person's hand slot (`slots[1]`) and attach an
+    // active headline so the post-censor moving 2D sprite pass (`0x4b3532` ->
+    // `0x4aa1d7`) draws both over the already-drawn 3D person and censor pass.
+    patch_world(&mut game, |world| {
+        let p_obj = world.objects.get_mut(&person).expect("person obj");
+        if p_obj.slots.len() <= 1 {
+            p_obj.slots.resize(
+                2,
+                sims_formats::saved_objects::Slot {
+                    unknown: 0,
+                    object: 0,
+                },
+            );
+        }
+        p_obj.slots[1].object = held_id as i16;
+        let held = world.objects.get_mut(&held_id).expect("held obj");
+        if held.data.len() <= 3 {
+            held.data.resize(4, 0);
+        }
+        held.data[2] = person as i16;
+        held.data[3] = 1;
+    });
+    game.keep_ui_effects(vec![UiEffectEvent::Headline {
+        target: person,
+        backdrop: 100,
+        icon: HeadlineIcon::Sprite(805),
+        overlay: 0,
+        always_visible: true,
+        frames: 1,
+        frame: 0,
+        step: 1,
+    }]);
+
+    let with_moving = game.render().clone();
+    assert!(
+        with_moving.drawn(held_id).is_some(),
+        "held object must be drawn by the post-censor moving 2D sprite pass"
+    );
+    assert!(
+        game.people_ids.bounds_of(held_id).is_none(),
+        "people_ids must be captured before moving 2D sprites draw so held sprites never pollute people_ids"
+    );
+    let post_person_id_pixels: usize = (person_bounds[1]..person_bounds[3])
+        .flat_map(|y| (person_bounds[0]..person_bounds[2]).map(move |x| (x, y)))
+        .filter(|&(x, y)| game.people_ids.id_at(x, y) == Some(person))
+        .count();
+    assert_eq!(
+        post_person_id_pixels, base_person_id_pixels,
+        "moving 2D sprites must not occlude or overwrite 3D person pixels before people_ids capture"
+    );
+    assert_ne!(
+        with_moving.color, censored_only.color,
+        "moving 2D sprites (held object + headline) must composite over the post-censor canvas"
+    );
 }
 
 #[test]

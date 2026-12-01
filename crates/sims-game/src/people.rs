@@ -595,8 +595,8 @@ impl People {
     /// Draws the censor mosaic over the people the last draw drew whose
     /// censor word is set (`sims_render::draw_censor`), into `canvas`,
     /// which holds the lot `lot` and those people drawn with `camera`;
-    /// `lot_depth` is the lot's depth from before the people, with what
-    /// their held objects wrote; `restore_generation` is the game's
+    /// `lot_depth` is the static lot's depth from before the people and
+    /// moving sprites; `restore_generation` is the game's
     /// ([`CensorRandom`]). Pushes the rectangles it changed onto `rects`.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_censor(

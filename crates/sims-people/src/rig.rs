@@ -147,24 +147,31 @@ pub(crate) mod tests {
     use super::*;
     use sims_formats::avatar::{Bone, Wiggle};
 
-    /// A two-bone skeleton: ROOT at the origin, CHILD one unit up its Y
-    /// axis, the root turned a quarter about Z in the file.
+    /// A two-bone skeleton: ROOT at the origin (non-blending, matching
+    /// native `flags[2] == 0`), CHILD one unit up its Y axis (blending,
+    /// `flags[2] == 1`), the root turned a quarter about Z in the file.
     pub(crate) fn skeleton() -> Skeleton {
-        let bone = |name: &str, parent, translation, rotation| Bone {
+        let bone = |name: &str, parent, translation, rotation, flags| Bone {
             name: name.into(),
             parent,
             translation,
             rotation,
             properties: Vec::new(),
-            flags: [0; 3],
+            flags,
             wiggle: Wiggle::default(),
         };
         let h = std::f32::consts::FRAC_1_SQRT_2;
         Skeleton {
             name: "test".into(),
             bones: vec![
-                bone("ROOT", None, [0.0, 0.0, 0.0], [0.0, 0.0, h, h]),
-                bone("CHILD", Some(0), [0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+                bone("ROOT", None, [0.0, 0.0, 0.0], [0.0, 0.0, h, h], [0, 0, 0]),
+                bone(
+                    "CHILD",
+                    Some(0),
+                    [0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                    [0, 0, 1],
+                ),
             ],
         }
     }

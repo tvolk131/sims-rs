@@ -168,9 +168,13 @@ impl Clip {
     }
 
     /// Like [`Clip::apply`], honoring `cAnimLayer::Update`'s per-layer
-    /// `interpolate` flag (`0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`) and
-    /// quaternion blend thresholds (`0x598370`–`0x5983a8`, `0x593989`–`0x593aef`):
+    /// `interpolate` flag (`0x597f1b`–`0x597f38`, `0x59844d`–`0x5985f8`),
+    /// bone `blends` flag (`[edi + 0x74]`, `flags[2] != 0`, `0x5982bf` /
+    /// `0x5983c0`), and quaternion blend thresholds (`0x598370`–`0x5983a8`,
+    /// `0x593989`–`0x593aef`):
     ///
+    /// - A zero-frame layer (`layer_frames == Some(0)`) returns immediately
+    ///   without sampling any motion (`0x597c96`).
     /// - Frame indices and blend factor are derived once from `layer_frames`
     ///   (`0x597ebb`–`0x597fa6`, falling back to each motion's `frames` when
     ///   `layer_frames` is `None` and clamping indices to `motion.frames - 1`).
@@ -181,9 +185,11 @@ impl Clip {
     ///   and `0x59398e` (`inv_blend < 0.99f`), leaving `rot[first]` when
     ///   `inv_blend <= 0.01f` (`blend >= 0.99f`) or `inv_blend >= 0.99f`
     ///   (`blend <= 0.01f`).
-    /// - When `weight < 1`, translation blends linearly by `weight`, while
-    ///   rotation honors `0x5983cf` (`weight <= 0.01f` keeps the pose below)
-    ///   and `0x59398e` (`weight >= 0.99f` replaces with the sampled rotation).
+    /// - When `weight < 1` and the bone blends (`flags[2] != 0`), translation
+    ///   blends linearly by `weight`, while rotation honors `0x5983cf`
+    ///   (`weight <= 0.01f` keeps the pose below) and `0x59398e`
+    ///   (`weight >= 0.99f` replaces with the sampled rotation). Bones with
+    ///   `flags[2] == 0` write the sampled translation and rotation directly.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_with_interpolation(
         &self,
@@ -224,9 +230,12 @@ impl Clip {
                 (first, first, 0.0)
             }
         };
-        let shared = layer_frames
-            .filter(|&f| f > 0)
-            .map(|lf| sample_timing(lf as usize));
+        let shared = match layer_frames {
+            // `0x597c96`: `cmp dword ptr [esi + 0x38], 0; je 0x598625`
+            Some(0) => return,
+            Some(lf) => Some(sample_timing(lf as usize)),
+            None => None,
+        };
         for motion in &self.animation.motions {
             let Some(bone) = rig::bone(skeleton, &motion.bone) else {
                 continue;
@@ -239,6 +248,7 @@ impl Clip {
                 Some((f, s, b)) => (f.min(frames - 1), s.min(frames - 1), b),
                 None => sample_timing(frames),
             };
+            let bone_blends = skeleton.bones[bone].flags[2] != 0;
             let local = &mut pose.local[bone];
             if let Some(start) = motion.translation {
                 let at = |f: usize| self.samples.translations.get(start as usize + f).copied();
@@ -248,7 +258,7 @@ impl Clip {
                     } else {
                         rig::position(a)
                     };
-                    local.translation = if weight < 1.0 {
+                    local.translation = if weight < 1.0 && bone_blends {
                         local.translation.lerp(t, weight)
                     } else {
                         t
@@ -276,7 +286,7 @@ impl Clip {
                     } else {
                         rig::rotation(a)
                     };
-                    local.rotation = if weight < 1.0 {
+                    local.rotation = if weight < 1.0 && bone_blends {
                         if weight <= 0.01f32 {
                             local.rotation
                         } else if weight >= 0.99f32 {
@@ -476,29 +486,93 @@ mod tests {
         // 0x59837c (`inv_blend <= 0.01f`, i.e., `blend >= 0.99f`): translation
         // still interpolates toward frame 1, while rotation skips `0x593989`
         // and stays at `rot[first]` (frame 0).
-        let mut near_end = Pose::rest(&skeleton);
-        // phase = 0.4996 * 2 frames -> position = 0.9992 -> first = 0, blend = 0.9992.
-        clip.apply_with_interpolation(&skeleton, &mut near_end, 0.4996, false, true, Some(2), 1.0);
-        assert!(
-            (near_end.local[1].translation.y - 2.9984).abs() < 1e-4,
-            "translation interpolates linearly: {:?}",
-            near_end.local[1].translation
+        let mut at_upper_edge = Pose::rest(&skeleton);
+        // phase = 0.495 * 2 frames -> position = 0.99 -> inv_blend = 0.01f -> snaps.
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut at_upper_edge,
+            0.495,
+            false,
+            true,
+            Some(2),
+            1.0,
         );
-        assert_eq!(near_end.local[1].rotation, rig::rotation(q0));
+        assert!(
+            (at_upper_edge.local[1].translation.y - 2.98).abs() < 1e-4,
+            "translation interpolates linearly: {:?}",
+            at_upper_edge.local[1].translation
+        );
+        assert_eq!(at_upper_edge.local[1].rotation, rig::rotation(q0));
+
+        // Just inside the upper threshold (`blend = 0.989`, `inv_blend = 0.011f`):
+        // rotation NLERPs between frame 0 and frame 1.
+        let mut inside_upper_edge = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut inside_upper_edge,
+            0.4945,
+            false,
+            true,
+            Some(2),
+            1.0,
+        );
+        assert_ne!(inside_upper_edge.local[1].rotation, rig::rotation(q0));
+        assert_ne!(inside_upper_edge.local[1].rotation, rig::rotation(q1));
 
         // 0x59398e (`inv_blend >= 0.99f`, i.e., `blend <= 0.01f`): rotation
         // snaps to `rot[first]` (frame 0).
-        let mut near_start = Pose::rest(&skeleton);
-        clip.apply_with_interpolation(&skeleton, &mut near_start, 0.003, false, true, Some(2), 1.0);
-        assert_eq!(near_start.local[1].rotation, rig::rotation(q0));
+        let mut at_lower_edge = Pose::rest(&skeleton);
+        // phase = 0.005 * 2 frames -> position = 0.01 -> inv_blend = 0.99f -> snaps.
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut at_lower_edge,
+            0.005,
+            false,
+            true,
+            Some(2),
+            1.0,
+        );
+        assert_eq!(at_lower_edge.local[1].rotation, rig::rotation(q0));
 
-        // Interior `0.01 < blend < 0.99`: rotation NLERPs between frame 0 and frame 1.
-        let mut mid = Pose::rest(&skeleton);
-        clip.apply_with_interpolation(&skeleton, &mut mid, 0.25, false, true, Some(2), 1.0);
-        assert_ne!(mid.local[1].rotation, rig::rotation(q0));
-        assert_ne!(mid.local[1].rotation, rig::rotation(q1));
+        // Just inside the lower threshold (`blend = 0.011`, `inv_blend = 0.989f`):
+        // rotation NLERPs between frame 0 and frame 1.
+        let mut inside_lower_edge = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut inside_lower_edge,
+            0.0055,
+            false,
+            true,
+            Some(2),
+            1.0,
+        );
+        assert_ne!(inside_lower_edge.local[1].rotation, rig::rotation(q0));
+        assert_ne!(inside_lower_edge.local[1].rotation, rig::rotation(q1));
 
-        // Layer weight thresholds (`0x5983cf` <= 0.01 keeps pose below; `0x59398e` >= 0.99 replaces).
+        // Repeating rotation at the last frame (`first = 1`, `second = 0`):
+        // interior `blend = 0.5` wraps via NLERP, while `blend >= 0.99` keeps
+        // `rot[first]` (`q1`) even though translation wraps toward frame 0.
+        let mut repeat_mid = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut repeat_mid, 0.75, true, true, Some(2), 1.0);
+        assert_eq!(repeat_mid.local[1].translation, Vec3::new(0.0, 2.0, 0.0));
+        assert_ne!(repeat_mid.local[1].rotation, rig::rotation(q0));
+        assert_ne!(repeat_mid.local[1].rotation, rig::rotation(q1));
+
+        let mut repeat_upper_edge = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut repeat_upper_edge,
+            0.995,
+            true,
+            true,
+            Some(2),
+            1.0,
+        );
+        assert!((repeat_upper_edge.local[1].translation.y - 1.02).abs() < 1e-4);
+        assert_eq!(repeat_upper_edge.local[1].rotation, rig::rotation(q1));
+
+        // Layer weight thresholds on a blending bone (`flags[2] == 1`):
+        // `0x5983cf` <= 0.01 keeps pose below; interior NLERPs; `0x59398e` >= 0.99 replaces.
         let mut low_w = Pose::rest(&skeleton);
         clip.apply_with_interpolation(&skeleton, &mut low_w, 0.5, false, true, Some(2), 0.01);
         assert_eq!(
@@ -506,9 +580,66 @@ mod tests {
             Pose::rest(&skeleton).local[1].rotation
         );
 
+        let mut above_low_w = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut above_low_w,
+            0.5,
+            false,
+            true,
+            Some(2),
+            0.011,
+        );
+        assert_ne!(
+            above_low_w.local[1].rotation,
+            Pose::rest(&skeleton).local[1].rotation
+        );
+        assert_ne!(above_low_w.local[1].rotation, rig::rotation(q1));
+
+        let mut below_high_w = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut below_high_w,
+            0.5,
+            false,
+            true,
+            Some(2),
+            0.989,
+        );
+        assert_ne!(below_high_w.local[1].rotation, rig::rotation(q1));
+
         let mut high_w = Pose::rest(&skeleton);
         clip.apply_with_interpolation(&skeleton, &mut high_w, 0.5, false, true, Some(2), 0.99);
         assert_eq!(high_w.local[1].rotation, rig::rotation(q1));
+
+        // Non-blending bone (`flags[2] == 0`, `[edi + 0x74]`, `0x5982bf` / `0x5983c0`):
+        // when `weight > 0`, both translation and rotation overwrite the pose
+        // directly, bypassing `weight < 1.0` and `weight <= 0.01f`; `weight == 0`
+        // still returns early (`0x597c4c`).
+        let mut non_blending = skeleton.clone();
+        non_blending.bones[1].flags = [0, 0, 0];
+        let mut direct_low_w = Pose::rest(&non_blending);
+        clip.apply_with_interpolation(
+            &non_blending,
+            &mut direct_low_w,
+            0.5,
+            false,
+            true,
+            Some(2),
+            0.01,
+        );
+        assert_eq!(direct_low_w.local[1].translation, Vec3::new(0.0, 3.0, 0.0));
+        assert_eq!(direct_low_w.local[1].rotation, rig::rotation(q1));
+
+        let mut zero_w = Pose::rest(&non_blending);
+        clip.apply_with_interpolation(&non_blending, &mut zero_w, 0.5, false, true, Some(2), 0.0);
+        assert_eq!(zero_w, Pose::rest(&non_blending));
+
+        // Zero-frame layer (`layer_frames == Some(0)`, `0x597c96`) returns
+        // immediately without modifying the pose even when `motion.frames > 0`.
+        let mut zero_layer = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(&skeleton, &mut zero_layer, 0.5, false, true, Some(0), 1.0);
+        assert_eq!(zero_layer, Pose::rest(&skeleton));
 
         // Mixed-length clip with `interpolate = true` computes `(first, second, blend)`
         // from `layer_frames` (`0x597ebb`–`0x597fa6`) and clamps to `motion.frames - 1`.
@@ -536,5 +667,23 @@ mod tests {
             1.0,
         );
         assert!((mixed_interp.local[1].translation.y - 15.0).abs() < 1e-4);
+
+        // Shorter motion (`motion.frames < layer_frames`) clamps `first` and
+        // `second` to `motion.frames - 1` safely during `interpolate = true`.
+        let mut clamped_interp = Pose::rest(&skeleton);
+        clip.apply_with_interpolation(
+            &skeleton,
+            &mut clamped_interp,
+            0.95,
+            false,
+            true,
+            Some(10),
+            1.0,
+        );
+        assert_eq!(
+            clamped_interp.local[1].translation,
+            Vec3::new(0.0, 3.0, 0.0)
+        );
+        assert_eq!(clamped_interp.local[1].rotation, rig::rotation(q1));
     }
 }

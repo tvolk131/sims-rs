@@ -3,9 +3,11 @@
 //! Each vertex belongs to one bone (its binding's) and is moved with it
 //! (`0x59a020`–`0x59a170`). A blended vertex also has a second position and
 //! normal on another bone, with a weight in `0..=32768` (`0x59a4e9`,
-//! `0x59a55a`–`0x59a626`): the vertex ends `weight / 32768` of the way from
-//! its own bone's position and normal to the blend's, and its normal is
-//! re-normalized (`0x49b698`).
+//! `0x59a55a`–`0x59a625`): `weight <= 0` skips blending (`0x59a565`),
+//! `weight >= 32768` copies the secondary bone's position and normal directly
+//! (`0x59a56b`–`0x59a59a`), and interior weights `1..32768` interpolate
+//! `weight / 32768` toward the blend and re-normalize the normal (`0x49b698`,
+//! `0x59a59f`–`0x59a625`).
 
 use crate::appearance::Part;
 use crate::math::{Transform, Vec3};

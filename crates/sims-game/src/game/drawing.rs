@@ -425,19 +425,23 @@ impl Game {
                     }
                 }
             }
-            // In Sims.exe (`cIsoView::Draw` / `0x4b3489`), all 3D people and
-            // plumb bobs draw and composite first (`0x4a9458` -> `0x4ab56d`,
-            // `0x4a9489` / `0x4b34fd` -> `0x4b017b`), then the censor mosaic
-            // (`0x4b3510` -> `0x4ac707`), then the moving 2D sprite pass
-            // (`0x4a94ab` / `0x4b3532` -> `0x4aa1d7`), which invokes
-            // `cXPerson::Draw2D` (`0x459da3`) for held slot objects
-            // (`0x459e45`..`0x45a027`) and person headlines (`0x45a07b`..`0x45a100`)
-            // as well as objects holding people (benches, chairs). Recording
-            // each visible Sim's attach points here and drawing their held
-            // sprites and headlines after the 3D pass lets semi-transparent
-            // sprite edges alpha-blend over the Sim's already-drawn 3D body
-            // rather than the background behind them, while remaining
-            // depth-tested both ways.
+            // Following the dirty-rect redraw order (`0x4b3489`), all 3D people
+            // and plumb bobs draw and composite first (`0x4a9458` -> `0x4ab56d`,
+            // `0x4b34fd` -> `0x4b017b`), then the censor mosaic (`0x4b3510` ->
+            // `0x4ac707`), then the moving 2D sprite pass (`0x4b3532` ->
+            // `0x4aa1d7`), which invokes `cXPerson::Draw2D` (`0x459da3`) for
+            // held slot objects (`0x459e45`..`0x45a027`) and person headlines
+            // (`0x45a07b`..`0x45a100`) as well as objects holding people
+            // (benches, chairs). Recording each visible Sim's attach points
+            // here and drawing their held sprites and headlines after the 3D
+            // pass lets semi-transparent sprite edges alpha-blend over the
+            // Sim's already-drawn 3D body rather than the background behind
+            // them, while remaining depth-tested both ways.
+            //
+            // Note: full-view `0x4a8de6` (`0x4a9262` -> `0x4a94ab` moving
+            // sprites, then `0x4a8e42` / `0x4a8e6c` censor) runs censor after
+            // `0x4aa1d7`, and native `0x4aa1d7` walks one tile-sorted
+            // moving-object list; both differences are tracked for Pass 4.
             self.people.draw_in_viewport_tracked_holding(
                 world,
                 &camera,
@@ -462,11 +466,11 @@ impl Game {
         // within their tight drawn rects (`0x590ebd`..`0x590f84`).
         self.people_ids.take_rects(&self.canvas, &self.people_rects);
         // The censor mosaic over the people whose censor word is set,
-        // after the 3D people and before the moving 2D sprite pass, as
-        // the original's frame does (`0x4b34fd` -> `0x4b017b`, `0x4b3510` ->
-        // `0x4ac707`, then `0x4b3532` / `0x4a94ab` -> `0x4aa1d7`). Open-pack
-        // Sims have no censor boxes. Its depth test reads `lot_depth` (the
-        // static lot depth prior to 3D people and moving sprites).
+        // after the 3D people and before the moving 2D sprite pass, matching
+        // the dirty-rect redraw order (`0x4b34fd` -> `0x4b017b`, `0x4b3510` ->
+        // `0x4ac707`, then `0x4b3532` -> `0x4aa1d7`). Open-pack Sims have no
+        // censor boxes. Its depth test reads `lot_depth` (the static lot depth
+        // prior to 3D people and moving sprites).
         let mut censor_rects = Vec::new();
         if !self.open_pack_mode {
             self.people.draw_censor(
@@ -480,10 +484,12 @@ impl Game {
                 &mut censor_rects,
             );
         }
-        // Moving 2D sprite pass (`0x4a94ab` -> `0x4aa1d7`): each Sim's held
-        // objects (`0x459e45`..`0x45a027`) and active headline (`0x45a07b`),
-        // followed by objects that hold someone (benches/chairs) and anything
-        // held by a Sim without attach points.
+        // Moving 2D sprite pass (`0x4b3532` / `0x4a94ab` -> `0x4aa1d7`): each
+        // Sim's held objects (`0x459e45`..`0x45a027`) and active headline
+        // (`0x45a07b`), followed by objects that hold someone (benches/chairs)
+        // and anything held by a Sim without attach points. Native `0x4aa1d7`
+        // walks a single tile-sorted moving-sprite list; unifying these two
+        // loops into one tile-sorted pass is tracked for Pass 4.
         let camera = self.view.camera;
         for &(person, attach) in &person_moving {
             let drawn = sims_render::draw_held_by_highlighted(
