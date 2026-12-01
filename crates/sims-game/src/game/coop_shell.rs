@@ -267,6 +267,7 @@ impl Game {
             self.note = Some(err.clone());
             return Err(err);
         }
+        self.close_edit_bio_for_coop();
         self.note = Some("Starting co-op host over iroh...".into());
         Ok(())
     }
@@ -295,6 +296,7 @@ impl Game {
             self.note = Some(err.clone());
             return Err(err);
         }
+        self.close_edit_bio_for_coop();
         self.note = Some("Connecting to co-op host...".into());
         Ok(())
     }
@@ -315,6 +317,7 @@ impl Game {
         self.cancel_active_buy_build_tools();
         self.close_menu();
         let _ = self.close_budget();
+        self.close_edit_bio();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
         self.coop.start_host_with_transport(
@@ -357,6 +360,7 @@ impl Game {
         self.cancel_active_buy_build_tools();
         self.close_menu();
         let _ = self.close_budget();
+        self.close_edit_bio();
         self.coop
             .start_join_with_transport(transport, host_addr, manifest, player_name)?;
         Ok(())
@@ -382,6 +386,7 @@ impl Game {
             self.cancel_active_buy_build_tools();
         }
         self.close_budget_for_coop();
+        self.close_edit_bio_for_coop();
         let install = self.hud.install().clone();
         let frames = self.frames.clone();
         let out = self
@@ -825,6 +830,7 @@ impl Game {
 
     pub(super) fn sync_after_coop_snapshot_restore(&mut self) {
         let _ = self.close_budget();
+        self.close_edit_bio();
         self.forget_event_icon();
         self.world_sound_rev = self.world_sound_rev.wrapping_add(1);
         if self.coop.is_peer() {

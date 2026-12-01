@@ -44,6 +44,7 @@ pub mod credits;
 pub mod currency;
 pub mod dialog;
 pub mod dialog_timer;
+pub mod edit_bio;
 pub mod family_bin;
 pub mod font;
 pub mod frame;

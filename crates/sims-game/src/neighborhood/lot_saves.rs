@@ -8,6 +8,7 @@ impl NeighborhoodShell {
     /// Quit, and Photo).
     pub fn handle_lot_outcome(&mut self, outcome: crate::game::Outcome) -> ShellOutcome {
         self.persist_options();
+        self.commit_lot_biography();
         // A Camera Mode click's photo goes to the household's album only
         // (`cWinCamera`, `0x4a9144`): the host writes no file for it. The
         // screenshot hotkey keeps its own route.
@@ -89,6 +90,43 @@ impl NeighborhoodShell {
             out.quit = true;
         }
         out
+    }
+
+    fn commit_lot_biography(&mut self) {
+        let ActiveScreen::Lot(session) = &mut self.screen else {
+            return;
+        };
+        // A directly bound Game has already committed against this store.
+        if let Some((instance, revision)) = session
+            .game
+            .lot()
+            .neighborhood_version_in(&self.store, &session.neighborhood_id)
+        {
+            session.neighborhood_instance_id = instance;
+            session.neighborhood_revision = revision;
+            // The origin already includes any earlier outfit commit.
+            let _ = session.game.take_home_outfit_revision();
+        }
+        let Some(edit) = session.game.take_bio_edit() else {
+            return;
+        };
+        let before = (
+            session.neighborhood_instance_id,
+            session.neighborhood_revision,
+        );
+        match edit.persist(&self.store, &session.neighborhood_id, before) {
+            Ok((instance, revision)) => {
+                session.neighborhood_instance_id = instance;
+                session.neighborhood_revision = revision;
+                session.game.accept_bio_edit(&edit);
+                if let Some(staging) = &mut session.staging {
+                    staging.bio_edits.insert(edit.guid, edit);
+                }
+            }
+            Err(error) => session
+                .game
+                .set_note(format!("Biography could not be saved. {error}")),
+        }
     }
 
     /// Enqueues a non-blocking CoW [`sims_sim::World`] snapshot onto the
@@ -661,6 +699,7 @@ impl NeighborhoodShell {
         // Replace live session only after the reconciled boot succeeded.
         self.stored = snapshot.neighborhood;
         self.sync_neighborhood_iff();
+        game.delegate_bio_to_shell();
         self.screen = ActiveScreen::Lot(Box::new(LotSession {
             game,
             neighborhood_id: self.neighborhood_id.clone(),
@@ -669,6 +708,7 @@ impl NeighborhoodShell {
             staging: Some(StagingStoreHandle {
                 _dir: staging_dir,
                 store: staging_store,
+                bio_edits: BTreeMap::new(),
             }),
             house: lot_id,
             last_days_played: initial_days_played,
@@ -731,7 +771,17 @@ impl NeighborhoodShell {
                     cached_vm.as_deref(),
                     &mut session.game,
                 )?
-            } else if let Some(staging) = &session.staging {
+            } else if let Some(staging) = &mut session.staging {
+                // Bring the staging files up to date before the save reads
+                // them to merge outfit edits. This mirror can be retried.
+                for edit in staging.bio_edits.values() {
+                    session.game.persist_staged_bio(
+                        &staging.store,
+                        &session.neighborhood_id,
+                        edit,
+                    )?;
+                }
+                staging.bio_edits.clear();
                 save_staged_lot_to_store(
                     &self.install_root,
                     &self.store,

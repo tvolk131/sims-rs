@@ -2589,6 +2589,15 @@ impl Hud {
         true
     }
 
+    pub(crate) fn portrait_bio(&self, guid: u32) -> Option<&str> {
+        self.faces.bio(guid)
+    }
+
+    pub(crate) fn set_portrait_bio(&mut self, guid: u32, text: &str) {
+        self.faces.insert_bio(guid, text);
+        self.boot_faces.insert_bio(guid, text);
+    }
+
     /// Syncs runtime character names assigned by Make New Character
     /// (`0x44b0a8..0x44b0fc`, `0x44b18a..0x44b1cc`) into the HUD's `Faces`
     /// cache so newly created children and pets display their submitted names.

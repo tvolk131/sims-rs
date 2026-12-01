@@ -3270,6 +3270,17 @@ impl ApplicationHandler for App {
                                     .game_mut()
                                     .is_some_and(|g| g.dialog_move_down(shift));
                             }
+                            Key::Named(NamedKey::PageUp | NamedKey::PageDown) => {
+                                let down = event.logical_key == Key::Named(NamedKey::PageDown);
+                                changed = self
+                                    .session
+                                    .game_mut()
+                                    .is_some_and(|g| g.edit_bio_page(down, shift));
+                            }
+                            Key::Character(ch) if ctrl && ch.eq_ignore_ascii_case("a") => {
+                                changed =
+                                    self.session.game_mut().is_some_and(Game::dialog_select_all);
+                            }
                             Key::Named(NamedKey::Home) => {
                                 changed = self
                                     .session

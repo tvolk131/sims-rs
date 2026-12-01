@@ -503,6 +503,7 @@ impl DialogStrings {
 struct StagingStoreHandle {
     _dir: TempStagingDir,
     store: NeighborhoodStore,
+    bio_edits: BTreeMap<u32, crate::game::edit_bio_dialog::BioEdit>,
 }
 
 /// Active live lot session launched from the Neighborhood map.

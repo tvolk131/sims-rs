@@ -163,6 +163,8 @@ impl Game {
     /// Whether a Game-drawn reader that holds the simulation the way
     /// `cGZWinMgr::DoModal` does is open: Help Topics or the Budget dialog.
     pub(super) fn modal_reader_open(&self) -> bool {
-        self.help_dialog().is_some() || self.budget_dialog.is_some()
+        self.help_dialog().is_some()
+            || self.budget_dialog.is_some()
+            || self.edit_bio_dialog.is_some()
     }
 }

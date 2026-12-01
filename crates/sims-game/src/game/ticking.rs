@@ -9,6 +9,14 @@ impl Game {
         neighborhood_id: &str,
         trip: Option<&sims_vm::travel::TravelSession>,
     ) {
+        if trip.is_some() {
+            self.delegate_bio_to_shell();
+        } else if self.bio_store.is_none() {
+            self.bio_store = Some(edit_bio_dialog::BioStore::Direct(
+                store.as_ref().clone(),
+                neighborhood_id.to_owned(),
+            ));
+        }
         let location = trip.map_or_else(
             || OutfitSaveLocation::Home(neighborhood_id.to_owned()),
             |trip| OutfitSaveLocation::Visit(trip.clone()),
@@ -260,6 +268,11 @@ impl Game {
         if ticks_active {
             consider(self.pace.remaining_us(self.lot.world().speed()));
         }
+        if let Some((_, editor)) = &self.edit_bio_dialog
+            && let Some(us) = editor.next_blink_us(self.clock_us)
+        {
+            consider(us);
+        }
         // The simulation dialog's 40 s timer presses its button whether or
         // not the window can draw.
         if (!self.coop.is_active_or_starting() || self.coop_runs_auto_answer())
@@ -404,6 +417,7 @@ impl Game {
         self.clock_us = self.clock_us.saturating_add(clock_elapsed_us);
         self.hud.set_clock_us(self.clock_us);
         self.close_budget_for_coop();
+        self.close_edit_bio_for_coop();
         self.sync_do_modal();
         if let Some(dialog) = self.help_dialog.as_mut().filter(|dialog| dialog.is_open())
             && dialog.tick(self.clock_us, self.view.size, &self.hud.art)
@@ -426,9 +440,14 @@ impl Game {
             self.blink_dirty = true;
         }
         self.ui_animating_prev = ui_anim_now;
+        let bio_blink = self
+            .edit_bio_dialog
+            .as_mut()
+            .is_some_and(|(_, editor)| editor.sync_blink(self.clock_us));
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us)
             || self.hud.sync_dialog_blink(self.clock_us)
             || self.coop_lobby.sync_blink(self.clock_us)
+            || bio_blink
         {
             self.blink_dirty = true;
         }

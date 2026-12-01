@@ -1651,6 +1651,7 @@ impl StoredNeighborhood {
 }
 
 /// A REDB-backed multi-neighborhood and multi-lot persistence store.
+#[derive(Clone)]
 pub struct NeighborhoodStore {
     db: Arc<Database>,
     store_id: u128,

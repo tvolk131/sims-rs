@@ -45,6 +45,28 @@ pub fn write_chunk_with_residue<'a>(
     file.finish(&mut residue)
 }
 
+/// Writes a resource and removes an obsolete resource of the same ID.
+pub fn write_chunk_removing<'a>(
+    bytes: &[u8],
+    chunk: ChunkWrite<'_>,
+    obsolete: [u8; 4],
+    mut residue: impl FnMut(Range<usize>) -> Option<&'a [u8]>,
+) -> Result<Vec<u8>> {
+    let mut file = OpenFile::parse(bytes)?;
+    file.add(chunk, &mut residue)?;
+    if let Some(group) = file.types.iter_mut().find(|group| group.tag == obsolete)
+        && let Some(slot) = group
+            .entries
+            .iter()
+            .position(|entry| entry.id == chunk.id && entry.flags >> 8 == chunk.flags >> 8)
+    {
+        let offset = group.entries.remove(slot).offset;
+        file.types.retain(|group| !group.entries.is_empty());
+        file.erase(offset)?;
+    }
+    file.finish(&mut residue)
+}
+
 /// Writes a new file the way a save into a freshly created IFFResFile2
 /// does (0x465949 creates it, each resource is added in turn, and the close
 /// at 0x46b6d2 writes the resource map). The file starts empty, so every
