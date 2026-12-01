@@ -374,12 +374,25 @@ impl People {
         })
     }
 
-    /// Follows the Options panel's Character Detail. The first call opens
-    /// the people at `level`, as if their models were built under it
-    /// ([`sims_people::People::open_at_character_detail`]); a later change
-    /// is the option's setter (`0x4e6085`,
-    /// [`sims_people::People::set_character_detail`]). Only what is drawn
-    /// changes: nothing of `world` is read but the people's tint words.
+    /// The Options panel's Character Detail applied at `level`. The first
+    /// time it opens the people at `level`, as if their models were built
+    /// under it ([`sims_people::People::open_at_character_detail`]); after
+    /// that it is the option's setter (`0x4e6085`,
+    /// [`sims_people::People::set_character_detail`]), run even when
+    /// `level` is the one they have. Only what is drawn changes: nothing
+    /// of `world` is read but the people's tint words.
+    pub fn apply_character_detail(&mut self, world: &World, level: sims_ui::command::DetailLevel) {
+        let level = mesh_detail(level);
+        match self.character_detail {
+            None => self.people.open_at_character_detail(level),
+            Some(_) => self.people.set_character_detail(world, level),
+        }
+        self.character_detail = Some(level);
+    }
+
+    /// Opens the people at Character Detail `level` the first time it is
+    /// called, and runs the setter when `level` is not the one they were
+    /// last given; otherwise nothing.
     pub fn follow_character_detail(&mut self, world: &World, level: sims_ui::command::DetailLevel) {
         let level = mesh_detail(level);
         match self.character_detail {

@@ -1295,18 +1295,36 @@ mod tests {
         assert_eq!(floored.blades[10 * N + 10].0, 0);
     }
 
+    /// High grows what the grass grew before Terrain Detail was wired:
+    /// the fingerprints of each tile's blades, short flags, shades, colors
+    /// and the scatter were taken with the code before the change.
     #[test]
     fn high_terrain_detail_is_the_grass_as_it_was() {
-        for zoom in [crate::Zoom::Far, crate::Zoom::Medium, crate::Zoom::Near] {
-            for value in [100, 6, -100] {
-                let lot = lot(64, value);
-                let old = Grass::new(&lot, &camera(zoom));
-                let high = Grass::with_detail(&lot, &camera(zoom), TerrainDetail::High);
-                assert_eq!(old.blades, high.blades);
-                assert_eq!(old.short, high.short);
-                assert_eq!(old.shades, high.shades);
-                assert_eq!(old.colors, high.colors);
-            }
+        const BEFORE: [(crate::Zoom, i8, u64); 9] = [
+            (crate::Zoom::Far, 100, 0x8918_fb29_1027_29af),
+            (crate::Zoom::Far, 6, 0x392a_c654_4c6c_fa39),
+            (crate::Zoom::Far, -100, 0x4b9f_6e06_50ca_974d),
+            (crate::Zoom::Medium, 100, 0x1377_d6a5_6427_4b0a),
+            (crate::Zoom::Medium, 6, 0x7bcd_dc47_6d02_05b6),
+            (crate::Zoom::Medium, -100, 0xa5a2_7d1b_73e3_74b4),
+            (crate::Zoom::Near, 100, 0x280c_6867_9181_c5a4),
+            (crate::Zoom::Near, 6, 0x452f_16bd_46b5_3ea8),
+            (crate::Zoom::Near, -100, 0x82f7_d499_7244_4922),
+        ];
+        let fingerprint = |g: &Grass| {
+            let text = format!(
+                "{:?}{:?}{:?}{:?}{:?}",
+                g.blades, g.short, g.shades, g.colors, g.scatter
+            );
+            text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            })
+        };
+        for (zoom, value, before) in BEFORE {
+            let lot = lot(64, value);
+            let high = Grass::with_detail(&lot, &camera(zoom), TerrainDetail::High);
+            assert_eq!(fingerprint(&high), before, "{zoom:?} {value}");
+            assert_eq!(fingerprint(&Grass::new(&lot, &camera(zoom))), before);
         }
         assert_eq!(TerrainDetail::default(), TerrainDetail::High);
     }

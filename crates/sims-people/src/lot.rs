@@ -1834,6 +1834,18 @@ impl People {
                 continue;
             }
             let key = Key::of(object.guid, written, person, authoritative);
+            // The model built (again): its meshes take the default detail.
+            // One built again for new clothes is tinted again at once with
+            // the flags it last drew with (0x5857d1, 0x58d776); a new one
+            // is tinted when first drawn.
+            let meshes = match self.people.get(&id) {
+                Some(was) => {
+                    let mut meshes = was.meshes.get();
+                    meshes.rebuild(self.mesh_default);
+                    meshes
+                }
+                None => Meshes::new(self.mesh_default),
+            };
             let body = self
                 .cast
                 .residents_in(world, [(id, object.guid, person)])
@@ -1882,9 +1894,7 @@ impl People {
                     body,
                     textures_565,
                     cached_pose: None,
-                    // The model built (again): its meshes take the default
-                    // detail, and are tinted when next drawn.
-                    meshes: Cell::new(Meshes::new(self.mesh_default)),
+                    meshes: Cell::new(meshes),
                 },
             );
         }

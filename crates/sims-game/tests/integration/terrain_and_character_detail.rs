@@ -162,6 +162,16 @@ fn character_detail_is_taken_per_model_and_never_reaches_the_world() {
         };
         assert_eq!(low.mesh_detail(person), Some(expected), "person {person}");
     }
+    // Reading the preference file again runs the setter again, the same
+    // level or not (0x4e6633): the default it finds is High now.
+    set_detail(&mut low, &dir, DetailLevel::High, DetailLevel::High);
+    for &person in &people {
+        assert_eq!(
+            low.mesh_detail(person),
+            Some(MeshDetail::High),
+            "person {person}"
+        );
+    }
     set_detail(&mut low, &dir, DetailLevel::High, DetailLevel::Med);
     frame(&mut low);
     set_detail(&mut low, &dir, DetailLevel::High, DetailLevel::Low);
@@ -239,14 +249,9 @@ fn detail_options_are_local_to_each_coop_player() {
         .people
         .iter()
         .copied()
-        .filter(|&p| peer.mesh_detail(p).is_some())
+        .filter(|&p| peer.mesh_detail(p) == Some(MeshDetail::Low))
         .collect();
-    assert!(
-        peer_people
-            .iter()
-            .any(|&p| peer.mesh_detail(p) == Some(MeshDetail::Low)),
-        "an untinted model keeps Low"
-    );
+    assert!(!peer_people.is_empty(), "an untinted model keeps Low");
 
     let mesh = MemoryMesh::new(7);
     let host_tx = mesh.add_node("mem://host");
@@ -291,14 +296,13 @@ fn detail_options_are_local_to_each_coop_player() {
     assert_eq!(peer.coop_controller().snapshot_restore_count(), 1);
     // The restored world's people are new models, built at High.
     peer.render();
+    // Each model kept at Low is there again with the same ID, at High.
     for &person in &peer_people {
-        if let Some(detail) = peer.mesh_detail(person) {
-            assert_eq!(
-                detail,
-                MeshDetail::High,
-                "person {person} after the restore"
-            );
-        }
+        assert_eq!(
+            peer.mesh_detail(person),
+            Some(MeshDetail::High),
+            "person {person} after the restore"
+        );
     }
 
     // The peer turns both radios down; the host keeps High.
