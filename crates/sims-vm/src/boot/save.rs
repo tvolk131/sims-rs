@@ -2005,9 +2005,9 @@ impl Lot {
                     mode: host_mode,
                 });
             } else {
-                let prev_mode = world.globals.get(19).copied().unwrap_or(2);
+                let prev_mode = crate::panel_mode(&world);
                 if let Some(mode) = host_mode
-                    && prev_mode != mode as i16
+                    && prev_mode != mode
                 {
                     let sounds = std::cell::RefCell::new(Vec::new());
                     let interpreter = crate::interpreter::Interpreter {
@@ -2023,11 +2023,15 @@ impl Lot {
                             crate::interpreter::Stream::Global,
                         )
                     };
-                    if interpreter.set_mode(&mut world, mode).is_ok()
-                        && prev_mode != crate::PanelMode::Live as i16
-                        && mode == crate::PanelMode::Live
-                    {
-                        let _ = interpreter.update_comeandsee(&mut world);
+                    interpreter.set_mode(&mut world, mode).map_err(|e| {
+                        SaveError::Format(format!("reconciling co-op panel mode for save: {e}"))
+                    })?;
+                    if prev_mode != crate::PanelMode::Live && mode == crate::PanelMode::Live {
+                        interpreter.update_comeandsee(&mut world).map_err(|e| {
+                            SaveError::Format(format!(
+                                "updating come-and-see markers on co-op mode save: {e}"
+                            ))
+                        })?;
                     }
                 }
                 if manual_pause {

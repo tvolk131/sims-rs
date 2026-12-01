@@ -11474,9 +11474,14 @@ fn coop_focus_disconnect_modal_replay_audio_order_and_async_startup_blur() {
             "offline save while hosting must not persist remote Buy pause"
         );
         assert_eq!(
-            saved_remote_buy.world().globals.get(19).copied(),
-            Some(sims_vm::PanelMode::Live as i16),
+            sims_vm::panel_mode(saved_remote_buy.world()),
+            sims_vm::PanelMode::Live,
             "offline save while hosting must restore host's Live mode"
+        );
+        assert_eq!(
+            host.lot.mode(),
+            sims_vm::PanelMode::Buy,
+            "saving must leave the live co-op host world in Buy mode while guest is in Buy"
         );
 
         // Explicit manual pause IS preserved in the offline save.
