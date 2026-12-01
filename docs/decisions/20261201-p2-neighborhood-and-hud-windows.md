@@ -149,7 +149,7 @@ both radio strips.
 
 ## 5. Invariants
 
-`Saved::FORMAT` stays 18 and `PROTOCOL_VERSION` stays 11: rezone is a neighborhood-screen action
+`Saved::FORMAT` stays 18 and `PROTOCOL_VERSION` is untouched (12, as #615 left it on main): rezone is a neighborhood-screen action
 outside any running lot, and the dialog state is local UI. `crates/sims-game/tests/ratchet.txt` is
 unchanged and `SIMS_RATCHET` stays 28/28.
 
