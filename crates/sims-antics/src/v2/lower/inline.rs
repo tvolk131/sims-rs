@@ -675,8 +675,12 @@ impl<'a> TreeLowerer<'a> {
                             ),
                         ));
                     }
+                    let aliases_self = self.expr_may_alias_self(arg_expr);
                     let loc = self.fresh(&format!("obj_{}", param.name));
                     self.emit_let(&loc, &air);
+                    if aliases_self {
+                        self.self_alias_locals.insert(loc.clone());
+                    }
                     Binding::ForeignObject { air_name: loc }
                 }
             }
@@ -883,8 +887,13 @@ impl<'a> TreeLowerer<'a> {
         self.em.set_text(prefix);
         let strings = self.env.dialog_strings.borrow().clone();
         let mut declarations = Vec::new();
+        let before_stack_self = trial.stack_obj_may_be_self;
         let then_air = trial.capture_inline_arm(then_body, &mut declarations)?;
+        let after_then_stack_self = trial.stack_obj_may_be_self;
+        trial.stack_obj_may_be_self = before_stack_self;
         let else_air = trial.capture_inline_arm(else_body, &mut declarations)?;
+        let after_else_stack_self = trial.stack_obj_may_be_self;
+        trial.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
         // Raw code keeps the single-copy lowering: copying it to each return site could push a
         // tree past the node limit its author counted with one copy.
         if trial.raw_blocks != self.raw_blocks {
@@ -1135,6 +1144,7 @@ impl<'a> TreeLowerer<'a> {
             let prev_vars = std::mem::replace(&mut self.var_scopes, vec![BTreeMap::new()]);
             let prev_in_obj = self.in_object_scope;
             let prev_self_recv = self.self_receiver;
+            let prev_ro = self.readonly_self_context;
             let prev_fn_label = if is_local_fn {
                 std::mem::replace(
                     &mut self.current_fn_label,
@@ -1149,6 +1159,8 @@ impl<'a> TreeLowerer<'a> {
             } else {
                 prev_self_recv
             };
+            self.readonly_self_context =
+                prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
             let default_res = self.with_owner_module(fn_mod, |c| {
                 for (i, param) in fn_decl.params.iter().enumerate() {
                     if !supplied[i] {
@@ -1172,6 +1184,7 @@ impl<'a> TreeLowerer<'a> {
                 Ok(())
             });
             self.self_receiver = prev_self_recv;
+            self.readonly_self_context = prev_ro;
             self.current_fn_label = prev_fn_label;
             self.in_object_scope = prev_in_obj;
             self.var_scopes = prev_vars;
@@ -1229,6 +1242,7 @@ impl<'a> TreeLowerer<'a> {
             let prev_active_fn = self.active_inline_fn.take();
             let prev_in_obj = self.in_object_scope;
             let prev_self_recv = self.self_receiver;
+            let prev_ro = self.readonly_self_context;
             let prev_fn_label = if is_local_fn {
                 std::mem::replace(
                     &mut self.current_fn_label,
@@ -1243,6 +1257,8 @@ impl<'a> TreeLowerer<'a> {
             } else {
                 prev_self_recv
             };
+            self.readonly_self_context =
+                prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
             let res = self.with_owner_module(fn_mod, |c| {
                 let Some((
                     V2Stmt::Return {
@@ -1283,6 +1299,7 @@ impl<'a> TreeLowerer<'a> {
                 Ok(text)
             });
             self.self_receiver = prev_self_recv;
+            self.readonly_self_context = prev_ro;
             self.current_fn_label = prev_fn_label;
             self.in_object_scope = prev_in_obj;
             self.active_inline_fn = prev_active_fn;
@@ -1338,6 +1355,7 @@ impl<'a> TreeLowerer<'a> {
         let prev_active_fn = self.active_inline_fn.take();
         let prev_in_obj = self.in_object_scope;
         let prev_self_recv = self.self_receiver;
+        let prev_ro = self.readonly_self_context;
         let prev_fn_label = if is_local_fn {
             std::mem::replace(
                 &mut self.current_fn_label,
@@ -1352,6 +1370,8 @@ impl<'a> TreeLowerer<'a> {
         } else {
             prev_self_recv
         };
+        self.readonly_self_context =
+            prev_ro || (is_local_fn && fn_decl.receiver == SelfReceiver::Ref);
         if has_returns {
             self.active_inline_fn = Some(ActiveInlineFn {
                 ret_flag,
@@ -1386,6 +1406,7 @@ impl<'a> TreeLowerer<'a> {
         });
 
         self.self_receiver = prev_self_recv;
+        self.readonly_self_context = prev_ro;
         self.current_fn_label = prev_fn_label;
         self.in_object_scope = prev_in_obj;
         self.active_inline_fn = prev_active_fn;

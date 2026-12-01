@@ -14,13 +14,19 @@ impl<'a> TreeLowerer<'a> {
         if let TreeContext::SimOnObject { ref sim_name } = tree_ctx {
             root_vars.insert(sim_name.clone(), Binding::SimHandle);
         }
+        let stack_obj_may_be_self = matches!(tree_ctx, TreeContext::SimOnObject { .. });
         Self {
             env,
             tree_ctx,
             owner_module: owner_module.to_owned(),
             in_object_scope: true,
             self_receiver: SelfReceiver::MutRef,
+            readonly_self_context: false,
             current_fn_label: String::new(),
+            stack_obj_may_be_self,
+            self_alias_locals: BTreeSet::new(),
+            inherit_mutates_me: false,
+            inherit_mutates_stack_obj: false,
             has_self_obj_local,
             explicit_stack_obj: false,
             reassigns_stack_obj: false,
@@ -503,25 +509,34 @@ impl<'a> TreeLowerer<'a> {
         ))
     }
 
-    /// Checks whether mutating `self` is permitted in the active receiver context.
+    /// Configures the active receiver and label on the enclosing tree / lifecycle hook / handler.
+    pub(super) fn set_self_receiver(&mut self, recv: SelfReceiver, label: impl Into<String>) {
+        self.self_receiver = recv;
+        self.readonly_self_context = recv == SelfReceiver::Ref;
+        self.current_fn_label = label.into();
+    }
+
+    /// Checks whether mutating `self` via an implicit `self` operation (`self.*`, `destroy_self()`,
+    /// `set_graphic()`, `set_dynamic_sprite()`, etc.) is permitted in the active receiver context.
     pub(super) fn check_self_mutable(&self, span: Span, what: &str) -> Result<()> {
+        if self.inherit_tree {
+            return Ok(());
+        }
+        if self.readonly_self_context || self.self_receiver == SelfReceiver::Ref {
+            let label = if self.current_fn_label.is_empty() {
+                "an '&self' method".to_owned()
+            } else {
+                format!("'&self' {}", self.current_fn_label)
+            };
+            return Err(Error::at(
+                span,
+                format!("cannot {what} in {label}: change the receiver to '&mut self'"),
+            ));
+        }
         match self.self_receiver {
             SelfReceiver::MutRef => Ok(()),
-            SelfReceiver::Ref => {
-                let label = if self.current_fn_label.is_empty() {
-                    "an '&self' method".to_owned()
-                } else {
-                    format!("'&self' {}", self.current_fn_label)
-                };
-                Err(Error::at(
-                    span,
-                    format!("cannot {what} in {label}: change the receiver to '&mut self'"),
-                ))
-            }
+            SelfReceiver::Ref => unreachable!(),
             SelfReceiver::None => {
-                if self.inherit_tree {
-                    return Ok(());
-                }
                 if !self.in_object_scope {
                     return Err(Error::at(
                         span,
@@ -543,34 +558,203 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// Whether an assignment/borrow target expression mutates the running object's own cells
-    /// (`self.*`, `self.attr[i]`, `self.data[i]`, or in object-self context `me.attr[i]` / `me.data[i]`).
-    pub(super) fn expr_targets_self(&self, expr: &V2Expr) -> bool {
-        fn root_ident(e: &V2Expr) -> Option<&str> {
-            match e {
-                V2Expr::Ident(_, n) => Some(n.as_str()),
-                V2Expr::Field { base, .. } | V2Expr::Index { base, .. } => root_ident(base),
-                _ => None,
+    /// Checks whether mutating `self` through an explicit alias (`obj: Object`, `let id = self`,
+    /// `stack_obj`, or `raw { ... }` inside a helper) is permitted by the enclosing caller's
+    /// read-only restriction.
+    pub(super) fn check_self_mutable_alias(&self, span: Span, what: &str) -> Result<()> {
+        if self.inherit_tree {
+            return Ok(());
+        }
+        if self.readonly_self_context || self.self_receiver == SelfReceiver::Ref {
+            let label = if self.current_fn_label.is_empty() {
+                "an '&self' method".to_owned()
+            } else {
+                format!("'&self' {}", self.current_fn_label)
+            };
+            return Err(Error::at(
+                span,
+                format!("cannot {what} in {label}: change the receiver to '&mut self'"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `expr` directly evaluates to `self` or a handle that may alias `self`
+    /// (`self`, `self.id`, `obj: Object` bound to `self`, `let id = self`, `me` in ObjectSelf,
+    /// or `stack_obj` in SimOnObject before it is overwritten with a non-self handle).
+    pub(super) fn expr_may_alias_self(&self, expr: &V2Expr) -> bool {
+        match expr {
+            V2Expr::Ident(_, name) => {
+                if name == "self" && self.lookup_var("self").is_none() {
+                    return true;
+                }
+                match self.lookup_var(name) {
+                    Some(Binding::SelfHandle) => return true,
+                    Some(Binding::Local { air_name, .. } | Binding::ForeignObject { air_name })
+                        if self.self_alias_locals.contains(air_name) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+                if !self.inherit_tree
+                    && matches!(self.tree_ctx, TreeContext::ObjectSelf)
+                    && self.is_frame_me(name)
+                {
+                    return true;
+                }
+                if !self.inherit_tree
+                    && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
+                    && name == "stack_obj"
+                    && self.lookup_var("stack_obj").is_none()
+                    && self.stack_obj_may_be_self
+                {
+                    return true;
+                }
+                false
+            }
+            V2Expr::Field { base, field, .. } if field == "id" => self.expr_may_alias_self(base),
+            _ => false,
+        }
+    }
+
+    /// Root handle expression of a place (`a.b[0].c` -> `a`).
+    fn place_root_expr(expr: &V2Expr) -> &V2Expr {
+        match expr {
+            V2Expr::Field { base, .. } | V2Expr::Index { base, .. } => Self::place_root_expr(base),
+            other => other,
+        }
+    }
+
+    /// Whether an assignment/borrow/lock place expression mutates a cell on `self`
+    /// (`self.x`, `self.attr[0]`, `obj.attr[0]`, `let id = self; id.attr[0]`, `me.attr[0]` in
+    /// ObjectSelf, or `stack_obj.attr[0]` in SimOnObject while `stack_obj` may still hold `self`).
+    /// Reassigning a bare handle/cursor variable (`stack_obj = other;`, `id = other;`) writes the
+    /// variable itself, not a cell of `self`, so it returns `false`.
+    pub(super) fn place_targets_self(&self, expr: &V2Expr) -> bool {
+        matches!(expr, V2Expr::Field { .. } | V2Expr::Index { .. })
+            && self.expr_may_alias_self(Self::place_root_expr(expr))
+    }
+
+    /// Records `me` / `stack_obj` mutations when lowering a `context = inherit` tree.
+    pub(super) fn note_inherit_target_mutation(&mut self, expr: &V2Expr, is_place: bool) {
+        if !self.inherit_tree || self.checking_discarded > 0 {
+            return;
+        }
+        if is_place && !matches!(expr, V2Expr::Field { .. } | V2Expr::Index { .. }) {
+            return;
+        }
+        if let V2Expr::Ident(_, root) = Self::place_root_expr(expr) {
+            if self.is_frame_me(root) {
+                self.inherit_mutates_me = true;
+            } else if root == "stack_obj"
+                && self.lookup_var("stack_obj").is_none()
+                && self.stack_obj_may_be_self
+            {
+                self.inherit_mutates_stack_obj = true;
+            } else if let Some(
+                Binding::Local { air_name, .. } | Binding::ForeignObject { air_name },
+            ) = self.lookup_var(root)
+                && self.self_alias_locals.contains(air_name)
+            {
+                self.inherit_mutates_me = true;
+                self.inherit_mutates_stack_obj = true;
             }
         }
-        let Some(root) = root_ident(expr) else {
-            return false;
+    }
+
+    /// Enforces `&self` read-only protection (and records `context = inherit` effects) for any
+    /// write, borrow, or lock targeting a place (`target = ...`, `&mut target`, `with lock(target)`).
+    pub(super) fn check_place_mutable(
+        &mut self,
+        target: &V2Expr,
+        span: Span,
+        what: &str,
+    ) -> Result<()> {
+        self.note_inherit_target_mutation(target, true);
+        if !self.place_targets_self(target) {
+            return Ok(());
+        }
+        let is_implicit_self = matches!(
+            Self::place_root_expr(target),
+            V2Expr::Ident(_, n) if n == "self" && self.lookup_var("self").is_none()
+        );
+        if is_implicit_self {
+            self.check_self_mutable(span, what)
+        } else {
+            self.check_self_mutable_alias(span, what)
+        }
+    }
+
+    /// Enforces `&self` read-only protection (and records `context = inherit` effects) for any
+    /// mutating builtin targeting an object handle (`remove_object(obj)`, `obj.remove()`,
+    /// `refresh(target: obj)`, `obj.refresh()`, `obj.run_functional()`).
+    pub(super) fn check_object_mutable(
+        &mut self,
+        target: &V2Expr,
+        span: Span,
+        what: &str,
+    ) -> Result<()> {
+        self.note_inherit_target_mutation(target, false);
+        if !self.expr_may_alias_self(target) {
+            return Ok(());
+        }
+        let is_implicit_self = matches!(
+            Self::place_root_expr(target),
+            V2Expr::Ident(_, n) if n == "self" && self.lookup_var("self").is_none()
+        );
+        if is_implicit_self {
+            self.check_self_mutable(span, what)
+        } else {
+            self.check_self_mutable_alias(span, what)
+        }
+    }
+
+    /// Enforces `&self` read-only protection (and records `context = inherit` effects) for an
+    /// implicit-target primitive builtin (`snap`, `grab`, `drop`, `drop_onto`, `burn`, etc.).
+    pub(super) fn check_prim_self_effect(
+        &mut self,
+        prim_name: &str,
+        effect: PrimSelfEffect,
+        span: Span,
+    ) -> Result<()> {
+        let mutates_me = matches!(
+            effect,
+            PrimSelfEffect::MutatesMe | PrimSelfEffect::MutatesBoth
+        );
+        let mutates_stack = matches!(
+            effect,
+            PrimSelfEffect::MutatesStackObj | PrimSelfEffect::MutatesBoth
+        );
+        if self.inherit_tree {
+            if self.checking_discarded == 0 {
+                if mutates_me {
+                    self.inherit_mutates_me = true;
+                }
+                if mutates_stack && self.stack_obj_may_be_self {
+                    self.inherit_mutates_stack_obj = true;
+                }
+            }
+            return Ok(());
+        }
+        let affects_self = match self.tree_ctx {
+            TreeContext::ObjectSelf => mutates_me,
+            TreeContext::SimOnObject { .. } => mutates_stack && self.stack_obj_may_be_self,
         };
-        if root == "self" && self.lookup_var("self").is_none() {
-            return true;
+        if affects_self {
+            self.check_self_mutable_alias(span, &format!("call '{prim_name}()'"))?;
         }
-        if !self.inherit_tree
-            && matches!(self.tree_ctx, TreeContext::ObjectSelf)
-            && self.is_frame_me(root)
-        {
-            return true;
-        }
-        false
+        Ok(())
     }
 
     /// Whether `expr` is the unshadowed `self` receiver (`self.<method>(...)`).
     pub(super) fn is_self_receiver_expr(&self, expr: &V2Expr) -> bool {
         matches!(expr, V2Expr::Ident(_, name) if name == "self" && self.lookup_var("self").is_none())
+    }
+
+    /// Whether `expr` is the unshadowed `stack_obj` receiver (`stack_obj.<method>(sim, ...)`).
+    pub(super) fn is_stack_obj_receiver_expr(&self, expr: &V2Expr) -> bool {
+        matches!(expr, V2Expr::Ident(_, name) if name == "stack_obj" && self.lookup_var("stack_obj").is_none())
     }
 
     /// Validates calling a method/tree/lifecycle hook `callee_name` with receiver `callee_recv`.

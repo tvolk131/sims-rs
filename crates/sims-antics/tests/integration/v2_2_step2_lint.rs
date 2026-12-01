@@ -507,7 +507,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     // the swap: assigning it to `stack_obj` restores nothing.
     let source = if_let_tree(
         "sim: Sim",
-        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = self.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
+        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(saved) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n        }",
     );
     iff(&source);
     let d = one(&source, "stack_obj_clobber_after_self");
@@ -519,7 +519,7 @@ fn an_if_let_binding_hides_a_saved_self_handle() {
     // Under another name the saved handle still restores it.
     let source = if_let_tree(
         "sim: Sim",
-        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = self.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
+        "        let saved = stack_obj;\n        stack_obj = sim;\n        if let Some(other) = stack_obj.pick_for(sim) {\n            stack_obj = saved;\n            self.level = 1;\n            stack_obj = other;\n        }",
     );
     iff(&source);
     none(&source, "stack_obj_clobber_after_self");

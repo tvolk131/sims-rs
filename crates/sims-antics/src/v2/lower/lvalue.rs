@@ -59,9 +59,7 @@ impl<'a> TreeLowerer<'a> {
     /// does not use a temp-indexed scope ([`Self::temp_word_index`]): that cell reads its index
     /// from the temp at each use, and the code in between may rewrite it.
     pub(super) fn resolve_borrowed_lvalue(&mut self, expr: &V2Expr) -> Result<LValue> {
-        if self.expr_targets_self(expr) {
-            self.check_self_mutable(expr.span(), "mutably borrow 'self'")?;
-        }
+        self.check_place_mutable(expr, expr.span(), "mutably borrow 'self'")?;
         let outer = std::mem::replace(&mut self.borrowing_place, true);
         let lval = self.resolve_lvalue(expr);
         self.borrowing_place = outer;

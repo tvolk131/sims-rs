@@ -479,7 +479,7 @@ mod discard_let {
         same_iff(
             "sleep helper",
             "",
-            "fn sleep(n: i16) -> bool { self.n = n; true }",
+            "fn sleep(n: i16) -> bool { temp[1] = n; true }",
             "let _ = sleep(1); temp[0] = 9;",
             "sleep(1); temp[0] = 9;",
         );

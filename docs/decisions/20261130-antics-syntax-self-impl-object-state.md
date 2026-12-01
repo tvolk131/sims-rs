@@ -67,7 +67,9 @@ object "Demo Lamp" {
   `impl Object` itself are rejected).
 - Template inheritance preserves existing semantics: `init`, `load`, `reset`, and `cleanup`
   append the object's hook after the template's hook; `run` overrides the template's `run`.
-- Calling lifecycle hooks uses `self.init()` and `self.run()`.
+- Calling lifecycle hooks uses `self.init()`, `self.run()`, `self.load()`, `self.reset()`, and
+  `self.cleanup()`. User `fn` / `#[bhav] fn` declarations colliding with built-in `self.*` methods
+  or declared `impl Object` hooks are rejected.
 - **Removed:** standalone `init`/`main`/`load`/`reset`/`cleanup` blocks, `fn main` inside
   `impl Object`, duplicate `impl Object` blocks or duplicate hooks, bare `init()`/`main()`/`run()`
   calls, and `self.main()` are all rejected with crisp migration diagnostics.
@@ -82,13 +84,17 @@ object "Demo Lamp" {
 - **Optional receiver:**
   - Object/template inline helper `fn`: pure associated helpers may omit a receiver
     (`fn double(x: i16) -> i16`), while any helper accessing `self` without `&self`/`&mut self`
-    is rejected.
+    is rejected at declaration time (even if uncalled).
 - **Forbidden receiver:**
   - `context = inherit` `#[bhav] fn` (which has no fixed `self`; calls use `tree(me, ...)` /
     `Self::tree(me, ...)`) and free module `fn` (where `self` is unavailable).
-- **Method-call qualification:**
-  - Calling a `&self`/`&mut self` object/template method, non-inherit `#[bhav] fn`, or `init`/`run`
-    lifecycle hook requires `self.method(...)`; bare calls are rejected with migration errors.
+- **Method-call qualification & Sim cursor semantics:**
+  - Calling a `&self`/`&mut self` object/template method, non-inherit `#[bhav] fn`, or lifecycle
+    hook requires `self.method(...)`; bare calls are rejected with migration errors.
+  - In a Sim-on-object tree that moves `stack_obj`, `self.<sim_method>(sim, ...)` saves/restores
+    `stack_obj` around `__self_obj` (on both true and false exits) so the callee runs on `self`,
+    while `stack_obj.<sim_method>(sim, ...)` calls the Sim-on-object tree directly on the current
+    `stack_obj` cursor with zero extra instructions.
   - Calling a receiverless helper or free function with `self.f(...)` is rejected.
   - `let _ = self.method(...)` lowers through the zero-local discard path for `-> bool` / `-> Result`
     helpers and `#[bhav]` trees.
@@ -96,11 +102,17 @@ object "Demo Lamp" {
   - Under `&self`, reads of `self` fields/attributes/data/flags and calls to `&self` methods are
     allowed; mutations are rejected, including assignments, compound/padded assignments,
     bitflag mutations (`insert`/`remove`/`set_bit`/`clear_bit`), `with lock(self.*)`, `raw { ... }`,
-    `destroy_self()`, `set_graphic()`, `set_dynamic_sprite()`, `self.remove()`/`remove_object(self)`,
-    `self.refresh()`/`refresh(target: self)`, `self.run_functional()`, `random_into(self.*, ...)`,
-    `relationship(..., value: self.*)`, `&mut self.*` borrows (`inc_lt`/`dec_gt`/helper args),
-    calling `&mut self` methods, and indirect `me` mutation / `raw` inside free helpers called
-    from an `&self` method.
+    `destroy_self()`, `set_graphic()`, `set_dynamic_sprite()`, `self.remove()`/`remove_object(self|me|stack_obj|alias)`,
+    `self.refresh()`/`refresh([target: 0|1|me|stack_obj|self|alias])`, `self.run_functional()`,
+    `random_into(self.*, ...)`, `relationship(..., value: self.*)`, `&mut self.*` borrows
+    (`inc_lt`/`dec_gt`/helper args), implicit-target primitives (`snap`, `grab`, `drop`, `drop_onto`,
+    `burn`, `find_location`, `change_suit`, `manage_inventory`, `gosub_found_action`,
+    `run_tree_by_name`, `set_headline`, `notify_out_of_idle`), calling `&mut self` methods,
+    mutating through aliases (`obj: Object`, `let id = self`, `let id = self.id`, `me` in ObjectSelf,
+    `stack_obj` in SimOnObject while it may still hold `self`), indirect mutations or `raw { ... }`
+    inside receiverless associated/free helpers or `defer { ... }` blocks, and calling a
+    `context = inherit` tree that mutates `me` (from ObjectSelf `&self`) or `stack_obj` / `&mut self`
+    Sim callees (from SimOnObject `&self`).
 
 ### 2.3 Numbered `#[slot(N)] state attr_N: i16;` lifting & `OBJD.num_attributes` preservation
 
@@ -119,17 +131,18 @@ object "Demo Lamp" {
   blocks when spacing members.
 - **Linter (`lint.rs`):** walks `ObjectMember::ImplObject`, updates `pin_sites` to recognize
   `fn init/run/load/reset/cleanup` hooks (and resolves composed `keep_layout` pin sites across
-  same-file template + object hooks), credits unslotted `state` slots, handles `self.method(...)`
-  in `dropped_bool_call` / `prefer_question_mark` / `prefer_if_let`, and refines
-  `stack_obj_clobber_after_self` via `mentions_self_value` so non-builtin `self.<user_method>(...)`
-  calls do not false-positive after `stack_obj` moves while `self.<field>` and builtin methods
-  (`self.remove()`, `self.refresh()`, `self.run_functional()`, `self.play_sound()`, etc.) still
-  warn.
-- **Lifter (`decompile.rs`):** emits a single `impl Object { ... }` block (`fn init` / `fn run`),
-  runs exact emitted-body mutation analysis with call-graph fixed-point propagation to pick
+  same-file template + object hooks), credits unslotted `state` slots across merged template +
+  object declarations, handles `self.method(...)` in `dropped_bool_call` / `prefer_question_mark` /
+  `prefer_if_let`, and flags `self.<method>(...)` after `stack_obj` moves under
+  `stack_obj_clobber_after_self` while keeping direct cursor calls `stack_obj.<method>(sim, ...)`
+  lint-clean.
+- **Lifter (`decompile.rs`):** emits a single `impl Object { ... }` block covering all five
+  lifecycle hooks (`fn init`, `fn run`, `fn load`, `fn reset`, `fn cleanup`), runs exact
+  emitted-body mutation analysis with call-graph fixed-point propagation (including `context = inherit`
+  `me`/`stack_obj` effects, implicit-target primitives, and tracked `stack_obj` aliases) to pick
   `&self` vs `&mut self` per tree, qualifies calls to `&self`/`&mut self` trees as `self.<callee>(...)`
-  (and lifecycle calls as `self.init()` / `self.run()`), updates `token_trees` and `named_params`
-  for `impl Object` depth and explicit receivers, and splices only actually-used
+  (or `stack_obj.<callee>(sim, ...)` in Sim trees that move `stack_obj`), updates `token_trees` and
+  `named_params` for `impl Object` depth and explicit receivers, and splices only actually-used
   `#[slot(N)] state attr_N: i16;` declarations.
 
 ## 4. Verification

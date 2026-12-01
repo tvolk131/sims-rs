@@ -6109,6 +6109,9 @@ const LINT_SPELLING_BUILDS: usize = 24;
 enum Lifecycle {
     Init,
     Main,
+    Load,
+    Reset,
+    Cleanup,
 }
 
 impl Lifecycle {
@@ -6116,6 +6119,9 @@ impl Lifecycle {
         match self {
             Self::Init => "init",
             Self::Main => "run",
+            Self::Load => "load",
+            Self::Reset => "reset",
+            Self::Cleanup => "cleanup",
         }
     }
 }
@@ -6395,6 +6401,36 @@ impl Model {
         ] {
             if let Some(id) = objd_word(word).filter(|id| PRIVATE_TREES.contains(id)) {
                 lifecycle.entry(id).or_insert(kind);
+            }
+        }
+        // OBJf / OBJD callback slots 2..=4 register `load`, `reset`, and `cleanup`. Lift them
+        // into `impl Object` when unguarded (`condition == 0`), private, and not claimed by
+        // `init`/`run`, another lifecycle slot, or a catalog variant's init/main.
+        let primary_slot = |slot: usize| -> Option<(u16, u16)> {
+            if let Some(table) = iff.get(b"OBJf", objd_chunk.id) {
+                let parsed =
+                    sims_formats::execution::ObjectFunctions::parse(iff.data(table)).ok()?;
+                parsed.entries.get(slot).map(|f| (f.condition, f.action))
+            } else {
+                let off = *DEFINITION_CALLBACKS.get(slot)?;
+                let action = objd_data
+                    .get(off..off + 2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]]))?;
+                Some((0, action))
+            }
+        };
+        for (slot, kind) in [
+            (2usize, Lifecycle::Load),
+            (3usize, Lifecycle::Reset),
+            (4usize, Lifecycle::Cleanup),
+        ] {
+            if let Some((0, action)) = primary_slot(slot)
+                && PRIVATE_TREES.contains(&action)
+                && !variants
+                    .iter()
+                    .any(|v| v.init == action || v.main == action)
+            {
+                lifecycle.entry(action).or_insert(kind);
             }
         }
 
@@ -11433,8 +11469,11 @@ impl Model {
         }
 
         // Map `self.<name>(...)` callees (non-inherit private trees and `impl Object` hooks)
-        // to their tree IDs for fixed-point `&self` vs `&mut self` propagation.
+        // and `context = inherit` private trees to their tree IDs for fixed-point `&self` vs
+        // `&mut self` propagation (including across `context = inherit` edges).
         let mut self_callees: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut inherit_callees: BTreeMap<&str, u16> = BTreeMap::new();
+        let mut sim_callees: BTreeMap<&str, u16> = BTreeMap::new();
         for t in &self.trees {
             if t.omitted.is_some() {
                 continue;
@@ -11443,8 +11482,13 @@ impl Model {
                 && !plan.standalone.contains(&t.id)
             {
                 self_callees.insert(kind.keyword(), t.id);
-            } else if !plan.inherits(t) {
+            } else if plan.inherits(t) {
+                inherit_callees.insert(t.ident.as_str(), t.id);
+            } else {
                 self_callees.insert(t.ident.as_str(), t.id);
+                if plan.sim(t) {
+                    sim_callees.insert(t.ident.as_str(), t.id);
+                }
             }
         }
 
@@ -11460,7 +11504,13 @@ impl Model {
         let mut emitted_trees: Vec<TreeRecord> = Vec::new();
         let mut used_states: BTreeSet<i16> = BTreeSet::new();
         let mut mut_trees: BTreeSet<u16> = BTreeSet::new();
+        let mut inherit_mut_me: BTreeSet<u16> = BTreeSet::new();
+        let mut inherit_mut_stack: BTreeSet<u16> = BTreeSet::new();
         let mut self_call_edges: Vec<(u16, u16)> = Vec::new();
+        let mut inherit_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
+        let mut inherit_to_sim_edges: Vec<(u16, u16)> = Vec::new();
+        let mut obj_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
+        let mut sim_to_inherit_edges: Vec<(u16, u16)> = Vec::new();
 
         let lifecycle_indices: Vec<usize> = self
             .trees
@@ -11763,18 +11813,47 @@ impl Model {
             out.indent -= 1;
             out.line("}");
             let end = out.lines.len() - 1;
-            let (direct_mut, tree_states, callees) =
-                analyze_emitted_tree(&out.lines[body_start..body_end], sim, &self_callees);
-            for s in tree_states {
+            let effects = analyze_emitted_tree(
+                &out.lines[body_start..body_end],
+                sim,
+                inherits,
+                &self_callees,
+                &inherit_callees,
+                &sim_callees,
+            );
+            for s in effects.states {
                 if self.states.contains(&s) {
                     used_states.insert(s);
                 }
             }
-            if sig_line.is_some() && (direct_mut || raw_count > 0 || !level.idiomatic()) {
-                mut_trees.insert(t.id);
-            }
-            for callee_id in callees {
-                self_call_edges.push((t.id, callee_id));
+            let has_raw = raw_count > 0 || !level.idiomatic();
+            if inherits {
+                if effects.mutates_me || has_raw {
+                    inherit_mut_me.insert(t.id);
+                }
+                if effects.mutates_stack_obj || has_raw {
+                    inherit_mut_stack.insert(t.id);
+                }
+                for callee_id in effects.inherit_calls {
+                    inherit_to_inherit_edges.push((t.id, callee_id));
+                }
+                for callee_id in effects.inherit_sim_calls {
+                    inherit_to_sim_edges.push((t.id, callee_id));
+                }
+            } else {
+                if sig_line.is_some() && (effects.mutates_self || has_raw) {
+                    mut_trees.insert(t.id);
+                }
+                for callee_id in effects.self_calls {
+                    self_call_edges.push((t.id, callee_id));
+                }
+                for callee_id in effects.inherit_calls {
+                    if sim {
+                        sim_to_inherit_edges.push((t.id, callee_id));
+                    } else {
+                        obj_to_inherit_edges.push((t.id, callee_id));
+                    }
+                }
             }
             emitted_trees.push(TreeRecord {
                 id: t.id,
@@ -11816,12 +11895,36 @@ impl Model {
             out.line("");
         }
 
-        // Fixed-point propagate `&mut self` across private `self.<method>(...)` call edges.
+        // Fixed-point propagate `&mut self` across private `self.<method>(...)` and
+        // `context = inherit` call edges (matching lowering's `check_inherit_calls`).
         let mut changed = true;
         while changed {
             changed = false;
             for &(caller, callee) in &self_call_edges {
                 if mut_trees.contains(&callee) && mut_trees.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, callee) in &inherit_to_inherit_edges {
+                if inherit_mut_me.contains(&callee) && inherit_mut_me.insert(caller) {
+                    changed = true;
+                }
+                if inherit_mut_stack.contains(&callee) && inherit_mut_stack.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, sim_callee) in &inherit_to_sim_edges {
+                if mut_trees.contains(&sim_callee) && inherit_mut_stack.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, inherit_callee) in &obj_to_inherit_edges {
+                if inherit_mut_me.contains(&inherit_callee) && mut_trees.insert(caller) {
+                    changed = true;
+                }
+            }
+            for &(caller, inherit_callee) in &sim_to_inherit_edges {
+                if inherit_mut_stack.contains(&inherit_callee) && mut_trees.insert(caller) {
                     changed = true;
                 }
             }
@@ -12009,26 +12112,61 @@ fn trailing_return_droppable(b: &BhavChunk) -> bool {
 }
 
 /// The `#[bhav(..)]` header of lifecycle block `t` that keeps the tree's own header.
+/// Summary of receiver-mutation effects, state uses, and private call edges in one emitted tree.
+struct EmittedTreeEffects {
+    mutates_self: bool,
+    mutates_me: bool,
+    mutates_stack_obj: bool,
+    states: BTreeSet<i16>,
+    self_calls: Vec<u16>,
+    inherit_calls: Vec<u16>,
+    inherit_sim_calls: Vec<u16>,
+}
+
 /// Inspects the emitted v2 body lines of one tree to determine:
-/// 1. whether the body directly mutates `self` (requiring `&mut self` instead of `&self`),
+/// 1. whether the body directly mutates `self` / `me` / `stack_obj`,
 /// 2. which `self.attr_<N>` state slots it actually spells, and
-/// 3. which private `self.<callee>(...)` trees/lifecycle hooks it calls.
+/// 3. which private trees / lifecycle hooks / `context = inherit` trees it calls.
 fn analyze_emitted_tree(
     body_lines: &[String],
     sim: bool,
+    inherits: bool,
     self_callees: &BTreeMap<&str, u16>,
-) -> (bool, BTreeSet<i16>, Vec<u16>) {
+    inherit_callees: &BTreeMap<&str, u16>,
+    sim_callees: &BTreeMap<&str, u16>,
+) -> EmittedTreeEffects {
     use crate::v2::lexer::{TokenKind as K, tokenize};
+    use crate::v2::lower::{PrimSelfEffect, prim_self_effect};
+
     let text = body_lines.join("\n");
     let Ok(tokens) = tokenize(&text) else {
-        return (true, BTreeSet::new(), Vec::new());
+        return EmittedTreeEffects {
+            mutates_self: true,
+            mutates_me: true,
+            mutates_stack_obj: true,
+            states: BTreeSet::new(),
+            self_calls: Vec::new(),
+            inherit_calls: Vec::new(),
+            inherit_sim_calls: Vec::new(),
+        };
     };
     let mut mutates_self = false;
+    let mut mutates_me = false;
+    let mut mutates_stack_obj = false;
     let mut states = BTreeSet::new();
-    let mut callees = Vec::new();
+    let mut self_calls = Vec::new();
+    let mut inherit_calls = Vec::new();
+    let mut inherit_sim_calls = Vec::new();
+    // Tracks whether `stack_obj` has been overwritten with a non-self value along the linear
+    // body (conservatively true at entry in Sim/inherit trees, cleared only on direct
+    // `stack_obj = <non-self>` or `set_to_next(...)` at depth 0, restored if `stack_obj` is
+    // assigned from `self` or a local/slot previously holding `self`/`stack_obj`).
+    let mut stack_obj_may_be_self = sim || inherits;
+    let mut self_alias_vars: BTreeSet<String> = BTreeSet::new();
+    let mut self_alias_raw_locals: BTreeSet<i64> = BTreeSet::new();
+    let mut brace_depth = 0usize;
     let kind = |idx: usize| tokens.get(idx).map(|t| &t.kind);
     let is_ident = |idx: usize, s: &str| matches!(kind(idx), Some(K::Ident(n)) if n == s);
-    let is_self_root = |idx: usize| is_ident(idx, "self") || (!sim && is_ident(idx, "me"));
     let is_assign_op = |k: &K| {
         matches!(
             k,
@@ -12043,41 +12181,332 @@ fn analyze_emitted_tree(
                 | K::CaretEq
         )
     };
+    let find_matching_rparen = |lparen: usize| -> usize {
+        let mut depth = 1usize;
+        let mut j = lparen + 1;
+        while j < tokens.len() && depth > 0 {
+            match tokens[j].kind {
+                K::LParen => depth += 1,
+                K::RParen => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        j.saturating_sub(1)
+    };
+
     for i in 0..tokens.len() {
+        let is_self_root = |idx: usize,
+                            stack_may_self: bool,
+                            aliases: &BTreeSet<String>,
+                            raw_locals: &BTreeSet<i64>| {
+            is_ident(idx, "self")
+                || (!sim && !inherits && is_ident(idx, "me"))
+                || (sim && stack_may_self && is_ident(idx, "stack_obj"))
+                || matches!(kind(idx), Some(K::Ident(n)) if aliases.contains(n.as_str()))
+                || (is_ident(idx, "local")
+                    && matches!(kind(idx + 1), Some(K::LBracket))
+                    && matches!(kind(idx + 2), Some(K::Int(n)) if raw_locals.contains(n))
+                    && matches!(kind(idx + 3), Some(K::RBracket)))
+        };
+        let prev_is_dot = matches!(i.checked_sub(1).and_then(kind), Some(K::Dot));
+        let prev_is_colon2 = matches!(i.checked_sub(1).and_then(kind), Some(K::ColonColon));
         match &tokens[i].kind {
+            K::LBrace => brace_depth += 1,
+            K::RBrace => brace_depth = brace_depth.saturating_sub(1),
             K::RawBlock(_) => {
                 mutates_self = true;
+                mutates_me = true;
+                mutates_stack_obj = true;
             }
-            K::Amp if is_ident(i + 1, "mut") && is_self_root(i + 2) => {
-                mutates_self = true;
+            K::Amp if is_ident(i + 1, "mut") => {
+                if is_self_root(
+                    i + 2,
+                    stack_obj_may_be_self,
+                    &self_alias_vars,
+                    &self_alias_raw_locals,
+                ) {
+                    mutates_self = true;
+                }
+                if is_ident(i + 2, "me") {
+                    mutates_me = true;
+                }
+                if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                    mutates_stack_obj = true;
+                }
             }
             K::Ident(w) => {
+                // Track local/slot bindings that capture `self`, `me`, or `stack_obj`.
+                if !prev_is_dot && !prev_is_colon2 {
+                    if w == "local"
+                        && matches!(kind(i + 1), Some(K::LBracket))
+                        && let Some(K::Int(slot)) = kind(i + 2)
+                        && matches!(kind(i + 3), Some(K::RBracket))
+                        && matches!(kind(i + 4), Some(K::Assign))
+                        && is_self_root(
+                            i + 5,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                        )
+                    {
+                        self_alias_raw_locals.insert(*slot);
+                    } else if w != "stack_obj" && w != "temp" && w != "param" && w != "local" {
+                        let rhs_idx = if matches!(kind(i + 1), Some(K::Assign)) {
+                            Some(i + 2)
+                        } else if matches!(kind(i + 1), Some(K::Colon)) {
+                            let mut k = i + 2;
+                            while k < tokens.len()
+                                && !matches!(tokens[k].kind, K::Assign | K::Semicolon | K::LBrace)
+                            {
+                                k += 1;
+                            }
+                            matches!(kind(k), Some(K::Assign)).then_some(k + 1)
+                        } else {
+                            None
+                        };
+                        if let Some(rhs) = rhs_idx
+                            && is_self_root(
+                                rhs,
+                                stack_obj_may_be_self,
+                                &self_alias_vars,
+                                &self_alias_raw_locals,
+                            )
+                        {
+                            self_alias_vars.insert(w.clone());
+                        }
+                    }
+                }
+                // Linear `stack_obj = <rhs>` tracking at top-level block depth.
+                if w == "stack_obj"
+                    && !prev_is_dot
+                    && !prev_is_colon2
+                    && matches!(kind(i + 1), Some(K::Assign))
+                {
+                    let rhs_is_self = is_self_root(
+                        i + 2,
+                        stack_obj_may_be_self,
+                        &self_alias_vars,
+                        &self_alias_raw_locals,
+                    ) || is_ident(i + 2, "stack_obj");
+                    if rhs_is_self {
+                        stack_obj_may_be_self = true;
+                    } else if brace_depth == 0 {
+                        stack_obj_may_be_self = false;
+                    }
+                }
+                if w == "set_to_next"
+                    && !prev_is_dot
+                    && !prev_is_colon2
+                    && matches!(kind(i + 1), Some(K::LParen))
+                    && brace_depth == 0
+                {
+                    let rparen = find_matching_rparen(i + 1);
+                    let mut has_non_stack_dest = false;
+                    for k in (i + 2)..rparen {
+                        if is_ident(k, "dest")
+                            && matches!(kind(k + 1), Some(K::Colon))
+                            && !is_ident(k + 2, "stack_obj")
+                        {
+                            has_non_stack_dest = true;
+                        }
+                    }
+                    if !has_non_stack_dest {
+                        stack_obj_may_be_self = false;
+                    }
+                }
+                // Implicit-target primitive builtins (`snap`, `grab`, `drop`, `drop_onto`, `burn`, ...).
+                if !prev_is_dot && !prev_is_colon2 && matches!(kind(i + 1), Some(K::LParen)) {
+                    match prim_self_effect(w.as_str()) {
+                        PrimSelfEffect::None => {}
+                        PrimSelfEffect::MutatesMe => {
+                            mutates_me = true;
+                            if !sim {
+                                mutates_self = true;
+                            }
+                        }
+                        PrimSelfEffect::MutatesStackObj => {
+                            if stack_obj_may_be_self {
+                                mutates_stack_obj = true;
+                                if sim {
+                                    mutates_self = true;
+                                }
+                            }
+                        }
+                        PrimSelfEffect::MutatesBoth => {
+                            mutates_me = true;
+                            if stack_obj_may_be_self {
+                                mutates_stack_obj = true;
+                            }
+                            if !sim || stack_obj_may_be_self {
+                                mutates_self = true;
+                            }
+                        }
+                    }
+                    if w == "refresh" {
+                        let rparen = find_matching_rparen(i + 1);
+                        let mut target_tok = None;
+                        for k in (i + 2)..rparen {
+                            if is_ident(k, "target") && matches!(kind(k + 1), Some(K::Colon)) {
+                                target_tok = Some(k + 2);
+                                break;
+                            }
+                        }
+                        match target_tok {
+                            None => {
+                                mutates_me = true;
+                                if !sim {
+                                    mutates_self = true;
+                                }
+                            }
+                            Some(t) => {
+                                if is_self_root(
+                                    t,
+                                    stack_obj_may_be_self,
+                                    &self_alias_vars,
+                                    &self_alias_raw_locals,
+                                ) || (!sim && matches!(kind(t), Some(K::Int(0))))
+                                    || (sim
+                                        && stack_obj_may_be_self
+                                        && matches!(kind(t), Some(K::Int(1))))
+                                {
+                                    mutates_self = true;
+                                }
+                                if is_ident(t, "me") || matches!(kind(t), Some(K::Int(0))) {
+                                    mutates_me = true;
+                                }
+                                if stack_obj_may_be_self
+                                    && (is_ident(t, "stack_obj")
+                                        || matches!(kind(t), Some(K::Int(1))))
+                                {
+                                    mutates_stack_obj = true;
+                                }
+                            }
+                        }
+                    }
+                    if w == "set_headline" {
+                        let rparen = find_matching_rparen(i + 1);
+                        let mut targets_stack = false;
+                        for k in (i + 2)..rparen {
+                            if is_ident(k, "stack_obj")
+                                && matches!(kind(k + 1), Some(K::Colon))
+                                && is_ident(k + 2, "true")
+                            {
+                                targets_stack = true;
+                                break;
+                            }
+                        }
+                        if targets_stack {
+                            if stack_obj_may_be_self {
+                                mutates_stack_obj = true;
+                                if sim {
+                                    mutates_self = true;
+                                }
+                            }
+                        } else {
+                            mutates_me = true;
+                            if !sim {
+                                mutates_self = true;
+                            }
+                        }
+                    }
+                    // Bare calls to `context = inherit` trees or (inside inherit) Sim trees.
+                    if let Some(&callee_id) = inherit_callees.get(w.as_str()) {
+                        if !sim || stack_obj_may_be_self || inherits {
+                            inherit_calls.push(callee_id);
+                        }
+                    } else if inherits
+                        && let Some(&callee_id) = sim_callees.get(w.as_str())
+                        && stack_obj_may_be_self
+                    {
+                        inherit_sim_calls.push(callee_id);
+                    }
+                }
+                // `Self::callee(...)` calls to `context = inherit` or Sim trees.
+                if w == "Self"
+                    && matches!(kind(i + 1), Some(K::ColonColon))
+                    && let Some(K::Ident(callee_name)) = kind(i + 2)
+                    && matches!(kind(i + 3), Some(K::LParen))
+                {
+                    if let Some(&callee_id) = inherit_callees.get(callee_name.as_str()) {
+                        if !sim || stack_obj_may_be_self || inherits {
+                            inherit_calls.push(callee_id);
+                        }
+                    } else if inherits
+                        && let Some(&callee_id) = sim_callees.get(callee_name.as_str())
+                        && stack_obj_may_be_self
+                    {
+                        inherit_sim_calls.push(callee_id);
+                    }
+                }
                 if matches!(
                     w.as_str(),
                     "destroy_self" | "set_graphic" | "set_dynamic_sprite"
-                ) && matches!(kind(i + 1), Some(K::LParen))
+                ) && !prev_is_dot
+                    && !prev_is_colon2
+                    && matches!(kind(i + 1), Some(K::LParen))
                 {
                     mutates_self = true;
+                    mutates_me = true;
                 }
                 if w == "remove_object"
+                    && !prev_is_dot
+                    && !prev_is_colon2
                     && matches!(kind(i + 1), Some(K::LParen))
-                    && is_ident(i + 2, "self")
                 {
-                    mutates_self = true;
+                    if is_self_root(
+                        i + 2,
+                        stack_obj_may_be_self,
+                        &self_alias_vars,
+                        &self_alias_raw_locals,
+                    ) {
+                        mutates_self = true;
+                    }
+                    if is_ident(i + 2, "me") {
+                        mutates_me = true;
+                    }
+                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                        mutates_stack_obj = true;
+                    }
                 }
                 if matches!(w.as_str(), "random_into" | "lock")
+                    && !prev_is_dot
+                    && !prev_is_colon2
                     && matches!(kind(i + 1), Some(K::LParen))
-                    && is_self_root(i + 2)
                 {
-                    mutates_self = true;
+                    if is_self_root(
+                        i + 2,
+                        stack_obj_may_be_self,
+                        &self_alias_vars,
+                        &self_alias_raw_locals,
+                    ) {
+                        mutates_self = true;
+                    }
+                    if is_ident(i + 2, "me") {
+                        mutates_me = true;
+                    }
+                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                        mutates_stack_obj = true;
+                    }
                 }
-                if matches!(w.as_str(), "target" | "value")
-                    && matches!(kind(i + 1), Some(K::Colon))
-                    && is_self_root(i + 2)
-                {
-                    mutates_self = true;
+                if w == "value" && matches!(kind(i + 1), Some(K::Colon)) {
+                    if is_self_root(
+                        i + 2,
+                        stack_obj_may_be_self,
+                        &self_alias_vars,
+                        &self_alias_raw_locals,
+                    ) {
+                        mutates_self = true;
+                    }
+                    if is_ident(i + 2, "me") {
+                        mutates_me = true;
+                    }
+                    if stack_obj_may_be_self && is_ident(i + 2, "stack_obj") {
+                        mutates_stack_obj = true;
+                    }
                 }
                 if w == "self"
+                    && !prev_is_dot
                     && matches!(kind(i + 1), Some(K::Dot))
                     && let Some(K::Ident(field)) = kind(i + 2)
                 {
@@ -12088,16 +12517,55 @@ fn analyze_emitted_tree(
                     }
                     if matches!(kind(i + 3), Some(K::LParen)) {
                         if let Some(&callee_id) = self_callees.get(field.as_str()) {
-                            callees.push(callee_id);
+                            self_calls.push(callee_id);
                         }
                         if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
                             mutates_self = true;
                         }
                     }
                 }
-                // Detect assignments or mutating bit/flag methods on `self.*` (or `me.*` in `!sim`).
-                if is_self_root(i) && !matches!(i.checked_sub(1).and_then(kind), Some(K::Dot)) {
+                if w == "stack_obj"
+                    && !prev_is_dot
+                    && stack_obj_may_be_self
+                    && matches!(kind(i + 1), Some(K::Dot))
+                    && let Some(K::Ident(field)) = kind(i + 2)
+                    && matches!(kind(i + 3), Some(K::LParen))
+                {
+                    if let Some(&callee_id) = sim_callees.get(field.as_str()) {
+                        if sim {
+                            self_calls.push(callee_id);
+                        } else if inherits {
+                            inherit_sim_calls.push(callee_id);
+                        }
+                    }
+                    if matches!(field.as_str(), "remove" | "refresh" | "run_functional") {
+                        mutates_stack_obj = true;
+                        if sim {
+                            mutates_self = true;
+                        }
+                    }
+                }
+                if w == "me"
+                    && !prev_is_dot
+                    && matches!(kind(i + 1), Some(K::Dot))
+                    && let Some(K::Ident(field)) = kind(i + 2)
+                    && matches!(kind(i + 3), Some(K::LParen))
+                    && matches!(field.as_str(), "remove" | "refresh" | "run_functional")
+                {
+                    mutates_me = true;
+                    if !sim && !inherits {
+                        mutates_self = true;
+                    }
+                }
+                // Detect assignments or mutating bit/flag methods on `self.*`, `me.*`,
+                // `stack_obj.*`, or tracked self-alias variables.
+                let tracks_place = is_ident(i, "self")
+                    || is_ident(i, "me")
+                    || (stack_obj_may_be_self && is_ident(i, "stack_obj"))
+                    || self_alias_vars.contains(w.as_str());
+                if tracks_place && !prev_is_dot && !prev_is_colon2 {
                     let mut j = i + 1;
+                    let mut mutated = false;
                     loop {
                         if matches!(kind(j), Some(K::Dot))
                             && let Some(K::Ident(seg)) = kind(j + 1)
@@ -12107,7 +12575,7 @@ fn analyze_emitted_tree(
                                 "set" | "clear" | "set_all" | "clear_all" | "set_bit" | "clear_bit"
                             ) && matches!(kind(j + 2), Some(K::LParen))
                             {
-                                mutates_self = true;
+                                mutated = true;
                                 break;
                             }
                             j += 2;
@@ -12127,14 +12595,38 @@ fn analyze_emitted_tree(
                         }
                     }
                     if j > i + 1 && kind(j).is_some_and(is_assign_op) {
-                        mutates_self = true;
+                        mutated = true;
+                    }
+                    if mutated {
+                        if is_self_root(
+                            i,
+                            stack_obj_may_be_self,
+                            &self_alias_vars,
+                            &self_alias_raw_locals,
+                        ) {
+                            mutates_self = true;
+                        }
+                        if is_ident(i, "me") {
+                            mutates_me = true;
+                        }
+                        if stack_obj_may_be_self && is_ident(i, "stack_obj") {
+                            mutates_stack_obj = true;
+                        }
                     }
                 }
             }
             _ => {}
         }
     }
-    (mutates_self, states, callees)
+    EmittedTreeEffects {
+        mutates_self,
+        mutates_me,
+        mutates_stack_obj,
+        states,
+        self_calls,
+        inherit_calls,
+        inherit_sim_calls,
+    }
 }
 
 fn lifecycle_header(t: &TreeModel, plan: &Plan) -> String {
@@ -14078,6 +14570,8 @@ impl Translator<'_> {
             }
             if callee_inherit {
                 callee.ident.clone()
+            } else if self.sim && self.stack_moves {
+                format!("stack_obj.{}", callee.ident)
             } else {
                 format!("self.{}", callee.ident)
             }

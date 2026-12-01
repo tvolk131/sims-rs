@@ -746,7 +746,7 @@ impl<'a> TreeLowerer<'a> {
                     if bname == "sim" && matches!(self.tree_ctx, TreeContext::ObjectSelf) {
                         return Err(Error::at(
                             *bspan,
-                            "'sim' is not available in init/main (object lifecycle context)",
+                            "'sim' is not available in an object lifecycle hook ('impl Object') or object-only '#[bhav] fn'",
                         ));
                     }
                     // `self.id` and `self.room` read their words (data 11 and 29) by name.
@@ -1106,21 +1106,6 @@ impl<'a> TreeLowerer<'a> {
                 Err(Error::at(*span, "unsupported value call expression"))
             }
             V2Expr::MethodCall {
-                span,
-                receiver,
-                method,
-                type_args,
-                args,
-            } if type_args.is_empty()
-                && self.is_self_receiver_expr(receiver)
-                && self.env.trees.contains_key(method) =>
-            {
-                let sig = self
-                    .resolve_self_callable(method, *span)?
-                    .expect("tree exists");
-                self.lower_callable_value(&sig, args, *span, false, false)
-            }
-            V2Expr::MethodCall {
                 method, type_args, ..
             } if (method == "is_type" && type_args.is_empty())
                 || matches!(method.as_str(), "debit_funds" | "credit_funds" | "remove") =>
@@ -1170,19 +1155,24 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if self.is_self_receiver_expr(receiver) => {
+            } if !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
                 if !type_args.is_empty() {
                     return Err(Error::at(
                         *span,
                         format!("'.{method}()' does not accept type arguments"),
                     ));
                 }
-                if let Some(sig) = self.resolve_self_callable(method, *span)? {
-                    return self.lower_callable_value(&sig, args, *span, false, false);
+                if let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *span)? {
+                    return self
+                        .lower_callable_value_wrapped(&sig, args, *span, false, false, wrap);
                 }
-                if let Some((fn_mod, fn_decl, is_local)) =
-                    self.env
-                        .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                if self.is_self_receiver_expr(receiver)
+                    && let Some((fn_mod, fn_decl, is_local)) =
+                        self.env
+                            .lookup_fn(&self.owner_module, method, self.in_object_scope)
                 {
                     let ret =
                         self.inline_helper_call(&fn_mod, &fn_decl, is_local, args, *span, true)?;
@@ -1216,10 +1206,12 @@ impl<'a> TreeLowerer<'a> {
                     args,
                 } = inner.as_ref()
                     && type_args.is_empty()
-                    && self.is_self_receiver_expr(receiver)
-                    && let Some(sig) = self.resolve_self_callable(method, *cspan)?
+                    && !is_self_builtin_method(method)
+                    && let Some((sig, wrap)) =
+                        self.resolve_method_callable(receiver, method, *cspan)?
                 {
-                    return self.lower_callable_value(&sig, args, *cspan, true, false);
+                    return self
+                        .lower_callable_value_wrapped(&sig, args, *cspan, true, false, wrap);
                 }
                 Err(Error::at(
                     *span,

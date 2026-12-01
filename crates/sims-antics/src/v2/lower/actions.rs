@@ -41,9 +41,7 @@ impl<'a> TreeLowerer<'a> {
         };
         let kind_name = &kind_name;
         let kspan = &kspan;
-        if self.is_self_receiver_expr(receiver) {
-            self.check_self_mutable(span, "call 'self.run_functional()'")?;
-        }
+        self.check_object_mutable(receiver, span, "call 'self.run_functional()'")?;
         let (target_air, target_ty) = self.lower_value_expr(receiver)?;
         // A lenient engine word is the number it holds, as an `i16` receiver is.
         let target_ty = numeric_view(target_ty);
@@ -801,7 +799,7 @@ impl<'a> TreeLowerer<'a> {
     /// object moved to it first, which is a node the source should spell. The primitive takes
     /// its false branch when the object is already gone.
     pub(super) fn format_remove_object(
-        &self,
+        &mut self,
         prim: &str,
         target: &V2Expr,
         options: &[CallArg],
@@ -820,6 +818,7 @@ impl<'a> TreeLowerer<'a> {
             return Err(other());
         };
         let air = if name == "stack_obj" {
+            self.check_object_mutable(target, target.span(), &format!("call '{prim}(stack_obj)'"))?;
             "stack_obj"
         } else if self.is_self_keyword(name) {
             if self.inherit_tree {
@@ -831,7 +830,7 @@ impl<'a> TreeLowerer<'a> {
                     ),
                 ));
             }
-            self.check_self_mutable(target.span(), &format!("call '{prim}(self)'"))?;
+            self.check_object_mutable(target, target.span(), &format!("call '{prim}(self)'"))?;
             match self.tree_ctx {
                 TreeContext::ObjectSelf => "me",
                 TreeContext::SimOnObject { .. } if self.self_stack_target() == "stack_obj" => {
@@ -848,11 +847,13 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
         } else if self.is_my_ident(name) || self.is_frame_me(name) {
+            self.check_object_mutable(target, target.span(), &format!("call '{prim}(me)'"))?;
             "me"
         } else if self
             .object_handle_air(name)
             .is_some_and(|(air, _)| air == "stack_obj")
         {
+            self.check_object_mutable(target, target.span(), &format!("call '{prim}({name})'"))?;
             "stack_obj"
         } else {
             return Err(other());
@@ -866,7 +867,7 @@ impl<'a> TreeLowerer<'a> {
 
     /// The method form: `target.remove(..)`.
     pub(super) fn format_remove_method(
-        &self,
+        &mut self,
         receiver: &V2Expr,
         type_args: &[V2Type],
         options: &[CallArg],
@@ -882,7 +883,11 @@ impl<'a> TreeLowerer<'a> {
     }
 
     /// The call form: `remove_object(target, ..)`, its target the one positional argument.
-    pub(super) fn format_remove_object_call(&self, args: &[CallArg], span: Span) -> Result<String> {
+    pub(super) fn format_remove_object_call(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+    ) -> Result<String> {
         let Some((target, options)) = args.split_first().filter(|(t, _)| t.name.is_none()) else {
             return Err(Error::at(
                 span,
@@ -995,9 +1000,16 @@ impl<'a> TreeLowerer<'a> {
             let guid = self.resolve_guid_expr(&arg.value)?;
             let _ = write!(air, ", guid: {guid:#010x}");
         }
-        if let Some(arg) = bound.get("dest") {
-            let dest = self.set_to_next_dest(&arg.value)?;
-            let _ = write!(air, ", dest: {dest}");
+        let writes_stack_obj = match bound.get("dest") {
+            Some(arg) => {
+                let dest = self.set_to_next_dest(&arg.value)?;
+                let _ = write!(air, ", dest: {dest}");
+                dest == "stack_obj"
+            }
+            None => true,
+        };
+        if writes_stack_obj {
+            self.stack_obj_may_be_self = false;
         }
         match (mode, bound.get("local")) {
             (9, Some(arg)) => {

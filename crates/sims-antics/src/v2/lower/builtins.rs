@@ -152,9 +152,7 @@ impl<'a> TreeLowerer<'a> {
             return Ok(air);
         }
         self.reject_read_only_sim_slot(expr)?;
-        if self.expr_targets_self(expr) {
-            self.check_self_mutable(expr.span(), "mutate 'self' via 'relationship()'")?;
-        }
+        self.check_place_mutable(expr, expr.span(), "mutate 'self' via 'relationship()'")?;
         let lval = match self.resolve_lvalue(expr) {
             Ok(l) => l,
             Err(_) if self.eval_const_i16(expr).is_ok() => {
@@ -548,6 +546,7 @@ impl<'a> TreeLowerer<'a> {
             if !args.is_empty() {
                 return Err(Error::at(span, format!("{fname}() takes no arguments")));
             }
+            self.check_prim_self_effect(fname, prim_self_effect(fname), span)?;
             // The VM ignores Notify Stack Object out of Idle's operand; the original fills it
             // with 0xFF, and a faulting primitive's operand bytes are observable.
             if opcode == 0x0031 {
@@ -700,9 +699,11 @@ impl<'a> TreeLowerer<'a> {
                     range_air = tmp;
                 }
                 self.reject_read_only_sim_slot(&dst.value)?;
-                if self.expr_targets_self(&dst.value) {
-                    self.check_self_mutable(dst.span, "mutate 'self' via 'random_into()'")?;
-                }
+                self.check_place_mutable(
+                    &dst.value,
+                    dst.span,
+                    "mutate 'self' via 'random_into()'",
+                )?;
                 let lval = self.resolve_lvalue(&dst.value)?;
                 let LValue::Direct { air, ty } = lval else {
                     return Err(Error::at(
@@ -906,6 +907,22 @@ impl<'a> TreeLowerer<'a> {
                 }
             }
         }
+        self.check_prim_self_effect(fname, prim_self_effect(fname), span)?;
+        if fname == "set_headline" {
+            let targets_stack = match named.get("stack_obj") {
+                Some(a) => self.eval_const_bool_required(&a.value, a.span)?,
+                None => false,
+            };
+            let eff = if targets_stack {
+                PrimSelfEffect::MutatesStackObj
+            } else {
+                PrimSelfEffect::MutatesMe
+            };
+            self.check_prim_self_effect(fname, eff, span)?;
+        }
+        if fname == "refresh" && !named.contains_key("target") {
+            self.check_prim_self_effect("refresh", PrimSelfEffect::MutatesMe, span)?;
+        }
         let mut parts = Vec::new();
         for &(key, air_key, kind) in spec.keys {
             let Some(a) = named.get(key) else {
@@ -979,13 +996,13 @@ impl<'a> TreeLowerer<'a> {
                 // Sim-on-object tree `me` is the Sim and the object is the stack object.
                 PrimArg::RefreshTarget => match (&a.value, &self.tree_ctx) {
                     (V2Expr::Ident(_, n), TreeContext::ObjectSelf) if self.is_self_ident(n) => {
-                        self.check_self_mutable(a.span, "refresh 'self'")?;
+                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
                         "me".to_owned()
                     }
                     (V2Expr::Ident(_, n), TreeContext::SimOnObject { .. })
                         if self.is_self_ident(n) =>
                     {
-                        self.check_self_mutable(a.span, "refresh 'self'")?;
+                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
                         if self.explicit_stack_obj {
                             return Err(Error::at(
                                 a.span,
@@ -999,9 +1016,24 @@ impl<'a> TreeLowerer<'a> {
                     {
                         "me".to_owned()
                     }
-                    (V2Expr::Ident(_, n), _) if self.is_frame_me(n) => "me".to_owned(),
-                    (V2Expr::Ident(_, n), _) if n == "stack_obj" => "stack_obj".to_owned(),
-                    (other, _) => self.eval_builtin_int(other, &what, 0, 1)?.to_string(),
+                    (V2Expr::Ident(_, n), _) if self.is_frame_me(n) => {
+                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                        "me".to_owned()
+                    }
+                    (V2Expr::Ident(_, n), _) if n == "stack_obj" => {
+                        self.check_object_mutable(&a.value, a.span, "refresh 'self'")?;
+                        "stack_obj".to_owned()
+                    }
+                    (other, _) => {
+                        let sel = self.eval_builtin_int(other, &what, 0, 1)?;
+                        let eff = if sel == 0 {
+                            PrimSelfEffect::MutatesMe
+                        } else {
+                            PrimSelfEffect::MutatesStackObj
+                        };
+                        self.check_prim_self_effect("refresh", eff, a.span)?;
+                        sel.to_string()
+                    }
                 },
             };
             parts.push(format!("{air_key}: {text}"));

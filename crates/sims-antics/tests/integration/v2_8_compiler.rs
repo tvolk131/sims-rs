@@ -300,11 +300,12 @@ mod lifecycle_calls {
         );
     }
 
-    /// A tree or helper `fn` of that name wins; an object with no such block has none to call;
-    /// a Sim tree cannot call an object tree.
+    /// A `#[bhav] fn` cannot collide with a declared `impl Object` hook (without one, a `#[bhav] fn init`
+    /// is callable normally); an object with no such block has none to call; a Sim tree cannot call an
+    /// object tree.
     #[test]
     fn names_and_contexts() {
-        let shadow = format!(
+        let collision = format!(
             r#"object "V2.8 Init" {{
     guid: 0x7F40_0810;
     state n: i16;
@@ -315,8 +316,15 @@ mod lifecycle_calls {
 }}
 "#
         );
-        // `fn init` is tree 4300: the call names it, not the block.
-        let c = compile(&shadow);
+        expect_err(&collision, "collides with lifecycle hook");
+        let standalone = r#"object "V2.8 Init" {
+    guid: 0x7F40_0814;
+    state m: i16;
+    #[bhav(id = 4300)] fn init(&mut self) { self.m = 5; }
+    #[bhav(id = 4200)] fn t(&mut self) { self.init()?; }
+}
+"#;
+        let c = compile(standalone);
         assert_eq!(c.behaviors[&4200].instructions[0].opcode, 4300);
         let missing = r#"object "V2.8 Init" {
     guid: 0x7F40_0811;

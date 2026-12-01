@@ -133,10 +133,20 @@ impl<'a> TreeLowerer<'a> {
                 pad4: None,
             } => {
                 self.reject_read_only_sim_slot(target)?;
-                if self.expr_targets_self(target) {
-                    self.check_self_mutable(*span, "mutate 'self'")?;
-                }
+                self.check_place_mutable(target, *span, "mutate 'self'")?;
+                let value_aliases_self = *op == V2AssignOp::Set && self.expr_may_alias_self(value);
                 let lval = self.resolve_lvalue(target)?;
+                if *op == V2AssignOp::Set {
+                    if self.is_stack_obj_receiver_expr(target) {
+                        self.stack_obj_may_be_self = value_aliases_self;
+                    } else if value_aliases_self
+                        && let LValue::Direct { ref air, .. } = lval
+                        && let V2Expr::Ident(_, name) = target
+                        && matches!(self.lookup_var(name), Some(Binding::Local { .. }))
+                    {
+                        self.self_alias_locals.insert(air.clone());
+                    }
+                }
                 let target_ty = lval.value_type().clone();
                 // Handle bitflags `flag_set` / `flag_clear` explicitly (1-based bit index!).
                 // An engine word also takes a raw bit number (`w flag_set 3`), lowered below
@@ -264,9 +274,7 @@ impl<'a> TreeLowerer<'a> {
                 lock_expr,
                 body,
             } => {
-                if self.expr_targets_self(lock_expr) {
-                    self.check_self_mutable(*span, "lock a field on 'self'")?;
-                }
+                self.check_place_mutable(lock_expr, *span, "lock a field on 'self'")?;
                 let lval = self.resolve_lvalue(lock_expr)?;
                 if *lval.value_type() != ValueType::Bool {
                     return Err(Error::at(
@@ -338,12 +346,14 @@ impl<'a> TreeLowerer<'a> {
                 let owner_module = self.owner_module.clone();
                 let in_object_scope = self.in_object_scope;
                 let self_receiver = self.self_receiver;
+                let readonly_self_context = self.readonly_self_context;
                 let current_fn_label = self.current_fn_label.clone();
                 if let Some(frame) = self.cleanup_scopes.last_mut() {
                     frame.cleanups.push(CleanupAction::Defer {
                         owner_module,
                         in_object_scope,
                         self_receiver,
+                        readonly_self_context,
                         current_fn_label,
                         body: body.clone(),
                         saved_bindings,
@@ -400,6 +410,7 @@ impl<'a> TreeLowerer<'a> {
                     None
                 };
                 let after_loop = self.next_ignores_last_result;
+                let before_loop_stack_self = self.stack_obj_may_be_self;
                 if let Some(simple_cond) = header {
                     let continue_ignores = if simple_cond == "true" {
                         self.stmts_ignore_last_result(body, false)
@@ -497,6 +508,7 @@ impl<'a> TreeLowerer<'a> {
                     self.line("}".to_owned());
                     body_res.and(pop_res)?;
                 }
+                self.stack_obj_may_be_self |= before_loop_stack_self;
                 if let Some(inner_flag) = &cancel_flag
                     && let Some((_, outer_flag)) = self.enclosing_cancel_flag()
                 {
@@ -837,6 +849,7 @@ impl<'a> TreeLowerer<'a> {
                         saved_stack_obj,
                         ..
                     } = self.prepare_run_functional(receiver, args, rspan)?;
+                    let before_stack_self = self.stack_obj_may_be_self;
                     let bang = if negated { "!" } else { "" };
                     self.line(format!("if {bang}{prim} {{"));
                     self.em.indent();
@@ -844,6 +857,7 @@ impl<'a> TreeLowerer<'a> {
                     self.push_scope(ScopeFrame::block());
                     let r1 = self.lower_stmts(then_body);
                     let p1 = self.pop_scope_and_run_cleanups();
+                    let after_then_stack_self = self.stack_obj_may_be_self;
                     self.em.dedent();
                     let mark = self.em.mark();
                     self.line("} else {".to_owned());
@@ -851,14 +865,17 @@ impl<'a> TreeLowerer<'a> {
                     let restore_at = self.em.mark();
                     self.emit_stack_restore(&saved_stack_obj);
                     let restored = self.em.mark() != restore_at;
+                    self.stack_obj_may_be_self = before_stack_self;
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
+                    let after_else_stack_self = self.stack_obj_may_be_self;
                     self.em.dedent();
                     if else_body.is_empty() && !restored {
                         self.em.truncate(mark);
                     }
                     self.line("}".to_owned());
+                    self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
                     return r1.and(p1).and(r2).and(p2);
                 }
 
@@ -884,23 +901,29 @@ impl<'a> TreeLowerer<'a> {
                     format!("{c} != 0")
                 };
 
+                let before_stack_self = self.stack_obj_may_be_self;
                 self.line(format!("if {cond_text} {{"));
                 self.em.indent();
                 self.push_scope(ScopeFrame::block());
                 let r1 = self.lower_stmts(then_body);
                 let p1 = self.pop_scope_and_run_cleanups();
+                let after_then_stack_self = self.stack_obj_may_be_self;
                 self.em.dedent();
                 if else_body.is_empty() {
+                    self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
                     self.line("}".to_owned());
                     r1.and(p1)
                 } else {
+                    self.stack_obj_may_be_self = before_stack_self;
                     self.line("} else {".to_owned());
                     self.em.indent();
                     self.push_scope(ScopeFrame::block());
                     let r2 = self.lower_stmts(else_body);
                     let p2 = self.pop_scope_and_run_cleanups();
+                    let after_else_stack_self = self.stack_obj_may_be_self;
                     self.em.dedent();
                     self.line("}".to_owned());
+                    self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
                     r1.and(p1).and(r2).and(p2)
                 }
             }
@@ -1149,8 +1172,13 @@ impl<'a> TreeLowerer<'a> {
             }
             V2Stmt::Expr { span: _, expr } => self.lower_expr_stmt(expr),
             V2Stmt::RawAir { span, code } => {
-                if self.self_receiver == SelfReceiver::Ref {
-                    self.check_self_mutable(*span, "use 'raw { ... }'")?;
+                if self.inherit_tree {
+                    if self.checking_discarded == 0 {
+                        self.inherit_mutates_me = true;
+                        self.inherit_mutates_stack_obj = true;
+                    }
+                } else if self.readonly_self_context || self.self_receiver == SelfReceiver::Ref {
+                    self.check_self_mutable_alias(*span, "use 'raw { ... }'")?;
                 }
                 self.raw_blocks += 1;
                 let layout_free = raw_block_is_layout_free(code);
@@ -1823,6 +1851,9 @@ impl<'a> TreeLowerer<'a> {
         };
         // `let _ = ..` keeps its hidden local unbound.
         if name != "_" {
+            if self.expr_may_alias_self(init) {
+                self.self_alias_locals.insert(air_name.clone());
+            }
             self.bind_var(
                 name.to_owned(),
                 Binding::Local {
@@ -1872,8 +1903,13 @@ impl<'a> TreeLowerer<'a> {
                 receiver,
                 method,
                 ..
-            } if self.is_self_receiver_expr(receiver) && !is_self_builtin_method(method) => {
-                if !self.env.trees.contains_key(method)
+            } if !is_self_builtin_method(method)
+                && (self.is_self_receiver_expr(receiver)
+                    || self.is_stack_obj_receiver_expr(receiver)) =>
+            {
+                if self.is_self_receiver_expr(receiver)
+                    && !self.env.trees.contains_key(method)
+                    && !self.env.lifecycle_trees.contains_key(method.as_str())
                     && let Some((module, decl, true)) =
                         self.env
                             .lookup_fn(&self.owner_module, method, self.in_object_scope)
@@ -2100,7 +2136,7 @@ impl<'a> TreeLowerer<'a> {
         then_body: &[V2Stmt],
         else_body: &[V2Stmt],
     ) -> Result<()> {
-        let (sig, cspan, args) = match init {
+        let (sig, cspan, args, wrap) = match init {
             V2Expr::Call {
                 span: cspan,
                 callee,
@@ -2110,7 +2146,7 @@ impl<'a> TreeLowerer<'a> {
                 let Some(sig) = self.resolve_callable(callee, *cspan)? else {
                     return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
                 };
-                (sig, *cspan, args.as_slice())
+                (sig, *cspan, args.as_slice(), false)
             }
             V2Expr::MethodCall {
                 span: cspan,
@@ -2118,11 +2154,12 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
-                let Some(sig) = self.resolve_self_callable(method, *cspan)? else {
+            } if type_args.is_empty() && !is_self_builtin_method(method) => {
+                let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *cspan)?
+                else {
                     return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE));
                 };
-                (sig, *cspan, args.as_slice())
+                (sig, *cspan, args.as_slice(), wrap)
             }
             _ => return Err(Error::at(span, IF_LET_NEEDS_OPTION_TREE)),
         };
@@ -2138,7 +2175,20 @@ impl<'a> TreeLowerer<'a> {
         let temp = *temp;
         let final_ty = self.some_binding_type("if let", span, name, ty_ann, ty.clone())?;
         let call = self.prepare_callable_call(&sig, args, cspan)?;
-        self.line(format!("if {call} {{"));
+        let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
+        if let Some(s) = &saved {
+            let ok = self.fresh("opt_ok");
+            self.line(format!("let {ok} = 0;"));
+            self.line(format!("if {call} {{"));
+            self.em.indent();
+            self.emit_store(&ok, ":=", "1");
+            self.em.dedent();
+            self.line("}".to_owned());
+            self.stack_op(mir::StackObjOp::Set(s));
+            self.line(format!("if {ok} != 0 {{"));
+        } else {
+            self.line(format!("if {call} {{"));
+        }
         self.em.indent();
         self.push_scope(ScopeFrame::block());
         let air_name = self.fresh(&format!("v_{name}"));
@@ -2151,20 +2201,26 @@ impl<'a> TreeLowerer<'a> {
                 ty: final_ty,
             },
         );
+        let before_stack_self = self.stack_obj_may_be_self;
         let r1 = self.lower_stmts(then_body);
         let p1 = self.pop_scope_and_run_cleanups();
+        let after_then_stack_self = self.stack_obj_may_be_self;
         self.em.dedent();
         if else_body.is_empty() {
+            self.stack_obj_may_be_self = before_stack_self || after_then_stack_self;
             self.line("}".to_owned());
             return r1.and(p1);
         }
+        self.stack_obj_may_be_self = before_stack_self;
         self.line("} else {".to_owned());
         self.em.indent();
         self.push_scope(ScopeFrame::block());
         let r2 = self.lower_stmts(else_body);
         let p2 = self.pop_scope_and_run_cleanups();
+        let after_else_stack_self = self.stack_obj_may_be_self;
         self.em.dedent();
         self.line("}".to_owned());
+        self.stack_obj_may_be_self = after_then_stack_self || after_else_stack_self;
         r1.and(p1).and(r2).and(p2)
     }
 
@@ -2226,19 +2282,19 @@ impl<'a> TreeLowerer<'a> {
                 args,
             } if type_args.is_empty() => self
                 .resolve_callable(callee, *cspan)?
-                .map(|sig| (sig, *cspan, args.as_slice())),
+                .map(|sig| (sig, *cspan, args.as_slice(), false)),
             V2Expr::MethodCall {
                 span: cspan,
                 receiver,
                 method,
                 type_args,
                 args,
-            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => self
-                .resolve_self_callable(method, *cspan)?
-                .map(|sig| (sig, *cspan, args.as_slice())),
+            } if type_args.is_empty() && !is_self_builtin_method(method) => self
+                .resolve_method_callable(receiver, method, *cspan)?
+                .map(|(sig, wrap)| (sig, *cspan, args.as_slice(), wrap)),
             _ => None,
         };
-        if let Some((sig, cspan, args)) = opt_callable {
+        if let Some((sig, cspan, args, wrap)) = opt_callable {
             let ResolvedReturnAbi::OptionValue { ty, temp } = &sig.ret else {
                 return Err(Error::at(
                     span,
@@ -2251,13 +2307,20 @@ impl<'a> TreeLowerer<'a> {
             let temp = *temp;
             let final_ty = self.some_binding_type("let", span, name, ty_ann, ty.clone())?;
             let call = self.prepare_callable_call(&sig, args, cspan)?;
+            let saved = self.begin_self_cursor_call(&sig, wrap, cspan)?;
             self.line(format!("if !{call} {{"));
             self.em.indent();
+            if let Some(s) = &saved {
+                self.stack_op(mir::StackObjOp::Set(s));
+            }
             self.push_scope(ScopeFrame::block());
             let r = self.lower_stmts(else_body);
             let p = self.pop_scope_and_run_cleanups();
             self.em.dedent();
             self.line("}".to_owned());
+            if let Some(s) = &saved {
+                self.stack_op(mir::StackObjOp::Set(s));
+            }
             r.and(p)?;
             let air_name = self.fresh(&format!("v_{name}"));
             self.emit_let(&air_name, &format!("temp[{temp}]"));
@@ -2567,10 +2630,11 @@ impl<'a> TreeLowerer<'a> {
                     args,
                 } = inner.as_ref()
                     && type_args.is_empty()
-                    && self.is_self_receiver_expr(receiver)
-                    && let Some(sig) = self.resolve_self_callable(method, *cspan)?
+                    && !is_self_builtin_method(method)
+                    && let Some((sig, wrap)) =
+                        self.resolve_method_callable(receiver, method, *cspan)?
                 {
-                    return self.emit_callable_stmt(&sig, args, *cspan, true);
+                    return self.emit_callable_stmt_wrapped(&sig, args, *cspan, true, wrap);
                 }
                 // Generic `cond?;` on a bool expression: `if !cond { return error; }`.
                 let desugared = V2Stmt::If {
@@ -2678,6 +2742,11 @@ impl<'a> TreeLowerer<'a> {
                             return Ok(());
                         }
                         "snap" => {
+                            self.check_prim_self_effect(
+                                "snap",
+                                PrimSelfEffect::MutatesBoth,
+                                *span,
+                            )?;
                             let s = self.format_slot_prim("snap", args, *span)?;
                             self.line(format!("{s};"));
                             return Ok(());
@@ -2749,11 +2818,12 @@ impl<'a> TreeLowerer<'a> {
                 type_args,
                 args,
             } => {
-                if self.is_self_receiver_expr(receiver)
+                if !is_self_builtin_method(method)
                     && type_args.is_empty()
-                    && let Some(sig) = self.resolve_self_callable(method, *span)?
+                    && let Some((sig, wrap)) =
+                        self.resolve_method_callable(receiver, method, *span)?
                 {
-                    return self.emit_callable_stmt(&sig, args, *span, false);
+                    return self.emit_callable_stmt_wrapped(&sig, args, *span, false, wrap);
                 }
                 match method.as_str() {
                     "run_functional" => {
@@ -2936,9 +3006,11 @@ impl<'a> TreeLowerer<'a> {
         }
         let derefed = self.maybe_auto_deref_mut_ref(receiver);
         let target_expr = derefed.as_ref().unwrap_or(receiver);
-        if self.expr_targets_self(target_expr) {
-            self.check_self_mutable(span, &format!("mutate 'self' via '.{method}()'"))?;
-        }
+        self.check_place_mutable(
+            target_expr,
+            span,
+            &format!("mutate 'self' via '.{method}()'"),
+        )?;
         let lval = self.resolve_lvalue(target_expr)?;
         let ValueType::Bitflags(key) = lval.value_type().clone() else {
             return Err(Error::at(

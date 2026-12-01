@@ -330,6 +330,7 @@ impl<'a> TreeLowerer<'a> {
                     owner_module,
                     in_object_scope,
                     self_receiver,
+                    readonly_self_context,
                     current_fn_label,
                     body,
                     saved_bindings,
@@ -338,11 +339,13 @@ impl<'a> TreeLowerer<'a> {
                     let prev_defer_id = self.current_defer_id.replace(self.defer_generation);
                     let prev_in_obj = self.in_object_scope;
                     let prev_recv = self.self_receiver;
+                    let prev_ro = self.readonly_self_context;
                     let prev_label =
                         std::mem::replace(&mut self.current_fn_label, current_fn_label.clone());
                     let prev_vars = std::mem::replace(&mut self.var_scopes, saved_bindings.clone());
                     self.in_object_scope = *in_object_scope;
                     self.self_receiver = *self_receiver;
+                    self.readonly_self_context = *readonly_self_context;
                     let res = self.with_owner_module(owner_module, |c| {
                         let prev_next = c.next_ignores_last_result;
                         c.next_ignores_last_result = false;
@@ -355,6 +358,7 @@ impl<'a> TreeLowerer<'a> {
                     self.current_defer_id = prev_defer_id;
                     self.in_object_scope = prev_in_obj;
                     self.self_receiver = prev_recv;
+                    self.readonly_self_context = prev_ro;
                     self.current_fn_label = prev_label;
                     self.var_scopes = prev_vars;
                     res?;

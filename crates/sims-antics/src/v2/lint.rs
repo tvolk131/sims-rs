@@ -425,6 +425,7 @@ fn lint_v2_sources_inner(
             object: None,
             object_template: None,
             object_template_params: None,
+            object_template_states: None,
             template_lifecycle_hooks: BTreeMap::new(),
             foreign_template: false,
             string_tables_by_name: BTreeMap::new(),
@@ -1132,6 +1133,8 @@ struct Symbols {
     template_fns: BTreeMap<String, BTreeSet<String>>,
     /// Template name -> the `const NAME: i16|bool [= ...];` tuning parameters it declares.
     template_params: BTreeMap<String, BTreeSet<String>>,
+    /// Template name -> its `state` declarations `(name, explicit_slot)` in declaration order.
+    template_states: BTreeMap<String, Vec<(String, Option<u16>)>>,
     /// Template name -> the member constants (`Const`, `Param`, `ParamAssign`, `Sound`, `Slot`)
     /// it declares.
     template_consts: BTreeMap<String, BTreeSet<String>>,
@@ -1283,6 +1286,7 @@ impl Symbols {
                     *self.template_counts.entry(t.name.clone()).or_insert(0) += 1;
                     let fns = self.template_fns.entry(t.name.clone()).or_default();
                     let params = self.template_params.entry(t.name.clone()).or_default();
+                    let states = self.template_states.entry(t.name.clone()).or_default();
                     let consts = self.template_consts.entry(t.name.clone()).or_default();
                     for m in &t.members {
                         match m {
@@ -1291,6 +1295,9 @@ impl Symbols {
                             }
                             ObjectMember::Tree(t) => {
                                 fns.insert(t.ident.clone());
+                            }
+                            ObjectMember::State(s) => {
+                                states.push((s.name.clone(), s.slot.map(|(_, n)| n)));
                             }
                             ObjectMember::Param(p) => {
                                 params.insert(p.name.clone());
@@ -1668,49 +1675,6 @@ fn mentions_ident(e: &V2Expr, name: &str) -> Option<Span> {
     at
 }
 
-/// Like `mentions_ident(e, "self")`, but skips the receiver `self` of a user method / private
-/// BHAV call `self.foo(...)` (which dispatches to a tree/helper rather than reading a `stack.*`
-/// cell through the clobbered `stack_obj`). Builtin object methods (`self.remove()`,
-/// `self.refresh()`, `self.run_functional()`, `self.play_sound()`, `self.stop_all_sounds()`,
-/// `self.is_type()`, `self.push_interaction()`) and any `self.<field>` / bare `self` still count.
-fn mentions_self_value(e: &V2Expr) -> Option<Span> {
-    if is_ident(e, "self") {
-        return Some(e.span());
-    }
-    if let V2Expr::MethodCall {
-        receiver,
-        method,
-        args,
-        ..
-    } = e
-        && is_ident(receiver, "self")
-        && !matches!(
-            method.as_str(),
-            "run_functional"
-                | "play_sound"
-                | "stop_all_sounds"
-                | "refresh"
-                | "push_interaction"
-                | "remove"
-                | "is_type"
-        )
-    {
-        return args.iter().find_map(|a| mentions_self_value(&a.value));
-    }
-    match e {
-        V2Expr::Block { body, .. } => {
-            let mut at = None;
-            walk_stmts(body, &mut |s| {
-                if at.is_none() {
-                    at = stmt_exprs(s).into_iter().find_map(mentions_self_value);
-                }
-            });
-            at
-        }
-        _ => subexprs(e).into_iter().find_map(mentions_self_value),
-    }
-}
-
 /// Renders an expression as source text (`None` for forms not worth spelling out).
 /// `text` as a v2 string literal, or `None` when it holds a control character v2's
 /// escapes (`\"`, `\\`, `\n`, `\r`, `\t`, `\0`) do not spell.
@@ -1996,6 +1960,9 @@ struct FileLinter<'a> {
     /// The `const NAME: i16|bool [= ...];` parameter names of the template the object extends,
     /// or `None` when the object extends a foreign template not present in this lint run.
     object_template_params: Option<BTreeSet<String>>,
+    /// The inherited template's `state` declarations `(name, explicit_slot)` in declaration order,
+    /// or `None` when the object extends a foreign template not present in this lint run.
+    object_template_states: Option<Vec<(String, Option<u16>)>>,
     /// Same-file inherited template's `impl Object` hooks, by kind (for composed lifecycle pin sites).
     template_lifecycle_hooks:
         BTreeMap<crate::v2::ast::LifecycleKind, (Span, Option<crate::v2::ast::TreeFrame>)>,
@@ -3020,6 +2987,40 @@ impl FileLinter<'_> {
                             }
                         }
                     };
+                    self.object_template_states = match &o.from_template {
+                        None => Some(Vec::new()),
+                        Some((t, _)) => {
+                            if let Some(tpl) = file.items.iter().find_map(|i| match i {
+                                V2Item::Template(d) if d.name == *t => Some(d),
+                                _ => None,
+                            }) {
+                                Some(
+                                    tpl.members
+                                        .iter()
+                                        .filter_map(|m| match m {
+                                            ObjectMember::State(s) => {
+                                                Some((s.name.clone(), s.slot.map(|(_, n)| n)))
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                )
+                            } else {
+                                let resolved = resolve_imported_template_name(&file.uses, t);
+                                if self.symbols.template_names.contains(resolved) {
+                                    Some(
+                                        self.symbols
+                                            .template_states
+                                            .get(resolved)
+                                            .cloned()
+                                            .unwrap_or_default(),
+                                    )
+                                } else {
+                                    None
+                                }
+                            }
+                        }
+                    };
                     self.body_scope = body_scope(file, o);
                     let file_wide = std::mem::replace(
                         &mut self.callables,
@@ -3070,6 +3071,7 @@ impl FileLinter<'_> {
                     self.object = None;
                     self.object_template = None;
                     self.object_template_params = None;
+                    self.object_template_states = None;
                     self.foreign_template = false;
                     self.body_scope = None;
                     self.string_tables_by_name.clear();
@@ -3199,11 +3201,21 @@ impl FileLinter<'_> {
 
     fn lint_members_inner(&mut self, members: &[ObjectMember], template: bool) {
         // Compute effective attribute slot indices for `state` declarations (matching
-        // `allocate_state_slots` when no template supplies earlier slots) so unslotted
-        // `state attr_N: i16;` still receives credit for `attr[N]` / `self.attr[N]` reads.
+        // `allocate_state_slots` across merged template + object declarations) so unslotted
+        // `state` fields still receive credit for `attr[N]` / `self.attr[N]` reads.
         let mut state_slots: BTreeMap<&str, i64> = BTreeMap::new();
         if !template {
             let mut used_slots = BTreeSet::new();
+            let mut tpl_unslotted = 0usize;
+            if let Some(tpl_states) = &self.object_template_states {
+                for (_, slot) in tpl_states {
+                    if let Some(n) = *slot {
+                        used_slots.insert(usize::from(n));
+                    } else {
+                        tpl_unslotted += 1;
+                    }
+                }
+            }
             for m in members {
                 if let ObjectMember::State(s) = m
                     && let Some((_, n)) = s.slot
@@ -3212,8 +3224,15 @@ impl FileLinter<'_> {
                     state_slots.insert(s.name.as_str(), i64::from(n));
                 }
             }
-            if self.object_template.is_none() {
+            if self.object_template_states.is_some() {
                 let mut next = 0usize;
+                for _ in 0..tpl_unslotted {
+                    while used_slots.contains(&next) {
+                        next += 1;
+                    }
+                    used_slots.insert(next);
+                    next += 1;
+                }
                 for m in members {
                     if let ObjectMember::State(s) = m
                         && s.slot.is_none()
@@ -3256,9 +3275,9 @@ impl FileLinter<'_> {
                         let label = match b.kind {
                             crate::v2::ast::LifecycleKind::Init => "Init",
                             crate::v2::ast::LifecycleKind::Run => "Main",
-                            crate::v2::ast::LifecycleKind::Load
-                            | crate::v2::ast::LifecycleKind::Reset
-                            | crate::v2::ast::LifecycleKind::Cleanup => "",
+                            crate::v2::ast::LifecycleKind::Load => "Load",
+                            crate::v2::ast::LifecycleKind::Reset => "Reset",
+                            crate::v2::ast::LifecycleKind::Cleanup => "Cleanup",
                         };
                         self.layout_pin = self.lifecycle_pin(b);
                         self.enter_tree(None, label, &b.body);
@@ -5316,7 +5335,9 @@ impl FileLinter<'_> {
                 }
             };
             if let Some(at) = clobbered
-                && let Some(use_at) = stmt_exprs(s).into_iter().find_map(mentions_self_value)
+                && let Some(use_at) = stmt_exprs(s)
+                    .into_iter()
+                    .find_map(|e| mentions_ident(e, "self"))
             {
                 self.report_clobber(use_at, at);
                 clobbered = None;

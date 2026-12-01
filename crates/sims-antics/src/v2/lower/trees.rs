@@ -169,9 +169,11 @@ pub(super) fn lower_standalone_tree(
         None => (TreeContext::ObjectSelf, false),
     };
     let mut ctx = TreeLowerer::new(env, tree_ctx, &t.owner_module, needs_self_save);
-    ctx.self_receiver = d.receiver;
-    ctx.current_fn_label = format!("'#[bhav] fn {}'", d.ident);
+    ctx.set_self_receiver(d.receiver, format!("'#[bhav] fn {}'", d.ident));
     ctx.inherit_tree = t.decl.inherit_context;
+    if ctx.inherit_tree {
+        ctx.stack_obj_may_be_self = true;
+    }
     ctx.tree_display = Some(format!("tree '{}'", d.ident));
     let explicit = ExplicitStackOps::default().in_stmts(&d.body, env, &t.owner_module, true);
     ctx.reassigns_stack_obj =
@@ -243,6 +245,18 @@ pub(super) fn lower_standalone_tree(
         }
     }
     ctx.lower_stmts(&d.body)?;
+    if ctx.inherit_tree
+        && !checking_inherited_sim
+        && let Some(display) = &ctx.tree_display
+    {
+        let mut facts = env.inherit_calls.borrow_mut();
+        if ctx.inherit_mutates_me {
+            facts.mutates_me.insert(display.clone());
+        }
+        if ctx.inherit_mutates_stack_obj {
+            facts.mutates_stack_obj.insert(display.clone());
+        }
+    }
     // `no_trailing_return` goes to `.air` only on the `return true;` added here: a body that
     // always returns has no trailing node to leave out.
     let mut frame = frame;
@@ -477,8 +491,7 @@ pub(super) fn emit_guard_tree(
         owner_module,
         needs_self_save,
     );
-    ctx.self_receiver = guard.receiver;
-    ctx.current_fn_label = format!("guard '{label}'");
+    ctx.set_self_receiver(guard.receiver, format!("guard '{label}'"));
     ctx.object_reachable = object_reachable;
     let mut stack_ops = ExplicitStackOps::default();
     ctx.reassigns_stack_obj = match &guard.kind {

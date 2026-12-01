@@ -588,6 +588,8 @@ impl<'a> TreeLowerer<'a> {
         if wildcard.is_none() && exhaustive && cases.len() == 1 {
             return self.lower_match_arm(cases[0].body, result);
         }
+        let before_stack_self = self.stack_obj_may_be_self;
+        let mut after_stack_self = !exhaustive && wildcard.is_none() && before_stack_self;
         let last_idx = cases.len() - 1;
         let mut extra_closes = 0usize;
         let mut tests: Vec<Option<String>> = Vec::new();
@@ -623,6 +625,7 @@ impl<'a> TreeLowerer<'a> {
                         self.line(format!("if {} {{", negate_air_cond(cond)));
                         self.em.indent();
                     }
+                    self.stack_obj_may_be_self = before_stack_self;
                     let rest = self.emit_match_chain(
                         scrut,
                         &cases[idx + 1..],
@@ -630,17 +633,22 @@ impl<'a> TreeLowerer<'a> {
                         exhaustive,
                         result.as_deref_mut(),
                     );
+                    let rest_stack_self = self.stack_obj_may_be_self;
                     self.line("break;".to_owned());
                     for _ in &tests {
                         self.em.dedent();
                         self.line("}".to_owned());
                     }
                     rest?;
+                    self.stack_obj_may_be_self = before_stack_self;
                     let r = self.lower_match_arm(case.body, result);
+                    let case_stack_self = self.stack_obj_may_be_self;
                     self.line("break;".to_owned());
                     self.em.dedent();
                     self.line("}".to_owned());
                     self.close_match_chain(extra_closes);
+                    self.stack_obj_may_be_self =
+                        after_stack_self || rest_stack_self || case_stack_self;
                     return r;
                 }
                 let flag = self.fresh("in_range");
@@ -666,21 +674,27 @@ impl<'a> TreeLowerer<'a> {
                 self.line(format!("if {flag} != 0 {{"));
             }
             self.em.indent();
+            self.stack_obj_may_be_self = before_stack_self;
             let r = self.lower_match_arm(case.body, result.as_deref_mut());
+            after_stack_self |= self.stack_obj_may_be_self;
             self.em.dedent();
             r?;
         }
         if let Some(wc) = wildcard {
             self.line("} else {".to_owned());
             self.em.indent();
+            self.stack_obj_may_be_self = before_stack_self;
             let r = self.lower_match_arm(wc, result);
+            after_stack_self |= self.stack_obj_may_be_self;
             self.em.dedent();
             self.line("}".to_owned());
             self.close_match_chain(extra_closes);
+            self.stack_obj_may_be_self = after_stack_self;
             r
         } else {
             self.line("}".to_owned());
             self.close_match_chain(extra_closes);
+            self.stack_obj_may_be_self = after_stack_self;
             Ok(())
         }
     }

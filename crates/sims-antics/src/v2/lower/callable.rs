@@ -30,46 +30,94 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// Resolves `self.<method>(...)` against object `#[bhav] fn`s and lifecycle hooks (`init`, `run`).
+    /// Resolves `self.<method>(...)` against object `#[bhav] fn`s and lifecycle hooks
+    /// (`init`, `run`, `load`, `reset`, `cleanup`).
     pub(super) fn resolve_self_callable(
         &self,
         method: &str,
         span: Span,
     ) -> Result<Option<CallableSig>> {
         if !self.in_object_scope {
+            self.check_self_readable("self", span)?;
             return Ok(None);
         }
         if let Some(sig) = self.env.trees.get(method) {
             self.check_receiver_call(method, sig.receiver, true, span)?;
             return Ok(Some(sig.clone()));
         }
-        // A tree or helper `fn` named `init` / `run` / `main` wins over the lifecycle hook.
-        if self
-            .env
-            .lookup_fn(&self.owner_module, method, self.in_object_scope)
-            .is_none()
+        if method == "main"
+            && self
+                .env
+                .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                .is_none()
         {
-            if method == "main" {
-                return Err(Error::at(
+            return Err(Error::at(
+                span,
+                "lifecycle hook 'main' was renamed to 'run': call 'self.run()' instead of 'self.main()'",
+            ));
+        }
+        if let Some(entry) = self.env.lifecycle_trees.get(method) {
+            return match entry {
+                Ok(sig) => {
+                    self.check_receiver_call(method, sig.receiver, true, span)?;
+                    Ok(Some(sig.clone()))
+                }
+                Err(refusal) => Err(Error::at(span, refusal.clone())),
+            };
+        }
+        if matches!(method, "init" | "run")
+            && self
+                .env
+                .lookup_fn(&self.owner_module, method, self.in_object_scope)
+                .is_none()
+        {
+            return Err(Error::at(
+                span,
+                format!(
+                    "'self.{method}()' calls the object's 'impl Object {{ fn {method}(...) }}' hook, and it declares none"
+                ),
+            ));
+        }
+        Ok(None)
+    }
+
+    /// Resolves `receiver.<method>(...)` against object `#[bhav] fn`s and lifecycle hooks.
+    /// Returns `(sig, wrap_self_cursor)`:
+    /// - `self.<method>(...)`: resolves private trees & lifecycle hooks; sets `wrap_self_cursor`
+    ///   when calling a `SimOnObject` tree from a `SimOnObject` caller whose cursor may have moved
+    ///   off `self`.
+    /// - `stack_obj.<method>(sim, ...)`: in a `SimOnObject` tree, calls a `SimOnObject` `#[bhav] fn`
+    ///   directly on the current `stack_obj` cursor (`wrap_self_cursor = false`), enforcing `&self`
+    ///   mutability if `stack_obj` may still alias `self`.
+    pub(super) fn resolve_method_callable(
+        &self,
+        receiver: &V2Expr,
+        method: &str,
+        span: Span,
+    ) -> Result<Option<(CallableSig, bool)>> {
+        if self.is_self_receiver_expr(receiver) {
+            let Some(sig) = self.resolve_self_callable(method, span)? else {
+                return Ok(None);
+            };
+            let wrap = sig.context == CallContext::SimOnObject
+                && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
+                && (self.self_stack_target() != "stack_obj" || self.cursor_may_be_moved());
+            return Ok(Some((sig, wrap)));
+        }
+        if self.is_stack_obj_receiver_expr(receiver)
+            && self.in_object_scope
+            && !self.inherit_tree
+            && matches!(self.tree_ctx, TreeContext::SimOnObject { .. })
+            && let Some(sig) = self.env.trees.get(method)
+            && sig.context == CallContext::SimOnObject
+        {
+            if self.stack_obj_may_be_self && sig.receiver == SelfReceiver::MutRef {
+                self.check_self_mutable_alias(
                     span,
-                    "lifecycle hook 'main' was renamed to 'run': call 'self.run()' instead of 'self.main()'",
-                ));
+                    &format!("call '&mut self' method '{method}' via 'stack_obj'"),
+                )?;
             }
-            if matches!(method, "init" | "run") {
-                return match self.env.lifecycle_trees.get(method) {
-                    Some(Ok(sig)) => {
-                        self.check_receiver_call(method, sig.receiver, true, span)?;
-                        Ok(Some(sig.clone()))
-                    }
-                    Some(Err(refusal)) => Err(Error::at(span, refusal.clone())),
-                    None => Err(Error::at(
-                        span,
-                        format!(
-                            "'self.{method}()' calls the object's 'impl Object {{ fn {method}(...) }}' hook, and it declares none"
-                        ),
-                    )),
-                };
-            }
+            return Ok(Some((sig.clone(), false)));
         }
         Ok(None)
     }
@@ -242,6 +290,9 @@ impl<'a> TreeLowerer<'a> {
                         if let Some(caller) = &self.tree_display {
                             facts.calls_sim.entry(caller.clone()).or_insert(span);
                         }
+                        if sig.receiver == SelfReceiver::MutRef && self.stack_obj_may_be_self {
+                            self.inherit_mutates_stack_obj = true;
+                        }
                     } else {
                         // A Sim tree reaching a Sim-only inherit tree passes the restriction on.
                         facts.edges.push((
@@ -270,13 +321,32 @@ impl<'a> TreeLowerer<'a> {
                 let caller = named.then(|| self.tree_display.clone()).flatten();
                 let from_object = self.object_reachable
                     || (!self.inherit_tree && matches!(self.tree_ctx, TreeContext::ObjectSelf));
-                self.env.inherit_calls.borrow_mut().edges.push((
-                    caller,
-                    from_object,
-                    sig.display.clone(),
-                    true,
-                    span,
-                ));
+                let mut facts = self.env.inherit_calls.borrow_mut();
+                facts
+                    .edges
+                    .push((caller.clone(), from_object, sig.display.clone(), true, span));
+                if self.inherit_tree {
+                    if let Some(c) = caller {
+                        facts.inherit_edges.push((c, sig.display.clone()));
+                    }
+                } else if self.readonly_self_context || self.self_receiver == SelfReceiver::Ref {
+                    let label = if self.current_fn_label.is_empty() {
+                        "method".to_owned()
+                    } else {
+                        self.current_fn_label.clone()
+                    };
+                    match self.tree_ctx {
+                        TreeContext::ObjectSelf => {
+                            facts
+                                .ro_object_calls
+                                .push((label, sig.display.clone(), span));
+                        }
+                        TreeContext::SimOnObject { .. } if self.stack_obj_may_be_self => {
+                            facts.ro_sim_calls.push((label, sig.display.clone(), span));
+                        }
+                        TreeContext::SimOnObject { .. } => {}
+                    }
+                }
             }
             CallContext::Inherit | CallContext::ObjectSelf | CallContext::Extern => {}
         }
@@ -585,17 +655,55 @@ impl<'a> TreeLowerer<'a> {
         }
     }
 
-    /// Emits `if !<call> { <all cleanups> return error; }` for `?` propagation.
-    pub(super) fn emit_try_fail_branch(&mut self, call: &str, span: Span) -> Result<()> {
+    /// Saves the current `stack_obj` and switches it to `__self_obj` when a Sim-on-object caller
+    /// whose cursor may have moved calls `self.<sim_method>(sim, ...)`. Returns the local holding
+    /// the saved cursor so callers restore it on both exits.
+    pub(super) fn begin_self_cursor_call(
+        &mut self,
+        sig: &CallableSig,
+        wrap: bool,
+        span: Span,
+    ) -> Result<Option<String>> {
+        if !wrap {
+            return Ok(None);
+        }
+        if !self.has_self_obj_local {
+            return Err(Error::at(
+                span,
+                format!(
+                    "cannot preserve 'self' across {} after 'stack_obj' moved: call it on 'stack_obj' instead",
+                    sig.display
+                ),
+            ));
+        }
+        let saved = self.fresh("pre_stack_obj");
+        self.stack_op(mir::StackObjOp::Save(&saved));
+        self.stack_op(mir::StackObjOp::Set(mir::SELF_OBJ));
+        Ok(Some(saved))
+    }
+
+    /// Emits `if !<call> { <restore?> <all cleanups> return error; } <restore?>` for `?` propagation.
+    pub(super) fn emit_try_fail_branch_restore(
+        &mut self,
+        call: &str,
+        saved: Option<&str>,
+        span: Span,
+    ) -> Result<()> {
         if self.in_defer() {
             return Err(Error::at(span, "'?' cannot exit out of a 'defer' block"));
         }
         self.line(format!("if !{call} {{"));
         self.em.indent();
+        if let Some(s) = saved {
+            self.stack_op(mir::StackObjOp::Set(s));
+        }
         self.emit_cleanups_down_to(0)?;
         self.line("return error;".to_owned());
         self.em.dedent();
         self.line("}".to_owned());
+        if let Some(s) = saved {
+            self.stack_op(mir::StackObjOp::Set(s));
+        }
         Ok(())
     }
 
@@ -606,6 +714,17 @@ impl<'a> TreeLowerer<'a> {
         args: &[CallArg],
         span: Span,
         is_try: bool,
+    ) -> Result<()> {
+        self.emit_callable_stmt_wrapped(sig, args, span, is_try, false)
+    }
+
+    pub(super) fn emit_callable_stmt_wrapped(
+        &mut self,
+        sig: &CallableSig,
+        args: &[CallArg],
+        span: Span,
+        is_try: bool,
+        wrap_self_cursor: bool,
     ) -> Result<()> {
         match (&sig.ret, is_try) {
             (ResolvedReturnAbi::Result | ResolvedReturnAbi::ResultValue { .. }, false) => {
@@ -627,13 +746,18 @@ impl<'a> TreeLowerer<'a> {
             (_, false) => {
                 // Both exits continue: the result (if any) is ignored.
                 let call = self.prepare_callable_call(sig, args, span)?;
+                let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
                 self.line(format!("if {call} {{"));
                 self.line("}".to_owned());
+                if let Some(s) = &saved {
+                    self.stack_op(mir::StackObjOp::Set(s));
+                }
                 Ok(())
             }
             (_, true) => {
                 let call = self.prepare_callable_call(sig, args, span)?;
-                self.emit_try_fail_branch(&call, span)
+                let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)
             }
         }
     }
@@ -648,12 +772,28 @@ impl<'a> TreeLowerer<'a> {
         is_try: bool,
         raw: bool,
     ) -> Result<(String, ValueType)> {
+        self.lower_callable_value_wrapped(sig, args, span, is_try, raw, false)
+    }
+
+    pub(super) fn lower_callable_value_wrapped(
+        &mut self,
+        sig: &CallableSig,
+        args: &[CallArg],
+        span: Span,
+        is_try: bool,
+        raw: bool,
+        wrap_self_cursor: bool,
+    ) -> Result<(String, ValueType)> {
         match (&sig.ret, is_try) {
             (ResolvedReturnAbi::Value { ty, temp }, false) => {
                 let (ty, temp) = (ty.clone(), *temp);
                 let call = self.prepare_callable_call(sig, args, span)?;
+                let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
                 self.line(format!("if {call} {{"));
                 self.line("}".to_owned());
+                if let Some(s) = &saved {
+                    self.stack_op(mir::StackObjOp::Set(s));
+                }
                 Ok((self.capture_temp(temp, raw), ty))
             }
             (
@@ -663,7 +803,8 @@ impl<'a> TreeLowerer<'a> {
             ) => {
                 let (ty, temp) = (ty.clone(), *temp);
                 let call = self.prepare_callable_call(sig, args, span)?;
-                self.emit_try_fail_branch(&call, span)?;
+                let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
+                self.emit_try_fail_branch_restore(&call, saved.as_deref(), span)?;
                 Ok((self.capture_temp(temp, raw), ty))
             }
             (ResolvedReturnAbi::OptionValue { .. }, false) => Err(Error::at(
@@ -675,6 +816,7 @@ impl<'a> TreeLowerer<'a> {
             )),
             (ResolvedReturnAbi::Bool, false) => {
                 let call = self.prepare_callable_call(sig, args, span)?;
+                let saved = self.begin_self_cursor_call(sig, wrap_self_cursor, span)?;
                 let tmp = self.fresh("call");
                 self.line(format!("let {tmp} = 0;"));
                 self.line(format!("if {call} {{"));
@@ -682,6 +824,9 @@ impl<'a> TreeLowerer<'a> {
                 self.emit_store(&tmp, ":=", "1");
                 self.em.dedent();
                 self.line("}".to_owned());
+                if let Some(s) = &saved {
+                    self.stack_op(mir::StackObjOp::Set(s));
+                }
                 Ok((tmp, ValueType::Bool))
             }
             (ResolvedReturnAbi::Result | ResolvedReturnAbi::ResultValue { .. }, false) => {
@@ -726,7 +871,7 @@ impl<'a> TreeLowerer<'a> {
             V2Expr::Try { inner, .. } => (inner.as_ref(), true),
             other => (other, false),
         };
-        let (sig, args, span) = match call_expr {
+        let (sig, args, span, wrap) = match call_expr {
             V2Expr::Call {
                 span,
                 callee,
@@ -736,7 +881,7 @@ impl<'a> TreeLowerer<'a> {
                 let Some(sig) = self.resolve_callable(callee, *span)? else {
                     return Ok(None);
                 };
-                (sig, args.as_slice(), *span)
+                (sig, args.as_slice(), *span, false)
             }
             V2Expr::MethodCall {
                 span,
@@ -744,11 +889,12 @@ impl<'a> TreeLowerer<'a> {
                 method,
                 type_args,
                 args,
-            } if type_args.is_empty() && self.is_self_receiver_expr(receiver) => {
-                let Some(sig) = self.resolve_self_callable(method, *span)? else {
+            } if type_args.is_empty() && !is_self_builtin_method(method) => {
+                let Some((sig, wrap)) = self.resolve_method_callable(receiver, method, *span)?
+                else {
                     return Ok(None);
                 };
-                (sig, args.as_slice(), *span)
+                (sig, args.as_slice(), *span, wrap)
             }
             _ => return Ok(None),
         };
@@ -762,7 +908,7 @@ impl<'a> TreeLowerer<'a> {
         ) {
             return Ok(None);
         }
-        self.lower_callable_value(&sig, args, span, is_try, true)
+        self.lower_callable_value_wrapped(&sig, args, span, is_try, true, wrap)
             .map(Some)
     }
 

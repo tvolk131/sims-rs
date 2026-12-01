@@ -332,12 +332,12 @@ fn explicit_self_receivers_enforced_across_handlers_trees_and_helpers() {
     expect_err(
         "guard_no_recv",
         &wrap("    interaction \"Use\" { guard(sim) => self.n == 0, run(&mut self, sim) {} }"),
-        "'guard' requires an explicit '&self' receiver",
+        "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
     expect_err(
         "guard_arrow_no_parens",
         &wrap("    interaction \"Use\" { guard => self.n == 0, run(&mut self, sim) {} }"),
-        "'guard' requires an explicit '&self' receiver",
+        "'guard' requires an explicit '&self' or '&mut self' receiver",
     );
     expect_err(
         "run_no_recv",
@@ -738,29 +738,86 @@ fn numbered_state_attr_n_lifting_preserves_objd_num_attributes_and_lints_clean()
 }
 
 #[test]
-fn stack_obj_clobber_lint_skips_self_user_methods_but_flags_self_reads_and_builtins() {
-    // Calling `self.helper(sim)` after reassigning `stack_obj` does NOT trigger
-    // `stack_obj_clobber_after_self`, while reading `self.count` or calling `self.remove()` DOES.
-    let clean = r#"object "Clobber Precision" {
+fn stack_obj_cursor_dispatch_and_clobber_lint() {
+    // After moving `stack_obj = other;`, calling `self.helper(sim)`:
+    // 1. Saves/restores `stack_obj` around `__self_obj` so `helper` runs on `self` (not `other`),
+    //    restoring `stack_obj` on BOTH true and false exits.
+    // 2. Warns `stack_obj_clobber_after_self` (since `stack_obj.helper(sim)` is the direct cursor form).
+    // Calling `stack_obj.helper(sim)` runs directly on `other` with no cursor swap and 0 lint warnings.
+    let self_call = r#"object "Cursor Self" {
     guid: 0x7F95_0008;
     state count: i16 = 0;
 
-    #[bhav] fn helper(&self, sim: Sim) {
-        temp[0] = sim.age;
+    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+        self.count += 1;
+        self.count > 0
     }
 
-    #[bhav] fn caller(&self, sim: Sim, other: ObjectId) {
+    #[bhav(id = 4301)] fn caller(&mut self, sim: Sim, other: ObjectId) {
         stack_obj = other;
-        self.helper(sim);
+        if self.bump(sim) {
+            stack_obj.attr[0] = 1;
+        }
+        self.bump(sim)?;
     }
 }
 "#;
-    let diags = lint_v2_source(clean, "clobber_clean.antics").expect("lint clean");
+    let expanded = expand_v2_source_to_objects("cursor_self.antics", self_call, &cfg())
+        .expect("expand cursor_self")
+        .remove(0)
+        .air_source;
+    let caller_at = expanded.find("tree 4301").expect("tree 4301");
+    let caller_air = &expanded[caller_at..];
+    assert!(
+        caller_air.contains("stack_obj := __self_obj;"),
+        "self.bump(sim) must select __self_obj:\n{caller_air}"
+    );
+    assert!(
+        caller_air.contains("stack_obj := __pre_stack_obj_"),
+        "self.bump(sim) must restore stack_obj after call:\n{caller_air}"
+    );
+    let diags = lint_v2_source(self_call, "cursor_self.antics").expect("lint cursor_self");
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.rule == "stack_obj_clobber_after_self"),
+        "self.bump(sim) after stack_obj move must warn: {diags:#?}"
+    );
+
+    let stack_call = r#"object "Cursor StackObj" {
+    guid: 0x7F95_000B;
+    state count: i16 = 0;
+
+    #[bhav(id = 4300)] fn bump(&mut self, sim: Sim) -> bool {
+        self.count += 1;
+        self.count > 0
+    }
+
+    #[bhav(id = 4301)] fn caller(&self, sim: Sim, other: ObjectId) {
+        stack_obj = other;
+        if stack_obj.bump(sim) {
+            stack_obj.attr[0] = 1;
+        }
+        stack_obj.bump(sim)?;
+    }
+}
+"#;
+    let expanded = expand_v2_source_to_objects("cursor_stack.antics", stack_call, &cfg())
+        .expect("expand cursor_stack")
+        .remove(0)
+        .air_source;
+    let caller_at = expanded.find("tree 4301").expect("tree 4301");
+    let caller_air = &expanded[caller_at..];
+    assert!(
+        !caller_air.contains("__self_obj"),
+        "stack_obj.bump(sim) must not emit __self_obj swap:\n{caller_air}"
+    );
+    let diags = lint_v2_source(stack_call, "cursor_stack.antics").expect("lint cursor_stack");
     assert!(
         !diags
             .iter()
             .any(|d| d.rule == "stack_obj_clobber_after_self"),
-        "self.helper(sim) must not false-positive: {diags:#?}"
+        "stack_obj.bump(sim) must not warn: {diags:#?}"
     );
 
     let dirty_field = r#"object "Clobber Field" {
@@ -797,5 +854,451 @@ fn stack_obj_clobber_lint_skips_self_user_methods_but_flags_self_reads_and_built
             .iter()
             .any(|d| d.rule == "stack_obj_clobber_after_self"),
         "self.remove() after stack_obj clobber must still warn: {diags:#?}"
+    );
+}
+
+#[test]
+fn round1_review_regressions_exhaustive() {
+    // 1. Free helper calling `self.ready()` in cond or value position returns an error (no panic).
+    for (name, body) in [
+        ("free_self_method_cond", "if self.ready() { temp[0] = 1; }"),
+        ("free_self_method_val", "temp[0] = self.ready();"),
+    ] {
+        expect_err(
+            name,
+            &format!(
+                "fn helper() {{ {body} }}\n\
+                 object \"Free Method\" {{\n\
+                     guid: 0x7F95_0020;\n\
+                     #[bhav] fn ready(&self) -> bool {{ true }}\n\
+                     impl Object {{ fn run(&mut self) {{ helper(); }} }}\n\
+                 }}\n"
+            ),
+            "'self' is not available in a free function",
+        );
+    }
+
+    // 2. Aliases (`obj: Object`, `let id = self`, `let id = self.id`, `remove_object(me)`,
+    //    `stack_obj.*` at Sim entry, `refresh()` / `refresh(target: 0|1|me|stack_obj)`) cannot bypass `&self`.
+    let obj_alias_cases = [
+        (
+            "object_param_alias",
+            "fn write(obj: Object) { obj.attr[0] = 9; }\n",
+            "write(self);",
+            "cannot mutate 'self'",
+        ),
+        (
+            "let_id_self",
+            "",
+            "let id = self; id.attr[0] = 9;",
+            "cannot mutate 'self'",
+        ),
+        (
+            "let_id_self_id",
+            "",
+            "let id = self.id; id.attr[0] = 9;",
+            "cannot mutate 'self'",
+        ),
+        (
+            "remove_object_me",
+            "",
+            "remove_object(me);",
+            "cannot call 'remove_object(me)'",
+        ),
+        (
+            "refresh_omitted",
+            "",
+            "refresh();",
+            "cannot call 'refresh()'",
+        ),
+        (
+            "refresh_target_0",
+            "",
+            "refresh(target: 0);",
+            "cannot call 'refresh()'",
+        ),
+        (
+            "refresh_target_me",
+            "",
+            "refresh(target: me);",
+            "cannot refresh 'self'",
+        ),
+        (
+            "set_headline_me",
+            "",
+            "set_headline(kind: 1);",
+            "cannot call 'set_headline()'",
+        ),
+        ("implicit_prim_burn", "", "burn();", "cannot call 'burn()'"),
+        (
+            "implicit_prim_snap",
+            "",
+            "snap(slot: 0);",
+            "cannot call 'snap()'",
+        ),
+        ("implicit_prim_drop", "", "drop();", "cannot call 'drop()'"),
+    ];
+    for (name, extra, body, needle) in obj_alias_cases {
+        let make = |recv: &str| {
+            format!(
+                "{extra}\
+                 object \"Alias Obj\" {{\n\
+                     guid: 0x7F95_0021;\n\
+                     state n: i16 = 0;\n\
+                     #[bhav] fn check({recv}) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(&format!("ro_{name}"), &make("&self"), needle);
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // Sim-context `stack_obj` at entry aliases `self` until moved along all paths.
+    let sim_alias_cases = [
+        (
+            "sim_stack_attr",
+            "stack_obj.attr[0] = 9;",
+            "cannot mutate 'self'",
+        ),
+        (
+            "sim_stack_remove",
+            "stack_obj.remove();",
+            "cannot call 'remove(stack_obj)'",
+        ),
+        (
+            "sim_refresh_stack",
+            "refresh(target: stack_obj);",
+            "cannot refresh 'self'",
+        ),
+        (
+            "sim_refresh_1",
+            "refresh(target: 1);",
+            "cannot call 'refresh()'",
+        ),
+        (
+            "sim_set_headline_stack",
+            "set_headline(kind: 1, stack_obj: true);",
+            "cannot call 'set_headline()'",
+        ),
+        ("sim_snap", "snap(slot: 0);", "cannot call 'snap()'"),
+        ("sim_grab", "grab();", "cannot call 'grab()'"),
+        ("sim_drop_onto", "drop_onto();", "cannot call 'drop_onto()'"),
+        (
+            "sim_stack_call_mut",
+            "stack_obj.mut_sim(sim);",
+            "cannot call '&mut self' method 'mut_sim'",
+        ),
+        (
+            "sim_branch_only_moves_one_arm",
+            "if temp[0] == 1 { stack_obj = other; } stack_obj.attr[0] = 9;",
+            "cannot mutate 'self'",
+        ),
+        (
+            "sim_match_only_moves_one_arm",
+            "match temp[0] { 1 => { stack_obj = other; } _ => {} } stack_obj.attr[0] = 9;",
+            "cannot mutate 'self'",
+        ),
+    ];
+    for (name, body, needle) in sim_alias_cases {
+        let make = |recv: &str| {
+            format!(
+                "object \"Alias Sim\" {{\n\
+                     guid: 0x7F95_0022;\n\
+                     state n: i16 = 0;\n\
+                     #[bhav] fn mut_sim(&mut self, sim: Sim) {{ self.n += 1; }}\n\
+                     #[bhav] fn check({recv}, sim: Sim, other: ObjectId) {{ {body} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(&format!("ro_{name}"), &make("&self"), needle);
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+    // After moving `stack_obj = other;` unconditionally, mutating `stack_obj` is allowed under `&self`!
+    compile_ok(
+        "sim_ro_after_move_ok",
+        r#"object "Alias Sim Moved" {
+    guid: 0x7F95_0023;
+    #[bhav] fn mut_sim(&mut self, sim: Sim) { self.attr[0] = 1; }
+    #[bhav] fn check(&self, sim: Sim, other: ObjectId) {
+        stack_obj = other;
+        stack_obj.attr[0] = 9;
+        stack_obj.remove();
+        stack_obj.mut_sim(sim);
+    }
+}
+"#,
+    );
+
+    // 3. Receiverless associated helper preserves caller's `&self` restriction (including raw,
+    //    free_raw, and defer).
+    let assoc_relay_cases = [
+        (
+            "assoc_raw",
+            "fn relay() { raw { my.attr[0] := 9; } }",
+            "relay();",
+            "cannot use 'raw { ... }'",
+        ),
+        (
+            "assoc_free_raw",
+            "fn relay() { free_raw(); }",
+            "relay();",
+            "cannot use 'raw { ... }'",
+        ),
+        (
+            "assoc_defer_me",
+            "fn relay() { defer { me.attr[0] = 9; } temp[0] = 1; }",
+            "relay();",
+            "cannot mutate 'self'",
+        ),
+    ];
+    for (name, helper, call, needle) in assoc_relay_cases {
+        let make = |recv: &str| {
+            format!(
+                "fn free_raw() {{ raw {{ my.attr[0] := 9; }} }}\n\
+                 object \"Assoc Relay\" {{\n\
+                     guid: 0x7F95_0024;\n\
+                     {helper}\n\
+                     #[bhav] fn check({recv}) {{ {call} }}\n\
+                 }}\n"
+            )
+        };
+        expect_err(&format!("ro_{name}"), &make("&self"), needle);
+        compile_ok(&format!("mut_{name}"), &make("&mut self"));
+    }
+
+    // 4. `context = inherit` propagates `me` mutations to ObjectSelf `&self` callers and
+    //    `stack_obj` / `&mut self` Sim calls to SimOnObject `&self` callers, AND lifter
+    //    infers `&mut self` for both callers.
+    expect_err(
+        "inherit_mut_me_from_ro_obj",
+        r#"object "Inherit Obj" {
+    guid: 0x7F95_0025;
+    #[bhav(context = inherit)] fn shared() { me.attr[0] = 1; }
+    #[bhav] fn check(&self) { shared(); }
+}
+"#,
+        "mutates 'me'",
+    );
+    expect_err(
+        "inherit_mut_stack_from_ro_sim",
+        r#"object "Inherit Sim" {
+    guid: 0x7F95_0026;
+    #[bhav(context = inherit)] fn shared() { stack_obj.attr[0] = 1; }
+    #[bhav] fn check(&self, sim: Sim) { shared(); }
+}
+"#,
+        "mutates 'stack_obj'",
+    );
+    expect_err(
+        "inherit_calls_mut_sim_from_ro_sim",
+        r#"object "Inherit Sim Call" {
+    guid: 0x7F95_0027;
+    #[bhav] fn mut_sim(&mut self, sim: Sim) { self.attr[0] = 1; }
+    #[bhav(context = inherit)] fn shared() { mut_sim(me); }
+    #[bhav] fn check(&self, sim: Sim) { shared(); }
+}
+"#,
+        "mutates 'stack_obj'",
+    );
+    // Lifter infers `&mut self` for both ObjectSelf and SimOnObject callers of a mutating
+    // `context = inherit` tree, and compiles cleanly!
+    let inherit_lift_src = r#"object "Inherit Lift" {
+    guid: 0x7F95_0028;
+    impl Object {
+        fn run(&mut self) {
+            self.obj_caller()?;
+        }
+    }
+    #[bhav(id = 4300, context = inherit)] fn shared() {
+        me.attr[0] = 1;
+        stack_obj.attr[0] = 2;
+    }
+    #[bhav(id = 4301)] fn obj_caller(&mut self) { shared()?; }
+    #[bhav(id = 4302)] fn sim_caller(&mut self, sim: Sim) { temp[0] = sim.age; shared()?; }
+    interaction "Use" {
+        run(&mut self, sim) {
+            temp[0] = sim.age;
+            self.sim_caller(sim)?;
+        }
+    }
+}
+"#;
+    let compiled = compile_ok("inherit_lift.antics", inherit_lift_src);
+    let iff = Iff::parse(compiled.iff_bytes).expect("parse inherit iff");
+    let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report.source.contains("context = inherit"),
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn obj_caller(&mut self)"),
+        "{}",
+        report.source
+    );
+    assert!(
+        report.source.contains("fn sim_caller(&mut self, sim: Sim)"),
+        "{}",
+        report.source
+    );
+
+    // 5. Full 5-hook `impl Object` (`init`/`run`/`load`/`reset`/`cleanup`) lifts all 5 hooks into
+    //    `impl Object` and supports `self.load()`/`self.reset()`/`self.cleanup()`.
+    let five_hooks = r#"object "Five Hooks" {
+    guid: 0x7F95_0029;
+    state count: i16 = 0;
+
+    impl Object {
+        #[id(4096)]
+        fn init(&mut self) {
+            self.count = 1;
+        }
+
+        #[id(4097)]
+        fn run(&mut self) {
+            loop {
+                sleep(5);
+            }
+        }
+
+        #[id(4100)]
+        fn load(&mut self) {
+            self.count = 2;
+        }
+
+        #[id(4101)]
+        fn reset(&mut self) {
+            self.count = 3;
+        }
+
+        #[id(4102)]
+        fn cleanup(&mut self) {
+            self.count = 4;
+        }
+    }
+
+    #[bhav(id = 4300)]
+    fn call_all(&mut self) {
+        self.load()?;
+        self.reset()?;
+        self.cleanup()?;
+    }
+}
+"#;
+    let compiled = compile_ok("five_hooks.antics", five_hooks);
+    let iff = Iff::parse(compiled.iff_bytes).expect("parse five_hooks iff");
+    let report = decompile_iff_to_v2_report(&iff, &DecompileV2Options::default()).expect("lift");
+    assert!(report.compiled, "{}", report.source);
+    assert!(
+        report
+            .trees
+            .iter()
+            .all(|t| matches!(t.check, TreeCheck::Identical | TreeCheck::Equivalent)),
+        "{:?}\n{}",
+        report.trees,
+        report.source
+    );
+    for hook in [
+        "fn init(&mut self)",
+        "fn run(&self)",
+        "fn load(&mut self)",
+        "fn reset(&mut self)",
+        "fn cleanup(&mut self)",
+    ] {
+        assert!(
+            report.source.contains(hook),
+            "missing `{hook}` in:\n{}",
+            report.source
+        );
+    }
+
+    // 6. Declaration collisions against built-in `self.*` methods and declared `impl Object` hooks.
+    expect_err(
+        "collide_builtin_refresh",
+        r#"object "Collide Refresh" {
+    guid: 0x7F95_002A;
+    #[bhav] fn refresh(&mut self) {}
+}
+"#,
+        "collides with built-in 'self.refresh()' method",
+    );
+    expect_err(
+        "collide_helper_init",
+        r#"object "Collide Helper Init" {
+    guid: 0x7F95_002B;
+    impl Object { fn init(&self) {} }
+    fn init(&self) {}
+}
+"#,
+        "collides with lifecycle hook 'impl Object { fn init(...) }'",
+    );
+
+    // 7. Unused receiverless helper accessing `self` is rejected at declaration time
+    //    (in object, template, and free module scope).
+    expect_err(
+        "unused_obj_helper_self",
+        r#"object "Unused Obj" {
+    guid: 0x7F95_002C;
+    fn unused() -> i16 { self.attr[0] }
+}
+"#,
+        "method 'unused' accesses 'self' without a receiver",
+    );
+    expect_err(
+        "unused_tpl_helper_self",
+        r#"template Base {
+    fn unused() -> i16 { self.attr[0] }
+}
+object "Unused Tpl" from Base {
+    guid: 0x7F95_002D;
+}
+"#,
+        "method 'unused' accesses 'self' without a receiver",
+    );
+    expect_err(
+        "unused_free_helper_self",
+        r#"fn unused() -> i16 { self.attr[0] }
+object "Unused Free" {
+    guid: 0x7F95_002E;
+}
+"#,
+        "'self' is not available in a free function",
+    );
+
+    // 8. `unused_decl` credits positional `self.attr[1]` on a derived object inheriting 1 unslotted state.
+    let inherited_pos = r#"template Base {
+    state a: i16 = 0;
+}
+object "Derived Pos" from Base {
+    guid: 0x7F95_002F;
+    state b: i16 = 0;
+
+    #[bhav] fn read(&self) {
+        temp[0] = self.attr[1];
+    }
+}
+"#;
+    let diags = lint_v2_source(inherited_pos, "derived_pos.antics").expect("lint derived_pos");
+    assert!(
+        !diags
+            .iter()
+            .any(|d| d.rule == "unused_decl" && d.message.contains("`b`")),
+        "derived state `b` at slot 1 must receive credit from self.attr[1]: {diags:#?}"
+    );
+
+    // 9. Stale `"init/main"` diagnostic wording is updated.
+    expect_err(
+        "sim_in_run_msg",
+        r#"object "Run Msg" {
+    guid: 0x7F95_0030;
+    impl Object {
+        fn run(&self) {
+            temp[0] = sim.age;
+        }
+    }
+}
+"#,
+        "in an object lifecycle hook ('impl Object')",
     );
 }

@@ -2945,7 +2945,7 @@ impl Parser {
         if !self.eat(&TokenKind::LParen) {
             return Err(Error::at(
                 self.span(),
-                "'guard' requires an explicit '&self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&self) => ...')",
+                "'guard' requires an explicit '&self' or '&mut self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&self) => ...')",
             ));
         }
         let recv_span = self.span();
@@ -2954,7 +2954,7 @@ impl Parser {
             None => {
                 return Err(Error::at(
                     recv_span,
-                    "'guard' requires an explicit '&self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&mut self, sim) ...')",
+                    "'guard' requires an explicit '&self' or '&mut self' receiver: write 'guard(&self, sim) => ...' (or 'guard(&mut self, sim) ...')",
                 ));
             }
         };

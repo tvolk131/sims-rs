@@ -61,6 +61,7 @@ use self::env::*;
 use self::matching::*;
 use self::object::*;
 use self::prim_table::*;
+pub(crate) use self::prim_table::{PrimSelfEffect, prim_self_effect};
 use self::raw::*;
 use self::schema::*;
 use self::scope::air_label_prefix;
@@ -112,6 +113,18 @@ pub fn lower_resolved_module(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2
 }
 
 fn lower_resolved_module_on_stack(resolved: &ResolvedModule) -> Result<Vec<ExpandedV2Object>> {
+    for scope in resolved.module_scopes.values() {
+        for (_, fn_decl) in scope.functions.values() {
+            validate_helper_self_usage(fn_decl, false)?;
+        }
+        for (_, tpl) in scope.templates.values() {
+            for m in &tpl.members {
+                if let ObjectMember::Fn(fn_decl) = m {
+                    validate_helper_self_usage(fn_decl, true)?;
+                }
+            }
+        }
+    }
     if resolved.objects.is_empty() {
         return Err(Error::new(format!(
             "module '{}' declares no 'object' items",
@@ -261,11 +274,24 @@ struct InheritCallFacts {
     /// caller is one), whether an object may be the caller's runner, the callee, whether the
     /// callee is an inherit tree, and the call's span.
     edges: Vec<(Option<String>, bool, String, bool, Span)>,
+    /// Inherit trees that directly mutate frame `me` (or contain `raw`).
+    mutates_me: BTreeSet<String>,
+    /// Inherit trees that directly mutate `stack_obj`, contain `raw`, or call a `&mut self` Sim tree.
+    mutates_stack_obj: BTreeSet<String>,
+    /// Call edges `(caller_display, callee_display)` between `context = inherit` trees.
+    inherit_edges: Vec<(String, String)>,
+    /// Calls from an `&self` object-self method/hook to a `context = inherit` tree:
+    /// `(caller_label, callee_display, span)`.
+    ro_object_calls: Vec<(String, String, Span)>,
+    /// Calls from an `&self` Sim-on-object method/handler (while `stack_obj` may still be `self`)
+    /// to a `context = inherit` tree: `(caller_label, callee_display, span)`.
+    ro_sim_calls: Vec<(String, String, Span)>,
 }
 
 /// Refuses a call from an object's own tree or a functional to an inherit tree that runs a Sim
 /// tree on its runner (directly, or through other inherit and Sim trees), or to a Sim tree that
-/// reaches one.
+/// reaches one; and refuses calls from `&self` methods to inherit trees that mutate `me` (in
+/// object-self context) or `stack_obj` (in Sim-on-object context).
 fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
     let mut sim_only: BTreeMap<&str, Span> = facts
         .calls_sim
@@ -303,6 +329,46 @@ fn check_inherit_calls(facts: &InheritCallFacts) -> Result<()> {
                          runner, so a functional (which an object can run) cannot call it"
                     )
                 },
+            ));
+        }
+    }
+    // Fixed-point propagate `mutates_me` and `mutates_stack_obj` across inherit -> inherit calls.
+    let mut mutates_me: BTreeSet<&str> = facts.mutates_me.iter().map(String::as_str).collect();
+    let mut mutates_stack_obj: BTreeSet<&str> =
+        facts.mutates_stack_obj.iter().map(String::as_str).collect();
+    loop {
+        let mut grew = false;
+        for (caller, callee) in &facts.inherit_edges {
+            if mutates_me.contains(callee.as_str()) && mutates_me.insert(caller.as_str()) {
+                grew = true;
+            }
+            if mutates_stack_obj.contains(callee.as_str())
+                && mutates_stack_obj.insert(caller.as_str())
+            {
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for (caller_label, callee, span) in &facts.ro_object_calls {
+        if mutates_me.contains(callee.as_str()) {
+            return Err(Error::at(
+                *span,
+                format!(
+                    "cannot call 'context = inherit' {callee} (which mutates 'me') in '&self' {caller_label}: change the receiver to '&mut self'"
+                ),
+            ));
+        }
+    }
+    for (caller_label, callee, span) in &facts.ro_sim_calls {
+        if mutates_stack_obj.contains(callee.as_str()) {
+            return Err(Error::at(
+                *span,
+                format!(
+                    "cannot call 'context = inherit' {callee} (which mutates 'stack_obj') in '&self' {caller_label}: change the receiver to '&mut self'"
+                ),
             ));
         }
     }
@@ -740,6 +806,7 @@ enum CleanupAction {
         owner_module: String,
         in_object_scope: bool,
         self_receiver: SelfReceiver,
+        readonly_self_context: bool,
         current_fn_label: String,
         body: Vec<V2Stmt>,
         saved_bindings: Vec<BTreeMap<String, Binding>>,
@@ -942,8 +1009,20 @@ struct TreeLowerer<'a> {
     in_object_scope: bool,
     /// Active receiver on the enclosing hook / handler / method / `#[bhav] fn`.
     self_receiver: SelfReceiver,
+    /// `true` when an enclosing `&self` tree/hook/handler/method forbids mutating `self` (stays
+    /// `true` even while inlining receiverless associated helpers or free functions).
+    readonly_self_context: bool,
     /// Human-readable name of the active method / hook / handler for receiver diagnostics.
     current_fn_label: String,
+    /// `true` while `stack_obj` may still hold the entry `self` object (initially `true` in
+    /// `SimOnObject` and `context = inherit` trees; cleared when `stack_obj` is unconditionally
+    /// overwritten with a non-self value, and OR-merged across branches).
+    stack_obj_may_be_self: bool,
+    /// `.air` names of locals / `ForeignObject` bindings that may alias `self`.
+    self_alias_locals: BTreeSet<String>,
+    /// Set during `context = inherit` lowering when the tree mutates frame `me` or `stack_obj`.
+    inherit_mutates_me: bool,
+    inherit_mutates_stack_obj: bool,
     has_self_obj_local: bool,
     /// This tree explicitly uses the frame's stack object as a persistent cursor. Temporary
     /// moves must restore its pre-operation value, which may differ from the entry object.
