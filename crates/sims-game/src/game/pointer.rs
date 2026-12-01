@@ -1353,6 +1353,10 @@ impl Game {
     /// The person or object the pointer at `point` is on in the frame
     /// last drawn, by the original's pointer pick ([`pick::at`]).
     pub fn under(&self, point: [i32; 2]) -> Option<u16> {
+        // A window of the lot view hides the lot under it.
+        if self.lot_window_covers(point) {
+            return None;
+        }
         let world = self.lot.world();
         pick::at(
             &self.lot,

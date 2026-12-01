@@ -1916,7 +1916,8 @@ impl App {
             || panning
             || game.spin_due()
             || game.blink_due()
-            || game.moving_due();
+            || game.moving_due()
+            || game.pip_due();
         let sound_rc = Rc::clone(&self.sound);
         self.sound_feed
             .update(game, |input| sound_rc.borrow().send(input));
@@ -1941,8 +1942,10 @@ impl App {
             game.take_auto_snapshots();
         }
         if let Session::Shell(shell) = &mut self.session {
-            redraw |= shell.pump_coop_restage();
+            // The snapshots go to the album of the lot that took them,
+            // before a restage or a trip replaces it.
             redraw |= shell.pump_auto_snapshots();
+            redraw |= shell.pump_coop_restage();
             redraw |= shell.poll_background_saves();
             // A trip a script asked for leaves the lot between ticks.
             redraw |= shell.pump_trip_request();

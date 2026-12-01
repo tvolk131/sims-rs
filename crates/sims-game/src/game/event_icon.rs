@@ -97,12 +97,14 @@ impl Game {
     ///   the original runs those modally (`DoModal`, 0x4f6b95), so the
     ///   icon gets nothing while one is up.
     pub fn event_icon_takes(&self, point: [i32; 2]) -> bool {
-        self.hud.menu.is_none()
-            && !self.modal_reader_open()
-            && self
-                .event_icon
-                .drawn
-                .is_some_and(|rect| rect.contains(point[0], point[1]))
+        self.hud.menu.is_none() && !self.modal_reader_open() && self.event_icon_covers(point)
+    }
+
+    /// Whether the icon the last frame drew covers `point`.
+    pub(super) fn event_icon_covers(&self, point: [i32; 2]) -> bool {
+        self.event_icon
+            .drawn
+            .is_some_and(|rect| rect.contains(point[0], point[1]))
     }
 
     /// Forgets where the icon was drawn, when the lot it was drawn over is

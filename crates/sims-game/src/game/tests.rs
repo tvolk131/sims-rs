@@ -6345,7 +6345,7 @@ fn auto_snapshot_takes_the_effects_snapshot_only_when_it_is_on() {
             assert!(taken.is_empty());
         }
     }
-    // Auto-Center off drops it (0x4d3874).
+    // Auto-Center off drops it (0x4d3859..0x4d3885).
     game.hud.controls.options.play.auto_centering = false;
     game.special_effect(&snap(true));
     assert!(!played(&mut game, SNAPSHOT_SOUND));
@@ -6373,4 +6373,97 @@ fn auto_snapshot_takes_the_effects_snapshot_only_when_it_is_on() {
         assert!(game.take_auto_snapshots().is_empty());
         game.close_pip(person);
     }
+}
+
+#[test]
+fn the_picture_in_picture_window_goes_by_what_is_on_the_screen() {
+    let (mut game, person, before) = special_effect_lot();
+    let other = game
+        .lot
+        .world()
+        .objects
+        .iter()
+        .find(|&(&id, o)| {
+            id != person
+                && o.person.is_none()
+                && (1..63).contains(&(o.position[0] >> 4))
+                && (1..63).contains(&(o.position[1] >> 4))
+        })
+        .map(|(&id, _)| id)
+        .expect("another object");
+
+    // A caption too long for the smallest window is clipped to it: the
+    // lot outside is untouched, and comes back whole when it closes.
+    let long = "made up words ".repeat(40);
+    game.special_effect(&sims_vm::SpecialEffect {
+        size: 0,
+        caption: Some(long),
+        ..special_effect(person)
+    });
+    game.render();
+    let (window, _) = game.pip_window().expect("shown");
+    assert_eq!(window, sims_ui::frame::Rect::new(695, 395, 100, 100));
+    let changed = (0..before.len())
+        .filter(|&i| game.canvas.color[i] != before[i])
+        .map(|i| [(i % 800) as i32, (i / 800) as i32])
+        .find(|&[x, y]| !window.contains(x, y));
+    assert_eq!(changed, None);
+    // The lot under it is not under the pointer.
+    assert_eq!(game.under([745, 445]), None);
+    game.close_pip(person);
+    game.render();
+    assert_eq!(game.canvas.color, before);
+
+    // The timer wakes the loop and asks for the frame that takes it down;
+    // a show after it ran out is taken though no frame was drawn since.
+    game.special_effect(&sims_vm::SpecialEffect {
+        duration_ms: 1000,
+        ..special_effect(person)
+    });
+    game.render();
+    assert_eq!(game.pip_remaining_us(), Some(1_000_000));
+    assert!(!game.pip_due());
+    game.clock_us += 1_000_000;
+    assert_eq!(game.pip_remaining_us(), Some(0));
+    assert!(game.pip_due());
+    game.special_effect(&special_effect(other));
+    assert_eq!(game.pip_window().map(|(_, t)| t), Some(other));
+    game.render();
+    assert!(!game.pip_due());
+    assert_eq!(game.pip_remaining_us(), None);
+
+    // A press on a window replaced since the frame was drawn is
+    // swallowed: it neither closes nor centres on the replacement.
+    game.special_effect(&special_effect(person));
+    assert_eq!(game.pip_window().map(|(_, t)| t), Some(person));
+    let origin = game.view.camera.origin;
+    game.press([700, 400]);
+    assert_eq!(game.pip_window().map(|(_, t)| t), Some(person));
+    assert_eq!(game.view.camera.origin, origin);
+    assert!(!game.camera_panning());
+    game.close_pip(person);
+    game.render();
+
+    // A negative duration sets the timer as unsigned milliseconds
+    // (0x5daf06): all but never.
+    game.special_effect(&sims_vm::SpecialEffect {
+        duration_ms: -2000,
+        ..special_effect(person)
+    });
+    game.render();
+    assert_eq!(
+        game.pip_remaining_us(),
+        Some(u64::from((-2000i32) as u32) * 1000)
+    );
+    game.close_pip(person);
+
+    // A centred snapshot not yet drawn is taken when the album asks, so a
+    // lot replaced before the next frame keeps it.
+    game.special_effect(&sims_vm::SpecialEffect {
+        centre: true,
+        snapshot: true,
+        ..special_effect(person)
+    });
+    assert_eq!(game.take_auto_snapshots().len(), 1);
+    assert!(game.take_auto_snapshots().is_empty());
 }

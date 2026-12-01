@@ -447,6 +447,21 @@ impl People {
         self.note(drawn.problems);
     }
 
+    /// Like [`People::draw_in_viewport`], for a second view of the lot
+    /// ([`sims_people::People::draw_on_lot_in_second_viewport`]).
+    pub(crate) fn draw_in_second_viewport(
+        &mut self,
+        world: &World,
+        camera: &Camera,
+        viewport: (u32, u32),
+        canvas: &mut Canvas,
+    ) {
+        let drawn = self
+            .people
+            .draw_on_lot_in_second_viewport(world, camera, viewport, canvas);
+        self.note(drawn.problems);
+    }
+
     /// Like [`People::draw_in_viewport`], additionally recording the tight
     /// screen bounding rectangles `[x0, y0, x1, y1)` of every pixel written
     /// for each drawn person and plumb bob into `written_rects`.

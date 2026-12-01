@@ -44,8 +44,9 @@ const SNAPSHOT_SIZE: [i32; 2] = [200, 150];
 pub(super) struct Effects {
     /// The picture-in-picture window, while it is shown.
     pip: Option<Pip>,
-    /// Where the last frame drew the window; presses go by it.
-    drawn: Option<Rect>,
+    /// Where the last frame drew the window, and the target it showed:
+    /// presses and the pointer go by what is on the screen.
+    drawn: Option<(Rect, u16)>,
     /// The centred snapshot asked for and not yet taken (0x4b15d6 sets
     /// `[view+0x4dc]`; the lot view's next draw takes it).
     centre_snapshot: Option<CentreSnapshot>,
@@ -205,7 +206,11 @@ impl Game {
         let Some(asked) = self.effects.centre_snapshot.take() else {
             return;
         };
+        // The view as the request left it: a follow does not move it
+        // away before the picture is taken.
+        let followed = self.followed.take();
         self.draw_frame(true);
+        self.followed = followed;
         let origin = self.view.camera.origin;
         let (vw, vh) = self.house_viewport_size();
         let [vw, vh] = [
@@ -259,13 +264,20 @@ impl Game {
     }
 
     /// The snapshots Special Effects took since the last call, oldest
-    /// first, for the household's Family Album.
+    /// first, for the household's Family Album. A centred snapshot still
+    /// waiting for the next draw is taken first, so that a trip or a
+    /// restage that replaces the lot before then does not lose it.
     pub fn take_auto_snapshots(&mut self) -> Vec<AutoSnapshot> {
+        if self.centre_snapshot_asked() {
+            self.take_centre_snapshot();
+        }
         std::mem::take(&mut self.effects.snapshots)
     }
 
     /// Shows the window on the effect's target (0x525132).
     fn show_pip(&mut self, effect: &SpecialEffect, snapshot: bool) {
+        // A window whose timer has run out is gone, drawn or not.
+        self.expire_pip();
         // A timed window keeps its target: another is refused, the same
         // one starts again (0x52513b..0x52515c).
         if let Some(pip) = &self.effects.pip
@@ -296,10 +308,13 @@ impl Game {
             return;
         }
         let side = pip::side(effect.size);
-        let timer = u64::try_from(effect.duration_ms)
-            .ok()
-            .filter(|&ms| ms != 0)
-            .map(|ms| (self.clock_us, ms.saturating_mul(1000)));
+        // 0x525366..0x525379: any duration but 0 sets the timer, its
+        // milliseconds taken unsigned (0x5daf06), so a negative one is all
+        // but never.
+        let timer = (effect.duration_ms != 0).then(|| {
+            let ms = u64::from(effect.duration_ms as u32);
+            (self.clock_us, ms * 1000)
+        });
         self.effects.pip = Some(Pip {
             target: effect.target,
             window: pip::place(view, side),
@@ -335,19 +350,35 @@ impl Game {
         pip.caption.as_deref().filter(|_| !pip.snapshot)
     }
 
-    /// Takes the window down when its timer has run out (0x5254fd) or its
-    /// target is gone (0x4d2de7).
+    /// Whether the window is to go: its timer has run out (0x5254fd) or
+    /// its target is gone (0x4d2de7).
+    fn pip_over(&self) -> bool {
+        self.effects.pip.as_ref().is_some_and(|pip| {
+            !self.lot.world().objects.contains_key(&pip.target)
+                || pip
+                    .timer
+                    .is_some_and(|(set, us)| self.clock_us.saturating_sub(set) >= us)
+        })
+    }
+
+    /// Takes the window down when it is to go.
     fn expire_pip(&mut self) {
-        let Some(pip) = &self.effects.pip else {
-            return;
-        };
-        let gone = !self.lot.world().objects.contains_key(&pip.target);
-        let over = pip
-            .timer
-            .is_some_and(|(set, us)| self.clock_us.saturating_sub(set) >= us);
-        if gone || over {
+        if self.pip_over() {
             self.effects.pip = None;
         }
+    }
+
+    /// Whether a frame is due to take the window down, though no tick ran.
+    pub fn pip_due(&self) -> bool {
+        self.pip_over() && self.effects.drawn.is_some()
+    }
+
+    /// How long until the window's timer runs out, while it is drawn with
+    /// one, for the event loop's wake.
+    pub(super) fn pip_remaining_us(&self) -> Option<u64> {
+        self.effects.drawn?;
+        let (set, us) = self.effects.pip.as_ref()?.timer?;
+        Some(set.saturating_add(us).saturating_sub(self.clock_us))
     }
 
     /// Draws the window over the lot view, under the panel and the
@@ -376,20 +407,20 @@ impl Game {
             pip.picture = Some(picture);
         }
         let pip = self.effects.pip.as_ref()?;
-        let picture = pip.picture.as_ref()?;
-        let caption = pip.caption.clone();
-        put(&mut self.canvas, window, picture);
-        let width = self.canvas.width as u32;
-        let height = self.canvas.height as u32;
-        self.canvas.color =
-            match Frame::from_packed(width, height, std::mem::take(&mut self.canvas.color)) {
-                Ok(mut frame) => {
-                    pip::draw_chrome(&mut frame, window, caption.as_deref(), 0, &self.hud.art);
-                    frame.into_packed()
-                }
-                Err(pixels) => pixels,
-            };
-        self.effects.drawn = Some(window);
+        let picture = pip.picture.clone()?;
+        // The chrome is drawn on the window's own surface, so nothing of
+        // it (a caption too long for a small window) falls outside it.
+        let side = u32::try_from(window.width).unwrap_or(0);
+        let local = Rect::new(0, 0, window.width, window.height);
+        let surface = match Frame::from_packed(side, side, picture) {
+            Ok(mut frame) => {
+                pip::draw_chrome(&mut frame, local, pip.caption.as_deref(), 0, &self.hud.art);
+                frame.into_packed()
+            }
+            Err(pixels) => pixels,
+        };
+        put(&mut self.canvas, window, &surface);
+        self.effects.drawn = Some((window, pip.target));
         Some(window)
     }
 
@@ -457,8 +488,19 @@ impl Game {
             options,
             &mut canvas,
         );
-        self.people
-            .draw_in_viewport(world, &camera, viewport, &mut canvas);
+        if self.open_pack_mode {
+            crate::open_pack::draw_open_pack_sims(
+                world,
+                &self.lot_shape,
+                &camera,
+                viewport,
+                &mut canvas,
+                &mut Vec::new(),
+            );
+        } else {
+            self.people
+                .draw_in_second_viewport(world, &camera, viewport, &mut canvas);
+        }
         sims_render::draw_held_with_options(
             world,
             &self.lot_shape,
@@ -474,27 +516,44 @@ impl Game {
     /// its own (0x52547b, 0x525be1). As for the event owner's icon, a pie
     /// menu or a dialog that holds the lot gets the press first.
     pub fn pip_takes(&self, point: [i32; 2]) -> bool {
-        self.hud.menu.is_none()
-            && !self.modal_reader_open()
-            && self
-                .effects
-                .drawn
-                .is_some_and(|rect| rect.contains(point[0], point[1]))
+        self.hud.menu.is_none() && !self.modal_reader_open() && self.pip_covers(point)
+    }
+
+    /// Whether the window the last frame drew covers `point`.
+    pub(super) fn pip_covers(&self, point: [i32; 2]) -> bool {
+        self.effects
+            .drawn
+            .is_some_and(|(rect, _)| rect.contains(point[0], point[1]))
     }
 
     /// A press on the window: its close button takes it down (0x525103 →
     /// 0x525128 → 0x525390); anywhere else ends the camera's follow and
     /// slides the camera to the target before it closes (0x52547b).
+    ///
+    /// The press goes by the window on the screen: when the one it lands
+    /// on has since been replaced or taken down, it is swallowed and acts
+    /// on nothing.
     pub(super) fn pip_press(&mut self, point: [i32; 2]) -> Outcome {
         self.pointer = Some(point);
-        let Some(pip) = self.effects.pip.clone() else {
+        let Some((drawn, target)) = self.effects.drawn else {
             return Outcome::default();
+        };
+        let Some(pip) = self
+            .effects
+            .pip
+            .clone()
+            .filter(|pip| pip.target == target && pip.window == drawn)
+        else {
+            return Outcome::redraw();
         };
         let close = pip::close_rect(pip.window, &self.hud.art);
         if !close.contains(point[0], point[1]) {
             self.set_followed(None);
-            if let Some(position) = centre_position(self.lot.world(), pip.target) {
-                let level = self.lot.world().objects[&pip.target].position[2];
+            let world = self.lot.world();
+            if let Some(position) = centre_position(world, pip.target)
+                && let Some(object) = world.objects.get(&pip.target)
+            {
+                let level = object.position[2];
                 self.centre_position_with_pan([position[0], position[1], level], true);
             }
         }
@@ -507,6 +566,13 @@ impl Game {
     /// starts there.
     pub fn lot_window_takes(&self, point: [i32; 2]) -> bool {
         self.event_icon_takes(point) || self.pip_takes(point)
+    }
+
+    /// Whether a window of the lot view the last frame drew covers
+    /// `point`, so the lot under it is not under the pointer: their mouse
+    /// handlers take moves too (0x4ffefa, 0x525be1).
+    pub(super) fn lot_window_covers(&self, point: [i32; 2]) -> bool {
+        self.event_icon_covers(point) || self.pip_covers(point)
     }
 }
 

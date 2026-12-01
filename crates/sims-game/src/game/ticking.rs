@@ -275,6 +275,10 @@ impl Game {
         {
             consider(us.max(1_000));
         }
+        // The picture-in-picture window goes when its timer runs out.
+        if can_draw && let Some(us) = self.pip_remaining_us() {
+            consider(us.max(1_000));
+        }
         if can_draw {
             if let Some(picker) = &self.destination_picker {
                 if let Some(us) = picker.next_wake_us(self.clock_us, anim_interval_us) {
