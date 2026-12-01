@@ -513,6 +513,11 @@ pub struct Game {
     /// Native paginated Spellbook (kind 12) & Cookbook (kind 15) reference modal.
     book_dialog: ReferenceBookDialog,
     help_dialog: Option<sims_ui::help::HelpDialog>,
+    /// The Budget dialog while it is open (built anew each time, as the
+    /// original's `0x53a757` does), with its art and strings, read once.
+    budget_dialog: Option<sims_ui::budget::BudgetDialog>,
+    budget_art: Option<Art>,
+    budget_strings: Option<sims_ui::budget::Strings>,
     book_art: Option<Art>,
     book_strings: Option<BookStrings>,
     book_snapshot: Option<ReferenceBookSnapshot>,
@@ -915,6 +920,7 @@ fn live_household(world: &sims_sim::World) -> bool {
 }
 
 mod book_dialog;
+mod budget_dialog;
 mod build_mode;
 mod buy_mode;
 mod commands;

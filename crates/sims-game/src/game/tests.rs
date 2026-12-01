@@ -5882,3 +5882,50 @@ fn tier2_partial_restore_parity_for_headlines_and_overhead_money_boxes() {
         "ids parity after natural headline expiry and overhead clear"
     );
 }
+
+#[test]
+fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
+    fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
+        let saved = game.lot.save().expect("save");
+        let mut world = saved.world().clone();
+        f(&mut world);
+        game.lot.restore(saved.with_world(world)).expect("restore");
+    }
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+    let mut game = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("open");
+    game.resize([800, 600]);
+    assert!(game.budget_enabled());
+
+    // 0x53a764: global 32 == 1 (the edit budget) never opens it.
+    patch_world(&mut game, |world| world.globals[32] = 1);
+    assert!(!game.budget_enabled());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    patch_world(&mut game, |world| world.globals[32] = 0);
+
+    // 0x53a771: a lot whose zoning is not residential (0x40745f) never
+    // opens it.
+    patch_world(&mut game, |world| world.globals[10] = 30);
+    assert!(!game.lot.residential());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    patch_world(&mut game, |world| world.globals[10] = 0);
+    assert!(game.budget_enabled());
+    let hash = game.lot.world().hash();
+
+    // Another modal in front keeps it shut; once that closes, it opens,
+    // and a second open while it is up does nothing.
+    game.command(Command::OpenHelp, None);
+    assert!(game.help_dialog().is_some());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(!game.budget_open());
+    assert!(game.dialog_confirm_key(DialogKey::Escape).redraw);
+    assert!(game.help_dialog().is_none());
+    assert!(game.open_budget().redraw);
+    assert!(game.budget_open());
+    assert_eq!(game.open_budget(), Outcome::default());
+    assert!(game.close_budget().redraw);
+    assert_eq!(game.close_budget(), Outcome::default());
+    assert_eq!(game.lot.world().hash(), hash);
+}

@@ -1140,6 +1140,11 @@ impl Hud {
         self.labels.label(1)
     }
 
+    /// The global tuning the house panel and the Budget dialog read.
+    pub fn house_tuning(&self) -> &house::Tuning {
+        &self.house
+    }
+
     /// Install handle owned by the HUD (used for lazy `RoofCatalog` and shop strings).
     pub fn install(&self) -> &Install {
         &self.install

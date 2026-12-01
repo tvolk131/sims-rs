@@ -42,6 +42,11 @@ pub struct Tuning {
     /// object", cut toward zero when read (0x42434a, 0x42436c).
     pub dirty: i32,
     pub broken: i32,
+    /// What the architecture's value is multiplied by in the household's
+    /// net worth (`[0x6e4a88]`, read at 0x4272c5): the same table's
+    /// "architecture value multiplier". The Budget dialog's net worth row
+    /// reads it.
+    pub architecture: F32,
 }
 
 /// The global file's string table with the two curves, and its tuning
@@ -60,6 +65,7 @@ const DIRTY_NAME: &str = "upkeep penalty per dirty object";
 const DIRTY_DEFAULT: f32 = 6.0;
 const BROKEN_NAME: &str = "upkeep penalty per broken object";
 const BROKEN_DEFAULT: f32 = 15.0;
+const ARCHITECTURE_NAME: &str = "architecture value multiplier";
 
 impl Default for Tuning {
     /// No curves, and the yard multiplier's default.
@@ -147,6 +153,10 @@ impl Tuning {
             yard: F32::from_f32(constant(YARD_NAME, YARD_DEFAULT)),
             dirty: whole(constant(DIRTY_NAME, DIRTY_DEFAULT)),
             broken: whole(constant(BROKEN_NAME, BROKEN_DEFAULT)),
+            architecture: F32::from_f32(constant(
+                ARCHITECTURE_NAME,
+                sims_sim::neighborhood_store::DEFAULT_ARCH_VALUE_MULTIPLIER,
+            )),
         }
     }
 }

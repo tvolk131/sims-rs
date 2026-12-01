@@ -250,7 +250,7 @@ impl Game {
         }
         let ticks_active = self.hud.controls.mode == Mode::Live
             && !self.hud.has_ui_dialog()
-            && self.help_dialog().is_none()
+            && !self.modal_reader_open()
             && !self.book_dialog.is_open()
             && !self.phonebook_dialog.is_open()
             && self.destination_picker.is_none()
@@ -468,7 +468,7 @@ impl Game {
         }
         if self.hud.controls.mode != Mode::Live
             || self.hud.has_ui_dialog()
-            || self.help_dialog().is_some()
+            || self.modal_reader_open()
             || self.lot.asking().is_some()
             || self.lot.asking_special_panel().is_some()
             || self.trip_request().is_some()
@@ -565,7 +565,7 @@ impl Game {
     ) -> (u32, bool) {
         let mut ran = 0;
         let mut capped = false;
-        while ran < ticks && self.stopped.is_none() && self.help_dialog().is_none() {
+        while ran < ticks && self.stopped.is_none() && !self.modal_reader_open() {
             // A trip a script asked for is carried out between ticks: the
             // host leaves the lot before the next one.
             if self.trip_request().is_some() {

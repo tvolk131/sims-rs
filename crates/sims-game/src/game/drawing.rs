@@ -680,8 +680,9 @@ impl Game {
             );
             self.hud.ensure_build_swatches(&mut self.assets);
         }
-        // 0x53ab01..0x53ab2e: the Help Topics dialog holds the view.
-        self.hud.controls.modal_pause = self.help_dialog().is_some();
+        // 0x53ab01..0x53ab2e: the Help Topics dialog holds the view, and
+        // the Budget dialog holds the pause button (0x53a857, 0x4d3d98(1)).
+        self.hud.controls.modal_pause = self.modal_reader_open();
         let external_modal = self.external_modal_active();
         self.hud.set_external_modal(external_modal);
         self.hud.draw_for_lot_at_with_selection(
@@ -707,6 +708,7 @@ impl Game {
         self.draw_destination_picker();
         self.draw_coop_hud_and_lobby();
         self.draw_help_dialog();
+        self.draw_budget_dialog();
         // The help balloon closed by the selection's going.
         let sounds = self.hud.take_sounds();
         self.keep_sounds(sounds);
@@ -731,7 +733,7 @@ impl Game {
             && self.hud.menu.is_none()
             && self.hud.dialog().is_none()
             && !self.hud.has_ui_dialog()
-            && self.help_dialog().is_none()
+            && !self.modal_reader_open()
             && self.lot.asking().is_none()
             && self.lot.asking_special_panel().is_none()
             && !self.hud.camera_strip_open()
@@ -792,7 +794,7 @@ impl Game {
             && self.hud.menu.is_none()
             && self.hud.dialog().is_none()
             && !self.hud.has_ui_dialog()
-            && self.help_dialog().is_none()
+            && !self.modal_reader_open()
             && self.lot.asking().is_none()
             && self.lot.asking_special_panel().is_none()
             && !self.hud.camera_strip_open()

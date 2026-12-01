@@ -276,6 +276,10 @@ pub enum Command {
     /// Open the Help System dialog from the cluster's `?` button
     /// (`0x53aaad -> 0x50e8d3`, presentation only).
     OpenHelp,
+    /// Open the Budget dialog from the control panel's funds box
+    /// (`0x53a757 -> 0x501f9f`, presentation only). The host opens it only
+    /// on a residential lot outside the edit budget (global 32 = 0).
+    OpenBudget,
     /// Open Buy Mode top-level category `0..8` (`0x50633e`, presentation only).
     BuyCategory(usize),
     /// Select Buy Mode subcategory `0..8` (`0x50633e`, presentation only).
@@ -360,5 +364,6 @@ mod tests {
         assert!(!Command::RelationsPage(1).changes_simulation());
         assert!(!Command::Help(crate::balloon::Help::Sign(2)).changes_simulation());
         assert!(!Command::OpenHelp.changes_simulation());
+        assert!(!Command::OpenBudget.changes_simulation());
     }
 }

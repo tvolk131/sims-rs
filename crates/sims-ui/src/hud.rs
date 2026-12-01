@@ -593,6 +593,7 @@ impl Controls {
             | Command::TogglePause
             | Command::Camera(_)
             | Command::OpenHelp
+            | Command::OpenBudget
             | Command::CancelAction { .. } => {
                 self.help = None;
                 self.options.help = None;
@@ -1251,6 +1252,15 @@ pub fn layout_with_options_lot(
             },
             command: None,
         });
+        // The box is a button (`+0x19c`, font `0x5e418b`) whose click asks
+        // the panel for the Budget dialog (command 1, `0x53a757`). Its
+        // window is `$9,999,999` wide by the font's line, ending at x = 178
+        // (`0x53903e..0x53908f`); [`fit`] measures it.
+        items.push(Item {
+            rect: at(70, 158, 108, 16),
+            kind: Kind::Area,
+            command: Some(Command::OpenBudget),
+        });
         // Family friends count ([esi + 0x1d0], 0x539219..0x539346, 0x4cfcdb):
         // font [0x6f2aec] (10 pt), right-aligned immediately left of the
         // `$9,999,999`-wide money box ending at x = 178, y = 158.
@@ -1517,6 +1527,18 @@ impl JobHelpPress {
 pub fn fit(items: &mut [Item], art: &Art, texts: &Texts, faces: &Faces) {
     for item in items {
         match &item.kind {
+            Kind::Area if item.command == Some(Command::OpenBudget) => {
+                if let Some(font) = art.font(10) {
+                    let width = font.box_width(FUNDS_BOX_TEXT);
+                    let right = item.rect.x.saturating_add(item.rect.width);
+                    item.rect = Rect::new(
+                        right.saturating_sub(width),
+                        item.rect.y,
+                        width,
+                        font.line_height,
+                    );
+                }
+            }
             Kind::Sign { sign, panel } => {
                 if let Some(font) = art.font(ZODIAC_FONT) {
                     let name = ZODIAC_NAMES[usize::from((*sign).clamp(1, 12) - 1)];
@@ -2181,11 +2203,14 @@ fn draw_zodiac(frame: &mut Frame, art: &Art, panel: Rect, sign: u8) {
     );
 }
 
+/// What the funds box is sized by (`0x6cd39c`, measured at 0x539062).
+const FUNDS_BOX_TEXT: &str = "$9,999,999";
+
 /// Where the original's text box (0x5e3f3c..0x5e3f78) draws its line in
 /// a box `height` high from `top`: centred by the box the font gives an
 /// "A" ([`Font::char_box`]), not by the line, the odd pixel truncated
 /// toward zero.
-fn text_box_y(font: &Font, top: i32, height: i32) -> i32 {
+pub(crate) fn text_box_y(font: &Font, top: i32, height: i32) -> i32 {
     let [a_top, a_bottom] = font.char_box('A').unwrap_or([0, font.line_height]);
     top.saturating_add((height - (a_bottom - a_top)) / 2 - a_top)
 }
@@ -6820,6 +6845,67 @@ mod tests {
         assert_eq!(frame.pixel(118, 158), Some(GREEN));
         assert_eq!(frame.pixel(127, 158), Some(GREEN));
         assert_eq!(frame.pixel(128, 158), Some([0; 3]));
+    }
+
+    #[test]
+    fn the_funds_box_opens_the_budget_over_its_measured_window_only() {
+        // 0x53903e..0x53908f: the box is `$9,999,999` wide by the 10-point
+        // line, its right edge at 178, y = 158; a press there asks for
+        // the Budget dialog (0x53a757).
+        let mut glyphs = Vec::new();
+        for (i, ch) in b"0123456789$,".iter().enumerate() {
+            glyphs.push(sims_formats::ffn::Glyph {
+                code: u16::from(*ch),
+                width: 5,
+                height: 2,
+                atlas_x: (i as u16) * 5,
+                atlas_y: 0,
+                first_bearing: 0,
+                bearing_x: 0,
+                bearing_y: 0,
+            });
+        }
+        let digit_font = Font::new(sims_formats::ffn::Font {
+            flags: 9,
+            glyphs,
+            width: 60,
+            height: 2,
+            coverage: vec![15; 120],
+        });
+        let mut art = Art::default();
+        let width = digit_font.box_width("$9,999,999");
+        let line = digit_font.line_height;
+        art.insert_font(10, digit_font);
+        let s = snapshot();
+        assert!(s.show_money);
+        let mut items = layout([800, 600], &s, &Controls::default());
+        fit(&mut items, &art, &Texts::default(), &Faces::default());
+        let cy = 600 - CLUSTER[1];
+        let hotspot = items
+            .iter()
+            .find(|i| i.command == Some(Command::OpenBudget))
+            .expect("the funds box");
+        assert_eq!(hotspot.kind, Kind::Area);
+        assert_eq!(hotspot.rect, Rect::new(178 - width, cy + 158, width, line));
+        assert_eq!(
+            press(&items, [178 - width, cy + 158]),
+            Some(Command::OpenBudget)
+        );
+        assert_eq!(
+            press(&items, [177, cy + 158 + line - 1]),
+            Some(Command::OpenBudget)
+        );
+        assert_ne!(
+            press(&items, [178 - width - 1, cy + 158]),
+            Some(Command::OpenBudget)
+        );
+        assert_ne!(press(&items, [178, cy + 158]), Some(Command::OpenBudget));
+        // Under the edit budget (global 32 = 1) the box is hidden, and so
+        // is its button.
+        let mut edit = snapshot();
+        edit.show_money = false;
+        let items = layout([800, 600], &edit, &Controls::default());
+        assert!(items.iter().all(|i| i.command != Some(Command::OpenBudget)));
     }
 
     #[test]
