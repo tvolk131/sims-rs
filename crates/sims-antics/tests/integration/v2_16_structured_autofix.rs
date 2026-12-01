@@ -668,22 +668,41 @@ fn cli_lint_fix_and_dry_run_work_end_to_end() {
     );
     std::fs::write(&file, &original).unwrap();
 
-    // 1. --fix --dry-run reports planned changes without modifying disk.
+    // 1. --fix --dry-run reports planned changes, exits 1 (like fmt --check), and leaves disk untouched.
     let dry = run_lint_cli(&[
         std::ffi::OsStr::new("--fix"),
         std::ffi::OsStr::new("--dry-run"),
         file.as_os_str(),
     ]);
     assert!(
-        dry.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&dry.stderr)
+        !dry.status.success(),
+        "dry-run on a file needing fixes must exit non-zero"
     );
     let dry_err = String::from_utf8_lossy(&dry.stderr);
     assert!(dry_err.contains("would fix"), "{dry_err}");
     assert!(
         dry_err.contains("dry-run: 1 file(s) would be modified"),
         "{dry_err}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+    // 1b. --fix --dry-run --json reports on-disk diagnostics with their structured `fix` payloads.
+    let dry_json = run_lint_cli(&[
+        std::ffi::OsStr::new("--fix"),
+        std::ffi::OsStr::new("--dry-run"),
+        std::ffi::OsStr::new("--json"),
+        std::ffi::OsStr::new("--deny-warnings"),
+        file.as_os_str(),
+    ]);
+    assert!(!dry_json.status.success());
+    let json_stdout = String::from_utf8_lossy(&dry_json.stdout);
+    assert!(
+        json_stdout.contains("\"rule\":\"while_true\""),
+        "{json_stdout}"
+    );
+    assert!(
+        json_stdout.contains("\"applicability\":\"machine_applicable\""),
+        "{json_stdout}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
 
@@ -814,4 +833,117 @@ fn fix_v2_inputs_rejects_duplicate_names_and_cli_deduplicates_duplicate_paths() 
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(std::fs::read_to_string(&file).unwrap().contains("loop {"));
+}
+
+#[test]
+fn two_layout_pinning_raw_blocks_preserve_exact_iff_bytes_and_add_keep_layout() {
+    // Round 1 P1 regression: each raw block alone builds identical bytes (because the other
+    // still pins the tree's layout), while replacing both without `keep_layout` changes bytes.
+    // The byte-preserving autofix phase must bisect in pass 1, let pass 2 discover the
+    // `keep_layout` pin for the remaining block, and preserve 100% identical compiled IFF bytes.
+    let src = r#"object "Fable Layout Pin" {
+    guid: 0x7E00_0210;
+    state n: i16 = 0;
+    state m: i16 = 0;
+
+    #[bhav(id = 4300)]
+    fn probe(&mut self) {
+        let a = self.n;
+        let b = a + 1;
+        self.m = b;
+        self.n = 0;
+        raw {
+            remove_object(0, flags: 3);
+        }
+        raw {
+            remove_object(0, flags: 3);
+        }
+    }
+}
+"#;
+    let orig_bytes = compile_bytes(src);
+    let outcome = fix_v2_input(&LintInput {
+        name: "layout_pin.antics".to_owned(),
+        source: src.to_owned(),
+        path: None,
+        pack_dir: None,
+    })
+    .unwrap();
+    assert!(outcome.changed, "{outcome:#?}");
+    assert_eq!(
+        orig_bytes,
+        compile_bytes(&outcome.fixed_source),
+        "autofix changed compiled IFF bytes:\n{}",
+        outcome.fixed_source
+    );
+    assert!(
+        outcome.fixed_source.contains("keep_layout"),
+        "expected keep_layout pin:\n{}",
+        outcome.fixed_source
+    );
+    assert!(
+        !outcome.fixed_source.contains("raw {"),
+        "expected both raw blocks rewritten:\n{}",
+        outcome.fixed_source
+    );
+    assert_eq!(outcome.fixes_skipped, 0, "{outcome:#?}");
+    let remaining = lint_v2_source(&outcome.fixed_source, "layout_pin.antics").unwrap();
+    assert!(remaining.is_empty(), "{remaining:#?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_lint_fix_preserves_permissions_and_refuses_hard_links() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    // 1. Preserve restrictive 0600 permissions across atomic rename.
+    let dir = scratch("cli_perms_and_hardlinks");
+    let secret_file = dir.join("private.antics");
+    let original = wrap_obj("", "        while true {\n            sleep(1);\n        }");
+    let _ = std::fs::remove_file(&secret_file);
+    std::fs::write(&secret_file, &original).unwrap();
+    std::fs::set_permissions(&secret_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let out = run_lint_cli(&[
+        std::ffi::OsStr::new("--fix"),
+        std::ffi::OsStr::new("--deny-warnings"),
+        secret_file.as_os_str(),
+    ]);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        std::fs::read_to_string(&secret_file)
+            .unwrap()
+            .contains("loop {")
+    );
+    let mode = std::fs::symlink_metadata(&secret_file)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "expected 0600 mode preserved, got {mode:o}");
+
+    // 2. Refuse hard-linked files (nlink > 1) instead of silently breaking links or leaving one unfixed.
+    let a = dir.join("hl_a.antics");
+    let b = dir.join("hl_b.antics");
+    let _ = std::fs::remove_file(&a);
+    let _ = std::fs::remove_file(&b);
+    std::fs::write(&a, &original).unwrap();
+    std::fs::hard_link(&a, &b).unwrap();
+    let ino_before = std::fs::symlink_metadata(&a).unwrap().ino();
+
+    let hl_out = run_lint_cli(&[std::ffi::OsStr::new("--fix"), a.as_os_str(), b.as_os_str()]);
+    assert!(
+        !hl_out.status.success(),
+        "expected hard-linked file refusal"
+    );
+    let stderr = String::from_utf8_lossy(&hl_out.stderr);
+    assert!(stderr.contains("hard-linked"), "{stderr}");
+    assert_eq!(std::fs::symlink_metadata(&a).unwrap().ino(), ino_before);
+    assert_eq!(std::fs::symlink_metadata(&b).unwrap().ino(), ino_before);
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(&b).unwrap(), original);
 }

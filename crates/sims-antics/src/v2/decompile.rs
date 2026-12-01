@@ -7379,7 +7379,7 @@ impl Model {
                     .collect()
             },
             1,
-            POLISH_CELL_BUILDS,
+            1,
         );
         // Consecutive sibling `if c1 { X } if c2 { X }` diverging guards -> `if c1 || c2 { X }`.
         // Return guards run before loop jumps so an ineligible `break`/`continue` chain cannot

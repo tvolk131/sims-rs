@@ -11934,16 +11934,33 @@ pub fn apply_fix_plan(source: &str, fixes: &[&LintFix]) -> Result<AppliedFixPlan
     Ok(plan)
 }
 
-fn compiles_v2_input(input: &LintInput) -> bool {
+fn compile_v2_input_bytes(input: &LintInput) -> Option<Vec<Vec<u8>>> {
     if parse_v2_file(&input.source).is_err() {
-        return false;
+        return None;
     }
-    let Ok(objects) = expand_for_lint(input) else {
-        return false;
-    };
-    objects
-        .into_iter()
-        .all(|obj| crate::v2::compile_expanded_v2_object_for_check(obj).is_ok())
+    let objects = expand_for_lint(input).ok()?;
+    let mut out = Vec::with_capacity(objects.len());
+    for obj in objects {
+        let compiled = crate::v2::compile_expanded_v2_object_for_check(obj).ok()?;
+        out.push(compiled.iff_bytes);
+    }
+    Some(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FixVerifyMode {
+    /// Candidate must parse, format, and compile cleanly.
+    Compiles,
+    /// Candidate must parse, format, compile, and produce byte-for-byte identical IFFs.
+    SameBytes,
+}
+
+/// Whether a mechanical lint rule promises exact compiled-IFF byte preservation.
+/// `negated_comparison` and `redundant_bool_return` intentionally change compiled nodes while
+/// preserving semantics, so they run in a separate compile-checked phase after byte-preserving
+/// fixes converge.
+fn fix_must_preserve_bytes(rule: &str) -> bool {
+    !matches!(rule, NEGATED_COMPARISON | REDUNDANT_BOOL_RETURN)
 }
 
 const AUTOFIX_BISECT_BUDGET: usize = 32;
@@ -11957,6 +11974,14 @@ pub fn apply_verified_fixes(
     input: &LintInput,
     fixes: &[&LintFix],
 ) -> Result<(AppliedFixPlan, Vec<usize>, usize)> {
+    apply_verified_fixes_with_mode(input, fixes, FixVerifyMode::Compiles)
+}
+
+fn apply_verified_fixes_with_mode(
+    input: &LintInput,
+    fixes: &[&LintFix],
+    mode: FixVerifyMode,
+) -> Result<(AppliedFixPlan, Vec<usize>, usize)> {
     let selected = select_non_overlapping_fix_indices(fixes);
     if selected.is_empty() {
         return Ok((
@@ -11969,6 +11994,23 @@ pub fn apply_verified_fixes(
             0,
         ));
     }
+    let baseline_bytes = match mode {
+        FixVerifyMode::Compiles => None,
+        FixVerifyMode::SameBytes => {
+            let Some(bytes) = compile_v2_input_bytes(input) else {
+                return Ok((
+                    AppliedFixPlan {
+                        source: input.source.clone(),
+                        edits_applied: 0,
+                        imports_added: 0,
+                    },
+                    Vec::new(),
+                    selected.len(),
+                ));
+            };
+            Some(bytes)
+        }
+    };
     let try_batch = |indices: &[usize]| -> Option<AppliedFixPlan> {
         let batch: Vec<&LintFix> = indices.iter().map(|&i| fixes[i]).collect();
         let plan = apply_fix_plan(&input.source, &batch).ok()?;
@@ -11981,12 +12023,18 @@ pub fn apply_verified_fixes(
             path: input.path.clone(),
             pack_dir: input.pack_dir.clone(),
         };
-        compiles_v2_input(&candidate).then_some(plan)
+        let compiled_bytes = compile_v2_input_bytes(&candidate)?;
+        if let Some(expected) = &baseline_bytes
+            && &compiled_bytes != expected
+        {
+            return None;
+        }
+        Some(plan)
     };
     if let Some(plan) = try_batch(&selected) {
         return Ok((plan, selected, 0));
     }
-    // Bisect incrementally so the final kept set is guaranteed to compile together.
+    // Bisect incrementally so the final kept set is guaranteed to pass together.
     fn keep_valid(
         kept: &mut Vec<usize>,
         part: &[usize],
@@ -12040,8 +12088,9 @@ pub fn apply_verified_fixes(
 }
 
 /// Runs bounded fixed-point automated lint fixes (`MachineApplicable` only) across `inputs`,
-/// validating compilation and formatting modified files. Returns per-file outcomes and the
-/// final post-fix diagnostics.
+/// enforcing exact compiled-IFF byte preservation for all byte-preserving rules (before
+/// applying semantic-only rewrites such as `negated_comparison` / `redundant_bool_return`)
+/// and formatting modified files. Returns per-file outcomes and the final post-fix diagnostics.
 pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<LintDiagnostic>)> {
     let mut unique_names = BTreeSet::new();
     for inp in inputs {
@@ -12086,30 +12135,85 @@ pub fn fix_v2_inputs(inputs: &[LintInput]) -> Result<(Vec<LintFixOutcome>, Vec<L
         let mut any_changed = false;
         for (i, inp) in current.iter_mut().enumerate() {
             let Some(file_diags) = by_file.get(inp.name.as_str()) else {
+                outcomes[i].fixes_skipped = 0;
                 continue;
             };
-            let fixes: Vec<&LintFix> = file_diags.iter().filter_map(|d| d.fix.as_ref()).collect();
-            let rules: Vec<&'static str> = file_diags
+            let byte_diags: Vec<&LintDiagnostic> = file_diags
                 .iter()
-                .filter(|d| d.fix.is_some())
-                .map(|d| d.rule)
+                .copied()
+                .filter(|d| fix_must_preserve_bytes(d.rule))
                 .collect();
-            let (plan, kept, rejected) = apply_verified_fixes(inp, &fixes)?;
-            outcomes[i].fixes_skipped += rejected;
-            if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source) {
-                seen[i].insert(plan.source.clone());
-                inp.source = plan.source;
-                outcomes[i].fixed_source = inp.source.clone();
-                outcomes[i].changed = true;
-                outcomes[i].passes += 1;
-                outcomes[i].fixes_applied += kept.len();
-                outcomes[i].edits_applied += plan.edits_applied;
-                outcomes[i].imports_added += plan.imports_added;
-                for idx in kept {
-                    outcomes[i].applied_rules.push(rules[idx]);
+            let semantic_diags: Vec<&LintDiagnostic> = file_diags
+                .iter()
+                .copied()
+                .filter(|d| !fix_must_preserve_bytes(d.rule))
+                .collect();
+
+            let mut file_skipped = 0usize;
+            let mut file_changed = false;
+            // Phase A: byte-preserving rules verified against exact baseline IFF bytes.
+            if !byte_diags.is_empty() {
+                let fixes: Vec<&LintFix> =
+                    byte_diags.iter().filter_map(|d| d.fix.as_ref()).collect();
+                let rules: Vec<&'static str> = byte_diags
+                    .iter()
+                    .filter(|d| d.fix.is_some())
+                    .map(|d| d.rule)
+                    .collect();
+                let (plan, kept, rejected) =
+                    apply_verified_fixes_with_mode(inp, &fixes, FixVerifyMode::SameBytes)?;
+                file_skipped += rejected;
+                if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source)
+                {
+                    seen[i].insert(plan.source.clone());
+                    inp.source = plan.source;
+                    outcomes[i].fixed_source = inp.source.clone();
+                    outcomes[i].changed = true;
+                    outcomes[i].passes += 1;
+                    outcomes[i].fixes_applied += kept.len();
+                    outcomes[i].edits_applied += plan.edits_applied;
+                    outcomes[i].imports_added += plan.imports_added;
+                    for idx in kept {
+                        outcomes[i].applied_rules.push(rules[idx]);
+                    }
+                    file_changed = true;
+                    any_changed = true;
                 }
-                any_changed = true;
             }
+            // Phase B: intentionally byte-changing semantic rules run once Phase A has no
+            // further changes on this pass (so byte-preserving cascades such as multi-raw-block
+            // `keep_layout` discovery finish under exact byte parity first).
+            if !file_changed && !semantic_diags.is_empty() {
+                let fixes: Vec<&LintFix> = semantic_diags
+                    .iter()
+                    .filter_map(|d| d.fix.as_ref())
+                    .collect();
+                let rules: Vec<&'static str> = semantic_diags
+                    .iter()
+                    .filter(|d| d.fix.is_some())
+                    .map(|d| d.rule)
+                    .collect();
+                let (plan, kept, rejected) =
+                    apply_verified_fixes_with_mode(inp, &fixes, FixVerifyMode::Compiles)?;
+                file_skipped += rejected;
+                if !kept.is_empty() && plan.source != inp.source && !seen[i].contains(&plan.source)
+                {
+                    seen[i].insert(plan.source.clone());
+                    inp.source = plan.source;
+                    outcomes[i].fixed_source = inp.source.clone();
+                    outcomes[i].changed = true;
+                    outcomes[i].passes += 1;
+                    outcomes[i].fixes_applied += kept.len();
+                    outcomes[i].edits_applied += plan.edits_applied;
+                    outcomes[i].imports_added += plan.imports_added;
+                    for idx in kept {
+                        outcomes[i].applied_rules.push(rules[idx]);
+                    }
+                    any_changed = true;
+                }
+            }
+            // Track only the unverified fixes remaining on the latest pass (no cross-pass double counting).
+            outcomes[i].fixes_skipped = file_skipped;
         }
         if !any_changed {
             return Ok((outcomes, diags));
