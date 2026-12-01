@@ -10157,6 +10157,260 @@ fn coop_focus_pause_r13_speed_lock_unlock_snapshot_manual_unpause_takeover_and_b
 }
 
 #[test]
+fn coop_focus_pause_r14_dropped_manual_pause_join_cancel_and_session_closed_teardown() {
+    use crate::coop::{CoopStartOptions, CoopTransport};
+    use sims_net::{
+        CameraRotation, Command, ManifestDigest, MemoryMesh, SessionConfig, Transport as _,
+    };
+
+    let pack = crate::open_pack::discover_open_pack_dir().expect("the workspace's open-pack/");
+
+    // 1. P1 #1: Peer blurs (`AcquireFocusPause`), refocuses (`WantRelease`),
+    //    then submits `ManualPause` while `AcquireFocusPause` is still pending
+    //    and host ingress is full (64 queued commands -> `ManualPause` is
+    //    dropped via `CommandDropped`). Once `AcquireFocusPause` commits, the
+    //    focused peer must still release it and resume both players.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(141);
+        let host_tx = mesh.add_node("mem://r14-c1-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c1-peer");
+        let manifest = ManifestDigest([0xE1; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        let mut peer_feed = crate::sound::Feed::default();
+        peer_feed.update(&mut peer, |_| {});
+
+        // Fill 63 of the host's 64 per-peer ingress slots with camera commands,
+        // then blur so `AcquireFocusPause` occupies slot 64.
+        for i in 0..63u8 {
+            peer.coop
+                .submit_command(Command::SetCameraRotation {
+                    rotation: CameraRotation::new(i % 4),
+                })
+                .expect("fill ingress");
+        }
+        assert!(!peer_feed.set_focused(false, &mut peer, |_| {}));
+        peer.coop
+            .flush_staged_focus_pause()
+            .expect("flush acquire into slot 64");
+
+        // Refocus stages `WantRelease`; submitting `ManualPause` clears
+        // `WantRelease` and overflows slot 65 -> host drops `ManualPause` via
+        // `CommandDropped` while `AcquireFocusPause` is still pending in slot 64.
+        assert!(!peer_feed.set_focused(true, &mut peer, |_| {}));
+        peer.coop
+            .submit_command(Command::SetPaused { paused: true })
+            .expect("submit overflowing manual pause");
+
+        // Deliver all 65 commands to host WITHOUT scheduling a batch so host
+        // queues slots 1..=64 and drops slot 65 (`ManualPause`), then let peer
+        // receive `CommandDropped` BEFORE `AcquireFocusPause` commits!
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+        }
+        assert!(
+            !host.paused() && !peer.paused(),
+            "AcquireFocusPause must still be uncommitted when ManualPause drop arrives"
+        );
+
+        // Drain all 64 queued commands and subsequent release batches.
+        pump(&mut host, &mut peer, 50);
+        assert!(
+            !host.paused() && !peer.paused(),
+            "focused peer must recover WantRelease when ManualPause is dropped while AcquireFocusPause is still pending"
+        );
+        host.leave_coop();
+        peer.leave_coop();
+    }
+
+    // 2. P1 #2: Cancelling an unattached join (and also join rejection) must
+    //    never clear the offline lot's manual pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        // Manually pause the offline lot before attempting to join.
+        assert!(peer.set_paused(true));
+        assert!(peer.paused());
+
+        // (a) Voluntary cancel while still connecting (unattached).
+        let mesh = MemoryMesh::new(142);
+        let host_tx = mesh.add_node("mem://r14-c2a-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c2a-peer");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr.clone(),
+            ManifestDigest([0xE2; 32]),
+            "Peer",
+        )
+        .expect("start join");
+        assert!(peer.lot.coop().is_none());
+        peer.leave_coop();
+        assert!(
+            peer.paused(),
+            "cancelling an unattached join must preserve offline manual pause"
+        );
+
+        // (b) Host rejects join (manifest mismatch) while unattached.
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            ManifestDigest([0xE3; 32]),
+            CoopStartOptions {
+                player_name: "Host".into(),
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        let peer_tx2 = mesh.add_node("mem://r14-c2b-peer");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx2),
+            host_addr,
+            ManifestDigest([0xE4; 32]),
+            "Peer",
+        )
+        .expect("start rejected join");
+        for _ in 0..10 {
+            let _ = mesh.step_n(4);
+            let _ = host.coop_poll();
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(!peer.coop_active(), "mismatched join must fail");
+        assert!(
+            peer.paused(),
+            "rejected unattached join must preserve offline manual pause"
+        );
+        host.leave_coop();
+    }
+
+    // 3. P2 #3: Terminal `SessionClosed` (which clears `local_player_id` on
+    //    `LockstepNode`) must still restore a Live peer's VM panel mode when
+    //    the host was in Build mode, and clear the mirrored mode pause.
+    {
+        let mut host = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("host");
+        let mut peer = Game::open_open_pack(&pack, &[], true, Frames::default()).expect("peer");
+        for g in [&mut host, &mut peer] {
+            g.resize([800, 600]);
+            assert_eq!(g.run(1), 1);
+        }
+        let mesh = MemoryMesh::new(143);
+        let host_tx = mesh.add_node("mem://r14-c3-host");
+        let host_addr = host_tx.local_address().clone();
+        let peer_tx = mesh.add_node("mem://r14-c3-peer");
+        let manifest = ManifestDigest([0xE5; 32]);
+        host.coop_start_host_with_transport(
+            CoopTransport::memory(host_tx),
+            manifest,
+            CoopStartOptions {
+                player_name: "Host".into(),
+                session_config: SessionConfig {
+                    fingerprint_interval: 1,
+                    ..SessionConfig::default()
+                },
+                ..CoopStartOptions::default()
+            },
+        )
+        .expect("host start");
+        peer.coop_start_join_with_transport(
+            CoopTransport::memory(peer_tx),
+            host_addr,
+            manifest,
+            "Peer",
+        )
+        .expect("peer join");
+
+        let pump = |host: &mut Game, peer: &mut Game, n: usize| {
+            for _ in 0..n {
+                let _ = mesh.step_n(6);
+                let _ = host.coop_pump(true, true).expect("host pump");
+                let _ = mesh.step_n(6);
+                let _ = peer.coop_pump(false, true).expect("peer pump");
+            }
+        };
+        pump(&mut host, &mut peer, 25);
+
+        // Host enters Build mode while peer remains Live.
+        host.set_mode(sims_ui::command::Mode::Build);
+        pump(&mut host, &mut peer, 10);
+        assert_eq!(peer.lot.mode(), sims_vm::PanelMode::Build);
+        assert!(peer.paused());
+
+        // Host sends terminal `LeaveReason::SessionClosed`, which clears
+        // `local_player_id` on `peer`'s `LockstepNode` before `shutdown_active`
+        // runs; `shutdown_active` must still restore `PanelMode::Live` and
+        // clear the mirrored Build-mode pause via `last_local_mode`.
+        host.coop.send_session_closed_for_test();
+        for _ in 0..8 {
+            let _ = mesh.step_n(4);
+            let _ = peer.coop_poll();
+            if !peer.coop_active() {
+                break;
+            }
+        }
+        assert!(
+            !peer.coop_active(),
+            "peer must disconnect on terminal SessionClosed"
+        );
+        assert_eq!(
+            peer.lot.mode(),
+            sims_vm::PanelMode::Live,
+            "terminal SessionClosed must still restore local Live peer from remote Build mode"
+        );
+        assert!(
+            !peer.paused(),
+            "terminal SessionClosed must clear remote Build mode pause"
+        );
+        host.leave_coop();
+    }
+}
+
+#[test]
 fn the_budget_opens_only_on_a_residential_lot_outside_edit_budget_and_other_modals() {
     fn patch_world(game: &mut Game, f: impl FnOnce(&mut sims_sim::World)) {
         let saved = game.lot.save().expect("save");

@@ -727,6 +727,10 @@ struct ActiveCoop {
     /// host ingress / during sync, wait for the next applied tick batch or
     /// snapshot restore before retrying.
     wait_batch_before_focus_retry: bool,
+    /// Last known committed [`sims_vm::PanelMode`] for the local player, kept
+    /// so terminal `SessionClosed` teardown (which clears `local_player_id` on
+    /// `LockstepNode`) still restores the local player's panel mode.
+    last_local_mode: Option<sims_vm::PanelMode>,
 }
 
 impl ActiveCoop {
@@ -741,8 +745,18 @@ impl ActiveCoop {
     }
 
     fn refresh_known_names(&mut self) {
-        for (&id, player) in &self.node.session().players {
+        let session = self.node.session();
+        for (&id, player) in &session.players {
             self.known_names.insert(id, player.name.clone());
+        }
+        if let Some(id) = self.node.local_player_id()
+            && let Some(player) = session.players.get(&id)
+        {
+            self.last_local_mode = Some(match player.mode {
+                PlayerMode::Live => sims_vm::PanelMode::Live,
+                PlayerMode::Buy => sims_vm::PanelMode::Buy,
+                PlayerMode::Build => sims_vm::PanelMode::Build,
+            });
         }
     }
 
@@ -796,28 +810,18 @@ impl ActiveCoop {
         if self.focus_goal != FocusPauseGoal::Idle {
             self.focus_rollback_recovery = None;
         } else if let Some(last) = self.pending_local_pauses.back() {
-            let peer_speed_locked =
-                self.node.role() == PlayerRole::Peer && self.node.session().time.host_speed_lock;
             match last.kind {
                 LocalPauseKind::FocusRelease(_) => {
                     self.focus_rollback_recovery = None;
                     self.focus_goal = FocusPauseGoal::WantRelease;
                 }
-                LocalPauseKind::ManualUnpause if self.window_focused => {
-                    // A pending manual unpause discarded by the departed host
-                    // must not hide a focused client's release of its own focus
-                    // pause across failover (whether syncing a snapshot or
-                    // resuming/promoting directly).
-                    if self.node.is_syncing() {
-                        self.focus_rollback_recovery = Some(FocusRollbackRecovery::ReleaseIfOwned);
-                    } else if owned_gen.is_some() {
-                        self.focus_rollback_recovery = None;
-                        self.focus_goal = FocusPauseGoal::WantRelease;
-                    } else {
-                        self.focus_rollback_recovery = None;
-                    }
-                }
-                LocalPauseKind::ManualPause if self.window_focused && peer_speed_locked => {
+                LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
+                    if self.window_focused =>
+                {
+                    // A pending old-epoch manual pause/unpause discarded by the
+                    // departed host must not leave a focused client holding its
+                    // own automatic focus pause across failover (whether syncing
+                    // a snapshot or resuming/promoting directly).
                     if self.node.is_syncing() {
                         self.focus_rollback_recovery = Some(FocusRollbackRecovery::ReleaseIfOwned);
                     } else if owned_gen.is_some() {
@@ -1252,6 +1256,30 @@ impl CoopController {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn send_session_closed_for_test(&mut self) {
+        if let CoopPhase::Active(active) = &mut self.phase {
+            let epoch = active.node.session().epoch;
+            let addrs: Vec<_> = active
+                .node
+                .session()
+                .players
+                .values()
+                .filter(|p| p.role == PlayerRole::Peer)
+                .filter_map(|p| p.transport_addr.clone())
+                .collect();
+            for addr in addrs {
+                let _ = active.transport.send(
+                    &PeerAddress::new(addr),
+                    sims_net::WireMessage::Goodbye {
+                        epoch,
+                        reason: LeaveReason::SessionClosed,
+                    },
+                );
+            }
+        }
+    }
+
     /// Total number of drift events detected in the active session.
     pub fn drift_count(&self) -> u64 {
         match &self.phase {
@@ -1458,6 +1486,7 @@ impl CoopController {
             window_focused: true,
             focus_rollback_recovery: None,
             wait_batch_before_focus_retry: false,
+            last_local_mode: None,
         };
         active.refresh_known_names();
         if options.prime_tick_on_start && active.node.session().current_tick == Tick::ZERO {
@@ -1519,6 +1548,7 @@ impl CoopController {
             window_focused: true,
             focus_rollback_recovery: None,
             wait_batch_before_focus_retry: false,
+            last_local_mode: None,
         };
         active.refresh_known_names();
         self.phase = CoopPhase::Active(Box::new(active));
@@ -1996,14 +2026,18 @@ impl CoopController {
                                     active.wait_batch_before_focus_retry = true;
                                 }
                                 LocalPauseKind::ManualPause | LocalPauseKind::ManualUnpause
-                                    if active.window_focused
-                                        && active.committed_owned_focus_gen().is_some() =>
+                                    if active.window_focused =>
                                 {
                                     // A manual pause/unpause that was dropped
                                     // must not leave a focused client holding
-                                    // its own automatic focus pause.
-                                    active.focus_goal = FocusPauseGoal::WantRelease;
-                                    active.wait_batch_before_focus_retry = true;
+                                    // its own automatic focus pause or an
+                                    // earlier in-flight `AcquireFocusPause`.
+                                    let (owned_gen, pending_focus_acquire) =
+                                        Self::in_flight_blur_pause_state(active);
+                                    if owned_gen.is_some() || pending_focus_acquire {
+                                        active.focus_goal = FocusPauseGoal::WantRelease;
+                                        active.wait_batch_before_focus_retry = owned_gen.is_some();
+                                    }
                                 }
                                 LocalPauseKind::FocusAcquire => {
                                     // Preserve blur pause intent when host dropped
@@ -2359,12 +2393,15 @@ impl CoopController {
                     && matches!(stamped.command, Command::SetPaused { .. })
                     && active.window_focused
                     && active.focus_goal == FocusPauseGoal::Idle
-                    && active.pending_local_pauses.is_empty()
-                    && active.committed_owned_focus_gen().is_some()
                 {
-                    // A manual pause/unpause rejected by `host_speed_lock` must
-                    // not strand a focused client's own automatic focus pause.
-                    active.focus_goal = FocusPauseGoal::WantRelease;
+                    let (owned_gen, pending_focus_acquire) =
+                        Self::in_flight_blur_pause_state(active);
+                    if owned_gen.is_some() || pending_focus_acquire {
+                        // A manual pause/unpause rejected by `host_speed_lock`
+                        // must not strand a focused client's own automatic
+                        // focus pause or an in-flight `AcquireFocusPause`.
+                        active.focus_goal = FocusPauseGoal::WantRelease;
+                    }
                 }
             }
             if *status != CoopCommandStatus::Applied {
@@ -2450,6 +2487,7 @@ impl CoopController {
 
     fn shutdown_active(&mut self, lot: &mut Lot, blocking: bool) {
         let prev = std::mem::replace(&mut self.phase, CoopPhase::Idle);
+        let was_attached = lot.coop().is_some();
         let mut restore_mode: Option<sims_vm::PanelMode> = None;
         let mut clear_coop_pause = false;
         match prev {
@@ -2461,27 +2499,34 @@ impl CoopController {
                 }
             }
             CoopPhase::Active(mut active) => {
-                let session = active.node.session();
-                let t = &session.time;
-                if let Some(local_mode) = active
-                    .node
-                    .local_player_id()
-                    .and_then(|id| session.players.get(&id))
-                    .map(|p| match p.mode {
-                        PlayerMode::Live => sims_vm::PanelMode::Live,
-                        PlayerMode::Buy => sims_vm::PanelMode::Buy,
-                        PlayerMode::Build => sims_vm::PanelMode::Build,
-                    })
-                    && lot.mode() != local_mode
-                {
-                    restore_mode = Some(local_mode);
+                if was_attached {
+                    let session = active.node.session();
+                    let t = &session.time;
+                    let local_mode = active
+                        .node
+                        .local_player_id()
+                        .and_then(|id| session.players.get(&id))
+                        .map(|p| match p.mode {
+                            PlayerMode::Live => sims_vm::PanelMode::Live,
+                            PlayerMode::Buy => sims_vm::PanelMode::Buy,
+                            PlayerMode::Build => sims_vm::PanelMode::Build,
+                        })
+                        .or(active.last_local_mode);
+                    if let Some(mode) = local_mode
+                        && lot.mode() != mode
+                    {
+                        restore_mode = Some(mode);
+                    }
+                    // Co-op mirrors every pause reason (explicit, focus,
+                    // Buy/Build, and blocking dialogs) into global 17. On
+                    // detach from an attached co-op lot, clear global 17 unless
+                    // a manual explicit pause (`explicit_pause &&
+                    // !explicit_pause_is_focus`) was active so leaving co-op
+                    // from Live, Buy, or Build never strands the offline lot
+                    // paused (while cancelling/failing an unattached join leaves
+                    // the offline lot untouched).
+                    clear_coop_pause = !t.explicit_pause || t.explicit_pause_is_focus;
                 }
-                // Co-op mirrors every pause reason (explicit, focus, Buy/Build,
-                // and blocking dialogs) into global 17. On detach, clear global
-                // 17 unless a manual explicit pause (`explicit_pause &&
-                // !explicit_pause_is_focus`) was active so leaving co-op from
-                // Live, Buy, or Build never strands the offline lot paused.
-                clear_coop_pause = !t.explicit_pause || t.explicit_pause_is_focus;
                 let _ = active.node.leave_gracefully(&mut active.transport);
                 if blocking {
                     active.transport.shutdown();
