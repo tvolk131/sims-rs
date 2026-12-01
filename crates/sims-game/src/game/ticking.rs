@@ -87,15 +87,47 @@ impl Game {
         self.pre_pause_sounds.drain(..).collect()
     }
 
-    /// Moves any queued sounds into [`Game::pre_pause_sounds`] at a pause or
-    /// Live-mode boundary so callbacks emitted before the deferred sound
-    /// transition reach the mixer before `SoundEvent::Pause` / `Unpause`,
-    /// while subsequent scheduler sounds stay after it.
-    pub(super) fn mark_audio_pause_boundary(&mut self) {
+    /// Whether a pause toggle, speed unpause, or Live-mode transition recorded
+    /// a deferred audio `Pause`/`Unpause` boundary awaiting `Feed::update`.
+    pub(crate) fn has_pending_audio_pause(&self) -> bool {
+        self.pending_audio_pause.is_some()
+    }
+
+    /// Consumes any deferred audio `Pause`/`Unpause` boundary recorded on
+    /// `self` since the last feed sync.
+    pub(crate) fn take_pending_audio_pause(&mut self) -> Option<bool> {
+        self.pending_audio_pause.take()
+    }
+
+    /// Expected co-op `explicit_pause` once all locally submitted in-flight
+    /// `SetPaused` commands commit.
+    pub(crate) fn coop_expected_explicit_pause(&self) -> bool {
+        self.coop.expected_explicit_pause()
+    }
+
+    /// Whether any non-explicit co-op pause reason (a player in Buy/Build or
+    /// an open blocking dialog) currently holds the lot paused.
+    pub(crate) fn coop_has_non_explicit_pause(&self) -> bool {
+        self.coop.has_non_explicit_pause()
+    }
+
+    /// Whether any locally submitted co-op `SetPaused` is still awaiting
+    /// lockstep commit.
+    pub(crate) fn coop_has_pending_local_pause(&self) -> bool {
+        self.coop.has_pending_local_pause()
+    }
+
+    /// Moves any queued sounds into [`Game::pre_pause_sounds`] and records the
+    /// deferred audio transition at a pause or Live-mode boundary so callbacks
+    /// emitted before the transition reach the mixer before `SoundEvent::Pause`
+    /// / `Unpause`, while subsequent scheduler sounds stay after it — even
+    /// when the final effective pause bit matches the previously observed state.
+    pub(super) fn mark_audio_pause_boundary(&mut self, audio_paused: bool) {
         if !self.sounds.is_empty() {
             let drained = self.sounds.drain(..).collect();
             keep(&mut self.pre_pause_sounds, drained, SOUNDS_KEPT);
         }
+        self.pending_audio_pause = Some(audio_paused);
     }
 
     /// The HUD highlight requests emitted by UI Effect (opcode 34, `0x44acff`)
@@ -159,7 +191,8 @@ impl Game {
             }
             return;
         }
-        let result = if self.paused() {
+        let was_paused = self.paused();
+        let result = if was_paused {
             self.lot.unpause().map(|_| self.pace.restart())
         } else {
             Ok(())
@@ -175,6 +208,11 @@ impl Game {
         });
         match result {
             Ok(()) => {
+                if was_paused && !self.paused() {
+                    self.mark_audio_pause_boundary(
+                        self.paused() || self.mode() != sims_ui::command::Mode::Live,
+                    );
+                }
                 // 0x53a5e3, 0x53a661..0x53a666, 0x53a6dc..0x53a6e1: manual
                 // speed presses in Live mode clear `[control_panel + 0x1ec]`.
                 if self.hud.controls.mode == sims_ui::command::Mode::Live {
@@ -226,14 +264,17 @@ impl Game {
     /// an active explicit pause, and never runs a local view refresh.
     pub fn set_paused(&mut self, paused: bool) -> bool {
         if self.coop.is_active() {
-            let explicit = self.coop.session().is_some_and(|s| s.time.explicit_pause);
+            let expected_explicit = self.coop.expected_explicit_pause();
+            let other_pause = self.coop.has_non_explicit_pause();
             let should_submit = if paused {
-                !self.paused() && !explicit
+                // Pause only when no explicit pause is active/pending and no
+                // non-explicit reason (e.g. remote Buy/Build or dialog) holds
+                // the lot paused; a pending local unpause still allows an
+                // immediate re-blur to re-submit `SetPaused(true)`.
+                !expected_explicit && !other_pause
             } else {
-                // Always forward explicit unpause in co-op so a rapid
-                // blur-then-refocus can cancel an in-flight `SetPaused(true)`
-                // before it commits.
-                true
+                // Release only when an explicit pause is active or pending.
+                expected_explicit
             };
             if should_submit
                 && let Err(e) = self.coop.submit_command(NetCommand::SetPaused { paused })
@@ -260,7 +301,7 @@ impl Game {
             if paused && live {
                 refreshed = self.refresh_visible_people_for_view();
             }
-            self.mark_audio_pause_boundary();
+            self.mark_audio_pause_boundary(self.paused() || !live);
         }
         if self.hud.sync_clock_blink(self.lot.world(), self.clock_us) {
             self.blink_dirty = true;

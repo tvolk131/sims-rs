@@ -28,7 +28,7 @@ use sims_ui::coop::{
 };
 use sims_vm::boot::{Frames, Lot};
 use sims_vm::coop::{CoopBatchReport, CoopCommandStatus};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -666,6 +666,9 @@ struct ActiveCoop {
     /// ([`CoopController::take_prime_report`]): what it showed (a non-modal
     /// dialog's text, read from that tick) and its sounds.
     prime_report: Option<Box<CoopBatchReport>>,
+    /// Locally submitted `Command::SetPaused` requests still awaiting their
+    /// lockstep commit, in FIFO order.
+    pending_local_pauses: VecDeque<bool>,
 }
 
 impl ActiveCoop {
@@ -800,6 +803,38 @@ impl CoopController {
             CoopPhase::Active(active) => Some(active.node.session()),
             _ => None,
         }
+    }
+
+    /// Expected `explicit_pause` once all locally submitted in-flight
+    /// `Command::SetPaused` commands commit.
+    pub fn expected_explicit_pause(&self) -> bool {
+        match &self.phase {
+            CoopPhase::Active(active) => active
+                .pending_local_pauses
+                .back()
+                .copied()
+                .unwrap_or(active.node.session().time.explicit_pause),
+            _ => false,
+        }
+    }
+
+    /// Whether any non-explicit co-op pause reason (a player in Buy/Build or
+    /// an unanswered blocking dialog) currently holds the lot paused.
+    pub fn has_non_explicit_pause(&self) -> bool {
+        let CoopPhase::Active(active) = &self.phase else {
+            return false;
+        };
+        let reasons = active.node.session().pause_reasons();
+        !reasons.players_in_buy_or_build.is_empty() || !reasons.unanswered_dialogs.is_empty()
+    }
+
+    /// Whether any locally submitted `Command::SetPaused` is still in flight
+    /// awaiting lockstep commit.
+    pub fn has_pending_local_pause(&self) -> bool {
+        matches!(
+            &self.phase,
+            CoopPhase::Active(active) if !active.pending_local_pauses.is_empty()
+        )
     }
 
     /// Returns the active [`LockstepNode`] for read-only inspection (e.g. tests).
@@ -1011,6 +1046,7 @@ impl CoopController {
             known_names: BTreeMap::new(),
             pending_restage: None,
             prime_report: None,
+            pending_local_pauses: VecDeque::new(),
         };
         active.refresh_known_names();
         if options.prime_tick_on_start && active.node.session().current_tick == Tick::ZERO {
@@ -1067,6 +1103,7 @@ impl CoopController {
             known_names: BTreeMap::new(),
             pending_restage: None,
             prime_report: None,
+            pending_local_pauses: VecDeque::new(),
         };
         active.refresh_known_names();
         self.phase = CoopPhase::Active(Box::new(active));
@@ -1078,10 +1115,18 @@ impl CoopController {
         let CoopPhase::Active(active) = &mut self.phase else {
             return Err("not in an active co-op session".into());
         };
+        let pause_request = match command {
+            Command::SetPaused { paused } => Some(paused),
+            _ => None,
+        };
         active
             .node
             .submit_command(&mut active.transport, command)
-            .map_err(|e| format!("could not submit co-op command: {e}"))
+            .map_err(|e| format!("could not submit co-op command: {e}"))?;
+        if let Some(paused) = pause_request {
+            active.pending_local_pauses.push_back(paused);
+        }
+        Ok(())
     }
 
     /// Polls pending async startup, network transport events, and high-level
@@ -1356,6 +1401,7 @@ impl CoopController {
                                     break;
                                 }
                                 active.pending_restage = None;
+                                active.pending_local_pauses.clear();
                                 active.resync_reason = None;
                                 active.resync_progress_ticks = 0;
                                 active.snapshot_restore_count =
@@ -1439,6 +1485,7 @@ impl CoopController {
                             invite_ticket: ticket
                                 .unwrap_or_else(|| "local-memory-session".to_owned()),
                         };
+                        active.pending_local_pauses.clear();
                         active.refresh_known_names();
                         out.note = Some(format!(
                             "Previous host left; you ({new_host}) are now Host ({new_epoch})."
@@ -1448,6 +1495,7 @@ impl CoopController {
                         new_host,
                         new_epoch,
                     } => {
+                        active.pending_local_pauses.clear();
                         active.refresh_known_names();
                         if Some(new_host) != active.node.local_player_id() {
                             active.invite_ticket = None;
@@ -1582,6 +1630,7 @@ impl CoopController {
                     self.phase = CoopPhase::Failed(ConnectionState::Error(msg.clone()));
                     return Err(RestageAttemptError::Fatal(msg));
                 }
+                active.pending_local_pauses.clear();
                 active.resync_reason = None;
                 active.resync_progress_ticks = 0;
                 active.snapshot_restore_count = active.snapshot_restore_count.saturating_add(1);
@@ -1748,8 +1797,23 @@ impl CoopController {
         let step_us = started.elapsed().as_micros().min(u128::from(u32::MAX)) as u32;
 
         active.refresh_known_names();
-        // Record transient speed/pause attribution toasts for accepted commands.
+        // Reconcile locally submitted pause requests (applied or rejected) and
+        // record transient speed/pause attribution toasts for accepted commands.
+        let local_id = active.node.local_player_id();
         for (stamped, status) in &report.command_results {
+            if Some(stamped.issuer) == local_id
+                && let Command::SetPaused { paused } = stamped.command
+            {
+                if active.pending_local_pauses.front() == Some(&paused) {
+                    active.pending_local_pauses.pop_front();
+                } else if let Some(pos) = active
+                    .pending_local_pauses
+                    .iter()
+                    .position(|&pending| pending == paused)
+                {
+                    active.pending_local_pauses.remove(pos);
+                }
+            }
             if *status != CoopCommandStatus::Applied {
                 continue;
             }

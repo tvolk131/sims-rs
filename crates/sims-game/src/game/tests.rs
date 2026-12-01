@@ -6310,6 +6310,32 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
         "SoundEvent::Unpause ({unpause_pos}) must precede first-tick Play ({first_tick_pos}): {unpause_events:?}"
     );
 
+    // Two Live pause toggles before `Feed::update()` leave the final pause bit
+    // unchanged (`false`), yet native `0x4cee52` marks the request dirty on
+    // each call so `Feed::update()` must still emit the final `Unpause`.
+    game.toggle_pause();
+    game.toggle_pause();
+    assert!(
+        feed.has_pending_pause(&game),
+        "double Live pause toggle before feed update must remain pending"
+    );
+    sent.clear();
+    feed.update(&mut game, |input| sent.push(input));
+    assert!(!feed.has_pending_pause(&game));
+    let double_toggle_events: Vec<sims_audio::SoundEvent> = sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert!(
+        double_toggle_events
+            .iter()
+            .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+        "double Live pause toggle before feed update must still emit final Unpause: {double_toggle_events:?}"
+    );
+
     // Gate 2 check (real install + real `sims_audio` Mixer): arm a real clip
     // whose timed `"sound"` event crosses during Live Mode `toggle_pause()`
     // (`0x4cee7f -> 0x4b1bda`) and verify both `Play < Pause` ordering and
@@ -6565,6 +6591,63 @@ fn pause_refresh_sound_events_precede_deferred_sound_pause() {
         mixer.render(RATE as usize),
         control_mixer.render(RATE as usize),
         "regain-refresh sound emitted while inactive must be dropped before Active(true)"
+    );
+
+    // Paused Live -> rotate (fires timed sound callback) -> enter Buy before
+    // the next `Feed::update()` (`0x4ce4d1` sends `Pause` on leaving Live even
+    // when the lot was already paused): must emit `Play` strictly before `Pause`
+    // and hold the track silent in the real mixer.
+    assert!(live_game.paused());
+    assert_eq!(live_game.mode(), Mode::Live);
+    assert!(!live_feed.has_pending_pause(&live_game));
+    arm_real_sound_clip(&mut live_game, (ticks - 1) * 50);
+    assert!(live_game.move_camera(Move::Rotate(true)));
+    live_game.set_mode(Mode::Buy);
+    assert_eq!(live_game.mode(), Mode::Buy);
+    assert!(
+        live_feed.has_pending_pause(&live_game),
+        "leaving Live while already paused must keep an audio Pause boundary pending"
+    );
+    let mut buy_sent = Vec::new();
+    live_feed.update(&mut live_game, |input| {
+        buy_sent.push(input.clone());
+        mixer.input(input.clone());
+        let without_refresh_play = match input {
+            crate::sound::Input::Events(ev) => crate::sound::Input::Events(
+                ev.into_iter()
+                    .filter(|e| {
+                        !matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name)
+                    })
+                    .collect(),
+            ),
+            other => other,
+        };
+        control_mixer.input(without_refresh_play);
+    });
+    assert!(!live_feed.has_pending_pause(&live_game));
+    let buy_events: Vec<sims_audio::SoundEvent> = buy_sent
+        .iter()
+        .flat_map(|input| match input {
+            crate::sound::Input::Events(ev) => ev.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let buy_play_pos = buy_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Play { name, .. } if *name == sound_name))
+        .expect("rotation refresh while paused before Buy must emit Play");
+    let buy_pause_pos = buy_events
+        .iter()
+        .position(|e| matches!(e, sims_audio::SoundEvent::Pause))
+        .expect("leaving paused Live for Buy must still emit SoundEvent::Pause");
+    assert!(
+        buy_play_pos < buy_pause_pos,
+        "pre-Buy rotation Play ({buy_play_pos}) must precede Pause ({buy_pause_pos}): {buy_events:?}"
+    );
+    assert_eq!(
+        mixer.render(2 * RATE as usize),
+        control_mixer.render(2 * RATE as usize),
+        "rotation sound before paused Live->Buy transition must be held silent by Pause"
     );
 }
 
@@ -6942,4 +7025,135 @@ fn coop_focus_loss_while_remote_in_buy_mode_does_not_set_explicit_pause() {
             .explicit_pause
     );
     assert!(!host.paused());
+    feed.update(&mut host, |_| {});
+
+    let collect_pause_events = |inputs: &[crate::sound::Input]| -> Vec<sims_audio::SoundEvent> {
+        inputs
+            .iter()
+            .flat_map(|input| match input {
+                crate::sound::Input::Events(ev) => ev
+                    .iter()
+                    .filter(|e| {
+                        matches!(
+                            e,
+                            sims_audio::SoundEvent::Pause | sims_audio::SoundEvent::Unpause
+                        )
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+
+    // Host blurs and its explicit pause commits; peer then enters Buy before
+    // host refocuses. Refocus clears `explicit_pause`, but the mixer must NOT
+    // receive `Unpause` while the remote peer still holds the lot paused;
+    // `Unpause` arrives only once the peer exits Buy and the lot resumes.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    let mut blur_commit_inputs = Vec::new();
+    feed.update(&mut host, |input| blur_commit_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&blur_commit_inputs),
+        vec![sims_audio::SoundEvent::Pause]
+    );
+
+    peer.set_mode(Mode::Buy);
+    pump(&mut host, &mut peer, 25);
+    assert!(host.paused());
+    feed.update(&mut host, |_| {});
+
+    let mut refocus_inputs = Vec::new();
+    assert!(!feed.set_focused(true, &mut host, |input| refocus_inputs.push(input)));
+    // Feed update before `SetPaused(false)` commits must not unpause mixer.
+    feed.update(&mut host, |input| refocus_inputs.push(input));
+    pump(&mut host, &mut peer, 25);
+    // Feed update after `SetPaused(false)` commits must still not unpause mixer
+    // while peer holds Buy Mode pause.
+    feed.update(&mut host, |input| refocus_inputs.push(input));
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+    assert!(
+        !collect_pause_events(&refocus_inputs)
+            .iter()
+            .any(|e| matches!(e, sims_audio::SoundEvent::Unpause)),
+        "refocus clearing explicit_pause while remote peer is in Buy must not emit Unpause: {refocus_inputs:?}"
+    );
+
+    peer.set_mode(Mode::Live);
+    pump(&mut host, &mut peer, 25);
+    assert!(!host.paused());
+    let mut resume_inputs = Vec::new();
+    feed.update(&mut host, |input| resume_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&resume_inputs),
+        vec![sims_audio::SoundEvent::Unpause]
+    );
+
+    // Reverse in-flight race: host blurs (commits explicit pause), refocuses
+    // (submits `SetPaused(false)` in flight), then immediately blurs again
+    // before `SetPaused(false)` commits. The second blur must re-submit
+    // `SetPaused(true)` so the lot remains paused while unfocused, and a final
+    // refocus must resume both the lot and mixer cleanly.
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(host.paused());
+    feed.update(&mut host, |_| {});
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    assert!(!feed.set_focused(false, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        host.coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause,
+        "immediate re-blur while refocus SetPaused(false) is in flight must keep explicit_pause set"
+    );
+    assert!(
+        host.paused(),
+        "immediate re-blur while refocus SetPaused(false) is in flight must keep the lot paused"
+    );
+    feed.update(&mut host, |_| {});
+
+    assert!(!feed.set_focused(true, &mut host, |_| {}));
+    pump(&mut host, &mut peer, 25);
+    assert!(
+        !host
+            .coop
+            .session()
+            .expect("coop session")
+            .time
+            .explicit_pause
+    );
+    assert!(!host.paused());
+    let mut final_resume_inputs = Vec::new();
+    feed.update(&mut host, |input| final_resume_inputs.push(input));
+    assert_eq!(
+        collect_pause_events(&final_resume_inputs),
+        vec![sims_audio::SoundEvent::Unpause]
+    );
 }

@@ -692,7 +692,11 @@ impl Feed {
         // the latest requested pause state.
         let live_mode = game.mode() == sims_ui::command::Mode::Live;
         let current_audio_paused = game.paused() || !live_mode;
-        if current_audio_paused != self.observed_game_paused {
+        if let Some(pending) = game.take_pending_audio_pause() {
+            self.observed_game_paused = current_audio_paused;
+            self.requested_paused = pending;
+            self.pause_dirty = true;
+        } else if current_audio_paused != self.observed_game_paused {
             self.observed_game_paused = current_audio_paused;
             self.requested_paused = current_audio_paused;
             self.pause_dirty = true;
@@ -709,23 +713,24 @@ impl Feed {
             if !live_mode || game.options().play.sim_in_background {
                 self.paused_for_blur = false;
                 false
-            } else if game.coop_active() && game.paused() {
-                // Co-op lot is already paused (e.g. a remote player is in
-                // Buy/Build, a dialog is open, or explicit pause is set): do
-                // not submit a shared `SetPaused(true)` or arm refocus to
-                // restore `true` once the remote player returns to Live.
-                self.paused_for_blur = false;
-                self.observed_game_paused = true;
-                self.requested_paused = true;
-                self.pause_dirty = true;
+            } else if game.coop_active() {
+                // In co-op, submit a shared explicit pause only when no explicit
+                // pause is already active/pending and no other pause reason
+                // (e.g. a remote player in Buy/Build or an open dialog) holds
+                // the lot paused. If our own refocus `SetPaused(false)` is still
+                // in flight, `coop_expected_explicit_pause()` is already false
+                // so a rapid re-blur re-submits `SetPaused(true)`. Committed
+                // effective pause state drives mixer `Pause`/`Unpause` in `update`.
+                if game.coop_expected_explicit_pause() || game.coop_has_non_explicit_pause() {
+                    self.paused_for_blur = false;
+                } else {
+                    let _ = game.set_paused(true);
+                    self.paused_for_blur = game.coop_expected_explicit_pause();
+                }
                 false
             } else {
                 self.paused_for_blur = true;
-                self.saved_paused = if game.coop_active() {
-                    false
-                } else {
-                    self.requested_paused
-                };
+                self.saved_paused = self.requested_paused;
                 // `0x4f7655`: calls `cControlPanel::SetPaused(1)` (`0x4cee4f`),
                 // which runs `0x4b1bda` on visible people even when already
                 // paused. Any refresh sounds fire before `0x4f76d5` (`Active(false)`).
@@ -736,6 +741,7 @@ impl Feed {
                         refresh_sounds.into_iter().map(event).collect(),
                     ));
                 }
+                let _ = game.take_pending_audio_pause();
                 self.observed_game_paused = game.paused() || !live_mode;
                 // `0x4cee52`..`0x4cee5d` records requested pause = true and marks
                 // pause dirty (`0x800000`) unconditionally.
@@ -754,6 +760,14 @@ impl Feed {
                     self.paused_for_blur = false;
                 }
                 false
+            } else if game.coop_active() {
+                // Release the focus-owned co-op explicit pause without
+                // optimistically unpausing the mixer: `Feed::update` follows
+                // the committed effective pause state so a remote player's
+                // Buy/Build pause keeps audio paused until the lot resumes.
+                self.paused_for_blur = false;
+                let _ = game.set_paused(false);
+                false
             } else {
                 self.paused_for_blur = false;
                 // `0x4f7666`: calls `cControlPanel::SetPaused(saved_paused)`
@@ -768,6 +782,7 @@ impl Feed {
                         refresh_sounds.into_iter().map(event).collect(),
                     ));
                 }
+                let _ = game.take_pending_audio_pause();
                 self.observed_game_paused = game.paused() || !live_mode;
                 // `0x4cee52`..`0x4cee5d` records requested pause = saved_paused and
                 // marks pause dirty (`0x800000`) unconditionally, so a rapid
@@ -838,7 +853,9 @@ impl Feed {
     /// is pending and should be flushed before the scheduler runs (`0x46d553`).
     pub fn has_pending_pause(&self, game: &crate::Game) -> bool {
         let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
-        self.pause_dirty || audio_paused != self.observed_game_paused
+        self.pause_dirty
+            || game.has_pending_audio_pause()
+            || audio_paused != self.observed_game_paused
     }
 
     /// Sends every sound input that changed on `game` since the last call.
@@ -863,6 +880,16 @@ impl Feed {
             send(Input::AmbienceZone(desired_zone));
             self.ambience_zone = Some(desired_zone);
         }
+        // If a remote peer cleared our committed blur pause in co-op while we
+        // were unfocused (with no local pause command still in flight), drop
+        // ownership so refocus does not clear a later manual pause.
+        if game.coop_active()
+            && self.paused_for_blur
+            && !game.coop_has_pending_local_pause()
+            && !game.coop_expected_explicit_pause()
+        {
+            self.paused_for_blur = false;
+        }
         // Drain pre-transition callbacks (including `0x4cee7f -> 0x4b1bda`
         // pause-refresh sounds) before dispatching deferred
         // `SoundEvent::Pause` / `Unpause` (`0x4ce5b0..0x4ce5d9`), so any
@@ -872,10 +899,17 @@ impl Feed {
         if !pre_sounds.is_empty() {
             send(Input::Events(pre_sounds.into_iter().map(event).collect()));
         }
-        // `0x4ce4c4..0x4ce4d1`: leaving Live mode (e.g. entering Options) pauses
-        // live audio; returning to Live unpauses unless the lot is paused.
+        // `0x4ce4c4..0x4ce4d1` and `0x4cee52..0x4cee5d`: consume any explicit
+        // audio pause boundary even when the final effective pause bit matches
+        // `observed_game_paused` (e.g. paused Live -> rotate -> Buy, or double
+        // Live pause toggle before `update`), and also react to any committed
+        // effective pause change (such as co-op lockstep commits or dialogs).
         let audio_paused = game.paused() || game.mode() != sims_ui::command::Mode::Live;
-        if audio_paused != self.observed_game_paused {
+        if let Some(pending) = game.take_pending_audio_pause() {
+            self.observed_game_paused = audio_paused;
+            self.requested_paused = pending;
+            self.pause_dirty = true;
+        } else if audio_paused != self.observed_game_paused {
             self.observed_game_paused = audio_paused;
             self.requested_paused = audio_paused;
             self.pause_dirty = true;
