@@ -5374,7 +5374,8 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         })
         .expect("non-person visible object to hold");
 
-    // 2. Enable censor word (person data[30]) without moving sprites yet.
+    // 2. Enable all censor boxes (`data[30] = 0x80` -> mask `0x7f`) without
+    // moving sprites yet.
     patch_world(&mut game, |world| {
         let p = world
             .objects
@@ -5384,17 +5385,36 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         if p.data.len() <= 30 {
             p.data.resize(31, 0);
         }
-        p.data[30] = 1;
+        p.data[30] = 0x80;
     });
+    game.restore_generation += 1;
     let censored_only = game.render().clone();
     assert_ne!(
         censored_only.color, baseline.color,
         "censor mosaic must render over the censored 3D person"
     );
 
-    // 3. Place `held_id` into the person's hand slot (`slots[1]`) and attach an
-    // active headline so the post-censor moving 2D sprite pass (`0x4b3532` ->
-    // `0x4aa1d7`) draws both over the already-drawn 3D person and censor pass.
+    // 3. Independently verify headline output without moving any lot object.
+    game.keep_ui_effects(vec![UiEffectEvent::Headline {
+        target: person,
+        backdrop: 100,
+        icon: HeadlineIcon::Sprite(805),
+        overlay: 0,
+        always_visible: true,
+        frames: 1,
+        frame: 0,
+        step: 1,
+    }]);
+    let censored_and_headline = game.render().clone();
+    assert_ne!(
+        censored_and_headline.color, censored_only.color,
+        "person headline must composite in the post-censor moving 2D sprite pass"
+    );
+    game.hud.clear_overheads();
+
+    // 4. Place `held_id` into the person's hand slot (`slots[1]`) so the
+    // post-censor moving 2D sprite pass (`0x4b3532` -> `0x4aa1d7`) draws it
+    // over both the 3D person and the censor mosaic.
     patch_world(&mut game, |world| {
         let p_obj = world.objects.get_mut(&person).expect("person obj");
         if p_obj.slots.len() <= 1 {
@@ -5414,22 +5434,12 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         held.data[2] = person as i16;
         held.data[3] = 1;
     });
-    game.keep_ui_effects(vec![UiEffectEvent::Headline {
-        target: person,
-        backdrop: 100,
-        icon: HeadlineIcon::Sprite(805),
-        overlay: 0,
-        always_visible: true,
-        frames: 1,
-        frame: 0,
-        step: 1,
-    }]);
 
-    let with_moving = game.render().clone();
-    assert!(
-        with_moving.drawn(held_id).is_some(),
-        "held object must be drawn by the post-censor moving 2D sprite pass"
-    );
+    game.restore_generation += 1;
+    let censored_and_held = game.render().clone();
+    let held_rect = censored_and_held
+        .drawn(held_id)
+        .expect("held object must be drawn by the post-censor moving 2D sprite pass");
     assert!(
         game.people_ids.bounds_of(held_id).is_none(),
         "people_ids must be captured before moving 2D sprites draw so held sprites never pollute people_ids"
@@ -5442,9 +5452,52 @@ fn moving_sprites_render_after_3d_people_and_censor_pass() {
         post_person_id_pixels, base_person_id_pixels,
         "moving 2D sprites must not occlude or overwrite 3D person pixels before people_ids capture"
     );
-    assert_ne!(
-        with_moving.color, censored_only.color,
-        "moving 2D sprites (held object + headline) must composite over the post-censor canvas"
+
+    // Explicitly verify censor-before-moving-sprite ordering on pixels where
+    // the held sprite overlaps the censor mosaic: drawing `held_id` onto the
+    // post-censor `censored_only` canvas must match `censored_and_held` pixel
+    // for pixel (whereas running censor after `held_id` would scramble those
+    // overlap pixels into 8x8 mosaic blocks).
+    let attach = game
+        .held_attach()
+        .get(&person)
+        .copied()
+        .expect("person attach points");
+    let mut expected_post_censor = censored_only.clone();
+    let render_options = game.render_options();
+    let world = game.lot.world();
+    let _ = sims_render::draw_held_by_highlighted(
+        world,
+        &game.lot_shape,
+        &mut game.assets,
+        &game.view.camera,
+        render_options,
+        person,
+        attach,
+        &std::collections::BTreeSet::new(),
+        &sims_render::Highlights::default(),
+        &mut expected_post_censor,
+    );
+    let width = censored_and_held.width;
+    let mut overlap_pixels = 0usize;
+    for y in held_rect[1].max(0)..held_rect[3].min(censored_and_held.height as i32) {
+        for x in held_rect[0].max(0)..held_rect[2].min(width as i32) {
+            if censored_and_held.id_at(x, y) != Some(held_id) {
+                continue;
+            }
+            let idx = y as usize * width + x as usize;
+            if censored_only.color[idx] != baseline.color[idx] {
+                overlap_pixels += 1;
+                assert_eq!(
+                    censored_and_held.color[idx], expected_post_censor.color[idx],
+                    "held sprite pixel ({x}, {y}) overlapping the censor mosaic must render after censor, not be scrambled by it"
+                );
+            }
+        }
+    }
+    assert!(
+        overlap_pixels > 0,
+        "held object in slots[1] must overlap at least one censored pixel to verify censor-before-moving-sprite order"
     );
 }
 

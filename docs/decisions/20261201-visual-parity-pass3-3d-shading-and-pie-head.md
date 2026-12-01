@@ -10,6 +10,7 @@
   - `crates/sims-people/src/animation.rs`
   - `crates/sims-people/src/rig.rs`
   - `crates/sims-people/src/skin.rs`
+  - `crates/sims-people/tests/integration/playback.rs`
   - `crates/sims-game/tests/ratchet.txt`
 - **Track:** Visual Parity Pass 3 (3D people RGB565 shading / rasterizer / placement / draw-order parity and pie-menu 3D floating head audit).
 
@@ -44,7 +45,7 @@ All changes are pure rendering / posing parity fixes. `Saved::FORMAT` (`18`), `P
 
 ## Decision 3: Skinning, RGB565 Shading, and Pie-Head Parity Audit
 
-1. **Vertex skinning (`crates/sims-people/src/skin.rs`).** Disassembly of `0x59a020`–`0x59a170`, `0x59a4e9`, `0x59a55a`–`0x59a625`, and `0x49b698` confirms that 1.91 transforms primary vertices per bone binding, skips blending for `weight <= 0` (`0x59a565`), copies the secondary bone's position and normal directly for `weight >= 32768` (`0x59a56b`–`0x59a59a`), and interpolates `((32768 - w) * base + w * blend) / 32768` with normal re-normalization (`0x49b698`) for interior weights `1..32768` (`0x59a59f`–`0x59a625`). `skin.rs` matches this formula; its module documentation is updated from unverified to verified.
+1. **Vertex skinning (`crates/sims-people/src/skin.rs`).** Disassembly of `0x59a020`–`0x59a170`, `0x59a4e9`, `0x59a55a`–`0x59a625`, and `0x49b698` confirms that 1.91 transforms primary vertices per bone binding, skips blending for `weight <= 0` (`0x59a565`), copies the secondary bone's position and normal directly for `weight >= 32768` (`0x59a56b`–`0x59a59a`), and interpolates `((32768 - w) * base + w * blend) / 32768` with normal re-normalization (`0x49b698`) for interior weights `1..32768` (`0x59a59f`–`0x59a625`). `skin.rs` is updated to honor the `weight <= 0` skip and `weight >= 1.0` direct copy (avoiding `base + (secondary - base) * 1.0` `f32` cancellation), while keeping its vectorized final normalize pass over all output normals.
 2. **RGB565 texture expansion and Gouraud shading (`crates/sims-people/src/lot.rs`).** Across all 28 golden scenes, lit night-time interiors (`night-interior-1` and `panel-needs-exact`) already score `100.00%` on `people`, confirming that directional light + `D3DLIGHT_PARALLELPOINT` room lamps + MSB bit-replicated 5-6-5 texel expansion + half-up 8-bit modulation match Direct3D 6 interior pixels.
 3. **Pie-menu 3D floating head (`crates/sims-people/src/pie_head.rs`).** Disassembly of `0x462576`–`0x462822` (including the 400 ms direction-change ease-out curve at `0x462799`–`0x4627d2`) and inspection of reference pie captures confirm that idle/highlighted ambient (`0.8` / `1.0`), `Y_OFFSET = 14`, `SCALE_PIXELS = 56√2`, the 400 ms pop-in ramp, and 8-way compass easing match native code. On `pie-open-a`, every interior pixel of the 3D head matches 1.91 bit-for-bit in RGB565, with only 4 single-pixel triangle-edge ties (the remaining diffs in the `people` class come from the spinning overhead indicator and the animated background object visible behind the radial backdrop).
 

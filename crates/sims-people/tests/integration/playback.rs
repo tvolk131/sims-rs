@@ -134,20 +134,22 @@ fn the_goth_family_stands_and_walks() {
     }
     // The SHA-256 of each image's pixels. The camera and the turn are
     // built from additions, multiplications and square roots, so these
-    // hold on every machine.
+    // hold on every machine. (At clock = 500 ms, the 60-frame / 1999 ms
+    // standing loops sit at position 15.0075, where `blend <= 0.01` snaps
+    // rotation to frame 15 per `0x59398e`.)
     assert_eq!(
         digests,
         [
             "16 base c2o-standing-loop",
-            "16 stand 2d4de1ff3cb04720af7bdb008ad7cde148d181f45b8402bc563cad845790b623",
+            "16 stand 256c1311c2d3fb1786c1190f91309049e6c03b9a7a77ccde4a557713c7dd3f16",
             "16 walk 670581ce241ecbae9520041e7c7a795a7faca6828c64c361244194d45fdaf5f8",
             "16 walk ca1213f8b3e37670701430de369e246b733dfb9cef6c48f6067b12d578e7cc75",
             "18 base a2o-standing-loop",
-            "18 stand 196e3318d16fb41c441ec1d27b72bdcb463414ee34cef082a751c8ea36d629da",
+            "18 stand 84d2c4eb0f0602de8cf984e8e8eb5df141b104d2259d7bc21fb2ccab91000bcf",
             "18 walk 7a74b12eff6adb3b0f3d604693397e50cf312a94ad08ac6fecc5db8c818bc557",
             "18 walk 4b925c0726708dfa2ab831ad256d41671daf61010cd6f4aa658bc8b0ca4086df",
             "21 base a2o-standing-loop",
-            "21 stand cb802749be0f3d212312d5a2540f8ac11102b36cd688448fae4d10dccc44dc31",
+            "21 stand 36b6d7bafd70d4257e98d8406661666466261dd1489e34288f83114f1148ef3f",
             "21 walk dd8dda7165a993aa088cbf7970fcbc89c6e42f5d3079cfe8cd6142db4e7ad30c",
             "21 walk c142d22ffc41627349475badbb628e67f7ac9390538cb8a0f0753bd0e3bb351b",
         ]
@@ -210,8 +212,10 @@ fn the_base_layer_is_the_one_the_simulation_keeps() {
     assert_eq!(standing, "a2o-standing-loop");
     let mut animator = Animator::new(1234);
     animator.base = Base::Posture;
+    let sit_frames = player.clip("a2o-sit-loop").unwrap().animation.frames;
+    assert!(sit_frames > 0);
     let sit = |phase: f32| {
-        let mut layer = Layer::start("a2o-sit-loop", F32::ZERO, 0, true, 0, false, 0);
+        let mut layer = Layer::start("a2o-sit-loop", F32::ZERO, sit_frames, true, 0, false, 0);
         layer.mode = 1;
         layer.priority = -10;
         layer.phase = F32::from_f32(phase);

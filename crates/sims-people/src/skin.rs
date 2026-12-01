@@ -60,10 +60,18 @@ pub(crate) fn skin_into(part: &Part, world: &[Transform], out: &mut Skinned) {
         }
         let m = world[part.bones[bone_idx]];
         for b in &mesh.blends[bstart..bend] {
+            if b.weight <= 0.0 {
+                continue;
+            }
             let p = m.point(rig::position(b.position));
             let norm = m.vector(rig::position(b.normal));
-            out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
-            out.normals[b.vertex] = out.normals[b.vertex].lerp(norm, b.weight);
+            if b.weight >= 1.0 {
+                out.positions[b.vertex] = p;
+                out.normals[b.vertex] = norm;
+            } else {
+                out.positions[b.vertex] = out.positions[b.vertex].lerp(p, b.weight);
+                out.normals[b.vertex] = out.normals[b.vertex].lerp(norm, b.weight);
+            }
         }
         bstart = bend;
     }
