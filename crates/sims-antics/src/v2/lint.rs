@@ -289,6 +289,22 @@ pub fn lint_v2_source(source: &str, filename: &str) -> Result<Vec<LintDiagnostic
     }])
 }
 
+/// Controls which byte-checked proof stages [`lint_v2_sources_inner`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LintMode {
+    /// All lint rules and all byte-checked proof stages.
+    Full,
+    /// Only `UNTYPED_ENGINE_FIELD` byte proofs (isolated `field_budget`/`joint_budget`).
+    EngineFieldsOnly,
+    /// Only non-`UNTYPED_ENGINE_FIELD` `verified` byte proofs (isolated `TRIAL_BUDGET`),
+    /// skipping `unwrap_proofs`, `layout_pins`, and `UNTYPED_ENGINE_FIELD`.
+    SpellingsOnly,
+    /// Skips all `same_bytes` proof trials (`unwrap_proofs`, `layout_pins`, `verified`);
+    /// preserves every AST/frame diagnostic (`FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
+    /// `NEGATED_COMPARISON`, and `STALE_LINT_ALLOW` on non-byte-checked rules).
+    NoByteTrials,
+}
+
 /// Runs only the `untyped_engine_field` verification path of [`lint_v2_source`] on one file,
 /// avoiding unrelated `same_bytes` proof compiles (`untyped_engine_constant`, `prefer_method_syntax`,
 /// `prefer_question_mark`, `unused_label`, `redundant_keep_layout`) that `engine_field_fixes`
@@ -302,7 +318,38 @@ pub(crate) fn lint_v2_engine_fields(source: &str, filename: &str) -> Result<Vec<
             path: None,
             pack_dir: None,
         }],
-        true,
+        LintMode::EngineFieldsOnly,
+    )
+}
+
+/// Runs only the non-`UNTYPED_ENGINE_FIELD` `verified` proof path of [`lint_v2_source`] on one
+/// file, producing the exact same `UNTYPED_ENGINE_CONSTANT`, `PREFER_METHOD_SYNTAX`, and
+/// `PREFER_QUESTION_MARK` suggestions while skipping unrelated `unwrap_proofs`, `layout_pins`,
+/// and `UNTYPED_ENGINE_FIELD` byte checks.
+pub(crate) fn lint_v2_spellings(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::SpellingsOnly,
+    )
+}
+
+/// Runs [`lint_v2_source`] without byte-checked `same_bytes` proof trials (used by lifter passes
+/// that only inspect non-byte-checked rules such as `FRAME_HEADROOM`, `UNBOUNDED_LOOP_WITHOUT_YIELD`,
+/// `NEGATED_COMPARISON`, and their `STALE_LINT_ALLOW` directives).
+pub(crate) fn lint_v2_no_byte_trials(source: &str, filename: &str) -> Result<Vec<LintDiagnostic>> {
+    lint_v2_sources_inner(
+        &[LintInput {
+            name: filename.to_owned(),
+            source: source.to_owned(),
+            path: None,
+            pack_dir: None,
+        }],
+        LintMode::NoByteTrials,
     )
 }
 
@@ -342,13 +389,10 @@ pub fn pack_dir_of(path: &Path) -> Option<PathBuf> {
 
 /// Lints a set of files sharing one symbol table.
 pub fn lint_v2_sources(inputs: &[LintInput]) -> Result<Vec<LintDiagnostic>> {
-    lint_v2_sources_inner(inputs, false)
+    lint_v2_sources_inner(inputs, LintMode::Full)
 }
 
-fn lint_v2_sources_inner(
-    inputs: &[LintInput],
-    engine_fields_only: bool,
-) -> Result<Vec<LintDiagnostic>> {
+fn lint_v2_sources_inner(inputs: &[LintInput], mode: LintMode) -> Result<Vec<LintDiagnostic>> {
     let mut parsed = Vec::with_capacity(inputs.len());
     for input in inputs {
         let ast = parse_v2_file(&input.source).map_err(|e| {
@@ -375,37 +419,68 @@ fn lint_v2_sources_inner(
             return Ok(Vec::new());
         }
         let directives = Directives::scan(&input.source, tokens);
-        let lowered = expand_for_lint(input);
-        let lower_error = lowered.as_ref().err().copied();
-        let expanded = lowered.ok();
-        let lowers = expanded.is_some();
-        let frames = expanded.as_ref().map(|objects| {
-            objects
+        let mut inc_base: Option<crate::v2::lower::IncrementalV2Base> = None;
+        let fast_single = input.pack_dir.is_none()
+            && mode != LintMode::NoByteTrials
+            && ast
+                .items
                 .iter()
-                .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
-                .collect()
-        });
-        let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
-            .as_ref()
-            .map(|objects| {
+                .filter(|i| matches!(i, V2Item::Object(_)))
+                .count()
+                == 1;
+        let (lower_error, lowers, frames, self_attr_indices, compiled) = if fast_single
+            && let Ok(built) =
+                crate::v2::lower::IncrementalV2Base::build_with_compile(&input.name, &input.source)
+        {
+            let frames = BTreeMap::from([(
+                built.compiled.name.clone(),
+                parse_air_frames(&built.air_source),
+            )]);
+            let self_attr_indices =
+                BTreeMap::from([(built.compiled.name.clone(), built.self_attr_indices)]);
+            inc_base = built.base;
+            (
+                None,
+                true,
+                Some(frames),
+                self_attr_indices,
+                Some(vec![built.compiled]),
+            )
+        } else {
+            let lowered = expand_for_lint(input);
+            let lower_error = lowered.as_ref().err().copied();
+            let expanded = lowered.ok();
+            let lowers = expanded.is_some();
+            let frames = expanded.as_ref().map(|objects| {
                 objects
                     .iter()
-                    .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                    .map(|e| (e.name.clone(), parse_air_frames(&e.air_source)))
                     .collect()
-            })
-            .unwrap_or_default();
-        let compiled: Option<Vec<crate::compile::CompiledObject>> = expanded.and_then(|objects| {
-            objects
-                .into_iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    if i > 0 && !crate::v2::take_trial_build() {
-                        return None;
-                    }
-                    crate::v2::compile_expanded_v2_object(e).ok()
+            });
+            let self_attr_indices: BTreeMap<String, BTreeSet<i64>> = expanded
+                .as_ref()
+                .map(|objects| {
+                    objects
+                        .iter()
+                        .map(|e| (e.name.clone(), e.self_attr_indices.clone()))
+                        .collect()
                 })
-                .collect()
-        });
+                .unwrap_or_default();
+            let compiled: Option<Vec<crate::compile::CompiledObject>> =
+                expanded.and_then(|objects| {
+                    objects
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, e)| {
+                            if i > 0 && !crate::v2::take_trial_build() {
+                                return None;
+                            }
+                            crate::v2::compile_expanded_v2_object_for_check(e).ok()
+                        })
+                        .collect()
+                });
+            (lower_error, lowers, frames, self_attr_indices, compiled)
+        };
         if crate::v2::trial_exhausted() {
             return Ok(Vec::new());
         }
@@ -538,37 +613,66 @@ fn lint_v2_sources_inner(
             });
         }
         if let Some(original) = compiled.as_deref() {
-            if engine_fields_only {
-                let pending: Vec<Pending> = pending
-                    .into_iter()
-                    .filter(|p| p.diag.rule == UNTYPED_ENGINE_FIELD)
-                    .collect();
-                let (stand, _) = verified(input, original, pending, &diags);
-                if crate::v2::trial_exhausted() {
-                    return Ok(Vec::new());
+            match mode {
+                LintMode::EngineFieldsOnly => {
+                    let pending: Vec<Pending> = pending
+                        .into_iter()
+                        .filter(|p| p.diag.rule == UNTYPED_ENGINE_FIELD)
+                        .collect();
+                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    diags.extend(stand);
                 }
-                diags.extend(stand);
-            } else {
-                let shown: Vec<UnwrapTrial> = unwrap_trials
-                    .into_iter()
-                    .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))
-                    .collect();
-                unwrap_proofs(input, original, &shown, &mut diags);
-                if crate::v2::trial_exhausted() {
-                    return Ok(Vec::new());
+                LintMode::SpellingsOnly => {
+                    let pending: Vec<Pending> = pending
+                        .into_iter()
+                        .filter(|p| p.diag.rule != UNTYPED_ENGINE_FIELD)
+                        .collect();
+                    let (stand, _) = verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    diags.extend(stand);
                 }
-                let mut untried = layout_pins(input, original, &layout_trials, &mut diags);
-                if crate::v2::trial_exhausted() {
-                    return Ok(Vec::new());
+                LintMode::NoByteTrials => {
+                    let seen: Vec<LintDiagnostic> = diags
+                        .iter()
+                        .chain(pending.iter().map(|p| &p.diag))
+                        .cloned()
+                        .collect();
+                    diags.extend(stale_allows(&directives, &seen, &input.name));
                 }
-                let (stand, later) = verified(input, original, pending, &diags);
-                if crate::v2::trial_exhausted() {
-                    return Ok(Vec::new());
+                LintMode::Full => {
+                    let shown: Vec<UnwrapTrial> = unwrap_trials
+                        .into_iter()
+                        .filter(|t| !directives.allows(UNUSED_LABEL, t.at.line))
+                        .collect();
+                    unwrap_proofs(input, original, &shown, &mut diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    let mut untried = layout_pins(
+                        input,
+                        original,
+                        &layout_trials,
+                        &mut diags,
+                        inc_base.as_ref(),
+                    );
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    let (stand, later) =
+                        verified(input, original, pending, &diags, inc_base.as_ref());
+                    if crate::v2::trial_exhausted() {
+                        return Ok(Vec::new());
+                    }
+                    untried.extend(later);
+                    diags.extend(stand);
+                    let seen: Vec<LintDiagnostic> = diags.iter().chain(&untried).cloned().collect();
+                    diags.extend(stale_allows(&directives, &seen, &input.name));
                 }
-                untried.extend(later);
-                diags.extend(stand);
-                let seen: Vec<LintDiagnostic> = diags.iter().chain(&untried).cloned().collect();
-                diags.extend(stale_allows(&directives, &seen, &input.name));
             }
         }
         for mut d in diags {
@@ -7128,11 +7232,12 @@ fn verified(
     original: &[crate::compile::CompiledObject],
     pending: Vec<Pending>,
     reported: &[LintDiagnostic],
+    inc_base: Option<&crate::v2::lower::IncrementalV2Base>,
 ) -> (Vec<LintDiagnostic>, Vec<LintDiagnostic>) {
     if pending.is_empty() {
         return (Vec::new(), Vec::new());
     }
-    let Some(builds_same) = same_bytes(input, original) else {
+    let Some(builds_same) = same_bytes(input, original, inc_base) else {
         return (Vec::new(), Vec::new());
     };
     // `untyped_engine_field` findings (which the lift applies) have their own builds, so other
@@ -7288,6 +7393,7 @@ fn verified(
 fn same_bytes<'a>(
     input: &'a LintInput,
     original: &'a [crate::compile::CompiledObject],
+    inc_base: Option<&'a crate::v2::lower::IncrementalV2Base>,
 ) -> Option<impl Fn(&str) -> bool + 'a> {
     let pack = match pack_config(input) {
         Some(config) => Some(config.ok()?),
@@ -7296,6 +7402,20 @@ fn same_bytes<'a>(
     Some(move |source: &str| {
         if !crate::v2::take_trial_build() {
             return false;
+        }
+        if pack.is_none()
+            && let Some(base) = inc_base
+            && original.len() == 1
+            && base.base_iff_bytes() == original[0].iff_bytes.as_slice()
+        {
+            match base.try_compile(source, true) {
+                crate::v2::lower::IncrementalOutcome::SameAsBase => return true,
+                crate::v2::lower::IncrementalOutcome::DifferentBytes
+                | crate::v2::lower::IncrementalOutcome::V2Err { .. }
+                | crate::v2::lower::IncrementalOutcome::AirErr { .. } => return false,
+                crate::v2::lower::IncrementalOutcome::Recompiled { .. } => unreachable!(),
+                crate::v2::lower::IncrementalOutcome::Fallback => {}
+            }
         }
         let lowered = match &pack {
             Some((label, config)) => crate::v2::resolve_v2_source(label, source, config)
@@ -7318,7 +7438,7 @@ fn same_bytes<'a>(
                     if i > 0 && !crate::v2::take_trial_build() {
                         return false;
                     }
-                    crate::v2::compile_expanded_v2_object(e)
+                    crate::v2::compile_expanded_v2_object_for_check(e)
                         .is_ok_and(|c| c.iff_bytes == o.iff_bytes)
                 })
     })
@@ -7380,11 +7500,12 @@ fn unwrap_proofs(
     original: &[crate::compile::CompiledObject],
     trials: &[UnwrapTrial],
     diags: &mut [LintDiagnostic],
+    inc_base: Option<&crate::v2::lower::IncrementalV2Base>,
 ) {
     if trials.is_empty() {
         return;
     }
-    let Some(builds_same) = same_bytes(input, original) else {
+    let Some(builds_same) = same_bytes(input, original, inc_base) else {
         return;
     };
     for t in trials.iter().take(UNWRAP_BUDGET) {
@@ -7524,12 +7645,13 @@ fn layout_pins(
     original: &[crate::compile::CompiledObject],
     trials: &[LayoutTrial],
     diags: &mut Vec<LintDiagnostic>,
+    inc_base: Option<&crate::v2::lower::IncrementalV2Base>,
 ) -> Vec<LintDiagnostic> {
     let findings = || trials.iter().filter_map(|t| t.finding.clone()).collect();
     if trials.is_empty() {
         return Vec::new();
     }
-    let Some(builds_same) = same_bytes(input, original) else {
+    let Some(builds_same) = same_bytes(input, original, inc_base) else {
         return findings();
     };
     let builds = |fixes: Vec<Fix>| {

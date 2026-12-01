@@ -31,16 +31,17 @@ pub struct LoweredModule {
 }
 
 /// Shared module-level symbol tables resolved before lowering individual trees.
-struct ModuleSymbols {
-    tree_ids_by_name: BTreeMap<String, u16>,
+#[derive(Debug, Clone)]
+pub(crate) struct ModuleSymbols {
+    pub(crate) tree_ids_by_name: BTreeMap<String, u16>,
     /// Tree labels shared by multiple distinct BHAV IDs (valid for numeric calls/raw lifts,
     /// rejected if referenced ambiguously by name).
-    ambiguous_tree_names: BTreeSet<String>,
-    bcon_by_name: BTreeMap<String, i16>,
+    pub(crate) ambiguous_tree_names: BTreeSet<String>,
+    pub(crate) bcon_by_name: BTreeMap<String, i16>,
     /// 1-based string indices in `STR# 301` (used by `dialog(...)`).
-    dialog_strings_by_name: BTreeMap<String, u8>,
+    pub(crate) dialog_strings_by_name: BTreeMap<String, u8>,
     /// 1-based string indices across all `STR#` declarations (None when ambiguous).
-    strings_by_name: BTreeMap<String, Option<u8>>,
+    pub(crate) strings_by_name: BTreeMap<String, Option<u8>>,
 }
 
 fn bcon_id_to_table(id: u16) -> Option<u16> {
@@ -56,10 +57,41 @@ fn bcon_id_to_table(id: u16) -> Option<u16> {
 /// [`BconChunk`], and [`StringTableChunk`] outputs with full jump target and
 /// frame-dimension validation.
 pub fn lower_module(module: &Module) -> Result<LoweredModule> {
+    crate::deep_stack::run(|| Ok(lower_module_on_stack(module)?.0))
+}
+
+/// Like [`lower_module`], also returning the resolved [`ModuleSymbols`], module tree ID set, and
+/// collected [`SiblingCall`]s for incremental single-tree recompilation.
+pub(crate) fn lower_module_with_symbols(
+    module: &Module,
+) -> Result<(
+    LoweredModule,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
     crate::deep_stack::run(|| lower_module_on_stack(module))
 }
 
-fn lower_module_on_stack(module: &Module) -> Result<LoweredModule> {
+/// Lowers one `.air` [`TreeDecl`] against a cached [`ModuleSymbols`] and `module_trees` set.
+pub(crate) fn lower_single_tree_with_symbols(
+    tree: &TreeDecl,
+    symbols: &ModuleSymbols,
+    module_trees: &BTreeSet<u16>,
+) -> Result<(BhavChunk, Vec<SiblingCall>)> {
+    let mut sibling_calls = Vec::new();
+    let bhav = lower_tree(tree, symbols, module_trees, &mut sibling_calls)?;
+    Ok((bhav, sibling_calls))
+}
+
+fn lower_module_on_stack(
+    module: &Module,
+) -> Result<(
+    LoweredModule,
+    ModuleSymbols,
+    BTreeSet<u16>,
+    Vec<SiblingCall>,
+)> {
     let mut symbols = ModuleSymbols {
         tree_ids_by_name: BTreeMap::new(),
         ambiguous_tree_names: BTreeSet::new(),
@@ -209,12 +241,17 @@ fn lower_module_on_stack(module: &Module) -> Result<LoweredModule> {
     }
     check_sibling_frames(&sibling_calls, &behaviors)?;
 
-    Ok(LoweredModule {
-        behaviors,
-        tree_ids_by_name: symbols.tree_ids_by_name,
-        constants,
-        strings,
-    })
+    Ok((
+        LoweredModule {
+            behaviors,
+            tree_ids_by_name: symbols.tree_ids_by_name.clone(),
+            constants,
+            strings,
+        },
+        symbols,
+        module_trees,
+        sibling_calls,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -2198,7 +2235,10 @@ fn same_library(caller: u16, callee: u16) -> bool {
 /// Refuses an inline call of a rewritten tree to a tree of the module whose frame holds more
 /// than four arguments as the VM reads it (`Behavior::frame_dimensions`: format `0x8000` has
 /// four, `0x8001` at most four, `0x8002` its header's count, given or inferred from its body).
-fn check_sibling_frames(calls: &[SiblingCall], behaviors: &BTreeMap<u16, BhavChunk>) -> Result<()> {
+pub(crate) fn check_sibling_frames(
+    calls: &[SiblingCall],
+    behaviors: &BTreeMap<u16, BhavChunk>,
+) -> Result<()> {
     for call in calls {
         let args = behaviors.get(&call.callee).map_or(0, |b| match b.format {
             0x8000 => 4,
@@ -2223,11 +2263,12 @@ fn check_sibling_frames(calls: &[SiblingCall], behaviors: &BTreeMap<u16, BhavChu
 
 /// An inline call of a rewritten tree to a tree of the same module: its frame is checked once
 /// every tree is lowered ([`check_sibling_frames`]).
-struct SiblingCall {
-    tree: String,
-    node: usize,
-    callee: u16,
-    span: Span,
+#[derive(Debug, Clone)]
+pub(crate) struct SiblingCall {
+    pub(crate) tree: String,
+    pub(crate) node: usize,
+    pub(crate) callee: u16,
+    pub(crate) span: Span,
 }
 
 /// Checks the inline calls of a tree whose header asks for `share_tails`, a `node_order` or

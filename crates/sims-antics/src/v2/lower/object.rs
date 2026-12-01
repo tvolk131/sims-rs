@@ -7,7 +7,17 @@ pub(super) fn lower_object(
     resolved: &ResolvedModule,
     obj: &ObjectDecl,
 ) -> Result<ExpandedV2Object> {
-    lower_object_with(resolved, obj, None, false, false, false)
+    Ok(lower_object_with(resolved, obj, None, false, false, false, false, None)?.0)
+}
+
+pub(super) fn lower_object_capturing(
+    resolved: &ResolvedModule,
+    obj: &ObjectDecl,
+    capture: bool,
+) -> Result<(ExpandedV2Object, Option<incremental::CapturedObjectLower>)> {
+    crate::deep_stack::run(|| {
+        lower_object_with(resolved, obj, None, false, false, false, capture, None)
+    })
 }
 
 /// The frame words the object's strings may make the formatter read (see
@@ -42,6 +52,7 @@ fn object_text_reads(
 /// with `reads_global_34` as the object's global-34 fact (`ObjectEnv::reads_global_34`), staging
 /// call arguments in the copying form when `copy_staging` (`ObjectEnv::copy_staging`), and with
 /// `text_trees` as whether some tree formats text (`ObjectEnv::text_trees`).
+#[allow(clippy::too_many_arguments)]
 fn lower_object_with(
     resolved: &ResolvedModule,
     obj: &ObjectDecl,
@@ -49,7 +60,9 @@ fn lower_object_with(
     reads_global_34: bool,
     copy_staging: bool,
     text_trees: bool,
-) -> Result<ExpandedV2Object> {
+    capture: bool,
+    pass1_staging: Option<incremental::Pass1StagingFacts>,
+) -> Result<(ExpandedV2Object, Option<incremental::CapturedObjectLower>)> {
     // 1. Resolve optional `from Template`.
     let template_opt: Option<(String, TemplateDecl)> = match &obj.from_template {
         Some((tpl_name, tspan)) => {
@@ -1057,6 +1070,7 @@ fn lower_object_with(
                 .chain(v.description.as_deref())
         }))
         .collect();
+    let is_pass1 = text_reads.is_none() && !reads_global_34 && !copy_staging && !text_trees;
     let (text_reads, text_reads_besides_me) = text_reads
         .unwrap_or_else(|| object_text_reads(&strings, &dialog_strings.borrow(), &catalog));
     // An object's `extern mod x { .. }` merges with the module's `x` (e.g. `use std::globals::*;`).
@@ -1879,8 +1893,68 @@ fn lower_object_with(
     }
 
     // 8h. Standalone `#[bhav] fn` declarations (non-inlined BHAVs callable via `.air` `call`).
-    for t in &tree_members {
-        emit_standalone_tree(&mut trees_air, &env, t)?;
+    let pre_tree_saw_global_34 = env.saw_global_34.get();
+    let pre_tree_saw_layout_staging = env.saw_layout_staging.get();
+    let pre_tree_saw_in_place = env.saw_in_place.get();
+    let pre_tree_saw_keep_layout = env.saw_keep_layout.get();
+    let pre_tree_saw_text_tree = env.saw_text_tree.get();
+    let pre_tree_inherit_calls = if capture {
+        env.inherit_calls.borrow().clone()
+    } else {
+        InheritCallFacts::default()
+    };
+    let mut standalone_tree_facts: Vec<(u16, String, String, incremental::TreeEmitFacts)> =
+        if capture {
+            Vec::with_capacity(tree_members.len())
+        } else {
+            Vec::new()
+        };
+    if capture {
+        let mut total_global_34 = pre_tree_saw_global_34;
+        let mut total_layout_staging = pre_tree_saw_layout_staging;
+        let mut total_in_place = pre_tree_saw_in_place;
+        let mut total_keep_layout = pre_tree_saw_keep_layout;
+        let mut total_text_tree = pre_tree_saw_text_tree;
+        let mut total_inherit = pre_tree_inherit_calls.clone();
+        for t in &tree_members {
+            env.saw_global_34.set(false);
+            env.saw_layout_staging.set(false);
+            env.saw_in_place.set(false);
+            env.saw_keep_layout.set(false);
+            env.saw_text_tree.set(false);
+            *env.inherit_calls.borrow_mut() = InheritCallFacts::default();
+            let dlg_before = env.dialog_strings.borrow().entries.len();
+            emit_standalone_tree(&mut trees_air, &env, t)?;
+            let dlg_after = env.dialog_strings.borrow().entries.len();
+            let tree_inherit = std::mem::take(&mut *env.inherit_calls.borrow_mut());
+            let facts = incremental::TreeEmitFacts {
+                saw_global_34: env.saw_global_34.get(),
+                saw_layout_staging: env.saw_layout_staging.get(),
+                saw_in_place: env.saw_in_place.get(),
+                saw_keep_layout: env.saw_keep_layout.get(),
+                saw_text_tree: env.saw_text_tree.get(),
+                added_dialog_strings: dlg_after != dlg_before,
+                inherit_calls: tree_inherit.clone(),
+            };
+            total_global_34 |= facts.saw_global_34;
+            total_layout_staging |= facts.saw_layout_staging;
+            total_in_place |= facts.saw_in_place;
+            total_keep_layout |= facts.saw_keep_layout;
+            total_text_tree |= facts.saw_text_tree;
+            incremental::merge_inherit_facts(&mut total_inherit, &tree_inherit);
+            let tid = env.trees[&t.decl.ident].id;
+            standalone_tree_facts.push((tid, t.decl.ident.clone(), t.owner_module.clone(), facts));
+        }
+        env.saw_global_34.set(total_global_34);
+        env.saw_layout_staging.set(total_layout_staging);
+        env.saw_in_place.set(total_in_place);
+        env.saw_keep_layout.set(total_keep_layout);
+        env.saw_text_tree.set(total_text_tree);
+        *env.inherit_calls.borrow_mut() = total_inherit;
+    } else {
+        for t in &tree_members {
+            emit_standalone_tree(&mut trees_air, &env, t)?;
+        }
     }
     check_inherit_calls(&env.inherit_calls.borrow())?;
 
@@ -1955,6 +2029,24 @@ fn lower_object_with(
         || saw_layout_staging
         || saw_text_tree
     {
+        // When pass 1 (`is_pass1`) triggers `copy_staging = true`, snapshot its per-tree staging
+        // flags so incremental trials can still run whenever untouched trees alone witness
+        // `copy_staging = true`.
+        let next_pass1_staging = if pass1_staging.is_some() {
+            pass1_staging
+        } else if capture && saw_layout_staging && is_pass1 {
+            Some(incremental::Pass1StagingFacts {
+                pre_tree_saw_layout_staging,
+                pre_tree_saw_in_place,
+                pre_tree_saw_keep_layout,
+                per_tree: standalone_tree_facts
+                    .iter()
+                    .map(|(_, _, _, f)| (f.saw_layout_staging, f.saw_in_place, f.saw_keep_layout))
+                    .collect(),
+            })
+        } else {
+            None
+        };
         return lower_object_with(
             resolved,
             obj,
@@ -1962,6 +2054,8 @@ fn lower_object_with(
             env.reads_global_34 || saw_global_34,
             env.copy_staging || saw_layout_staging,
             env.text_trees || saw_text_tree,
+            capture,
+            next_pass1_staging,
         );
     }
 
@@ -2101,16 +2195,75 @@ fn lower_object_with(
         !manifest.tiles.is_empty(),
     )?;
 
-    Ok(ExpandedV2Object {
-        name: env.name,
-        slug,
-        guid,
-        manifest,
-        air_source: air,
-        variants,
-        shared_sound_names,
-        self_attr_indices: env.self_attr_indices.into_inner(),
-    })
+    let captured = if capture {
+        let mut variant_tree_idents = BTreeSet::new();
+        for v in &variant_decls {
+            if let Some((_, id)) = &v.init {
+                variant_tree_idents.insert(id.clone());
+            }
+            if let Some((_, id)) = &v.main {
+                variant_tree_idents.insert(id.clone());
+            }
+        }
+        Some(incremental::CapturedObjectLower {
+            name: env.name.clone(),
+            i16_params: env.i16_params,
+            i16_param_order: env.i16_param_order,
+            bool_params: env.bool_params,
+            states: env.states,
+            state_order: env.state_order,
+            sounds: env.sounds,
+            slots: env.slots,
+            strings: env.strings,
+            string_const_tables: env.string_const_tables,
+            dialog_strings_final: env.dialog_strings.into_inner(),
+            text_reads: env.text_reads,
+            text_reads_besides_me: env.text_reads_besides_me,
+            reads_global_34: env.reads_global_34,
+            text_trees: env.text_trees,
+            copy_staging: env.copy_staging,
+            pass1_staging,
+            pre_tree_saw_global_34,
+            pre_tree_saw_layout_staging,
+            pre_tree_saw_in_place,
+            pre_tree_saw_keep_layout,
+            pre_tree_saw_text_tree,
+            pre_tree_inherit_calls,
+            local_fns: env.local_fns,
+            local_enums: env.local_enums,
+            local_bitflags: env.local_bitflags,
+            all_enums: env.all_enums,
+            all_bitflags: env.all_bitflags,
+            object_schemas: env.object_schemas,
+            self_object_key: env.self_object_key,
+            local_extern_mods: env.local_extern_mods,
+            local_extern_bcons: env.local_extern_bcons,
+            semi_global: env.semi_global,
+            local_consts: env.local_consts,
+            bcon_tables: env.bcon_tables,
+            trees: env.trees,
+            lifecycle_trees: env.lifecycle_trees,
+            member_modules,
+            variant_tree_idents,
+            standalone_trees: standalone_tree_facts,
+        })
+    } else {
+        None
+    };
+
+    Ok((
+        ExpandedV2Object {
+            name: env.name,
+            slug,
+            guid,
+            manifest,
+            air_source: air,
+            variants,
+            shared_sound_names,
+            self_attr_indices: env.self_attr_indices.into_inner(),
+        },
+        captured,
+    ))
 }
 
 /// The value of an object or variant `guid:` (a literal, or a `const` visible from `owner_mod`:
