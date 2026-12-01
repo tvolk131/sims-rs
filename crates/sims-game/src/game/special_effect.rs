@@ -44,9 +44,11 @@ const SNAPSHOT_SIZE: [i32; 2] = [200, 150];
 pub(super) struct Effects {
     /// The picture-in-picture window, while it is shown.
     pip: Option<Pip>,
-    /// Where the last frame drew the window, and the target it showed:
-    /// presses and the pointer go by what is on the screen.
-    drawn: Option<(Rect, u16)>,
+    /// Where the last frame drew the window, and which showing of it it
+    /// drew: presses and the pointer go by what is on the screen.
+    drawn: Option<(Rect, u64)>,
+    /// How many times a window was shown: each showing's number.
+    shown: u64,
     /// The centred snapshot asked for and not yet taken (0x4b15d6 sets
     /// `[view+0x4dc]`; the lot view's next draw takes it).
     centre_snapshot: Option<CentreSnapshot>,
@@ -57,6 +59,8 @@ pub(super) struct Effects {
 /// The shown window (`[view+0x11bc]`).
 #[derive(Debug, Clone)]
 struct Pip {
+    /// Which showing this is ([`Effects::shown`]).
+    showing: u64,
     /// `+0xd8`.
     target: u16,
     /// Where it is, fixed when it is shown (0x525234..0x525361).
@@ -271,6 +275,11 @@ impl Game {
         if self.centre_snapshot_asked() {
             self.take_centre_snapshot();
         }
+        // So is the window's first picture, when it is to be one.
+        if self.effects.pip.as_ref().is_some_and(|pip| pip.snapshot) {
+            self.expire_pip();
+            self.draw_pip_picture(false);
+        }
         std::mem::take(&mut self.effects.snapshots)
     }
 
@@ -299,7 +308,7 @@ impl Game {
         // 0x5251dd..0x52522b: only for a target not seen whole in the view.
         // The target's drawn bounds are the last frame's.
         if effect.only_unseen
-            && let Some(drawn) = self.canvas.drawn(effect.target)
+            && let Some(drawn) = self.drawn_bounds(effect.target)
             && drawn[0] >= view.x
             && drawn[1] >= view.y
             && drawn[2] <= view.x + view.width
@@ -315,7 +324,9 @@ impl Game {
             let ms = u64::from(effect.duration_ms as u32);
             (self.clock_us, ms * 1000)
         });
+        self.effects.shown += 1;
         self.effects.pip = Some(Pip {
+            showing: self.effects.shown,
             target: effect.target,
             window: pip::place(view, side),
             zoom: zoom_of(effect.style),
@@ -386,27 +397,9 @@ impl Game {
     pub(super) fn draw_pip(&mut self) -> Option<Rect> {
         self.effects.drawn = None;
         self.expire_pip();
-        let live = self.hud.controls.options.play.live_pip;
+        self.draw_pip_picture(true);
         let pip = self.effects.pip.as_ref()?;
-        let (target, window, zoom) = (pip.target, pip.window, pip.zoom);
-        if pip.picture.is_none() || (pip.unforced && live) {
-            let picture = self.pip_picture(target, zoom, window.width);
-            let pip = self.effects.pip.as_mut()?;
-            if pip.snapshot {
-                // 0x5256b0..0x5256fb: the picture goes into the album with
-                // the caption, which the window then drops.
-                pip.snapshot = false;
-                let side = usize::try_from(window.width).unwrap_or(0);
-                let mut image = Canvas::new(side, side, [0, 0, 0]);
-                image.color.clone_from(&picture);
-                self.effects.snapshots.push(AutoSnapshot {
-                    image,
-                    caption: pip.caption.take().unwrap_or_default(),
-                });
-            }
-            pip.picture = Some(picture);
-        }
-        let pip = self.effects.pip.as_ref()?;
+        let window = pip.window;
         let picture = pip.picture.clone()?;
         // The chrome is drawn on the window's own surface, so nothing of
         // it (a caption too long for a small window) falls outside it.
@@ -419,9 +412,56 @@ impl Game {
             }
             Err(pixels) => pixels,
         };
+        let showing = pip.showing;
         put(&mut self.canvas, window, &surface);
-        self.effects.drawn = Some((window, pip.target));
+        self.effects.drawn = Some((window, showing));
         Some(window)
+    }
+
+    /// Draws the window's picture when it has none, or, for a frame
+    /// (`frame`), when it is live; the first picture of a window that
+    /// takes a snapshot goes into the album with the caption, which the
+    /// window then drops (0x5256b0..0x5256fb).
+    fn draw_pip_picture(&mut self, frame: bool) {
+        let live = self.hud.controls.options.play.live_pip;
+        let Some(pip) = self.effects.pip.as_ref() else {
+            return;
+        };
+        if pip.picture.is_some() && !(frame && pip.unforced && live) {
+            return;
+        }
+        let (target, window, zoom) = (pip.target, pip.window, pip.zoom);
+        let picture = self.pip_picture(target, zoom, window.width);
+        let Some(pip) = self.effects.pip.as_mut() else {
+            return;
+        };
+        if pip.snapshot {
+            pip.snapshot = false;
+            let side = usize::try_from(window.width).unwrap_or(0);
+            let mut image = Canvas::new(side, side, [0, 0, 0]);
+            image.color.clone_from(&picture);
+            self.effects.snapshots.push(AutoSnapshot {
+                image,
+                caption: pip.caption.take().unwrap_or_default(),
+            });
+        }
+        pip.picture = Some(picture);
+    }
+
+    /// The bounds of what `id` drew in the last frame: its sprites', and a
+    /// person's mesh pixels.
+    pub(super) fn drawn_bounds(&self, id: u16) -> Option<[i32; 4]> {
+        let sprites = self.canvas.drawn(id);
+        let mesh = self.people_ids.bounds_of(id);
+        match (sprites, mesh) {
+            (Some(a), Some(b)) => Some([
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Takes the window down and drops a snapshot not yet taken when the
@@ -498,8 +538,14 @@ impl Game {
                 &mut Vec::new(),
             );
         } else {
-            self.people
-                .draw_in_second_viewport(world, &camera, viewport, &mut canvas);
+            self.people.draw_in_second_viewport(
+                world,
+                &self.lot_shape,
+                &camera,
+                viewport,
+                self.restore_generation,
+                &mut canvas,
+            );
         }
         sims_render::draw_held_with_options(
             world,
@@ -535,14 +581,14 @@ impl Game {
     /// on nothing.
     pub(super) fn pip_press(&mut self, point: [i32; 2]) -> Outcome {
         self.pointer = Some(point);
-        let Some((drawn, target)) = self.effects.drawn else {
+        let Some((_, showing)) = self.effects.drawn else {
             return Outcome::default();
         };
         let Some(pip) = self
             .effects
             .pip
             .clone()
-            .filter(|pip| pip.target == target && pip.window == drawn)
+            .filter(|pip| pip.showing == showing)
         else {
             return Outcome::redraw();
         };
@@ -566,13 +612,6 @@ impl Game {
     /// starts there.
     pub fn lot_window_takes(&self, point: [i32; 2]) -> bool {
         self.event_icon_takes(point) || self.pip_takes(point)
-    }
-
-    /// Whether a window of the lot view the last frame drew covers
-    /// `point`, so the lot under it is not under the pointer: their mouse
-    /// handlers take moves too (0x4ffefa, 0x525be1).
-    pub(super) fn lot_window_covers(&self, point: [i32; 2]) -> bool {
-        self.event_icon_covers(point) || self.pip_covers(point)
     }
 }
 

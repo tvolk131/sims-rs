@@ -2072,13 +2072,15 @@ impl People {
     /// lot (the picture-in-picture window): what the main view's last draw
     /// recorded (its people's attach points, censored people and level
     /// fades) is kept as it was, so it still describes the main view.
+    /// Returns the draw and the people it drew censored, for the second
+    /// view's own censor mosaic.
     pub fn draw_on_lot_in_second_viewport(
         &mut self,
         world: &World,
         camera: &Camera,
         viewport: (u32, u32),
         canvas: &mut sims_render::Canvas,
-    ) -> Drawn {
+    ) -> (Drawn, Vec<sims_render::Censored>) {
         let kept = (
             self.drawn_attach.clone(),
             self.drawn_censor.clone(),
@@ -2086,13 +2088,14 @@ impl People {
             self.drew_fading,
         );
         let drawn = self.draw_on_lot_in_viewport(world, camera, viewport, canvas);
+        let censored = std::mem::take(&mut self.drawn_censor);
         (
             self.drawn_attach,
             self.drawn_censor,
             self.levels,
             self.drew_fading,
         ) = kept;
-        drawn
+        (drawn, censored)
     }
 
     /// Like [`People::draw_on_lot_in_viewport`], additionally populating

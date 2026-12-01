@@ -6457,6 +6457,42 @@ fn the_picture_in_picture_window_goes_by_what_is_on_the_screen() {
     );
     game.close_pip(person);
 
+    // Closed and shown again on the same target before a frame is drawn,
+    // the new window is not the one pressed: the press is swallowed.
+    game.special_effect(&special_effect(person));
+    game.render();
+    game.close_pip(person);
+    game.special_effect(&special_effect(person));
+    game.press([700, 400]);
+    assert!(game.pip_window().is_some());
+    assert!(!game.camera_panning());
+    game.close_pip(person);
+    game.render();
+
+    // A window whose first picture is a snapshot hands it over when the
+    // album asks, drawn or not.
+    game.hud.controls.options.play.auto_snapshot = true;
+    game.special_effect(&sims_vm::SpecialEffect {
+        snapshot: true,
+        ..special_effect(person)
+    });
+    let taken = game.take_auto_snapshots();
+    assert_eq!(taken.len(), 1);
+    assert_eq!([taken[0].image.width, taken[0].image.height], [200, 200]);
+    game.render();
+    assert!(game.take_auto_snapshots().is_empty());
+    game.close_pip(person);
+    game.render();
+
+    // Only for a target not seen whole: the person, whole in the view, is
+    // refused.
+    assert!(game.drawn_bounds(person).is_some());
+    game.special_effect(&sims_vm::SpecialEffect {
+        only_unseen: true,
+        ..special_effect(person)
+    });
+    assert_eq!(game.pip_window(), None);
+
     // A centred snapshot not yet drawn is taken when the album asks, so a
     // lot replaced before the next frame keeps it.
     game.special_effect(&sims_vm::SpecialEffect {

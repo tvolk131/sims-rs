@@ -377,6 +377,29 @@ impl Ids {
         None
     }
 
+    /// The bounds `[left, top, right, bottom)` of the pixels `id` had drawn
+    /// last when these were taken, if any.
+    pub fn bounds_of(&self, id: u16) -> Option<[i32; 4]> {
+        let mut bounds: Option<[i32; 4]> = None;
+        for r in &self.rects {
+            let w = (r.x1 - r.x0).max(0) as usize;
+            for y in r.y0..r.y1 {
+                let row = r.offset + (y - r.y0) as usize * w;
+                for x in r.x0..r.x1 {
+                    let Some(&raw) = self.pool.get(row + (x - r.x0) as usize) else {
+                        continue;
+                    };
+                    if decode_id(raw) == Some(id) {
+                        bounds = Some(bounds.map_or([x, y, x + 1, y + 1], |b| {
+                            [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)]
+                        }));
+                    }
+                }
+            }
+        }
+        bounds
+    }
+
     /// Takes `canvas`'s full-screen IDs as they are now, reusing this one's storage.
     /// Bounds capture by `canvas.ids.len()` so undersized canvases preserve all
     /// backed picks matching [`Canvas::id_at`].

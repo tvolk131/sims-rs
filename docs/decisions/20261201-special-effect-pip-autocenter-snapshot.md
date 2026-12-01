@@ -80,7 +80,7 @@ The rectangle (`0x4d38be..0x4d3b1b`), at the view's zoom `z` (1 far … 3 near):
 - **Show (`0x525132`).**
   - A timed window refuses a different target; the same target restarts it (`0x52513b..0x52515c`).
   - It refuses a target on the lot's outer ring (`0x422632`).
-  - With `only_unseen`, it refuses a target whose drawn bounds lie wholly inside the viewport (`0x5251dd..0x52522b`).
+  - With `only_unseen`, it refuses a target whose drawn bounds lie wholly inside the viewport (`0x5251dd..0x52522b`). The bounds are the last frame's: the target's sprites, and a person's mesh pixels.
   - The side is 100, 200 or 300 for size byte 0, 1 or more (`0x525234..0x525255`, table `0x6f3b60`).
   - The window sits 5 in from the house viewport's right and bottom (`0x52534b..0x52535a`, `0x5252d8`, `0x525347`). For US English that is the viewport the strip leaves, whether or not the strip is collapsed (`CPState+0x230`, `0x4cfc6e`).
   - The timer (`0x5daf06`) is set for any duration other than 0 (`0x525366..0x525379`), its milliseconds taken unsigned, so a negative duration is all but never. A window whose timer has run out is gone before a new show is weighed, drawn or not.
@@ -93,20 +93,20 @@ The rectangle (`0x4d38be..0x4d3b1b`), at the view's zoom `z` (1 far … 3 near):
   - It uses the effect's zoom (byte 3), the target's floor and the view's rotation, at side by side.
   - It is centred on the target's point (`0x525756`; a multi-tile object's parts averaged). A person is raised by the main view's rise; an object by its drawn height `>> (main zoom − zoom + 3)` (`0x525931`).
   - It is drawn again each frame while the effect was unforced (`+0xe6`) and Live PiP is on (`0x5250be`), and kept otherwise.
-  - Its people are drawn as the main view's are (the open pack's sprites for the open pack). What the main view's people draw recorded (attach points, censored people, level fades) is kept across it, so the main view's held objects and censor still read the main view.
+  - Its people are drawn as the main view's are (the open pack's sprites for the open pack), with the censor mosaic over its censored people (`0x4b3510`), so neither the window nor its snapshot shows what the main view censors. The mosaic's depth test reads the picture's lot depth from before the people, and it draws from a copy of the mosaic's stream, so the main view's mosaic is as it would have been. What the main view's people draw recorded (attach points, censored people, level fades) is kept across it, so the main view's held objects and censor still read the main view.
   - With a snapshot pending, the picture goes to the album with the caption, and the window drops both (`0x5256b0..0x5256fb`).
 - **Closing.**
   - Its timer runs out (`0x5254fd`).
   - Its target is removed (`0x4d2de7`).
   - Its close button is clicked (`0x525103` → `0x525128` → `0x525390`).
   - It is clicked anywhere else (`0x52547b`). This ends the follow and slides the camera to the target (`0x4a7996`) first.
-- **Presses.** Mouse moves and message 8 are swallowed too (`0x525be1`), so no press on it reaches the lot or starts a camera drag, and the lot under it (and under the event owner's icon) is never under the pointer: no hover lists an object it hides. As with the event owner's icon, a pie menu or a dialog that holds the lot gets the press first. Presses go by the window the last frame drew: a press on a window replaced or taken down since is swallowed and acts on nothing.
+- **Presses.** Mouse moves and message 8 are swallowed too (`0x525be1`), so no press on it reaches the lot or starts a camera drag, and the lot under it is never under the pointer: no hover lists an object it hides. (The event owner's icon keeps the hover it had.) As with the event owner's icon, a pie menu or a dialog that holds the lot gets the press first. Presses go by the showing of the window the last frame drew: a press on a window replaced, or taken down and shown again, since is swallowed and acts on nothing.
 - **Timer.** The event loop wakes when the timer runs out and draws the frame that takes the window down.
 - **Drawing.** It is drawn over the lot, under the panel and the dialogs, after the event owner's icon. Its rectangle joins the frame's dynamic and full-restore rectangles, as the icon's does, so the Tier-2 restore puts the cached lot back when it goes. A frame with no window never touches those pixels, and a frame with one is never steady.
 
 ## Decision 5: Auto-Snapshot goes to the household's album
 
-Both snapshots go to the open lot's household album, each tick before a co-op restage or a trip can replace the lot (a centred snapshot still waiting for its draw is taken then), as ordinary photos through the same path as a Camera Mode photo (`Shell::pump_auto_snapshots` → `NewAlbumPhoto::with_image`), titled as Camera Mode titles them, with the effect's caption and the sim day. A house opened alone, or a lot with no household, keeps none.
+Both snapshots go to the open lot's household album, each tick before a co-op restage or a trip can replace the lot (a centred snapshot still waiting for its draw, or a window's first picture not yet drawn, is taken then), and under the shell's modals too, as ordinary photos through the same path as a Camera Mode photo (`Shell::pump_auto_snapshots` → `NewAlbumPhoto::with_image`), titled as Camera Mode titles them, with the effect's caption and the sim day. A house opened alone, or a lot with no household, keeps none.
 
 ## Residuals
 
@@ -119,5 +119,6 @@ Both snapshots go to the open lot's household album, each tick before a co-op re
 - **Held objects.** Objects a person holds by attachment are not drawn in the picture.
 - **Album storage.** The album stores the snapshot in the store's own format. The original's JPEG quality (20/50/90), its 100 × 75 thumbnail and its caption `.txt` file are not reproduced.
 - **Button states.** The close button's pressed and hover cells are not drawn.
+- **Shell modals.** In single player the lot's clock stands still under the shell's modals (Save Manager, Photo Album, travel), so a window's timer runs out only after the modal closes. In co-op the clock runs on and the window goes on time.
 - **Load and travel.** The scripts a load or a trip runs before the game re-syncs the box run with Live PiP on.
 - **Projection.** The centred snapshot's rectangle uses the port's projection of the tile vertex, which may sit a pixel from the original's.

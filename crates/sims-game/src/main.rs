@@ -1865,11 +1865,12 @@ impl App {
                     within_step_budget(ran, now.elapsed(), SIM_BUDGET)
                 });
                 self.wake_clock.finish(now, Instant::now(), capped);
-                redraw |= ran > 0 || game.blink_due();
+                redraw |= ran > 0 || game.blink_due() || game.pip_due();
             } else {
                 self.wake_clock.finish(now, Instant::now(), false);
             }
             if let Session::Shell(shell) = &mut self.session {
+                redraw |= shell.pump_auto_snapshots();
                 redraw |= shell.pump_coop_restage();
             }
             redraw |= self.reconcile_camera_drag();
