@@ -3101,7 +3101,71 @@ impl Hud {
     /// every neighborhood record), or while the house panel shows (the
     /// strip open on it), the house's ratings.
     pub fn snapshot(&self, world: &World, residential: bool) -> Snapshot {
-        self.for_panel(self.household(world, residential, None), world)
+        self.for_panel(
+            self.household(world, residential, None)
+                .with_fame(world, &self.known, &self.fame),
+            world,
+        )
+    }
+
+    /// True if a help/info balloon or tooltip is currently open or fading on
+    /// screen.
+    pub(crate) fn has_visible_balloon(&self) -> bool {
+        self.last_balloon.is_some()
+            || self.items.iter().any(|item| {
+                matches!(
+                    item.kind,
+                    hud::Kind::Balloon(_)
+                        | hud::Kind::OptionsBalloon(_)
+                        | hud::Kind::OptionsTooltip(_)
+                )
+            })
+    }
+
+    /// Screen-space bounding rectangles (`[x0, y0, x1, y1]`, exclusive) covering
+    /// every pixel written to `canvas.color` by a clean Live-mode HUD draw
+    /// (control cluster, bottom strip, any laid-out Live HUD items above the
+    /// strip, and action-queue icons).
+    pub(crate) fn live_color_dirty_rects(&self, size: [i32; 2]) -> Vec<[i32; 4]> {
+        let w = size[0].max(0);
+        let h = size[1].max(0);
+        if w == 0 || h == 0 {
+            return Vec::new();
+        }
+        let cluster_y = (h - hud::CLUSTER[1]).max(0);
+        let strip_y = (h - hud::STRIP).max(0);
+        let mut rects = Vec::with_capacity(4 + self.queue.icons.len());
+        rects.push([0, cluster_y, hud::CLUSTER[0].min(w), h]);
+        rects.push([0, strip_y, w, h]);
+        for item in &self.items {
+            if item.rect.width <= 0 || item.rect.height <= 0 {
+                continue;
+            }
+            let x0 = (item.rect.x - 4).clamp(0, w);
+            let y0 = (item.rect.y - 4).clamp(0, h);
+            let x1 = (item.rect.x + item.rect.width + 4).clamp(0, w);
+            let y1 = (item.rect.y + item.rect.height + 4).clamp(0, h);
+            // Already covered by the cluster or bottom strip?
+            if y0 >= strip_y || (y0 >= cluster_y && x1 <= hud::CLUSTER[0]) {
+                continue;
+            }
+            if x0 < x1 && y0 < y1 {
+                rects.push([x0, y0, x1, y1]);
+            }
+        }
+        for icon in &self.queue.icons {
+            if icon.rect.width <= 0 || icon.rect.height <= 0 {
+                continue;
+            }
+            let x0 = (icon.rect.x - 2).clamp(0, w);
+            let y0 = (icon.rect.y - 2).clamp(0, h);
+            let x1 = (icon.rect.x + icon.rect.width + 2).clamp(0, w);
+            let y1 = (icon.rect.y + icon.rect.height + 2).clamp(0, h);
+            if x0 < x1 && y0 < y1 {
+                rects.push([x0, y0, x1, y1]);
+            }
+        }
+        rects
     }
 
     /// The active household's live member roster (`0x4e97dc`): reads the
@@ -3134,8 +3198,11 @@ impl Hud {
     }
 
     /// The household with zoning-aware family friends, career needs/grades,
-    /// and Superstar fame progression data. When `selected_override` is `Some`,
+    /// and the Superstar pack flag. When `selected_override` is `Some`,
     /// overrides `selected` and `selected_guid` in-place without cloning `World`.
+    ///
+    /// Expensive Superstar `friend_star_power` scans are deferred to
+    /// [`Hud::for_panel`] so non-Fame frames avoid scanning all neighbors.
     fn household(
         &self,
         world: &World,
@@ -3149,15 +3216,18 @@ impl Hud {
             snap.selected = selected_obj.map(|o| o.id);
             snap.selected_guid = selected_obj.map(|o| o.guid);
         }
+        snap.superstar = self.known.superstar;
         snap.with_idle_speed(self.effective_idle_speed(world))
             .with_zoning(world, residential, self.known.friendship)
             .with_careers(&self.careers)
-            .with_fame(world, &self.known, &self.fame)
     }
 
     /// `snapshot` with what the open panel reads besides.
     fn for_panel(&self, snapshot: Snapshot, world: &World) -> Snapshot {
         match self.controls.panel {
+            Some(UiPanel::Job) if self.controls.expanded => {
+                snapshot.with_selected_fame(world, &self.known, &self.fame)
+            }
             Some(UiPanel::Relationships) => snapshot
                 .with_relations(world, self.members(world), &self.known)
                 .with_relation_surnames(|fam_id| {

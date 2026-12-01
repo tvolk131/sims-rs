@@ -929,6 +929,31 @@ impl Snapshot {
         self
     }
 
+    /// Populates [`Snapshot::superstar`] and the selected resident's Superstar
+    /// / Fame subpanel fields only when the selected resident is currently
+    /// displaying `JobPanel::Fame`.
+    #[must_use]
+    pub fn with_selected_fame(mut self, world: &World, known: &Acquaintances, fame: &Fame) -> Self {
+        self.superstar = known.superstar;
+        let selected_guid = self.selected_guid;
+        let selected = self.selected;
+        let resident = if let Some(guid) = selected_guid {
+            self.residents.iter_mut().find(|r| r.guid == guid)
+        } else {
+            selected.and_then(|s| self.residents.iter_mut().find(|r| r.object == s))
+        };
+        if let Some(resident) = resident
+            && resident.job_panel(self.superstar) == JobPanel::Fame
+        {
+            resident.fame_title = fame.level_title(resident.fame_level).to_owned();
+            resident.fame_needs = fame.skill_needs(resident.fame_level, &resident.skills);
+            let raw_half_stars = friend_star_power(world, resident.guid, known);
+            resident.fame_friends_text =
+                fame.format_friend_star_power(resident.fame_level, raw_half_stars);
+        }
+        self
+    }
+
     /// The selected Sim, if one of the household's: what the live panel
     /// counts as someone selected (the original's +0xe8, the selected
     /// Sim's place among the members, matched by neighbor/GUID at
@@ -1339,9 +1364,8 @@ pub fn friend_star_power(world: &World, guid: u32, known: &Acquaintances) -> i32
         if record.id == viewer.id {
             continue;
         }
-        if !known.characters.contains(&record.guid)
-            && !world.characters.made.contains_key(&record.guid)
-        {
+        let fame = i32::from(record.data.get(FAME).copied().unwrap_or(0));
+        if fame == 0 {
             continue;
         }
         let family = record
@@ -1352,8 +1376,13 @@ pub fn friend_star_power(world: &World, guid: u32, known: &Acquaintances) -> i32
         if family == 0 || family == viewer_family {
             continue;
         }
+        if !known.characters.contains(&record.guid)
+            && !world.characters.made.contains_key(&record.guid)
+        {
+            continue;
+        }
         if sims_sim::neighbors::mutual_friends(viewer, record, known.friendship) {
-            total = total.saturating_add(i32::from(record.data.get(FAME).copied().unwrap_or(0)));
+            total = total.saturating_add(fame);
         }
     }
     total

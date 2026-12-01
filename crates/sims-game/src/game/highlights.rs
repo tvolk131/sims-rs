@@ -26,24 +26,51 @@ struct Look {
 }
 
 impl Look {
-    fn of(o: &Object) -> Self {
+    #[inline]
+    fn words_of(o: &Object) -> [i16; 9] {
         let w = |i: usize| o.data.get(i).copied().unwrap_or(0);
+        [
+            w(0),
+            w(1),
+            w(2),
+            o.data.get(3).copied().unwrap_or(-1),
+            w(4),
+            w(8),
+            w(13),
+            w(34),
+            w(51),
+        ]
+    }
+
+    #[inline]
+    fn multipart_of(o: &Object) -> Option<(i16, [i32; 3])> {
+        o.multipart.as_ref().map(|m| (m.parent, m.offset))
+    }
+
+    /// Zero-allocation check against `o` so steady frames avoid per-object
+    /// `Vec<i16>` clones for `dynamic_sprites` and `slots`.
+    #[inline]
+    fn matches(&self, o: &Object) -> bool {
+        self.guid == o.guid
+            && self.position == o.position
+            && self.words == Self::words_of(o)
+            && self.dynamic_sprites == o.dynamic_sprites
+            && self.multipart == Self::multipart_of(o)
+            && self.slots.len() == o.slots.len()
+            && self
+                .slots
+                .iter()
+                .zip(o.slots.iter())
+                .all(|(&saved, slot)| saved == slot.object)
+    }
+
+    fn of(o: &Object) -> Self {
         Self {
             guid: o.guid,
             position: o.position,
-            words: [
-                w(0),
-                w(1),
-                w(2),
-                o.data.get(3).copied().unwrap_or(-1),
-                w(4),
-                w(8),
-                w(13),
-                w(34),
-                w(51),
-            ],
+            words: Self::words_of(o),
             dynamic_sprites: o.dynamic_sprites.clone(),
-            multipart: o.multipart.as_ref().map(|m| (m.parent, m.offset)),
+            multipart: Self::multipart_of(o),
             slots: o.slots.iter().map(|s| s.object).collect(),
         }
     }
@@ -178,15 +205,17 @@ impl Game {
         }
         let now_ms = (self.clock_us / 1000) as u32;
         let level = self.view.camera.level;
-        let gone: Vec<u16> = state
-            .looks
-            .keys()
-            .copied()
-            .filter(|id| !world.objects.contains_key(id))
-            .collect();
-        for id in gone {
-            state.looks.remove(&id);
-            state.moving.removed(id);
+        if state.looks.keys().any(|id| !world.objects.contains_key(id)) {
+            let gone: Vec<u16> = state
+                .looks
+                .keys()
+                .copied()
+                .filter(|id| !world.objects.contains_key(id))
+                .collect();
+            for id in gone {
+                state.looks.remove(&id);
+                state.moving.removed(id);
+            }
         }
         // The first frame tracked (after a still frame or `forget`) takes
         // the looks as they are.
@@ -197,13 +226,13 @@ impl Game {
                 state.looks.remove(&id);
                 continue;
             }
-            let look = Look::of(o);
-            if state.looks.get(&id) != Some(&look) {
-                if tracking {
-                    changed.push(id);
-                }
-                state.looks.insert(id, look);
+            if state.looks.get(&id).is_some_and(|prev| prev.matches(o)) {
+                continue;
             }
+            if tracking {
+                changed.push(id);
+            }
+            state.looks.insert(id, Look::of(o));
         }
         state.tracking = true;
         if highlights.pointed != state.marked {

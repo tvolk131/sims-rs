@@ -510,6 +510,20 @@ impl PhoneBookDialog {
         self.hovered = layout.hit(x, y);
     }
 
+    /// Updates hover state for `(x, y)` and returns `true` only if the
+    /// hovered control changed.
+    pub fn pointer_move_changed(
+        &mut self,
+        frame_size: [u32; 2],
+        snapshot: &PhoneBookSnapshot,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let prev = self.hovered;
+        self.pointer_move(frame_size, snapshot, x, y);
+        self.hovered != prev
+    }
+
     pub fn pointer_down(
         &mut self,
         frame_size: [u32; 2],

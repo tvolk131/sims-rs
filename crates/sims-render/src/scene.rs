@@ -4,7 +4,9 @@ use crate::assets::Assets;
 use crate::camera::{self, Camera, Walls, Zoom};
 #[cfg(test)]
 use crate::canvas::Image;
-use crate::canvas::{Canvas, CanvasBand, Image as CanvasImage, RowSpans, clip_span, clip_x};
+use crate::canvas::{
+    Canvas, CanvasBand, Image as CanvasImage, RowSpans, SpriteDepth, WallDepth, clip_span, clip_x,
+};
 use crate::caps::{self, Cap, Corners, Line, solid};
 use crate::cutaway::{self, Mask};
 use crate::depth::{Anchor, Depth};
@@ -14,8 +16,10 @@ use crate::lot::{self, Lot, WallCell};
 use crate::pools::{self, Pools};
 use crate::shadows;
 use crate::wall_rows;
+use rayon::prelude::*;
 use sims_sim::{CowMap, Object, World};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// Rows between a tile's left corner and the top of its first grass
 /// column (matched against the original's screen).
@@ -1868,8 +1872,31 @@ struct ResolvedCmd<'a> {
 
 const MAX_BAND_WORKERS: usize = 8;
 
+/// Persistent reusable worker pool for horizontal-band software rasterization.
+///
+/// Built once on first multi-band flush so `Painter::flush_commands` avoids
+/// per-flush OS thread creation and teardown (`std::thread::scope`).
+fn band_pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(usize::from)
+            .unwrap_or(1)
+            .clamp(1, MAX_BAND_WORKERS);
+        if threads <= 1 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("sims-render-{i}"))
+            .build()
+            .ok()
+    })
+    .as_ref()
+}
+
 fn default_band_count(width: usize, height: usize, cmd_count: usize) -> usize {
-    if height < 128 || width.saturating_mul(height) < 64 * 64 || cmd_count < 32 {
+    if height < 128 || width.saturating_mul(height) < 128 * 128 || cmd_count < 32 {
         return 1;
     }
     std::thread::available_parallelism()
@@ -1907,9 +1934,14 @@ fn rasterize_band(
                 let Some(grass) = grass else {
                     continue;
                 };
+                if *depth > i32::from(u16::MAX) {
+                    continue;
+                }
                 let canvas_w = i64::try_from(band.width).unwrap_or(i64::MAX);
                 let by0_i32 = by0 as i32;
                 let by1_i32 = by1 as i32;
+                let palette = grass::packed_palette(grass.ground);
+                let blade_info = grass.tile_blade_info(*view, *zoom);
                 grass::for_each_column(
                     *left,
                     *bottom,
@@ -1918,30 +1950,43 @@ fn rasterize_band(
                     *colors,
                     *zoom,
                     |column| {
-                        if i64::from(column.x) + 4 <= 0 || i64::from(column.x) >= canvas_w {
+                        if column.height <= 0
+                            || i64::from(column.x) + 4 <= 0
+                            || i64::from(column.x) >= canvas_w
+                        {
                             return;
                         }
                         let clipped = column.clipped(0, *clip_bottom);
-                        for (row, pixels) in
-                            clipped.rows_rgb_in_band(grass.ground, by0_i32, by1_i32)
-                        {
-                            band.plot_grass_span(column.x, row, *depth, *depth_clamped, pixels);
+                        clipped.for_each_row_packed_in_band(
+                            palette,
+                            by0_i32,
+                            by1_i32,
+                            |row, pixels| {
+                                band.plot_grass_span(column.x, row, *depth, *depth_clamped, pixels);
+                            },
+                        );
+                        if let Some(info) = blade_info {
+                            let index = ((column.x - *left) / 4) as usize;
+                            grass.for_each_blade_in_band(
+                                info,
+                                palette,
+                                &column,
+                                index,
+                                *clip_bottom,
+                                by0_i32,
+                                by1_i32,
+                                |bx, top, bottom, color| {
+                                    band.plot_grass_blade(
+                                        bx,
+                                        top,
+                                        bottom,
+                                        *depth,
+                                        *depth_clamped,
+                                        color,
+                                    );
+                                },
+                            );
                         }
-                        let index = ((column.x - *left) / 4) as usize;
-                        grass.for_each_blade(*view, &column, index, |bx, foot, height, color| {
-                            let top = foot.saturating_sub(height - 1).max(0);
-                            let bottom = foot.min(*clip_bottom - 1);
-                            if bottom >= by0_i32 && top < by1_i32 {
-                                band.plot_grass_blade(
-                                    bx,
-                                    top,
-                                    bottom,
-                                    *depth,
-                                    *depth_clamped,
-                                    color,
-                                );
-                            }
-                        });
                     },
                 );
             }
@@ -2088,12 +2133,33 @@ fn rasterize_band(
                 light,
                 depth,
             } => {
-                let depth_fn = |sx: i32, sy: i32| depth.at(depth_table, sx, sy);
+                let wall_depth = match *depth {
+                    WallDepthMode::Straight {
+                        anchor,
+                        first,
+                        sprite_left,
+                    } => WallDepth::Straight {
+                        anchor,
+                        first,
+                        sprite_left,
+                    },
+                    WallDepthMode::Diagonal { anchor, edge_on } => {
+                        WallDepth::Diagonal { anchor, edge_on }
+                    }
+                };
                 match *light {
                     ResolvedWallLight::Flat(plain) => {
                         band.draw_wall_masked_flat(
-                            pattern, pat_spans, mask, mask_spans, *at, *columns, plain, None,
-                            depth_fn,
+                            pattern,
+                            pat_spans,
+                            mask,
+                            mask_spans,
+                            *at,
+                            *columns,
+                            plain,
+                            None,
+                            depth_table,
+                            wall_depth,
                         );
                     }
                     ResolvedWallLight::WallPools {
@@ -2117,7 +2183,8 @@ fn rasterize_band(
                                 Light::from_sum(sum)
                             },
                             None,
-                            depth_fn,
+                            depth_table,
+                            wall_depth,
                         );
                     }
                 }
@@ -2137,40 +2204,59 @@ fn rasterize_band(
                 pen,
                 shading,
                 depth,
-            } => {
-                let depth_fn = |sx: i32, sy: i32, byte: u8| match *depth {
-                    PixelDepthMode::Flat(d) => Some(d),
-                    PixelDepthMode::Sprite(anchor) => depth_table.sprite(anchor, byte),
-                    PixelDepthMode::Trim { anchor, left } => {
-                        depth_table.trim(anchor, sy, sx.saturating_sub(left), byte)
-                    }
-                };
-                match *shading {
-                    SpriteShading::Flat(light) => {
-                        band.blit_depth_sprite_flat(
-                            image, spans, *at, *flip, light, *slack, *columns, *pen, depth_fn,
-                        );
-                    }
-                    SpriteShading::Blocked => {
-                        band.blit_depth_sprite_tinted(
-                            image, spans, *at, *flip, *slack, *columns, *pen, depth_fn,
-                        );
-                    }
-                    SpriteShading::Pointed => {
-                        band.blit_depth_sprite_mapped(
-                            image,
-                            spans,
-                            *at,
-                            *flip,
-                            *slack,
-                            *columns,
-                            *pen,
-                            depth_fn,
-                            crate::canvas::tint_pointed,
-                        );
-                    }
+            } => match *shading {
+                SpriteShading::Flat(light) => {
+                    let sprite_depth = match *depth {
+                        PixelDepthMode::Flat(d) => SpriteDepth::Flat(d),
+                        PixelDepthMode::Sprite(anchor) => SpriteDepth::Sprite(anchor),
+                        PixelDepthMode::Trim { anchor, left } => SpriteDepth::Trim { anchor, left },
+                    };
+                    band.blit_depth_sprite_flat(
+                        image,
+                        spans,
+                        *at,
+                        *flip,
+                        light,
+                        *slack,
+                        *columns,
+                        *pen,
+                        depth_table,
+                        sprite_depth,
+                    );
                 }
-            }
+                SpriteShading::Blocked => {
+                    let depth_fn = |sx: i32, sy: i32, byte: u8| match *depth {
+                        PixelDepthMode::Flat(d) => Some(d),
+                        PixelDepthMode::Sprite(anchor) => depth_table.sprite(anchor, byte),
+                        PixelDepthMode::Trim { anchor, left } => {
+                            depth_table.trim(anchor, sy, sx.saturating_sub(left), byte)
+                        }
+                    };
+                    band.blit_depth_sprite_tinted(
+                        image, spans, *at, *flip, *slack, *columns, *pen, depth_fn,
+                    );
+                }
+                SpriteShading::Pointed => {
+                    let depth_fn = |sx: i32, sy: i32, byte: u8| match *depth {
+                        PixelDepthMode::Flat(d) => Some(d),
+                        PixelDepthMode::Sprite(anchor) => depth_table.sprite(anchor, byte),
+                        PixelDepthMode::Trim { anchor, left } => {
+                            depth_table.trim(anchor, sy, sx.saturating_sub(left), byte)
+                        }
+                    };
+                    band.blit_depth_sprite_mapped(
+                        image,
+                        spans,
+                        *at,
+                        *flip,
+                        *slack,
+                        *columns,
+                        *pen,
+                        depth_fn,
+                        crate::canvas::tint_pointed,
+                    );
+                }
+            },
         }
     }
 }
@@ -2470,41 +2556,17 @@ impl<'a> Painter<'a> {
             if let Some(band) = bands.first_mut() {
                 rasterize_band(band, &resolved, depth_table, pools, grass);
             }
-        } else {
+        } else if let Some(pool) = band_pool() {
             let cmds = &resolved;
-            let mut iter = bands.into_iter();
-            let Some(mut first) = iter.next() else {
-                return;
-            };
-            let rest_slots: Vec<std::sync::Mutex<Option<CanvasBand<'_>>>> =
-                iter.map(|b| std::sync::Mutex::new(Some(b))).collect();
-            std::thread::scope(|scope| {
-                let mut fallback = Vec::new();
-                for (i, slot) in rest_slots.iter().enumerate() {
-                    if std::thread::Builder::new()
-                        .spawn_scoped(scope, move || {
-                            if let Some(mut band) =
-                                slot.lock().unwrap_or_else(|e| e.into_inner()).take()
-                            {
-                                rasterize_band(&mut band, cmds, depth_table, pools, grass);
-                            }
-                        })
-                        .is_err()
-                    {
-                        fallback.push(i);
-                    }
-                }
-                rasterize_band(&mut first, cmds, depth_table, pools, grass);
-                for i in fallback {
-                    if let Some(mut band) = rest_slots[i]
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take()
-                    {
-                        rasterize_band(&mut band, cmds, depth_table, pools, grass);
-                    }
-                }
+            pool.install(|| {
+                bands.par_iter_mut().for_each(|band| {
+                    rasterize_band(band, cmds, depth_table, pools, grass);
+                });
             });
+        } else {
+            for band in &mut bands {
+                rasterize_band(band, &resolved, depth_table, pools, grass);
+            }
         }
         self.canvas.rasterize_partial_tail_row(|band| {
             rasterize_band(band, &resolved, depth_table, pools, grass);
@@ -4583,6 +4645,8 @@ fn draw_grass_tile(
     let depth_clamped = crate::canvas::clamp_depth(depth);
     let left = corner[0] + GRASS_COLUMN;
     let canvas_w = i64::try_from(canvas.width).unwrap_or(i64::MAX);
+    let palette = grass::packed_palette(grass.ground);
+    let blade_info = grass.tile_blade_info(view, zoom);
     grass::for_each_column(
         left,
         corner[1] + GRASS_ROW,
@@ -4591,22 +4655,33 @@ fn draw_grass_tile(
         colors,
         zoom,
         |column| {
-            if i64::from(column.x) + 4 <= 0 || i64::from(column.x) >= canvas_w {
+            if column.height <= 0 || i64::from(column.x) + 4 <= 0 || i64::from(column.x) >= canvas_w
+            {
                 return;
             }
-            for (row, pixels) in
-                column
-                    .clipped(0, clip_bottom)
-                    .rows_rgb_in_band(grass.ground, i32::MIN, i32::MAX)
-            {
-                canvas.plot_grass_span(column.x, row, depth, depth_clamped, pixels);
+            column.clipped(0, clip_bottom).for_each_row_packed_in_band(
+                palette,
+                i32::MIN,
+                i32::MAX,
+                |row, pixels| {
+                    canvas.plot_grass_span(column.x, row, depth, depth_clamped, pixels);
+                },
+            );
+            if let Some(info) = blade_info {
+                let index = ((column.x - left) / 4) as usize;
+                grass.for_each_blade_in_band(
+                    info,
+                    palette,
+                    &column,
+                    index,
+                    clip_bottom,
+                    i32::MIN,
+                    i32::MAX,
+                    |bx, top, bottom, color| {
+                        canvas.plot_grass_blade(bx, top, bottom, depth, depth_clamped, color);
+                    },
+                );
             }
-            let index = ((column.x - left) / 4) as usize;
-            grass.for_each_blade(view, &column, index, |bx, foot, height, color| {
-                let top = foot.saturating_sub(height - 1).max(0);
-                let bottom = foot.min(clip_bottom - 1);
-                canvas.plot_grass_blade(bx, top, bottom, depth, depth_clamped, color);
-            });
         },
     );
 }

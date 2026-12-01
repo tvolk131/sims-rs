@@ -227,14 +227,20 @@ impl Game {
         let pointed_before = self.pointed();
         self.pointer = Some(point);
         if self.coop_lobby.is_open() {
-            let snap = self.coop_snapshot();
             let size = [
                 self.view.size[0].max(1) as u32,
                 self.view.size[1].max(1) as u32,
             ];
-            self.coop_lobby
-                .pointer_move(size, &snap, point[0], point[1]);
-            return true;
+            if self
+                .coop_lobby
+                .hover_unchanged_at(size, point[0], point[1], self.coop.is_hosting())
+            {
+                return false;
+            }
+            let snap = self.coop_snapshot();
+            return self
+                .coop_lobby
+                .pointer_move_changed(size, &snap, point[0], point[1]);
         }
         if self.shop_dialog.is_open() {
             if let Some(snapshot) = &self.shop_snapshot {
@@ -242,10 +248,11 @@ impl Game {
                     self.view.size[0].max(1) as u32,
                     self.view.size[1].max(1) as u32,
                 ];
-                self.shop_dialog
-                    .pointer_move(size, snapshot, point[0], point[1]);
+                return self
+                    .shop_dialog
+                    .pointer_move_changed(size, snapshot, point[0], point[1]);
             }
-            return true;
+            return false;
         }
         if self.phonebook_dialog.is_open() {
             if let Some(snapshot) = &self.phonebook_snapshot {
@@ -253,10 +260,11 @@ impl Game {
                     self.view.size[0].max(1) as u32,
                     self.view.size[1].max(1) as u32,
                 ];
-                self.phonebook_dialog
-                    .pointer_move(size, snapshot, point[0], point[1]);
+                return self
+                    .phonebook_dialog
+                    .pointer_move_changed(size, snapshot, point[0], point[1]);
             }
-            return true;
+            return false;
         }
         if self.book_dialog.is_open() {
             if let Some(snapshot) = &self.book_snapshot {
@@ -264,10 +272,11 @@ impl Game {
                     self.view.size[0].max(1) as u32,
                     self.view.size[1].max(1) as u32,
                 ];
-                self.book_dialog
-                    .pointer_move(size, snapshot, point[0], point[1]);
+                return self
+                    .book_dialog
+                    .pointer_move_changed(size, snapshot, point[0], point[1]);
             }
-            return true;
+            return false;
         }
         if let Some(picker) = &mut self.destination_picker {
             return picker.hover(self.view.size, point, self.clock_us);

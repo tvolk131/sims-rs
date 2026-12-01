@@ -335,6 +335,11 @@ pub struct CoopLobbyDialog {
     copied_feedback: bool,
     hovered: Option<LobbyHit>,
     pressed: Option<LobbyHit>,
+    /// Last `(frame_size, x, y, hosting)` evaluated by `pointer_move`, cleared
+    /// on state mutations (`open`, `close`, `set_tab`, `pointer_down`,
+    /// `pointer_up`, `draw`) so callers can skip rebuilding `CoopSnapshot` on
+    /// unchanged pointer pixels unless the layout-affecting hosting flag flips.
+    last_hover_at: Option<([u32; 2], i32, i32, bool)>,
 }
 
 impl CoopLobbyDialog {
@@ -372,6 +377,7 @@ impl CoopLobbyDialog {
         self.copied_feedback = false;
         self.hovered = None;
         self.pressed = None;
+        self.last_hover_at = None;
     }
 
     /// Closes the dialog and clears transient pointer state.
@@ -382,6 +388,7 @@ impl CoopLobbyDialog {
         self.blink_since = None;
         self.hovered = None;
         self.pressed = None;
+        self.last_hover_at = None;
     }
 
     /// Switches between Host and Join tabs.
@@ -393,6 +400,7 @@ impl CoopLobbyDialog {
             self.blink_since = None;
             self.copied_feedback = false;
             self.pressed = None;
+            self.last_hover_at = None;
         }
     }
 
@@ -659,6 +667,14 @@ impl CoopLobbyDialog {
         }
     }
 
+    /// Returns `true` if `pointer_move` already evaluated
+    /// `(frame_size, x, y, hosting)` since the last dialog state change or
+    /// draw. `hosting` must equal
+    /// `matches!(snapshot.connection, ConnectionState::Hosting { .. })`.
+    pub fn hover_unchanged_at(&self, frame_size: [u32; 2], x: i32, y: i32, hosting: bool) -> bool {
+        self.open && self.last_hover_at == Some((frame_size, x, y, hosting))
+    }
+
     /// Updates hover state for `(x, y)`. Returns `true` if inside the dialog.
     pub fn pointer_move(
         &mut self,
@@ -670,9 +686,25 @@ impl CoopLobbyDialog {
         if !self.open {
             return false;
         }
+        let hosting = matches!(snapshot.connection, ConnectionState::Hosting { .. });
         let layout = self.layout(frame_size, snapshot);
         self.hovered = layout.hit(x, y);
+        self.last_hover_at = Some((frame_size, x, y, hosting));
         layout.dialog.contains(x, y)
+    }
+
+    /// Updates hover state for `(x, y)` and returns `true` only if the
+    /// hovered control changed.
+    pub fn pointer_move_changed(
+        &mut self,
+        frame_size: [u32; 2],
+        snapshot: &CoopSnapshot,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let prev = self.hovered;
+        let _ = self.pointer_move(frame_size, snapshot, x, y);
+        self.hovered != prev
     }
 
     /// Handles mouse press at `(x, y)`. Returns `true` if consumed by the dialog.
@@ -686,6 +718,7 @@ impl CoopLobbyDialog {
         if !self.open {
             return false;
         }
+        self.last_hover_at = None;
         let layout = self.layout(frame_size, snapshot);
         let hit = layout.hit(x, y);
         self.hovered = hit;
@@ -710,6 +743,7 @@ impl CoopLobbyDialog {
         if !self.open {
             return None;
         }
+        self.last_hover_at = None;
         let layout = self.layout(frame_size, snapshot);
         let hit = layout.hit(x, y);
         self.hovered = hit;

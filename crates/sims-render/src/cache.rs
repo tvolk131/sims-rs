@@ -45,6 +45,20 @@ pub enum CacheHit {
     Miss,
 }
 
+/// Sub-rectangles dirtied on the caller's `Canvas` since the previous
+/// [`LotCache`] Tier-2 draw, enabling partial Tier-2 restoration on steady
+/// frames instead of copying the entire `color` + `depth` + `ids` buffers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DirtyRestore<'a> {
+    /// Rectangles (`[x0, y0, x1, y1]`, exclusive right/bottom) where `color`,
+    /// `depth`, and/or `ids` were modified after `Pass::Lot` (e.g. people,
+    /// held objects, censor boxes, overhead boxes, and objects holding people).
+    pub full_rects: &'a [[i32; 4]],
+    /// Rectangles where only `color` was modified after `Pass::Lot` (e.g. 2D
+    /// HUD panels and action queue icons).
+    pub color_only_rects: &'a [[i32; 4]],
+}
+
 /// Two-tier cache for the static `Pass::Lot` surface and per-zoom/rotation
 /// grass tables.
 ///
@@ -57,12 +71,25 @@ pub struct LotCache {
     entry: Option<Entry>,
     /// Tier 1: level-1 static environment (before `objects(1)`).
     env: Option<EnvEntry>,
+    /// Recycled Tier-2 / Tier-1 backing canvases kept across deferred pan
+    /// misses so settling never reallocates multi-megabyte buffers.
+    spare_entry: Option<Canvas>,
+    spare_env: Option<Canvas>,
     grass: Option<GrassEntry>,
     last_hit: CacheHit,
     /// True iff `self.entry` holds the exact `Pass::Lot` surface of the most
     /// recent `draw_lot_with_preview_and_options` call (false after `clear()`
-    /// or when the most recent draw bypassed caching via `!can_cache`).
+    /// or when the most recent draw bypassed caching via `!can_cache` or a
+    /// deferred pan miss).
     entry_is_current: bool,
+    /// Camera origin of the most recent draw, used to detect consecutive pan
+    /// misses and defer the 6.3 MB Tier-1/Tier-2 snapshots until the camera
+    /// settles for one frame.
+    last_origin: Option<[i32; 2]>,
+    /// Consecutive `CacheHit::Miss` draws whose `camera.origin` changed from
+    /// the previous draw. When `>= 2`, Tier-1 and Tier-2 pixel snapshots are
+    /// skipped until the camera stops moving.
+    pan_miss_streak: u32,
 }
 
 struct Entry {
@@ -399,9 +426,13 @@ impl LotCache {
     pub fn clear(&mut self) {
         self.entry = None;
         self.env = None;
+        self.spare_entry = None;
+        self.spare_env = None;
         self.grass = None;
         self.last_hit = CacheHit::Miss;
         self.entry_is_current = false;
+        self.last_origin = None;
+        self.pan_miss_streak = 0;
     }
 
     /// Which cache tier satisfied the most recent [`LotCache::draw_lot_with_preview`] call.
@@ -497,6 +528,29 @@ impl LotCache {
         highlights: &Highlights,
         canvas: &mut Canvas,
     ) -> Stats {
+        self.draw_lot_with_preview_options_highlights_and_dirty(
+            world, lot, assets, camera, viewport, preview, options, highlights, None, canvas,
+        )
+    }
+
+    /// Like [`LotCache::draw_lot_with_preview_options_and_highlights`],
+    /// optionally restoring only `dirty` sub-rectangles on a steady Tier-2 hit
+    /// when `canvas` is the same buffer populated by the previous draw of this
+    /// `LotCache` and every post-lot write since then is covered by `dirty`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lot_with_preview_options_highlights_and_dirty(
+        &mut self,
+        world: &World,
+        lot: &Lot,
+        assets: &mut Assets,
+        camera: &Camera,
+        viewport: (u32, u32),
+        preview: Option<(u16, u16)>,
+        options: RenderOptions,
+        highlights: &Highlights,
+        dirty: Option<DirtyRestore<'_>>,
+        canvas: &mut Canvas,
+    ) -> Stats {
         let assets_id = assets.instance_id();
         let width = canvas.width;
         let height = canvas.height;
@@ -582,9 +636,25 @@ impl LotCache {
                         // identical cutaway mask so subsequent frames skip
                         // `Mask::new` too.
                         entry.key.camera.focus = camera.focus;
-                        canvas.restore_pixels_from(&entry.canvas, background(time_of_day, house));
+                        let bg = background(time_of_day, house);
+                        if self.entry_is_current
+                            && let Some(dirty) = dirty
+                            && canvas.width == entry.canvas.width
+                            && canvas.height == entry.canvas.height
+                        {
+                            canvas.restore_rects_from(
+                                &entry.canvas,
+                                dirty.full_rects,
+                                dirty.color_only_rects,
+                                bg,
+                            );
+                        } else {
+                            canvas.restore_pixels_from(&entry.canvas, bg);
+                        }
                         self.last_hit = CacheHit::Full;
                         self.entry_is_current = true;
+                        self.last_origin = Some(camera.origin);
+                        self.pan_miss_streak = 0;
                         return entry.stats;
                     }
                 }
@@ -695,15 +765,29 @@ impl LotCache {
                         hidden_people: hidden_people(&world.objects).collect(),
                         highlights: highlights.clone(),
                     };
-                    store_entry(&mut self.entry, key, canvas, stats);
+                    store_entry(&mut self.entry, &mut self.spare_entry, key, canvas, stats);
                     self.last_hit = CacheHit::Environment;
                     self.entry_is_current = true;
+                    self.last_origin = Some(camera.origin);
+                    self.pan_miss_streak = 0;
                     return stats;
                 }
             }
         }
 
         // --- Full cache miss: refresh grass tables only when grass inputs changed ---
+        let origin_changed = self.last_origin.is_some_and(|prev| prev != camera.origin);
+        self.last_origin = Some(camera.origin);
+        if origin_changed {
+            self.pan_miss_streak = self.pan_miss_streak.saturating_add(1);
+        } else {
+            self.pan_miss_streak = 0;
+        }
+        // During consecutive pan misses, defer the 6.3 MB Tier-1 (`env_src`)
+        // and Tier-2 (`entry`) snapshots until the camera settles for 1 frame.
+        let defer_snapshot = can_cache && self.pan_miss_streak >= 2;
+        let should_snapshot = can_cache && !defer_snapshot;
+
         let grass_matches = self
             .grass
             .as_ref()
@@ -722,7 +806,22 @@ impl LotCache {
             None
         };
 
-        let mut env_canvas_slot = self.env.take().map(|e| e.canvas);
+        if defer_snapshot {
+            if let Some(old_env) = self.env.take() {
+                self.spare_env = Some(old_env.canvas);
+            }
+            if let Some(old_entry) = self.entry.take() {
+                self.spare_entry = Some(old_entry.canvas);
+            }
+        }
+        let mut env_canvas_slot = if should_snapshot {
+            self.env
+                .take()
+                .map(|e| e.canvas)
+                .or_else(|| self.spare_env.take())
+        } else {
+            None
+        };
         let mut env_stats = Stats::default();
         let stats = paint_lot_with_env_hook(
             world,
@@ -739,7 +838,7 @@ impl LotCache {
             wall_openings0.as_ref(),
             highlights,
             |env_src, stats_so_far| {
-                if can_cache {
+                if should_snapshot {
                     let target =
                         env_canvas_slot.get_or_insert_with(|| Canvas::new(0, 0, [0, 0, 0]));
                     target.snapshot_pixels_from(env_src);
@@ -750,7 +849,7 @@ impl LotCache {
 
         self.last_hit = CacheHit::Miss;
 
-        if !can_cache {
+        if !should_snapshot {
             self.entry_is_current = false;
             return stats;
         }
@@ -825,13 +924,19 @@ impl LotCache {
             hidden_people: hidden_people(&world.objects).collect(),
             highlights: highlights.clone(),
         };
-        store_entry(&mut self.entry, key, canvas, stats);
+        store_entry(&mut self.entry, &mut self.spare_entry, key, canvas, stats);
         self.entry_is_current = true;
         stats
     }
 }
 
-fn store_entry(slot: &mut Option<Entry>, key: LotKey, canvas: &Canvas, stats: Stats) {
+fn store_entry(
+    slot: &mut Option<Entry>,
+    spare: &mut Option<Canvas>,
+    key: LotKey,
+    canvas: &Canvas,
+    stats: Stats,
+) {
     match slot {
         Some(entry) => {
             entry.key = key;
@@ -839,7 +944,7 @@ fn store_entry(slot: &mut Option<Entry>, key: LotKey, canvas: &Canvas, stats: St
             entry.stats = stats;
         }
         None => {
-            let mut snapshot = Canvas::new(0, 0, [0, 0, 0]);
+            let mut snapshot = spare.take().unwrap_or_else(|| Canvas::new(0, 0, [0, 0, 0]));
             snapshot.snapshot_pixels_from(canvas);
             *slot = Some(Entry {
                 key,
